@@ -33,7 +33,11 @@ while [ $# -gt 0 ]; do
 done
 : "${LEZ_SRC:?}" "${SEQ_BIN:?}" "${WALLET_BIN:?}" "${NAMES_CLI:?}" "${NFT_CLI:?}" "${IMAGEID:?}" "${NAMES_ELF:?}" "${NFT_ELF:?}"
 export NAMES_CLI NFT_CLI IMAGEID NAMES_ELF NFT_ELF
-[ $FRESH = 1 ] && { [ -f "$R/chain/run/sequencer.pid" ] && kill "$(cat "$R/chain/run/sequencer.pid")" 2>/dev/null; rm -rf "$R"; }
+# --fresh stops the previous rehearsal chain first (the kit keeps its pid in <home>/chain/sequencer.pid).
+if [ $FRESH = 1 ]; then
+  for f in "$R/chain/chain/sequencer.pid" "$R/chain/run/sequencer.pid"; do [ -f "$f" ] && kill "$(cat "$f")" 2>/dev/null; done
+  sleep 2; rm -rf "$R"
+fi
 mkdir -p "$R"; chmod 700 "$R"
 
 T0=$(date +%s)
