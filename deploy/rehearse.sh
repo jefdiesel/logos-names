@@ -269,8 +269,10 @@ if reached post; then
   t_after=$(bal "$TREASURY")
   [ $((t_after - t_before)) = "$need" ] && ok "treasury got $need for the held names (permanent, by length tier)" || bad "held names: treasury delta $((t_after - t_before)), expected $need"
   for n in $HELD_NAMES; do
-    h=$(N "$W" resolve "$n" 2>/dev/null | $PY -c 'import json,sys; print(json.load(sys.stdin).get("held_by",""))' 2>/dev/null || true)
-    want=$ADMIN; [ "$n" = web ] && want=$U1
+    # held_by is filled only by the wallet that holds the owner (the record keeps an owner tag,
+    # not the account): ask the admin's wallet for the admin's names and U1's wallet for web.
+    want=$ADMIN; ww=$W; [ "$n" = web ] && { want=$U1; ww=$WU1; }
+    h=$(N "$ww" resolve "$n" 2>/dev/null | $PY -c 'import json,sys; print(json.load(sys.stdin).get("held_by") or "")' 2>/dev/null || true)
     [ "$h" = "$want" ] && ok "held name $n held by $([ "$n" = web ] && echo 'its owner U1' || echo 'the admin')" || bad "held name $n held by '$h', expected $want"
   done
   LEE_WALLET_HOME_DIR=$W "$HERE/post-deploy.sh" --params "$P" --send --skip-smoke > "$R/post-held-rerun.log" 2>&1

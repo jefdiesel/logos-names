@@ -24,10 +24,10 @@ the locked-name shards were built, section 4).
 
 **Before Monday, still open** (details in section 1):
 
-1. **Reproducible image ids: not built yet.** Needs Docker (GitHub Actions, or the Dell when it
-   is back); the agent's push of the build-only branch was refused, so Jef runs one of the two
-   ways in section 1.1. Until `deploy/expected-image-ids.txt` exists, `deploy.sh --send` refuses
-   a live deploy.
+1. **Reproducible image ids: done.** Pinned in `deploy/expected-image-ids.txt` from GitHub
+   Actions run 46193549757 (two Docker builds, identical ids and ELF sha256). Left: put that
+   run's two ELFs (artifact `lns-guests-a`) on the Mini and point `[artifacts]` at them
+   (section 1.1).
 2. **r0vm 3.1.0 on the Mini, behind the guard** (Jef runs it; section 1.4). Every `names` call
    runs the registry program in r0vm before it sends (public calls too), and the v0.4.0 tools
    need r0vm 3.1.0; the Mini has only the guarded 3.0.5. Memory rule:
@@ -80,8 +80,7 @@ shards (section 4).
 | Owners of `jef`, `logos`, `web`, `android` | `[[held_names]].owner` (empty = stays with the admin) | Jef |
 | Admin funds for the held names | the admin account, before `post-deploy.sh` | Jef: 1.3 B LEZ (`jef`, `logos`, `web` at the 1-5 tier's permanent 400 M each, `android` at the 6-7 tier's 100 M; measured in the clean rehearsal) plus ~50 M for fees. Not 1.6 B: `android` has 7 characters |
 | Smoke wallet + its funded public account | `SMOKE_WALLET`, `[post_deploy].smoke_public_owner` | Jef (any funded test wallet, not the admin or treasury) |
-| `deploy/expected-image-ids.txt` | missing | the Docker build (section 1.1): Jef starts it |
-| The Docker-built ELFs on the Mini | `[artifacts].registry_elf`, `nft_elf` (or `NAMES_ELF`/`NFT_ELF`) | from the same build's artifact |
+| The Docker-built ELFs on the Mini | `[artifacts].registry_elf`, `nft_elf` (or `NAMES_ELF`/`NFT_ELF`) | Jef: from run 46193549757's artifact `lns-guests-a` (its `SHA256SUMS` must equal the file's pins) |
 | r0vm 3.1.0 behind the guard | the Mini, `~/.risc0/extensions/v3.1.0-…` | Jef (section 1.4) |
 | `true` for `admin`, `treasury`, `nft_admin`, `rpc_url`, `upgrade_wallet_dir`, `image_ids` | `[confirmed_by_jef]` | Jef |
 | The old registry id `38jEfVV1…h2gq` in every client default | section 3 | us, after the deploy |
@@ -111,17 +110,11 @@ shards (section 4).
    the two ELFs and `SHA256SUMS`. Needs Docker on linux/amd64 (not Colab, not the Mini).
    Two ways to run it twice:
    - **GitHub Actions** (`.github/workflows/lns-repro-images.yml`: two fresh runners plus a
-     compare job). The build-only branch is made, not pushed: commit `<BUILD_SHA>` = this
-     branch + the lez_nft tree in `vendor/lez-nft-v3` (no CLAUDE.md/.claude). Pushing it makes
-     the registry and lez_nft v3 source public (key scan done: clean). Jef, in this repo:
+     compare job), on a push of a build-only branch: this branch + the lez_nft tree in
+     `vendor/lez-nft-v3` (no CLAUDE.md/.claude). Done 2026-11-28: branch `repro/lns-04-images`
+     (f661a06), run 46193549757, both builds and the compare passed. Get the ELFs with:
      ```
-     git push origin <BUILD_SHA>:refs/heads/repro/lns-04-images
-     ```
-     ```
-     gh run watch -R jefdiesel/logos-names $(gh run list -R jefdiesel/logos-names -b repro/lns-04-images -L 1 --json databaseId -q '.[0].databaseId')
-     ```
-     ```
-     gh run download -R jefdiesel/logos-names -n lns-guests-a -D lns-guests-a
+     gh run download 46193549757 -R jefdiesel/logos-names -n lns-guests-a -D lns-guests-a
      ```
    - **The Dell** (when it is reachable): `deploy/repro-build.sh` twice into two folders, with
      `docker builder prune -af` between, then `diff` the two `expected-image-ids.txt`.
@@ -129,8 +122,8 @@ shards (section 4).
    Then copy that `expected-image-ids.txt` to `deploy/expected-image-ids.txt`, commit it, put
    the two ELFs on the Mini and point `[artifacts]` at them. `deploy.sh --send` refuses when an
    ELF's id or sha256 is not the file's (checked by `deploy/test-dry-run.sh` offline and by the
-   rehearsal on a chain). The rehearsal's native ids (`e9393158…5501` registry, `5a47f6b6…3f3e`
-   lez_nft) are not reproducible and must not go in that file.
+   rehearsal on a chain). The Docker ELFs are byte-identical to the native Colab builds the
+   rehearsals deployed (same sha256), so the rehearsed programs are the pinned ones.
 2. **Binaries** for the deploy machine (the Mini; never the laptop disk):
    `names` (this repo, `cargo build --release -p names_cli`), `lez-nft`
    (lez_nft `v3-lez04`, `cargo build --release -p lez_nft_cli`) and
