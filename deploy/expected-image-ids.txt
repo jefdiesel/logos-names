@@ -1,0 +1,8 @@
+# Expected RISC0 image IDs and ELF SHA-256 digests for the LEZ v0.4 launch.
+# From the reproducible Docker build (risczero/risc0-guest-builder:r0.1.97.0@sha256:7ae0a27f…),
+# GitHub Actions run 46193549757 on jefdiesel/logos-names branch repro/lns-04-images (f661a06):
+# two independent builds gave identical ids and ELF digests. deploy.sh refuses to send any other ELF.
+registry_image_id = e93931586973b7c24e0990c19c13ced7a250cd2b1b409650746381d395b95501
+nft_image_id = 5a47f6b61b45f1e8dd59808f00f0e351baf327a868ec5185115b46d761cdbf3e
+registry_elf_sha256 = c074daf6cd7eb36952b3c1d4d0c6e748d0f29857842f797fb395773ae37ac2af
+nft_elf_sha256 = 5d5a772923d4d929d933ea5e1f37a136a747997351fc74726d3b6b6f7f5c6775
