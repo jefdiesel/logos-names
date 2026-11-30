@@ -9,9 +9,13 @@ import { writeFileSync, readFileSync } from "node:fs";
 
 import * as lez from "../../public/app/lez-tx.js";
 import * as lns from "../../public/app/lns-tx.js";
-import { buildCommit, buildRegister, setRpc } from "../../public/app/register.js";
+import { buildCommit, buildRegister, setNetwork, setRpc } from "../../public/app/register.js";
 
-const VECTORS = JSON.parse(readFileSync(new URL("vectors.json", import.meta.url)));
+// The vectors of the LEZ version `lns_js_vectors` is built against (networks/lez-versions.json
+// build): its engine state is in their zone, so the browser's code signs for that network.
+const TABLE = JSON.parse(readFileSync(new URL("../../../networks/lez-versions.json", import.meta.url)));
+const VECTORS = JSON.parse(readFileSync(new URL(`vectors-${TABLE.build}.json`, import.meta.url)));
+const NETWORK = { lezVersion: TABLE.build, zone: VECTORS.zone ?? null };
 const T0 = 1_800_000_000_000;
 const MIN_COMMIT_AGE_MS = 15 * 60 * 1000;
 const PUBLIC_MIN_COMMIT_AGE_MS = 5 * 60 * 1000;
@@ -48,7 +52,7 @@ const steps = [];
 const details = (signed) => ({ wire: lez.toHex(signed.wire), hash: signed.hash, messageHash: lez.toHex(signed.messageHash) });
 
 function push(label, from, message, now, expect = "ok") {
-  steps.push({ label, ...details(lez.signPublicTransaction(message, [from.key])), now, expect });
+  steps.push({ label, ...details(lez.signPublicTransaction(message, [from.key], NETWORK)), now, expect });
   if (expect === "ok") from.nonce += 1n;
 }
 const base = (from) => ({ program, signer: from.id, nonce: from.nonce, gasLimit: GAS });
@@ -123,6 +127,7 @@ push("pay an account the transaction doesn't declare", alice, undeclared, later,
 // stubbed with the settings `run` configured (Settings = version 8 || Configure's fields).
 const RPC = "http://rpc.test";
 setRpc(RPC);
+setNetwork({ lez_version: TABLE.build });
 const program58 = lez.base58Encode(program);
 const settingsAccount = lez.base58Encode(lns.settingsAddress(program));
 const claimRootHex = VECTORS.scenarioClaimRoot;
@@ -132,6 +137,10 @@ const settingsBytes = lez.concat(Uint8Array.of(8), lns.configureInstruction({
 }).subarray(2));
 globalThis.fetch = async (url, options) => {
   const { id, method, params } = JSON.parse(options.body);
+  if (method === "getZoneId") {
+    if (!NETWORK.zone) return Response.json({ jsonrpc: "2.0", id, error: { code: -32601, message: "Method not found" } });
+    return Response.json({ jsonrpc: "2.0", id, result: NETWORK.zone });
+  }
   if (method === "getAccountsNonces") return Response.json({ jsonrpc: "2.0", id, result: [Number(alice.nonce)] });
   if (method === "getAccountView") {
     const { account_id: account, program_account_id: selected } = params[0];

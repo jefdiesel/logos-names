@@ -34,9 +34,9 @@ const DEFAULT_PEER = DEFAULT_NETWORK.web?.peer ??
   "/dns4/msg.buggers.online/tcp/443/wss/p2p/16Uiu2HAkxrwXguVQUCPqMyXrn9VuPNce2xoK9Nr7AW2zcHQeS6dg";
 const DEFAULTS = { rpc: webRpc(DEFAULT_NETWORK), ...CHAINS[webRpc(DEFAULT_NETWORK)], peer: DEFAULT_PEER };
 const PRESETS = Object.keys(CHAINS);
-/** The network profile of `rpc`: a listed chain's, else (another RPC) this signer's LEZ version
- * with the zone read from the sequencer. */
-const networkFor = (rpc) => NETWORKS.networks.find((network) => webRpc(network) === rpc) ?? { name: "custom", lez_version: NETWORKS.lez_build };
+/** The network profile of `rpc`: a listed chain's, else (another RPC) one naming no LEZ
+ * version, so the signer asks the sequencer (lez-tx.js signingNetwork). */
+const networkFor = (rpc) => NETWORKS.networks.find((network) => webRpc(network) === rpc) ?? { name: "custom", lez_version: "" };
 {
   // One radio per listed chain, before "Other".
   const other = document.querySelector('input[name="rpc-choice"][value="custom"]')?.closest("label");

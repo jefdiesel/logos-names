@@ -122,7 +122,10 @@ impl Run {
         });
         let tx = TxMessage::new(root, bytes, public, nonces, None, evidence);
         let key = Signer::new(&from.secret, Nonce(from.nonce), INITIAL_KEY_TYPE, INITIAL_KEY_TYPE);
+        #[cfg(lez_signs_zone)]
         let witness = WitnessSet::sign(&tx, &self.state.zone(), &[key]);
+        #[cfg(not(lez_signs_zone))]
+        let witness = WitnessSet::sign(&tx, &[key]);
         let tx = PublicTransaction::new(tx, witness);
         self.block += 1;
         self.state

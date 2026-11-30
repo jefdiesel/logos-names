@@ -21,6 +21,10 @@ PY
 for f in deploy.sh rehearse.sh post-deploy.sh test-dry-run.sh; do check "bash -n $f" "bash -n '$HERE/$f'"; done
 check "lib.py self-test (SPEC.md vectors, PDAs, Configure bytes, premium curve, params.toml immutables)" "$PY '$HERE/lib.py' self-test"
 check "params.toml passes in dry-run mode (placeholders are warnings)" "V '$HERE/params.toml' --dry-run"
+check "lib.py network self-test (zone: pin alone, sequencer alone, agree, differ, neither; version told from getZoneId)" "$PY '$HERE/lib.py' network-selftest"
+edit '^expected_zone_id = ""$' 'expected_zone_id = "12"'; refuses "a zone id that is not 64 hex" "V '$T/p.toml' --dry-run" "expected_zone_id"
+edit '^lez_version = ""$' 'lez_version = "9.9.9"'; refuses "a LEZ version the table doesn't know" "V '$T/p.toml' --dry-run" "lez_version"
+check "the network profiles and LEZ tags are in step (scripts/networks.mjs check)" "node '$REPO/scripts/networks.mjs' check"
 refuses "params.toml refuses a live send (Monday values not confirmed / placeholders)" "V '$HERE/params.toml'" "not confirmed by Jef"
 edit '^shortlist_root = "9778.*$' 'shortlist_root = "00"'; refuses "a shortlist root that is not the compiled one" "V '$T/p.toml' --dry-run" "shortlist_root"
 edit '^grace_days = 30$' 'grace_days = 7'; refuses "a grace period that is not the compiled one" "V '$T/p.toml' --dry-run" "grace_days"

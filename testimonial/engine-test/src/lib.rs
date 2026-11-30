@@ -132,7 +132,10 @@ impl Engine {
             .iter()
             .map(|k| Signer::new(&k.secret, nonces[&k.id], INITIAL_KEY_TYPE, INITIAL_KEY_TYPE))
             .collect();
+        #[cfg(lez_signs_zone)]
         let witness = WitnessSet::sign(&tx, &self.state.zone(), &keys);
+        #[cfg(not(lez_signs_zone))]
+        let witness = WitnessSet::sign(&tx, &keys);
         let tx = PublicTransaction::new(tx, witness);
         let tx_bytes = borsh::to_vec(&tx).expect("borsh").len();
         if !same_block || self.block == 0 {

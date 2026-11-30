@@ -3,7 +3,8 @@
 // transaction bytes `sendTransaction` takes, byte for byte as Rust makes them.
 //
 // This is the source; public/app/lez-tx.js is the bundle (crypto included), made with
-//   cd gateway/app-src && npx rolldown lez-tx.js --format esm --file ../public/app/lez-tx.js
+//   cd gateway/app-src && npx rolldown lez-tx.js --format esm --file ../public/app/lez-tx.js \
+//     && cp ../public/app/lez-tx.js ../public/signer/lez-tx.js
 // (rolldown is gateway's; @noble/curves and @noble/hashes are pinned in app-src/package.json.)
 // Tests: node --test gateway/public/app/lez-tx.test.mjs
 //
@@ -583,26 +584,54 @@ export function chooseZone(pinned, fromRpc, rpcUrl = "the sequencer") {
 }
 
 const zoneCache = new Map();
+const byVersion = (a, b) => a.split(".").map(Number).reduce((order, part, at) => order || part - Number(b.split(".")[at] ?? 0), 0);
+
+/** The newest version of the table whose signatures do (`signsZone`) or don't cover the zone. */
+export function newestVersion(signsZone) {
+  const found = Object.entries(LEZ_VERSION_TABLE.versions).filter(([, entry]) => Boolean(entry.signs_zone) === signsZone).map(([version]) => version).sort(byVersion);
+  return found.at(-1) ?? null;
+}
 
 /**
- * The network to sign with on `rpcUrl`: `profile.lez_version` (default: this signer's build
- * version) and, for a version that signs the zone, the zone: the profile's `zone_id` checked
- * against the sequencer's `getZoneId` (refused when they differ). Cached per URL and pin.
+ * The network to sign with on `rpcUrl`, from its profile (networks/*.json):
+ * - `lez_version` set: that version of the table; a version that signs the zone gets the
+ *   profile's `zone_id` checked against the sequencer's `getZoneId` (refused when they differ).
+ * - `lez_version` empty (the chain's version not published yet): asked of the sequencer. One
+ *   that answers `getZoneId` is on the newest zone-signing version of the table; one that has
+ *   no such method ("method not found") on the newest version without it. Anything else (no
+ *   answer) is an error: nothing is signed for a chain whose version can't be told.
+ * Cached per URL and profile.
  */
 export async function signingNetwork(rpcUrl, profile = {}) {
-  const version = profile.lez_version ?? profile.lezVersion ?? LEZ_BUILD_VERSION;
-  const entry = lezVersion(version);
-  if (!entry.signs_zone) return { lezVersion: version, zone: null };
-  const pinned = profile.zone_id ?? profile.zoneId ?? null;
-  const key = `${rpcUrl} ${version} ${pinned ?? ""}`;
-  if (!zoneCache.has(key)) {
-    let fromRpc = null;
-    let failure = null;
-    try { fromRpc = await rpc(rpcUrl, entry.zone_rpc, []); } catch (error) { failure = error; }
-    if (!pinned && fromRpc === null) throw new Error(`can't read the zone of ${rpcUrl} (${failure?.message ?? "no answer"}), and the network settings pin none`);
-    zoneCache.set(key, chooseZone(pinned, fromRpc, rpcUrl));
+  const named = String(profile.lez_version ?? profile.lezVersion ?? "").trim() || null;
+  const pinned = String(profile.zone_id ?? profile.zoneId ?? "").trim() || null;
+  const key = `${rpcUrl} ${named ?? ""} ${pinned ?? ""}`;
+  if (zoneCache.has(key)) return zoneCache.get(key);
+  if (named && !lezVersion(named).signs_zone) {
+    const network = { lezVersion: named, zone: null };
+    zoneCache.set(key, network);
+    return network;
   }
-  return { lezVersion: version, zone: zoneCache.get(key) };
+  let fromRpc = null;
+  let failure = null;
+  const method = named ? lezVersion(named).zone_rpc : LEZ_VERSION_TABLE.versions[newestVersion(true)]?.zone_rpc;
+  try { fromRpc = await rpc(rpcUrl, method, []); } catch (error) { failure = error; }
+  let version = named;
+  if (!version) {
+    if (fromRpc !== null) version = newestVersion(true);
+    else if (failure?.code === -32601) version = newestVersion(false);
+    else throw new Error(`can't tell which LEZ version ${rpcUrl} runs (${failure?.message ?? "no answer"}), and the network settings name none`);
+    if (!version) throw new Error(`networks/lez-versions.json has no version for ${rpcUrl}`);
+    if (!lezVersion(version).signs_zone) {
+      const network = { lezVersion: version, zone: null };
+      zoneCache.set(key, network);
+      return network;
+    }
+  }
+  if (!pinned && fromRpc === null) throw new Error(`can't read the zone of ${rpcUrl} (${failure?.message ?? "no answer"}), and the network settings pin none`);
+  const network = { lezVersion: version, zone: chooseZone(pinned, fromRpc, rpcUrl) };
+  zoneCache.set(key, network);
+  return network;
 }
 
 function buildWitnessSet(message, messageBytes, secrets, network, aux = null) {

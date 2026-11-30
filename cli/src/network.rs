@@ -8,8 +8,12 @@
 //! rebuild; the repo's profiles are built in as the fallback. `--rpc` and `--program` still
 //! override the profile's values for one command, and `LOGOS_NAMES_ZONE_ID` pins a zone.
 //!
-//! The zone (LEZ v0.4.1 on: every signature covers it): the profile's `zone_id` if pinned,
-//! else the sequencer's `getZoneId`. Both, and they differ: refused, nothing is sent.
+//! The LEZ version: this `names` speaks the one it is built against (the version table's
+//! `build`; switching it is `scripts/networks.mjs`). A profile naming another is refused; a
+//! profile naming none (a chain whose version isn't published yet) is taken as this one.
+//!
+//! The zone (versions whose signatures cover it, v0.4.1 on): the profile's `zone_id` if
+//! pinned, else the sequencer's `getZoneId`. Both, and they differ: refused, nothing is sent.
 
 use std::path::{Path, PathBuf};
 
@@ -48,7 +52,8 @@ pub struct Network {
     pub name: String,
     /// Where it was read from: a file, or "built in".
     pub source: String,
-    pub lez_version: String,
+    /// None: the profile doesn't say (not published yet); this build's version is used.
+    pub lez_version: Option<String>,
     pub rpc: String,
     pub channel_id: Option<String>,
     pub zone_id: Option<[u8; 32]>,
@@ -80,7 +85,7 @@ impl Network {
         let json: Value = serde_json::from_str(text).with_context(|| format!("the network profile {source} isn't JSON"))?;
         let text_of = |value: &Value| value.as_str().map(str::trim).filter(|text| !text.is_empty()).map(str::to_owned);
         let name = text_of(&json["name"]).ok_or_else(|| anyhow!("the network profile {source} has no name"))?;
-        let lez_version = text_of(&json["lez_version"]).ok_or_else(|| anyhow!("the network profile {source} has no lez_version"))?;
+        let lez_version = text_of(&json["lez_version"]);
         let rpc = text_of(&json["rpc"]).ok_or_else(|| anyhow!("the network profile {source} has no rpc"))?;
         let zone_id = match text_of(&json["zone_id"]) {
             Some(zone) => Some(hex32(&zone).ok_or_else(|| anyhow!("zone_id in the network profile {source} isn't 64 hex characters"))?),
@@ -104,6 +109,18 @@ impl Network {
             token: text_of(&programs["token"]),
             retired_registries: programs["retired_registries"].as_array().into_iter().flatten().filter_map(text_of).collect(),
         })
+    }
+
+    /// The repo's profile called `name`, as built in.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn built_in(name: &str) -> Result<Self> {
+        let (_, text) = BUILT_IN.iter().find(|(known, _)| *known == name).ok_or_else(|| anyhow!("no built-in network called {name}"))?;
+        Self::parse(text, &format!("{name} (built in)"))
+    }
+
+    /// The LEZ version this profile is used with: its own, else this build's.
+    pub fn version(&self) -> String {
+        self.lez_version.clone().unwrap_or_else(build_version)
     }
 
     /// The profile `selected` names (a name or a `.json` path), else the default one, with
@@ -142,15 +159,14 @@ impl Network {
     /// Refuses a profile for another LEZ version than `build`: this `names` signs and builds
     /// transactions the way its own LEZ version does, and no other.
     pub fn check_version(&self, build: &str) -> Result<()> {
-        if version_entry(&self.lez_version).is_none() {
-            bail!("the network profile {} says LEZ {}, which networks/lez-versions.json doesn't know", self.source, self.lez_version);
+        let Some(version) = &self.lez_version else { return Ok(()) };
+        if version_entry(version).is_none() {
+            bail!("the network profile {} says LEZ {version}, which networks/lez-versions.json doesn't know", self.source);
         }
-        if self.lez_version != build {
+        if version != build {
             bail!(
-                "the network profile {} is for LEZ {}, and this names is built for LEZ {build}: use a names built for LEZ {}, or correct lez_version in the profile",
-                self.source,
-                self.lez_version,
-                self.lez_version
+                "the network profile {} is for LEZ {version}, and this names is built for LEZ {build}: use a names built for LEZ {version} (set build in networks/lez-versions.json, then scripts/networks.mjs write), or correct lez_version in the profile",
+                self.source
             );
         }
         Ok(())
@@ -158,7 +174,7 @@ impl Network {
 
     /// Whether this LEZ version's signatures cover the zone.
     pub fn signs_zone(&self) -> bool {
-        version_entry(&self.lez_version).is_some_and(|entry| entry["signs_zone"] == true)
+        version_entry(&self.version()).is_some_and(|entry| entry["signs_zone"] == true)
     }
 
     /// The zone to sign for on the sequencer at `rpc`, checked: the pinned one and the
@@ -264,14 +280,31 @@ mod tests {
     }
 
     #[test]
-    fn the_build_version_signs_the_zone_and_0_4_0_does_not() {
-        assert_eq!(build_version(), "0.4.1");
+    fn a_profile_names_its_version_or_takes_the_builds() {
         let mut network = Network::parse(BUILT_IN[2].1, "local").unwrap();
+        assert_eq!(network.lez_version, None);
+        assert_eq!(network.version(), build_version());
+        network.check_version(&build_version()).unwrap();
+        network.lez_version = Some("0.4.1".into());
         assert!(network.signs_zone());
-        network.lez_version = "0.4.0".into();
+        network.lez_version = Some("0.4.0".into());
         assert!(!network.signs_zone());
         let refused = network.check_version("0.4.1").unwrap_err().to_string();
         assert!(refused.contains("is for LEZ 0.4.0, and this names is built for LEZ 0.4.1"), "{refused}");
+        network.lez_version = Some("9.9.9".into());
+        assert!(network.check_version("0.4.1").unwrap_err().to_string().contains("doesn't know"));
+    }
+
+    #[test]
+    fn a_zone_is_checked_only_for_a_version_that_signs_it() {
+        let mut network = Network::parse(BUILT_IN[2].1, "local").unwrap();
+        network.zone_id = Some(A);
+        network.lez_version = Some("0.4.0".into());
+        // v0.4.0 signs no zone: nothing is asked, nothing is pinned.
+        assert_eq!(network.checked_zone("http://127.0.0.1:9").unwrap(), None);
+        network.lez_version = Some("0.4.1".into());
+        // Pinned and the sequencer can't be reached: the pin is used.
+        assert_eq!(network.checked_zone("http://127.0.0.1:9").unwrap(), Some(A));
     }
 
     #[test]

@@ -871,7 +871,7 @@ mod tests {
         hex(&Sha256::digest(bytes))
     }
 
-    /// Bytes from the compiled v8 borsh vectors in `vectors.json` (written by
+    /// Bytes from the compiled v8 borsh vectors in `vectors-0.4.0.json` (written by
     /// gateway/app-src/vectors from names_core; same inputs as lez-tx.test.mjs).
     #[test]
     fn cid_sites_are_listed_like_pages() {
@@ -892,7 +892,7 @@ mod tests {
 
     #[test]
     fn instructions_encode_as_core_does() {
-        let vectors: Value = serde_json::from_str(include_str!("../../../gateway/app-src/vectors/vectors.json")).expect("JSON");
+        let vectors: Value = serde_json::from_str(include_str!("../../../gateway/app-src/vectors/vectors-0.4.0.json")).expect("JSON");
         let expected = |name: &str| vectors["instructions"][name].as_str().expect("a vector").to_owned();
         let id = id();
         const NOW: u64 = 1_700_000_000_000;
@@ -1033,7 +1033,7 @@ mod tests {
     /// derives them.
     #[test]
     fn seeds_match_core() {
-        let vectors: Value = serde_json::from_str(include_str!("../../../gateway/app-src/vectors/vectors.json")).expect("JSON");
+        let vectors: Value = serde_json::from_str(include_str!("../../../gateway/app-src/vectors/vectors-0.4.0.json")).expect("JSON");
         let id = id();
         let hexed = |key: &str| vectors["seeds"][key].as_str().expect("a seed").to_owned();
         assert_eq!(hex(&name_seed(&id)), hexed("name"));

@@ -64,6 +64,7 @@ MODE=$(p 'd["mode_name"]'); DEPOSITS=$(p '",".join(str(x) for x in d["deposits"]
 PRICES=$(p '",".join(str(x) for row in d["prices"] for x in row)'); PREMIUM=$(p 'd["premium_start"]')
 REG_FUND=$(p 'd["raw_accounts"].get("registry_gas_fund",10000000)'); TREASURY_FUND=$(p 'd["raw_accounts"].get("treasury_init_fund",1000000)')
 CHANNEL=$(p 'd["network"].get("expected_channel_id","")')
+ZONE_PIN=$(p 'd["network"].get("expected_zone_id","")'); LEZ_VERSION=$(p 'd["network"].get("lez_version","")')
 rel() { case $1 in /*) echo "$1" ;; *) echo "$(cd "$(dirname "$PARAMS")" && pwd)/$1" ;; esac; }
 NAMES_CLI=${NAMES_CLI:-$(rel "$(p 'd["tooling"].get("names_cli","")')")}
 NFT_CLI=${NFT_CLI:-$(rel "$(p 'd["tooling"].get("nft_cli","")')")}
@@ -106,12 +107,22 @@ run() { # print, and send only with --send
 say "preflight: $NET at $RPC ($([ "$REHEARSAL" = True ] && echo rehearsal || echo LIVE)$([ $SEND = 1 ] && echo ', sending' || echo ', dry run: nothing is sent'))"
 rpc getLastBlockId >/dev/null || die "the sequencer at $RPC does not answer"
 info "height $(rpc getLastBlockId | $PY -c 'import json,sys; print(json.load(sys.stdin)["result"])')"
-if [ -n "$CHANNEL" ]; then
-  got=$(rpc getChannelId | $PY -c 'import json,sys; print(json.load(sys.stdin).get("result",""))' 2>/dev/null || true)
-  [ "$got" = "$CHANNEL" ] || die "channel id $got is not the expected $CHANNEL: wrong chain"
-elif [ "$REHEARSAL" != True ] && [ $SEND = 1 ]; then
+# The chain: its channel (pinned in params for a live send), its LEZ version (named, or told from
+# getZoneId) and its zone (pinned and served must agree). lib.py network-check, networks/*.json rules.
+if [ -z "$CHANNEL" ] && [ "$REHEARSAL" != True ] && [ $SEND = 1 ]; then
   die "[network].expected_channel_id is empty: fill it from the official chain before a live send"
 fi
+NETCHECK=$($LIB network-check "$RPC" "$CHANNEL" "$ZONE_PIN" "$LEZ_VERSION" 2>&1) || {
+  echo "$NETCHECK" | $PY -c 'import json,sys; [print("   network:", e) for e in json.load(sys.stdin)["errors"]]' 2>/dev/null || echo "$NETCHECK"
+  die "the chain at $RPC is not the one in $PARAMS"; }
+CHAIN_CHANNEL=$(echo "$NETCHECK" | $PY -c 'import json,sys; print(json.load(sys.stdin)["channel_id"] or "")')
+CHAIN_ZONE=$(echo "$NETCHECK" | $PY -c 'import json,sys; print(json.load(sys.stdin)["zone_id"] or "")')
+CHAIN_VERSION=$(echo "$NETCHECK" | $PY -c 'import json,sys; print(json.load(sys.stdin)["lez_version"] or "")')
+BUILD_VERSION=$($PY -c 'import json,sys; print(json.load(open(sys.argv[1]))["build"])' "$REPO/networks/lez-versions.json")
+info "LEZ $CHAIN_VERSION$([ -z "$LEZ_VERSION" ] && echo ' (told from the sequencer)'), channel $CHAIN_CHANNEL$([ -n "$CHAIN_ZONE" ] && echo ", zone $CHAIN_ZONE")"
+[ "$CHAIN_VERSION" = "$BUILD_VERSION" ] || die "the chain runs LEZ $CHAIN_VERSION, and the kit's tools are built for LEZ $BUILD_VERSION (networks/lez-versions.json build): rebuild names, lez-nft and the guests for $CHAIN_VERSION and re-pin the image ids"
+# The CLI signs for the zone checked here (it checks it again against the sequencer).
+[ -n "$CHAIN_ZONE" ] && export LOGOS_NAMES_ZONE_ID=$CHAIN_ZONE
 read -r NAMES_IMAGE NAMES_SHA _ < <("$IMAGEID" "$NAMES_ELF")
 read -r NFT_IMAGE NFT_SHA _ < <("$IMAGEID" "$NFT_ELF")
 info "registry guest $NAMES_ELF: image $NAMES_IMAGE sha256 $NAMES_SHA"
@@ -254,6 +265,10 @@ PY
     $LIB ids "$REG_HEADER" "$NFT_HEADER" | $PY -c 'import json,sys; d=json.load(sys.stdin); print("LNS_COLLECTION_ID="+d["lns_collection_id"]); print("LNS_SETTINGS_ACCOUNT="+d["registry_settings"]); print("LNS_NFT_CONFIG_ACCOUNT="+d["nft_config"])'
   } > "$out"
   chmod 644 "$out"; info "wrote $out"; sed 's/^/   /' "$out"
+  # The deployed chain as a network profile (networks/*.json format) for every client.
+  local profile; profile=$(dirname "$STATE")/network.json
+  $LIB write-profile "$profile" "$NET" "$RPC" "$CHAIN_VERSION" "$CHAIN_CHANNEL" "$CHAIN_ZONE" "$REG_HEADER" "$NFT_HEADER" >/dev/null
+  chmod 644 "$profile"; info "wrote $profile (copy to networks/<name>.json for the clients)"
 }
 
 for s in "${STEPS[@]}"; do

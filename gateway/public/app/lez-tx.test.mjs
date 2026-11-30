@@ -1,5 +1,6 @@
-// Pinned vectors from the LEZ v0.4.0 Rust sources, and vectors.json: bytes the compiled LEZ
-// v0.4.0 types, names_core v8 and lez_nft_core v3 made (../../app-src/vectors gen).
+// Pinned vectors from the LEZ v0.4.0 and v0.4.1 Rust sources, and vectors-<version>.json: bytes
+// the compiled LEZ types of each version, names_core v8 and lez_nft_core v3 made
+// (../../app-src/vectors gen). Signing is checked for every version of networks/lez-versions.json.
 // Run: node --test gateway/public/app/lez-tx.test.mjs
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -12,7 +13,8 @@ import {
   AUTHORITY_NONE,
   AUTHORITY_SIGNER,
   Authority,
-  KEYED_MESSAGE_PREFIX,
+  LEZ_BUILD_VERSION,
+  LEZ_VERSIONS,
   KEY_SEED_PREFIX,
   KEY_TYPE_SCHNORR,
   KeyType,
@@ -29,6 +31,8 @@ import {
   base58Decode,
   base58Encode,
   checkAccountSecret,
+  checkNetwork,
+  chooseZone,
   concat,
   encodeLeeTransaction,
   encodeMessage,
@@ -48,6 +52,8 @@ import {
   keyEvidence,
   keySeed,
   keyState,
+  lezPrefix,
+  lezVersion,
   maxFeeFor,
   messageHash,
   messageWithKeys,
@@ -67,6 +73,7 @@ import {
   signerActor,
   signingKey,
   signingKeyState,
+  signingNetwork,
   systemProgramId,
   toHex,
   transferInstruction,
@@ -77,7 +84,16 @@ import {
 } from "./lez-tx.js";
 import * as lns from "./lns-tx.js";
 
-const VECTORS = JSON.parse(readFileSync(new URL("../../app-src/vectors/vectors.json", import.meta.url)));
+const vectorsOf = (version) => JSON.parse(readFileSync(new URL(`../../app-src/vectors/vectors-${version}.json`, import.meta.url)));
+/** Every version's vectors, made by the Rust crates of that version. */
+const VECTORS_BY_VERSION = Object.fromEntries(Object.keys(LEZ_VERSIONS.versions).map((version) => [version, vectorsOf(version)]));
+/** What doesn't depend on the version (encodings, keys, v8): the 0.4.0 file; a test below
+ * checks every version's file says the same there. */
+const VECTORS = VECTORS_BY_VERSION["0.4.0"];
+/** The network each version's vectors were signed for. */
+const NETWORKS = Object.fromEntries(Object.entries(VECTORS_BY_VERSION).map(([version, v]) => [version, { lezVersion: version, zone: v.zone ?? null }]));
+const NET_040 = NETWORKS["0.4.0"];
+const NET_041 = NETWORKS["0.4.1"];
 
 // An independent SHA-256 (Node's), not the one bundled in lez-tx.js.
 const sha256 = (data) => new Uint8Array(createHash("sha256").update(data).digest());
@@ -94,7 +110,6 @@ const pad32 = (text) => {
 
 test("domain separation prefixes match the 32-byte zero-padded Rust constants", () => {
   assert.equal(toHex(MESSAGE_PREFIX), toHex(pad32("/LEE/v0.3/Message/Public/")));
-  assert.equal(toHex(KEYED_MESSAGE_PREFIX), toHex(pad32("/LEE/v0.3/KeyedMessage/Public/")));
   assert.equal(toHex(ACCOUNT_ID_PREFIX), toHex(pad32("/LEE/v0.3/AccountId/Public/")));
   assert.equal(toHex(ACCOUNT_ID_SCHNORR_PREFIX), toHex(pad32("/LEE/v0.3/AccountId/Public/Schn/")));
   assert.equal(toHex(KEY_SEED_PREFIX), toHex(pad32("/LEE/v0.3/KeySeed/")));
@@ -106,6 +121,94 @@ test("domain separation prefixes match the 32-byte zero-padded Rust constants", 
   assert.equal(Authority.None, 0);
   assert.equal(Authority.Signer, 1);
   assert.equal(KeyType.Schnorr, 0);
+});
+
+// ---------- the version table (networks/lez-versions.json) ----------
+
+test("each version's keyed prefix, and whether it signs the zone (v0.4.1, PR #1168)", () => {
+  assert.equal(toHex(lezPrefix("0.4.0", "keyed_message_public")), toHex(pad32("/LEE/v0.3/KeyedMessage/Public/")));
+  assert.equal(toHex(lezPrefix("0.4.1", "keyed_message_public")), toHex(pad32("/LEE/v0.4/KeyedMessage/Public/")));
+  assert.equal(toHex(lezPrefix("0.4.1", "keyed_message_privacy")), toHex(pad32("/LEE/v0.4/KeyedMessage/Privacy/")));
+  assert.equal(lezVersion("0.4.0").signs_zone, false);
+  assert.equal(lezVersion("v0.4.1").signs_zone, true);
+  assert.equal(lezVersion("0.4.1").zone_rpc, "getZoneId");
+  assert.throws(() => lezVersion("9.9.9"), /isn't in this signer's version table/);
+  assert.ok(LEZ_VERSIONS.versions[LEZ_BUILD_VERSION], "the build version has an entry");
+  const table = JSON.parse(readFileSync(new URL("../../../networks/lez-versions.json", import.meta.url)));
+  assert.deepEqual(LEZ_VERSIONS, table, "the bundle's table is networks/lez-versions.json: rebuild lez-tx.js");
+});
+
+test("every prefix but the signing ones is the same in every version (the constants rely on it)", () => {
+  const signing = new Set(["keyed_message_public", "keyed_message_privacy", "genesis_deposit"]);
+  const base = LEZ_VERSIONS.versions[LEZ_BUILD_VERSION].prefixes;
+  for (const [version, entry] of Object.entries(LEZ_VERSIONS.versions)) {
+    assert.deepEqual(Object.keys(entry.prefixes).sort(), Object.keys(base).sort(), version);
+    for (const [name, text] of Object.entries(entry.prefixes)) {
+      if (!signing.has(name)) assert.equal(text, base[name], `${version} ${name}: make the functions using it take the network`);
+    }
+  }
+});
+
+test("signing needs the network, and a zone-signing version needs its zone", () => {
+  const to = signerActor(fill(42), fill(0));
+  const message = { to, data: bytes(0), actors: [to], nonces: [{ accountId: fill(42), nonce: 1n }], fee: null };
+  assert.throws(() => messageWithKeys(message, []), /signing needs the network/);
+  assert.throws(() => signPublicTransaction(message, [fill(1)]), /signing needs the network/);
+  assert.throws(() => checkNetwork({ lezVersion: "0.4.1" }), /needs its 32-byte zone id/);
+  assert.throws(() => checkNetwork({ lezVersion: "0.4.1", zone: "12" }), /needs its 32-byte zone id/);
+  assert.equal(checkNetwork({ lezVersion: "0.4.0" }).zone, null);
+  assert.equal(toHex(checkNetwork({ lezVersion: "0.4.1", zone: "ab".repeat(32) }).zone), "ab".repeat(32));
+});
+
+test("chooseZone: a pin alone, the sequencer alone, both agreeing, both differing, neither", () => {
+  const [a, b] = ["a1".repeat(32), "B2".repeat(32)];
+  assert.equal(chooseZone(a, null), a);
+  assert.equal(chooseZone(null, b), b.toLowerCase());
+  assert.equal(chooseZone(a, a.toUpperCase()), a);
+  assert.throws(() => chooseZone(a, b, "http://seq"), /http:\/\/seq serves zone b2b2.*pin zone a1a1.*Nothing was signed/);
+  assert.throws(() => chooseZone(null, null, "http://seq"), /can't tell which zone http:\/\/seq is/);
+  assert.throws(() => chooseZone("12", null), /isn't a 32-byte zone id/);
+});
+
+test("signingNetwork: the profile's version and pin, checked against the sequencer; an unnamed version is asked", async () => {
+  const zone = "c3".repeat(32);
+  const stub = (answer) => async (url, options) => {
+    const { id, method } = JSON.parse(options.body);
+    assert.equal(method, "getZoneId");
+    if (answer === "down") throw new TypeError("fetch failed");
+    if (answer === "old") return Response.json({ jsonrpc: "2.0", id, error: { code: -32601, message: "Method not found" } });
+    return Response.json({ jsonrpc: "2.0", id, result: answer });
+  };
+  const saved = globalThis.fetch;
+  try {
+    let at = 0;
+    const url = () => `http://seq-${at++}.test`;
+    globalThis.fetch = stub(zone);
+    assert.deepEqual(await signingNetwork(url(), { lez_version: "0.4.1" }), { lezVersion: "0.4.1", zone });
+    assert.deepEqual(await signingNetwork(url(), { lez_version: "0.4.1", zone_id: zone }), { lezVersion: "0.4.1", zone });
+    await assert.rejects(signingNetwork(url(), { lez_version: "0.4.1", zone_id: "d4".repeat(32) }), /serves zone c3c3.*pin zone d4d4/);
+    assert.deepEqual(await signingNetwork(url(), { lez_version: "" }), { lezVersion: "0.4.1", zone });
+    globalThis.fetch = stub("old");
+    assert.deepEqual(await signingNetwork(url(), {}), { lezVersion: "0.4.0", zone: null });
+    assert.deepEqual(await signingNetwork(url(), { lez_version: "0.4.0" }), { lezVersion: "0.4.0", zone: null });
+    globalThis.fetch = stub("down");
+    await assert.rejects(signingNetwork(url(), {}), /can't tell which LEZ version/);
+    await assert.rejects(signingNetwork(url(), { lez_version: "0.4.1" }), /can't read the zone/);
+    assert.deepEqual(await signingNetwork(url(), { lez_version: "0.4.1", zone_id: zone }), { lezVersion: "0.4.1", zone });
+  } finally {
+    globalThis.fetch = saved;
+  }
+});
+
+test("every version's vectors agree on everything that isn't signed", () => {
+  const unsigned = ({ signed, pinnedWithKeys, lezVersion, zone, ...rest }) => rest;
+  for (const [version, v] of Object.entries(VECTORS_BY_VERSION)) {
+    assert.equal(v.lezVersion ?? "0.4.0", version);
+    assert.deepEqual(unsigned(v), unsigned(VECTORS), version);
+  }
+  assert.equal(NET_040.zone, null);
+  assert.match(NET_041.zone, /^[0-9a-f]{64}$/);
+  assert.notEqual(NET_041.zone, "00".repeat(32));
 });
 
 // ---------- message.rs (LEZ v0.4.0) ----------
@@ -136,21 +239,36 @@ test("message.rs message_with_keys_has_known_answers and order sensitivity", () 
   const key = (b) => signingKeyState(fill(b));
   // Known answers pinned in lez-v0.4.0/lee/state_machine/src/public_transaction/message.rs:168-178.
   assert.equal(
-    toHex(messageWithKeys(message, [key(7)])),
+    toHex(messageWithKeys(message, [key(7)], NET_040)),
     "ae983ec82822a8363e7fc615b34760e312acba3b319b34b6d58e96b4192b6ed7",
   );
   assert.equal(
-    toHex(messageWithKeys(message, [key(1), key(2), key(3)])),
+    toHex(messageWithKeys(message, [key(1), key(2), key(3)], NET_040)),
     "53a14d2f1445b1e1eb042d95a39d58268edf89efc90600be5eb8fa5aa9da37fc",
   );
   assert.equal(
-    toHex(hashWithKeys(messageHash(message), [key(7)])),
-    toHex(sha256(concat(KEYED_MESSAGE_PREFIX, messageHash(message), encodeSigningKeyState(key(7))))),
+    toHex(hashWithKeys(messageHash(message), [key(7)], NET_040)),
+    toHex(sha256(concat(pad32("/LEE/v0.3/KeyedMessage/Public/"), messageHash(message), encodeSigningKeyState(key(7))))),
   );
-  assert.notEqual(
-    toHex(messageWithKeys(message, [key(1), key(2), key(3)])),
-    toHex(messageWithKeys(message, [key(2), key(1), key(3)])),
+  // v0.4.1, zone 0: the answers pinned in lez-v0.4.1's message.rs (message_with_keys(&[0; 32], ..)).
+  const zero = { lezVersion: "0.4.1", zone: new Uint8Array(32) };
+  assert.equal(toHex(messageWithKeys(message, [key(7)], zero)), "17129c53b9df268ef9ca62845d71543b0b13ccec7c8443cadb86b2d87e25a19d");
+  assert.equal(
+    toHex(messageWithKeys(message, [key(1), key(2), key(3)], zero)),
+    "66ff4a6c2c393beac5f738ecb4e7bc24054c8af88eb79ac270979a4e2d8c7043",
   );
+  // v0.4.1: sha256(KEYED_PREFIX ‖ zone ‖ message hash ‖ next keys).
+  const zone = fromHex(NET_041.zone);
+  assert.equal(
+    toHex(hashWithKeys(messageHash(message), [key(7)], NET_041)),
+    toHex(sha256(concat(pad32("/LEE/v0.4/KeyedMessage/Public/"), zone, messageHash(message), encodeSigningKeyState(key(7))))),
+  );
+  for (const network of [NET_040, NET_041]) {
+    assert.notEqual(
+      toHex(messageWithKeys(message, [key(1), key(2), key(3)], network)),
+      toHex(messageWithKeys(message, [key(2), key(1), key(3)], network)),
+    );
+  }
 });
 
 test("encodeMessage sorts, merges actor authority (Signer wins), puts nonces before fee, and encodes v0.4.0 evidence", () => {
@@ -228,7 +346,7 @@ test("one account can't carry two nonces, and only its signers can sign", () => 
   const nonces = [{ accountId: fill(1), nonce: 0n }, { accountId: fill(1), nonce: 1n }];
   assert.throws(() => encodeMessage({ to, data: bytes(), actors: [], nonces }), /one nonce/);
   const message = { to, data: bytes(), actors: [], nonces: [{ accountId: fill(9), nonce: 0n }] };
-  assert.throws(() => signPublicTransaction(message, [fill(1)]), /signing keys/);
+  assert.throws(() => signPublicTransaction(message, [fill(1)], NET_041), /signing keys/);
 });
 
 // ---------- account.rs / signing_keys.rs / schnorr.rs / transaction.rs (v0.4.0) ----------
@@ -412,9 +530,9 @@ test("witness_set.rs sign_orders_entries_by_account_and_signs_with_every_next_ke
   ].sort((a, b) => toHex(a.accountId).localeCompare(toHex(b.accountId)));
 
   // Pass signers in reverse order to verify canonical ascending AccountId ordering.
-  const witnesses = witnessSetFor(message, [secret2, secret1], new Uint8Array(32));
+  const witnesses = witnessSetFor(message, [secret2, secret1], NET_041, new Uint8Array(32));
   assert.equal(witnesses.length, 2);
-  const keyedHash = messageWithKeys(message, expected.map((e) => e.next));
+  const keyedHash = messageWithKeys(message, expected.map((e) => e.next), NET_041);
 
   witnesses.forEach((entry, i) => {
     const exp = expected[i];
@@ -440,7 +558,7 @@ test("a signed transaction at nonce 0 prefixes auth_data with the 33-byte initia
   const secret = fill(1);
   const from = publicAccountId(secret);
   const message = transferMessage({ from, to: fill(9), nonce: 0n, amount: 1337n });
-  const signed = signPublicTransaction(message, [secret], new Uint8Array(32));
+  const signed = signPublicTransaction(message, [secret], NET_041, new Uint8Array(32));
   assert.equal(toHex(signed.txBytes), toHex(encodePublicTransaction(signed.messageBytes, signed.witnesses)));
   // PublicTransaction::hash = sha256(borsh(tx)), without the LeeTransaction tag.
   assert.equal(signed.hash, toHex(sha256(signed.txBytes)));
@@ -455,7 +573,7 @@ test("a signed transaction at nonce 0 prefixes auth_data with the 33-byte initia
   assert.equal(entry.authData.length, 129);
   assert.equal(toHex(entry.authData.subarray(0, 33)), toHex(initialKeyBytes(secret)));
   assert.equal(toHex(encodeSigningKeyState(entry.next)), toHex(encodeSigningKeyState(keyState(secret, 1n))));
-  assert.equal(toHex(signed.messageWithKeys), toHex(messageWithKeys(message, [entry.next])));
+  assert.equal(toHex(signed.messageWithKeys), toHex(messageWithKeys(message, [entry.next], NET_041)));
   assert.ok(verifyWitnessEntry(null, from, signed.messageWithKeys, entry.authData));
   assert.equal(verifyWitnessEntry(null, fill(9), signed.messageWithKeys, entry.authData), false);
   // Wire lengths at nonce 0: 416 (msg) + 4 (count) + 4 (vec len) + 129 (auth) + 33 (next) = 586; +1 tag = 587.
@@ -476,7 +594,7 @@ test("transferMessage: the sender pays, and the wallet's fee cap", () => {
   assert.equal(toHex(message.fee.payer), toHex(from));
   assert.equal(message.fee.maxFee, 6_464_000n);
   assert.equal(maxFeeFor(2_000_000n), 134_400_000n); // DEFAULT_MAX_FEE
-  const signed = signTransfer({ secret: fill(1), to, nonce: 3n, amount: 1000n, gasLimit: 1000n });
+  const signed = signTransfer({ secret: fill(1), to, nonce: 3n, amount: 1000n, gasLimit: 1000n, network: NET_041 });
   // v0.4.0 at nonce > 0:
   //   msg = (4 + 2*65) + (4 + 32) + 4 + 4 + 64 + (4 + 49) + (4 + 48) + (1 + 32 + 8 + 8 + 16) + 4 = 416
   //   witness_set = 4 + (4 + 96 + 33) = 137 -> txBytes = 553, wire = 554
@@ -810,7 +928,7 @@ test("a claim's leaf and proof check the way claim_holds does", () => {
   assert.notEqual(walk(claims.leaves[2], claims.proof3), claims.root);
 });
 
-// ---------- vectors.json: bytes the real LEZ v0.4.0 Rust types made (../../app-src/vectors gen) ----------
+// ---------- vectors-<version>.json: bytes the real LEZ Rust types made (../../app-src/vectors gen) ----------
 
 const ALICE_SECRET = fill(1);
 const BOB_SECRET = fill(2);
@@ -851,8 +969,16 @@ test("vectors: the pinned message and its keyed hashes", () => {
   assert.equal(toHex(encodeMessage(message)), VECTORS.pinned.bytes);
   assert.equal(toHex(messageHash(message)), VECTORS.pinned.hash);
   const key = (b) => signingKeyState(fill(b));
-  assert.equal(toHex(messageWithKeys(message, [key(7)])), VECTORS.pinnedWithKeys.seven);
-  assert.equal(toHex(messageWithKeys(message, [key(1), key(2), key(3)])), VECTORS.pinnedWithKeys.oneTwoThree);
+  for (const [version, v] of Object.entries(VECTORS_BY_VERSION)) {
+    // At zone 0 (v0.4.1) or no zone (v0.4.0): the answers upstream pins.
+    const plain = { lezVersion: version, zone: new Uint8Array(32) };
+    assert.equal(toHex(messageWithKeys(message, [key(7)], plain)), v.pinnedWithKeys.seven, version);
+    assert.equal(toHex(messageWithKeys(message, [key(1), key(2), key(3)], plain)), v.pinnedWithKeys.oneTwoThree, version);
+    if (v.pinnedWithKeys.zoneSeven) {
+      assert.equal(toHex(messageWithKeys(message, [key(7)], NETWORKS[version])), v.pinnedWithKeys.zoneSeven, version);
+      assert.equal(toHex(messageWithKeys(message, [key(1), key(2), key(3)], NETWORKS[version])), v.pinnedWithKeys.zoneOneTwoThree, version);
+    }
+  }
 });
 
 test("vectors: sorting, merged duplicates, nonces before the fee, and both kinds of evidence", () => {
@@ -907,8 +1033,10 @@ test("vectors: transactions Rust signed verify here, and ours match them but for
     ["transferFirst", vTransfer(0n), [[ALICE_SECRET, 0n]]],
     ["twoSigners", twoSigners, [[BOB_SECRET, 0n], [ALICE_SECRET, 1n]]],
   ];
-  for (const [name, message, signers] of cases) {
-    const rust = VECTORS.signed[name];
+  for (const [version, v] of Object.entries(VECTORS_BY_VERSION)) for (const [name0, message, signers] of cases) {
+    const network = NETWORKS[version];
+    const name = `${version} ${name0}`;
+    const rust = v.signed[name0];
     const rustTx = fromHex(rust.tx);
     const messageBytes = encodeMessage(message);
     assert.equal(toHex(rustTx.subarray(0, messageBytes.length)), toHex(messageBytes), `${name}: message`);
@@ -922,14 +1050,14 @@ test("vectors: transactions Rust signed verify here, and ours match them but for
     const next = sorted.map(({ secret, nonce }) => toHex(encodeSigningKeyState(keyState(secret, nonce + 1n))));
     assert.deepEqual(entries.map((e) => toHex(e.next)), next, `${name}: next keys`);
     assert.deepEqual(rust.next, next, `${name}: next keys (Rust)`);
-    const keyed = messageWithKeys(message, sorted.map(({ secret, nonce }) => keyState(secret, nonce + 1n)));
+    const keyed = messageWithKeys(message, sorted.map(({ secret, nonce }) => keyState(secret, nonce + 1n)), network);
     assert.equal(toHex(keyed), rust.messageWithKeys, `${name}: message_with_keys`);
     sorted.forEach(({ secret, nonce, id }, i) => {
       const stored = nonce === 0n ? null : keyState(secret, nonce);
       assert.ok(verifyWitnessEntry(stored, id, keyed, entries[i].authData), `${name}: Rust signature ${i} verifies`);
     });
     // Ours: same bytes everywhere but the signatures.
-    const ours = signPublicTransaction(message, signers.map(([secret]) => secret));
+    const ours = signPublicTransaction(message, signers.map(([secret]) => secret), network);
     assert.equal(ours.txBytes.length, rustTx.length, `${name}: length`);
     assert.equal(toHex(ours.messageWithKeys), rust.messageWithKeys, `${name}: our keyed hash`);
     const ourEntries = readWitnessSet(ours.txBytes, messageBytes.length);

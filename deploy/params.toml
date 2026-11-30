@@ -63,6 +63,19 @@ rpc_url = "PLACEHOLDER: official LEZ v0.4 testnet sequencer URL"
 # channel ID (prevents deploying to the wrong chain by mistake).
 expected_channel_id = ""
 
+# The LEZ version the chain runs, as networks/lez-versions.json names it ("0.4.0", "0.4.1"...).
+# Empty until Logos publishes it: deploy.sh then tells it from the sequencer (one that answers
+# getZoneId signs zones, the table's newest such version; one that has no such method, the
+# newest without). The names CLI and lez-nft used must be built for that version (the table's
+# `build`), and the image ids in expected-image-ids.txt are per LEZ version: re-pin them for
+# the target chain's version before a live send (RUNBOOK section 1).
+lez_version = ""
+
+# Optional 64-hex zone id (from sequencer `getZoneId`, LEZ v0.4.1 on: every signature covers
+# it). If non-empty, deploy.sh refuses unless the sequencer reports this zone, and the CLI is
+# pinned to it (LOGOS_NAMES_ZONE_ID). Empty: the sequencer's zone is used and recorded.
+expected_zone_id = ""
+
 # -----------------------------------------------------------------------------
 # Guest binaries & expected image IDs
 # -----------------------------------------------------------------------------

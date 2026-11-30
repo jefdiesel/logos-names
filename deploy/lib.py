@@ -829,6 +829,14 @@ def validate_params(params: dict[str, Any], repo_dir: Path, *, dry_run: bool) ->
             (warnings if dry_run else errors).append("[network].rpc_url is a placeholder (fill it on Monday)")
         if re.match(r"^https?://(127\.0\.0\.1|localhost|\[::1\])", rpc_url or "x"):
             errors.append("a live params file points at a loopback RPC: use a rehearsal file (rehearsal = true) for local chains")
+    net = params.get("network", {})
+    for key in ("expected_channel_id", "expected_zone_id"):
+        value = str(net.get(key, "")).strip().lower()
+        if value and not HEX64.match(value):
+            errors.append(f"[network].{key} must be empty or 64 hex characters")
+    version = str(net.get("lez_version", "")).strip()
+    if version and version not in lez_versions()["versions"]:
+        errors.append(f"[network].lez_version {version} is not in networks/lez-versions.json")
     upgrade_dir = str(params.get("keys", {}).get("upgrade_wallet_dir", "")).strip()
     if not rehearsal and (not upgrade_dir or "PLACEHOLDER" in upgrade_dir):
         (warnings if dry_run else errors).append("[keys].upgrade_wallet_dir is a placeholder (the folder that will hold the header keys)")
@@ -1203,6 +1211,154 @@ def cmd_verify_nft_link(args: list[str]) -> int:
     return 0 if not errors else 1
 
 
+# ---------------------------------------------------------------------------
+# The network: LEZ version table and zone (networks/lez-versions.json, networks/*.json)
+# ---------------------------------------------------------------------------
+
+VERSIONS_FILE = Path(__file__).resolve().parent.parent / "networks" / "lez-versions.json"
+HEX64 = re.compile(r"^[0-9a-f]{64}$")
+
+
+def lez_versions() -> dict:
+    return json.loads(VERSIONS_FILE.read_text())
+
+
+def newest_version(signs_zone: bool) -> str | None:
+    found = [v for v, e in lez_versions()["versions"].items() if bool(e.get("signs_zone")) == signs_zone]
+    return sorted(found, key=lambda v: [int(x) for x in v.split(".")])[-1] if found else None
+
+
+def choose_zone(pinned: str | None, from_rpc: str | None, rpc_url: str) -> str:
+    """The zone to sign for: the pinned one and the sequencer's must agree; one is enough."""
+    pin = (pinned or "").strip().lower() or None
+    seen = (from_rpc or "").strip().lower() or None
+    if pin and seen and pin != seen:
+        raise ValueError(f"the sequencer at {rpc_url} serves zone {seen}, but [network].expected_zone_id is {pin}: wrong chain")
+    if pin or seen:
+        return pin or seen
+    raise ValueError(f"can't tell which zone {rpc_url} is: it doesn't answer getZoneId and no zone is pinned")
+
+
+def rpc_try(rpc_url: str, method: str, params: Any = None) -> tuple[Any, dict | None]:
+    """(result, None), or (None, the JSON-RPC error); a transport failure raises."""
+    payload = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": [] if params is None else params}).encode()
+    req = urllib.request.Request(rpc_url, data=payload, headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        try:
+            body = json.loads(exc.read().decode("utf-8"))
+        except Exception:
+            raise RuntimeError(f"RPC {method} to {rpc_url} failed: {exc}") from exc
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"RPC {method} to {rpc_url} failed: {exc}") from exc
+    return body.get("result"), body.get("error")
+
+
+def network_check(rpc_url: str, expected_channel: str, expected_zone: str, lez_version: str, probe=rpc_try) -> dict:
+    """What chain `rpc_url` is, checked against the params: its channel, its LEZ version (named,
+    or told from whether it answers getZoneId), and its zone (pinned and served must agree)."""
+    table = lez_versions()["versions"]
+    errors: list[str] = []
+    channel, _ = probe(rpc_url, "getChannelId", {})
+    channel = str(channel or "").lower()
+    if expected_channel and channel != expected_channel.lower():
+        errors.append(f"channel_id mismatch: sequencer={channel}, expected={expected_channel}")
+    if lez_version and lez_version not in table:
+        errors.append(f"[network].lez_version {lez_version} is not in networks/lez-versions.json")
+        return {"ok": False, "channel_id": channel, "zone_id": None, "lez_version": lez_version, "errors": errors}
+    zone_rpc = table[lez_version]["zone_rpc"] if lez_version else table[newest_version(True)]["zone_rpc"]
+    zone, error = (None, None) if lez_version and not table[lez_version]["signs_zone"] else probe(rpc_url, zone_rpc)
+    version = lez_version
+    if not version:
+        if zone:
+            version = newest_version(True)
+        elif error and error.get("code") == -32601:
+            version = newest_version(False)
+        else:
+            errors.append(f"can't tell which LEZ version {rpc_url} runs ({error}); set [network].lez_version")
+    zone_id = None
+    if version and table[version]["signs_zone"]:
+        try:
+            zone_id = choose_zone(expected_zone, zone, rpc_url)
+        except ValueError as exc:
+            errors.append(str(exc))
+    elif expected_zone:
+        errors.append(f"[network].expected_zone_id is set, but LEZ {version} signs no zone")
+    return {"ok": not errors, "channel_id": channel, "zone_id": zone_id, "lez_version": version, "errors": errors}
+
+
+def cmd_network_check(args: list[str]) -> int:
+    rpc_url = args[0]
+    channel, zone, version = (args[1:4] + ["", "", ""])[:3]
+    out = network_check(rpc_url, channel.strip(), zone.strip(), version.strip())
+    print(json.dumps({"rpc_url": rpc_url, **out}, indent=2))
+    return 0 if out["ok"] else 1
+
+
+def network_profile(name: str, rpc_url: str, lez_version: str, channel: str, zone: str, registry: str, nft: str) -> dict:
+    """A profile in the networks/*.json format, for every client of the deployed chain."""
+    return {
+        "name": name,
+        "about": "Written by deploy/deploy.sh after the deploy: copy it to networks/<name>.json (and run node scripts/networks.mjs write).",
+        "lez_version": lez_version,
+        "rpc": rpc_url,
+        "channel_id": channel,
+        "zone_id": zone,
+        "programs": {"registry": registry, "nft": nft, "board": "", "token": "", "retired_registries": []},
+    }
+
+
+def cmd_write_profile(args: list[str]) -> int:
+    out, name, rpc_url, version, channel, zone, registry, nft = args[:8]
+    Path(out).write_text(json.dumps(network_profile(name, rpc_url, version, channel, zone, registry, nft), indent=2) + "\n")
+    print(out)
+    return 0
+
+
+def network_selftest() -> list[str]:
+    """The zone and version rules, offline (a stub sequencer)."""
+    bad: list[str] = []
+    a, b = "a1" * 32, "b2" * 32
+
+    def expect(name: str, ok: bool) -> None:
+        if not ok:
+            bad.append(name)
+
+    expect("a pin alone", choose_zone(a, None, "r") == a)
+    expect("the sequencer alone", choose_zone(None, b, "r") == b)
+    expect("both agreeing", choose_zone(a, a.upper(), "r") == a)
+    for name, pin, seen in [("both differing", a, b), ("neither", None, None)]:
+        try:
+            choose_zone(pin, seen, "r")
+            bad.append(name)
+        except ValueError:
+            pass
+
+    def stub(zone: str | None, channel: str = "c3" * 32):
+        def probe(_url, method, _params=None):
+            if method == "getChannelId":
+                return channel, None
+            if zone is None:
+                return None, {"code": -32601, "message": "Method not found"}
+            return zone, None
+        return probe
+
+    r = network_check("r", "", "", "", probe=stub(b))
+    expect("unnamed version + getZoneId = newest zone-signing version", r["ok"] and r["lez_version"] == newest_version(True) and r["zone_id"] == b)
+    r = network_check("r", "", "", "", probe=stub(None))
+    expect("unnamed version + no getZoneId = newest version without", r["ok"] and r["lez_version"] == newest_version(False) and r["zone_id"] is None)
+    expect("pinned zone the sequencer contradicts", not network_check("r", "", a, "0.4.1", probe=stub(b))["ok"])
+    expect("pinned zone the sequencer agrees with", network_check("r", "", b, "0.4.1", probe=stub(b))["ok"])
+    expect("a channel mismatch", not network_check("r", "d4" * 32, "", "", probe=stub(b))["ok"])
+    expect("a zone pinned on a version without zones", not network_check("r", "", a, "0.4.0", probe=stub(None))["ok"])
+    expect("an unknown version", not network_check("r", "", "", "9.9.9", probe=stub(b))["ok"])
+    p = network_profile("x", "http://h", "0.4.1", "c3" * 32, b, "R", "N")
+    expect("the written profile has the networks/*.json fields", set(p) >= {"name", "lez_version", "rpc", "channel_id", "zone_id", "programs"})
+    return bad
+
+
 def cmd_rpc_probe(args: list[str]) -> int:
     rpc_url = args[0]
     expected_channel = args[1].strip().lower() if len(args) > 1 else ""
@@ -1467,6 +1623,14 @@ def main() -> int:
         return cmd_inspect_record(rest)
     if cmd == "id-info":
         return cmd_id_info(rest)
+    if cmd == "network-check":
+        return cmd_network_check(rest)
+    if cmd == "write-profile":
+        return cmd_write_profile(rest)
+    if cmd == "network-selftest":
+        bad = network_selftest()
+        print(json.dumps({"ok": not bad, "failed": bad}))
+        return 0 if not bad else 1
     if cmd == "rpc-probe":
         return cmd_rpc_probe(rest)
     if cmd == "balance":

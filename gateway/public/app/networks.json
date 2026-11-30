@@ -1,11 +1,11 @@
 {
-  "lez_build": "0.4.1",
+  "lez_build": "0.4.0",
   "default": "lez-testnet",
   "networks": [
     {
       "name": "lez-testnet",
-      "about": "The public LEZ testnet. The registry, board and retired ids are today's (registry v5 on the 0.3-era testnet) until the v0.4.1 deploy: then replace programs.registry and programs.nft with deploy/state/network.json, and fill channel_id and zone_id from the chain (getChannelId, getZoneId).",
-      "lez_version": "0.4.1",
+      "about": "The public LEZ testnet. Its LEZ version, channel, zone and the new program ids stay empty until Logos publishes the chain; the deploy writes them (deploy/state/network.json). Empty lez_version: clients ask the sequencer (getZoneId answered = a zone-signing version). The registry, board and retired ids are today's (registry v5 on the 0.3-era testnet) until that deploy.",
+      "lez_version": "",
       "rpc": "https://testnet.lez.logos.co",
       "channel_id": "",
       "zone_id": "",
@@ -31,7 +31,7 @@
     {
       "name": "names-test",
       "about": "The Names test chain behind lez.buggers.online (test names only). Values moved unchanged from the web app; check the chain before relying on it.",
-      "lez_version": "0.4.1",
+      "lez_version": "",
       "rpc": "https://lez.buggers.online",
       "channel_id": "",
       "zone_id": "",
@@ -50,7 +50,7 @@
     {
       "name": "local",
       "about": "A chain on this machine, as deploy/rehearse.sh boots it. No zone is pinned: it is read from the sequencer (getZoneId).",
-      "lez_version": "0.4.1",
+      "lez_version": "",
       "rpc": "http://127.0.0.1:3940",
       "channel_id": "",
       "zone_id": "",

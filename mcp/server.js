@@ -9,6 +9,7 @@
 //
 // The gateway publishes it bundled into one file as /mcp.js (scripts/publish-cli.sh).
 
+import { readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import {
   isValidName,
@@ -19,8 +20,13 @@ import {
 } from "../resolver/names.js";
 
 /** The public LEZ testnet's sequencer, reached directly; the CLI defaults to it too. */
-const DEFAULT_RPC = "https://testnet.lez.logos.co";
-const DEFAULT_PROGRAM = "38jEfVV1RCyMzu1FGbYcCn5FqxCxKyY58VgzjruAh2gq";
+// The network profile (networks/<name>.json): LOGOS_NAMES_NETWORK names one (or a .json path),
+// else networks/index.json's default. LEZ_RPC_URL and NAMES_PROGRAM still override.
+const NETWORKS_DIR = new URL("../networks/", import.meta.url);
+const NETWORK_NAME = process.env.LOGOS_NAMES_NETWORK || JSON.parse(readFileSync(new URL("index.json", NETWORKS_DIR), "utf8")).default;
+const PROFILE = JSON.parse(readFileSync(NETWORK_NAME.endsWith(".json") ? NETWORK_NAME : new URL(`${NETWORK_NAME}.json`, NETWORKS_DIR), "utf8"));
+const DEFAULT_RPC = PROFILE.rpc;
+const DEFAULT_PROGRAM = PROFILE.programs?.registry ?? "";
 const rpcUrl = process.env.LEZ_RPC_URL || DEFAULT_RPC;
 const program = process.env.NAMES_PROGRAM || DEFAULT_PROGRAM;
 const VERSION = "0.2.0";

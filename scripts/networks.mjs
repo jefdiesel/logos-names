@@ -3,13 +3,16 @@
 // are the one place a chain or a LEZ version is named. This keeps every other copy in step.
 //
 //   node scripts/networks.mjs check   fails (exit 1) on anything out of step, says what and where
+//   node scripts/networks.mjs use V   builds against LEZ V from now on: sets the table's `build`
+//                                     to V, then does `write` (then run `cargo update -w`)
 //   node scripts/networks.mjs write   rewrites the copies: the web app's networks.json and every
 //                                     LEZ git tag in the Cargo manifests and CI (then run
 //                                     `cargo update -w` in each workspace whose tag moved)
 //
 // What it checks: each profile's fields; that every `logos-execution-zone.git` tag in a tracked
 // Cargo.toml and the wallet-e2e LEZ_TAG are the table's build tag; that gateway/public/app/
-// networks.json is the profiles; and that the signer bundle's two copies are the same bytes.
+// networks.json is the profiles; that the Basecamp module's network.json is the default profile;
+// and that the signer bundle's two copies are the same bytes.
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -31,7 +34,8 @@ export function profileProblems(profile, file) {
   const problems = [];
   const where = (what) => problems.push(`${file}: ${what}`);
   if (file !== `${profile.name}.json`) where(`name "${profile.name}" is not the file's name`);
-  if (!VERSIONS.versions[profile.lez_version]) where(`lez_version "${profile.lez_version}" is not in networks/lez-versions.json`);
+  // Empty: not published yet; clients then ask the sequencer which version it runs.
+  if ((profile.lez_version ?? "") !== "" && !VERSIONS.versions[profile.lez_version]) where(`lez_version "${profile.lez_version}" is not in networks/lez-versions.json`);
   if (!/^https?:\/\/\S+$/.test(profile.rpc ?? "")) where(`rpc "${profile.rpc}" is not an http(s) URL`);
   for (const key of ["channel_id", "zone_id"]) {
     const value = profile[key] ?? "";
@@ -71,17 +75,23 @@ function tagProblems() {
   return problems;
 }
 
+/** The Basecamp module's built-in profile: the default one (its build sees only its folder). */
+const MODULE_PROFILE = "basecamp-module/rust-lib/network.json";
+const defaultProfileText = () => read(`networks/${INDEX.default}.json`);
+
 function check() {
   const problems = profiles().flatMap(({ profile, file }) => profileProblems(profile, file));
   if (!INDEX.networks.includes(INDEX.default)) problems.push(`networks/index.json: default "${INDEX.default}" is not listed`);
   problems.push(...tagProblems());
   if (read("gateway/public/app/networks.json") !== webNetworks()) problems.push("gateway/public/app/networks.json is not the profiles: run `node scripts/networks.mjs write`");
+  if (read(MODULE_PROFILE) !== defaultProfileText()) problems.push(`${MODULE_PROFILE} is not networks/${INDEX.default}.json: run \`node scripts/networks.mjs write\``);
   if (read("gateway/public/app/lez-tx.js") !== read("gateway/public/signer/lez-tx.js")) problems.push("gateway/public/signer/lez-tx.js differs from gateway/public/app/lez-tx.js: copy the bundle");
   return problems;
 }
 
 function write() {
   writeFileSync(join(ROOT, "gateway/public/app/networks.json"), webNetworks());
+  writeFileSync(join(ROOT, MODULE_PROFILE), defaultProfileText());
   const want = BUILD_TAG();
   for (const file of tracked("*Cargo.toml")) {
     const text = read(file);
@@ -94,7 +104,17 @@ function write() {
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const command = process.argv[2];
-  if (command === "write") {
+  if (command === "use") {
+    const version = process.argv[3];
+    if (!VERSIONS.versions[version]) {
+      console.error(`LEZ ${version} has no entry in networks/lez-versions.json: add one first`);
+      process.exit(1);
+    }
+    VERSIONS.build = version;
+    writeFileSync(join(ROOT, "networks/lez-versions.json"), `${JSON.stringify(VERSIONS, null, 2)}\n`);
+    write();
+    console.log(`build = ${version}. Now re-resolve the lockfiles: cargo update -w in the repo root, wallet-tokens, tools/engine-test and gateway/app-src/vectors (the last two need lez-nft next to the repo on the same LEZ tag), rebuild the lez-tx.js bundle (gateway/app-src/lez-tx.js header), and re-pin deploy/expected-image-ids.txt for the new version.`);
+  } else if (command === "write") {
     write();
   } else if (command === "check") {
     const problems = check();
@@ -102,7 +122,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     if (problems.length) process.exit(1);
     console.log(`networks: ${INDEX.networks.length} profiles, LEZ build ${VERSIONS.build} (${BUILD_TAG()}) everywhere`);
   } else {
-    console.error("usage: node scripts/networks.mjs check|write");
+    console.error("usage: node scripts/networks.mjs check|write|use <version>");
     process.exit(2);
   }
 }

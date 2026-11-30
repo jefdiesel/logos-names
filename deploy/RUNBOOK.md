@@ -15,6 +15,7 @@ the locked-name shards were built, section 4).
 |---|---|
 | Official LEZ v0.4 testnet RPC URL, when Logos publishes it | `params.toml` `[network].rpc_url` |
 | Its channel id (`getChannelId` on that RPC) | `params.toml` `[network].expected_channel_id` |
+| Its LEZ version, once Logos says it (empty: told from the sequencer) and, from v0.4.1, its zone id (`getZoneId`) | `[network].lez_version`, `[network].expected_zone_id` |
 | The upgrade-key wallet folder (new, mode 700; password kept apart) | `[keys].upgrade_wallet_dir` and `LEE_WALLET_HOME_DIR` |
 | Deployer payer, admin, treasury, NFT admin (`Public/…` ids) | `[accounts]` `deployer_payer`, `admin`, `treasury`, `nft_admin` |
 | Owners of the held names `jef`, `logos`, `web`, `android` | `[[held_names]].owner` (empty = stays with the admin) |
@@ -24,8 +25,16 @@ the locked-name shards were built, section 4).
 
 **Before Monday, still open** (details in section 1):
 
-1. **Reproducible image ids: done.** Pinned in `deploy/expected-image-ids.txt` from GitHub
-   Actions run 46193549757 (two Docker builds, identical ids and ELF sha256). Left: put that
+1. **Reproducible image ids: pinned for LEZ v0.4.0 only.** `deploy/expected-image-ids.txt` is
+   from GitHub Actions run 46193549757 (two Docker builds, identical ids and ELF sha256), built
+   against LEZ v0.4.0. **Image ids are per LEZ version and are re-pinned at deploy time, once the
+   target chain's version is known.** Every LEZ tag bump changes them even when our code does
+   not: the ELF embeds the cargo checkout path with the LEZ commit, and crate hashes change
+   symbol names (so the loaded ELF header's `e_shoff`) and data layout. Measured for v0.4.1
+   (run 46481502197, both builds equal): registry `645cfb15…b10dc`, NFT `a8980e21…31e8e8`; every
+   symbol matched the v0.4.0 build by name and size once crate hashes are removed. Those v0.4.1
+   ids are NOT pinned: if the official chain runs v0.4.1, `node scripts/networks.mjs use 0.4.1`,
+   rebuild, re-run the repro workflow, and Jef confirms `image_ids` for the new file. Left: put that
    run's two ELFs (artifact `lns-guests-a`) on the Mini and point `[artifacts]` at them
    (section 1.1).
 2. **r0vm 3.1.0 on the Mini, behind the guard** (Jef runs it; section 1.4). Every `names` call
@@ -148,8 +157,12 @@ shards (section 4).
 
 ## 2. Monday, in order
 
-1. Get the official endpoint and its channel id (`getChannelId`). Fill `[network].rpc_url`
-   and `expected_channel_id` in `deploy/params.toml`.
+1. Get the official endpoint, its channel id (`getChannelId`), its LEZ version and (v0.4.1 on)
+   its zone id (`getZoneId`). Fill `[network].rpc_url`, `expected_channel_id`, `lez_version`
+   and `expected_zone_id` in `deploy/params.toml`. `deploy.sh` refuses a chain whose channel,
+   version or zone is not these, and a chain whose LEZ version is not the kit's build
+   (`networks/lez-versions.json` `build`): switch with `node scripts/networks.mjs use <version>`,
+   rebuild `names`, `lez-nft` and the guests, re-pin the image ids (section 1).
 2. Make the deployer wallet (a new folder, e.g. `$LNS_DEPLOY_DIR/wallet`,
    mode 700) and its payer account:
    ```
@@ -191,14 +204,19 @@ shards (section 4).
 ## 3. Where each client's program id goes
 
 From `deploy/state/deployed-ids.env`: `LNS_REGISTRY_PROGRAM_ID`, `LNS_NFT_PROGRAM_ID`,
-`LEZ_RPC_URL`. The NFT program id is read from the registry's settings by the CLI, the module
+`LEZ_RPC_URL`. `deploy.sh` also writes `deploy/state/network.json`: the deployed chain as a
+network profile (rpc, LEZ version, channel, zone, registry, NFT program). In this repo that is
+the whole switch: copy it over `networks/lez-testnet.json` (keep its `web` and `retired_registries`
+entries), then `node scripts/networks.mjs write` (web app `networks.json`, the module's
+`network.json`) and commit; the CLI and module read the profile, nothing else to edit here
+(AGENTS.md). The other repos in the table below still carry their own copies. The NFT program id is read from the registry's settings by the CLI, the module
 and the web app; only the deploy needs it.
 
 | Client | File and symbol (registry id unless noted) |
 |---|---|
-| names CLI | `cli/src/main.rs` `DEFAULT_PROGRAM` (and the default RPC beside it); or `--program` / `LOGOS_NAMES_PROGRAM` |
-| Names Wallet (Basecamp module) | `basecamp-module/rust-lib/src/lib.rs` `DEFAULT_REGISTRY`; test fixtures in `zones.rs` `REGISTRY` and `cli.rs`; then bump `MODULE_VERSION`, `metadata.json` and `neededModule` in `basecamp/qml/Main.qml` together |
-| Web app | `gateway/public/app/app.js` `CHAINS` (add the official RPC → registry entry; none exists yet) and `DEFAULTS`; `register.js` default `program` in `registerPublic` and `setText`, and the `_rpc` default; `index.html` RPC radio choices; `wallet.js` `FAUCET_URL` |
+| names CLI | `networks/lez-testnet.json` (built in; `~/.config/logos-names/networks/` overrides); or `--network`, `--program` / `LOGOS_NAMES_PROGRAM` |
+| Names Wallet (Basecamp module) | `basecamp-module/rust-lib/network.json` (made by `scripts/networks.mjs write`); test fixtures in `zones.rs` `REGISTRY` and `cli.rs`; then bump `MODULE_VERSION`, `metadata.json` and `neededModule` in `basecamp/qml/Main.qml` together |
+| Web app | `gateway/public/app/networks.json` (made by `scripts/networks.mjs write`; or edited on the server): chains, registry, board, faucet |
 | Gateway (`~/logos/lns-gateway`, branch `lns-04-subnames`) | `derive.mjs` `DEFAULT_CONFIG.registry` / `.sequencer`, overridden by env `LNS_REGISTRY` / `LNS_SEQUENCER_URL` (`gateway-config.mjs`); `lns.json` keys `registry`, `rpc`; the default tables in `README.md` and `GATEWAY.md`; `browser-logic/lns.js.txt` (copy of `lns-browser/src/lns.js`). Remove the old base-id fallback after the switch |
 | LNS browser (`~/logos/lns-browser`) | `src/lns.js` `registry` |
 | Android app (`~/logos/logos-node-android`) | `app/server.py` `NAMES_PROGRAM` (env `NAMES_PROGRAM`); `tools/msg-peer.mjs` `--program` default |
@@ -215,6 +233,10 @@ Host them at `/app/shortlist-shards/` next to the web app (static assets, no Wor
 `node gateway/app-src/build-shortlist-shards.mjs shortlist/shortlist.bin <out-dir>`.
 
 ## 5. Rehearsal (local chain)
+
+The chain's LEZ version must be the kit's build (`networks/lez-versions.json` `build`): a
+v0.4.1 chain needs a genesis `salt` in the kit's config, the tools built with `use 0.4.1`, and
+its own image-id file (`EXPECTED_IDS`), never the committed v0.4.0 one.
 
 ```
 LEZ_SRC=<LEZ v0.4.0 checkout with testnet/ kit> SEQ_BIN=… WALLET_BIN=… \

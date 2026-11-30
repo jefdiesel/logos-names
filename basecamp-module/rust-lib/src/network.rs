@@ -1,0 +1,102 @@
+//! The network this module starts on: one profile in the format of the repo's
+//! `networks/*.json` (the same files the names CLI, the web app and the deploy kit read).
+//!
+//! Built in: `network.json` next to this crate, a copy of the repo's default profile that
+//! `scripts/networks.mjs write` keeps (the module build sees only this folder). A profile of
+//! the same name in `~/.config/logos-names/networks/<name>.json` replaces it without a rebuild.
+//! The settings a person saves (sequencer, registry) still win over the profile, as before.
+//!
+//! The `names` CLI the module runs reads the same profile for the zone it signs for.
+
+use std::sync::OnceLock;
+
+use serde_json::Value;
+
+const BUILT_IN: &str = include_str!("../network.json");
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Profile {
+    pub name: String,
+    pub rpc: String,
+    /// Empty when the profile names none (a chain not deployed to yet).
+    pub registry: String,
+    pub retired_registries: Vec<String>,
+}
+
+impl Profile {
+    pub fn parse(text: &str) -> Option<Self> {
+        let json: Value = serde_json::from_str(text).ok()?;
+        let text_of = |value: &Value| value.as_str().map(str::trim).unwrap_or_default().to_owned();
+        let name = text_of(&json["name"]);
+        let rpc = text_of(&json["rpc"]);
+        if name.is_empty() || !(rpc.starts_with("https://") || rpc.starts_with("http://")) {
+            return None;
+        }
+        Some(Self {
+            name,
+            rpc,
+            registry: text_of(&json["programs"]["registry"]),
+            retired_registries: json["programs"]["retired_registries"].as_array().into_iter().flatten().map(text_of).filter(|id| !id.is_empty()).collect(),
+        })
+    }
+}
+
+/// The built-in profile.
+pub fn built_in() -> Profile {
+    Profile::parse(BUILT_IN).expect("network.json is a profile")
+}
+
+/// The profile in use: the person's own file of the built-in one's name, if it reads; else
+/// the built-in one. Read once.
+pub fn profile() -> &'static Profile {
+    static PROFILE: OnceLock<Profile> = OnceLock::new();
+    PROFILE.get_or_init(|| {
+        let built_in = built_in();
+        #[cfg(not(test))]
+        if let Some(home) = std::env::var_os("HOME") {
+            let file = std::path::Path::new(&home).join(format!(".config/logos-names/networks/{}.json", built_in.name));
+            if let Some(mine) = std::fs::read_to_string(file).ok().as_deref().and_then(Profile::parse) {
+                return mine;
+            }
+        }
+        built_in
+    })
+}
+
+/// The sequencer a fresh module uses.
+pub fn sequencer() -> &'static str {
+    &profile().rpc
+}
+
+/// The registry a fresh module uses ("" when the profile names none).
+pub fn registry() -> &'static str {
+    &profile().registry
+}
+
+/// Registries a saved configuration may still name whose names use an older derivation
+/// and can't be read by this version. They are ignored, and refused as destinations.
+pub fn retired() -> impl Iterator<Item = &'static str> {
+    profile().retired_registries.iter().map(String::as_str)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_built_in_profile_is_the_repos_default() {
+        let index: Value = serde_json::from_str(include_str!("../../../networks/index.json")).unwrap();
+        let name = index["default"].as_str().unwrap();
+        let repo = std::fs::read_to_string(format!("{}/../../networks/{name}.json", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        assert_eq!(BUILT_IN, repo, "run node scripts/networks.mjs write");
+        assert_eq!(built_in().name, name);
+    }
+
+    #[test]
+    fn a_profile_without_a_sequencer_is_not_one() {
+        assert_eq!(Profile::parse(r#"{"name":"x","rpc":"ftp://a"}"#), None);
+        assert_eq!(Profile::parse("not json"), None);
+        let p = Profile::parse(r#"{"name":"x","rpc":"http://127.0.0.1:1","programs":{"registry":"","retired_registries":["A"]}}"#).unwrap();
+        assert_eq!((p.registry.as_str(), p.retired_registries), ("", vec!["A".to_owned()]));
+    }
+}

@@ -747,7 +747,7 @@ test("subnames resolve for permanent and revocable records, and dead revocable s
 // ---------- states the compiled names_core v8 encoded (gateway/app-src/vectors gen) ----------
 
 test("v8 states made by the compiled names_core decode field for field", async () => {
-  const vectors = JSON.parse(readFileSync(new URL("../gateway/app-src/vectors/vectors.json", import.meta.url)));
+  const vectors = JSON.parse(readFileSync(new URL("../gateway/app-src/vectors/vectors-0.4.0.json", import.meta.url)));
   const { v8 } = vectors;
   const fromHex = (text) => Uint8Array.from(Buffer.from(text, "hex"));
   const NOW = 1_700_000_000_000;

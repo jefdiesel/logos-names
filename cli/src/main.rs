@@ -286,27 +286,13 @@ fn default_private() -> Result<AccountId> {
 /// The text entry linking a name to a Logos account (an AccountLog address).
 const LOGOS_ACCOUNT_KEY: &str = "logos.account";
 
-/// The registry on the public LEZ testnet (v4, deployed 2026-10-16). Used unless
-/// `--program` or `LOGOS_NAMES_PROGRAM` names another.
-const DEFAULT_PROGRAM: &str = "38jEfVV1RCyMzu1FGbYcCn5FqxCxKyY58VgzjruAh2gq";
-/// The earlier registries on the public testnet (v2, v3, v4.0, v4.1), as the Basecamp module
-/// lists them (`RETIRED_REGISTRIES`): their accounts are programs' too, and a bridge to one
-/// lands where nobody can use it (cli-bridge-retired-registry-account-accepted).
-const RETIRED_PROGRAMS: [&str; 4] = [
-    "DugXYzVqYsXJumqsjaGtoZeJ742WmdRHGpByi8pNJm2z",
-    "66nUvzJtTxA729aUpTcAWDrb7cV9Heb2bDzceHQhLYad",
-    "E6oXebf6sicLtYBpEMijFdB8mqbXg3HRsWfYoJBgjvdj",
-    "2PXg3SSmh5hvECTz4xcfV2d5YvxwyF6yVhpnjTokzCkX",
-];
-
-/// The programs' accounts `names bridge` refuses: every registry it knows, current and
-/// retired, and the ones named by `--program` and `--token-program`.
-fn bridge_sinks(program: Option<AccountId>, token_program: Option<AccountId>) -> Vec<AccountId> {
-    std::iter::once(DEFAULT_PROGRAM).chain(RETIRED_PROGRAMS).filter_map(|program| program.parse().ok()).chain(program).chain(token_program).collect()
+/// The programs' accounts `names bridge` refuses: the network profile's registry and its
+/// retired ones (a bridge to one lands where nobody can use it,
+/// cli-bridge-retired-registry-account-accepted), and the ones named by `--program` and
+/// `--token-program`.
+fn bridge_sinks(net: &network::Network, program: Option<AccountId>, token_program: Option<AccountId>) -> Vec<AccountId> {
+    net.registry.iter().chain(&net.retired_registries).filter_map(|program| program.parse().ok()).chain(program).chain(token_program).collect()
 }
-/// The public LEZ testnet's sequencer, reached directly: no server of ours sits between a
-/// user and the chain.
-const DEFAULT_RPC: &str = "https://testnet.lez.logos.co";
 
 #[derive(Parser)]
 #[command(
@@ -347,6 +333,12 @@ struct Cli {
     /// name, or its channel (`names zone list` shows them). Not together with `--rpc`.
     #[arg(long, env = "LOGOS_NAMES_ZONE", global = true)]
     zone: Option<String>,
+
+    /// The network profile: a name (`lez-testnet`, `local`, ... or your own file in
+    /// ~/.config/logos-names/networks/<name>.json) or a path to one. It gives the sequencer,
+    /// the LEZ version, the pinned zone and the registry; `--rpc` and `--program` still win.
+    #[arg(long, env = "LOGOS_NAMES_NETWORK", global = true)]
+    network: Option<String>,
 
     /// How to speak to the token program: `prototype` is the one in `wallet-tokens/`.
     #[arg(long, env = "NAMES_TOKEN_CODEC", global = true, default_value = "prototype", value_parser = tokens::CODECS)]
@@ -945,6 +937,7 @@ mod deposit;
 mod fees;
 mod plan;
 mod module;
+mod network;
 mod prover;
 /// The text checks and the zones' rules, two files shared with the Basecamp module so the
 /// CLI's zones and the Names app's follow the same ones.
@@ -3570,8 +3563,10 @@ async fn open_wallet(overrides: Option<WalletConfigOverrides>, save: bool, creat
 }
 
 /// The sequencer the wallet should use instead of the one in its config: `--rpc` if
-/// given, else the public LEZ testnet unless `--program` names another registry.
-fn sequencer_overrides(cli: &Cli) -> Result<Option<WalletConfigOverrides>> {
+/// given, else the network profile's unless `--program` names another registry. With
+/// `pin_zone` (the home chain) and a LEZ that signs the zone, the profile's pinned zone is
+/// checked against the sequencer's and given to the wallet; unpinned, the wallet asks.
+fn sequencer_overrides(cli: &Cli, net: &network::Network, pin_zone: bool) -> Result<Option<WalletConfigOverrides>> {
     // The public testnet sometimes takes a few minutes to include a transaction; the
     // wallet's default wait gives up first and reports a failure that isn't one.
     let mut overrides = WalletConfigOverrides {
@@ -3581,12 +3576,26 @@ fn sequencer_overrides(cli: &Cli) -> Result<Option<WalletConfigOverrides>> {
     let rpc = match (&cli.rpc, &cli.program) {
         (Some(rpc), _) => rpc.as_str(),
         (None, Some(_)) => return Ok(Some(overrides)),
-        (None, None) => DEFAULT_RPC,
+        (None, None) => net.rpc.as_str(),
     };
     let sequencer_addr = rpc.parse().map_err(|_| anyhow!("{rpc} is not a URL"))?;
     overrides.sequencer = Some(SequencerConnectionData { sequencer_addr, basic_auth: None });
+    if pin_zone {
+        if let Some(zone) = net.checked_zone(rpc)? {
+            set_zone(&mut overrides, zone);
+        }
+    }
     Ok(Some(overrides))
 }
+
+/// Has the wallet sign for `zone` (LEZ versions whose signatures cover it).
+#[cfg(lez_signs_zone)]
+fn set_zone(overrides: &mut WalletConfigOverrides, zone: [u8; 32]) {
+    overrides.zone_id = Some(Some(sequencer_service_protocol::ZoneId(zone)));
+}
+/// This LEZ's signatures cover no zone (`checked_zone` gives none for it).
+#[cfg(not(lez_signs_zone))]
+fn set_zone(_overrides: &mut WalletConfigOverrides, _zone: [u8; 32]) {}
 
 /// What `names setup` says of the public account before moving `shield` to private, from the
 /// read of its balance (`None`: nothing to move, nothing read): nothing when it holds enough,
@@ -4318,17 +4327,21 @@ async fn main() -> Result<()> {
     if let Command::Man { dir } = &cli.command {
         return write_man_pages(dir);
     }
+    // The network: its sequencer, LEZ version, pinned zone and registry (networks/*.json).
+    let net = network::Network::load(cli.network.as_deref())?;
     if let Command::Zone(command) = &cli.command {
         let home_wallet = fetch_persistent_storage_path().ok().and_then(|storage| storage.parent().map(std::path::Path::to_owned));
-        return zone::run(command, DEFAULT_RPC, home_wallet.as_deref());
+        return zone::run(command, &net.rpc, home_wallet.as_deref());
     }
     // The zone this command runs on (`names zone`): its sequencer, and for an added zone its
     // own wallet folder. `--rpc` names a sequencer directly and sets the zones aside.
     let on_zone = match zone::config_dir() {
-        Ok(dir) => zone::applied(&dir, DEFAULT_RPC, cli.rpc.is_some(), cli.zone.as_deref())?,
+        Ok(dir) => zone::applied(&dir, &net.rpc, cli.rpc.is_some(), cli.zone.as_deref())?,
         Err(nowhere) if cli.zone.is_some() => return Err(nowhere),
         Err(_) => None,
     };
+    // The profile pins the home chain's zone; an added zone is another chain.
+    let on_home = on_zone.as_ref().is_none_or(|zone| zone.home);
     if let Some(on_zone) = on_zone {
         if !on_zone.home {
             if !runs_off_home(&cli.command) {
@@ -4346,7 +4359,7 @@ async fn main() -> Result<()> {
             cli.rpc = Some(sequencer);
         }
     }
-    let overrides = sequencer_overrides(&cli)?;
+    let overrides = sequencer_overrides(&cli, &net, on_home)?;
     match cli.command {
         Command::Wallet { args } => {
             // Every --amount is read as every other amount, before anything is sent.
@@ -4402,8 +4415,8 @@ async fn main() -> Result<()> {
             return sent.map(|_| ());
         }
         Command::Bridge { amount, to, from_key, node, max_fee, yes } => {
-            let rpc = cli.rpc.as_deref().unwrap_or(DEFAULT_RPC);
-            return bridge(rpc, overrides, &node, amount, &to, &bridge_sinks(cli.program, cli.token_program), &from_key, max_fee, yes).await;
+            let rpc = cli.rpc.as_deref().unwrap_or(&net.rpc);
+            return bridge(rpc, overrides, &node, amount, &to, &bridge_sinks(&net, cli.program, cli.token_program), &from_key, max_fee, yes).await;
         }
         // Only a name target needs the registry; everything else is between you and your node.
         Command::Chain(command) if command.name().is_none() => return chain::run(command.clone(), None),
@@ -4420,7 +4433,12 @@ async fn main() -> Result<()> {
     }
     let program = match cli.program {
         Some(program) => program,
-        None => DEFAULT_PROGRAM.parse().map_err(|_| anyhow!("bad built-in program ID"))?,
+        None => net
+            .registry
+            .as_deref()
+            .ok_or_else(|| anyhow!("the network profile {} names no registry: pass --program (or LOGOS_NAMES_PROGRAM)", net.source))?
+            .parse()
+            .map_err(|_| anyhow!("the registry in the network profile {} isn't an account id", net.source))?,
     };
 
     if let Command::ClaimsRoot { snapshot } = &cli.command {
@@ -5499,11 +5517,13 @@ mod input_tests {
     /// empty account was accepted.
     #[test]
     fn a_bridge_is_refused_before_anything_is_asked() {
-        let registry: AccountId = DEFAULT_PROGRAM.parse().unwrap();
+        let net = network::Network::built_in("lez-testnet").unwrap();
+        let default_program = net.registry.clone().unwrap();
+        let registry: AccountId = default_program.parse().unwrap();
         let someone = "CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk";
         assert_eq!(bridge_destination(&format!("Private/{someone}"), &[registry]).unwrap_err(), "the bridge credits a public account: give --to as Public/<id>");
         assert_eq!(bridge_destination("Public/11111111111111111111111111111111", &[registry]).unwrap_err(), "that is the empty account (all 1s), which no one holds");
-        assert_eq!(bridge_destination(&format!("Public/{DEFAULT_PROGRAM}"), &[registry]).unwrap_err(), "that is a program's account, which can't take a bridge");
+        assert_eq!(bridge_destination(&format!("Public/{default_program}"), &[registry]).unwrap_err(), "that is a program's account, which can't take a bridge");
         let (id, key) = bridge_destination(&format!("Public/{someone}"), &[registry]).unwrap();
         assert_eq!((id.to_string().as_str(), key), (someone, None));
         // Its initial signing key (SigningKeyState, 66 hex) names the account too, and is kept for the deposit's metadata.
@@ -5515,8 +5535,8 @@ mod input_tests {
         let off = bridge_destination("01eefdea4cdb677750a420fee807eacf21eb9898ae79b9768766e4faa04a2d4a34", &[registry]).unwrap_err();
         assert!(off.contains("isn't a public key LEZ accepts") && off.ends_with("Nothing was sent."), "{off}");
         // cli-bridge-retired-registry-account-accepted: v2 and v4.1 took a deposit.
-        let sinks = bridge_sinks(None, Some(someone.parse().unwrap()));
-        for program in std::iter::once(DEFAULT_PROGRAM).chain(RETIRED_PROGRAMS).chain([someone]) {
+        let sinks = bridge_sinks(&net, None, Some(someone.parse().unwrap()));
+        for program in std::iter::once(default_program.as_str()).chain(net.retired_registries.iter().map(String::as_str)).chain([someone]) {
             assert_eq!(bridge_destination(&format!("Public/{program}"), &sinks).unwrap_err(), "that is a program's account, which can't take a bridge", "{program}");
         }
         assert_eq!(sinks.len(), 6);

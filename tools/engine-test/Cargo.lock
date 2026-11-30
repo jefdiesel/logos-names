@@ -1648,6 +1648,7 @@ dependencies = [
  "lez_nft_methods",
  "names_core",
  "names_methods",
+ "serde_json",
 ]
 
 [[package]]

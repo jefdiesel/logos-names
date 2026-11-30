@@ -19,7 +19,7 @@ import {
 } from "./register.js";
 import { claimHolds, claimLeaf, claimProof, claimRoot, ownerTag, pageAddress, recordAddress } from "./lns-tx.js";
 
-const VECTORS = JSON.parse(readFileSync(new URL("../../app-src/vectors/vectors.json", import.meta.url)));
+const VECTORS = JSON.parse(readFileSync(new URL("../../app-src/vectors/vectors-0.4.0.json", import.meta.url)));
 const fill = (byte) => new Uint8Array(32).fill(byte);
 const le32 = (n) => { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, n, true); return b; };
 const join = (...parts) => Uint8Array.from(parts.flatMap((p) => [...p]));

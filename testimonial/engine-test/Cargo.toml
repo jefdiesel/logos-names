@@ -17,3 +17,6 @@ borsh.workspace = true
 [[bin]]
 name = "testimonial-imageid"
 path = "src/bin/imageid.rs"
+
+[build-dependencies]
+serde_json = "1"

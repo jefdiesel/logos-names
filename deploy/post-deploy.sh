@@ -36,6 +36,9 @@ STATE=${STATE:-$(rel "$(p 'd["tooling"].get("state_file","state/deploy-state.env
 . "$STATE"
 [ -n "${REG_HEADER:-}" ] || die "no registry id in $STATE"
 export LOGOS_NAMES_RPC=$RPC LOGOS_NAMES_PROGRAM=$REG_HEADER
+# The zone deploy.sh checked and recorded (state/network.json), pinned for the CLI's signatures.
+PROFILE_ZONE=$($PY -c 'import json,sys; print(json.load(open(sys.argv[1])).get("zone_id",""))' "$(dirname "$STATE")/network.json" 2>/dev/null || true)
+[ -z "$PROFILE_ZONE" ] || export LOGOS_NAMES_ZONE_ID=$PROFILE_ZONE
 N() { "$NAMES_CLI" --program "$REG_HEADER" "$@"; }
 holder() { N resolve "$1" 2>/dev/null | $PY -c 'import json,sys; r=json.load(sys.stdin); print(r.get("held_by") or r.get("account") or r.get("holder") or ("registered" if r.get("name") else ""))' 2>/dev/null || true; }
 bal() { N wallet account get --account-id "Public/$1" 2>/dev/null | sed -nE 's/^Balance:? ?([0-9]+).*/\1/p' | head -1; }

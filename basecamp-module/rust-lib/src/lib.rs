@@ -51,6 +51,7 @@ mod registry;
 mod shortlist;
 mod wallet;
 mod zones;
+mod network;
 use text::is_http_url;
 
 use changes::{Change, Mention};
@@ -59,21 +60,11 @@ use wallet::Held;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 
-const DEFAULT_SEQUENCER: &str = "https://testnet.lez.logos.co";
-/// The canonical registry on the default network: the one SPEC.md section 11
-/// lists, registry v5 in deposit mode.
-const DEFAULT_REGISTRY: &str = "38jEfVV1RCyMzu1FGbYcCn5FqxCxKyY58VgzjruAh2gq";
+// The default sequencer, registry and retired registries come from the network profile
+// (network.rs, the repo's networks/*.json format).
+
 /// The snapshot of the earlier chain, published as a static file with the web app.
 const CLAIMS_SNAPSHOT: &str = "https://logos-names.wrapit.workers.dev/claims/lez-0.3.json";
-/// Registries a saved configuration may still name whose names use an older
-/// derivation and can't be read by this version (v2, v3, v4.0 and v4.1 on the
-/// public testnet). They are ignored.
-const RETIRED_REGISTRIES: [&str; 4] = [
-    "DugXYzVqYsXJumqsjaGtoZeJ742WmdRHGpByi8pNJm2z",
-    "66nUvzJtTxA729aUpTcAWDrb7cV9Heb2bDzceHQhLYad",
-    "E6oXebf6sicLtYBpEMijFdB8mqbXg3HRsWfYoJBgjvdj",
-    "2PXg3SSmh5hvECTz4xcfV2d5YvxwyF6yVhpnjTokzCkX",
-];
 
 pub trait NamesModule: Send + 'static {
     /// Where to send a payment for `name` (`jef.lez` or `jef`). The value is
@@ -1125,8 +1116,8 @@ fn install_dir() -> Option<std::path::PathBuf> {
 impl Default for Names {
     fn default() -> Self {
         let mut names = Self {
-            sequencer: DEFAULT_SEQUENCER.to_owned(),
-            program: registry::parse_account(DEFAULT_REGISTRY).ok(),
+            sequencer: network::sequencer().to_owned(),
+            program: registry::parse_account(network::registry()).ok(),
             derived: HashMap::new(),
             wallet_files: None,
             cli: None,
@@ -1147,7 +1138,7 @@ impl Default for Names {
             token_program: None,
             token_info: HashMap::new(),
             publishers: HashMap::new(),
-            zones: zones::Zones::new(bare_home(DEFAULT_SEQUENCER)),
+            zones: zones::Zones::new(bare_home(network::sequencer())),
             channel_asked: false,
             receipt_asks: Default::default(),
         };
@@ -1665,7 +1656,7 @@ impl Names {
         if let Some(url) = saved["sequencer"].as_str().filter(|url| is_http_url(url)) {
             self.sequencer = url.to_owned();
         }
-        if let Some(program) = saved["registry"].as_str().filter(|program| !RETIRED_REGISTRIES.contains(program)) {
+        if let Some(program) = saved["registry"].as_str().filter(|program| !network::retired().any(|retired| retired == *program)) {
             self.program = registry::parse_account(program).ok().or(self.program);
         }
         // Paths are checked as set_* checks them, so one saved before those checks
@@ -2719,8 +2710,8 @@ impl Names {
         }
         // Every registry this module knows, whichever is configured now
         // (not-a-sink-forgets-default-registry-after-set-registry).
-        let known_registry = std::iter::once(DEFAULT_REGISTRY)
-            .chain(RETIRED_REGISTRIES)
+        let known_registry = std::iter::once(network::registry())
+            .chain(network::retired())
             .any(|program| registry::parse_account(program).is_ok_and(|program| program == *id));
         if known_registry || Some(*id) == self.program || Some(*id) == self.token_program {
             return Err(format!("that is a program's account, which can't {what}"));
@@ -6251,7 +6242,7 @@ mod tests {
     /// A module with the built-in defaults, ignoring any saved configuration.
     fn fresh() -> Names {
         Names {
-            sequencer: DEFAULT_SEQUENCER.to_owned(),
+            sequencer: network::sequencer().to_owned(),
             program: None,
             derived: HashMap::new(),
             wallet_files: None,
@@ -6273,7 +6264,7 @@ mod tests {
             token_program: None,
             token_info: HashMap::new(),
             publishers: HashMap::new(),
-            zones: zones::Zones::new(bare_home(DEFAULT_SEQUENCER)),
+            zones: zones::Zones::new(bare_home(network::sequencer())),
             channel_asked: false,
             receipt_asks: Default::default(),
         }
@@ -6291,10 +6282,10 @@ mod tests {
 
     #[test]
     fn the_default_registry_is_v5_and_a_retired_one_is_not_kept() {
-        let v5 = registry::parse_account(DEFAULT_REGISTRY).expect("an account");
+        let v5 = registry::parse_account(network::registry()).expect("an account");
         let mut names = fresh();
         names.program = Some(v5);
-        names.apply_saved(&json!({ "registry": RETIRED_REGISTRIES[0], "sequencer": "http://127.0.0.1:3040" }));
+        names.apply_saved(&json!({ "registry": network::retired().next().unwrap(), "sequencer": "http://127.0.0.1:3040" }));
         assert_eq!(names.program, Some(v5));
         assert_eq!(names.sequencer, "http://127.0.0.1:3040");
         let other = registry::account_text(&[7; 32]);
@@ -6957,7 +6948,7 @@ mod tests {
         let mut names = fresh();
         assert!(!names.set_registry("not-an-account".into()));
         assert!(!names.set_sequencer("ftp://example.test".into()));
-        assert_eq!(parsed(&names.get_config())["sequencer"], DEFAULT_SEQUENCER);
+        assert_eq!(parsed(&names.get_config())["sequencer"], network::sequencer());
         assert_eq!(parsed(&names.get_config())["registry"], Value::Null);
         assert!(is_http_url("http://127.0.0.1:3040"));
         assert!(!is_http_url("ftp://example.test"));
@@ -6985,7 +6976,7 @@ mod tests {
         assert!(is_http_url("http://[::1]:3040/"));
         let mut names = fresh();
         assert!(!names.set_sequencer("http://evil.test".into()));
-        assert_eq!(parsed(&names.get_config())["sequencer"], DEFAULT_SEQUENCER);
+        assert_eq!(parsed(&names.get_config())["sequencer"], network::sequencer());
     }
 
     /// bridge-plan-node-stopped-blames-the-sequencer: with the node stopped and the sequencer
@@ -7585,14 +7576,14 @@ mod tests {
     fn a_payment_to_a_programs_account_or_the_empty_one_is_refused() {
         let (mut names, dir) = with_wallet("pay-program", "exit 0");
         names.token_program = Some([5; 32]);
-        for to in [registry::account_text(&[7; 32]), registry::account_text(&[5; 32]), DEFAULT_REGISTRY.to_owned(), RETIRED_REGISTRIES[1].to_owned()] {
+        for to in [registry::account_text(&[7; 32]), registry::account_text(&[5; 32]), network::registry().to_owned(), network::retired().nth(1).unwrap().to_owned()] {
             let refused = parsed(&names.cli_pay_account(format!("Public/{to}"), "1000".into(), false));
             assert_eq!(refused["error"], "that is a program's account, which can't take a payment", "{to}: {refused}");
         }
         let empty = parsed(&names.cli_pay_account(format!("Public/{}", registry::account_text(&[0; 32])), "1000".into(), false));
         assert_eq!(empty["error"], "that is the empty account (all 1s), which no one holds", "{empty}");
         assert!(std::fs::read_dir(dir.join("jobs")).map_or(true, |entries| entries.count() == 0), "nothing ran");
-        assert!(!activity::all(&config_dir().unwrap()).iter().any(|e| e["kind"] == "pay_account" && e["to"].as_str().is_some_and(|to| to.contains(DEFAULT_REGISTRY))), "no history row");
+        assert!(!activity::all(&config_dir().unwrap()).iter().any(|e| e["kind"] == "pay_account" && e["to"].as_str().is_some_and(|to| to.contains(network::registry()))), "no history row");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -7602,13 +7593,13 @@ mod tests {
     fn every_known_registry_is_refused_as_a_destination_whichever_is_configured() {
         let mut names = fresh();
         names.program = Some([9; 32]);
-        for program in std::iter::once(DEFAULT_REGISTRY).chain(RETIRED_REGISTRIES) {
+        for program in std::iter::once(network::registry()).chain(network::retired()) {
             let id = registry::parse_account(program).unwrap();
             assert_eq!(names.not_a_sink(&id, "take a bridge"), Err("that is a program's account, which can't take a bridge".to_owned()), "{program}");
         }
         assert!(names.not_a_sink(&[9; 32], "take a bridge").is_err(), "the configured one");
         assert!(names.not_a_sink(&[4; 32], "take a bridge").is_ok(), "anyone else's");
-        let bridged = parsed(&names.chain_bridge("66".repeat(32), format!("Public/{DEFAULT_REGISTRY}"), "5000000".into(), false));
+        let bridged = parsed(&names.chain_bridge("66".repeat(32), format!("Public/{}", network::registry()), "5000000".into(), false));
         assert_eq!(bridged["error"], "that is a program's account, which can't take a bridge", "{bridged}");
     }
 
@@ -9374,7 +9365,7 @@ mod tests {
         let empty = std::env::temp_dir().join(format!("logos-names-module-zones-empty-{}-{}", std::process::id(), now()));
         cli::private_dir(&empty).unwrap();
         names.cli_wallet = Some(empty.to_string_lossy().into_owned());
-        sequencer_says(DEFAULT_SEQUENCER, Ok(&"01".repeat(32)));
+        sequencer_says(network::sequencer(), Ok(&"01".repeat(32)));
         sequencer_says("https://other.example", Ok(&"03".repeat(32)));
         sequencer_says("https://quiet.example", Err("no answer"));
         assert!(names.set_sequencer("https://other.example".into()));
@@ -9506,14 +9497,14 @@ mod tests {
     fn a_bridge_names_its_zone_and_stops_when_the_sequencer_names_another_chain() {
         let mut names = fresh();
         let _ = std::fs::remove_dir_all(config_dir().unwrap());
-        sequencer_says(DEFAULT_SEQUENCER, Ok(&"01".repeat(32)));
+        sequencer_says(network::sequencer(), Ok(&"01".repeat(32)));
         node_answers("wallet_get_notes", json!({ "notes": [{ "id": "e9ac", "value": "1000000" }, { "id": "c1de", "value": "5000000" }] }));
         node_answers("channel_deposit_with_notes", json!("ac".repeat(32)));
         node_answers("get_channel_state", json!({ "configuration_threshold": 3 }));
         assert_eq!(parsed(&names.zone_list())["value"]["zones"][0]["channel"], "01".repeat(32));
         let plan = parsed(&names.chain_bridge(NODE_KEY.into(), format!("Public/{OTHER}"), "1000000".into(), false));
         assert_eq!((plan["value"]["zone"].as_str(), plan["value"]["zone_name"].as_str(), plan["value"]["channel"].as_str()), (Some("home"), Some("Home"), Some("01".repeat(32).as_str())), "{plan}");
-        sequencer_says(DEFAULT_SEQUENCER, Ok(&"03".repeat(32)));
+        sequencer_says(network::sequencer(), Ok(&"03".repeat(32)));
         for send in [false, true] {
             let refused = parsed(&names.chain_bridge(NODE_KEY.into(), format!("Public/{OTHER}"), "1000000".into(), send));
             assert_eq!(refused["error"], "Home's sequencer now names another chain (channel 03030303…0303, not 01010101…0101). Nothing was sent; check the zone's sequencer.", "{refused}");

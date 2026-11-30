@@ -55,8 +55,12 @@ const NOW: u64 = 1_700_000_000_000;
 const NAMED_ID: &str = "e04a915482013a12c5ac4884c8a182493bedbbc39cb93fcaaf8216486cb617e7";
 /// `public_transaction/message.rs` PREFIX (private there; `Message::hash` is crate-private).
 const MESSAGE_PREFIX: &[u8; 32] = b"/LEE/v0.3/Message/Public/\x00\x00\x00\x00\x00\x00\x00";
-/// The LEZ version this tool is built against (Cargo.toml's tag; networks/lez-versions.json).
+/// The LEZ version this tool is built against (networks/lez-versions.json `build`; Cargo.toml's
+/// tag follows it). Its output goes to vectors-<version>.json.
+#[cfg(lez_signs_zone)]
 const LEZ_VERSION: &str = "0.4.1";
+#[cfg(not(lez_signs_zone))]
+const LEZ_VERSION: &str = "0.4.0";
 /// The zone the vectors are signed for: not zero and not symmetric, so a signer that drops it,
 /// or writes it in the wrong place or order, fails.
 const ZONE: [u8; 32] = {
@@ -148,8 +152,10 @@ fn signed_json(message: TxMessage, signers: &[Signer]) -> Value {
         sorted.sort_by_key(|signer| signer.account_id());
         sorted.iter().map(|signer| signer.next()).collect()
     };
-    let keyed = message.message_with_keys(&ZONE, &next);
-    let witness = WitnessSet::sign(&message, &ZONE, signers);
+    #[cfg(lez_signs_zone)]
+    let (keyed, witness) = (message.message_with_keys(&ZONE, &next), WitnessSet::sign(&message, &ZONE, signers));
+    #[cfg(not(lez_signs_zone))]
+    let (keyed, witness) = (message.message_with_keys(&next), WitnessSet::sign(&message, signers));
     let tx = PublicTransaction::new(message, witness);
     json!({
         "tx": hex(&to_vec(&tx).expect("borsh")),
@@ -169,6 +175,25 @@ fn wallet_transfer(alice: AccountId, bob: AccountId, nonce: u128, transfer: &nat
         FeeDeclaration::new(alice, 1_000, 0, TRANSFER_MAX_FEE),
     )
     .expect("a message")
+}
+
+/// message.rs `message_with_keys_has_known_answers`: zone 0 gives upstream's own answers;
+/// `ZONE` the ones a signer that drops or misplaces the zone gets wrong.
+#[cfg(lez_signs_zone)]
+fn pinned_with_keys(pinned: &TxMessage, state: impl Fn(u8) -> SigningKeyState) -> Value {
+    json!({
+        "seven": hex(&pinned.message_with_keys(&[0; 32], &[state(7)])),
+        "oneTwoThree": hex(&pinned.message_with_keys(&[0; 32], &[state(1), state(2), state(3)])),
+        "zoneSeven": hex(&pinned.message_with_keys(&ZONE, &[state(7)])),
+        "zoneOneTwoThree": hex(&pinned.message_with_keys(&ZONE, &[state(1), state(2), state(3)])),
+    })
+}
+#[cfg(not(lez_signs_zone))]
+fn pinned_with_keys(pinned: &TxMessage, state: impl Fn(u8) -> SigningKeyState) -> Value {
+    json!({
+        "seven": hex(&pinned.message_with_keys(&[state(7)])),
+        "oneTwoThree": hex(&pinned.message_with_keys(&[state(1), state(2), state(3)])),
+    })
 }
 
 fn generate() -> Value {
@@ -347,15 +372,9 @@ fn generate() -> Value {
 
     json!({
         "lezVersion": LEZ_VERSION,
-        "zone": hex(&ZONE),
+        "zone": if cfg!(lez_signs_zone) { json!(hex(&ZONE)) } else { Value::Null },
         "pinned": message_json(&pinned),
-        "pinnedWithKeys": {
-            // Zone 0: upstream's known answers (message.rs message_with_keys_has_known_answers).
-            "seven": hex(&pinned.message_with_keys(&[0; 32], &[state(7)])),
-            "oneTwoThree": hex(&pinned.message_with_keys(&[0; 32], &[state(1), state(2), state(3)])),
-            "zoneSeven": hex(&pinned.message_with_keys(&ZONE, &[state(7)])),
-            "zoneOneTwoThree": hex(&pinned.message_with_keys(&ZONE, &[state(1), state(2), state(3)])),
-        },
+        "pinnedWithKeys": pinned_with_keys(&pinned, state),
         "sorted": message_json(&sorted),
         "walletTransfer": message_json(&transfer_message),
         "walletTransferFirst": message_json(&wallet_transfer(alice, bob, 0, &transfer)),
@@ -557,7 +576,10 @@ fn sign_and_apply(state: &mut V03State, signer_byte: u8, nonce: u128, root: Acto
     let mut public: Vec<(Actor, Authority)> = actors.into_iter().map(|actor| (actor, Authority::None)).collect();
     public.push((root, Authority::Signer));
     let tx = TxMessage::new(root, bytes, public, BTreeMap::from([(signer_id, Nonce(nonce))]), None, evidence);
+    #[cfg(lez_signs_zone)]
     let witness = WitnessSet::sign(&tx, &state.zone(), &[signer(signer_byte, nonce)]);
+    #[cfg(not(lez_signs_zone))]
+    let witness = WitnessSet::sign(&tx, &[signer(signer_byte, nonce)]);
     state
         .transition_from_public_transaction(&PublicTransaction::new(tx, witness), block, now)
         .unwrap_or_else(|error| panic!("{what}: {error:?}"));
@@ -583,8 +605,11 @@ fn run_scenario(path: &str) -> Value {
             (program, Program::new(names_methods::LOGOS_NAMES_ELF.into()).expect("the guest loads"), false),
             (nft_program, Program::new(lez_nft_methods::LEZ_NFT_GUEST_ELF.into()).expect("the NFT guest loads"), false),
         ])
-        .build()
-        .with_zone(ZONE);
+        .build();
+    #[cfg(lez_signs_zone)]
+    {
+        state = state.with_zone(ZONE);
+    }
 
     // Deploy order (ENCODING-CHANGES.md): the NFT admin reserves the LNS collection for the
     // registry, then the registry's own account configures it with the NFT program. Both are

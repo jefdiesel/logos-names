@@ -1,4 +1,4 @@
-//#region node_modules/@noble/hashes/_u64.js
+//#region ../../../../../../../private/tmp/claude-501/-Users-jef-logos/5084a9c3-8788-4b77-a3dc-7427e0f50e65/scratchpad/jsdeps/node_modules/@noble/hashes/_u64.js
 const U32_MASK64 = /* @__PURE__ */ (() => BigInt(2 ** 32 - 1))();
 const _32n = /* @__PURE__ */ BigInt(32);
 function fromBig(n, le = false) {
@@ -49,7 +49,7 @@ const add4H = (low, Ah, Bh, Ch, Dh) => Ah + Bh + Ch + Dh + (low / 2 ** 32 | 0) |
 const add5L = (Al, Bl, Cl, Dl, El) => (Al >>> 0) + (Bl >>> 0) + (Cl >>> 0) + (Dl >>> 0) + (El >>> 0);
 const add5H = (low, Ah, Bh, Ch, Dh, Eh) => Ah + Bh + Ch + Dh + Eh + (low / 2 ** 32 | 0) | 0;
 //#endregion
-//#region node_modules/@noble/hashes/utils.js
+//#region ../../../../../../../private/tmp/claude-501/-Users-jef-logos/5084a9c3-8788-4b77-a3dc-7427e0f50e65/scratchpad/jsdeps/node_modules/@noble/hashes/utils.js
 /**
 * Checks if something is Uint8Array. Be careful: nodejs Buffer will return true.
 * @param a - value to test
@@ -396,7 +396,7 @@ const oidNist = (suffix) => ({ oid: Uint8Array.from([
 	suffix
 ]) });
 //#endregion
-//#region node_modules/@noble/hashes/_md.js
+//#region ../../../../../../../private/tmp/claude-501/-Users-jef-logos/5084a9c3-8788-4b77-a3dc-7427e0f50e65/scratchpad/jsdeps/node_modules/@noble/hashes/_md.js
 /**
 * Internal Merkle-Damgard hash utils.
 * @module
@@ -582,7 +582,7 @@ const SHA512_IV = /* @__PURE__ */ Uint32Array.from([
 	327033209
 ]);
 //#endregion
-//#region node_modules/@noble/hashes/sha2.js
+//#region ../../../../../../../private/tmp/claude-501/-Users-jef-logos/5084a9c3-8788-4b77-a3dc-7427e0f50e65/scratchpad/jsdeps/node_modules/@noble/hashes/sha2.js
 /**
 * SHA2 hash function. A.k.a. sha256, sha384, sha512, sha512_224, sha512_256.
 * SHA256 is the fastest hash implementable in JS, even faster than Blake3.
@@ -1028,7 +1028,7 @@ const sha256 = /* @__PURE__ */ createHasher(() => new _SHA256(), /* @__PURE__ */
 */
 const sha512 = /* @__PURE__ */ createHasher(() => new _SHA512(), /* @__PURE__ */ oidNist(3));
 //#endregion
-//#region node_modules/@noble/curves/utils.js
+//#region ../../../../../../../private/tmp/claude-501/-Users-jef-logos/5084a9c3-8788-4b77-a3dc-7427e0f50e65/scratchpad/jsdeps/node_modules/@noble/curves/utils.js
 /**
 * Hex, bytes and number utilities.
 * @module
@@ -1478,7 +1478,7 @@ function validateObject(object, fields = {}, optFields = {}, title = "object") {
 	iter(optFields, true);
 }
 //#endregion
-//#region node_modules/@noble/curves/abstract/modular.js
+//#region ../../../../../../../private/tmp/claude-501/-Users-jef-logos/5084a9c3-8788-4b77-a3dc-7427e0f50e65/scratchpad/jsdeps/node_modules/@noble/curves/abstract/modular.js
 /**
 * Utils for modular division and fields.
 * Field over 11 is a finite (Galois) field is integer number operations `mod 11`.
@@ -2105,7 +2105,7 @@ function mapHashToField(key, fieldOrder, isLE = false) {
 	return isLE ? numberToBytesLE(reduced, fieldLen) : numberToBytesBE(reduced, fieldLen);
 }
 //#endregion
-//#region node_modules/@noble/curves/abstract/curve.js
+//#region ../../../../../../../private/tmp/claude-501/-Users-jef-logos/5084a9c3-8788-4b77-a3dc-7427e0f50e65/scratchpad/jsdeps/node_modules/@noble/curves/abstract/curve.js
 /**
 * Methods for elliptic curve multiplication by scalars.
 * Contains wNAF-based ScalarMultiplier, pippenger.
@@ -2635,7 +2635,7 @@ function createKeygen(randomSecretKey, getPublicKey) {
 	};
 }
 //#endregion
-//#region node_modules/@noble/hashes/hmac.js
+//#region ../../../../../../../private/tmp/claude-501/-Users-jef-logos/5084a9c3-8788-4b77-a3dc-7427e0f50e65/scratchpad/jsdeps/node_modules/@noble/hashes/hmac.js
 /**
 * HMAC: RFC2104 message authentication code.
 * @module
@@ -2718,7 +2718,7 @@ const hmac = /* @__PURE__ */ (() => {
 	return hmac_;
 })();
 //#endregion
-//#region node_modules/@noble/curves/abstract/weierstrass.js
+//#region ../../../../../../../private/tmp/claude-501/-Users-jef-logos/5084a9c3-8788-4b77-a3dc-7427e0f50e65/scratchpad/jsdeps/node_modules/@noble/curves/abstract/weierstrass.js
 /*! noble-curves - MIT License (c) 2022 Paul Miller (paulmillr.com) */
 const divNearest = (num, den) => (num + (num >= 0 ? den : -den) / _2n$1) / den;
 /** Splits scalar for GLV endomorphism. */
@@ -3202,7 +3202,7 @@ function getWLengths(Fp, Fn) {
 	};
 }
 //#endregion
-//#region node_modules/@noble/curves/secp256k1.js
+//#region ../../../../../../../private/tmp/claude-501/-Users-jef-logos/5084a9c3-8788-4b77-a3dc-7427e0f50e65/scratchpad/jsdeps/node_modules/@noble/curves/secp256k1.js
 /**
 * SECG secp256k1. See [pdf](https://www.secg.org/sec2-v2.pdf).
 *
@@ -3392,6 +3392,55 @@ const schnorr = /* @__PURE__ */ (() => {
 	});
 })();
 //#endregion
+//#region ../../networks/lez-versions.json
+var lez_versions_default = {
+	build: "0.4.0",
+	versions: {
+		"0.4.0": {
+			"tag": "v0.4.0",
+			"commit": "a255b42",
+			"signs_zone": false,
+			"zone_rpc": null,
+			"prefixes": {
+				"message_public": "/LEE/v0.3/Message/Public/",
+				"message_privacy": "/LEE/v0.3/Message/Privacy/",
+				"keyed_message_public": "/LEE/v0.3/KeyedMessage/Public/",
+				"keyed_message_privacy": "/LEE/v0.3/KeyedMessage/Privacy/",
+				"account_id_public": "/LEE/v0.3/AccountId/Public/",
+				"account_id_schnorr": "/LEE/v0.3/AccountId/Public/Schn/",
+				"key_seed": "/LEE/v0.3/KeySeed/",
+				"keygen_schnorr": "/LEE/v0.3/KeyGen/Schnorr/",
+				"key_commitment_schnorr": "/LEE/v0.3/KeyCommitment/Schnorr/",
+				"pda": "/LEE/v0.2/AccountId/PDA/",
+				"system_program_name": "/LEE/SystemUpgrader/v1/Name",
+				"bridge_deposit_receipt": "/LEZ/v0.3/BridgeDepositReceipt/0",
+				"genesis_deposit": "/LEZ/v0.3/GenesisDeposit"
+			}
+		},
+		"0.4.1": {
+			"tag": "v0.4.1",
+			"commit": "3478211",
+			"signs_zone": true,
+			"zone_rpc": "getZoneId",
+			"prefixes": {
+				"message_public": "/LEE/v0.3/Message/Public/",
+				"message_privacy": "/LEE/v0.3/Message/Privacy/",
+				"keyed_message_public": "/LEE/v0.4/KeyedMessage/Public/",
+				"keyed_message_privacy": "/LEE/v0.4/KeyedMessage/Privacy/",
+				"account_id_public": "/LEE/v0.3/AccountId/Public/",
+				"account_id_schnorr": "/LEE/v0.3/AccountId/Public/Schn/",
+				"key_seed": "/LEE/v0.3/KeySeed/",
+				"keygen_schnorr": "/LEE/v0.3/KeyGen/Schnorr/",
+				"key_commitment_schnorr": "/LEE/v0.3/KeyCommitment/Schnorr/",
+				"pda": "/LEE/v0.2/AccountId/PDA/",
+				"system_program_name": "/LEE/SystemUpgrader/v1/Name",
+				"bridge_deposit_receipt": "/LEZ/v0.3/BridgeDepositReceipt/0",
+				"genesis_deposit": "/LEZ/v0.4/GenesisDeposit"
+			}
+		}
+	}
+};
+//#endregion
 //#region lez-tx.js
 const utf8 = new TextEncoder();
 const N = 115792089237316195423570985008687907852837564279074904382605163141518161494337n;
@@ -3401,24 +3450,42 @@ function pad32(text) {
 	bytes.set(utf8.encode(text));
 	return bytes;
 }
-/** `b"/LEE/v0.3/Message/Public/\x00…"` (message.rs:16 PREFIX). */
-const MESSAGE_PREFIX = pad32("/LEE/v0.3/Message/Public/");
-/** `b"/LEE/v0.3/KeyedMessage/Public/\x00\x00"` (message.rs:17 KEYED_PREFIX). */
-const KEYED_MESSAGE_PREFIX = pad32("/LEE/v0.3/KeyedMessage/Public/");
-/** `b"/LEE/v0.3/AccountId/Public/\x00…"` (account.rs:259-260 PUBLIC_ACCOUNT_ID_PREFIX). */
-const ACCOUNT_ID_PREFIX = pad32("/LEE/v0.3/AccountId/Public/");
-/** `b"/LEE/v0.3/AccountId/Public/Schn/"` (account.rs:261 PREFIX_SCHNORR). */
-const ACCOUNT_ID_SCHNORR_PREFIX = pad32("/LEE/v0.3/AccountId/Public/Schn/");
-/** `b"/LEE/v0.3/KeySeed/\x00…"` (signing_keys.rs:15-16 DS_KEY_SEED). */
-const KEY_SEED_PREFIX = pad32("/LEE/v0.3/KeySeed/");
-/** `b"/LEE/v0.3/KeyGen/Schnorr/\x00…"` (schnorr.rs:9 DS_KEYGEN). */
-const SCHNORR_KEYGEN_PREFIX = pad32("/LEE/v0.3/KeyGen/Schnorr/");
-/** `b"/LEE/v0.3/KeyCommitment/Schnorr/"` (schnorr.rs:8 DS_KEY). */
-const SCHNORR_KEY_COMMIT_PREFIX = pad32("/LEE/v0.3/KeyCommitment/Schnorr/");
-/** `b"/LEE/v0.2/AccountId/PDA/\x00…"` (program/mod.rs:201-202 PROGRAM_DERIVED_ACCOUNT_ID_PREFIX). */
-const PDA_PREFIX = pad32("/LEE/v0.2/AccountId/PDA/");
-/** `b"/LEE/SystemUpgrader/v1/Name\x00…"` (program/mod.rs:127-128 SYSTEM_PROGRAM_SEED_PREFIX). */
-const SYSTEM_PROGRAM_SEED_PREFIX = pad32("/LEE/SystemUpgrader/v1/Name");
+/** The LEZ version table (networks/lez-versions.json): `build` is the version the Rust crates
+* of this repo are built against; `versions` has one entry per LEZ release this signer speaks. */
+const LEZ_VERSIONS = Object.freeze(lez_versions_default);
+/** The version the constants below come from. */
+const LEZ_BUILD_VERSION = lez_versions_default.build;
+/** The table's entry for `lezVersion` (e.g. "0.4.1"); throws a plain error for one it lacks. */
+function lezVersion(version) {
+	const entry = lez_versions_default.versions[String(version ?? "").trim().replace(/^v/, "")];
+	if (!entry) {
+		const known = Object.keys(lez_versions_default.versions).join(", ");
+		throw new Error(`LEZ ${version} isn't in this signer's version table (it knows ${known}). Add it to networks/lez-versions.json and rebuild lez-tx.js.`);
+	}
+	return entry;
+}
+/** A prefix of the table, zero-padded to 32 bytes as LEZ writes it. */
+const lezPrefix = (version, name) => {
+	const text = lezVersion(version).prefixes[name];
+	if (typeof text !== "string") throw new Error(`networks/lez-versions.json has no ${name} prefix for LEZ ${version}`);
+	return pad32(text);
+};
+/** `b"/LEE/v0.3/Message/Public/\x00…"` (message.rs PREFIX). */
+const MESSAGE_PREFIX = lezPrefix(LEZ_BUILD_VERSION, "message_public");
+/** `b"/LEE/v0.3/AccountId/Public/\x00…"` (account.rs PUBLIC_ACCOUNT_ID_PREFIX). */
+const ACCOUNT_ID_PREFIX = lezPrefix(LEZ_BUILD_VERSION, "account_id_public");
+/** `b"/LEE/v0.3/AccountId/Public/Schn/"` (account.rs PREFIX_SCHNORR). */
+const ACCOUNT_ID_SCHNORR_PREFIX = lezPrefix(LEZ_BUILD_VERSION, "account_id_schnorr");
+/** `b"/LEE/v0.3/KeySeed/\x00…"` (signing_keys.rs DS_KEY_SEED). */
+const KEY_SEED_PREFIX = lezPrefix(LEZ_BUILD_VERSION, "key_seed");
+/** `b"/LEE/v0.3/KeyGen/Schnorr/\x00…"` (schnorr.rs DS_KEYGEN). */
+const SCHNORR_KEYGEN_PREFIX = lezPrefix(LEZ_BUILD_VERSION, "keygen_schnorr");
+/** `b"/LEE/v0.3/KeyCommitment/Schnorr/"` (schnorr.rs DS_KEY). */
+const SCHNORR_KEY_COMMIT_PREFIX = lezPrefix(LEZ_BUILD_VERSION, "key_commitment_schnorr");
+/** `b"/LEE/v0.2/AccountId/PDA/\x00…"` (program/mod.rs PROGRAM_DERIVED_ACCOUNT_ID_PREFIX). */
+const PDA_PREFIX = lezPrefix(LEZ_BUILD_VERSION, "pda");
+/** `b"/LEE/SystemUpgrader/v1/Name\x00…"` (program/mod.rs SYSTEM_PROGRAM_SEED_PREFIX). */
+const SYSTEM_PROGRAM_SEED_PREFIX = lezPrefix(LEZ_BUILD_VERSION, "system_program_name");
 /** `SYSTEM_UPGRADER_ACCOUNT_ID`: `[0xFD; 32]` (program/mod.rs:32). */
 const SYSTEM_UPGRADER_ACCOUNT_ID = (/* @__PURE__ */ new Uint8Array(32)).fill(253);
 const MASTER_PUBLIC_KEY = utf8.encode("/LEE-Keys/v1/Master/Public");
@@ -3804,18 +3871,116 @@ function messageHash(message) {
 	return sha256(concat(MESSAGE_PREFIX, bytes));
 }
 /**
-* `hash_with_keys` (`transaction_message.rs:155-167`):
-* `sha256(KEYED_MESSAGE_PREFIX ‖ message_hash ‖ next_0(33) ‖ ... ‖ next_k(33))`.
+* The network a transaction is signed for, checked: `{ lezVersion, zone }` with `zone` the
+* 32-byte zone id (bytes or hex), which versions that sign the zone need (v0.4.1 on). Make one
+* with `signingNetwork(rpcUrl, profile)`, which reads and checks the zone.
 */
-function hashWithKeys(msgHash32, nextKeys) {
+function checkNetwork(network) {
+	if (!network || typeof network !== "object" || network.lezVersion === void 0) throw new Error("signing needs the network: { lezVersion, zone } (see signingNetwork)");
+	const entry = lezVersion(network.lezVersion);
+	let zone = null;
+	if (entry.signs_zone) {
+		zone = typeof network.zone === "string" ? fromHex(network.zone.replace(/^0x/, "")) : network.zone;
+		if (!(zone instanceof Uint8Array) || zone.length !== 32) throw new Error(`LEZ ${network.lezVersion} signs for a zone: the network needs its 32-byte zone id`);
+	}
+	return {
+		lezVersion: network.lezVersion,
+		entry,
+		zone
+	};
+}
+/**
+* `hash_with_keys` (`transaction_message.rs`): what every signer signs.
+* v0.4.0: `sha256(KEYED_PREFIX ‖ message_hash ‖ next_0(33) ‖ ... ‖ next_k(33))`;
+* v0.4.1: `sha256(KEYED_PREFIX ‖ zone(32) ‖ message_hash ‖ next_0 ‖ ... ‖ next_k)`, with the
+* prefix of each version's entry in the table.
+*/
+function hashWithKeys(msgHash32, nextKeys, network) {
 	if (!(msgHash32 instanceof Uint8Array) || msgHash32.length !== 32) throw new Error("expected a 32-byte message hash");
-	return sha256(concat(KEYED_MESSAGE_PREFIX, msgHash32, ...nextKeys.map(encodeSigningKeyState)));
+	const { lezVersion: version, zone } = checkNetwork(network);
+	const prefix = lezPrefix(version, "keyed_message_public");
+	return sha256(concat(...zone ? [prefix, zone] : [prefix], msgHash32, ...nextKeys.map(encodeSigningKeyState)));
 }
-/** `Message::message_with_keys` (`transaction_message.rs:100-102`): the 32-byte value each signer signs. */
-function messageWithKeys(message, nextKeys) {
-	return hashWithKeys(messageHash(message), nextKeys);
+/** `Message::message_with_keys`: the 32-byte value each signer signs on `network`. */
+function messageWithKeys(message, nextKeys, network) {
+	return hashWithKeys(messageHash(message), nextKeys, network);
 }
-function buildWitnessSet(message, messageBytes, secrets, aux = null) {
+/**
+* The zone to sign for: `pinned` (from the network's settings) and/or `fromRpc` (what the
+* sequencer's `getZoneId` said), as 64-hex strings or null. Both: they must agree. One: that
+* one. Neither: an error. Throws a plain error on a mismatch.
+*/
+function chooseZone(pinned, fromRpc, rpcUrl = "the sequencer") {
+	const norm = (zone) => zone === null || zone === void 0 || zone === "" ? null : String(zone).toLowerCase().replace(/^0x/, "");
+	const pin = norm(pinned);
+	const seen = norm(fromRpc);
+	for (const zone of [pin, seen]) if (zone !== null && !/^[0-9a-f]{64}$/.test(zone)) throw new Error(`${zone} isn't a 32-byte zone id in hex`);
+	if (pin && seen && pin !== seen) throw new Error(`${rpcUrl} serves zone ${seen}, but the network settings pin zone ${pin}: wrong chain, or settings out of date. Nothing was signed.`);
+	if (pin || seen) return pin ?? seen;
+	throw new Error(`can't tell which zone ${rpcUrl} is: it didn't answer getZoneId and the network settings pin none`);
+}
+const zoneCache = /* @__PURE__ */ new Map();
+const byVersion = (a, b) => a.split(".").map(Number).reduce((order, part, at) => order || part - Number(b.split(".")[at] ?? 0), 0);
+/** The newest version of the table whose signatures do (`signsZone`) or don't cover the zone. */
+function newestVersion(signsZone) {
+	return Object.entries(lez_versions_default.versions).filter(([, entry]) => Boolean(entry.signs_zone) === signsZone).map(([version]) => version).sort(byVersion).at(-1) ?? null;
+}
+/**
+* The network to sign with on `rpcUrl`, from its profile (networks/*.json):
+* - `lez_version` set: that version of the table; a version that signs the zone gets the
+*   profile's `zone_id` checked against the sequencer's `getZoneId` (refused when they differ).
+* - `lez_version` empty (the chain's version not published yet): asked of the sequencer. One
+*   that answers `getZoneId` is on the newest zone-signing version of the table; one that has
+*   no such method ("method not found") on the newest version without it. Anything else (no
+*   answer) is an error: nothing is signed for a chain whose version can't be told.
+* Cached per URL and profile.
+*/
+async function signingNetwork(rpcUrl, profile = {}) {
+	const named = String(profile.lez_version ?? profile.lezVersion ?? "").trim() || null;
+	const pinned = String(profile.zone_id ?? profile.zoneId ?? "").trim() || null;
+	const key = `${rpcUrl} ${named ?? ""} ${pinned ?? ""}`;
+	if (zoneCache.has(key)) return zoneCache.get(key);
+	if (named && !lezVersion(named).signs_zone) {
+		const network = {
+			lezVersion: named,
+			zone: null
+		};
+		zoneCache.set(key, network);
+		return network;
+	}
+	let fromRpc = null;
+	let failure = null;
+	const method = named ? lezVersion(named).zone_rpc : lez_versions_default.versions[newestVersion(true)]?.zone_rpc;
+	try {
+		fromRpc = await rpc(rpcUrl, method, []);
+	} catch (error) {
+		failure = error;
+	}
+	let version = named;
+	if (!version) {
+		if (fromRpc !== null) version = newestVersion(true);
+		else if (failure?.code === -32601) version = newestVersion(false);
+		else throw new Error(`can't tell which LEZ version ${rpcUrl} runs (${failure?.message ?? "no answer"}), and the network settings name none`);
+		if (!version) throw new Error(`networks/lez-versions.json has no version for ${rpcUrl}`);
+		if (!lezVersion(version).signs_zone) {
+			const network = {
+				lezVersion: version,
+				zone: null
+			};
+			zoneCache.set(key, network);
+			return network;
+		}
+	}
+	if (!pinned && fromRpc === null) throw new Error(`can't read the zone of ${rpcUrl} (${failure?.message ?? "no answer"}), and the network settings pin none`);
+	const network = {
+		lezVersion: version,
+		zone: chooseZone(pinned, fromRpc, rpcUrl)
+	};
+	zoneCache.set(key, network);
+	return network;
+}
+function buildWitnessSet(message, messageBytes, secrets, network, aux = null) {
+	checkNetwork(network);
 	const nonceByAccount = /* @__PURE__ */ new Map();
 	for (const { accountId, nonce } of message.nonces) {
 		const hex = toHex(accountId);
@@ -3846,7 +4011,7 @@ function buildWitnessSet(message, messageBytes, secrets, aux = null) {
 		};
 	});
 	const msgHash = messageHash(messageBytes);
-	const keyedHash = hashWithKeys(msgHash, prepared.map((p) => p.next));
+	const keyedHash = hashWithKeys(msgHash, prepared.map((p) => p.next), network);
 	return {
 		msgHash,
 		keyedHash,
@@ -3865,8 +4030,8 @@ function buildWitnessSet(message, messageBytes, secrets, aux = null) {
 * At nonce 0 `authData` is 129 bytes (`initial_key(33) ‖ sig(64) ‖ pk_0(32)`); at nonce > 0
 * it is 96 bytes (`sig(64) ‖ pk_n(32)`). `next` is the 33-byte `SigningKeyState` at `nonce + 1`.
 */
-function witnessSetFor(message, secrets, aux = null) {
-	return buildWitnessSet(message, encodeMessage(message), secrets, aux).witnesses;
+function witnessSetFor(message, secrets, network, aux = null) {
+	return buildWitnessSet(message, encodeMessage(message), secrets, network, aux).witnesses;
 }
 /**
 * Verifies one witness entry against `storedKeyState` (or `null` at nonce 0, where the initial
@@ -3906,14 +4071,15 @@ const publicTransactionHash = (txBytes) => sha256(txBytes);
 /** borsh(`LeeTransaction::Public(tx)`): tag 0, then the transaction. */
 const encodeLeeTransaction = (txBytes) => concat(Uint8Array.of(0), txBytes);
 /**
-* Signs `message` with `secrets` (`PublicAccountSecret`s), which must be exactly the accounts in
+* Signs `message` for `network` (`{ lezVersion, zone }`, required: see `signingNetwork`) with
+* `secrets` (`PublicAccountSecret`s), which must be exactly the accounts in
 * `message.nonces` (`check_signers`), and assembles the transaction.
 * Returns the message bytes, message hash, keyed message hash, witnesses, transaction bytes,
 * tagged wire bytes, their base64 (the `sendTransaction` parameter) and the hex transaction hash.
 */
-function signPublicTransaction(message, secrets, aux = null) {
+function signPublicTransaction(message, secrets, network, aux = null) {
 	const messageBytes = encodeMessage(message);
-	const { msgHash, keyedHash, witnesses } = buildWitnessSet(message, messageBytes, secrets, aux);
+	const { msgHash, keyedHash, witnesses } = buildWitnessSet(message, messageBytes, secrets, network, aux);
 	const txBytes = encodePublicTransaction(messageBytes, witnesses);
 	const wire = encodeLeeTransaction(txBytes);
 	return {
@@ -3949,7 +4115,7 @@ function transferMessage({ from, to, nonce, amount, gasLimit = NATIVE_TRANSFER_G
 	};
 }
 /** A signed public transfer from the account of `secret` (or `privateKey` alias). */
-function signTransfer({ secret, privateKey, to, nonce, amount, gasLimit, tip, maxFee, evidence, aux = null }) {
+function signTransfer({ secret, privateKey, to, nonce, amount, gasLimit, tip, maxFee, evidence, network, aux = null }) {
 	const accountSecret = secret ?? privateKey;
 	return signPublicTransaction(transferMessage({
 		from: publicAccountId(accountSecret),
@@ -3960,7 +4126,7 @@ function signTransfer({ secret, privateKey, to, nonce, amount, gasLimit, tip, ma
 		tip,
 		maxFee,
 		evidence
-	}), [accountSecret], aux);
+	}), [accountSecret], network, aux);
 }
 /**
 * The fee reserve the sequencer holds from the payer (`fee_reserve`): gas_limit × base_fee_exec
@@ -4056,4 +4222,4 @@ async function waitForTransaction(url, hashHex, { timeoutMs = 18e4, intervalMs =
 	throw new RpcError(`transaction ${hashHex} was not in a block after ${Math.round(timeoutMs / 1e3)} s`);
 }
 //#endregion
-export { ACCOUNT_ID_PREFIX, ACCOUNT_ID_SCHNORR_PREFIX, AUTHORITY_NONE, AUTHORITY_SIGNER, Authority, KEYED_MESSAGE_PREFIX, KEY_SEED_PREFIX, KEY_TYPE_SCHNORR, KeyType, LEE_TX_PUBLIC, MESSAGE_PREFIX, NATIVE_TOKEN_PROGRAM_ID, NATIVE_TRANSFER_GAS_LIMIT, PDA_PREFIX, RpcError, SCHNORR_KEYGEN_PREFIX, SCHNORR_KEY_COMMIT_PREFIX, SYSTEM_PROGRAM_SEED_PREFIX, SYSTEM_UPGRADER_ACCOUNT_ID, Writer, accountExists, accountIdForInitialKey, actor, base58Decode, base58Encode, checkAccountSecret, checkPrivateKey, concat, encodeLeeTransaction, encodeMessage, encodePublicTransaction, encodeSigningKeyState, encodeWitnessSet, equalBytes, feeDeclaration, feeReserve, formatAccountId, fromBase64, fromHex, getAccountBalance, getAccountView, getAccountsNonces, getFeeState, getTransaction, getTransactionReceipt, hashWithKeys, initialKey, initialKeyBytes, isValidPublicKey, keyEvidence, keySeed, keyState, maxFeeFor, messageHash, messageWithKeys, nativeBalance, parseAccountId, pdaEvidence, publicAccountId, publicChild, publicKeyOf, publicRoot, publicTransactionHash, randomAccountSecret, rpc, schnorrKeyCommit, schnorrKeygen, sendTransaction, sha256, signHash, signPublicTransaction, signTransfer, signerActor, signingKey, signingKeyState, systemProgramId, toBase64, toHex, transferInstruction, transferMessage, verifyHash, verifyWitnessEntry, waitForTransaction, witnessSetFor };
+export { ACCOUNT_ID_PREFIX, ACCOUNT_ID_SCHNORR_PREFIX, AUTHORITY_NONE, AUTHORITY_SIGNER, Authority, KEY_SEED_PREFIX, KEY_TYPE_SCHNORR, KeyType, LEE_TX_PUBLIC, LEZ_BUILD_VERSION, LEZ_VERSIONS, MESSAGE_PREFIX, NATIVE_TOKEN_PROGRAM_ID, NATIVE_TRANSFER_GAS_LIMIT, PDA_PREFIX, RpcError, SCHNORR_KEYGEN_PREFIX, SCHNORR_KEY_COMMIT_PREFIX, SYSTEM_PROGRAM_SEED_PREFIX, SYSTEM_UPGRADER_ACCOUNT_ID, Writer, accountExists, accountIdForInitialKey, actor, base58Decode, base58Encode, checkAccountSecret, checkNetwork, checkPrivateKey, chooseZone, concat, encodeLeeTransaction, encodeMessage, encodePublicTransaction, encodeSigningKeyState, encodeWitnessSet, equalBytes, feeDeclaration, feeReserve, formatAccountId, fromBase64, fromHex, getAccountBalance, getAccountView, getAccountsNonces, getFeeState, getTransaction, getTransactionReceipt, hashWithKeys, initialKey, initialKeyBytes, isValidPublicKey, keyEvidence, keySeed, keyState, lezPrefix, lezVersion, maxFeeFor, messageHash, messageWithKeys, nativeBalance, newestVersion, parseAccountId, pdaEvidence, publicAccountId, publicChild, publicKeyOf, publicRoot, publicTransactionHash, randomAccountSecret, rpc, schnorrKeyCommit, schnorrKeygen, sendTransaction, sha256, signHash, signPublicTransaction, signTransfer, signerActor, signingKey, signingKeyState, signingNetwork, systemProgramId, toBase64, toHex, transferInstruction, transferMessage, verifyHash, verifyWitnessEntry, waitForTransaction, witnessSetFor };

@@ -10,7 +10,7 @@ edition = "2024"
 [dependencies]
 names_core = { path = "../../../../core" }
 lez_nft_core = { path = "../../../../../lez-nft/core" }
-lee_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
+lee_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.0" }
 borsh = "1.5.7"
 hex = "0.4"
 [patch.crates-io]
