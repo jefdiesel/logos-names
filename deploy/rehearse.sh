@@ -1,5 +1,6 @@
 #!/bin/bash
-# The Monday deploy, rehearsed end to end on a throwaway local LEZ v0.4.0 chain:
+# The Monday deploy, rehearsed end to end on a throwaway local LEZ chain of the build's version
+# (networks/lez-versions.json `build`; a v0.4.1 kit needs a genesis salt, RUNBOOK section 5):
 #   boot a standalone sequencer (the testnet kit), deploy.sh --send (both programs, NFT
 #   Configure, registry Configure, read back), then what users do: change a price, register a
 #   public name and a private name (their waits overlap), check the tied NFT, list + buy with the
@@ -10,7 +11,7 @@
 #   deploy/rehearse.sh [--fresh] [--skip-private] [--from STEP]
 #
 # Env (all required unless noted):
-#   LEZ_SRC     a LEZ v0.4.0 checkout with the testnet kit in testnet/ (jefdiesel/logos-execution-zone
+#   LEZ_SRC     a LEZ checkout of that version with the testnet kit in testnet/ (jefdiesel/logos-execution-zone
 #               branch testnet-0.4 layout)
 #   SEQ_BIN, WALLET_BIN   sequencer_service (features standalone,prove) and wallet (lee/prove) built from it
 #   NAMES_CLI, NFT_CLI, IMAGEID, NAMES_ELF, NFT_ELF   as for deploy.sh
@@ -57,7 +58,7 @@ reached() { case $FROM in boot) return 0 ;; esac; [ "$FROM" = "$1" ] && FROM=boo
 KH=$R/chain
 kitw() { "$LEZ_SRC/testnet/wallet.sh" --home "$KH" "$@"; }
 if reached boot; then
-  say "0. boot a standalone LEZ v0.4.0 sequencer on 127.0.0.1:$PORT"
+  say "0. boot a standalone LEZ sequencer on 127.0.0.1:$PORT"
   SEQ_BIN=$SEQ_BIN WALLET_BIN=$WALLET_BIN "$LEZ_SRC/testnet/up.sh" --genesis-key default --home "$KH" --port "$PORT" --block-time 5 2>&1 | tail -12
   rpc getLastBlockId >/dev/null && ok "chain up at $RPC" || die "no chain"
 fi
