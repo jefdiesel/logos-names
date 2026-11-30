@@ -313,6 +313,7 @@ mod tests {
     #[test]
     fn a_zone_is_checked_only_for_a_version_that_signs_it() {
         let mut network = Network::parse(BUILT_IN[2].1, "local").unwrap();
+        network.rpc = "http://127.0.0.1:9".into();
         network.zone_id = Some(A);
         network.lez_version = Some("0.4.0".into());
         // v0.4.0 signs no zone: nothing is asked, nothing is pinned.
