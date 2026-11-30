@@ -1,0 +1,8 @@
+# CANDIDATE, LEZ v0.4.1: not pinned. Jef confirms image_ids before these replace expected-image-ids.txt.
+# GitHub Actions run 46536109505 (branch repro/lns-041-v041: lns-041-v041 0df53ce + jefdiesel/lez-nft lez-041-netcfg 425e68a); builds a and b identical.
+# Reproducible (Docker) guest builds: risczero/risc0-guest-builder:r0.1.97.0@sha256:7ae0a27fa72b10fb5c1066005bd949ae43dc4ead8a284f2d6572b99c82ab4468
+# registry: 809c355b524f3345fb69ffb0d1ca19283df7e148 methods/guest; lez_nft: ? methods/guest
+registry_image_id = 645cfb15eed4809ccd2ebadb0e0c00be182e4564d4530eff085c6a48e89b10dc
+nft_image_id = a8980e216b6d6a34b42dce50a0026d466aeb681309e596671591c75b3531e8e8
+registry_elf_sha256 = dc6c848f33ee755093b06f3186e62e0c300cf442959c4b7a0278555311a230a0
+nft_elf_sha256 = 7a47b7cfd281708035f5f22b1cacf015112d6be1e0c1f213cc97813a85c275dc
