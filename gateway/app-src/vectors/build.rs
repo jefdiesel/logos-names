@@ -11,6 +11,7 @@ fn main() {
     let build = json["build"].as_str().expect("the table names its build version");
     let entry = &json["versions"][build];
     assert!(entry.is_object(), "the table has no entry for its build version {build}");
+    println!("cargo::rustc-env=LEZ_BUILD_VERSION={build}");
     if entry["signs_zone"] == true {
         println!("cargo::rustc-cfg=lez_signs_zone");
     }

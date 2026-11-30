@@ -57,6 +57,9 @@ pub struct Network {
     pub rpc: String,
     pub channel_id: Option<String>,
     pub zone_id: Option<[u8; 32]>,
+    /// The zone was pinned by `LOGOS_NAMES_ZONE_ID`: it holds for any sequencer this command
+    /// uses. A profile's own `zone_id` holds only for the profile's own sequencer.
+    pub zone_from_env: bool,
     pub registry: Option<String>,
     pub nft: Option<String>,
     pub token: Option<String>,
@@ -104,6 +107,7 @@ impl Network {
             rpc,
             channel_id,
             zone_id,
+            zone_from_env: false,
             registry: text_of(&programs["registry"]),
             nft: text_of(&programs["nft"]),
             token: text_of(&programs["token"]),
@@ -130,6 +134,7 @@ impl Network {
         let mut network = Self::find(selected, user_dir().as_deref())?;
         if let Some(zone) = std::env::var(ZONE_ENV).ok().filter(|zone| !zone.trim().is_empty()) {
             network.zone_id = Some(hex32(&zone).ok_or_else(|| anyhow!("{ZONE_ENV} isn't 64 hex characters"))?);
+            network.zone_from_env = true;
         }
         network.check_version(&build_version())?;
         Ok(network)
@@ -184,10 +189,20 @@ impl Network {
         if !self.signs_zone() {
             return Ok(None);
         }
-        match self.zone_id {
+        match self.pin_for(rpc) {
             None => Ok(None),
             Some(pinned) => choose_zone(Some(pinned), read_zone(rpc), rpc).map(Some),
         }
+    }
+}
+
+impl Network {
+    /// The pinned zone that holds for the sequencer at `rpc`: `LOGOS_NAMES_ZONE_ID` for any;
+    /// the profile's `zone_id` only for the profile's own sequencer (another one, given with
+    /// `--rpc` as the Basecamp module does for an added zone, may be another chain).
+    pub fn pin_for(&self, rpc: &str) -> Option<[u8; 32]> {
+        let same = |a: &str, b: &str| a.trim_end_matches('/') == b.trim_end_matches('/');
+        self.zone_id.filter(|_| self.zone_from_env || same(rpc, &self.rpc))
     }
 }
 
@@ -320,6 +335,16 @@ mod tests {
         assert_eq!(Network::find(Some(path.to_str().unwrap()), None).unwrap().rpc, "http://127.0.0.1:9");
         assert!(Network::find(Some("nowhere"), Some(&dir)).unwrap_err().to_string().starts_with("there is no network called nowhere"));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_profiles_pin_holds_for_its_own_sequencer_and_the_envs_for_any() {
+        let mut network = Network::parse(BUILT_IN[2].1, "local").unwrap();
+        network.zone_id = Some(A);
+        assert_eq!(network.pin_for("http://127.0.0.1:3940/"), Some(A));
+        assert_eq!(network.pin_for("http://127.0.0.1:4000"), None, "another sequencer: the wallet asks it");
+        network.zone_from_env = true;
+        assert_eq!(network.pin_for("http://127.0.0.1:4000"), Some(A));
     }
 
     #[test]

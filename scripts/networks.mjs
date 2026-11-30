@@ -6,11 +6,11 @@
 //   node scripts/networks.mjs use V   builds against LEZ V from now on: sets the table's `build`
 //                                     to V, then does `write` (then run `cargo update -w`)
 //   node scripts/networks.mjs write   rewrites the copies: the web app's networks.json and every
-//                                     LEZ git tag in the Cargo manifests and CI (then run
+//                                     LEZ git tag in the Cargo manifests (then run
 //                                     `cargo update -w` in each workspace whose tag moved)
 //
 // What it checks: each profile's fields; that every `logos-execution-zone.git` tag in a tracked
-// Cargo.toml and the wallet-e2e LEZ_TAG are the table's build tag; that gateway/public/app/
+// Cargo.toml is the table's build tag (the wallet-e2e workflow pins its own sequencer tag); that gateway/public/app/
 // networks.json is the profiles; that the Basecamp module's network.json is the default profile;
 // and that the signer bundle's two copies are the same bytes.
 import { execFileSync } from "node:child_process";
@@ -60,8 +60,6 @@ export function webNetworks() {
 
 const tracked = (pattern) => execFileSync("git", ["ls-files", pattern], { cwd: ROOT, encoding: "utf8" }).split("\n").filter(Boolean);
 const LEZ_TAG_RE = /(logos-execution-zone\.git", tag = ")(v[^"]+)(")/g;
-const E2E = ".github/workflows/wallet-e2e.yml";
-const E2E_RE = /^(\s*LEZ_TAG: )(\S+)$/m;
 
 function tagProblems() {
   const want = BUILD_TAG();
@@ -70,8 +68,6 @@ function tagProblems() {
   for (const file of tracked("*Cargo.toml")) {
     for (const match of read(file).matchAll(LEZ_TAG_RE)) if (match[2] !== want) problems.push(`${file}: LEZ tag ${match[2]}, the table's build is ${want}`);
   }
-  const e2e = read(E2E).match(E2E_RE);
-  if (e2e && e2e[2] !== want) problems.push(`${E2E}: LEZ_TAG ${e2e[2]}, the table's build is ${want}`);
   return problems;
 }
 
@@ -98,8 +94,6 @@ function write() {
     const next = text.replace(LEZ_TAG_RE, `$1${want}$3`);
     if (next !== text) { writeFileSync(join(ROOT, file), next); console.log(`${file}: LEZ tag -> ${want} (run cargo update -w there)`); }
   }
-  const e2e = read(E2E);
-  if (E2E_RE.test(e2e)) writeFileSync(join(ROOT, E2E), e2e.replace(E2E_RE, `$1${want}`));
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

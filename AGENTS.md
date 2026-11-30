@@ -27,7 +27,10 @@ program ids stay empty until Logos publishes them), `names-test`, `local` (rehea
 - **names CLI** (`cli/src/network.rs`): `--network <name|file.json>` or `LOGOS_NAMES_NETWORK`;
   a name is read from `~/.config/logos-names/networks/<name>.json` first (no rebuild), else
   the built-in copy. `--rpc`/`LOGOS_NAMES_RPC` and `--program`/`LOGOS_NAMES_PROGRAM` still win
-  for one command; `LOGOS_NAMES_ZONE_ID` pins a zone. A profile naming another LEZ version than
+  for one command; `LOGOS_NAMES_ZONE_ID` pins a zone for any sequencer, while a profile's
+  `zone_id` holds only for the profile's own `rpc` (an added zone's sequencer, given with
+  `--rpc`, may be another chain). Known limit: with `--program` and no `--rpc` the wallet's own
+  config picks the sequencer and no pin is checked. A profile naming another LEZ version than
   the build is refused.
 - **Basecamp module** (`basecamp-module/rust-lib/src/network.rs`): `rust-lib/network.json` is
   a copy of the default profile (the module build sees only its folder);
@@ -55,7 +58,7 @@ newest without); the CLI uses its build version.
 node scripts/networks.mjs check
 ```
 Fails on anything out of step: profile fields, every `logos-execution-zone.git` tag in a
-Cargo.toml and the wallet-e2e `LEZ_TAG` against the table's `build`, the generated
+Cargo.toml against the table's `build` (the wallet-e2e workflow pins its own sequencer tag), the generated
 `networks.json`, the module's `network.json`, the two signer bundle copies. Also run by
 `deploy/test-dry-run.sh`.
 

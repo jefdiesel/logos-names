@@ -57,10 +57,7 @@ const NAMED_ID: &str = "e04a915482013a12c5ac4884c8a182493bedbbc39cb93fcaaf821648
 const MESSAGE_PREFIX: &[u8; 32] = b"/LEE/v0.3/Message/Public/\x00\x00\x00\x00\x00\x00\x00";
 /// The LEZ version this tool is built against (networks/lez-versions.json `build`; Cargo.toml's
 /// tag follows it). Its output goes to vectors-<version>.json.
-#[cfg(lez_signs_zone)]
-const LEZ_VERSION: &str = "0.4.1";
-#[cfg(not(lez_signs_zone))]
-const LEZ_VERSION: &str = "0.4.0";
+const LEZ_VERSION: &str = env!("LEZ_BUILD_VERSION");
 /// The zone the vectors are signed for: not zero and not symmetric, so a signer that drops it,
 /// or writes it in the wrong place or order, fails.
 const ZONE: [u8; 32] = {

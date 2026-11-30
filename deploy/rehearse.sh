@@ -78,7 +78,7 @@ J
 export LEE_WALLET_PASSWORD=""
 # The names CLI talks to LOGOS_NAMES_RPC (default: the public testnet), not the wallet config's
 # sequencer: point it at the local chain before any wallet call.
-export LOGOS_NAMES_RPC=$RPC LEZ_NFT_RPC=$RPC
+export LOGOS_NAMES_RPC=$RPC LEZ_NFT_RPC=$RPC LOGOS_NAMES_NETWORK=local
 W=$R/deployer; WU1=$R/user-pub; WU2=$R/user-priv; WU3=$R/buyer
 for d in "$W" "$WU1" "$WU2" "$WU3"; do new_wallet "$d"; done
 ST=$R/ids.env; touch "$ST"
