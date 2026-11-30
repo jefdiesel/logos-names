@@ -94,6 +94,21 @@ shards (section 4).
 | `true` for `admin`, `treasury`, `nft_admin`, `rpc_url`, `upgrade_wallet_dir`, `image_ids` | `[confirmed_by_jef]` | Jef |
 | The old registry id `38jEfVV1…h2gq` in every client default | section 3 | us, after the deploy |
 
+## LEZ v0.4.1 (branch `lns-041-v041`)
+
+This branch builds against LEZ v0.4.1 (`networks/lez-versions.json` `build`); `lns-041-netcfg`
+is the same code at v0.4.0, and reproduces the pinned v0.4.0 ids. The NFT program comes from
+jefdiesel/lez-nft branch `lez-041-netcfg` (its v0.4.1 commit; the commit before it is its v0.4.0
+build). The v0.4.1 image ids are candidates in `deploy/expected-image-ids.v0.4.1.candidate.txt`,
+not in `expected-image-ids.txt`: Jef confirms `image_ids` before they replace it. Until then a
+rehearsal or a deploy on v0.4.1 points `EXPECTED_IDS` / `EXPECTED_IMAGE_IDS` at the candidate file.
+
+Observed on the official testnet RPC (2026-11-30, read only): it answers `getZoneId` with
+`52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb`; `getChannelId` gave
+`0404…04` (may be a placeholder). Recorded here only: `networks/lez-testnet.json` keeps
+`lez_version`, `channel_id` and `zone_id` empty until Logos publishes them, so the clients read
+the zone from the sequencer and the deploy (`expected_zone_id`) pins what Jef confirms.
+
 ## 0. Rules
 
 - No key, phrase or password goes into `params.toml`, a log, a commit or a chat. Keys live in

@@ -3394,7 +3394,7 @@ const schnorr = /* @__PURE__ */ (() => {
 //#endregion
 //#region ../../networks/lez-versions.json
 var lez_versions_default = {
-	build: "0.4.0",
+	build: "0.4.1",
 	versions: {
 		"0.4.0": {
 			"tag": "v0.4.0",
