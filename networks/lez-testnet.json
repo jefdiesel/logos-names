@@ -1,0 +1,26 @@
+{
+  "name": "lez-testnet",
+  "about": "The public LEZ testnet. The registry, board and retired ids are today's (registry v5 on the 0.3-era testnet) until the v0.4.1 deploy: then replace programs.registry and programs.nft with deploy/state/network.json, and fill channel_id and zone_id from the chain (getChannelId, getZoneId).",
+  "lez_version": "0.4.1",
+  "rpc": "https://testnet.lez.logos.co",
+  "channel_id": "",
+  "zone_id": "",
+  "programs": {
+    "registry": "38jEfVV1RCyMzu1FGbYcCn5FqxCxKyY58VgzjruAh2gq",
+    "nft": "",
+    "board": "8PwnCKStKQtoBxJCgopCG6CPPMJCUWba1SDG1SXtXYTf",
+    "token": "",
+    "retired_registries": [
+      "DugXYzVqYsXJumqsjaGtoZeJ742WmdRHGpByi8pNJm2z",
+      "66nUvzJtTxA729aUpTcAWDrb7cV9Heb2bDzceHQhLYad",
+      "E6oXebf6sicLtYBpEMijFdB8mqbXg3HRsWfYoJBgjvdj",
+      "2PXg3SSmh5hvECTz4xcfV2d5YvxwyF6yVhpnjTokzCkX"
+    ]
+  },
+  "web": {
+    "rpc": "https://lez.buggers.online/lez",
+    "label": "LEZ testnet",
+    "note": "Real names, such as jef and jefdiesel.",
+    "faucet": "https://lez.buggers.online/faucet"
+  }
+}

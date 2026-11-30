@@ -20,7 +20,8 @@ import {
 import * as vault from "./vault.js";
 
 const KEY_STORE = "lns-wallet-device"; // vault record (vault.js): the wallet's 32-byte PublicAccountSecret
-const FAUCET_URL = "https://lez.buggers.online/faucet";
+// The chain's faucet: its network profile's web.faucet (networks.json), none for a custom RPC.
+const faucetUrl = () => ctx?.network?.()?.web?.faucet ?? null;
 
 const $ = (id) => document.getElementById(id);
 
@@ -270,7 +271,9 @@ async function getFaucet() {
     // {tx} on success, or a non-200 with {error} (e.g. the once-a-day limit). LEZ v0.4.0 only
     // admits a new public account if the transfer shows its 33-byte initial SigningKeyState
     // (66 hex chars: key_type 0x00 || 32-byte key commitment), so the faucet needs it.
-    const res = await fetch(FAUCET_URL, {
+    const url = faucetUrl();
+    if (!url) throw new Error("This chain has no faucet in the app's settings.");
+    const res = await fetch(url, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ account: wallet.accountB58, publicKey: toHex(initialKeyBytes(wallet.secretKey)) }),
@@ -286,8 +289,8 @@ async function getFaucet() {
     }
     status.textContent = "Sent. Waiting for the tokens to land (up to a minute or two)…";
     pollBalance(before);
-  } catch {
-    status.textContent = "Couldn't reach the faucet. Check your connection and try again.";
+  } catch (error) {
+    status.textContent = faucetUrl() ? "Couldn't reach the faucet. Check your connection and try again." : error.message;
     status.classList.add("bad");
     btn.disabled = false;
   }

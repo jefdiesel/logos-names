@@ -24,7 +24,7 @@ import * as vault from "./vault.js";
 import {
   randomAccountSecret, publicAccountId, initialKeyBytes, parseAccountId, formatAccountId, toHex,
   signTransfer, maxFeeFor, getAccountsNonces, getAccountBalance, sendTransaction, waitForTransaction,
-  accountExists, NATIVE_TRANSFER_GAS_LIMIT,
+  accountExists, signingNetwork, NATIVE_TRANSFER_GAS_LIMIT,
 } from "./lez-tx.js";
 
 // ---------- parent-origin allowlist ----------
@@ -127,7 +127,7 @@ async function mCreateAccount() {
 async function mSignAndSend(rawParams) {
   const rec = readRecord();
   if (!vault.isVaultRecord(rec) || !rec.account) throw { code: "no_account", message: "no wallet key on this device yet" };
-  const { to, amount, gasLimit, rpc } = validateSignAndSend(rawParams); // throws bad_params
+  const { to, amount, gasLimit, rpc, lezVersion, zoneId } = validateSignAndSend(rawParams); // throws bad_params
   let toBytes;
   try { toBytes = parseAccountId(to); } catch { throw { code: "bad_params", message: "that recipient isn't a valid account id" }; }
   const gas = gasLimit !== null ? BigInt(gasLimit) : NATIVE_TRANSFER_GAS_LIMIT;
@@ -161,8 +161,14 @@ async function mSignAndSend(rawParams) {
     if (balance !== null && balance < amt + maxFee) {
       throw { code: "insufficient_funds", message: `not enough: need ${(amt + maxFee).toString()}, have ${balance.toString()}` };
     }
+    let network;
+    try {
+      network = await signingNetwork(rpc, { lez_version: lezVersion ?? undefined, zone_id: zoneId });
+    } catch (e) {
+      throw { code: "wrong_chain", message: e?.message ? String(e.message) : "couldn't tell which chain this is" };
+    }
     uiBusy("Signing & sending…");
-    const { wire, hash } = signTransfer({ secret: pk, to: toBytes, nonce, amount: amt, gasLimit: gas, tip: 0n, maxFee });
+    const { wire, hash } = signTransfer({ secret: pk, to: toBytes, nonce, amount: amt, gasLimit: gas, tip: 0n, maxFee, network });
     const sentHash = await sendTransaction(rpc, wire);
     let block = null;
     try { block = await waitForTransaction(rpc, sentHash, { timeoutMs: 45000 }); } catch {} // best-effort; hash already returned

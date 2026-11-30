@@ -1,0 +1,299 @@
+//! The network `names` works on: one profile (`networks/<name>.json` in the repo, the same
+//! files the Basecamp module, the web app and the deploy kit read) with the sequencer's RPC,
+//! the LEZ version it runs, its channel and zone when pinned, and the program ids.
+//!
+//! Which profile: `--network` (or `LOGOS_NAMES_NETWORK`), a name or a path to a `.json` file;
+//! default `networks/index.json`'s. A name is looked for in
+//! `~/.config/logos-names/networks/<name>.json` first, so a profile is changed without a
+//! rebuild; the repo's profiles are built in as the fallback. `--rpc` and `--program` still
+//! override the profile's values for one command, and `LOGOS_NAMES_ZONE_ID` pins a zone.
+//!
+//! The zone (LEZ v0.4.1 on: every signature covers it): the profile's `zone_id` if pinned,
+//! else the sequencer's `getZoneId`. Both, and they differ: refused, nothing is sent.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context as _, Result, anyhow, bail};
+use serde_json::Value;
+
+/// The LEZ version table (`networks/lez-versions.json`): this build's version is its `build`.
+const VERSIONS: &str = include_str!("../../networks/lez-versions.json");
+const INDEX: &str = include_str!("../../networks/index.json");
+/// The repo's profiles, the fallback for a name with no file of its own.
+const BUILT_IN: [(&str, &str); 3] = [
+    ("lez-testnet", include_str!("../../networks/lez-testnet.json")),
+    ("names-test", include_str!("../../networks/names-test.json")),
+    ("local", include_str!("../../networks/local.json")),
+];
+/// Pins the zone, over the profile's `zone_id`.
+pub const ZONE_ENV: &str = "LOGOS_NAMES_ZONE_ID";
+/// How long the sequencer is given to say its zone.
+const ZONE_WAIT: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// The LEZ version this `names` is built against (its Cargo tag is that version's `tag`).
+pub fn build_version() -> String {
+    let table: Value = serde_json::from_str(VERSIONS).expect("networks/lez-versions.json is JSON");
+    table["build"].as_str().expect("networks/lez-versions.json has a build").to_owned()
+}
+
+/// What the version table says of `version`: whether it signs the zone, and the RPC method
+/// that names it. None for a version not in the table.
+pub fn version_entry(version: &str) -> Option<Value> {
+    let table: Value = serde_json::from_str(VERSIONS).expect("networks/lez-versions.json is JSON");
+    table["versions"].get(version).cloned()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Network {
+    pub name: String,
+    /// Where it was read from: a file, or "built in".
+    pub source: String,
+    pub lez_version: String,
+    pub rpc: String,
+    pub channel_id: Option<String>,
+    pub zone_id: Option<[u8; 32]>,
+    pub registry: Option<String>,
+    pub nft: Option<String>,
+    pub token: Option<String>,
+    pub retired_registries: Vec<String>,
+}
+
+fn hex32(text: &str) -> Option<[u8; 32]> {
+    let text = text.trim().trim_start_matches("0x").to_ascii_lowercase();
+    if text.len() != 64 {
+        return None;
+    }
+    let mut out = [0_u8; 32];
+    for (at, byte) in out.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&text[at * 2..at * 2 + 2], 16).ok()?;
+    }
+    Some(out)
+}
+
+pub fn zone_hex(zone: &[u8; 32]) -> String {
+    zone.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+impl Network {
+    /// A profile from its JSON text; `source` says where it came from, for errors.
+    pub fn parse(text: &str, source: &str) -> Result<Self> {
+        let json: Value = serde_json::from_str(text).with_context(|| format!("the network profile {source} isn't JSON"))?;
+        let text_of = |value: &Value| value.as_str().map(str::trim).filter(|text| !text.is_empty()).map(str::to_owned);
+        let name = text_of(&json["name"]).ok_or_else(|| anyhow!("the network profile {source} has no name"))?;
+        let lez_version = text_of(&json["lez_version"]).ok_or_else(|| anyhow!("the network profile {source} has no lez_version"))?;
+        let rpc = text_of(&json["rpc"]).ok_or_else(|| anyhow!("the network profile {source} has no rpc"))?;
+        let zone_id = match text_of(&json["zone_id"]) {
+            Some(zone) => Some(hex32(&zone).ok_or_else(|| anyhow!("zone_id in the network profile {source} isn't 64 hex characters"))?),
+            None => None,
+        };
+        let channel_id = match text_of(&json["channel_id"]) {
+            Some(channel) if hex32(&channel).is_some() => Some(channel.to_ascii_lowercase()),
+            Some(_) => bail!("channel_id in the network profile {source} isn't 64 hex characters"),
+            None => None,
+        };
+        let programs = &json["programs"];
+        Ok(Self {
+            name,
+            source: source.to_owned(),
+            lez_version,
+            rpc,
+            channel_id,
+            zone_id,
+            registry: text_of(&programs["registry"]),
+            nft: text_of(&programs["nft"]),
+            token: text_of(&programs["token"]),
+            retired_registries: programs["retired_registries"].as_array().into_iter().flatten().filter_map(text_of).collect(),
+        })
+    }
+
+    /// The profile `selected` names (a name or a `.json` path), else the default one, with
+    /// `LOGOS_NAMES_ZONE_ID` applied. Refused when it is for another LEZ version than this
+    /// build speaks.
+    pub fn load(selected: Option<&str>) -> Result<Self> {
+        let mut network = Self::find(selected, user_dir().as_deref())?;
+        if let Some(zone) = std::env::var(ZONE_ENV).ok().filter(|zone| !zone.trim().is_empty()) {
+            network.zone_id = Some(hex32(&zone).ok_or_else(|| anyhow!("{ZONE_ENV} isn't 64 hex characters"))?);
+        }
+        network.check_version(&build_version())?;
+        Ok(network)
+    }
+
+    fn find(selected: Option<&str>, user_dir: Option<&Path>) -> Result<Self> {
+        let index: Value = serde_json::from_str(INDEX).expect("networks/index.json is JSON");
+        let default = index["default"].as_str().expect("networks/index.json has a default");
+        let selected = selected.map(str::trim).filter(|text| !text.is_empty()).unwrap_or(default);
+        if selected.contains('/') || selected.ends_with(".json") {
+            let text = std::fs::read_to_string(selected).with_context(|| format!("cannot read the network profile {selected}"))?;
+            return Self::parse(&text, selected);
+        }
+        if let Some(file) = user_dir.map(|dir| dir.join(format!("{selected}.json"))).filter(|file| file.is_file()) {
+            let text = std::fs::read_to_string(&file).with_context(|| format!("cannot read the network profile {}", file.display()))?;
+            return Self::parse(&text, &file.display().to_string());
+        }
+        match BUILT_IN.iter().find(|(name, _)| *name == selected) {
+            Some((_, text)) => Self::parse(text, &format!("{selected} (built in)")),
+            None => bail!(
+                "there is no network called {selected}: the built-in ones are {}, or put a profile at ~/.config/logos-names/networks/{selected}.json, or give a path to one",
+                BUILT_IN.map(|(name, _)| name).join(", ")
+            ),
+        }
+    }
+
+    /// Refuses a profile for another LEZ version than `build`: this `names` signs and builds
+    /// transactions the way its own LEZ version does, and no other.
+    pub fn check_version(&self, build: &str) -> Result<()> {
+        if version_entry(&self.lez_version).is_none() {
+            bail!("the network profile {} says LEZ {}, which networks/lez-versions.json doesn't know", self.source, self.lez_version);
+        }
+        if self.lez_version != build {
+            bail!(
+                "the network profile {} is for LEZ {}, and this names is built for LEZ {build}: use a names built for LEZ {}, or correct lez_version in the profile",
+                self.source,
+                self.lez_version,
+                self.lez_version
+            );
+        }
+        Ok(())
+    }
+
+    /// Whether this LEZ version's signatures cover the zone.
+    pub fn signs_zone(&self) -> bool {
+        version_entry(&self.lez_version).is_some_and(|entry| entry["signs_zone"] == true)
+    }
+
+    /// The zone to sign for on the sequencer at `rpc`, checked: the pinned one and the
+    /// sequencer's must agree. None when this version signs no zone, or nothing is pinned
+    /// (the wallet then asks the sequencer itself).
+    pub fn checked_zone(&self, rpc: &str) -> Result<Option<[u8; 32]>> {
+        if !self.signs_zone() {
+            return Ok(None);
+        }
+        match self.zone_id {
+            None => Ok(None),
+            Some(pinned) => choose_zone(Some(pinned), read_zone(rpc), rpc).map(Some),
+        }
+    }
+}
+
+/// Where a user's own profiles are: `~/.config/logos-names/networks`.
+fn user_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(|home| Path::new(&home).join(".config/logos-names/networks"))
+}
+
+/// The zone to sign for, from the one `pinned` (profile or env) and what the sequencer at
+/// `rpc` said (`from_rpc`): both must agree; one is enough; with neither, nothing can be signed.
+pub fn choose_zone(pinned: Option<[u8; 32]>, from_rpc: Result<[u8; 32], String>, rpc: &str) -> Result<[u8; 32]> {
+    match (pinned, from_rpc) {
+        (Some(pinned), Ok(served)) if pinned != served => bail!(
+            "the sequencer at {rpc} serves zone {}, but the network profile pins zone {}: wrong chain, or the profile is out of date. Nothing was sent.",
+            zone_hex(&served),
+            zone_hex(&pinned)
+        ),
+        (Some(pinned), _) => Ok(pinned),
+        (None, Ok(served)) => Ok(served),
+        (None, Err(why)) => bail!("can't tell which zone the sequencer at {rpc} is ({why}), and the network profile pins none"),
+    }
+}
+
+/// Asks the sequencer at `rpc` for its zone (`getZoneId`).
+pub fn read_zone(rpc: &str) -> Result<[u8; 32], String> {
+    let body = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "getZoneId", "params": [] });
+    let text = ureq::post(rpc)
+        .config()
+        .timeout_global(Some(ZONE_WAIT))
+        .build()
+        .header("Content-Type", "application/json")
+        .send(body.to_string())
+        .map_err(|error| format!("it can't be reached: {error}"))?
+        .body_mut()
+        .read_to_string()
+        .map_err(|error| format!("its answer can't be read: {error}"))?;
+    let reply: Value = serde_json::from_str(&text).map_err(|_| "it didn't answer as a sequencer does".to_owned())?;
+    if let Some(error) = reply.get("error") {
+        return Err(format!("getZoneId: {error}"));
+    }
+    let named = reply["result"].as_str().ok_or_else(|| "it named no zone".to_owned())?;
+    hex32(named).ok_or_else(|| "its zone isn't 64 hex characters".to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const A: [u8; 32] = [0xA1; 32];
+    const B: [u8; 32] = [0xB2; 32];
+
+    #[test]
+    fn a_pinned_zone_alone_is_used() {
+        assert_eq!(choose_zone(Some(A), Err("down".into()), "rpc").unwrap(), A);
+    }
+
+    #[test]
+    fn the_sequencers_zone_alone_is_used() {
+        assert_eq!(choose_zone(None, Ok(B), "rpc").unwrap(), B);
+    }
+
+    #[test]
+    fn a_pin_and_the_sequencer_agreeing_is_that_zone() {
+        assert_eq!(choose_zone(Some(A), Ok(A), "rpc").unwrap(), A);
+    }
+
+    #[test]
+    fn a_pin_the_sequencer_contradicts_is_refused() {
+        let error = choose_zone(Some(A), Ok(B), "http://seq").unwrap_err().to_string();
+        assert!(error.starts_with("the sequencer at http://seq serves zone b2b2"), "{error}");
+        assert!(error.contains("pins zone a1a1"), "{error}");
+        assert!(error.contains("Nothing was sent"), "{error}");
+    }
+
+    #[test]
+    fn no_pin_and_no_answer_is_refused() {
+        assert!(choose_zone(None, Err("it can't be reached".into()), "rpc").is_err());
+    }
+
+    #[test]
+    fn every_built_in_profile_reads_and_is_for_this_build() {
+        for (name, text) in BUILT_IN {
+            let network = Network::parse(text, name).unwrap();
+            assert_eq!(network.name, name);
+            network.check_version(&build_version()).unwrap();
+        }
+        let index: Value = serde_json::from_str(INDEX).unwrap();
+        let listed: Vec<&str> = index["networks"].as_array().unwrap().iter().map(|name| name.as_str().unwrap()).collect();
+        assert_eq!(listed, BUILT_IN.map(|(name, _)| name));
+    }
+
+    #[test]
+    fn the_build_version_signs_the_zone_and_0_4_0_does_not() {
+        assert_eq!(build_version(), "0.4.1");
+        let mut network = Network::parse(BUILT_IN[2].1, "local").unwrap();
+        assert!(network.signs_zone());
+        network.lez_version = "0.4.0".into();
+        assert!(!network.signs_zone());
+        let refused = network.check_version("0.4.1").unwrap_err().to_string();
+        assert!(refused.contains("is for LEZ 0.4.0, and this names is built for LEZ 0.4.1"), "{refused}");
+    }
+
+    #[test]
+    fn a_users_profile_wins_over_the_built_in_one_and_a_path_is_read() {
+        let dir = std::env::temp_dir().join(format!("names-network-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mine = BUILT_IN[0].1.replace("https://testnet.lez.logos.co", "http://127.0.0.1:9");
+        std::fs::write(dir.join("lez-testnet.json"), &mine).unwrap();
+        assert_eq!(Network::find(Some("lez-testnet"), Some(&dir)).unwrap().rpc, "http://127.0.0.1:9");
+        assert_eq!(Network::find(None, Some(&dir)).unwrap().rpc, "http://127.0.0.1:9");
+        assert_eq!(Network::find(Some("local"), Some(&dir)).unwrap().rpc, "http://127.0.0.1:3940");
+        let path = dir.join("lez-testnet.json");
+        assert_eq!(Network::find(Some(path.to_str().unwrap()), None).unwrap().rpc, "http://127.0.0.1:9");
+        assert!(Network::find(Some("nowhere"), Some(&dir)).unwrap_err().to_string().starts_with("there is no network called nowhere"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_bad_zone_id_is_refused() {
+        let bad = BUILT_IN[2].1.replace(r#""zone_id": """#, r#""zone_id": "12""#);
+        assert!(Network::parse(&bad, "local").unwrap_err().to_string().contains("zone_id"));
+        let pinned = BUILT_IN[2].1.replace(r#""zone_id": """#, &format!(r#""zone_id": "{}""#, zone_hex(&A)));
+        assert_eq!(Network::parse(&pinned, "local").unwrap().zone_id, Some(A));
+    }
+}

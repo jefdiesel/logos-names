@@ -7,8 +7,11 @@
 //!   decodes them with the real borsh types and runs them through the real engine
 //!   and the real guest ELF. Prints a JSON report of what happened.
 //!
-//! LEZ v0.4.0: public accounts sign with a per-nonce key derived from a
-//! `PublicAccountSecret`, and each witness entry commits to the signer's next key.
+//! LEZ v0.4.1 (the version in ../../../networks/lez-versions.json "build"): public accounts
+//! sign with a per-nonce key derived from a `PublicAccountSecret`, each witness entry commits
+//! to the signer's next key, and every signature covers the zone (PR #1168). The vectors are
+//! signed for `ZONE`, a non-zero, asymmetric zone, and `run`'s engine state is in that zone.
+//! vectors-0.4.0.json is this tool's output at v0.4.0, kept for the v0.4.0 table entry.
 
 #![recursion_limit = "512"]
 
@@ -52,6 +55,19 @@ const NOW: u64 = 1_700_000_000_000;
 const NAMED_ID: &str = "e04a915482013a12c5ac4884c8a182493bedbbc39cb93fcaaf8216486cb617e7";
 /// `public_transaction/message.rs` PREFIX (private there; `Message::hash` is crate-private).
 const MESSAGE_PREFIX: &[u8; 32] = b"/LEE/v0.3/Message/Public/\x00\x00\x00\x00\x00\x00\x00";
+/// The LEZ version this tool is built against (Cargo.toml's tag; networks/lez-versions.json).
+const LEZ_VERSION: &str = "0.4.1";
+/// The zone the vectors are signed for: not zero and not symmetric, so a signer that drops it,
+/// or writes it in the wrong place or order, fails.
+const ZONE: [u8; 32] = {
+    let mut zone = [0_u8; 32];
+    let mut at = 0;
+    while at < 32 {
+        zone[at] = (at as u8).wrapping_mul(29).wrapping_add(11);
+        at += 1;
+    }
+    zone
+};
 /// `lez/wallet/src/lib.rs` `max_fee_for(1_000)`: (1_000 + 100_000) × 64.
 const TRANSFER_MAX_FEE: u128 = 6_464_000;
 
@@ -132,8 +148,8 @@ fn signed_json(message: TxMessage, signers: &[Signer]) -> Value {
         sorted.sort_by_key(|signer| signer.account_id());
         sorted.iter().map(|signer| signer.next()).collect()
     };
-    let keyed = message.message_with_keys(&next);
-    let witness = WitnessSet::sign(&message, signers);
+    let keyed = message.message_with_keys(&ZONE, &next);
+    let witness = WitnessSet::sign(&message, &ZONE, signers);
     let tx = PublicTransaction::new(message, witness);
     json!({
         "tx": hex(&to_vec(&tx).expect("borsh")),
@@ -330,10 +346,15 @@ fn generate() -> Value {
     let state_hex = |value: &dyn Fn() -> Vec<u8>| hex(&value());
 
     json!({
+        "lezVersion": LEZ_VERSION,
+        "zone": hex(&ZONE),
         "pinned": message_json(&pinned),
         "pinnedWithKeys": {
-            "seven": hex(&pinned.message_with_keys(&[state(7)])),
-            "oneTwoThree": hex(&pinned.message_with_keys(&[state(1), state(2), state(3)])),
+            // Zone 0: upstream's known answers (message.rs message_with_keys_has_known_answers).
+            "seven": hex(&pinned.message_with_keys(&[0; 32], &[state(7)])),
+            "oneTwoThree": hex(&pinned.message_with_keys(&[0; 32], &[state(1), state(2), state(3)])),
+            "zoneSeven": hex(&pinned.message_with_keys(&ZONE, &[state(7)])),
+            "zoneOneTwoThree": hex(&pinned.message_with_keys(&ZONE, &[state(1), state(2), state(3)])),
         },
         "sorted": message_json(&sorted),
         "walletTransfer": message_json(&transfer_message),
@@ -536,7 +557,7 @@ fn sign_and_apply(state: &mut V03State, signer_byte: u8, nonce: u128, root: Acto
     let mut public: Vec<(Actor, Authority)> = actors.into_iter().map(|actor| (actor, Authority::None)).collect();
     public.push((root, Authority::Signer));
     let tx = TxMessage::new(root, bytes, public, BTreeMap::from([(signer_id, Nonce(nonce))]), None, evidence);
-    let witness = WitnessSet::sign(&tx, &[signer(signer_byte, nonce)]);
+    let witness = WitnessSet::sign(&tx, &state.zone(), &[signer(signer_byte, nonce)]);
     state
         .transition_from_public_transaction(&PublicTransaction::new(tx, witness), block, now)
         .unwrap_or_else(|error| panic!("{what}: {error:?}"));
@@ -562,7 +583,8 @@ fn run_scenario(path: &str) -> Value {
             (program, Program::new(names_methods::LOGOS_NAMES_ELF.into()).expect("the guest loads"), false),
             (nft_program, Program::new(lez_nft_methods::LEZ_NFT_GUEST_ELF.into()).expect("the NFT guest loads"), false),
         ])
-        .build();
+        .build()
+        .with_zone(ZONE);
 
     // Deploy order (ENCODING-CHANGES.md): the NFT admin reserves the LNS collection for the
     // registry, then the registry's own account configures it with the NFT program. Both are

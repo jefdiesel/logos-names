@@ -19,20 +19,37 @@ import {
   tieredId,
 } from "./names.js";
 
-const CHAINS = {
-  "https://lez.buggers.online/lez": {
-    registry: "38jEfVV1RCyMzu1FGbYcCn5FqxCxKyY58VgzjruAh2gq",
-    board: "8PwnCKStKQtoBxJCgopCG6CPPMJCUWba1SDG1SXtXYTf",
-  },
-  "https://lez.buggers.online": {
-    registry: "m82S3dUDxdcMBtZtXpHXYcVhU68U7bS4AKqsi6NomJm",
-    board: "CKqLLZrTUNiw5KLtQCZ9oSDXWWEtCHLpKjp7pQAaP5q4",
-  },
-};
-const DEFAULT_PEER =
+// The chains this page offers: networks.json next to it (made from the repo's networks/*.json
+// by scripts/networks.mjs; edit it on the server to change chains, no rebuild). Each network
+// is { name, lez_version, rpc, zone_id, programs: { registry, board }, web: { rpc, label, note } }.
+const NETWORKS = await fetch(new URL("./networks.json", import.meta.url), { cache: "no-cache" })
+  .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`networks.json: HTTP ${res.status}`))));
+const webRpc = (network) => network.web?.rpc ?? network.rpc;
+const CHAINS = Object.fromEntries(NETWORKS.networks.filter((network) => network.web).map((network) => [
+  webRpc(network),
+  { registry: network.programs?.registry ?? "", board: network.programs?.board ?? "", label: network.web.label ?? network.name, note: network.web.note ?? "" },
+]));
+const DEFAULT_NETWORK = NETWORKS.networks.find((network) => network.name === NETWORKS.default) ?? NETWORKS.networks[0];
+const DEFAULT_PEER = DEFAULT_NETWORK.web?.peer ??
   "/dns4/msg.buggers.online/tcp/443/wss/p2p/16Uiu2HAkxrwXguVQUCPqMyXrn9VuPNce2xoK9Nr7AW2zcHQeS6dg";
-const DEFAULTS = { rpc: "https://lez.buggers.online/lez", ...CHAINS["https://lez.buggers.online/lez"], peer: DEFAULT_PEER };
+const DEFAULTS = { rpc: webRpc(DEFAULT_NETWORK), ...CHAINS[webRpc(DEFAULT_NETWORK)], peer: DEFAULT_PEER };
 const PRESETS = Object.keys(CHAINS);
+/** The network profile of `rpc`: a listed chain's, else (another RPC) this signer's LEZ version
+ * with the zone read from the sequencer. */
+const networkFor = (rpc) => NETWORKS.networks.find((network) => webRpc(network) === rpc) ?? { name: "custom", lez_version: NETWORKS.lez_build };
+{
+  // One radio per listed chain, before "Other".
+  const other = document.querySelector('input[name="rpc-choice"][value="custom"]')?.closest("label");
+  for (const [rpc, chain] of Object.entries(CHAINS)) {
+    const label = document.createElement("label");
+    label.className = "choice";
+    const input = Object.assign(document.createElement("input"), { type: "radio", name: "rpc-choice", value: rpc });
+    const span = document.createElement("span");
+    span.append(Object.assign(document.createElement("b"), { textContent: chain.label }), Object.assign(document.createElement("small"), { textContent: chain.note }));
+    label.append(input, span);
+    other?.before(label);
+  }
+}
 const STORE_KEY = "lns-app-settings";
 const ONBOARD_KEY = "lns-onboarded";
 const REGISTER_PENDING = "lns-register-pending";
@@ -179,6 +196,7 @@ async function getUnlockedWallet() {
 async function loadRegisterMod() {
   registerMod ??= await import("./register.js");
   registerMod.setRpc(settings.rpc);
+  registerMod.setNetwork(networkFor(settings.rpc));
   return registerMod;
 }
 
@@ -226,6 +244,7 @@ async function openWallet() {
     walletMod ??= await import("./wallet.js");
     walletMod.open({
       settings: () => settings,
+      network: () => networkFor(settings.rpc),
       explain: explainFailure,
       onReady: () => { $("wallet-continue").hidden = false; },
     });
@@ -267,7 +286,7 @@ async function openChat() {
   }
   try {
     messages ??= await import("./messages.js");
-    messages.open({ claimedName: onboardName(), settings: () => settings, lookUp: (name) => lookUp(settings, name), explain: explainFailure });
+    messages.open({ claimedName: onboardName(), settings: () => settings, network: () => networkFor(settings.rpc), lookUp: (name) => lookUp(settings, name), explain: explainFailure });
   } catch (error) {
     $("msg-conn").textContent = "Couldn't load chat";
     console.error(error);

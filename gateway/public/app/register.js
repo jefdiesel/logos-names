@@ -42,6 +42,7 @@ import {
   publicAccountId,
   sendTransaction,
   signPublicTransaction,
+  signingNetwork,
   systemProgramId,
   toHex,
   waitForTransaction,
@@ -132,9 +133,23 @@ export async function lengthProof(id32, options = {}) {
 
 // ---------- RPC & chain clock ----------
 
-let _rpc = "https://lez.buggers.online/lez";
+// The chain: its RPC and its network profile (networks/*.json: lez_version, zone_id, programs),
+// both set by the page from its settings (app.js). Nothing is signed before setRpc.
+let _rpc = null;
+let _network = {};
 export function setRpc(url) { _rpc = url; }
-export function defaultRpc() { return _rpc; }
+export function defaultRpc() {
+  if (!_rpc) throw new Error("No chain is set: open Settings and choose one.");
+  return _rpc;
+}
+export function setNetwork(profile) { _network = profile ?? {}; }
+export function currentNetwork() { return _network; }
+
+/** Signs `message` for the chain at `rpc`: its LEZ version and zone (read from the sequencer and
+ * checked against the network's pinned zone, refused when they differ). */
+export async function signFor(rpc, message, keys) {
+  return signPublicTransaction(message, keys, await signingNetwork(rpc, _network));
+}
 
 export const CLOCK_ACCOUNT = formatAccountId(utf8("/LEZ/ClockProgramAccount/0000000"));
 export const CLOCK_PROGRAM = formatAccountId(systemProgramId("clock"));
@@ -261,7 +276,7 @@ export async function buildCommit({ privateKey, program, name, secret, now = nul
   const [nonce] = nonces;
   const build = publicCommit ? commitPublicMessage : commitMessage;
   const message = build({ program: prog, signer, nonce, gasLimit, now: claimedNow, commitment });
-  return { signed: signPublicTransaction(message, [privateKey]), id: baseId, slotId, holder, promised: commitment, now: claimedNow, public: publicCommit };
+  return { signed: await signFor(rpc, message, [privateKey]), id: baseId, slotId, holder, promised: commitment, now: claimedNow, public: publicCommit };
 }
 
 export async function buildRegister({
@@ -329,7 +344,7 @@ export async function buildRegister({
     prevSitePage: prevRecord?.siteListed ?? null,
     prevInMarket: Boolean(prevRecord?.listing?.inMarket),
   });
-  return { signed: signPublicTransaction(message, [privateKey]), id: baseId, slotId, now: claimedNow, fee: payFee, deposit: useDeposit };
+  return { signed: await signFor(rpc, message, [privateKey]), id: baseId, slotId, now: claimedNow, fee: payFee, deposit: useDeposit };
 }
 
 export async function confirmRegistered(rpc, program, slotId, signer, tx) {
@@ -372,7 +387,7 @@ export async function claimsOpenUntil(program, now = null) {
 
 export async function registerPublic({
   privateKey,
-  program = "38jEfVV1RCyMzu1FGbYcCn5FqxCxKyY58VgzjruAh2gq",
+  program = _network.programs?.registry,
   name,
   term = TERM_1Y,
   resume = null,
@@ -466,7 +481,7 @@ export async function renewName({ privateKey, program, name, term = TERM_1Y, now
     now !== null && now !== undefined ? Promise.resolve(now) : chainNow(rpc),
   ]);
   if (claimedNow >= rec.expires + GRACE_MS) throw new Error(`${name} is past its grace period and can't be renewed.`);
-  const signed = signPublicTransaction(
+  const signed = await signFor(rpc,
     renewMessage({
       program: prog, signer, nonce, gasLimit, id: slotId, term, fee, treasury, now: claimedNow,
       nftProgram: optionalNftProgram(settings),
@@ -507,7 +522,7 @@ export async function listName({
     getAccountsNonces(rpc, [signer]),
     now !== null && now !== undefined ? Promise.resolve(now) : chainNow(rpc),
   ]);
-  const signed = signPublicTransaction(
+  const signed = await signFor(rpc,
     listMessage({
       program: prog, signer, nonce, gasLimit, id: slotId, price: salePrice, payTo: payoutBytes,
       expiresAt, now: claimedNow, displayName: unlisted ? null : name,
@@ -535,7 +550,7 @@ export async function cancelListing({ privateKey, program, name, gasLimit = CANC
   if (rec.ownerTag !== toHex(ownerTag(slotId, signer))) throw new Error(`This wallet doesn't hold ${name}.`);
   if (!rec.listing) throw new Error(`${name} isn't listed for sale.`);
   const [nonce] = await getAccountsNonces(rpc, [signer]);
-  const signed = signPublicTransaction(
+  const signed = await signFor(rpc,
     cancelMessage({ program: prog, signer, nonce, gasLimit, id: slotId, inMarket: Boolean(rec.listing.inMarket) }),
     [privateKey],
   );
@@ -573,7 +588,7 @@ export async function buyListedName({ privateKey, program, name, now = null, gas
   ]);
   if (rec.expires < Number.MAX_SAFE_INTEGER && claimedNow >= rec.expires) throw new Error(`${name} has expired.`);
   if (expiresAt !== null && claimedNow >= expiresAt) throw new Error("This listing has expired.");
-  const signed = signPublicTransaction(
+  const signed = await signFor(rpc,
     buyMessage({
       program: prog, signer, nonce, gasLimit, id: slotId, price,
       payTo: accountBytes(payTo), treasury: accountBytes(settings.treasury),
@@ -606,7 +621,7 @@ export async function setSubnameSale({ privateKey, program, parentName, enabled,
   if (rec.ownerTag !== toHex(ownerTag(parentSlotId, signer))) throw new Error(`This wallet doesn't hold ${parentName}.`);
   const sale = enabled ? { price: BigInt(price), payout: payout ? accountBytes(payout) : signer } : null;
   const [nonce] = await getAccountsNonces(rpc, [signer]);
-  const signed = signPublicTransaction(
+  const signed = await signFor(rpc,
     setSubnameSaleMessage({ program: prog, signer, nonce, gasLimit, id: parentSlotId, sale }),
     [privateKey],
   );
@@ -642,7 +657,7 @@ export async function createSubname({
   if (parentBytes.length === 0) throw new Error(`${split.parent} isn't registered.`);
   const parent = decodeNameRecord(parentBytes);
   if (parent.ownerTag !== toHex(ownerTag(parentSlotId, signer))) throw new Error(`This wallet doesn't hold ${split.parent}.`);
-  const signed = signPublicTransaction(
+  const signed = await signFor(rpc,
     createSubnameMessage({ program: prog, signer, nonce, gasLimit, parentId: parentSlotId, subId, owner, revocable, sealed, now: claimedNow }),
     [privateKey],
   );
@@ -670,7 +685,7 @@ export async function revokeSubname({ privateKey, program, fullName, now = null,
     getAccountsNonces(rpc, [signer]),
     now !== null && now !== undefined ? Promise.resolve(now) : chainNow(rpc),
   ]);
-  const signed = signPublicTransaction(
+  const signed = await signFor(rpc,
     revokeSubnameMessage({ program: prog, signer, nonce, gasLimit, parentId: parentSlotId, subId, now: claimedNow }),
     [privateKey],
   );
@@ -720,7 +735,7 @@ export async function buySubname({
     onStep("commit", "committing to the subname");
     const promised = subnameCommitmentHash(parentSlotId, subId, holder, secret);
     const [[nonce], committedAt] = await Promise.all([getAccountsNonces(rpc, [signer]), clock()]);
-    const commitSigned = signPublicTransaction(
+    const commitSigned = await signFor(rpc,
       commitPublicMessage({ program: prog, signer, nonce, gasLimit: COMMIT_GAS, now: committedAt, commitment: promised }),
       [privateKey],
     );
@@ -745,7 +760,7 @@ export async function buySubname({
   if (boughtAt >= made + MAX_COMMIT_AGE_MS) {
     throw Object.assign(new Error("The commitment expired (older than 24 hours). Start again."), { code: "expired" });
   }
-  const signed = signPublicTransaction(
+  const signed = await signFor(rpc,
     buySubnameMessage({
       program: prog, signer, nonce, gasLimit, parentId: parentSlotId, subId, sealed,
       price, payout: price > 0n ? accountBytes(payout) : null, now: boughtAt, secret,
@@ -770,11 +785,11 @@ export async function buildSetRecordRaw({ privateKey, program, name, sealed, gas
   const signer = publicAccountId(privateKey);
   const [nonce] = await getAccountsNonces(defaultRpc(), [signer]);
   const message = setRecordMessage({ program: accountBytes(program), signer, nonce, gasLimit, id: slotId, sealed, siteDir: SITE_DIR_KEEP });
-  return { signed: signPublicTransaction(message, [privateKey]), id: slotId };
+  return { signed: await signFor(defaultRpc(), message, [privateKey]), id: slotId };
 }
 
 /** Set (or clear, with empty value) a text entry on a top-level name or subname the wallet holds. */
-export async function setText({ privateKey, program = "38jEfVV1RCyMzu1FGbYcCn5FqxCxKyY58VgzjruAh2gq", name, key, value, gasLimit = SET_RECORD_GAS }) {
+export async function setText({ privateKey, program = _network.programs?.registry, name, key, value, gasLimit = SET_RECORD_GAS }) {
   if (!isValidName(name)) throw new Error(`Invalid name: ${name}`);
   const rpc = defaultRpc();
   const prog = accountBytes(program);
@@ -795,7 +810,7 @@ export async function setText({ privateKey, program = "38jEfVV1RCyMzu1FGbYcCn5Fq
     if (value) profile.texts[key] = value; else delete profile.texts[key];
     const sealed = await seal(nameKey, encodeProfile(profile), "record");
     const [nonce] = await getAccountsNonces(rpc, [signer]);
-    const signed = signPublicTransaction(
+    const signed = await signFor(rpc,
       setRecordMessage({ program: prog, signer, nonce, gasLimit, id: slotId, sealed, siteDir: SITE_DIR_KEEP }),
       [privateKey],
     );
@@ -827,7 +842,7 @@ export async function setText({ privateKey, program = "38jEfVV1RCyMzu1FGbYcCn5Fq
     getAccountsNonces(rpc, [signer]),
     isRevocable ? chainNow(rpc) : Promise.resolve(null),
   ]);
-  const signed = signPublicTransaction(
+  const signed = await signFor(rpc,
     setSubnameRecordMessage({ program: prog, signer, nonce, gasLimit: SUBNAME_GAS, parentId: parentSlotId, subId, sealed, now: claimedNow }),
     [privateKey],
   );

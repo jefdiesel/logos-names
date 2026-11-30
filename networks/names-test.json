@@ -1,0 +1,19 @@
+{
+  "name": "names-test",
+  "about": "The Names test chain behind lez.buggers.online (test names only). Values moved unchanged from the web app; check the chain before relying on it.",
+  "lez_version": "0.4.1",
+  "rpc": "https://lez.buggers.online",
+  "channel_id": "",
+  "zone_id": "",
+  "programs": {
+    "registry": "m82S3dUDxdcMBtZtXpHXYcVhU68U7bS4AKqsi6NomJm",
+    "nft": "",
+    "board": "CKqLLZrTUNiw5KLtQCZ9oSDXWWEtCHLpKjp7pQAaP5q4",
+    "token": "",
+    "retired_registries": []
+  },
+  "web": {
+    "label": "Names test chain",
+    "note": "Test names only, such as testpilot."
+  }
+}

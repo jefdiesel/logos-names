@@ -21,7 +21,7 @@ on:
   workflow_dispatch:
 
 env:
-  LEZ_TAG: v0.4.0-rc1
+  LEZ_TAG: v0.4.1
   LEZ_COMMIT: "1806e873"  # quoted: unquoted YAML reads it as 1806 × 10^873
   CARGO_TERM_COLOR: never
 

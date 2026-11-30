@@ -9,7 +9,12 @@
 //
 // Checked against the real Rust types and engine by vectors/ (see vectors/README.md).
 //
-// Sources this follows (LEZ v0.4.0):
+// Which LEZ version: networks/lez-versions.json, bundled in. Each version's entry holds the
+// domain prefixes and whether signatures cover the zone (v0.4.1, PR #1168). Signing takes the
+// network ({ lezVersion, zone }) as an argument, never a default, so a new LEZ version is one
+// entry in that table (plus a bundle rebuild), and a page on the wrong chain can't sign.
+//
+// Sources this follows (LEZ v0.4.0 and v0.4.1):
 //   lee/state_machine/src/signature/{mod,private_key,public_key,scheme,schnorr,signing_keys}.rs
 //   lee/state_machine/core/src/{account.rs,execution_state.rs,native_token.rs,program/mod.rs,signing_key.rs}
 //   lee/state_machine/src/public_transaction/{message,witness_set,transaction}.rs
@@ -24,6 +29,8 @@ import { schnorr } from "@noble/curves/secp256k1.js";
 import { hmac } from "@noble/hashes/hmac.js";
 import { sha256, sha512 } from "@noble/hashes/sha2.js";
 
+import LEZ_VERSION_TABLE from "../../networks/lez-versions.json" with { type: "json" };
+
 export { sha256 };
 
 const utf8 = new TextEncoder();
@@ -36,24 +43,47 @@ function pad32(text) {
   return bytes;
 }
 
-/** `b"/LEE/v0.3/Message/Public/\x00…"` (message.rs:16 PREFIX). */
-export const MESSAGE_PREFIX = pad32("/LEE/v0.3/Message/Public/");
-/** `b"/LEE/v0.3/KeyedMessage/Public/\x00\x00"` (message.rs:17 KEYED_PREFIX). */
-export const KEYED_MESSAGE_PREFIX = pad32("/LEE/v0.3/KeyedMessage/Public/");
-/** `b"/LEE/v0.3/AccountId/Public/\x00…"` (account.rs:259-260 PUBLIC_ACCOUNT_ID_PREFIX). */
-export const ACCOUNT_ID_PREFIX = pad32("/LEE/v0.3/AccountId/Public/");
-/** `b"/LEE/v0.3/AccountId/Public/Schn/"` (account.rs:261 PREFIX_SCHNORR). */
-export const ACCOUNT_ID_SCHNORR_PREFIX = pad32("/LEE/v0.3/AccountId/Public/Schn/");
-/** `b"/LEE/v0.3/KeySeed/\x00…"` (signing_keys.rs:15-16 DS_KEY_SEED). */
-export const KEY_SEED_PREFIX = pad32("/LEE/v0.3/KeySeed/");
-/** `b"/LEE/v0.3/KeyGen/Schnorr/\x00…"` (schnorr.rs:9 DS_KEYGEN). */
-export const SCHNORR_KEYGEN_PREFIX = pad32("/LEE/v0.3/KeyGen/Schnorr/");
-/** `b"/LEE/v0.3/KeyCommitment/Schnorr/"` (schnorr.rs:8 DS_KEY). */
-export const SCHNORR_KEY_COMMIT_PREFIX = pad32("/LEE/v0.3/KeyCommitment/Schnorr/");
-/** `b"/LEE/v0.2/AccountId/PDA/\x00…"` (program/mod.rs:201-202 PROGRAM_DERIVED_ACCOUNT_ID_PREFIX). */
-export const PDA_PREFIX = pad32("/LEE/v0.2/AccountId/PDA/");
-/** `b"/LEE/SystemUpgrader/v1/Name\x00…"` (program/mod.rs:127-128 SYSTEM_PROGRAM_SEED_PREFIX). */
-export const SYSTEM_PROGRAM_SEED_PREFIX = pad32("/LEE/SystemUpgrader/v1/Name");
+/** The LEZ version table (networks/lez-versions.json): `build` is the version the Rust crates
+ * of this repo are built against; `versions` has one entry per LEZ release this signer speaks. */
+export const LEZ_VERSIONS = Object.freeze(LEZ_VERSION_TABLE);
+/** The version the constants below come from. */
+export const LEZ_BUILD_VERSION = LEZ_VERSION_TABLE.build;
+
+/** The table's entry for `lezVersion` (e.g. "0.4.1"); throws a plain error for one it lacks. */
+export function lezVersion(version) {
+  const entry = LEZ_VERSION_TABLE.versions[String(version ?? "").trim().replace(/^v/, "")];
+  if (!entry) {
+    const known = Object.keys(LEZ_VERSION_TABLE.versions).join(", ");
+    throw new Error(`LEZ ${version} isn't in this signer's version table (it knows ${known}). Add it to networks/lez-versions.json and rebuild lez-tx.js.`);
+  }
+  return entry;
+}
+
+/** A prefix of the table, zero-padded to 32 bytes as LEZ writes it. */
+export const lezPrefix = (version, name) => {
+  const text = lezVersion(version).prefixes[name];
+  if (typeof text !== "string") throw new Error(`networks/lez-versions.json has no ${name} prefix for LEZ ${version}`);
+  return pad32(text);
+};
+
+// The prefixes below are the same in every version of the table (lez-tx.test.mjs checks it);
+// a version that changes one must make its function take the network, as signing does.
+/** `b"/LEE/v0.3/Message/Public/\x00…"` (message.rs PREFIX). */
+export const MESSAGE_PREFIX = lezPrefix(LEZ_BUILD_VERSION, "message_public");
+/** `b"/LEE/v0.3/AccountId/Public/\x00…"` (account.rs PUBLIC_ACCOUNT_ID_PREFIX). */
+export const ACCOUNT_ID_PREFIX = lezPrefix(LEZ_BUILD_VERSION, "account_id_public");
+/** `b"/LEE/v0.3/AccountId/Public/Schn/"` (account.rs PREFIX_SCHNORR). */
+export const ACCOUNT_ID_SCHNORR_PREFIX = lezPrefix(LEZ_BUILD_VERSION, "account_id_schnorr");
+/** `b"/LEE/v0.3/KeySeed/\x00…"` (signing_keys.rs DS_KEY_SEED). */
+export const KEY_SEED_PREFIX = lezPrefix(LEZ_BUILD_VERSION, "key_seed");
+/** `b"/LEE/v0.3/KeyGen/Schnorr/\x00…"` (schnorr.rs DS_KEYGEN). */
+export const SCHNORR_KEYGEN_PREFIX = lezPrefix(LEZ_BUILD_VERSION, "keygen_schnorr");
+/** `b"/LEE/v0.3/KeyCommitment/Schnorr/"` (schnorr.rs DS_KEY). */
+export const SCHNORR_KEY_COMMIT_PREFIX = lezPrefix(LEZ_BUILD_VERSION, "key_commitment_schnorr");
+/** `b"/LEE/v0.2/AccountId/PDA/\x00…"` (program/mod.rs PROGRAM_DERIVED_ACCOUNT_ID_PREFIX). */
+export const PDA_PREFIX = lezPrefix(LEZ_BUILD_VERSION, "pda");
+/** `b"/LEE/SystemUpgrader/v1/Name\x00…"` (program/mod.rs SYSTEM_PROGRAM_SEED_PREFIX). */
+export const SYSTEM_PROGRAM_SEED_PREFIX = lezPrefix(LEZ_BUILD_VERSION, "system_program_name");
 /** `SYSTEM_UPGRADER_ACCOUNT_ID`: `[0xFD; 32]` (program/mod.rs:32). */
 export const SYSTEM_UPGRADER_ACCOUNT_ID = new Uint8Array(32).fill(0xfd);
 
@@ -497,20 +527,86 @@ export function messageHash(message) {
 }
 
 /**
- * `hash_with_keys` (`transaction_message.rs:155-167`):
- * `sha256(KEYED_MESSAGE_PREFIX ‖ message_hash ‖ next_0(33) ‖ ... ‖ next_k(33))`.
+ * The network a transaction is signed for, checked: `{ lezVersion, zone }` with `zone` the
+ * 32-byte zone id (bytes or hex), which versions that sign the zone need (v0.4.1 on). Make one
+ * with `signingNetwork(rpcUrl, profile)`, which reads and checks the zone.
  */
-export function hashWithKeys(msgHash32, nextKeys) {
+export function checkNetwork(network) {
+  if (!network || typeof network !== "object" || network.lezVersion === undefined) {
+    throw new Error("signing needs the network: { lezVersion, zone } (see signingNetwork)");
+  }
+  const entry = lezVersion(network.lezVersion);
+  let zone = null;
+  if (entry.signs_zone) {
+    zone = typeof network.zone === "string" ? fromHex(network.zone.replace(/^0x/, "")) : network.zone;
+    if (!(zone instanceof Uint8Array) || zone.length !== 32) {
+      throw new Error(`LEZ ${network.lezVersion} signs for a zone: the network needs its 32-byte zone id`);
+    }
+  }
+  return { lezVersion: network.lezVersion, entry, zone };
+}
+
+/**
+ * `hash_with_keys` (`transaction_message.rs`): what every signer signs.
+ * v0.4.0: `sha256(KEYED_PREFIX ‖ message_hash ‖ next_0(33) ‖ ... ‖ next_k(33))`;
+ * v0.4.1: `sha256(KEYED_PREFIX ‖ zone(32) ‖ message_hash ‖ next_0 ‖ ... ‖ next_k)`, with the
+ * prefix of each version's entry in the table.
+ */
+export function hashWithKeys(msgHash32, nextKeys, network) {
   if (!(msgHash32 instanceof Uint8Array) || msgHash32.length !== 32) throw new Error("expected a 32-byte message hash");
-  return sha256(concat(KEYED_MESSAGE_PREFIX, msgHash32, ...nextKeys.map(encodeSigningKeyState)));
+  const { lezVersion: version, zone } = checkNetwork(network);
+  const prefix = lezPrefix(version, "keyed_message_public");
+  const head = zone ? [prefix, zone] : [prefix];
+  return sha256(concat(...head, msgHash32, ...nextKeys.map(encodeSigningKeyState)));
 }
 
-/** `Message::message_with_keys` (`transaction_message.rs:100-102`): the 32-byte value each signer signs. */
-export function messageWithKeys(message, nextKeys) {
-  return hashWithKeys(messageHash(message), nextKeys);
+/** `Message::message_with_keys`: the 32-byte value each signer signs on `network`. */
+export function messageWithKeys(message, nextKeys, network) {
+  return hashWithKeys(messageHash(message), nextKeys, network);
 }
 
-function buildWitnessSet(message, messageBytes, secrets, aux = null) {
+/**
+ * The zone to sign for: `pinned` (from the network's settings) and/or `fromRpc` (what the
+ * sequencer's `getZoneId` said), as 64-hex strings or null. Both: they must agree. One: that
+ * one. Neither: an error. Throws a plain error on a mismatch.
+ */
+export function chooseZone(pinned, fromRpc, rpcUrl = "the sequencer") {
+  const norm = (zone) => (zone === null || zone === undefined || zone === "" ? null : String(zone).toLowerCase().replace(/^0x/, ""));
+  const pin = norm(pinned);
+  const seen = norm(fromRpc);
+  for (const zone of [pin, seen]) if (zone !== null && !/^[0-9a-f]{64}$/.test(zone)) throw new Error(`${zone} isn't a 32-byte zone id in hex`);
+  if (pin && seen && pin !== seen) {
+    throw new Error(`${rpcUrl} serves zone ${seen}, but the network settings pin zone ${pin}: wrong chain, or settings out of date. Nothing was signed.`);
+  }
+  if (pin || seen) return pin ?? seen;
+  throw new Error(`can't tell which zone ${rpcUrl} is: it didn't answer getZoneId and the network settings pin none`);
+}
+
+const zoneCache = new Map();
+
+/**
+ * The network to sign with on `rpcUrl`: `profile.lez_version` (default: this signer's build
+ * version) and, for a version that signs the zone, the zone: the profile's `zone_id` checked
+ * against the sequencer's `getZoneId` (refused when they differ). Cached per URL and pin.
+ */
+export async function signingNetwork(rpcUrl, profile = {}) {
+  const version = profile.lez_version ?? profile.lezVersion ?? LEZ_BUILD_VERSION;
+  const entry = lezVersion(version);
+  if (!entry.signs_zone) return { lezVersion: version, zone: null };
+  const pinned = profile.zone_id ?? profile.zoneId ?? null;
+  const key = `${rpcUrl} ${version} ${pinned ?? ""}`;
+  if (!zoneCache.has(key)) {
+    let fromRpc = null;
+    let failure = null;
+    try { fromRpc = await rpc(rpcUrl, entry.zone_rpc, []); } catch (error) { failure = error; }
+    if (!pinned && fromRpc === null) throw new Error(`can't read the zone of ${rpcUrl} (${failure?.message ?? "no answer"}), and the network settings pin none`);
+    zoneCache.set(key, chooseZone(pinned, fromRpc, rpcUrl));
+  }
+  return { lezVersion: version, zone: zoneCache.get(key) };
+}
+
+function buildWitnessSet(message, messageBytes, secrets, network, aux = null) {
+  checkNetwork(network);
   const nonceByAccount = new Map();
   for (const { accountId, nonce } of message.nonces) {
     const hex = toHex(accountId);
@@ -539,7 +635,7 @@ function buildWitnessSet(message, messageBytes, secrets, aux = null) {
   });
 
   const msgHash = messageHash(messageBytes);
-  const keyedHash = hashWithKeys(msgHash, prepared.map((p) => p.next));
+  const keyedHash = hashWithKeys(msgHash, prepared.map((p) => p.next), network);
   const witnesses = prepared.map(({ nonce, secretKey, publicKey, current, next }) => {
     const signature = signHash(keyedHash, secretKey, aux);
     const schnorrAuth = concat(signature, publicKey);
@@ -555,8 +651,8 @@ function buildWitnessSet(message, messageBytes, secrets, aux = null) {
  * At nonce 0 `authData` is 129 bytes (`initial_key(33) ‖ sig(64) ‖ pk_0(32)`); at nonce > 0
  * it is 96 bytes (`sig(64) ‖ pk_n(32)`). `next` is the 33-byte `SigningKeyState` at `nonce + 1`.
  */
-export function witnessSetFor(message, secrets, aux = null) {
-  return buildWitnessSet(message, encodeMessage(message), secrets, aux).witnesses;
+export function witnessSetFor(message, secrets, network, aux = null) {
+  return buildWitnessSet(message, encodeMessage(message), secrets, network, aux).witnesses;
 }
 
 /**
@@ -605,14 +701,15 @@ export const publicTransactionHash = (txBytes) => sha256(txBytes);
 export const encodeLeeTransaction = (txBytes) => concat(Uint8Array.of(LEE_TX_PUBLIC), txBytes);
 
 /**
- * Signs `message` with `secrets` (`PublicAccountSecret`s), which must be exactly the accounts in
+ * Signs `message` for `network` (`{ lezVersion, zone }`, required: see `signingNetwork`) with
+ * `secrets` (`PublicAccountSecret`s), which must be exactly the accounts in
  * `message.nonces` (`check_signers`), and assembles the transaction.
  * Returns the message bytes, message hash, keyed message hash, witnesses, transaction bytes,
  * tagged wire bytes, their base64 (the `sendTransaction` parameter) and the hex transaction hash.
  */
-export function signPublicTransaction(message, secrets, aux = null) {
+export function signPublicTransaction(message, secrets, network, aux = null) {
   const messageBytes = encodeMessage(message);
-  const { msgHash, keyedHash, witnesses } = buildWitnessSet(message, messageBytes, secrets, aux);
+  const { msgHash, keyedHash, witnesses } = buildWitnessSet(message, messageBytes, secrets, network, aux);
   const txBytes = encodePublicTransaction(messageBytes, witnesses);
   const wire = encodeLeeTransaction(txBytes);
   return {
@@ -648,10 +745,10 @@ export function transferMessage({ from, to, nonce, amount, gasLimit = NATIVE_TRA
 }
 
 /** A signed public transfer from the account of `secret` (or `privateKey` alias). */
-export function signTransfer({ secret, privateKey, to, nonce, amount, gasLimit, tip, maxFee, evidence, aux = null }) {
+export function signTransfer({ secret, privateKey, to, nonce, amount, gasLimit, tip, maxFee, evidence, network, aux = null }) {
   const accountSecret = secret ?? privateKey;
   const from = publicAccountId(accountSecret);
-  return signPublicTransaction(transferMessage({ from, to, nonce, amount, gasLimit, tip, maxFee, evidence }), [accountSecret], aux);
+  return signPublicTransaction(transferMessage({ from, to, nonce, amount, gasLimit, tip, maxFee, evidence }), [accountSecret], network, aux);
 }
 
 /**

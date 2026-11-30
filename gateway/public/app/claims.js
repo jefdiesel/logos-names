@@ -6,12 +6,12 @@
 import { decodeNameRecord, decodeSettings, deriveName, priceTierForLen, readActorState } from "./names.js";
 import {
   publicAccountId, base58Decode, equalBytes, formatAccountId, fromHex, getAccountsNonces, sendTransaction,
-  signPublicTransaction, toHex, waitForTransaction,
+  toHex, waitForTransaction,
 } from "./lez-tx.js";
 import {
   SITE_DIR_KEEP, accountBytes, claimLeaf, claimMessage, claimProof, claimRoot, ownerTag, pageAddress, recordAddress, setPageMessage, settingsAddress, tieredId,
 } from "./lns-tx.js";
-import { chainNow, defaultRpc } from "./register.js";
+import { chainNow, defaultRpc, signFor } from "./register.js";
 
 export const SNAPSHOT_URL = "/claims/lez-0.3.json";
 
@@ -112,7 +112,7 @@ export async function takeBack({ privateKey, program, name, snapshotUrl = SNAPSH
 
   onStep("claim");
   const [[nonce], claimNow] = await Promise.all([getAccountsNonces(rpc, [signer]), chainNow(rpc)]);
-  const signed = signPublicTransaction(
+  const signed = await signFor(rpc,
     claimMessage({
       program: prog, signer, nonce, gasLimit: CLAIM_GAS, id, priceTier, sealed: found.record.sealed,
       now: claimNow, proof: found.proof, nftProgram,
@@ -132,7 +132,7 @@ export async function takeBack({ privateKey, program, name, snapshotUrl = SNAPSH
   if (found.page) {
     onStep("page");
     const [next] = await getAccountsNonces(rpc, [signer]);
-    await send(rpc, signPublicTransaction(
+    await send(rpc, await signFor(rpc,
       setPageMessage({ program: prog, signer, nonce: next, gasLimit: PAGE_GAS, id: slotId, sealed: found.page, siteDir: SITE_DIR_KEEP }),
       [privateKey],
     ));

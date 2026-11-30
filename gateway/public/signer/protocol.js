@@ -58,5 +58,12 @@ export function validateSignAndSend(params) {
   }
   const rpc = typeof p.rpc === "string" ? p.rpc.trim() : "";
   if (!/^https?:\/\/[^\s]+$/.test(rpc)) throw { code: "bad_params", message: "a valid rpc URL is required" };
-  return { to, amount, gasLimit, rpc };
+  // The chain's network settings (networks/*.json): its LEZ version and, if pinned, its zone.
+  // Optional: unset, the signer's own LEZ version and the sequencer's zone are used. A pinned
+  // zone the sequencer contradicts is refused when signing.
+  const lezVersion = p.lezVersion === undefined || p.lezVersion === null ? null : String(p.lezVersion).trim();
+  if (lezVersion !== null && !/^\d+\.\d+\.\d+$/.test(lezVersion)) throw { code: "bad_params", message: "lezVersion must look like 0.4.1" };
+  const zoneId = p.zoneId === undefined || p.zoneId === null || p.zoneId === "" ? null : String(p.zoneId).trim().toLowerCase();
+  if (zoneId !== null && !/^[0-9a-f]{64}$/.test(zoneId)) throw { code: "bad_params", message: "zoneId must be 64 hex characters" };
+  return { to, amount, gasLimit, rpc, lezVersion, zoneId };
 }
