@@ -1,0 +1,50 @@
+LNS registry v8 + lez_nft v3: deploy rehearsal on a local LEZ v0.4.1 chain
+Date: 2026-12-01 (UTC). Machine: Colab VM (8 cores, 50 GB). Chain: standalone sequencer_service
+v0.4.1 (3478211, features standalone,prove) on 127.0.0.1:3940, 5 s blocks, testnet kit
+(jefdiesel/logos-execution-zone testnet-0.4) with three edits: `--secret`, no `cross_zone`, a
+random genesis `salt` (each chain its own zone).
+Source: lns-041-v041 0df53ce + the rehearse.sh fix in 097c9d2; names CLI and lez-nft CLI
+(jefdiesel/lez-nft lez-041-netcfg 425e68a) built at v0.4.1. Guest ELFs: Docker repro run
+46536109505, gated against deploy/expected-image-ids.v0.4.1.candidate.txt (EXPECTED_IDS).
+Proofs: RISC0_DEV_MODE=1 (fake receipts): the new v0.4.1 privacy circuit was NOT really proved.
+deploy.sh told the version from the sequencer (getZoneId answered: 0.4.1), recorded the zone and
+wrote state/network.json (lez_version 0.4.1, the chain's channel and zone, both program ids).
+
+Run 1 (--fresh): 30 PASS, 1 FAIL: "held names: treasury delta 1300150000, expected
+1300000000". The extra 150000 is the private registration (running alongside since step 4),
+which landed inside the held-names window because dev-mode proofs are fast (the 2026-11-28
+run used real proofs and it landed after). A rehearsal-harness race, not a chain or kit fault;
+fixed in rehearse.sh (count the private registration's price when it lands in a window).
+Run 2 (--fresh, with the fix): 31 PASS, 0 FAIL, the same 31 checks as the 2026-11-28 v0.4.0 run:
+
+PASS [0:08] chain up at http://127.0.0.1:3940
+PASS [2:38] accounts funded
+PASS [2:41] image gate: deploy.sh --send refuses a registry ELF that is not the pinned one (nothing sent)
+PASS [6:24] deploy.sh: both programs deployed and configured, read back
+PASS [6:37] set-price: settings show 150000
+PASS [11:58] public registration of rehearsalpub0218 (5-minute wait) landed; held by 6Cxsgw6XXR3sFUAZH9qn4EQFkXF5xPf71N9wA9qssKsc
+PASS [11:58] treasury got exactly the new price 150000
+PASS [11:58] tied NFT 2b02d862387348ff681d2b0219d03ecdcca555be3bf0ce2cadab2d3d44367d56 minted in the LNS collection 3bb824f5c78384a7316beae8aa90c91784efe9e7575ad5e5fc03d5cacb1ef58b (= lib.py lns_collection_id)
+PASS [11:58] deed metadata names lns://deed/<name>
+PASS [12:11] listing shows in the market directory
+PASS [12:25] seller got 975000 (97.5%)
+PASS [12:25] treasury got 25000 (2.5%)
+PASS [12:26] rehearsalpub0218 now resolves to the buyer
+PASS [12:39] cid site (no on-chain page) listed in the sites directory
+PASS [12:39] directory entry: title from the display text
+PASS [12:52] discover=off removes the site from the directory
+PASS [13:05] clearing discover=off lists the cid site again
+PASS [13:19] on-chain page published; site still listed once
+PASS [13:33] subname blog.rehearsalpub0218 resolves
+PASS [15:22] registry header still holds image 645cfb15eed4809ccd2ebadb0e0c00be182e4564d4530eff085c6a48e89b10dc after update
+PASS [15:22] names and settings intact after the upgrade
+PASS [37:20] post-deploy.sh held names: exit 0 (jef logos web android)
+PASS [37:20] treasury got 1300000000 for the held names (permanent, by length tier); plus 150000 from the private registration that landed meanwhile
+PASS [37:21] held name jef held by the admin
+PASS [37:21] held name logos held by the admin
+PASS [37:22] held name web held by its owner U1
+PASS [37:22] held name android held by the admin
+PASS [37:25] post-deploy.sh rerun skips every placed name (nothing paid twice)
+PASS [42:41] post-deploy.sh smoke: lns-smoke-pub-v04 registered from SMOKE_WALLET
+PASS [42:41] smoke: treasury got exactly 150000
+PASS [42:41] private registration of rehearsalpriv0218 landed (proof: DEV MODE, fake)
