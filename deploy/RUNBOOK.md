@@ -99,9 +99,8 @@ shards (section 4).
 This branch builds against LEZ v0.4.1 (`networks/lez-versions.json` `build`); `lns-041-netcfg`
 is the same code at v0.4.0, and reproduces the pinned v0.4.0 ids. The NFT program comes from
 jefdiesel/lez-nft branch `lez-041-netcfg` (its v0.4.1 commit; the commit before it is its v0.4.0
-build). The v0.4.1 image ids are candidates in `deploy/expected-image-ids.v0.4.1.candidate.txt`,
-not in `expected-image-ids.txt`: Jef confirms `image_ids` before they replace it. Until then a
-rehearsal or a deploy on v0.4.1 points `EXPECTED_IDS` / `EXPECTED_IMAGE_IDS` at the candidate file.
+build). The v0.4.1 image ids are pinned in `expected-image-ids.txt` on this branch (Jef confirmed 2026-11-30,
+Actions run 46536109505); the v0.4.0 pins stay on `lns-041-netcfg`.
 
 Observed on the official testnet RPC (2026-11-30, read only): it answers `getZoneId` with
 `52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb`; `getChannelId` gave
