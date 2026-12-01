@@ -13,14 +13,15 @@ new LEZ release is a settings change there, not a code change.
 | `networks/index.json` | The profile names and the `default` one. |
 | `networks/<name>.json` | A network profile: `name`, `lez_version` (empty = not published; asked of the sequencer), `rpc`, `channel_id`, `zone_id` (empty = not pinned), `programs` (`registry`, `nft`, `board`, `token`, `retired_registries`), and for the web app `web` (`rpc`, `label`, `note`, `faucet`). |
 
-Committed `build`: **0.4.0** (the version the pinned image ids in
-`deploy/expected-image-ids.txt` were built with). v0.4.1 is in the table and verified: `node
-scripts/networks.mjs use 0.4.1` builds and passes the same tests. No chain runs v0.4.1 yet and
-the official testnet's version is unannounced, so neither is "the target": pick at deploy time.
+Committed `build` on this branch (`lns-041-v041`): **0.4.1**, the version the pinned image ids
+in `deploy/expected-image-ids.txt` were built with (branch `lns-041-netcfg` keeps the 0.4.0
+build and pins). The official testnet (`https://testnet.lez.logos.co`) runs v0.4.1: it answers
+`getZoneId`.
 
-Profiles today: `lez-testnet` (default; the official chain: version, channel, zone and new
-program ids stay empty until Logos publishes them), `names-test`, `local` (rehearsal chain,
-127.0.0.1:3940).
+Profiles today: `lez-testnet` (default; the official chain: LEZ 0.4.1, channel `0404…04` and
+zone `52a0e231…1bcb` read from it on 2026-12-01; the new registry and NFT ids come from the
+deploy, and until then `registry`/`board` hold the old 0.3-era ids, which some Rust tests
+read), `names-test`, `local` (rehearsal chain, 127.0.0.1:3940).
 
 ### Who reads them
 

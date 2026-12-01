@@ -104,9 +104,11 @@ Actions run 46536109505); the v0.4.0 pins stay on `lns-041-netcfg`.
 
 Observed on the official testnet RPC (2026-11-30, read only): it answers `getZoneId` with
 `52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb`; `getChannelId` gave
-`0404…04` (may be a placeholder). Recorded here only: `networks/lez-testnet.json` keeps
-`lez_version`, `channel_id` and `zone_id` empty until Logos publishes them, so the clients read
-the zone from the sequencer and the deploy (`expected_zone_id`) pins what Jef confirms.
+`0404…04`. Checked again 2026-12-01: same zone and channel, and `0404…04` is a live channel on
+the Logos Blockchain (the node's `/channel/<id>` shows its tip at the current slot; `0303…03`
+is the retired one). `networks/lez-testnet.json` now pins all three (`lez_version` 0.4.1).
+The live params for this chain are `deploy/params.official.toml` on the Mini (not in git:
+`deploy/test-dry-run.sh` needs `params.toml` to stay the template).
 
 ## 0. Rules
 
