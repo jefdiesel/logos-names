@@ -47,7 +47,9 @@ run() { info "\$ $*"; [ $SEND = 1 ] || return 0; "$@" 2>&1 | grep -vE '^(Stored|
 if [ $HELD = 1 ]; then
   say "held names (admin Public/$ADMIN places them permanent, then hands them over)"
   # An array, not a pipe into `while read`: a wallet password prompt must not eat the next names.
-  mapfile -t HELD_LINES < <(echo "$V" | $PY -c 'import json,sys; [print(h.get("name",""), h.get("owner","") or "-", h.get("term","permanent")) for h in json.load(sys.stdin)["held_names"]]')
+  # A read loop, not mapfile: macOS /bin/bash is 3.2, which has no mapfile (the Mini).
+  HELD_LINES=()
+  while IFS= read -r line; do HELD_LINES+=("$line"); done < <(echo "$V" | $PY -c 'import json,sys; [print(h.get("name",""), h.get("owner","") or "-", h.get("term","permanent")) for h in json.load(sys.stdin)["held_names"]]')
   for line in "${HELD_LINES[@]}"; do
     read -r name owner term <<< "$line"
     [ -n "$name" ] || continue
