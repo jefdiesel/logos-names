@@ -262,17 +262,23 @@ tier_price() { # NAME TERM_INDEX: the price the settings charge for this name's 
 k="tier_5" if len(n)<=5 else ("tier_6_7" if len(n)<=7 else "tier_8_plus"); row=p[k]
 print(row[["30d","1y","5y","permanent"][t]] if isinstance(row,dict) else row[t])' "$1" "$2"
 }
+# The private registration runs alongside (step 4). With dev-mode proofs it can land while a
+# later step measures the treasury, adding its price there: count it when it finished in between.
+priv_done() { grep -q '^EXIT 0' "$R/reg-priv.log" 2>/dev/null && echo 1 || echo 0; }
+priv_paid() { # BEFORE (priv_done then): the private registration's price if it landed since, else 0
+  if [ "$1" = 0 ] && [ "$(priv_done)" = 1 ]; then tier_price "$PRIVNAME" 0; else echo 0; fi
+}
 if reached post; then
   say "8. post-deploy.sh --send: the four held names (admin places them permanent; web goes to U1), then the smoke"
   HELD_NAMES=$($PY -c 'import json,sys; [print(h["name"]) for h in json.load(sys.stdin)["held_names"]]' <<<"$($PY "$HERE/lib.py" validate "$P" "$REPO" --dry-run)")
   need=0; for n in $HELD_NAMES; do need=$((need + $(tier_price "$n" 3))); done
   # Monday: Jef funds the admin. Here the operator does, with the held names' total plus gas.
   kitw auth-transfer send --from "Public/$OP" --to-initial-key "$(pk "$W" "$ADMIN")" --amount $((need + 50000000)) 2>&1 | quiet | tail -1
-  t_before=$(bal "$TREASURY")
+  t_before=$(bal "$TREASURY"); p_before=$(priv_done)
   LEE_WALLET_HOME_DIR=$W "$HERE/post-deploy.sh" --params "$P" --send --skip-smoke > "$R/post-held.log" 2>&1 \
     && ok "post-deploy.sh held names: exit 0 ($(echo $HELD_NAMES))" || { tail -8 "$R/post-held.log"; bad "post-deploy.sh held names (see $R/post-held.log)"; }
-  t_after=$(bal "$TREASURY")
-  [ $((t_after - t_before)) = "$need" ] && ok "treasury got $need for the held names (permanent, by length tier)" || bad "held names: treasury delta $((t_after - t_before)), expected $need"
+  t_after=$(bal "$TREASURY"); extra=$(priv_paid "$p_before")
+  [ $((t_after - t_before - extra)) = "$need" ] && ok "treasury got $need for the held names (permanent, by length tier)$( [ "$extra" -gt 0 ] && echo "; plus $extra from the private registration that landed meanwhile")" || bad "held names: treasury delta $((t_after - t_before)), expected $need (+$extra private)"
   for n in $HELD_NAMES; do
     # held_by is filled only by the wallet that holds the owner (the record keeps an owner tag,
     # not the account): ask the admin's wallet for the admin's names and U1's wallet for web.
@@ -284,11 +290,11 @@ if reached post; then
   t_rerun=$(bal "$TREASURY")
   [ "$t_rerun" = "$t_after" ] && [ "$(grep -c 'registered already' "$R/post-held-rerun.log")" = "$(echo $HELD_NAMES | wc -w | tr -d ' ')" ] \
     && ok "post-deploy.sh rerun skips every placed name (nothing paid twice)" || bad "post-deploy.sh rerun (see $R/post-held-rerun.log)"
-  t_before=$(bal "$TREASURY"); smoke=$($PY -c 'import json,sys; print(json.load(sys.stdin)["post_deploy"]["smoke_public_name"])' <<<"$($PY "$HERE/lib.py" validate "$P" "$REPO" --dry-run)")
+  t_before=$(bal "$TREASURY"); p_before=$(priv_done); smoke=$($PY -c 'import json,sys; print(json.load(sys.stdin)["post_deploy"]["smoke_public_name"])' <<<"$($PY "$HERE/lib.py" validate "$P" "$REPO" --dry-run)")
   SMOKE_WALLET=$WU1 "$HERE/post-deploy.sh" --params "$P" --send --skip-held > "$R/post-smoke.log" 2>&1 \
     && ok "post-deploy.sh smoke: $smoke registered from SMOKE_WALLET" || { tail -8 "$R/post-smoke.log"; bad "post-deploy.sh smoke (see $R/post-smoke.log)"; }
-  t_after=$(bal "$TREASURY"); want=$(tier_price "$smoke" 0)
-  [ $((t_after - t_before)) = "$want" ] && ok "smoke: treasury got exactly $want" || bad "smoke: treasury delta $((t_after - t_before)), expected $want"
+  t_after=$(bal "$TREASURY"); want=$(tier_price "$smoke" 0); extra=$(priv_paid "$p_before")
+  [ $((t_after - t_before - extra)) = "$want" ] && ok "smoke: treasury got exactly $want" || bad "smoke: treasury delta $((t_after - t_before)), expected $want"
 fi
 
 # ---- 9. private registration finishes -----------------------------------------------------
