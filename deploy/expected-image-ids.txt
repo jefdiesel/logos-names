@@ -1,8 +1,9 @@
-# Expected RISC0 image IDs and ELF SHA-256 digests for the LEZ v0.4 launch.
-# From the reproducible Docker build (risczero/risc0-guest-builder:r0.1.97.0@sha256:7ae0a27f…),
-# GitHub Actions run 46193549757 on jefdiesel/logos-names branch repro/lns-04-images (f661a06):
-# two independent builds gave identical ids and ELF digests. deploy.sh refuses to send any other ELF.
-registry_image_id = e93931586973b7c24e0990c19c13ced7a250cd2b1b409650746381d395b95501
-nft_image_id = 5a47f6b61b45f1e8dd59808f00f0e351baf327a868ec5185115b46d761cdbf3e
-registry_elf_sha256 = c074daf6cd7eb36952b3c1d4d0c6e748d0f29857842f797fb395773ae37ac2af
-nft_elf_sha256 = 5d5a772923d4d929d933ea5e1f37a136a747997351fc74726d3b6b6f7f5c6775
+# Expected RISC0 image IDs and ELF SHA-256 digests for the LEZ v0.4.1 deploy (official testnet runs v0.4.1).
+# Confirmed by Jef 2026-11-30. From the reproducible Docker build (risczero/risc0-guest-builder:r0.1.97.0@sha256:7ae0a27f…),
+# GitHub Actions run 46536109505 (branch repro/lns-041-v041: lns-041-v041 0df53ce + jefdiesel/lez-nft lez-041-netcfg 425e68a):
+# two independent builds gave identical ids and ELF digests. Local v0.4.1 rehearsal 31/31 (deploy/rehearsal/results-v0.4.1.txt).
+# The v0.4.0 pins (run 46193549757) stay on branch lns-041-netcfg. deploy.sh refuses to send any other ELF.
+registry_image_id = 645cfb15eed4809ccd2ebadb0e0c00be182e4564d4530eff085c6a48e89b10dc
+nft_image_id = a8980e216b6d6a34b42dce50a0026d466aeb681309e596671591c75b3531e8e8
+registry_elf_sha256 = dc6c848f33ee755093b06f3186e62e0c300cf442959c4b7a0278555311a230a0
+nft_elf_sha256 = 7a47b7cfd281708035f5f22b1cacf015112d6be1e0c1f213cc97813a85c275dc
