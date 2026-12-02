@@ -12296,7 +12296,7 @@ Item {
                     StepHead { number: root.namesNet === "0.4" ? 3 : 4; done: false; title: "Pick your name" }
                     Hint {
                         text: root.namesNet === "0.4"
-                            ? "On LEZ 0.4 a name is registered from your public account, in the open. It takes a deposit (1,000,000 for most names, more for 3–4 characters), returned when you release it; if you transfer it, the deposit goes with it, and about 20 minutes to register."
+                            ? "On LEZ v0.4.1 a name is registered from your public account, in the open, for a fee by length and term (8+ letters: 1,000,000 a year; shorter names cost more). It takes about 5 minutes, and the name comes with its own NFT."
                             : "Held privately: nobody can find which account holds it. It takes a deposit (1,000,000 for most names, more for 3–4 characters), returned when you release it; if you transfer it, the deposit goes with it, and about 20 minutes to register."
                     }
                     Action {
