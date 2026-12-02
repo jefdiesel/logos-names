@@ -147,9 +147,9 @@ Item {
     property bool configKnown: false   // the names module has answered once
     // The names module this app needs: the same release (metadata.json asks for it
     // at install, but an older module can still be the one Basecamp loaded).
-    readonly property string neededModule: "0.19.1"
+    readonly property string neededModule: "0.19.2"
     // This app's own version, as in basecamp/metadata.json (a module test keeps them equal).
-    readonly property string appVersion: "0.19.1"
+    readonly property string appVersion: "0.19.2"
     property string buildCommit: ""   // the module's build commit (get_config build_commit), "" for a dev build
     property var moduleFeatures: []    // get_config features: what this build of the names module can do
     property real machineMemory: 0     // get_config memory_bytes: this computer's memory (0: unknown)
@@ -992,7 +992,8 @@ Item {
     property var accounts03: []
     property var bridgeNet: null          // bridge_net_balances, or null until it answers
     property string bridgeNetProblem: ""  // why the module couldn't be asked
-    readonly property var bridgeNetAccounts: Logic.mergedAccounts(Logic.publicAccounts(cliBalance, cliAccounts), namesNet === "0.4" ? accounts03 : [])
+    // 0.19.2: this network's wallet only (the other network's accounts aren't this chain's).
+    readonly property var bridgeNetAccounts: Logic.publicAccounts(cliBalance, cliAccounts)
     // A newly read account list is asked about at once (the module answers from memory).
     onBridgeNetAccountsChanged: if (walletNet === "0.4") loadBridgeNet()
     readonly property var bridgeNetStatusNow: Logic.bridgeNetStatus(bridgeNet, clockShown, networkChoice === "custom" ? networkShownName : "")
@@ -4388,10 +4389,25 @@ Item {
     /// An amount as the Wallet shows it: grouped, a dash while unknown, dots when hidden.
     // ── History (activity in the module) ───────────────────────────────
     property var activityRows: []         // newest first, as `activity` gives it
-    property string activityFilter: ""    // Activity: "", "logos", "lez" or "bridge"
+    property string activityFilter: ""    // Activity: "", "logos", "lez", "bridge" or "earlier"
+    // 0.19.2: LEZ entries of another network (`earlier`, from the module) show only under "Earlier
+    // network"; the Logos Blockchain's own entries show everywhere they did.
     readonly property var activityShown: activityRows.filter(function(e) {
+        if (activityFilter === "earlier") return e.earlier === true
+        if (e.earlier === true) return false
         return activityFilter === "" || (activityFilter === "bridge" ? (e.kind === "bridge" || e.kind === "split") : e.chain === activityFilter)
     })
+    readonly property string walletAddress: {
+        var p = cliBalance && cliBalance["public"] ? cliBalance["public"] : (cliStatus && cliStatus["public"] ? cliStatus["public"] : null)
+        var id = p && typeof p === "object" ? String(p.account || "") : String(p || "")
+        id = id.replace(/^Public\//, "")
+        return id === "" ? "" : "Public/" + id
+    }
+    readonly property string walletAddressBalance: {
+        var p = cliBalance && cliBalance["public"] ? cliBalance["public"] : null
+        return p && p.balance !== undefined && p.balance !== null && String(p.balance) !== "" ? String(p.balance) : "0"
+    }
+    readonly property bool activityHasEarlier: activityRows.some(function(e) { return e.earlier === true })
 
     property var walletAccount: null      // the account whose page is open: a Wallet row
 
@@ -5031,6 +5047,9 @@ Item {
     // A new wallet's recovery phrase, shown once until "I've written it down".
     // Never logged, saved or put on the clipboard.
     property string recoveryPhrase: ""
+    property string phraseNote: ""          // what Copy / Save to file last did (never the phrase)
+    property bool phraseSaving: false
+    property string phraseOnClipboard: ""   // what Copy put there, to clear it after 60 s if it's still there
     property var shieldJob: null        // the move to private under way: {id, started}
     property string shieldProblem: ""
     property bool shieldMoved: false
@@ -6721,6 +6740,62 @@ Item {
         clipboard.copy()
         say(what + " copied.", false)
     }
+
+    /// Copies the new wallet's recovery phrase, and clears the clipboard 60 s later if it still holds it.
+    function copyPhrase() {
+        if (recoveryPhrase === "") return
+        clipboard.text = recoveryPhrase
+        clipboard.selectAll()
+        clipboard.copy()
+        clipboard.text = ""
+        phraseOnClipboard = recoveryPhrase
+        phraseNote = "Copied — clipboard clears in 60 s."
+        phraseClipboardClear.restart()
+    }
+    function clearPhraseClipboard() {
+        if (phraseOnClipboard === "") return
+        clipboard.text = ""
+        clipboard.paste()
+        var still = clipboard.text === phraseOnClipboard
+        clipboard.text = ""
+        phraseOnClipboard = ""
+        if (still) {
+            clipboard.text = " "
+            clipboard.selectAll()
+            clipboard.copy()
+            clipboard.text = ""
+            if (recoveryPhrase !== "") phraseNote = "The clipboard was cleared."
+        }
+    }
+    /// Saves the phrase to a file the person picks (mode 600, with a warning line).
+    function savePhrase() {
+        if (recoveryPhrase === "" || phraseSaving) return
+        phraseSaving = true
+        phraseNote = "Choose where to save it…"
+        var d
+        try {
+            d = Qt.createQmlObject('import QtQuick.Dialogs; import QtCore; FileDialog { title: "Save your recovery phrase"; fileMode: FileDialog.SaveFile; defaultSuffix: "txt"; nameFilters: ["Text files (*.txt)"]; currentFolder: StandardPaths.standardLocations(StandardPaths.DocumentsLocation)[0]; selectedFile: currentFolder + "/names-wallet-recovery-phrase.txt" }', root, "phraseSave")
+        } catch (error) {
+            phraseSaving = false
+            phraseNote = "This Basecamp has no save dialog: copy the phrase or write it down."
+            return
+        }
+        d.accepted.connect(function() {
+            var where = Logic.dialogPath(d.selectedFile)
+            d.destroy()
+            phraseNote = "Saving…"
+            askLater("save_recovery_phrase", [where, recoveryPhrase], function(value) {
+                phraseSaving = false
+                phraseNote = "Saved to " + (value && value.path ? value.path : where) + " (only you can read it). Keep that file offline."
+            }, function(message) {
+                phraseSaving = false
+                phraseNote = sentence(message)
+            })
+        })
+        d.rejected.connect(function() { d.destroy(); phraseSaving = false; phraseNote = "Not saved." })
+        d.open()
+    }
+    Timer { id: phraseClipboardClear; interval: 60000; repeat: false; onTriggered: root.clearPhraseClipboard() }
 
     /// A name as people read it in this app: bare, `jef` (SPEC 2).
     function shown(name) {
@@ -13076,7 +13151,7 @@ Item {
                 Row {
                     spacing: 8
                     Repeater {
-                        model: [{ key: "", label: "All" }, { key: "logos", label: "Logos Blockchain" }, { key: "lez", label: "LEZ" }, { key: "bridge", label: "Bridges" }]
+                        model: [{ key: "", label: "All" }, { key: "logos", label: "Logos Blockchain" }, { key: "lez", label: "LEZ" }, { key: "bridge", label: "Bridges" }].concat(root.activityHasEarlier ? [{ key: "earlier", label: "Earlier network (our test network)" }] : [])
                         Tab {
                             required property var modelData
                             label: modelData.label
@@ -13407,6 +13482,33 @@ Item {
                                 onClicked: root.walletHidden = !root.walletHidden
                             }
                         }
+                    }
+                    // 0.19.2: this wallet's main public account on the LEZ testnet, and what it holds.
+                    ColumnLayout {
+                        visible: root.walletNet === "0.4" && root.hasCliWallet && root.walletAddress !== ""
+                        Layout.fillWidth: true
+                        spacing: 4
+                        Text { textFormat: Text.PlainText; text: "Your address on the LEZ testnet"; color: root.dim; font.family: root.sans; font.pixelSize: root.px(14) }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 10
+                            TextEdit {
+                                Layout.fillWidth: true
+                                readOnly: true
+                                selectByMouse: true
+                                textFormat: TextEdit.PlainText
+                                wrapMode: TextEdit.WrapAnywhere
+                                text: root.walletAddress
+                                color: root.ink
+                                selectionColor: root.brass
+                                selectedTextColor: root.slate
+                                font.family: root.mono
+                                font.pixelSize: root.px(15)
+                                Accessible.name: "Your address"
+                            }
+                            Action { label: "Copy"; onPressed: root.copy(root.walletAddress, "Your address") }
+                        }
+                        Text { textFormat: Text.PlainText; text: "Balance: " + (root.walletHidden ? "•••" : root.grouped(root.walletAddressBalance) + " LEZ"); color: root.ink; font.family: root.sans; font.pixelSize: root.px(17) }
                     }
                     // Which network the balances below are on (changed in Settings, Network).
                     RunsOn { net: root.walletNet === "0.4" ? "0.4" : "0.3+chain"; prefix: "Balances on" }
@@ -19982,7 +20084,7 @@ Item {
             }
             Hint {
                 font.pixelSize: root.px(16)
-                text: "Anyone who sees it can take your tokens and names, so don't type it anywhere or share a photo of it. It won't be shown again."
+                text: "Anyone who sees it can take your tokens and names, so don't share it or a photo of it. Copy or save it only somewhere private. It won't be shown again."
             }
             GridLayout {
                 Layout.fillWidth: true
@@ -20014,11 +20116,33 @@ Item {
                     }
                 }
             }
+            // The whole phrase as selectable text (the grid above is for reading it off).
+            TextEdit {
+                Layout.fillWidth: true
+                readOnly: true
+                selectByMouse: true
+                persistentSelection: true
+                textFormat: TextEdit.PlainText
+                wrapMode: TextEdit.Wrap
+                text: root.recoveryPhrase
+                color: root.ink
+                selectionColor: root.brass
+                selectedTextColor: root.slate
+                font.family: root.mono
+                font.pixelSize: root.px(15)
+                Accessible.name: "Recovery phrase"
+            }
+            RowLayout {
+                spacing: 10
+                Action { label: "Copy"; onPressed: root.copyPhrase() }
+                Action { label: root.phraseSaving ? "Saving…" : "Save to file"; enabledNow: !root.phraseSaving; onPressed: root.savePhrase() }
+            }
+            StatusLine { visible: root.phraseNote !== ""; kind: root.phraseSaving ? "working" : ""; text: root.phraseNote }
             Action {
                 Layout.topMargin: 8
                 label: "I've written it down"
                 strong: true
-                onPressed: root.recoveryPhrase = ""
+                onPressed: { root.recoveryPhrase = ""; root.phraseNote = "" }
             }
         }
     }

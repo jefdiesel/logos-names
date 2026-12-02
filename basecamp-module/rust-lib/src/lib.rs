@@ -116,6 +116,26 @@ const OLD_LEZ04_CHANNEL: &str = "2da7f7dfb6e51a28c942ea80391aa518253ec515e98d28c
 /// (0.19.1: a 0.18 user-chosen rc3 CLI): it is set aside and the tool Names ships is used instead.
 static CLI_SET_ASIDE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
+/// The first line of a saved recovery phrase file.
+const PHRASE_FILE_WARNING: &str = "# Names Wallet recovery phrase. Anyone who reads this file can take your wallet: keep it offline and private.";
+
+/// See [`NamesModule::save_recovery_phrase`]: the file written, as a path.
+fn save_phrase_file(path: &str, phrase: &str) -> Result<String, String> {
+    let words: Vec<&str> = phrase.split_whitespace().collect();
+    if !(12..=24).contains(&words.len()) || !words.iter().all(|word| word.len() <= 16 && word.chars().all(|c| c.is_ascii_lowercase())) {
+        return Err("that isn't a recovery phrase, so nothing was saved".to_owned());
+    }
+    let path = path.trim();
+    let path = path.strip_prefix("file://").unwrap_or(path);
+    let file = std::path::Path::new(path);
+    if !file.is_absolute() || file.file_name().is_none() || file.is_dir() {
+        return Err("choose a file to save the phrase in, so nothing was saved".to_owned());
+    }
+    cli::write_private(file, format!("{PHRASE_FILE_WARNING}\n{}\n", words.join(" ")).as_bytes())
+        .map_err(|error| format!("the phrase couldn't be saved there ({error})"))?;
+    Ok(file.to_string_lossy().into_owned())
+}
+
 /// The text key the handover watcher reads on an rc3 name: its owner's account on the official chain.
 const HANDOVER_KEY: &str = "handover";
 
@@ -132,7 +152,9 @@ const NET_DEFAULT_MARK: &str = "default_network";
 const NET_DEFAULT_SEEN: &str = "lez-0.4.1";
 /// What LEZ 0.4's home zone is called in the history and in other apps' requests, so
 /// nothing done there is ever counted or approved as LEZ 0.3's (`bridge_net::ZONE`).
-const LEZ04_HOME_ID: &str = bridge_net::ZONE;
+/// 0.19.2: the LEZ testnet (LEZ v0.4.1) is a zone id of its own, so history written on our rc3
+/// chain (`bridge_net::ZONE`) is never counted, followed or shown as this network's.
+const LEZ04_HOME_ID: &str = "lez-0.4.1";
 /// The settings in config.json that belong to one names network.
 const NET_KEYS: [&str; 9] = ["sequencer", "registry", "cli", "cli_wallet", "wallet_config", "wallet_storage", "token_program", "zones", "zone"];
 /// What a LEZ 0.4 names CLI says after its version (`names --version`): the module runs
@@ -1507,6 +1529,11 @@ pub trait NamesModule: Send + 'static {
     /// Toggles public sites-directory listing (`discover`: `"on"` or `"off"`, optional `title`).
     fn set_discover(&mut self, name: String, discover: String, title: String) -> String;
 
+    /// Saves a new wallet's recovery `phrase` (12 to 24 lowercase words) as plain text at `path`
+    /// (absolute, or a file:// URL from the save dialog), readable by its owner only (mode 600),
+    /// under a one-line warning. Nothing is logged. `{path}`. Names app only.
+    fn save_recovery_phrase(&mut self, path: String, phrase: String) -> String;
+
     // ── Move my names to the official testnet (Names 0.19) ──────────────
     // Names ported from our rc3 chain are held by the admin on the official chain; a watcher hands
     // each to its owner once the OLD name on rc3 says where: the text `handover` = the owner's
@@ -1920,7 +1947,7 @@ const WALLET_SDK_VERSION: &str = "1.0";
 /// `get_config` reports it so the Names app can refuse a module from another
 /// release (the app's own metadata asks for at least this at install, but an
 /// older module can still be the one loaded).
-const MODULE_VERSION: &str = "0.19.1";
+const MODULE_VERSION: &str = "0.19.2";
 
 /// How far this computer's clock may run ahead of the chain's before a registration's commitment
 /// is dropped as expired by it (`Commitment::expired_by_local_clock`).
@@ -7363,6 +7390,11 @@ impl NamesModule for Names {
                     .filter(|entry| !(lez_page && activity::on_lez(entry) && activity::zone_of(entry) != here))
                     .take(100)
                     .map(|mut entry| {
+                        // 0.19.2: a LEZ entry of another network (our rc3 chain's `bridge-0.4`, or
+                        // LEZ 0.3's home while on the LEZ testnet) is kept and shown apart.
+                        if (activity::on_lez(&entry) || entry["chain"] == "lez-0.4") && zones.index(activity::zone_of(&entry)).is_none() {
+                            entry["earlier"] = json!(true);
+                        }
                         // What the zone is called now, once there is more than one to tell
                         // apart; null for a zone that has been removed.
                         if activity::on_lez(&entry) && (zones.len() > 1 || activity::zone_of(&entry) != zones::HOME) {
@@ -9722,6 +9754,13 @@ impl NamesModule for Names {
         let out = self.cli_job(&name, "set_discover", |_, _, _| Ok((command, None, Value::Null)));
         self.log_started(&out, json!({ "kind": "set_discover", "chain": "lez", "name": registry::normalize_name(&name), "discover_off": off }));
         out
+    }
+
+    fn save_recovery_phrase(&mut self, path: String, phrase: String) -> String {
+        if let Err(refused) = only_the_names_app() {
+            return reply(Err(refused));
+        }
+        reply(save_phrase_file(&path, &phrase).map(|path| json!({ "path": path })))
     }
 
     fn handover_names(&mut self, tool: String) -> String {
@@ -20808,6 +20847,51 @@ mod tests {
         let lez = crate::deposit::lez_of(&reply);
         println!("deposit LEZ line: {lez:?}");
         assert_eq!(lez, Some(crate::deposit::Lez::V04));
+    }
+
+    /// 0.19.2: history of another network (the shape the Mini's real activity.json has: chain
+    /// `lez` and `lez-0.4` rows in zone `bridge-0.4`, LEZ 0.3 rows with no zone, Logos rows) is
+    /// marked `earlier` on the LEZ testnet; Logos Blockchain rows are not.
+    #[test]
+    fn history_of_an_earlier_network_is_marked_apart() {
+        let (mut names, dir) = with_fake_cli("earlier", "exit 0");
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let config = config_dir().unwrap();
+        for (at, entry) in [
+            (1, json!({ "kind": "pay_account", "chain": "lez", "zone": "bridge-0.4", "to": "Public/x", "amount": "1" })),
+            (2, json!({ "kind": "arrived", "chain": "lez-0.4", "zone": "bridge-0.4", "to": "Public/x", "amount": "1" })),
+            (3, json!({ "kind": "pay", "chain": "lez", "to": "jef", "amount": "1" })),
+            (4, json!({ "kind": "send", "chain": "logos", "from": "k", "to": "k2", "amount": "1" })),
+            (5, json!({ "kind": "pay_account", "chain": "lez", "zone": LEZ04_HOME_ID, "to": "Public/y", "amount": "1" })),
+        ] {
+            activity::add(&config, at, entry);
+        }
+        names.net = Net::Lez04;
+        names.zones = zones::Zones::new(bare_home(lez04_sequencer())).with_home_id(LEZ04_HOME_ID);
+        let rows = parsed(&names.activity(String::new()))["value"].as_array().cloned().unwrap_or_default();
+        let earlier: Vec<bool> = rows.iter().map(|row| row["earlier"] == true).collect();
+        assert_eq!(rows.len(), 5, "{rows:?}");
+        // Newest first: this network's row, the Logos row, then the three earlier ones.
+        assert_eq!(earlier, vec![false, false, true, true, true], "{rows:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 0.19.2: a recovery phrase is saved as a private file under its warning, and nothing else is.
+    #[test]
+    fn a_recovery_phrase_is_saved_private_and_only_a_phrase() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("names-phrase-{}", std::process::id()));
+        let file = dir.join("names-wallet-recovery-phrase.txt");
+        let phrase = ["able"; 12].join(" ");
+        let saved = save_phrase_file(&format!("file://{}", file.display()), &phrase).unwrap();
+        assert_eq!(saved, file.to_string_lossy());
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.starts_with("# Names Wallet recovery phrase.") && text.ends_with(&format!("\n{phrase}\n")), "{text}");
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        assert!(save_phrase_file(file.to_str().unwrap(), "not a phrase").is_err());
+        assert!(save_phrase_file("relative.txt", &phrase).is_err());
+        assert!(save_phrase_file(dir.to_str().unwrap(), &phrase).is_err());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// 0.19.1: a saved LEZ 0.4 CLI that speaks another LEZ (0.18's rc3 one) is set aside and said.

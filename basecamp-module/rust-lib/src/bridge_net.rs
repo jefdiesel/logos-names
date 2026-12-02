@@ -847,7 +847,9 @@ pub fn mark_reset(dir: &Path, channel: &str, height: u64, now: u64) {
 /// channel, or a lower height on the same one.
 pub fn was_reset(saved: &Value, channel: &str, height: u64) -> bool {
     match saved["channel"].as_str() {
-        Some(before) if before != channel => true,
+        // Another chain (0.19.2: the rc3 chain's state read on the LEZ testnet, or any network
+        // change) is a fresh start, never a reset: only the same chain going lower is one.
+        Some(before) if before != channel => false,
         Some(_) => saved["height"].as_u64().is_some_and(|before| height < before),
         None => false,
     }
@@ -880,8 +882,9 @@ pub fn read(url: &str, programs: &[AccountId], accounts: &[AccountId], dir: &Pat
     let saved = load_state(dir);
     let mut reset = was_reset(&saved, &channel, height);
     let same_chain = !reset && saved["channel"].as_str() == Some(channel.as_str());
-    if reset {
-        // Nothing kept from before the reset is used: the relayed-call checks read the Configs again.
+    if reset || saved["channel"].as_str().is_some_and(|before| before != channel) {
+        // Nothing kept from before the reset (or from another chain) is used: the relayed-call
+        // checks read the Configs again.
         forget_configs(url);
     }
 
@@ -1385,9 +1388,9 @@ mod tests {
         // even when no read has run since.
         assert_eq!((reset_seen(&dir, 1_300), reset_seen(&dir, 1_200 + RESET_TOLD_S - 1), reset_seen(&dir, 1_200 + RESET_TOLD_S)), (Some(1_200), Some(1_200), None));
         assert!(read(&first, &[id(DEFAULT_BRIDGE_PROGRAM)], &[id(OWNER)], &dir, 1_200 + RESET_TOLD_S).unwrap()["reset_at"].is_null());
-        // Another channel: reset.
+        // Another channel (a network change): a fresh start, not told as a reset.
         let other = network("ab".repeat(32).leak(), &HEIGHT, true);
-        assert_eq!(read(&other, &[id(DEFAULT_BRIDGE_PROGRAM)], &[id(OWNER)], &dir, 200_000).unwrap()["reset_at"].as_u64(), Some(200_000));
+        assert!(read(&other, &[id(DEFAULT_BRIDGE_PROGRAM)], &[id(OWNER)], &dir, 200_000).unwrap()["reset_at"].is_null());
         // A reset stamped later than now (the clock was set back): not taken as recent.
         save_state(&dir, &json!({ "channel": CHANNEL, "height": 5, "reset_at": 300_000, "bridges": [] }));
         assert_eq!(reset_seen(&dir, 200_000), None, "a reset_at in the future");

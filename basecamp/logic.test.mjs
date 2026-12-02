@@ -1619,7 +1619,7 @@ import { inscribeTitle, inscribeChoice, inscribeFirstChoice, inscribeFee, inscri
   // menu count's every 5 min only while Names is in front (vesting.test.mjs).
   // +2 on wallet-019: the move to the LEZ testnet's job check (3 s, only while its one job runs) and
   // status read (30 s, only while a moved name is still waiting).
-  check("wallet-next: no new timer", (qml.match(/^\s*Timer \{/gm) || []).length, 52);
+  check("wallet-next: no new timer", (qml.match(/^\s*Timer \{/gm) || []).length, 53);
   check("address step: the box is always shown, nothing pre-filled", [/Field \{ id: sbCodeField; Layout\.fillWidth: true; size: 15; code: true;/.test(qml), /Send to " \+ root\.sbSaved/.test(qml), /\(used before\)/.test(qml)], [true, false, false]);
   check("address step: the button is the tick's", /Action \{ label: root\.sbAsking \? "Getting it ready…" : Logic\.ADDRESS_CONTINUE; strong: true; enabledNow: sbAddressStep\.a\.canContinue; onPressed: root\.sbContinue\(\) \}/.test(qml), true);
   check("address step: the plan refuses an unticked or other value, and says so", /if \(!sbTicked \|\| sbCheck\.key !== Logic\.addressBoxKey\(sbCodeInput\)\) \{\s*\n\s*sbError = /.test(qml), true);
