@@ -160,6 +160,13 @@ pub fn transfer_request(app: &str, asset_text: &str, amount: &str, destination: 
     let (to, to_kind) = match crate::cli::pay_to(destination)? {
         crate::cli::PayTo::Name(name) => (name, "name"),
         crate::cli::PayTo::Account(id) => (format!("Public/{id}"), "account"),
+        crate::cli::PayTo::PayAddress { account, key } => {
+            let dest = match asset {
+                Asset::Native => format!("{}{account}+{key}", crate::pay_address::PREFIX),
+                Asset::Token(_) => format!("Public/{account}"),
+            };
+            (dest, "account")
+        }
     };
     let mut request = base(app, TRANSFER, now)?;
     match asset {

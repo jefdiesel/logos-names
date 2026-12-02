@@ -404,7 +404,25 @@ own clock in milliseconds and a grace period of 30 days (2,592,000,000 ms):
   holder claims with a private transaction of their own (`names receive`). If `npk` is `None`, the name does not accept private
   payments. A client SHOULD prefer this whenever the name offers it.
 - Public: send to `account`. If it is `None`, the name does not accept public
-  payments.
+  payments. On LEZ v0.4.1, if `account` has never been seen on chain, the sender
+  must supply its initial public key (`--to-initial-key`); a client reads the
+  name's `pay` text entry (below) and uses its initial key if it validates and
+  matches `account`, or refuses before simulating.
+- **Payment address (LEZ v0.4.1).** A self-checking, copy-safe text form that
+  carries both a public account ID and its 33-byte initial signing key
+  (`SigningKeyState`: `0x00` Schnorr tag followed by the 32-byte key commitment,
+  66 lowercase hex characters):
+
+  ```text
+  lezpay:<base58-account-id>+<66-lowercase-hex-initial-key>
+  ```
+
+  Clients MUST verify `key[0] == 0x00` and
+  `AccountId::for_initial_key(key) == account_id` (i.e.
+  `SHA-256(pad32("/LEE/v0.3/AccountId/Public/") ‖ SHA-256("/LEE/v0.3/AccountId/Public/Schn/" ‖ key[1..33]))`),
+  refusing any mismatch. When a bare `Public/<id>` has never been seen on chain,
+  clients refuse before simulating and ask for the recipient's `lezpay:` payment
+  address.
 - A wallet should show the user what it resolved before sending, as it would
   for a pasted address.
 
@@ -465,6 +483,7 @@ application-defined and should be namespaced, for example `myapp.setting`.
 | `font` | The card's font: `sans` (the default), `serif`, `mono` or `rounded`, from the viewer's own system fonts. |
 | `logos.account` | The holder's Logos account: an [AccountLog](https://github.com/logos-co/logos-lips/blob/main/docs/identity/raw/accountlog.md) address, the account's Ed25519 public key as 64 lowercase hex characters. See below. |
 | `blockchain` | The holder's Logos Blockchain public key, 64 lowercase hex characters, where `names chain send <amount> <name>` sends. It is followed through a `forward` like any payment. |
+| `pay` | The holder's LEZ v0.4.1 payment address (`lezpay:<base58-account-id>+<66-lowercase-hex-initial-key>`). Allows paying the name's public account even before that account has appeared on chain; clients accept it only when the embedded key hashes to `profile.account`. Written automatically when a wallet sets its main name. |
 | `forward` | Another name this one points to, written bare (`names`). See [Forwarding](#forwarding). |
 | `app.<module>` | An app this name publishes: JSON with the package's root hash, as the LEZ Program Registry defines it ([APPS.md](https://github.com/jefdiesel/lez-program-registry/blob/main/docs/APPS.md)). |
 | `discover` | Site directory opt-out flag (`discover=off`, trimmed and case-insensitive, mirroring `gateway=off`). Publishing a top-level website lists it in `SiteBucket` by default unless `discover=off` is set (section 8.10). |

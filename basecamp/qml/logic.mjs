@@ -1571,6 +1571,12 @@ export function mergeCliStatus(previous, next) {
         return merged
     if (previous && previous.wallet && merged.wallet && !merged["public"] && previous["public"])
         merged["public"] = previous["public"]
+    if (previous && previous.wallet && merged.wallet && merged["public"] === previous["public"]) {
+        if (!merged.public_key && previous.public_key)
+            merged.public_key = previous.public_key
+        if (!merged.payment_address && previous.payment_address)
+            merged.payment_address = previous.payment_address
+    }
     if (previous && previous.wallet && merged.wallet && !merged["private"] && previous["private"])
         merged["private"] = previous["private"]
     return merged
@@ -4842,4 +4848,329 @@ export function listingPriceProblem(text) {
     if (!atLeast(read.digits, "40"))
         return "The minimum listing price is 40."
     return ""
+}
+
+// ── LEZ v0.4.1 payment addresses & shared recipient parsing ─────────────
+// Mirrors `basecamp-module/rust-lib/src/pay_address.rs` in pure ES5/ES6 JS
+// (no 64-bit integer extensions, no reserved-word dot access) so Receive, Send,
+// and future 0.19.3 Send LEZ screens share one self-checking implementation.
+
+export const PAY_ADDRESS_PREFIX = "lezpay:"
+export const PAY_TEXT_KEY = "pay"
+export const UNSEEN_ACCOUNT_MSG =
+    "This account is new on LEZ. Ask for its payment address (it starts lezpay:), which lets you pay it."
+
+var SHA256_K = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+]
+
+var B58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+
+function rotr32(x, shift) {
+    return ((x >>> shift) | (x << (32 - shift))) >>> 0
+}
+
+function sha256Bytes(input) {
+    var len = input.length
+    var total = ((len + 9 + 63) >> 6) << 6
+    var padded = new Array(total)
+    for (var i = 0; i < total; i++) padded[i] = 0
+    for (var j = 0; j < len; j++) padded[j] = input[j] & 0xff
+    padded[len] = 0x80
+    var bits = len * 8
+    var hi = Math.floor(bits / 4294967296) >>> 0
+    var lo = bits >>> 0
+    padded[total - 8] = (hi >>> 24) & 0xff
+    padded[total - 7] = (hi >>> 16) & 0xff
+    padded[total - 6] = (hi >>> 8) & 0xff
+    padded[total - 5] = hi & 0xff
+    padded[total - 4] = (lo >>> 24) & 0xff
+    padded[total - 3] = (lo >>> 16) & 0xff
+    padded[total - 2] = (lo >>> 8) & 0xff
+    padded[total - 1] = lo & 0xff
+
+    var h0 = 0x6a09e667, h1 = 0xbb67ae85, h2 = 0x3c6ef372, h3 = 0xa54ff53a
+    var h4 = 0x510e527f, h5 = 0x9b05688c, h6 = 0x1f83d9ab, h7 = 0x5be0cd19
+    var w = new Array(64)
+
+    for (var off = 0; off < total; off += 64) {
+        for (var k = 0; k < 16; k++) {
+            var p = off + k * 4
+            w[k] = (((padded[p] << 24) | (padded[p + 1] << 16) | (padded[p + 2] << 8) | padded[p + 3]) >>> 0)
+        }
+        for (var m = 16; m < 64; m++) {
+            var s0 = (rotr32(w[m - 15], 7) ^ rotr32(w[m - 15], 18) ^ (w[m - 15] >>> 3)) >>> 0
+            var s1 = (rotr32(w[m - 2], 17) ^ rotr32(w[m - 2], 19) ^ (w[m - 2] >>> 10)) >>> 0
+            w[m] = (w[m - 16] + s0 + w[m - 7] + s1) >>> 0
+        }
+        var a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7
+        for (var r = 0; r < 64; r++) {
+            var S1 = (rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25)) >>> 0
+            var ch = ((e & f) ^ ((~e) & g)) >>> 0
+            var t1 = (h + S1 + ch + SHA256_K[r] + w[r]) >>> 0
+            var S0 = (rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22)) >>> 0
+            var maj = ((a & b) ^ (a & c) ^ (b & c)) >>> 0
+            var t2 = (S0 + maj) >>> 0
+            h = g; g = f; f = e; e = (d + t1) >>> 0
+            d = c; c = b; b = a; a = (t1 + t2) >>> 0
+        }
+        h0 = (h0 + a) >>> 0; h1 = (h1 + b) >>> 0; h2 = (h2 + c) >>> 0; h3 = (h3 + d) >>> 0
+        h4 = (h4 + e) >>> 0; h5 = (h5 + f) >>> 0; h6 = (h6 + g) >>> 0; h7 = (h7 + h) >>> 0
+    }
+    var words = [h0, h1, h2, h3, h4, h5, h6, h7]
+    var out = new Array(32)
+    for (var q = 0; q < 8; q++) {
+        out[q * 4] = (words[q] >>> 24) & 0xff
+        out[q * 4 + 1] = (words[q] >>> 16) & 0xff
+        out[q * 4 + 2] = (words[q] >>> 8) & 0xff
+        out[q * 4 + 3] = words[q] & 0xff
+    }
+    return out
+}
+
+function asciiBytes(str, padTo) {
+    var out = []
+    for (var i = 0; i < str.length; i++) out.push(str.charCodeAt(i) & 0xff)
+    while (out.length < padTo) out.push(0)
+    return out
+}
+
+var LEZ_SCHNORR_PREFIX = asciiBytes("/LEE/v0.3/AccountId/Public/Schn/", 32)
+var LEZ_PUBLIC_PREFIX = asciiBytes("/LEE/v0.3/AccountId/Public/", 32)
+
+function encodeBase58_32(input) {
+    var zeros = 0
+    while (zeros < 32 && input[zeros] === 0) zeros++
+    var digits = []
+    for (var i = zeros; i < 32; i++) {
+        var carry = input[i] & 0xff
+        for (var d = 0; d < digits.length; d++) {
+            carry += digits[d] << 8
+            digits[d] = carry % 58
+            carry = Math.floor(carry / 58)
+        }
+        while (carry > 0) {
+            digits.push(carry % 58)
+            carry = Math.floor(carry / 58)
+        }
+    }
+    var out = ""
+    for (var z = 0; z < zeros; z++) out += "1"
+    for (var k = digits.length - 1; k >= 0; k--) out += B58_ALPHABET.charAt(digits[k])
+    return out
+}
+
+function decodeBase58_32(text) {
+    if (typeof text !== "string" || text.length === 0 || text.length > 44)
+        return null
+    var zeros = 0
+    while (zeros < text.length && text.charAt(zeros) === "1") zeros++
+    if (zeros > 32)
+        return null
+    var bytes = []
+    for (var i = zeros; i < text.length; i++) {
+        var digit = B58_ALPHABET.indexOf(text.charAt(i))
+        if (digit < 0)
+            return null
+        var carry = digit
+        for (var j = 0; j < bytes.length; j++) {
+            carry += bytes[j] * 58
+            bytes[j] = carry & 0xff
+            carry = carry >>> 8
+        }
+        while (carry > 0) {
+            if (bytes.length >= 32)
+                return null
+            bytes.push(carry & 0xff)
+            carry = carry >>> 8
+        }
+    }
+    if (zeros + bytes.length !== 32)
+        return null
+    var out = new Array(32)
+    for (var z = 0; z < zeros; z++) out[z] = 0
+    for (var k = 0; k < bytes.length; k++) out[zeros + k] = bytes[bytes.length - 1 - k]
+    return out
+}
+
+function decodeHex33(text) {
+    if (typeof text !== "string" || !/^[0-9a-fA-F]{66}$/.test(text))
+        return null
+    var out = new Array(33)
+    for (var i = 0; i < 33; i++)
+        out[i] = parseInt(text.substr(i * 2, 2), 16)
+    return out
+}
+
+/// Derives the LEZ v0.4.1 base58 account ID from a 66-hex Schnorr initial key (`00...`),
+/// matching `AccountId::for_initial_key`. Returns "" for an invalid key or unknown key type.
+export function keyAccountId(keyHex) {
+    var key = decodeHex33(String(keyHex === null || keyHex === undefined ? "" : keyHex).trim())
+    if (!key || key[0] !== 0)
+        return ""
+    var keyHash = sha256Bytes(LEZ_SCHNORR_PREFIX.concat(key.slice(1)))
+    return encodeBase58_32(sha256Bytes(LEZ_PUBLIC_PREFIX.concat(keyHash)))
+}
+
+/// Encodes a self-checking LEZ v0.4.1 payment address (`lezpay:<id>+<66-hex>`).
+/// If `account` (`Public/<id>` or bare `<id>`) is given, refuses any mismatch and returns "".
+export function encodePaymentAddress(account, keyHex) {
+    var cleanKey = String(keyHex === null || keyHex === undefined ? "" : keyHex).trim().toLowerCase()
+    var derived = keyAccountId(cleanKey)
+    if (derived === "")
+        return ""
+    var bare = String(account === null || account === undefined ? "" : account).trim().replace(/^Public\//, "")
+    if (bare !== "" && bare !== derived)
+        return ""
+    return PAY_ADDRESS_PREFIX + derived + "+" + cleanKey
+}
+
+/// Parses and self-checks a `lezpay:<id>+<66-hex>` payment address.
+/// Returns `{ ok: true, account, publicAccount, key, encoded }` or `{ ok: false, error }`.
+export function parsePaymentAddress(text) {
+    var raw = String(text === null || text === undefined ? "" : text).trim()
+    if (raw.indexOf(PAY_ADDRESS_PREFIX) !== 0)
+        return { ok: false, error: "A payment address starts with " + PAY_ADDRESS_PREFIX + "." }
+    var body = raw.substr(PAY_ADDRESS_PREFIX.length)
+    var plus = body.indexOf("+")
+    if (plus < 1 || body.indexOf("+", plus + 1) >= 0 || /\s/.test(body) || body.indexOf("/") >= 0)
+        return { ok: false, error: "Invalid payment address: expected " + PAY_ADDRESS_PREFIX + "<account-id>+<initial-key-hex>." }
+    var idPart = body.substr(0, plus)
+    var keyPart = body.substr(plus + 1)
+    if (!decodeBase58_32(idPart))
+        return { ok: false, error: "Invalid payment address: account ID is not a valid 32-byte base58 ID." }
+    var keyBytes = decodeHex33(keyPart)
+    if (!keyBytes)
+        return { ok: false, error: "Invalid payment address: initial key must be 66 hex characters (33 bytes)." }
+    if (keyBytes[0] !== 0)
+        return { ok: false, error: "Invalid payment address: initial key type isn't supported by LEZ (expected 0x00)." }
+    var derived = keyAccountId(keyPart)
+    if (derived !== idPart)
+        return { ok: false, error: "Payment address mismatch: Public/" + idPart + " does not match its initial key (which derives Public/" + derived + ")." }
+    var cleanKey = keyPart.toLowerCase()
+    return {
+        ok: true,
+        account: idPart,
+        publicAccount: "Public/" + idPart,
+        key: cleanKey,
+        encoded: PAY_ADDRESS_PREFIX + idPart + "+" + cleanKey
+    }
+}
+
+/// Shared recipient parser for Send screens (and 0.19.3 Send LEZ).
+/// Accepts a `lezpay:<id>+<key>` payment address, `Public/<id>` (or bare mixed-case ID when
+/// `opts.acceptBarePublic` is true), or an LNS name (`alice`, `@alice`, `alice.lez`, `lns:alice`, `blog.alice`).
+export function parseRecipient(text, opts) {
+    var raw = String(text === null || text === undefined ? "" : text).trim()
+    if (raw === "")
+        return { kind: "empty", error: "" }
+    if (raw.indexOf(PAY_ADDRESS_PREFIX) === 0) {
+        var addr = parsePaymentAddress(raw)
+        if (!addr.ok)
+            return { kind: "invalid", error: addr.error }
+        return { kind: "pay_address", account: addr.account, publicAccount: addr.publicAccount, key: addr.key, encoded: addr.encoded }
+    }
+    if (raw.indexOf("Public/") === 0) {
+        var pubId = raw.substr(7)
+        if (pubId.indexOf("/") >= 0 || /\s/.test(pubId) || !decodeBase58_32(pubId))
+            return { kind: "invalid", error: "That isn't a public account. It's Public/ and then the account ID, letters and digits." }
+        return { kind: "public", account: pubId, publicAccount: "Public/" + pubId }
+    }
+    if (raw.indexOf("Private/") === 0) {
+        return { kind: "private", error: "A private account can't be paid by its address: nobody but its holder knows its keys. Pay its name, or ask for a public account." }
+    }
+    if (decodeBase58_32(raw)) {
+        if (opts && opts.acceptBarePublic && /[A-Z]/.test(raw))
+            return { kind: "public", account: raw, publicAccount: "Public/" + raw, bare: true }
+        return { kind: "invalid", error: "To pay an account, write it as Public/ and then its ID, or use its " + PAY_ADDRESS_PREFIX + " payment address." }
+    }
+    var name = raw.toLowerCase()
+    if (name.indexOf("lns://") === 0) name = name.substr(6)
+    else if (name.indexOf("lns:") === 0) name = name.substr(4)
+    if (name.indexOf("@") === 0) name = name.substr(1)
+    if (name.length > 4 && name.substr(name.length - 4) === ".lez") name = name.substr(0, name.length - 4)
+    if (name.indexOf(".") >= 0) {
+        var dot = name.indexOf(".")
+        var label = name.substr(0, dot)
+        var parent = name.substr(dot + 1)
+        if (parent.indexOf(".") >= 0)
+            return { kind: "invalid", error: "Subnames may only have one level (label.parent)." }
+        if (name.length > 62)
+            return { kind: "invalid", error: "Subname must be at most 62 characters." }
+        var p1 = subnameLabelProblem(label)
+        if (p1 !== "") return { kind: "invalid", error: p1 }
+        var p2 = subnameLabelProblem(parent)
+        if (p2 !== "") return { kind: "invalid", error: p2 }
+    } else {
+        var p0 = subnameLabelProblem(name)
+        if (p0 !== "") return { kind: "invalid", error: p0 }
+    }
+    if (decodeBase58_32(name))
+        return { kind: "invalid", error: name + " is also an account ID, so it can't be a name." }
+    return { kind: "name", name: name }
+}
+
+/// Receive address card data for a public account (`Public/<id>`): returns
+/// `{ shortAddress, paymentAddress, publicKey }`, self-checking the initial key against the ID.
+/// Reads public key data only (never private keys).
+export function receiveAddressInfo(walletAddress, cliAccounts, cliStatus) {
+    var bare = String(walletAddress === null || walletAddress === undefined ? "" : walletAddress).trim().replace(/^Public\//, "")
+    if (bare === "" && cliStatus && cliStatus["public"])
+        bare = String(cliStatus["public"]).trim().replace(/^Public\//, "")
+    if (bare === "" || /^Private\//.test(String(walletAddress || "")))
+        return { shortAddress: "", paymentAddress: "", publicKey: "" }
+    var shortAddress = "Public/" + bare
+    var publicKey = ""
+    var paymentAddress = ""
+    var list = Array.isArray(cliAccounts) ? cliAccounts : []
+    for (var i = 0; i < list.length; i++) {
+        var row = list[i]
+        if (!row || row.kind !== "public")
+            continue
+        if (String(row.account || "").replace(/^Public\//, "") === bare) {
+            if (typeof row.payment_address === "string" && row.payment_address !== "") {
+                var check = parsePaymentAddress(row.payment_address)
+                if (check.ok && check.account === bare) {
+                    paymentAddress = check.encoded
+                    publicKey = check.key
+                    break
+                }
+            }
+            if (typeof row.public_key === "string" && row.public_key !== "") {
+                var enc = encodePaymentAddress(bare, row.public_key)
+                if (enc !== "") {
+                    paymentAddress = enc
+                    publicKey = row.public_key.trim().toLowerCase()
+                    break
+                }
+            }
+        }
+    }
+    if (paymentAddress === "" && cliStatus && typeof cliStatus === "object") {
+        var statusBare = String(cliStatus["public"] || "").trim().replace(/^Public\//, "")
+        if (statusBare === "" || statusBare === bare) {
+            if (typeof cliStatus.payment_address === "string" && cliStatus.payment_address !== "") {
+                var sc = parsePaymentAddress(cliStatus.payment_address)
+                if (sc.ok && sc.account === bare) {
+                    paymentAddress = sc.encoded
+                    publicKey = sc.key
+                }
+            }
+            if (paymentAddress === "" && typeof cliStatus.public_key === "string" && cliStatus.public_key !== "") {
+                var se = encodePaymentAddress(bare, cliStatus.public_key)
+                if (se !== "") {
+                    paymentAddress = se
+                    publicKey = cliStatus.public_key.trim().toLowerCase()
+                }
+            }
+        }
+    }
+    return { shortAddress: shortAddress, paymentAddress: paymentAddress, publicKey: publicKey }
 }

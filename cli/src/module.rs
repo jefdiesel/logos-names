@@ -293,6 +293,9 @@ impl Client {
                 .map(|key| key.to_string());
             (balance, defaults.public.as_deref() == Some(&id.to_string()), key)
         };
+        let payment_address = public_key
+            .as_deref()
+            .and_then(|key| crate::pay_address::encode_from_key_hex(key, Some(id.value())).ok());
         serde_json::json!({
             "account": account,
             "kind": if private { "private" } else { "public" },
@@ -300,6 +303,7 @@ impl Client {
             "balance": balance.map(|balance| balance.to_string()),
             "default": default,
             "public_key": public_key,
+            "payment_address": payment_address,
             "npk": npk,
         })
     }

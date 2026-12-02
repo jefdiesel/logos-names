@@ -776,13 +776,12 @@ enum Command {
     /// payer, the amount and the account paid, which anyone who resolves the name can tie to it.
     /// The keys are fixed per name: anyone who resolves it can tell which names share
     /// them and compute the wallet account they come from. On LEZ 0.4 every payment to
-    /// the name arrives at that one account, as a credit its holder claims with
-    /// `names receive`. With
-    /// `--public`, or when the name has only a public account, it is an ordinary
-    /// public transfer to that account.
+    /// Pay a payment address (`lezpay:<id>+<key>`), a `Public/<id>`, or an LNS name.
+    /// For a name with private keys it pays privately; with `--public` (or when a name has
+    /// only a public account) it pays publicly, using the name's `pay` text if unseen.
     Pay {
-        #[arg(value_parser = parse_payee_name)]
-        name: String,
+        #[arg(value_parser = pay_address::parse_recipient)]
+        name: pay_address::Recipient,
         /// Amount in base units, above zero; `1,000` may group it.
         #[arg(value_parser = tokens::parse_amount, allow_hyphen_values = true)]
         amount: u128,
@@ -982,6 +981,11 @@ mod chain_fee;
 #[path = "../../basecamp-module/rust-lib/src/deposit.rs"]
 #[allow(dead_code)] // the receipt and op id parts are the module's (the CLI's tests check them)
 mod deposit;
+/// Payment addresses (`lezpay:<id>+<key>`) and shared recipient parsing, one file shared
+/// with the Basecamp module so CLI and module follow the same rules.
+#[path = "../../basecamp-module/rust-lib/src/pay_address.rs"]
+#[allow(dead_code)]
+mod pay_address;
 mod fees;
 mod plan;
 mod module;
@@ -1050,20 +1054,34 @@ fn parse_shield(input: &str) -> Result<u128, String> {
     tokens::parse_amount(input)
 }
 
-/// The name `names pay` pays; an account ID is pointed at the command that pays one
-/// (cli-message-wording-bundle).
-fn parse_payee_name(input: &str) -> Result<String, String> {
-    let text = input.trim();
-    if text.starts_with("Private/") {
-        // Nobody but its holder knows a private account's keys, so it can't be paid by its ID.
-        return Err(format!("{text} is a private account, which can't be paid by its ID. Pay its name, or ask for a public account."));
+/// Resolves the public account (and optional initial key hex from `pay` text) for paying
+/// an LNS name publicly. When `seen` is false, requires a valid `pay` text matching
+/// `profile.account`; otherwise refuses with [`pay_address::UNSEEN_ACCOUNT_MSG`].
+fn pay_name_public_target(name: &str, profile: &Profile, seen: bool) -> Result<(AccountId, Option<String>), String> {
+    let account = profile.account.ok_or_else(|| format!("{name} has no public account set"))?;
+    let to = AccountId::new(account);
+    if seen {
+        return Ok((to, None));
     }
-    if text.starts_with("Public/") {
-        return Err(format!(
-            "{text} is an account, not a name; pay a public account with `names wallet auth-transfer send --from <your account> --to {text} --amount <amount>`"
-        ));
+    let pay = profile
+        .texts
+        .iter()
+        .find(|t| t.key == pay_address::PAY_TEXT_KEY)
+        .and_then(|t| pay_address::pay_address_for_account(&t.value, &account));
+    match pay {
+        Some(addr) => Ok((to, Some(addr.initial_key_hex()))),
+        None => Err(pay_address::UNSEEN_ACCOUNT_MSG.to_owned()),
     }
-    parse_name(input)
+}
+
+/// Default public account from `names.json`, when `--from` is omitted on direct public sends.
+fn default_public_account() -> Result<AccountId> {
+    load_defaults()
+        .public
+        .as_deref()
+        .ok_or_else(|| anyhow!("no default public account; pass --from or run `names setup`"))?
+        .parse()
+        .map_err(|_| anyhow!("saved public account in names.json is invalid"))
 }
 
 /// The LEZ account `names bridge` credits: a public one (`Public/<id>` or bare, or its
@@ -2778,12 +2796,7 @@ impl Client {
             && self.wallet.get_accounts_nonces(&[to]).await?.first().copied().unwrap_or_default()
                 == lee_core::account::Nonce::default();
         if unused {
-            let how = if profile.npk.is_some() && !profile.vpk.is_empty() {
-                format!("pay {name} privately instead (`names pay {name} {amount}` without --public)")
-            } else {
-                format!("{name} publishes no private keys either, so its holder must use that account once (or publish private keys) before it can be paid")
-            };
-            bail!("{name}{NAME_SUFFIX}'s public account {to} has never been used on this chain, and LEZ can't credit it without its owner's public key; {how}");
+            bail!("{}", pay_address::UNSEEN_ACCOUNT_MSG);
         }
 
         if self.is_private(from) {
@@ -4269,6 +4282,129 @@ fn wallet_amounts(mut args: Vec<String>) -> Result<Vec<String>, String> {
     Ok(args)
 }
 
+/// Rewrites `names wallet auth-transfer send --to lezpay:<id>+<key>` to
+/// `--to=Public/<id>` and `--to-initial-key=<key>` (refusing any mismatch).
+/// When `--to` is a bare `Public/<id>` without `--to-initial-key` or `--to-pk`,
+/// returns `Some(id)` so the caller can refuse unseen accounts before simulation.
+fn prepare_wallet_transfer_args(mut args: Vec<String>) -> Result<(Vec<String>, Option<String>), String> {
+    if !args.windows(2).any(|pair| pair[0] == "auth-transfer" && pair[1] == "send") {
+        return Ok((args, None));
+    }
+    let mut existing_initial_key: Option<String> = None;
+    let mut has_to_pk = false;
+    let mut to_slot: Option<(usize, bool, String)> = None;
+    let mut at = 0;
+    while at < args.len() {
+        if args[at] == "--" {
+            break;
+        }
+        if let Some(value) = args[at].strip_prefix("--to-initial-key=") {
+            existing_initial_key = Some(value.to_owned());
+        } else if args[at] == "--to-initial-key" {
+            if let Some(value) = args.get(at + 1) {
+                existing_initial_key = Some(value.clone());
+                at += 1;
+            }
+        } else if args[at] == "--to-pk" || args[at].starts_with("--to-pk=") {
+            has_to_pk = true;
+            if args[at] == "--to-pk" && at + 1 < args.len() {
+                at += 1;
+            }
+        } else if let Some(value) = args[at].strip_prefix("--to=") {
+            to_slot = Some((at, true, value.to_owned()));
+        } else if args[at] == "--to" {
+            if let Some(value) = args.get(at + 1) {
+                to_slot = Some((at + 1, false, value.clone()));
+                at += 1;
+            }
+        }
+        at += 1;
+    }
+    let Some((slot, inline, raw_to)) = to_slot else {
+        return Ok((args, None));
+    };
+    let trimmed = raw_to.trim();
+    if trimmed.starts_with(pay_address::PREFIX) {
+        let parsed = pay_address::parse(trimmed)?;
+        let key_hex = parsed.initial_key_hex();
+        if let Some(given) = existing_initial_key {
+            if given.trim().to_ascii_lowercase() != key_hex {
+                return Err("payment address initial key does not match --to-initial-key".to_owned());
+            }
+        } else if let Some(pos) = args.iter().position(|a| a == "--") {
+            args.insert(pos, format!("--to-initial-key={key_hex}"));
+        } else {
+            args.push(format!("--to-initial-key={key_hex}"));
+        }
+        args[slot] = if inline {
+            format!("--to={}", parsed.public_account())
+        } else {
+            parsed.public_account()
+        };
+        return Ok((args, None));
+    }
+    if existing_initial_key.is_none() && !has_to_pk && trimmed.starts_with("Public/") {
+        if let pay_address::Recipient::PublicAccount(id) = pay_address::parse_recipient(trimmed)? {
+            return Ok((args, Some(pay_address::encode_base58_32(&id))));
+        }
+    }
+    Ok((args, None))
+}
+
+/// Whether the chain at `rpc` has seen the public account `id` (base58), via `getAccountView`.
+fn account_seen_at(rpc: &str, id: &str) -> Option<bool> {
+    let params = serde_json::json!([{ "account_id": id, "program_account_id": "11111111111111111111111111111111" }]);
+    let result = rpc_call(rpc, "getAccountView", params).ok()?;
+    Some(!result.is_null())
+}
+
+/// Whether the local wallet owns `target` as a public account (without prompting for a password).
+fn wallet_owns_public(target: AccountId) -> bool {
+    let Ok(path) = fetch_persistent_storage_path() else { return false };
+    if !path.exists() {
+        return false;
+    }
+    let encrypted = wallet::storage::Storage::is_encrypted(&path).unwrap_or(true);
+    let password = if encrypted {
+        match std::env::var(PASSWORD_ENV_VAR) {
+            Ok(p) if !p.is_empty() => p,
+            _ => return false,
+        }
+    } else {
+        String::new()
+    };
+    wallet::storage::Storage::from_path(&path, &password)
+        .ok()
+        .is_some_and(|(saved, _)| saved.key_chain().public_account_ids().any(|(id, _)| id == target))
+}
+
+/// Sends a native transfer to `Public/<to>` via `wallet auth-transfer send`, passing
+/// `--to-initial-key` when `key_hex` is supplied (required on LEZ v0.4.1 for unseen accounts).
+async fn send_public_via_wallet(
+    from_arg: String,
+    to: AccountId,
+    key_hex: Option<String>,
+    amount: u128,
+    overrides: Option<WalletConfigOverrides>,
+) -> Result<()> {
+    let mut overrides = overrides.unwrap_or_default();
+    if overrides.gas_limit.is_none() {
+        overrides.gas_limit = Some(NATIVE_TRANSFER_GAS_LIMIT);
+    }
+    let mut args = vec![
+        "auth-transfer".to_owned(),
+        "send".to_owned(),
+        format!("--from={from_arg}"),
+        format!("--to=Public/{to}"),
+        format!("--amount={amount}"),
+    ];
+    if let Some(key) = key_hex {
+        args.push(format!("--to-initial-key={key}"));
+    }
+    run_wallet(args, Some(overrides)).await?;
+    Ok(())
+}
+
 /// The public payer and the amount of `wallet auth-transfer send --from=Public/<id>
 /// --to=… --amount=N` (either flag form), when it pays another account.
 fn native_send_parts(args: &[String]) -> Option<(String, u128)> {
@@ -4520,6 +4656,10 @@ fn runs_off_home(command: &Command) -> bool {
         | Command::ClaimsRoot { .. }
         | Command::AccountLogEntry { .. }
         | Command::Address { .. } => true,
+        Command::Pay {
+            name: pay_address::Recipient::PayAddress(_) | pay_address::Recipient::PublicAccount(_),
+            ..
+        } => true,
         Command::Chain(command) => command.name().is_none(),
         _ => false,
     }
@@ -4592,11 +4732,26 @@ async fn run() -> Result<()> {
             cli.rpc = Some(sequencer);
         }
     }
+    let pay_rpc = cli.rpc.clone().unwrap_or_else(|| net.rpc.clone());
+    let pay_overrides = if matches!(cli.command, Command::Pay { .. }) {
+        sequencer_overrides(&cli, &net, on_home)?
+    } else {
+        None
+    };
     let overrides = sequencer_overrides(&cli, &net, on_home)?;
     match cli.command {
         Command::Wallet { args } => {
             // Every --amount is read as every other amount, before anything is sent.
             let args = wallet_amounts(args).map_err(|problem| anyhow!(problem))?;
+            // Rewrite lezpay:<id>+<key> to --to=Public/<id> --to-initial-key=<key>, and
+            // refuse bare unseen Public/<id> before simulation with the plain message.
+            let (args, bare_public_to) = prepare_wallet_transfer_args(args).map_err(|problem| anyhow!(problem))?;
+            if let Some(to_id) = bare_public_to {
+                let own = to_id.parse::<AccountId>().ok().is_some_and(wallet_owns_public);
+                if !own && account_seen_at(&pay_rpc, &to_id) == Some(false) {
+                    bail!("{}", pay_address::UNSEEN_ACCOUNT_MSG);
+                }
+            }
             // Native-token transfers meter no execution gas, and the whole limit is
             // reserved while one runs, so keep the limit tiny for them.
             let mut overrides = overrides.unwrap_or_default();
@@ -5339,19 +5494,86 @@ async fn run() -> Result<()> {
                 .await
         }
         Command::ClearPage { name } => client.set_page(&name, None).await,
-        Command::Pay { name, amount, from, public, private } => {
-            let from = match from {
-                Some(from) => from,
-                None => default_private()?,
-            };
-            let name = client.following(&name).await?;
-            let (_, _, profile) = client.lookup(&name).await?;
-            if pays_publicly(&profile, public, private) {
-                client.pay(&name, amount, from).await
-            } else {
-                client.pay_private(&name, amount, from).await
+        Command::Pay { name, amount, from, public, private } => match name {
+            pay_address::Recipient::PayAddress(addr) => {
+                if private {
+                    bail!("a payment address pays a public account; omit --private");
+                }
+                let from = from.map_or_else(default_public_account, Ok)?;
+                let from_arg = if client.is_private(from) {
+                    prover::to_prove()?;
+                    format!("Private/{from}")
+                } else {
+                    format!("Public/{from}")
+                };
+                let to = AccountId::new(addr.account);
+                drop(client);
+                send_public_via_wallet(from_arg, to, Some(addr.initial_key_hex()), amount, pay_overrides).await
             }
-        }
+            pay_address::Recipient::PublicAccount(account) => {
+                if private {
+                    bail!("a public account can't be paid privately; omit --private");
+                }
+                let to = AccountId::new(account);
+                let own = client.wallet.storage().key_chain().public_account_ids().any(|(id, _)| id == to);
+                if !own {
+                    let before = client.wallet.get_account_balance(to).await?;
+                    let nonce = client.wallet.get_accounts_nonces(&[to]).await?.first().copied().unwrap_or_default();
+                    let unseen = before == 0
+                        && nonce == lee_core::account::Nonce::default()
+                        && account_seen_at(&pay_rpc, &to.to_string()) != Some(true);
+                    if unseen {
+                        bail!("{}", pay_address::UNSEEN_ACCOUNT_MSG);
+                    }
+                }
+                let from = from.map_or_else(default_public_account, Ok)?;
+                let from_arg = if client.is_private(from) {
+                    prover::to_prove()?;
+                    format!("Private/{from}")
+                } else {
+                    format!("Public/{from}")
+                };
+                drop(client);
+                send_public_via_wallet(from_arg, to, None, amount, pay_overrides).await
+            }
+            pay_address::Recipient::Name(name) => {
+                let from = match from {
+                    Some(from) => from,
+                    None => default_private()?,
+                };
+                let name = client.following(&name).await?;
+                let (_, _, profile) = client.lookup(&name).await?;
+                if pays_publicly(&profile, public, private) {
+                    let account = profile
+                        .account
+                        .ok_or_else(|| anyhow!("{name} has no public account set"))?;
+                    let to = AccountId::new(account);
+                    let own = client.wallet.storage().key_chain().public_account_ids().any(|(id, _)| id == to);
+                    let seen = if own {
+                        true
+                    } else {
+                        let before = client.wallet.get_account_balance(to).await?;
+                        let nonce = client.wallet.get_accounts_nonces(&[to]).await?.first().copied().unwrap_or_default();
+                        !(before == 0 && nonce == lee_core::account::Nonce::default())
+                    };
+                    let (to, key_hex) = pay_name_public_target(&name, &profile, seen).map_err(|msg| anyhow!(msg))?;
+                    if let Some(key_hex) = key_hex {
+                        let from_arg = if client.is_private(from) {
+                            prover::to_prove()?;
+                            format!("Private/{from}")
+                        } else {
+                            format!("Public/{from}")
+                        };
+                        drop(client);
+                        send_public_via_wallet(from_arg, to, Some(key_hex), amount, pay_overrides).await
+                    } else {
+                        client.pay(&name, amount, from).await
+                    }
+                } else {
+                    client.pay_private(&name, amount, from).await
+                }
+            }
+        },
         Command::Resolve { name } => {
             let used = if split_subname(&name).is_some() {
                 name.clone()
@@ -5880,14 +6102,119 @@ mod input_tests {
         assert!(matches!(Cli::try_parse_from(["names", "setup"]).map(|cli| cli.command), Ok(Command::Setup { shield: None })));
         assert!(matches!(Cli::try_parse_from(["names", "pay", "hopper", "100", "--public"]).map(|cli| cli.command), Ok(Command::Pay { amount: 100, public: true, .. })));
         let private = refused(&["names", "pay", "Private/FNZ3fvu5mRwYEtr3Rf7fSbFJUKXKPFnAT1rSQkkDHyBE", "100"]);
-        assert!(private.contains("is a private account, which can't be paid by its ID. Pay its name") && !private.contains("auth-transfer"), "{private}");
+        assert!(private.contains("is a private account") && private.contains("pay its name") && !private.contains("auth-transfer"), "{private}");
         let id = "Public/FNZ3fvu5mRwYEtr3Rf7fSbFJUKXKPFnAT1rSQkkDHyBE";
-        assert!(refused(&["names", "pay", id, "100"]).contains("is an account, not a name; pay a public account with `names wallet auth-transfer send"), "{}", refused(&["names", "pay", id, "100"]));
+        assert!(matches!(
+            Cli::try_parse_from(["names", "pay", id, "100"]).map(|cli| cli.command),
+            Ok(Command::Pay { name: pay_address::Recipient::PublicAccount(_), amount: 100, .. })
+        ));
         assert!(matches!(Cli::try_parse_from(["names", "bridge", "1,000", "--to", "x", "--from-key", "k"]).map(|cli| cli.command), Ok(Command::Bridge { amount: 1_000, .. })));
         assert!(matches!(Cli::try_parse_from(["names", "setup", "--shield", "5,000,000"]).map(|cli| cli.command), Ok(Command::Setup { shield: Some(5_000_000) })));
         assert!(matches!(Cli::try_parse_from(["names", "setup", "--shield", "0"]).map(|cli| cli.command), Ok(Command::Setup { shield: Some(0) })));
         assert!(matches!(Cli::try_parse_from(["names", "pay", "hopper", "1,000"]).map(|cli| cli.command), Ok(Command::Pay { amount: 1_000, .. })));
         assert!(matches!(Cli::try_parse_from(["names", "pay", "hopper", "--public", "100"]).map(|cli| cli.command), Ok(Command::Pay { amount: 100, public: true, .. })), "a flag is still a flag");
+    }
+
+    #[test]
+    fn payment_address_matches_lee_core_and_rewrites_wallet_and_name_sends() {
+        let key_hex = "00f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9";
+        let state: lee_core::signing_key::SigningKeyState = key_hex.parse().unwrap();
+        let expected_id = AccountId::for_initial_key(&state).unwrap();
+        let key_bytes = pay_address::decode_hex_33(key_hex).unwrap();
+        assert_eq!(AccountId::new(pay_address::key_account(&key_bytes)), expected_id);
+
+        let pay_addr = pay_address::encode(expected_id.value(), &key_bytes).unwrap();
+        assert!(pay_addr.starts_with(pay_address::PREFIX));
+        let parsed = pay_address::parse(&pay_addr).unwrap();
+        assert_eq!(AccountId::new(parsed.account), expected_id);
+
+        // `names pay` accepts a payment address and refuses a mismatched one.
+        assert!(matches!(
+            Cli::try_parse_from(["names", "pay", &pay_addr, "500"]).map(|cli| cli.command),
+            Ok(Command::Pay { name: pay_address::Recipient::PayAddress(_), amount: 500, .. })
+        ));
+        let mut other_key = [9u8; 33];
+        other_key[0] = 0;
+        let mismatched = format!("lezpay:{expected_id}+{}", pay_address::encode_hex(&other_key));
+        let err = Cli::try_parse_from(["names", "pay", &mismatched, "500"]).err().unwrap().to_string();
+        assert!(err.contains("mismatch"), "{err}");
+
+        // `names wallet auth-transfer send --to lezpay:...` rewrites to Public/<id> + --to-initial-key.
+        let (rewritten, bare) = prepare_wallet_transfer_args(vec![
+            "auth-transfer".into(),
+            "send".into(),
+            "--from".into(),
+            "Public/CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk".into(),
+            "--to".into(),
+            pay_addr.clone(),
+            "--amount".into(),
+            "100".into(),
+        ])
+        .unwrap();
+        assert_eq!(bare, None);
+        assert_eq!(rewritten[5], format!("Public/{expected_id}"));
+        assert!(rewritten.contains(&format!("--to-initial-key={key_hex}")), "{rewritten:?}");
+
+        // Bare Public/<id> without --to-initial-key is flagged for unseen check.
+        let (_, bare) = prepare_wallet_transfer_args(vec![
+            "auth-transfer".into(),
+            "send".into(),
+            "--from=Public/CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk".into(),
+            format!("--to=Public/{expected_id}"),
+            "--amount=100".into(),
+        ])
+        .unwrap();
+        assert_eq!(bare.as_deref(), Some(expected_id.to_string().as_str()));
+
+        // Mismatch in `wallet auth-transfer send` is refused before running wallet.
+        assert!(prepare_wallet_transfer_args(vec![
+            "auth-transfer".into(),
+            "send".into(),
+            format!("--to={mismatched}"),
+            "--amount=100".into(),
+        ])
+        .unwrap_err()
+        .contains("mismatch"));
+
+        // LNS name with `pay` text resolves to initial key for unseen account; without `pay` refuses.
+        let profile_with_pay = Profile {
+            name: "alice".into(),
+            account: Some(*expected_id.value()),
+            npk: None,
+            vpk: Vec::new(),
+            texts: vec![TextRecord { key: pay_address::PAY_TEXT_KEY.into(), value: pay_addr.clone() }],
+        };
+        assert_eq!(
+            pay_name_public_target("alice", &profile_with_pay, false).unwrap(),
+            (expected_id, Some(key_hex.to_owned()))
+        );
+        assert_eq!(
+            pay_name_public_target("alice", &profile_with_pay, true).unwrap(),
+            (expected_id, None)
+        );
+        let profile_without_pay = Profile {
+            name: "bob".into(),
+            account: Some(*expected_id.value()),
+            npk: None,
+            vpk: Vec::new(),
+            texts: Vec::new(),
+        };
+        assert_eq!(
+            pay_name_public_target("bob", &profile_without_pay, false).unwrap_err(),
+            pay_address::UNSEEN_ACCOUNT_MSG
+        );
+        // Mismatched `pay` text is ignored and refused with the unseen message.
+        let profile_bad_pay = Profile {
+            name: "eve".into(),
+            account: Some(*expected_id.value()),
+            npk: None,
+            vpk: Vec::new(),
+            texts: vec![TextRecord { key: pay_address::PAY_TEXT_KEY.into(), value: mismatched }],
+        };
+        assert_eq!(
+            pay_name_public_target("eve", &profile_bad_pay, false).unwrap_err(),
+            pay_address::UNSEEN_ACCOUNT_MSG
+        );
     }
 
     /// wallet-account-new-concurrent-same-account: four concurrent `names wallet account new
@@ -6270,3 +6597,27 @@ mod commit_public_tests {
         assert!(max_fee_for(limit) > 0);
     }
 }
+
+#[cfg(test)]
+mod pay_address_against_lez {
+    /// The payment address's account check is LEZ v0.4.1's own `AccountId::for_initial_key`: Jef's
+    /// account (its initial key as `wallet account get --keys` prints it) gives his ID both ways.
+    #[test]
+    fn the_payment_address_hash_is_lez_s_for_initial_key() {
+        let key_hex = "00c3b6b9fdc006ef7f069b42b876fdea0dd30acfbc5d004097bf8606bc05c25392";
+        let want = "7tMze4k9NfRgHEqoUhDrPKX8p2Lw7HYhZPYCZuCwQXTo";
+        let key: lee_core::signing_key::SigningKeyState = key_hex.parse().expect("an initial key");
+        let lez = lee_core::account::AccountId::for_initial_key(&key).expect("an account");
+        assert_eq!(lez.to_string(), want);
+        let bytes: [u8; 33] = hex::decode(key_hex).unwrap().try_into().unwrap();
+        assert_eq!(crate::pay_address::key_account(&bytes), *lez.value());
+        let address = crate::pay_address::encode_from_key_hex(key_hex, None).expect("an address");
+        assert_eq!(address, format!("lezpay:{want}+{key_hex}"));
+        let parsed = crate::pay_address::parse(&address).expect("parses back");
+        assert_eq!(parsed.account, *lez.value());
+        // One changed key digit no longer names the account: refused.
+        let bad = format!("lezpay:{want}+{}1", &key_hex[..65]);
+        assert!(crate::pay_address::parse(&bad).is_err());
+    }
+}
+

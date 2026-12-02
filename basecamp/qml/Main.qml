@@ -147,9 +147,9 @@ Item {
     property bool configKnown: false   // the names module has answered once
     // The names module this app needs: the same release (metadata.json asks for it
     // at install, but an older module can still be the one Basecamp loaded).
-    readonly property string neededModule: "0.19.3"
+    readonly property string neededModule: "0.19.4"
     // This app's own version, as in basecamp/metadata.json (a module test keeps them equal).
-    readonly property string appVersion: "0.19.3"
+    readonly property string appVersion: "0.19.4"
     property string buildCommit: ""   // the module's build commit (get_config build_commit), "" for a dev build
     property var moduleFeatures: []    // get_config features: what this build of the names module can do
     property real machineMemory: 0     // get_config memory_bytes: this computer's memory (0: unknown)
@@ -4403,6 +4403,7 @@ Item {
         id = id.replace(/^Public\//, "")
         return id === "" ? "" : "Public/" + id
     }
+    readonly property var walletReceive: Logic.receiveAddressInfo(walletAddress, cliAccounts, cliStatus)
     readonly property string walletAddressBalance: {
         var p = cliBalance && cliBalance["public"] ? cliBalance["public"] : null
         return p && p.balance !== undefined && p.balance !== null && String(p.balance) !== "" ? String(p.balance) : "0"
@@ -4586,12 +4587,18 @@ Item {
         return row.kind === "chain" ? "Logos Blockchain" : row.kind === "lez" ? "LEZ · " + row.title : row.title
     }
 
-    /// What Send's To means: a bare LEZ account ID, as copied from a wallet, is that public
-    /// account (`Public/` added); a name can't have capitals, so it is never one.
+    /// What Send's To means: delegates to the shared Logic.parseRecipient helper so
+    /// payment addresses (`lezpay:...`), `Public/<id>` (or bare mixed-case IDs), and
+    /// LNS names are resolved in one place.
     function sendToResolved() {
         var to = sendTo.text.trim()
-        if (sendKind !== "chain" && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(to) && /[A-Z]/.test(to))
-            return "Public/" + to
+        if (sendKind === "chain" || to === "")
+            return to
+        var parsed = Logic.parseRecipient(to, { acceptBarePublic: true })
+        if (parsed.kind === "pay_address")
+            return parsed.encoded
+        if (parsed.kind === "public")
+            return parsed.publicAccount
         return to
     }
 
@@ -6992,7 +6999,7 @@ Item {
 
     /// An entry's key as a label.
     function entryLabel(key) {
-        var known = { chat: "Chat", inbox: "Inbox", agent: "Agent", cid: "File (CID)", "logos.account": "Logos account" }
+        var known = { chat: "Chat", inbox: "Inbox", agent: "Agent", cid: "File (CID)", "logos.account": "Logos account", pay: "Payment address" }
         return known[key] !== undefined ? known[key] : key
     }
 
@@ -7138,17 +7145,18 @@ Item {
     property bool payFromPublic: false   // paying an account from the public account rather than the private one
     property bool payingPublicly: false  // the payment under way goes from the public account (one block, no proof)
 
-    /// Whether the Pay field holds an account (`Public/<id>`) rather than a name.
+    /// Whether the Pay field holds an account (`Public/<id>`) or payment address (`lezpay:...`) rather than a name.
     function payIsAccount(to) {
-        return /^Public\//.test(String(to).trim())
+        var text = String(to === null || to === undefined ? "" : to).trim()
+        return /^Public\//.test(text) || text.indexOf(Logic.PAY_ADDRESS_PREFIX) === 0
     }
 
-    /// Why the account in the Pay field can't be paid, or "" if it looks right.
+    /// Why the account or payment address in the Pay field can't be paid, or "" if it checks out.
     function payAccountProblem(to) {
-        to = String(to).trim()
-        if (!/^Public\/[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(to))
-            return "That isn't a public account. It's Public/ and then the account ID, letters and digits."
-        if (myPublic !== "" && to === "Public/" + myPublic)
+        var parsed = Logic.parseRecipient(String(to === null || to === undefined ? "" : to).trim())
+        if (parsed.kind !== "public" && parsed.kind !== "pay_address")
+            return parsed.error || "That isn't a public account or payment address."
+        if (myPublic !== "" && parsed.account === myPublic)
             return "That's your own public account."
         return ""
     }
@@ -7174,8 +7182,10 @@ Item {
             if (boardJob !== null)
                 return
             var fromPublic = payGoesPublic(amount)
+            var parsedAcct = Logic.parseRecipient(to)
+            var targetLabel = parsedAcct.account ? shorten(parsedAcct.account) : shorten(to.substr(7))
             payingPublicly = fromPublic
-            boardStart("cli_pay_account", [to, amount, !fromPublic], "Your payment to " + shorten(to.substr(7)), function() {
+            boardStart("cli_pay_account", [to, amount, !fromPublic], "Your payment to " + targetLabel, function() {
                 sendAmount.text = ""
                 loadCliBalance()
             }, "-wallet")
@@ -13480,12 +13490,14 @@ Item {
                             }
                         }
                     }
-                    // 0.19.2: this wallet's main public account on the LEZ testnet, and what it holds.
+                    // 0.19.2: this wallet's main public account on the LEZ testnet, with its payment address and balance.
                     ColumnLayout {
+                        id: homeAddressCard
+                        readonly property string shownPayment: root.walletReceive.paymentAddress !== "" ? root.walletReceive.paymentAddress : root.walletAddress
                         visible: root.walletNet === "0.4" && root.hasCliWallet && root.walletAddress !== ""
                         Layout.fillWidth: true
                         spacing: 4
-                        Text { textFormat: Text.PlainText; text: "Your address on the LEZ testnet"; color: root.dim; font.family: root.sans; font.pixelSize: root.px(14) }
+                        Text { textFormat: Text.PlainText; text: root.walletReceive.paymentAddress !== "" ? "Your payment address on the LEZ testnet" : "Your address on the LEZ testnet"; color: root.dim; font.family: root.sans; font.pixelSize: root.px(14) }
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: 10
@@ -13495,17 +13507,55 @@ Item {
                                 selectByMouse: true
                                 textFormat: TextEdit.PlainText
                                 wrapMode: TextEdit.WrapAnywhere
-                                text: root.walletAddress
+                                text: homeAddressCard.shownPayment
                                 color: root.ink
                                 selectionColor: root.brass
                                 selectedTextColor: root.slate
                                 font.family: root.mono
                                 font.pixelSize: root.px(15)
-                                Accessible.name: "Your address"
+                                Accessible.name: "Your payment address"
                             }
-                            Action { label: "Copy"; onPressed: root.copy(root.walletAddress, "Your address") }
+                            Action { label: "Copy"; onPressed: root.copy(homeAddressCard.shownPayment, root.walletReceive.paymentAddress !== "" ? "Your payment address" : "Your address") }
+                        }
+                        RowLayout {
+                            visible: root.walletReceive.paymentAddress !== ""
+                            Layout.fillWidth: true
+                            spacing: 8
+                            Text {
+                                Layout.fillWidth: true
+                                textFormat: Text.PlainText
+                                text: "Account ID: " + root.walletReceive.shortAddress
+                                color: root.dim
+                                font.family: root.mono
+                                font.pixelSize: root.px(13)
+                                elide: Text.ElideMiddle
+                            }
+                            Link { text: "Copy ID"; color: root.dim; font.pixelSize: root.px(13); onPressed: root.copy(root.walletReceive.shortAddress, "Your account ID") }
                         }
                         Text { textFormat: Text.PlainText; text: "Balance: " + (root.walletHidden ? "•••" : root.grouped(root.walletAddressBalance) + " LEZ"); color: root.ink; font.family: root.sans; font.pixelSize: root.px(17) }
+                        // 0.19.4: the payment address (the account and its initial key): what someone
+                        // pays this account by before it has ever been used on LEZ.
+                        Text { visible: root.walletReceive.paymentAddress !== ""; textFormat: Text.PlainText; Layout.topMargin: 6; text: "Your payment address (works even before this account is used)"; color: root.dim; font.family: root.sans; font.pixelSize: root.px(14) }
+                        RowLayout {
+                            visible: root.walletReceive.paymentAddress !== ""
+                            Layout.fillWidth: true
+                            spacing: 10
+                            TextEdit {
+                                Layout.fillWidth: true
+                                readOnly: true
+                                selectByMouse: true
+                                textFormat: TextEdit.PlainText
+                                wrapMode: TextEdit.WrapAnywhere
+                                text: root.walletReceive.paymentAddress
+                                color: root.ink
+                                selectionColor: root.brass
+                                selectedTextColor: root.slate
+                                font.family: root.mono
+                                font.pixelSize: root.px(13)
+                                Accessible.name: "Your payment address"
+                            }
+                            Action { label: "Copy"; onPressed: root.copy(root.walletReceive.paymentAddress, "Your payment address") }
+                        }
                     }
                     // Which network the balances below are on (changed in Settings, Network).
                     RunsOn { net: root.walletNet === "0.4" ? "0.4" : "0.3+chain"; prefix: "Balances on" }
@@ -13887,6 +13937,7 @@ Item {
                                     id: walletAcctRow
                                     required property var modelData
                                     readonly property bool isPriv: modelData.kind === "private"
+                                    readonly property string payAddr: isPriv ? "" : (modelData.payment_address || Logic.encodePaymentAddress(modelData.account, modelData.public_key))
                                     readonly property string recvKey: isPriv ? "" : Logic.publicReceivingKey(root.cliAccounts, modelData.account, modelData.balance)
                                     Layout.fillWidth: true
                                     spacing: 4
@@ -13894,6 +13945,7 @@ Item {
                                         Layout.fillWidth: true
                                         spacing: 10
                                         Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: (walletAcctRow.modelData.label ? walletAcctRow.modelData.label + " · " : "") + walletAcctRow.modelData.account; color: root.ink; font.family: root.mono; font.pixelSize: root.px(14); elide: Text.ElideMiddle }
+                                        Link { visible: walletAcctRow.payAddr !== ""; text: "Copy payment address"; color: root.ink; font.pixelSize: root.px(14); onPressed: root.copy(walletAcctRow.payAddr, "Your payment address") }
                                         Link { visible: !walletAcctRow.isPriv; text: "Copy"; color: root.dim; font.pixelSize: root.px(14); onPressed: root.copy(walletAcctRow.modelData.account, "The account ID") }
                                     }
                                     RowLayout {
@@ -14240,7 +14292,7 @@ Item {
                     Hint {
                         visible: root.sendKind !== "chain" && root.namesNet === "0.4"
                         color: root.ink
-                        text: "On LEZ 0.4 the wallet pays only a name's public account, from your public account: the chain shows both accounts and the amount. Paying a name's private keys stays off there until real proofs have been run on LEZ 0.4, and other sends aren't in the wallet yet."
+                        text: "On LEZ 0.4 payments go from your public account to a payment address (lezpay:…), a public account, or a name's public account. Private payments stay off until real proofs have been run there."
                     }
 
                     Part { text: "From" }
@@ -14277,7 +14329,7 @@ Item {
                         id: sendTo
                         Layout.fillWidth: true
                         size: 19
-                        hint: root.sendKind === "chain" ? "A name, or a Logos Blockchain key (64 hex characters)" : "A name, such as ada, or an account address"
+                        hint: root.sendKind === "chain" ? "A name, or a Logos Blockchain key (64 hex characters)" : "A name, Public/<id>, or lezpay: payment address"
                         onTextChanged: root.sendReviewing = false
                     }
                     Hint {
@@ -14510,22 +14562,41 @@ Item {
                     }
                     Card {
                         id: receivePublicCard
+                        readonly property var receiveInfo: root.cliPublic !== null
+                            ? Logic.receiveAddressInfo("Public/" + root.cliPublic.account, root.cliAccounts, root.cliStatus)
+                            : ({ shortAddress: "", paymentAddress: "", publicKey: "" })
                         readonly property string receivingKey: root.cliPublic !== null ? Logic.publicReceivingKey(root.cliAccounts, root.cliPublic.account, root.cliPublic.balance) : ""
                         visible: root.receiveKind !== "chain" && root.cliPublic !== null
                         Layout.fillWidth: true
-                        Part { Layout.topMargin: 0; text: "Your public account" }
+                        Part { Layout.topMargin: 0; text: receivePublicCard.receiveInfo.paymentAddress !== "" ? "Your payment address" : "Your public account" }
+                        ColumnLayout {
+                            visible: receivePublicCard.receiveInfo.paymentAddress !== ""
+                            Layout.fillWidth: true
+                            spacing: 6
+                            Text {
+                                textFormat: Text.PlainText
+                                Layout.fillWidth: true
+                                text: receivePublicCard.receiveInfo.paymentAddress
+                                color: root.ink
+                                font.family: root.mono
+                                font.pixelSize: root.px(15)
+                                wrapMode: Text.WrapAnywhere
+                            }
+                            Link { text: "Copy payment address"; onPressed: root.copy(receivePublicCard.receiveInfo.paymentAddress, "Your payment address") }
+                            Hint { font.pixelSize: root.px(14); text: "Includes your account's initial key so anyone can pay it even before its first transaction on LEZ." }
+                        }
                         Text {
                             textFormat: Text.PlainText
                             Layout.fillWidth: true
                             text: root.cliPublic !== null ? "Public/" + root.cliPublic.account : ""
-                            color: root.ink
+                            color: receivePublicCard.receiveInfo.paymentAddress !== "" ? root.dim : root.ink
                             font.family: root.mono
-                            font.pixelSize: root.px(16)
+                            font.pixelSize: receivePublicCard.receiveInfo.paymentAddress !== "" ? root.px(14) : root.px(16)
                             wrapMode: Text.WrapAnywhere
                         }
-                        Link { text: "Copy"; onPressed: root.copy("Public/" + root.cliPublic.account, "Your public account") }
+                        Link { text: receivePublicCard.receiveInfo.paymentAddress !== "" ? "Copy short account ID" : "Copy"; onPressed: root.copy("Public/" + root.cliPublic.account, "Your public account") }
                         ColumnLayout {
-                            visible: receivePublicCard.receivingKey !== ""
+                            visible: receivePublicCard.receivingKey !== "" && receivePublicCard.receiveInfo.paymentAddress === ""
                             Layout.fillWidth: true
                             spacing: 4
                             Hint { font.pixelSize: root.px(15); color: root.ink; text: Logic.FIRST_RECEIVE_KEY_NOTE }
@@ -16141,6 +16212,17 @@ Item {
                         code: true
                         value: accountPage.row ? Logic.keyShown(accountPage.row.address) : ""
                         full: accountPage.row ? accountPage.row.address : ""
+                    }
+                    Fact {
+                        id: accountPaymentAddress
+                        readonly property string payAddr: accountPage.row !== null && accountPage.row.kind === "lez" && !accountPage.row.fromPrivate && !accountPage.row.later
+                            ? Logic.receiveAddressInfo(accountPage.row.address, root.cliAccounts, root.cliStatus).paymentAddress
+                            : ""
+                        visible: accountPaymentAddress.payAddr !== ""
+                        label: "Payment address"
+                        code: true
+                        value: Logic.keyShown(accountPaymentAddress.payAddr)
+                        full: accountPaymentAddress.payAddr
                     }
                     ColumnLayout {
                         id: accountFirstReceive

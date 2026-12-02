@@ -977,41 +977,37 @@ pub fn saved_account(wallet: &Path, which: &str) -> Option<String> {
 
 // ── Paying an account ───────────────────────────────────────────────────
 
-/// Who a payment goes to: a name, or a public account written
-/// `Public/<account id>`. A bare ID is refused, so an ID is never taken for a
-/// name or the other way round, and so is a private account (it can't be paid
-/// by its ID; its name can be).
+/// Who a payment goes to: a name, a public account written `Public/<account id>`,
+/// or a self-checking payment address (`lezpay:<id>+<66-hex>`). Delegates to the
+/// shared [`crate::pay_address::parse_recipient`] parser.
 #[derive(Debug, PartialEq, Eq)]
 pub enum PayTo {
     Name(String),
     Account(String),
+    PayAddress { account: String, key: String },
 }
 
 pub fn pay_to(to: &str) -> Result<PayTo, String> {
-    let to = to.trim();
-    if let Some(id) = to.strip_prefix("Public/") {
-        return registry::parse_account(id)
-            .ok()
-            .filter(|_| !id.contains('/') && !id.contains(char::is_whitespace))
-            .map(|id| PayTo::Account(registry::account_text(&id)))
-            .ok_or_else(|| "that isn't a public account; it's Public/ and then the account ID, letters and digits".to_owned());
+    match crate::pay_address::parse_recipient(to)? {
+        crate::pay_address::Recipient::Name(name) => Ok(PayTo::Name(name)),
+        crate::pay_address::Recipient::PublicAccount(id) => Ok(PayTo::Account(registry::account_text(&id))),
+        crate::pay_address::Recipient::PayAddress(addr) => Ok(PayTo::PayAddress {
+            account: addr.account_id_text(),
+            key: addr.initial_key_hex(),
+        }),
     }
-    if to.starts_with("Private/") {
-        return Err("a private account can't be paid by its ID; pay its name instead".to_owned());
-    }
-    if registry::parse_account(to).is_ok() {
-        return Err("to pay an account, write it as Public/ and then its ID".to_owned());
-    }
-    registry::parse_name(to).map(PayTo::Name)
 }
 
 /// `names wallet auth-transfer send` to the public account `to` (written
-/// `Public/<id>`) from the wallet's default public account, or with
-/// `from_private` its private one. The chain shows the account paid and the
-/// amount; from the public account it shows the payer too.
+/// `Public/<id>` or `lezpay:<id>+<66-hex>`) from the wallet's default public
+/// account, or with `from_private` its private one. When a payment address is
+/// given, `--to-initial-key=<key>` is included so an unseen LEZ v0.4.1 account
+/// can be credited on its first payment.
 pub fn pay_account_args(setup: &Setup, to: &str, amount: &str, from_private: bool) -> Result<Vec<String>, String> {
-    let PayTo::Account(to) = pay_to(to)? else {
-        return Err("that is a name; pay it as a name".to_owned());
+    let (to, initial_key) = match pay_to(to)? {
+        PayTo::Account(to) => (to, None),
+        PayTo::PayAddress { account, key } => (account, Some(key)),
+        PayTo::Name(_) => return Err("that is a name; pay it as a name".to_owned()),
     };
     let amount = amount_text(amount)?;
     let from = if from_private {
@@ -1023,14 +1019,18 @@ pub fn pay_account_args(setup: &Setup, to: &str, amount: &str, from_private: boo
         }
         format!("Public/{public}")
     };
-    Ok(vec![
+    let mut args = vec![
         "wallet".to_owned(),
         "auth-transfer".to_owned(),
         "send".to_owned(),
         format!("--from={from}"),
         format!("--to=Public/{to}"),
         format!("--amount={amount}"),
-    ])
+    ];
+    if let Some(key) = initial_key {
+        args.push(format!("--to-initial-key={key}"));
+    }
+    Ok(args)
 }
 
 // ── Tokens (`names token`, docs/wallet/TOKENS.md) ───────────────────────
@@ -1077,6 +1077,8 @@ pub fn token_to(to: &str) -> Result<String, String> {
     match pay_to(to)? {
         PayTo::Name(name) => Ok(name),
         PayTo::Account(id) => Ok(format!("Public/{id}")),
+        // A token goes to the payment address's account (its key is native LEZ's concern).
+        PayTo::PayAddress { account, .. } => Ok(format!("Public/{account}")),
     }
 }
 
@@ -1314,7 +1316,10 @@ fn account_entry(entry: &Value) -> Result<Value, String> {
     let digits = |value: &Value| value.as_str().filter(|text| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())).map(str::to_owned);
     let hex64 = |value: &Value| value.as_str().filter(|key| key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit())).map(str::to_ascii_lowercase);
     let hex66 = |value: &Value| value.as_str().filter(|key| key.len() == 66 && key.bytes().all(|b| b.is_ascii_hexdigit())).map(str::to_ascii_lowercase);
-    let key = hex66(&entry["public_key"]);
+    let key = if private { None } else { hex66(&entry["public_key"]) };
+    let payment_address = key
+        .as_deref()
+        .and_then(|k| crate::pay_address::encode_from_key_hex(k, Some(&id)).ok());
     let npk = hex64(&entry["npk"]);
     Ok(json!({
         "account": crate::provider::account_written(private, &id),
@@ -1322,7 +1327,8 @@ fn account_entry(entry: &Value) -> Result<Value, String> {
         "label": entry["label"].as_str().and_then(|label| account_label(label).ok()).filter(|label| !label.is_empty()),
         "balance": digits(&entry["balance"]),
         "default": entry["default"] == true,
-        "public_key": if private { None } else { key },
+        "public_key": key,
+        "payment_address": payment_address,
         "npk": if private { npk } else { None },
     }))
 }
@@ -4389,5 +4395,77 @@ mod tests {
         assert_eq!(parsed.len(), 2);
         assert_eq!(parsed[0]["name"], "alice");
         assert_eq!(parsed[1]["name"], "blog.alice");
+    }
+
+    #[test]
+    fn payment_address_builds_initial_key_transfer_and_account_entry() {
+        let mut key7 = [7u8; 33];
+        key7[0] = 0;
+        let acc7 = crate::pay_address::key_account(&key7);
+        let id7 = crate::pay_address::encode_base58_32(&acc7);
+        let key7_hex = crate::pay_address::encode_hex(&key7);
+        let addr7 = crate::pay_address::encode(&acc7, &key7).unwrap();
+
+        // Shared pay_to accepts payment addresses and refuses mismatches.
+        assert_eq!(
+            pay_to(&addr7).unwrap(),
+            PayTo::PayAddress { account: id7.clone(), key: key7_hex.clone() }
+        );
+        let mut key8 = [8u8; 33];
+        key8[0] = 0;
+        let mismatched = format!("lezpay:{id7}+{}", crate::pay_address::encode_hex(&key8));
+        assert!(pay_to(&mismatched).unwrap_err().contains("mismatch"));
+
+        // pay_account_args passes --to-initial-key=<key> for a payment address.
+        let dir = scratch_dir("payaddr");
+        let setup = setup(&dir, "exit 0");
+        std::fs::write(setup.wallet.join("names.json"), format!("{{\"public\":\"{PUBLIC}\",\"private\":\"{PRIVATE}\"}}")).unwrap();
+        assert_eq!(
+            pay_account_args(&setup, &addr7, "1,000", false).unwrap(),
+            strings(&[
+                "wallet",
+                "auth-transfer",
+                "send",
+                &format!("--from=Public/{PUBLIC}"),
+                &format!("--to=Public/{id7}"),
+                "--amount=1000",
+                &format!("--to-initial-key={key7_hex}"),
+            ])
+        );
+        assert!(pay_account_args(&setup, &mismatched, "100", false).is_err());
+
+        // account_entry exposes public_key + payment_address for matching public accounts only.
+        let entry = account_entry(&json!({
+            "account": format!("Public/{id7}"),
+            "balance": "0",
+            "default": true,
+            "public_key": key7_hex,
+        }))
+        .unwrap();
+        assert_eq!(entry["public_key"], key7_hex);
+        assert_eq!(entry["payment_address"], addr7);
+
+        // Mismatched public_key never produces a payment_address.
+        let bad_entry = account_entry(&json!({
+            "account": format!("Public/{id7}"),
+            "balance": "0",
+            "default": false,
+            "public_key": crate::pay_address::encode_hex(&key8),
+        }))
+        .unwrap();
+        assert_eq!(bad_entry["payment_address"], Value::Null);
+
+        // Private accounts never expose public_key or payment_address.
+        let priv_entry = account_entry(&json!({
+            "account": format!("Private/{PRIVATE}"),
+            "balance": "50",
+            "default": true,
+            "public_key": key7_hex,
+        }))
+        .unwrap();
+        assert_eq!(priv_entry["public_key"], Value::Null);
+        assert_eq!(priv_entry["payment_address"], Value::Null);
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

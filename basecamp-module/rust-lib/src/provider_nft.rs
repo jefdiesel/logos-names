@@ -250,6 +250,7 @@ pub fn transfer_request(app: &str, program: &str, from: &str, destination: &str,
     let destination = match cli::pay_to(destination)? {
         cli::PayTo::Name(name) => name,
         cli::PayTo::Account(id) => format!("Public/{id}"),
+        cli::PayTo::PayAddress { account, .. } => format!("Public/{account}"),
     };
     if destination == from {
         return Err("an account can't send to itself".to_owned());

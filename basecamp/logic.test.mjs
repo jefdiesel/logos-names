@@ -2484,5 +2484,83 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   check("handover junk", L.handoverRows(null, null, null), []);
 }
 
+// LEZ v0.4.1 payment addresses (`lezpay:<id>+<66-hex>`), shared recipient parsing, and receive card.
+{
+  const L = await import("./qml/logic.mjs");
+  const key7 = "00" + "07".repeat(32);
+  const key8 = "00" + "08".repeat(32);
+  const id7 = "N2k68narJVM21VGmt8V6nM5o9E38ASXxAwvLZzt7XjE";
+
+  // Exact LEZ v0.4.1 derivation (`AccountId::for_initial_key`) and round-trip encode/parse.
+  check("keyAccountId matches LEZ v0.4.1 vector", L.keyAccountId(key7), id7);
+  const addr7 = L.encodePaymentAddress("Public/" + id7, key7);
+  check("encodePaymentAddress produces lezpay:<id>+<key>", addr7, "lezpay:" + id7 + "+" + key7);
+  const parsed = L.parsePaymentAddress(addr7);
+  check("parsePaymentAddress round-trip", parsed, {
+    ok: true,
+    account: id7,
+    publicAccount: "Public/" + id7,
+    key: key7,
+    encoded: addr7,
+  });
+
+  // Uppercase hex normalizes on parse; mismatch and bad key tag (0x01) are refused.
+  check("parsePaymentAddress normalizes uppercase hex", L.parsePaymentAddress("  lezpay:" + id7 + "+" + key7.toUpperCase() + "  ").encoded, addr7);
+  const mismatched = "lezpay:" + id7 + "+" + key8;
+  check("parsePaymentAddress refuses mismatch", L.parsePaymentAddress(mismatched).ok, false);
+  check("parsePaymentAddress mismatch message", L.parsePaymentAddress(mismatched).error.toLowerCase().includes("mismatch"), true);
+  check("encodePaymentAddress refuses mismatch", L.encodePaymentAddress(id7, key8), "");
+  check("parsePaymentAddress refuses non-Schnorr tag 0x01", L.parsePaymentAddress("lezpay:" + id7 + "+01" + "07".repeat(32)).ok, false);
+
+  // Shared parseRecipient handles payment address, Public/<id>, LNS names, Private/<id>, and bare IDs.
+  check("parseRecipient pay_address", L.parseRecipient(addr7).kind, "pay_address");
+  check("parseRecipient mismatch refused", L.parseRecipient(mismatched).kind, "invalid");
+  check("parseRecipient Public/<id>", L.parseRecipient("Public/" + id7), { kind: "public", account: id7, publicAccount: "Public/" + id7 });
+  check("parseRecipient bare ID with acceptBarePublic", L.parseRecipient(id7, { acceptBarePublic: true }), { kind: "public", account: id7, publicAccount: "Public/" + id7, bare: true });
+  check("parseRecipient bare ID without opt", L.parseRecipient(id7).kind, "invalid");
+  check("parseRecipient Private/<id>", L.parseRecipient("Private/" + id7).kind, "private");
+  check("parseRecipient LNS names", ["Alice.LEZ", "@jef", "lns://Blog.Alice"].map((s) => L.parseRecipient(s)), [
+    { kind: "name", name: "alice" },
+    { kind: "name", name: "jef" },
+    { kind: "name", name: "blog.alice" },
+  ]);
+  check("UNSEEN_ACCOUNT_MSG starts with expected guidance", L.UNSEEN_ACCOUNT_MSG,
+    "This account is new on LEZ. Ask for its payment address (it starts lezpay:), which lets you pay it.");
+
+  // Receive card helper: uses cliAccounts or cliStatus, self-checks key, never exposes private keys.
+  const fromAccounts = L.receiveAddressInfo("Public/" + id7, [{ account: "Public/" + id7, kind: "public", public_key: key7 }], null);
+  check("receiveAddressInfo from cliAccounts", fromAccounts, { shortAddress: "Public/" + id7, paymentAddress: addr7, publicKey: key7 });
+  const fromStatus = L.receiveAddressInfo("Public/" + id7, [], { "public": id7, public_key: key7, payment_address: addr7 });
+  check("receiveAddressInfo from cliStatus fallback", fromStatus, { shortAddress: "Public/" + id7, paymentAddress: addr7, publicKey: key7 });
+  const badKeyCard = L.receiveAddressInfo("Public/" + id7, [{ account: "Public/" + id7, kind: "public", public_key: key8 }], null);
+  check("receiveAddressInfo refuses mismatched key", badKeyCard, { shortAddress: "Public/" + id7, paymentAddress: "", publicKey: "" });
+  const privCard = L.receiveAddressInfo("Private/" + id7, [{ account: "Private/" + id7, kind: "private", public_key: key7 }], null);
+  check("receiveAddressInfo ignores private accounts", privCard, { shortAddress: "", paymentAddress: "", publicKey: "" });
+
+  // mergeCliStatus preserves public_key and payment_address for same public account on same net.
+  const merged = L.mergeCliStatus(
+    { net: "0.4", wallet: true, "public": id7, public_key: key7, payment_address: addr7 },
+    { net: "0.4", wallet: true, "public": id7, public_key: null, payment_address: null }
+  );
+  check("mergeCliStatus preserves payment_address", [merged.public_key, merged.payment_address], [key7, addr7]);
+
+  // Main.qml integration checks: Wallet home card, Receive screen, and Send box use shared helpers.
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  check("Main.qml uses receiveAddressInfo and parseRecipient", [
+    qml.includes("Logic.receiveAddressInfo("),
+    qml.includes("Logic.parseRecipient("),
+    qml.includes("Your payment address"),
+    qml.includes("Copy payment address"),
+  ], [true, true, true, true]);
+}
+
+// 0.19.4: the payment address's account check against a real LEZ v0.4.1 account (Jef's).
+{
+  const L = await import("./qml/logic.mjs");
+  const key = "00c3b6b9fdc006ef7f069b42b876fdea0dd30acfbc5d004097bf8606bc05c25392";
+  check("payment address: id from key (LEZ for_initial_key)", L.keyAccountId(key), "7tMze4k9NfRgHEqoUhDrPKX8p2Lw7HYhZPYCZuCwQXTo");
+  check("payment address: encodes", L.encodePaymentAddress("7tMze4k9NfRgHEqoUhDrPKX8p2Lw7HYhZPYCZuCwQXTo", key), "lezpay:7tMze4k9NfRgHEqoUhDrPKX8p2Lw7HYhZPYCZuCwQXTo+" + key);
+}
+
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
 process.exit(failures ? 1 : 0);

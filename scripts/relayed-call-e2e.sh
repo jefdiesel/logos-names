@@ -11,6 +11,29 @@
 # NAMES (this commit's names CLI), NAMES_ELF (the registry guest, logos_names.bin).
 # Optional: WORK (default $TMPDIR/relayed-call-e2e), RPC_PORT (default 4720).
 set -euo pipefail
+# LEZ v0.4.1 (Names 0.19): relayed calls are refused, cleanly and before anything is read or signed
+# (their signatures sign the zone and every signer's next key, which the half/co-sign here doesn't
+# do yet). That is what this checks then: plan, sign and cosign each refuse with the plain words.
+if "${NAMES:?}" --version | grep -q "(LEZ v0.4.1)"; then
+  W=${WORK:-${TMPDIR:-/tmp}/relayed-call-e2e}; rm -rf "$W"; mkdir -p "$W"
+  fail() { echo "FAIL: $*" >&2; exit 1; }
+  export LEE_WALLET_HOME_DIR=$W/wallet LEE_WALLET_PASSWORD=""
+  R=(--rpc http://127.0.0.1:9)
+  "$NAMES" "${R[@]}" wallet account new public > /dev/null 2>&1 || fail "no throwaway wallet"
+  ACC=$("$NAMES" "${R[@]}" module accounts 2>/dev/null | python3 -c 'import json,sys; p=json.load(sys.stdin)["public"][0]; print(p["account"] if isinstance(p,dict) else p)')
+  ACC=${ACC#Public/}
+  printf '{"account":"Public/%s","program":"7UDc3BkLYFtZnzrztiui4zZidXAcGYg1LVGbk3xqTB3U","message":"0008","accounts":[],"fee":{"payer":"CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk","gas_limit":200000,"tip":"0","max_fee":"5000000"}}' "$ACC" > "$W/call.json"
+  python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); d["expect_hash"]="00"*32; json.dump(d,open(sys.argv[2],"w"))' "$W/call.json" "$W/sign.json"
+  words="isn't available on LEZ v0.4.1 yet"
+  "$NAMES" "${R[@]}" module public-call plan < "$W/call.json" > "$W/plan.out" 2>&1 && fail "plan was not refused"
+  grep -q "$words; nothing was signed" "$W/plan.out" || fail "plan refused with other words: $(cat "$W/plan.out")"
+  "$NAMES" "${R[@]}" module public-call sign --input "$W/sign.json" > "$W/sign.out" 2>&1 && fail "sign was not refused"
+  grep -q "$words; nothing was signed" "$W/sign.out" || fail "sign refused with other words: $(cat "$W/sign.out")"
+  echo 00 | "$NAMES" "${R[@]}" module public-call cosign > "$W/cosign.out" 2>&1 && fail "cosign was not refused"
+  grep -q "$words; nothing was sent" "$W/cosign.out" || fail "cosign refused with other words: $(cat "$W/cosign.out")"
+  echo "PASS: LEZ v0.4.1: a relayed call is refused cleanly (plan, sign, cosign), nothing signed or sent"
+  exit 0
+fi
 : "${SEQ_BIN:?}" "${SEQ_CONFIG:?}" "${NAMES:?}" "${NAMES_ELF:?}"
 # The names CLI executes in-process (it is built with `local-prove`). The sequencer is NOT given
 # this: a sequencer_service built without risc0's `prove` feature (as CI builds it) panics on

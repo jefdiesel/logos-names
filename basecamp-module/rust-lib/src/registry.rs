@@ -1401,6 +1401,17 @@ impl Resolved {
         })
     }
 
+    /// The verified `pay` payment address for this name's public account, if its profile
+    /// publishes a valid `lezpay:` entry matching `profile.account`.
+    pub fn payment_address(&self) -> Option<crate::pay_address::PayAddress> {
+        let account = self.profile.account?;
+        self.profile
+            .texts
+            .iter()
+            .find(|(key, _)| key == crate::pay_address::PAY_TEXT_KEY)
+            .and_then(|(_, value)| crate::pay_address::pay_address_for_account(value, &account))
+    }
+
     /// Where to send a payment for this name: privately, publicly, or neither.
     pub fn recipient_json(&self) -> Value {
         let profile = &self.profile;
@@ -1410,11 +1421,13 @@ impl Resolved {
                 "viewing_public_key": hex(&profile.vpk),
             })
         });
+        let payment_address = self.payment_address().map(|addr| addr.encode());
         json!({
             "name": profile.name,
             "display": format!("{}{NAME_SUFFIX}", profile.name),
             "public": profile.account.as_ref().map(account_text),
             "public_hex": profile.account.as_ref().map(|account| hex(account)),
+            "payment_address": payment_address,
             "private": private,
             "lapsed": self.lapsed(local_now()),
         })
