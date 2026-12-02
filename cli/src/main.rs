@@ -401,6 +401,10 @@ enum Command {
         /// A name this wallet holds but doesn't list yet, such as one transferred to it.
         #[arg(long, value_parser = parse_name)]
         add: Option<String>,
+        /// Also look for held names nothing lists yet: the names ported into this registry
+        /// (one read each), so a name handed or transferred here shows without `--add`.
+        #[arg(long)]
+        discover: bool,
     },
     /// Claim a name that is unregistered or has lapsed, paying the registry's price.
     Register {
@@ -3803,6 +3807,9 @@ const TX_POLL_MAX_BLOCKS: usize = 60;
 /// about 165,000.
 const MIN_GAS_LIMIT: u64 = 30_000;
 
+/// The names ported into the LEZ testnet's registry (the module's copy of the public port list).
+const PORTED_NAMES: &str = include_str!("../../basecamp-module/rust-lib/data/ported-names.txt");
+
 /// How old the last block may be before a public call waits for the next one (`claim_time`).
 const LATE_BLOCK_MS: u64 = 40_000;
 
@@ -4834,7 +4841,27 @@ async fn run() -> Result<()> {
             balance_read(synced.is_ok(), unread)
         }
         Command::Receive { fee_from, list, all } => client.receive(fee_from, list, all).await,
-        Command::Mine { add } => {
+        Command::Mine { add, discover } => {
+            if discover {
+                // The ported names (public list, the module's copy): each one this wallet holds is listed.
+                let mut defaults = load_defaults();
+                let mut found = Vec::new();
+                for name in PORTED_NAMES.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('#')) {
+                    if defaults.names.iter().any(|known| known == name) {
+                        continue;
+                    }
+                    if let Ok((Derived { id, .. }, record, _)) = client.lookup(name).await {
+                        if client.holder(name, &id, &record).is_ok() {
+                            found.push(name.to_owned());
+                        }
+                    }
+                }
+                if !found.is_empty() {
+                    defaults.names.extend(found.iter().cloned());
+                    save_defaults(&defaults)?;
+                    println!("found {}: this wallet holds {}", found.len(), found.join(", "));
+                }
+            }
             if let Some(name) = add {
                 if split_subname(&name).is_some() {
                     let (_, sub_derived, sub, _, _) = client.lookup_subname(&name, true).await?;

@@ -136,6 +136,48 @@ fn save_phrase_file(path: &str, phrase: &str) -> Result<String, String> {
     Ok(file.to_string_lossy().into_owned())
 }
 
+/// The names ported into the LEZ testnet's registry (public: logos-names lns-041-port,
+/// deploy/migrate/runs/2026-12-02-v8/names.txt): the ones a handover may move into this wallet.
+const PORTED_NAMES: &str = include_str!("../data/ported-names.txt");
+/// How often the names list looks for held names it doesn't list yet (`discover_held`).
+const DISCOVER_EVERY: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// Names this wallet holds that the CLI's list lacks (0.19.3: a name transferred here, a
+/// handover), from the ported names and the names in this computer's history: each read from the
+/// registry and kept only when one of the wallet's public accounts holds it. At most once per
+/// `DISCOVER_EVERY` per wallet; runs on the names read's own thread.
+fn discover_held(setup: &cli::Setup, sequencer: &str, program: registry::AccountId, listed: &[String], history: Vec<String>) -> Vec<String> {
+    static LAST: std::sync::Mutex<Vec<(String, std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
+    let wallet_key = setup.wallet.display().to_string();
+    if let Ok(mut last) = LAST.lock() {
+        if last.iter().any(|(key, at)| *key == wallet_key && at.elapsed() < DISCOVER_EVERY) {
+            return Vec::new();
+        }
+        last.retain(|(key, _)| *key != wallet_key);
+        last.push((wallet_key, std::time::Instant::now()));
+    }
+    let Ok(held) = wallet::accounts(setup) else { return Vec::new() };
+    if held.public.is_empty() {
+        return Vec::new();
+    }
+    let mut candidates: Vec<String> = Vec::new();
+    for name in PORTED_NAMES.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('#')).map(str::to_owned).chain(history) {
+        if let Ok(name) = registry::parse_top_level_name(&name) {
+            if !listed.contains(&name) && !candidates.contains(&name) && candidates.len() < 200 {
+                candidates.push(name);
+            }
+        }
+    }
+    let registry = Registry::new(sequencer, program);
+    candidates
+        .into_iter()
+        .filter(|name| {
+            let derived = registry::derive(name);
+            matches!(registry.resolve(name, &derived), Ok(Some(record)) if held.public.iter().any(|account| record.is_held_by_name(name, &derived, account)))
+        })
+        .collect()
+}
+
 /// The text key the handover watcher reads on an rc3 name: its owner's account on the official chain.
 const HANDOVER_KEY: &str = "handover";
 
@@ -6883,13 +6925,26 @@ impl NamesModule for Names {
         // Names this wallet registered through the module (a public registration on LEZ 0.4)
         // and the CLI doesn't list yet: the CLI is asked to add each (it checks the chain).
         let unlisted = self.unlisted_names(&setup);
+        // 0.19.3: names held here that nothing listed yet (transferred, handed over) are found on the
+        // read's own thread and added like the rest (`cli::add_held` checks the chain again).
+        let discover = self.registry().ok().map(|registry| {
+            let history: Vec<String> = config_dir()
+                .map(|dir| activity::all(&dir).iter().filter_map(|entry| entry["name"].as_str().map(str::to_owned)).collect())
+                .unwrap_or_default();
+            (registry.sequencer.clone(), registry.program, cli::listed_names(&setup), history)
+        });
         // The CLI reads every name it holds from the chain, which takes seconds:
         // answer with the last list and refresh it on its own thread.
         // Kept per wallet: another wallet holds other names.
         let key = format!("cli_mine:{}", setup.wallet.display());
         if self.mine_known(&key) {
+            let discover_cached = discover.clone();
             let cached = self.board_read(key.clone(), move || {
-                cli::add_held(&setup, &unlisted);
+                let mut names = unlisted.clone();
+                if let Some((sequencer, program, listed, history)) = discover_cached.clone() {
+                    names.extend(discover_held(&setup, &sequencer, program, &listed, history));
+                }
+                cli::add_held(&setup, &names);
                 cli::run_mine(&setup).map(Value::from)
             });
             // A refresh that failed leaves the last list, said to be from then.
@@ -6899,6 +6954,10 @@ impl NamesModule for Names {
         // The first read too, on a thread of its own: until it is back the call answers busy (the
         // app asks again), never an empty list taken for "no names".
         let first = self.served.read(&format!("first-{key}"), std::time::Duration::ZERO, served::Lane::Cli, move || {
+            let mut unlisted = unlisted;
+            if let Some((sequencer, program, listed, history)) = discover {
+                unlisted.extend(discover_held(&setup, &sequencer, program, &listed, history));
+            }
             cli::add_held(&setup, &unlisted);
             cli::run_mine(&setup).map(Value::from)
         });
@@ -15514,7 +15573,7 @@ mod tests {
         // send landed, kept a fee of 12088 and credited nothing, logged done).
         registry::UNSEEN.with(|unseen| unseen.borrow_mut().push(registry::parse_account(other).unwrap()));
         let refused = parsed(&names.cli_pay_account(format!("Public/{other}"), "1000".into(), false));
-        assert!(refused["error"].as_str().unwrap().contains("never been used on LEZ"), "{refused}");
+        assert!(refused["error"].as_str().unwrap().contains("This account is new on LEZ. Ask for its payment address."), "{refused}");
         assert!(parsed(&names.cli_pay_account(format!("Public/{other}"), "1000".into(), true))["error"].as_str().unwrap().contains("never been used"));
         registry::UNSEEN.with(|unseen| unseen.borrow_mut().clear());
         let paid = parsed(&names.cli_pay_account(format!("Public/{other}"), "1000".into(), false));
