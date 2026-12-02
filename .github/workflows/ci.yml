@@ -46,7 +46,7 @@ jobs:
     name: Reproducible guest build
     runs-on: ubuntu-latest
     env:
-      RISC0_VERSION: "3.0.5"
+      RISC0_VERSION: "3.1.0"
       # Same builder image LEZ v0.3.0 uses for its own programs.
       RISC0_DOCKER_CONTAINER_TAG: r0.1.91.1
     steps:
@@ -80,15 +80,15 @@ jobs:
 
   # The wallet, without the Mini: the CLI and every workspace crate, the prototype token
   # program (wallet-tokens/, its own workspace, built into the same target directory), then the
-  # relayed-call end to end on a standalone rc3 sequencer (scripts/relayed-call-e2e.sh). One job,
+  # relayed-call end to end on a standalone LEZ v0.4.1 sequencer (scripts/relayed-call-e2e.sh). One job,
   # so LEZ is compiled once. No proving: the e2e makes public transactions only.
   wallet:
-    name: Workspace, wallet-tokens and relayed-call e2e (LEZ v0.4.0-rc3)
+    name: Workspace, wallet-tokens and relayed-call e2e (LEZ v0.4.1)
     runs-on: ubuntu-latest
     timeout-minutes: 180
     env:
-      LEZ_TAG: v0.4.0-rc3
-      LEZ_COMMIT: "bafd07be"
+      LEZ_TAG: v0.4.1
+      LEZ_COMMIT: "34782113"
       CARGO_TERM_COLOR: never
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -104,7 +104,7 @@ jobs:
           curl -L https://risczero.com/install | bash
           echo "$HOME/.risc0/bin" >> "$GITHUB_PATH"
           export PATH="$HOME/.risc0/bin:$PATH"
-          rzup install cargo-risczero 3.0.5
+          rzup install cargo-risczero 3.1.0
           rzup install rust
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Workspace tests (names CLI included; as on the Mac mini, with the in-process prover built in)

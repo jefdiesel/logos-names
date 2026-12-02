@@ -1,7 +1,8 @@
 //! Import account (`cli_account_import`): one PUBLIC account into the wallet in use, from its
 //! signing key as a person pastes it or picks it from a file: the bare key (64 hex digits), or the
 //! account's key-chain entry as a wallet store keeps it (`{"Public": {account_id, data: {ssk}}}` or
-//! `{"ImportedPublic": {account_id, pub_sign_key}}`), or `{private_key, account?}`.
+//! `{"ImportedPublic": {account_id, pub_sign_key}}`; LEZ v0.4.1: `data.secret` / `secret`), or
+//! `{private_key, account?}`.
 //!
 //! The key never goes on a command line (the names tool reads it on standard input,
 //! `names module account-import`), never into a log, an error, the history or a reply: every
@@ -33,12 +34,16 @@ pub fn key_of(text: &str) -> Result<(String, Option<String>), &'static str> {
     }
     let account = |v: &Value| v["account_id"].as_str().or_else(|| v["account"].as_str()).map(|a| a.trim().trim_start_matches("Public/").to_owned());
     // The key's string is taken out of the parsed value (and overwritten once read), never cloned.
+    // LEZ v0.4.1 keeps a public account's secret as `secret` (`{"Public": {data: {secret}}}`,
+    // `{"ImportedPublic": {secret}}`); rc3 kept `ssk` and `pub_sign_key`.
     let (slot, owner) = if value.get("Public").is_some() {
         let owner = account(&value["Public"]);
-        (value.pointer_mut("/Public/data/ssk"), owner)
+        let path = if value.pointer("/Public/data/secret").is_some() { "/Public/data/secret" } else { "/Public/data/ssk" };
+        (value.pointer_mut(path), owner)
     } else if value.get("ImportedPublic").is_some() {
         let owner = account(&value["ImportedPublic"]);
-        (value.pointer_mut("/ImportedPublic/pub_sign_key"), owner)
+        let path = if value.pointer("/ImportedPublic/secret").is_some() { "/ImportedPublic/secret" } else { "/ImportedPublic/pub_sign_key" };
+        (value.pointer_mut(path), owner)
     } else {
         let owner = account(&value);
         (value.get_mut("private_key"), owner)
@@ -143,6 +148,16 @@ pub fn wipe(text: &mut String) {
 
 #[cfg(test)]
 mod tests {
+    /// LEZ v0.4.1's store keeps the public secret as `secret`.
+    #[test]
+    fn a_v041_key_chain_entry_gives_its_secret() {
+        let k = "ab".repeat(32);
+        let public = format!(r#"{{"Public": {{"account_id": "AcC", "chain_index": "/0", "data": {{"secret": "{k}"}}}}}}"#);
+        assert_eq!(super::key_of(&public), Ok((k.clone(), Some("AcC".to_owned()))));
+        let imported = format!(r#"{{"ImportedPublic": {{"account_id": "Public/AcD", "secret": "{k}"}}}}"#);
+        assert_eq!(super::key_of(&imported), Ok((k, Some("AcD".to_owned()))));
+    }
+
     use super::*;
 
     const KEY: &str = "5ec2e7e1c0ffee5ec2e7e1c0ffee5ec2e7e1c0ffee5ec2e7e1c0ffee5ec2e7e1";

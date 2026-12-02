@@ -96,6 +96,8 @@ pub const TIME_WINDOW_MS: u64 = 10 * 60 * 1000;
 /// A public commit (`CommitPublic`) or public reveal is valid only in a block whose
 /// timestamp is in `[now, now + PUBLIC_TIME_WINDOW_MS)`.
 pub const PUBLIC_TIME_WINDOW_MS: u64 = 60 * 1000;
+/// How old the last block may be before a public call waits for the next one.
+pub const LATE_BLOCK_MS: u64 = 40_000;
 /// How long a private commitment must wait before its reveal.
 pub const MIN_COMMIT_AGE_MS: u64 = 15 * 60 * 1000;
 /// How long a public commitment (`CommitPublic`) must wait before its reveal.
@@ -2364,8 +2366,15 @@ impl Registry {
     /// The official testnet makes a block every 60 s, so claiming the last block's time puts the
     /// next block on the window's open end and the call reverts; half a window later, the next
     /// block falls inside (the names CLI's `claim_time` does the same).
+    /// A call made late in the block cycle (the last block 40 s old or more) would land a block
+    /// later, past its window: it waits for the next block instead (busy, asked again by the app).
     pub fn public_claim_time(&self) -> Result<u64, String> {
-        Ok(self.now()?.saturating_add(PUBLIC_TIME_WINDOW_MS / 2))
+        let last = self.now()?;
+        #[cfg(not(test))]
+        if local_now().saturating_sub(last) >= LATE_BLOCK_MS && local_now() >= last {
+            return Err(format!("{}waiting for the chain's next block (one a minute) before sending", crate::BUSY_MARK));
+        }
+        Ok(last.saturating_add(PUBLIC_TIME_WINDOW_MS / 2))
     }
 
     pub fn now(&self) -> Result<u64, String> {

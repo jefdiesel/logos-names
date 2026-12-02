@@ -178,7 +178,15 @@ export async function chainNow(rpc = defaultRpc()) {
  * inside (same rule as the names CLI's `claim_time`).
  */
 export async function publicClaimNow(rpc = defaultRpc()) {
-  return (await chainNow(rpc)) + PUBLIC_TIME_WINDOW_MS / 2;
+  // Late in the block cycle (the last block 40 s old or more) the call would land a block later,
+  // past its window: wait for the next block (at most 3 minutes) and claim from that.
+  let last = await chainNow(rpc);
+  for (let i = 0; i < 36 && Date.now() - last >= 40_000; i++) {
+    await new Promise((r) => setTimeout(r, 5000));
+    const next = await chainNow(rpc);
+    if (next !== last) { last = next; break; }
+  }
+  return last + PUBLIC_TIME_WINDOW_MS / 2;
 }
 
 const reverted = (what, tx) => Object.assign(

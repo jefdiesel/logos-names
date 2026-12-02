@@ -1982,7 +1982,22 @@ impl Client {
             // makes a block every 60 s, so claiming the last block's time puts the next block
             // exactly on the window's open end and every public call reverts. Claim half a
             // window later: the next block (about 60 s after the last) falls inside.
-            return Ok(self.chain_now().await? + PUBLIC_TIME_WINDOW_MS / 2);
+            // A call sent late in the block cycle misses the next block and lands a minute
+            // later, outside the window too, so when the last block is already 40 s old wait for
+            // the next one (at most 3 minutes) and claim from that (lns-041-v041 793518c).
+            let mut last = self.chain_now().await?;
+            for _ in 0..36 {
+                if local_now().saturating_sub(last) < LATE_BLOCK_MS {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                let next = self.chain_now().await?;
+                if next != last {
+                    last = next;
+                    break;
+                }
+            }
+            return Ok(last + PUBLIC_TIME_WINDOW_MS / 2);
         }
         let now = self.now().await;
         let lead = proving_lead(load_defaults().proof_ms);
@@ -3788,10 +3803,17 @@ const TX_POLL_MAX_BLOCKS: usize = 60;
 /// about 165,000.
 const MIN_GAS_LIMIT: u64 = 30_000;
 
+/// How old the last block may be before a public call waits for the next one (`claim_time`).
+const LATE_BLOCK_MS: u64 = 40_000;
+
 /// The gas limit for a call measured at `cycles`: 1.5 x, rounded up, at least
 /// [`MIN_GAS_LIMIT`].
 fn gas_limit_for(cycles: u64) -> u64 {
-    cycles.saturating_add(cycles.div_ceil(2)).max(MIN_GAS_LIMIT)
+    // `LOGOS_NAMES_MIN_GAS` raises the floor by hand (a failed call is billed its whole limit,
+    // so keep it small; the 1.5x estimate matched the official testnet on 2026-12-02: commit
+    // 28,149, register 283,655 used).
+    let floor = std::env::var("LOGOS_NAMES_MIN_GAS").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(MIN_GAS_LIMIT);
+    cycles.saturating_add(cycles.div_ceil(2)).max(floor)
 }
 
 /// About how many cycles a registry call's public part runs, as measured on the testnet

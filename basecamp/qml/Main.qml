@@ -147,9 +147,9 @@ Item {
     property bool configKnown: false   // the names module has answered once
     // The names module this app needs: the same release (metadata.json asks for it
     // at install, but an older module can still be the one Basecamp loaded).
-    readonly property string neededModule: "0.19.2"
+    readonly property string neededModule: "0.19.3"
     // This app's own version, as in basecamp/metadata.json (a module test keeps them equal).
-    readonly property string appVersion: "0.19.2"
+    readonly property string appVersion: "0.19.3"
     property string buildCommit: ""   // the module's build commit (get_config build_commit), "" for a dev build
     property var moduleFeatures: []    // get_config features: what this build of the names module can do
     property real machineMemory: 0     // get_config memory_bytes: this computer's memory (0: unknown)
@@ -4662,12 +4662,9 @@ Item {
             tokenSend()
             return
         }
-        // On LEZ 0.4 a name is paid from the public account: paying privately isn't offered there.
-        payFromPublic = (!sendFromPrivate && !sendToName()) || (namesNet === "0.4" && sendToName())
-        if (namesNet === "0.4" && !sendToName()) {
-            say("Sending on LEZ 0.4 isn't in the wallet yet: only paying a name is.", true)
-            return
-        }
+        // On LEZ 0.4 everything goes from the public account (0.19.3): to a name's public account,
+        // or to an account ID, publicly; private payments stay off there.
+        payFromPublic = (!sendFromPrivate && !sendToName()) || namesNet === "0.4"
         payName()
     }
 
@@ -13911,7 +13908,7 @@ Item {
                             Link { text: "Manage accounts in Settings ›"; color: root.dim; font.pixelSize: root.px(15); onPressed: { root.go("settings"); root.loadAccounts() } }
                         }
                         Hint { visible: root.walletTab === "assets" || root.walletTab === "accounts"; font.pixelSize: root.px(14); text: "Private balances on the LEZ testnet are not shown yet." }
-                        Hint { visible: root.walletTab === "assets"; font.pixelSize: root.px(14); text: root.moveCan ? "Move beside a wrapped token sends it to another account here. Sending test LEZ isn't in the wallet yet." : "Sending on the bridge test network isn't in the wallet yet, apart from paying a name and bridging to Ethereum." }
+                        Hint { visible: root.walletTab === "assets"; font.pixelSize: root.px(14); text: root.moveCan ? "Move beside a wrapped token sends it to another account here. Send pays LEZ from your public account to an account ID or a name." : "Send pays LEZ from your public account to an account ID or a name, in the open." }
                     }
                     // What runs on LEZ 0.3 only, unavailable while LEZ 0.4 is shown.
 
