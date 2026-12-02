@@ -5786,7 +5786,8 @@ mod input_tests {
         for program in std::iter::once(default_program.as_str()).chain(net.retired_registries.iter().map(String::as_str)).chain([someone]) {
             assert_eq!(bridge_destination(&format!("Public/{program}"), &sinks).unwrap_err(), "that is a program's account, which can't take a bridge", "{program}");
         }
-        assert_eq!(sinks.len(), 6);
+        // The profile's registry, its retired ones and the token program given.
+        assert_eq!(sinks.len(), 2 + net.retired_registries.len());
         // Nothing reached the network: the unreachable node and sequencer were never asked.
         let refused = |amount, to: String| {
             futures::executor::block_on(bridge("http://127.0.0.1:9", None, "http://127.0.0.1:9", amount, &to, &[registry], &"66".repeat(32), 100_000, true))

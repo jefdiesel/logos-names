@@ -1617,7 +1617,9 @@ import { inscribeTitle, inscribeChoice, inscribeFirstChoice, inscribeFee, inscri
   // +1 on names-fix2: followTimer, one-shot, only while an answer's outcome is being read.
   // +2 on names-vesting-menu: Vesting's read every 60 s only while that page is in view, and the
   // menu count's every 5 min only while Names is in front (vesting.test.mjs).
-  check("wallet-next: no new timer", (qml.match(/^\s*Timer \{/gm) || []).length, 50);
+  // +2 on wallet-019: the move to the LEZ testnet's job check (3 s, only while its one job runs) and
+  // status read (30 s, only while a moved name is still waiting).
+  check("wallet-next: no new timer", (qml.match(/^\s*Timer \{/gm) || []).length, 52);
   check("address step: the box is always shown, nothing pre-filled", [/Field \{ id: sbCodeField; Layout\.fillWidth: true; size: 15; code: true;/.test(qml), /Send to " \+ root\.sbSaved/.test(qml), /\(used before\)/.test(qml)], [true, false, false]);
   check("address step: the button is the tick's", /Action \{ label: root\.sbAsking \? "Getting it ready…" : Logic\.ADDRESS_CONTINUE; strong: true; enabledNow: sbAddressStep\.a\.canContinue; onPressed: root\.sbContinue\(\) \}/.test(qml), true);
   check("address step: the plan refuses an unticked or other value, and says so", /if \(!sbTicked \|\| sbCheck\.key !== Logic\.addressBoxKey\(sbCodeInput\)\) \{\s*\n\s*sbError = /.test(qml), true);
@@ -2470,6 +2472,16 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     "Bought subname blog.ada",
     "Updated site listing for ada",
   ]);
+}
+
+// Names 0.19: the move-to-LEZ-testnet rows.
+{
+  const L = await import("./qml/logic.mjs");
+  const rows = L.handoverRows([{ name: "jefdiesel.lez" }, { name: "jef05" }, "web", { name: "jef05" }], { jef05: "done", web: "missing" }, { jefdiesel: "sent" });
+  check("handover rows", rows.map((r) => [r.name, r.state]), [["jefdiesel", "waiting"], ["jef05", "done"], ["web", "missing"]]);
+  check("handover failed", L.handoverRows(["a"], {}, { a: "failed: no funds" })[0], { name: "a", state: "failed", line: "Didn't go through: no funds" });
+  check("handover todo", L.handoverRows(["b"], null, null)[0].state, "todo");
+  check("handover junk", L.handoverRows(null, null, null), []);
 }
 
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");

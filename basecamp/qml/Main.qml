@@ -5184,6 +5184,108 @@ Item {
         onTriggered: { root.loadCliStatus(); root.loadCliMine() }
     }
 
+    // ── Move my names to the official testnet (Names 0.19) ──
+    // Ported names are held by the admin on the official chain until the OLD name on our rc3
+    // chain says where it goes (text `handover` = the owner's account there); a watcher then
+    // transfers it. These set that text with the rc3 wallet 0.18 kept, through the rc3 tool shipped.
+    property var handoverNames: null       // handover_names' list, null until checked
+    property bool handoverWallet: true     // false: no Names 0.18 wallet on this computer
+    property string handoverTo: ""         // "Public/<id>" on the official chain
+    property var handoverSent: ({})        // {name: "sending" | "sent" | "failed: …"}
+    property var handoverStatus: ({})      // handover_status: {name: "done" | "waiting" | "missing"}
+    property string handoverBusy: ""       // "checking" | "sending" | ""
+    property string handoverNote: ""
+    property var handoverJob: null         // {id, name}
+    readonly property var handoverRows: Logic.handoverRows(handoverNames, handoverStatus, handoverSent)
+    readonly property var handoverAccounts: Logic.publicAccounts(cliBalance, cliAccounts)
+
+    function handoverTool() {
+        return Logic.bundledPath(installedList, Logic.BUNDLED_RC3_TOOL.file)
+    }
+
+    function handoverCheck() {
+        if (handoverBusy !== "") return
+        var tool = handoverTool()
+        if (tool === "") {
+            handoverNote = "This Names package has no tool for the old chain. Install the Names package again."
+            return
+        }
+        handoverBusy = "checking"
+        handoverNote = "Checking your names on the old chain…"
+        askLater("handover_names", [tool], function(value) {
+            handoverBusy = ""
+            handoverWallet = value && value.wallet !== false
+            handoverNames = value && Array.isArray(value.names) ? value.names : []
+            if (!handoverWallet)
+                handoverNote = "There is no wallet from Names 0.18 on this computer, so there are no old names to move."
+            else if (handoverNames.length === 0)
+                handoverNote = "Your old wallet holds no names on the old chain."
+            else
+                handoverNote = handoverNames.length + (handoverNames.length === 1 ? " name" : " names") + " found on the old chain."
+            if (handoverAccounts.length === 1 && handoverTo === "")
+                handoverTo = handoverAccounts[0]
+            handoverPoll()
+        }, function(message) {
+            handoverBusy = ""
+            if (waitAgain(message)) {
+                handoverNote = "Still reading the old chain…"
+                againWhenFree("handover_names", handoverCheck)
+            } else
+                handoverNote = sentence(message)
+        }, 120000)
+    }
+
+    /// Sends the next name's handover (one job at a time), then the one after.
+    function handoverMove() {
+        if (handoverJob !== null) return
+        if (handoverTo === "") { handoverNote = "Choose the account on the LEZ testnet your names go to."; return }
+        var next = handoverRows.filter(function(r) { return r.state === "todo" || r.state === "failed" })[0]
+        if (!next) {
+            handoverBusy = ""
+            if (handoverRows.some(function(r) { return r.state === "waiting" }))
+                handoverNote = "Waiting for the transfer… Each name moves to " + handoverTo + " once the operator's watcher sees it (it checks every few minutes)."
+            return
+        }
+        handoverBusy = "sending"
+        handoverNote = "Pointing " + next.name + " at " + handoverTo + " on the old chain…"
+        var sent = Object.assign({}, handoverSent); sent[next.name] = "sending"; handoverSent = sent
+        askLater("handover_send", [handoverTool(), next.name, handoverTo.replace(/^Public\//, "")], function(value) {
+            handoverJob = { id: value && value.id ? value.id : "", name: next.name }
+        }, function(message) {
+            var s2 = Object.assign({}, handoverSent); s2[next.name] = "failed: " + sentence(message); handoverSent = s2
+            handoverBusy = ""
+            handoverNote = next.name + " didn't go through: " + sentence(message)
+        }, 60000)
+    }
+
+    function handoverCheckJob() {
+        var job = handoverJob
+        if (job === null || job.id === "" || job.asking) return
+        job.asking = true
+        askLater("job", [job.id], function(value) {
+            job.asking = false
+            if (handoverJob !== job || value.state === "running") return
+            var sent = Object.assign({}, handoverSent)
+            sent[job.name] = value.state === "done" ? "sent" : "failed: " + Logic.jobProblem(value, "It stopped")
+            handoverSent = sent
+            handoverJob = null
+            handoverMove()
+            handoverPoll()
+        }, function() { job.asking = false })
+    }
+
+    function handoverPoll() {
+        if (handoverTo === "" || !Array.isArray(handoverNames) || handoverNames.length === 0) return
+        var names = handoverRows.map(function(r) { return r.name })
+        askLater("handover_status", [JSON.stringify(names), handoverTo.replace(/^Public\//, "")], function(value) {
+            handoverStatus = value || ({})
+            if (handoverRows.length > 0 && handoverRows.every(function(r) { return r.state === "done" || r.state === "missing" }))
+                handoverNote = "Done: your names are yours on the LEZ testnet."
+        }, function(message) { if (!waitAgain(message)) console.log("names_ui: handover status:", message) })
+    }
+    Timer { interval: 3000; repeat: true; running: root.handoverJob !== null; onTriggered: root.handoverCheckJob() }
+    Timer { interval: 30000; repeat: true; running: root.handoverRows.some(function(r) { return r.state === "waiting" }); onTriggered: root.handoverPoll() }
+
     function loadCliStatus() {
         // The network it was asked on: an answer that comes back after a switch is dropped, and
         // nothing read on one network (its public account) is kept under the other (S-A).
@@ -14555,6 +14657,43 @@ Item {
                         Hint { textFormat: Text.PlainText; color: root.ink; text: "Names are kept on " + root.homeName + ", and the wallet is using " + root.zoneName + " now. They are listed here; to register, change or pay one, switch to " + root.homeName + "." }
                         Action { label: root.zoneBusy ? "Switching…" : "Switch to " + root.homeName; strong: true; enabledNow: !root.zoneBusy; onPressed: root.zoneUse("home") }
                         StatusLine { visible: root.zoneNoteBad; kind: Logic.noticeKind(root.zoneNote, true); text: root.zoneNote }
+                    }
+
+                    Card {
+                        Layout.fillWidth: true
+                        visible: root.namesNet === "0.4"
+                        Part { Layout.topMargin: 0; text: "Move my names to the LEZ testnet" }
+                        Hint { text: "Names you held on our old test chain were carried over to the LEZ testnet and are kept for you. One click points each old name at your account here; the transfer follows within minutes." }
+                        Action { label: root.handoverBusy === "checking" ? "Checking…" : root.handoverNames === null ? "Find my old names" : "Check again"; enabledNow: root.handoverBusy === ""; onPressed: root.handoverCheck() }
+                        Repeater {
+                            model: root.handoverRows
+                            RowLayout {
+                                required property var modelData
+                                Layout.fillWidth: true
+                                spacing: 14
+                                Text { textFormat: Text.PlainText; text: modelData.name; color: root.ink; font.family: root.sans; font.pixelSize: root.px(18); font.weight: Font.Bold }
+                                Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: modelData.line; color: modelData.state === "failed" ? root.alarm : root.dim; font.family: root.sans; font.pixelSize: root.px(15); elide: Text.ElideRight }
+                            }
+                        }
+                        Hint { visible: root.handoverRows.length > 0 && root.handoverAccounts.length > 1; color: root.ink; text: "Your account on the LEZ testnet for them:" }
+                        Flow {
+                            Layout.fillWidth: true
+                            visible: root.handoverRows.length > 0 && root.handoverAccounts.length > 1
+                            spacing: 8
+                            Repeater {
+                                model: root.handoverAccounts
+                                Choice { required property var modelData; label: modelData; chosen: root.handoverTo === modelData; onPressed: root.handoverTo = modelData }
+                            }
+                        }
+                        Hint { visible: root.handoverRows.length > 0 && root.handoverAccounts.length === 0; color: root.ink; text: "Make your wallet on the LEZ testnet first (Wallet), then come back: your names go to its public account." }
+                        Action {
+                            visible: root.handoverRows.some(function(r) { return r.state === "todo" || r.state === "failed" })
+                            label: root.handoverBusy === "sending" ? "Sending…" : "Move my names"
+                            strong: true
+                            enabledNow: root.handoverBusy === "" && root.handoverTo !== ""
+                            onPressed: root.handoverMove()
+                        }
+                        StatusLine { visible: root.handoverNote !== ""; kind: root.handoverBusy !== "" ? "working" : ""; text: root.handoverNote }
                     }
 
                     Card {

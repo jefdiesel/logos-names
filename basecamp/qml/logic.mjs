@@ -828,6 +828,7 @@ export function activityLine(entry, now, account, labelOf, asItWas) {
     case "set_discover": title = "Updated site listing for " + (e.name || "a name"); sub = "on LEZ"; sign = ""; break
     case "receive_privately": title = "Private payments to " + (e.name || "a name"); sub = "on LEZ, new receiving keys"; sign = ""; break
     case "deed_claim": title = "Claimed the NFT of " + (e.name || "a name"); sub = "on LEZ 0.4, its LNS name card"; sign = ""; break
+    case "handover": title = "Asked to move " + (e.name || "a name") + " to the LEZ testnet"; sub = "pointed the old name at " + whoShown(e.to); sign = ""; break
     // Names did this by itself: the name had no account to be paid at (handed to this wallet,
     // or registered before Names wrote it), so its profile now points at its holder.
     case "address_repair": title = (e.name || "A name") + " now points at your account"; sub = "on LEZ, done by Names: people can pay and message it" + (e.from ? ", from " + whoShown(e.from) : ""); sign = ""; break
@@ -2261,6 +2262,31 @@ export const BUNDLED_BRIDGE = [
 /// small enough to ship): installed by the names module (`cli_install_bundled`) when LEZ 0.4 has
 /// no tool set, after its SHA-256 checks. The build writes the checksum here (build-lgx).
 export const BUNDLED_TOOL = { file: "names-lez04", sha256: "@TOOL_SHA256@" }
+/// The rc3 names tool this app ships for "Move my names to the official testnet" (Names 0.19): the
+/// 0.18 tool, run only against our old rc3 chain with the wallet 0.17-0.18 kept. The module runs
+/// it only when it says it is a LEZ v0.4.0-rc3 one.
+export const BUNDLED_RC3_TOOL = { file: "names-rc3" }
+
+/// The rows the move card shows: each old name the rc3 wallet holds, with where it is now.
+/// `names`: handover_names' list; `status`: handover_status' map; `sent`: {name: "sending"|"sent"|"failed: …"}.
+export function handoverRows(names, status, sent) {
+    var out = []
+    ;(Array.isArray(names) ? names : []).forEach(function(n) {
+        var name = String(n && n.name ? n.name : n || "").replace(/\.lez$/, "")
+        if (name === "" || out.some(function(r) { return r.name === name })) return
+        var st = status && typeof status === "object" ? status[name] : undefined
+        var s = sent && typeof sent === "object" ? String(sent[name] || "") : ""
+        var line = st === "done" ? "Moved: yours on the LEZ testnet"
+            : st === "missing" ? "Not on the LEZ testnet's registry (it wasn't ported)"
+            : s === "sending" ? "Pointing the old name at your account…"
+            : s.indexOf("failed") === 0 ? "Didn't go through: " + s.slice(7).trim()
+            : s === "sent" ? "Waiting for the transfer…"
+            : "Not moved yet"
+        out.push({ name: name, state: st === "done" ? "done" : st === "missing" ? "missing" : s.indexOf("failed") === 0 ? "failed" : s !== "" ? "waiting" : "todo", line: line })
+    })
+    return out
+}
+
 /// Whether the full LEZ 0.4 tool (with proving, about 100 MB) can still be downloaded from the
 /// app: off in builds for people; a build-time switch for testing.
 export const FULL_TOOL_DOWNLOAD = false

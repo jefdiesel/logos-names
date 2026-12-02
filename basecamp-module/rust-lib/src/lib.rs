@@ -112,6 +112,9 @@ fn lez04_channel() -> &'static str {
 const OLD_LEZ04_SEQUENCERS: [&str; 2] = ["https://lez.nameswallet.app/", "https://lez.nameswallet.app"];
 const OLD_LEZ04_REGISTRY: &str = "6Yxj5k8AiuBSuMAYVQFGrYKjJGUSSaWWgoB9D9XXN3gA";
 const OLD_LEZ04_CHANNEL: &str = "2da7f7dfb6e51a28c942ea80391aa518253ec515e98d28cb4d83cc9e16ff5374";
+/// The text key the handover watcher reads on an rc3 name: its owner's account on the official chain.
+const HANDOVER_KEY: &str = "handover";
+
 /// Registries a saved setting may name that this build never uses: the profile's retired ones
 /// and the 0.17-0.18 rc3 registry (`OLD_LEZ04_REGISTRY`).
 fn retired_registries() -> Vec<&'static str> {
@@ -182,8 +185,16 @@ fn same_dir(a: &std::path::Path, b: &std::path::Path) -> bool {
 }
 
 /// Where LEZ 0.4's wallet is kept unless another folder is chosen: never LEZ 0.3's, since
-/// a LEZ 0.4 CLI moves an older wallet aside (`names module restore`).
+/// a LEZ 0.4 CLI moves an older wallet aside (`names module restore`). Names 0.19 (LEZ v0.4.1)
+/// keeps a folder of its own: an rc3 wallet doesn't open on v0.4.1 ("missing field `secret`"),
+/// and the rc3 one stays where 0.17-0.18 kept it (`old_lez04_wallet_dir`) for the move to
+/// the official testnet (`handover_*`).
 fn lez04_wallet_dir(config: &std::path::Path) -> std::path::PathBuf {
+    config.join("lez-0.4.1").join("wallet")
+}
+
+/// Where Names 0.17-0.18 kept the rc3 wallet (our own LEZ 0.4 chain).
+fn old_lez04_wallet_dir(config: &std::path::Path) -> std::path::PathBuf {
     config.join("lez-0.4").join("wallet")
 }
 
@@ -1492,6 +1503,27 @@ pub trait NamesModule: Send + 'static {
     /// Toggles public sites-directory listing (`discover`: `"on"` or `"off"`, optional `title`).
     fn set_discover(&mut self, name: String, discover: String, title: String) -> String;
 
+    // ── Move my names to the official testnet (Names 0.19) ──────────────
+    // Names ported from our rc3 chain are held by the admin on the official chain; a watcher hands
+    // each to its owner once the OLD name on rc3 says where: the text `handover` = the owner's
+    // account on the official chain. These calls set that text with the rc3 wallet 0.17-0.18 kept
+    // (`old_lez04_wallet_dir`), through the rc3 names tool the app ships (`tool`: its path).
+
+    /// The names the rc3 wallet holds on our rc3 chain: `{wallet, names: [{name, ...}]}`
+    /// (`wallet` false and no names when this computer has no rc3 wallet). Busy until read.
+    /// Names app only.
+    fn handover_names(&mut self, tool: String) -> String;
+
+    /// Sets `handover` = `to` (the bare ID of a public account of this wallet on the official
+    /// chain) on `name` on rc3, signed by the rc3 wallet: a CLI job, followed with `job`.
+    /// Names app only.
+    fn handover_send(&mut self, tool: String, name: String, to: String) -> String;
+
+    /// For each of `names_json` (a JSON list): `"done"` once the official chain's record shows
+    /// `to` holding it, `"waiting"` while not, `"missing"` when the name isn't on the official
+    /// registry. Busy until read. Names app only.
+    fn handover_status(&mut self, names_json: String, to: String) -> String;
+
     /// Lists verified sites from the on-chain sites directory (`page`: `""` for all pages or `"0"`, `"1"`, …).
     fn sites_list(&mut self, page: String) -> String;
 
@@ -2716,6 +2748,14 @@ fn without_old_lez04_defaults(block: &Value, old_build: bool) -> Value {
     }
     if map.get("registry").and_then(Value::as_str) == Some(OLD_LEZ04_REGISTRY) {
         map.remove("registry");
+    }
+    // The rc3 wallet folder (0.17-0.18's default, or files in it) is left to the move's rc3 tool.
+    if old_build {
+        for key in ["cli_wallet", "wallet_config", "wallet_storage"] {
+            if map.get(key).and_then(Value::as_str).is_some_and(|path| path.contains("/lez-0.4/wallet")) {
+                map.remove(key);
+            }
+        }
     }
     let old_zone = |zone: &Value| {
         zone["channel"].as_str().is_some_and(|channel| channel.eq_ignore_ascii_case(OLD_LEZ04_CHANNEL))
@@ -4377,6 +4417,24 @@ impl Names {
     }
 
     /// `cli_job`, as part of a job start (`start`) whose checks began before it.
+    /// How the rc3 names tool runs for the move to the official testnet: the tool the app ships
+    /// (`tool`, which must say it is a LEZ v0.4.0-rc3 one), the rc3 wallet 0.17-0.18 kept, our
+    /// rc3 chain and its registry.
+    fn handover_setup(&self, tool: &str) -> Result<cli::Setup, String> {
+        let program = std::path::PathBuf::from(tool.trim());
+        let line = self.cli_line(&program).map_err(|why| format!("the names tool for the old chain can't be run ({why}); install the Names app again"))?;
+        if !line.contains("(LEZ v0.4.0-rc3)") {
+            return Err(format!("{line} isn't the names tool for the old chain; install the Names app again"));
+        }
+        let dir = config_dir().ok_or("there is no folder for Names' settings")?;
+        Ok(cli::Setup {
+            program,
+            wallet: old_lez04_wallet_dir(&dir),
+            registry: Some(OLD_LEZ04_REGISTRY.to_owned()),
+            sequencer: OLD_LEZ04_SEQUENCERS[0].to_owned(),
+        })
+    }
+
     fn cli_job_by(
         &self,
         typed: &str,
@@ -9603,6 +9661,96 @@ impl NamesModule for Names {
         let out = self.cli_job(&name, "set_discover", |_, _, _| Ok((command, None, Value::Null)));
         self.log_started(&out, json!({ "kind": "set_discover", "chain": "lez", "name": registry::normalize_name(&name), "discover_off": off }));
         out
+    }
+
+    fn handover_names(&mut self, tool: String) -> String {
+        if let Err(refused) = only_the_names_app() {
+            return reply(Err(refused));
+        }
+        reply((|| {
+            let setup = self.handover_setup(&tool)?;
+            if setup.wallet_ready().is_err() {
+                return Ok(json!({ "wallet": false, "names": [] }));
+            }
+            let key = format!("handover-names:{}", setup.wallet.display());
+            let read = setup.clone();
+            let snap = self.served.read(&key, std::time::Duration::from_secs(60), served::Lane::Cli, move || {
+                Ok(Value::from(cli::run_mine(&read)?))
+            });
+            match snap.value_or("your names on the old chain") {
+                Ok(names) => Ok(json!({ "wallet": true, "names": names.clone() })),
+                Err(Ok(busy)) => Err(BUSY_MARK.to_owned() + &busy),
+                Err(Err(why)) => {
+                    self.served.forget(&key);
+                    Err(why)
+                }
+            }
+        })())
+    }
+
+    fn handover_send(&mut self, tool: String, name: String, to: String) -> String {
+        if let Err(refused) = only_the_names_app() {
+            return reply(Err(refused));
+        }
+        reply((|| {
+            let name = registry::parse_name(&name)?;
+            let bare = to.trim().trim_start_matches("Public/");
+            let account = registry::parse_account(bare).map_err(|_| "choose the account on the official testnet the name goes to".to_owned())?;
+            // Only an account of this wallet on the official chain: a mistyped one would hand the
+            // name to nobody.
+            let held = self.held()?;
+            if !held.public.contains(&account) {
+                return Err(format!("Public/{} isn't a public account of this wallet on the LEZ testnet, so nothing was sent", registry::account_text(&account)));
+            }
+            let setup = self.handover_setup(&tool)?;
+            setup.wallet_ready().map_err(|_| "there is no wallet from Names 0.18 on this computer to sign with, so nothing was sent".to_owned())?;
+            self.no_background_job()?;
+            let jobs = self.jobs()?;
+            let id = jobs.prepare(&name)?;
+            let command = vec!["set-text".to_owned(), "--".to_owned(), name.clone(), HANDOVER_KEY.to_owned(), registry::account_text(&account)];
+            let started = jobs.start(&setup, &id, &name, "handover", command, None)?;
+            self.log_activity(json!({ "kind": "handover", "chain": "lez", "name": name, "to": format!("Public/{}", registry::account_text(&account)), "state": "sending" }));
+            Ok(started)
+        })())
+    }
+
+    fn handover_status(&mut self, names_json: String, to: String) -> String {
+        if let Err(refused) = only_the_names_app() {
+            return reply(Err(refused));
+        }
+        reply((|| {
+            let names: Vec<String> = serde_json::from_str::<Vec<String>>(&names_json).map_err(|_| "the names are a JSON list".to_owned())?
+                .iter().map(|name| registry::parse_name(name)).collect::<Result<_, _>>()?;
+            if names.len() > 64 {
+                return Err("at most 64 names at once".to_owned());
+            }
+            let account = registry::parse_account(to.trim().trim_start_matches("Public/"))?;
+            let registry = self.registry()?;
+            let (sequencer, program) = (registry.sequencer.clone(), registry.program);
+            let key = format!("handover-status:{}:{}:{}", registry::account_text(&account), sequencer, names.join(","));
+            let snap = self.served.read(&key, std::time::Duration::from_secs(20), served::Lane::Host(sequencer.clone()), move || {
+                let registry = Registry::new(&sequencer, program);
+                let mut out = Map::new();
+                for name in &names {
+                    let derived = registry::derive(name);
+                    let state = match registry.resolve(name, &derived)? {
+                        None => "missing",
+                        Some(record) if record.is_held_by_name(name, &derived, &account) => "done",
+                        Some(_) => "waiting",
+                    };
+                    out.insert(name.clone(), Value::from(state));
+                }
+                Ok(Value::Object(out))
+            });
+            match snap.value_or("the names on the LEZ testnet") {
+                Ok(value) => Ok(value.clone()),
+                Err(Ok(busy)) => Err(BUSY_MARK.to_owned() + &busy),
+                Err(Err(why)) => {
+                    self.served.forget(&key);
+                    Err(why)
+                }
+            }
+        })())
     }
 
     fn sites_list(&mut self, page: String) -> String {
@@ -18508,7 +18656,7 @@ mod tests {
         assert_eq!(names.main_name.as_deref(), Some("jefdiesel"), "what isn't a network's stays");
         let file = saved_file();
         assert_eq!(file["names_network"], "lez-0.4");
-        assert_eq!(file["registry"], DEFAULT_REGISTRY, "the flat fields stay LEZ 0.3's: {file}");
+        assert_eq!(file["registry"], lez04_registry(), "the flat fields stay LEZ 0.3's (38jEf… is retired since 0.19, so the profile's registry): {file}");
         assert_eq!(file["cli"], json!(cli03));
         assert_eq!(file["lez04"]["registry"], lez04_registry());
 
@@ -20598,6 +20746,23 @@ mod tests {
         let lez = crate::deposit::lez_of(&reply);
         println!("deposit LEZ line: {lez:?}");
         assert_eq!(lez, Some(crate::deposit::Lez::V04));
+    }
+
+    /// The move to the LEZ testnet runs only the rc3 tool, and reads statuses only for names.
+    #[test]
+    fn the_move_runs_only_the_rc3_tool_and_checks_its_input() {
+        let (mut names, dir) = with_fake_cli("handover", "exit 0");
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let tool = dir.join("rc3");
+        std::fs::write(&tool, "#!/bin/sh\necho 'names 0.19.0 (LEZ v0.4.1)'\n").unwrap();
+        std::fs::set_permissions(&tool, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let refused = parsed(&names.handover_names(tool.to_string_lossy().into_owned()));
+        assert!(refused["error"].as_str().unwrap_or_default().contains("isn't the names tool for the old chain"), "{refused}");
+        let junk = parsed(&names.handover_status("not json".into(), PUBLIC.into()));
+        assert_eq!(junk["success"], false, "{junk}");
+        let bad = parsed(&names.handover_send(tool.to_string_lossy().into_owned(), "jef".into(), "nonsense".into()));
+        assert!(bad["error"].as_str().unwrap_or_default().contains("choose the account"), "{bad}");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// Names 0.19: what 0.17-0.18 had built in for our rc3 chain is dropped from LEZ 0.4's saved

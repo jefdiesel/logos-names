@@ -46,6 +46,10 @@ ported into one version is not ported into the next.
   (sequencer, registry 6Yxj…, its home channel, the bundled rc3 tool), dropped once on upgrade
   (`without_old_lez04_defaults`). The module runs only a CLI whose `--version` says
   `(LEZ v<profile lez_version>)`; the CLI's version line takes the tag from the version table.
+  Its LEZ v0.4.1 wallet lives in `<config>/lez-0.4.1/wallet` (an rc3 wallet doesn't open on
+  v0.4.1); the rc3 one stays in `<config>/lez-0.4/wallet` for "Move my names to the LEZ testnet"
+  (`handover_names|send|status`): the app ships the 0.18 rc3 tool as `qml/bundled/names-rc3`, which
+  sets the text `handover` = the new account on the old rc3 name; the operator's watcher transfers.
 - **Web app** (`gateway/public/app/networks.json`, generated): the chain choices, registry,
   board and faucet. Edit it on the server to change chains; no rebuild. The signer page takes
   `lezVersion`/`zoneId` in its request.

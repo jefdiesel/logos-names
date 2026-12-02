@@ -597,6 +597,8 @@ SCENARIOS = {
     # The names network on LEZ 0.4: register from a public account only; the Names view and Send say so.
     "register-net04": 'root.setWalletNet("0.4"); Qt.callLater(function() { Qt.callLater(function() { root.show("satoshi") }) })',
     "wallet-names-net04": 'root.openWallet("names"); Qt.callLater(function() { root.setWalletNet("0.4") })',
+    # Names 0.19: "Move my names to the official testnet", one name moved, one waiting.
+    "wallet-names-handover": 'root.openWallet("names"); Qt.callLater(function() { root.setWalletNet("0.4"); root.handoverNames = [{ name: "jefdiesel" }, { name: "jef05" }, { name: "oldtest" }]; root.handoverTo = "Public/CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk"; root.handoverSent = { jefdiesel: "sent" }; root.handoverStatus = { jef05: "done", oldtest: "missing" }; root.handoverNote = "Waiting for the transfer…" })',
     # A public registration under way, with the module busy on two polls: the countdown shows,
     # and nothing says the module is missing.
     "names-reveal-countdown": 'root.openWallet("names"); Qt.callLater(function() { root.setWalletNet("0.4") })',

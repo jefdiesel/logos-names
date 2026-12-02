@@ -1011,14 +1011,15 @@ mod tests {
         // Job A's "~5,070,616 reserved per private action" is exactly the fee at head with no public
         // cycles: (PRIVATE_VERIFY_GAS + PRIVATE_GAS_STOR) x 8 = 633,827 x 8; its refusal's 5,171,104
         // is the same rule at 12,561 cycles.
-        assert_eq!(crate::fees::private(&quote, 5).about, 5_070_616);
-        assert_eq!(crate::fees::private_running(&quote, 5, 12_561).about, 5_171_104);
+        // LEZ v0.4.1 prices a private action's fixed part at 632,811 gas (rc3: 633,827).
+        assert_eq!(crate::fees::private(&quote, 5).about, 632_811 * 8);
+        assert_eq!(crate::fees::private_running(&quote, 5, 12_561).about, (632_811 + 12_561) * 8);
         // The wallet prices NFT actions with their public part's cycles, bounded at 40k.
         let reserve = crate::fees::private_running(&quote, 5, NFT_PUBLIC_CYCLES);
-        assert_eq!(reserve.about, (633_827 + 40_000) * 8);
+        assert_eq!(reserve.about, (632_811 + 40_000) * 8);
         // Five full blocks lift both base fees 8 -> 13: the most the wallet holds while it runs.
-        assert_eq!(reserve.at_most, (633_827 + 40_000) * 13);
-        assert!(payer_covers(5_390_616, &reserve));
+        assert_eq!(reserve.at_most, (632_811 + 40_000) * 13);
+        assert!(payer_covers((632_811 + 40_000) * 8, &reserve));
         // A payer at Job A's 5.17M is refused before proving rather than failing after.
         assert!(!payer_covers(5_171_104, &reserve));
     }

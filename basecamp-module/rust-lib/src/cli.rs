@@ -1973,6 +1973,7 @@ pub fn job_problem(kind: &str, log: &str) -> String {
         "receive" => "Claiming didn't finish",
         "shield" => "Moving to private didn't go through",
         "transfer" | "transfer_via_nft" => "Giving the name away didn't go through",
+        "handover" => "Pointing the old name at your new account didn't go through",
         "register" => "Registering the name didn't finish",
         "renew" => "Renewing the name didn't finish",
         "list" => "Listing the name for sale didn't finish",
