@@ -4421,8 +4421,26 @@ impl Names {
     /// (`tool`, which must say it is a LEZ v0.4.0-rc3 one), the rc3 wallet 0.17-0.18 kept, our
     /// rc3 chain and its registry.
     fn handover_setup(&self, tool: &str) -> Result<cli::Setup, String> {
-        let program = std::path::PathBuf::from(tool.trim());
-        let line = self.cli_line(&program).map_err(|why| format!("the names tool for the old chain can't be run ({why}); install the Names app again"))?;
+        let mut program = std::path::PathBuf::from(tool.trim());
+        if program.file_name().and_then(|name| name.to_str()) != Some("names-rc3") || !program.is_file() {
+            return Err("this Names package has no tool for the old chain; install the Names app again".to_owned());
+        }
+        // A package may unpack it without its execute bit: a copy in the module's own folder, made
+        // runnable (as `cli_install_bundled` does for the main tool).
+        if !cli::is_executable(&program) {
+            use std::os::unix::fs::PermissionsExt;
+            let (bin, _) = self.install_dirs()?;
+            let ours = bin.join("names-rc3");
+            std::fs::copy(&program, &ours).map_err(|error| format!("couldn't put the tool for the old chain in place ({error})"))?;
+            std::fs::set_permissions(&ours, std::fs::Permissions::from_mode(0o755)).map_err(|error| format!("couldn't make the tool for the old chain runnable ({error})"))?;
+            program = ours;
+        }
+        let line = match self.cli_line(&program) {
+            Ok(line) => line,
+            // Its version is still being read (a first run is slow): said so, asked again.
+            Err(why) if is_busy(&why) => return Err(why),
+            Err(why) => return Err(format!("the names tool for the old chain can't be run ({why}); install the Names app again")),
+        };
         if !line.contains("(LEZ v0.4.0-rc3)") {
             return Err(format!("{line} isn't the names tool for the old chain; install the Names app again"));
         }
@@ -20753,7 +20771,7 @@ mod tests {
     fn the_move_runs_only_the_rc3_tool_and_checks_its_input() {
         let (mut names, dir) = with_fake_cli("handover", "exit 0");
         as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
-        let tool = dir.join("rc3");
+        let tool = dir.join("names-rc3");
         std::fs::write(&tool, "#!/bin/sh\necho 'names 0.19.0 (LEZ v0.4.1)'\n").unwrap();
         std::fs::set_permissions(&tool, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         let refused = parsed(&names.handover_names(tool.to_string_lossy().into_owned()));
