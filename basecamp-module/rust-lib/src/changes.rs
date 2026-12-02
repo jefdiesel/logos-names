@@ -1279,7 +1279,7 @@ mod tests {
     #[test]
     fn every_profile_edit_points_at_its_holder() {
         let holder = [0x41; 32];
-        let mut registry = Registry::new("http://127.0.0.1:9", [7; 32]);
+        let mut registry = Registry::new(&crate::registry::stub_chain_at(1_800_000_000_000), [7; 32]);
         registry.chat = Some(CHAT.to_owned());
         let name = "editedname";
         let derived = derive(name);
@@ -1307,7 +1307,7 @@ mod tests {
     #[test]
     fn a_name_without_its_address_is_repaired_once_and_kept_whole() {
         let holder = [0x51; 32];
-        let mut registry = Registry::new("http://127.0.0.1:9", [7; 32]);
+        let mut registry = Registry::new(&crate::registry::stub_chain_at(1_800_000_000_000), [7; 32]);
         let name = "mendedname";
         let derived = derive(name);
 

@@ -13284,7 +13284,7 @@ mod tests {
         let mut names = fresh();
         let asked = json!([format!("Public/{owner}"), "Private/4wBqpZM9xaSheZzJSMawUKKwhdpChKbZ5eu5ky4Vigw"]).to_string();
         let first = parsed(&names.bridge_net_balances(asked.clone()));
-        assert_eq!((first["success"].as_bool(), first["value"]["network"].as_str(), first["value"]["private_accounts"].as_u64()), (Some(true), Some("LEZ testnet"), Some(1)), "{first}");
+        assert_eq!((first["success"].as_bool(), first["value"]["network"].as_str(), first["value"]["private_accounts"].as_u64()), (Some(true), Some("bridge test network"), Some(1)), "{first}");
         let mut value = first["value"].clone();
         for _ in 0..100 {
             if !value["read"].is_null() {
@@ -14781,7 +14781,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let (mut names, dir) = with_fake_cli("tool04", "true");
         let tool = dir.join("names-lez04");
-        std::fs::write(&tool, "#!/bin/sh\necho 'names 0.17.0 (LEZ v0.4.0-rc3)'\n").unwrap();
+        std::fs::write(&tool, "#!/bin/sh\necho 'names 0.17.0 (LEZ v0.4.1)'\n").unwrap();
         std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
         let sha: String = Sha256::digest(std::fs::read(&tool).unwrap()).iter().map(|b| format!("{b:02x}")).collect();
         names.cli = None;
@@ -14795,7 +14795,7 @@ mod tests {
         assert_eq!(names.cli, None);
         // The right one: set as LEZ 0.4's tool.
         LEZ04_TOOL_SHA_TEST.with(|s| *s.borrow_mut() = sha.clone());
-        assert_eq!(names.adopt_lez04_tool(&tool).as_deref(), Some("names 0.17.0 (LEZ v0.4.0-rc3)"));
+        assert_eq!(names.adopt_lez04_tool(&tool).as_deref(), Some("names 0.17.0 (LEZ v0.4.1)"));
         assert_eq!(names.cli.as_deref(), tool.to_str());
         assert!(lez04_install_problem("no build for Linux/x86_64", false).contains("Apple silicon"));
         assert!(lez04_install_problem("could not download the LEZ 0.4 names tool", false).contains("network"));
@@ -14815,7 +14815,7 @@ mod tests {
         let shipped = dir.join("app").join("qml").join("bundled");
         std::fs::create_dir_all(&shipped).unwrap();
         let tool = shipped.join("names-lez04");
-        std::fs::write(&tool, "#!/bin/sh\ncase \"$1\" in prover-status) echo '{\"run\":false,\"prove\":false,\"bare\":true,\"unchecked_max_fee\":{\"register\":\"4455000\"}}' ;; *) echo 'names 0.17.0 (LEZ v0.4.0-rc3)' ;; esac\n").unwrap();
+        std::fs::write(&tool, "#!/bin/sh\ncase \"$1\" in prover-status) echo '{\"run\":false,\"prove\":false,\"bare\":true,\"unchecked_max_fee\":{\"register\":\"4455000\"}}' ;; *) echo 'names 0.17.0 (LEZ v0.4.1)' ;; esac\n").unwrap();
         std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
         let sha: String = Sha256::digest(std::fs::read(&tool).unwrap()).iter().map(|b| format!("{b:02x}")).collect();
         names.bin_dir = Some(dir.join("bin"));
@@ -14838,7 +14838,7 @@ mod tests {
         let ours = dir.join("bin").join("names-lez04");
         assert_eq!(names.cli.as_deref(), ours.to_str());
         assert_eq!(std::fs::metadata(&ours).unwrap().permissions().mode() & 0o777, 0o755);
-        assert_eq!(done["value"]["version"], "names 0.17.0 (LEZ v0.4.0-rc3)");
+        assert_eq!(done["value"]["version"], "names 0.17.0 (LEZ v0.4.1)");
         let status = parsed(&names.cli_status());
         assert_eq!(status["value"]["tool"]["bare"], true, "{status}");
         assert_eq!(status["value"]["tool"]["unchecked_max_fee"]["register"], "4455000");
@@ -15673,7 +15673,7 @@ mod tests {
         let bare = caller.trim_start_matches("Public/");
         let tail = format!(
             "case \"$*\" in\n\
-             *--version*) echo 'names 0.18.0 (LEZ v0.4.0-rc3)' ;;\n\
+             *--version*) echo 'names 0.18.0 (LEZ v0.4.1)' ;;\n\
              *\"module accounts\"*) echo '{{\"public\":[\"{bare}\"],\"private\":[]}}' ;;\n\
              *\"module send\"*) printf '%s\\n' \"$@\" > \"$(dirname \"$0\")/argv\"; cat > \"$(dirname \"$0\")/sent.json\"; echo 'submitted feedbeef' ;;\n\
              esac"
@@ -15737,7 +15737,7 @@ mod tests {
         let tail = |version: &str| {
             format!(
                 "case \"$*\" in\n\
-                 *--version*) echo 'names {version} (LEZ v0.4.0-rc3)' ;;\n\
+                 *--version*) echo 'names {version} (LEZ v0.4.1)' ;;\n\
                  *\"module accounts\"*) echo '{{\"public\":[\"{PUBLIC}\",\"{OTHER}\"],\"private\":[]}}' ;;\n\
                  *\"module send\"*) cat > \"$(dirname \"$0\")/sent.json\"; echo 'submitted feedbeef'; echo 'applied in block 4' ;;\n\
                  esac"
@@ -16355,7 +16355,7 @@ mod tests {
             "nonces": { PUBLIC: "3", payer.trim_start_matches("Public/"): "41" },
         });
         let tail = "case \"$*\" in\n\
-             *--version*) echo 'names 0.17.0 (LEZ v0.4.0-rc3)' ;;\n\
+             *--version*) echo 'names 0.17.0 (LEZ v0.4.1)' ;;\n\
              *\"public-call plan\"*) cat \"$(dirname \"$0\")/plan-out.json\" ;;\n\
              *\"public-call sign\"*) echo 'signing-not-expected' > \"$(dirname \"$0\")/signed\"; echo '{}' ;;\n\
              *) echo 'unexpected'; exit 1 ;;\n\
@@ -16494,7 +16494,7 @@ mod tests {
         let c = &v["cases"][0];
         let o = burn_opening::parse(&c["opening"]).unwrap();
         let k = c["k"].as_str().unwrap();
-        let tail = format!("case \"$*\" in\n *--version*) echo 'names 0.17.0 (LEZ v0.4.0-rc3)' ;;\n *app-secret*) cat > \"$(dirname \"$0\")/asked.json\"; echo '{{\"account\":\"Public/{PUBLIC}\",\"values\":[\"{k}\"],\"scheme\":\"phrase\"}}' ;;\n esac");
+        let tail = format!("case \"$*\" in\n *--version*) echo 'names 0.17.0 (LEZ v0.4.1)' ;;\n *app-secret*) cat > \"$(dirname \"$0\")/asked.json\"; echo '{{\"account\":\"Public/{PUBLIC}\",\"values\":[\"{k}\"],\"scheme\":\"phrase\"}}' ;;\n esac");
         let (mut names, dir) = with_wallet("burn-opening", &tail);
         names.net = Net::Lez04;
         let account = format!("Public/{PUBLIC}");
@@ -16606,7 +16606,7 @@ mod tests {
             "nonces": { PUBLIC: "3", payer.trim_start_matches("Public/"): payer_nonce },
         });
         let tail = "case \"$*\" in\n\
-             *--version*) echo 'names 0.17.0 (LEZ v0.4.0-rc3)' ;;\n\
+             *--version*) echo 'names 0.17.0 (LEZ v0.4.1)' ;;\n\
              *\"public-call plan\"*) cat \"$(dirname \"$0\")/plan-out.json\" ;;\n\
              *\"public-call sign\"*) touch \"$(dirname \"$0\")/signed\"; cat \"$(dirname \"$0\")/sign-out.json\" ;;\n\
              *) echo 'unexpected'; exit 1 ;;\n\
@@ -16847,7 +16847,7 @@ mod tests {
             "nonces": { PUBLIC: "3", payer.trim_start_matches("Public/"): "41" },
         });
         let tail = "case \"$*\" in\n\
-             *--version*) echo 'names 0.17.0 (LEZ v0.4.0-rc3)' ;;\n\
+             *--version*) echo 'names 0.17.0 (LEZ v0.4.1)' ;;\n\
              *\"public-call plan\"*) touch \"$(dirname \"$0\")/planned\"; cat \"$(dirname \"$0\")/plan-out.json\" ;;\n\
              *\"public-call sign\"*) touch \"$(dirname \"$0\")/signed\"; cat \"$(dirname \"$0\")/sign-out.json\" ;;\n\
              *) echo 'unexpected'; exit 1 ;;\n\
@@ -16908,7 +16908,7 @@ mod tests {
         let signed = json!({ "hash": hash, "transaction": "beef" });
         // The stand-in CLI answers a plan and a signing with what the test puts in its folder.
         let tail = "case \"$*\" in\n\
-             *--version*) echo 'names 0.17.0 (LEZ v0.4.0-rc3)' ;;\n\
+             *--version*) echo 'names 0.17.0 (LEZ v0.4.1)' ;;\n\
              *\"public-call plan\"*) cat > \"$(dirname \"$0\")/plan-in.json\"; cat \"$(dirname \"$0\")/plan-out.json\" ;;\n\
              *\"public-call sign\"*) for a in \"$@\"; do case \"$a\" in --input=*) cp \"${a#--input=}\" \"$(dirname \"$0\")/sign-in.json\" ;; esac; done; cat \"$(dirname \"$0\")/sign-out.json\" ;;\n\
              *) echo 'unexpected'; exit 1 ;;\n\
@@ -16944,7 +16944,7 @@ mod tests {
         let shown = pending.as_array().unwrap().iter().find(|r| r["id"] == id.as_str()).unwrap().clone();
         assert!(shown.get("report").is_none() && shown.get("message").is_none(), "{shown}");
         assert_eq!(shown["sheet"]["refused"], false, "{shown}");
-        assert_eq!(shown["sheet"]["lines"][1], "Network: LEZ 0.4 · bridge test network");
+        assert_eq!(shown["sheet"]["lines"][1], "Network: LEZ 0.4.1 · LEZ testnet");
         assert_eq!(shown["sheet"]["privacy"], "A public claim publishes the claim secret and links the Sepolia deposit to this account.");
         assert!(!shown["sheet"]["app_says"].as_str().unwrap().contains('\u{202E}'));
         // A change between the sheet and the signing (here, to the kept message) is refused,
@@ -17320,7 +17320,7 @@ mod tests {
     #[test]
     fn wrapped_tokens_move_between_accounts_checked_and_priced_first() {
         let tail = "case \"$*\" in\n\
-                    *--version*) echo 'names 0.17.0 (LEZ v0.4.0-rc3)' ;;\n\
+                    *--version*) echo 'names 0.17.0 (LEZ v0.4.1)' ;;\n\
                     *\"token send\"*) if [ -n \"$LOGOS_NAMES_DRY_RUN\" ]; then echo 'fee: about 2140, at most 3000 (gas: 9 cycles, limit 20)'; echo 'Error: LOGOS_NAMES_DRY_RUN is set, so nothing was sent' >&2; exit 1; fi; echo 'submitted ab12'; echo 'applied in block 7' ;;\n\
                     esac";
         let (mut names, dir) = with_wallet("bridge-send", tail);
@@ -17393,7 +17393,7 @@ mod tests {
             ("echo 'Error: no token codec called bridge; known: prototype' >&2; exit 1", "needs a newer tool"),
             ("echo 'fee: about 2140, at most 3000 (gas)'; echo 'Error: Public/AbC holds 0; about 3000 is held for the fee while this runs' >&2; exit 1", "has no test LEZ, and the fee needs about 3,000"),
         ] {
-            let (mut names, dir) = with_wallet("bridge-send-refused", &format!("case \"$*\" in\n*--version*) echo 'names 0.17.0 (LEZ v0.4.0-rc3)' ;;\n*) {said} ;;\nesac"));
+            let (mut names, dir) = with_wallet("bridge-send-refused", &format!("case \"$*\" in\n*--version*) echo 'names 0.17.0 (LEZ v0.4.1)' ;;\n*) {said} ;;\nesac"));
             names.net = Net::Lez04;
             let checked = parsed(&names.bridge_token_send(v5.into(), demo.clone(), "1".into(), from.clone(), to.clone(), false));
             let ended = job_end(&mut names, checked["value"]["id"].as_str().unwrap());
@@ -18278,7 +18278,7 @@ mod tests {
         assert_eq!(Names::default().net, Net::Lez04);
         // The person picks LEZ 0.3 in Settings: it stands across a restart, with its own settings.
         let back = parsed(&names.set_names_network("lez-0.3".into()));
-        assert_eq!((back["value"]["registry"].as_str(), back["value"]["network_choice"].as_str()), (Some(DEFAULT_REGISTRY), Some("lez-0.3")), "{back}");
+        assert_eq!((back["value"]["registry"].as_str(), back["value"]["network_choice"].as_str()), (Some(lez04_registry()), Some("lez-0.3")), "{back}");
         let again = Names::default();
         assert_eq!((again.net, again.cli.clone()), (Net::Lez03, Some(cli03.to_string_lossy().into_owned())));
         // A request another app made before there were two networks was made on LEZ 0.3.
@@ -18495,10 +18495,11 @@ mod tests {
         assert_eq!(names.net, Net::Lez03);
         let shown = parsed(&names.get_config());
         assert_eq!(shown["names_network"]["id"], "lez-0.3");
-        assert_eq!(shown["registry"], DEFAULT_REGISTRY);
+        // Names 0.19: LEZ 0.3's registry (38jEf…) is retired on the public testnet, now LEZ v0.4.1.
+        assert_eq!(shown["registry"], lez04_registry());
 
         let switched = parsed(&names.set_names_network("lez-0.4".into()));
-        assert_eq!(switched["value"]["names_network"]["version"], "LEZ 0.4", "{switched}");
+        assert_eq!(switched["value"]["names_network"]["version"], format!("LEZ {}", profile::lez_version()), "{switched}");
         assert_eq!(switched["value"]["registry"], lez04_registry());
         assert_eq!(switched["value"]["sequencer"], lez04_sequencer());
         assert_eq!(names.zones.current_id(), LEZ04_HOME_ID, "LEZ 0.4's history is never LEZ 0.3's home");
@@ -18513,7 +18514,7 @@ mod tests {
 
         // A setting changed on LEZ 0.4 stays there.
         assert!(names.set_sequencer("http://127.0.0.1:9".into()) || names.sequencer == lez04_sequencer());
-        let cli04 = versioned_cli(&config.join("bin04"), "names 0.17.0 (LEZ v0.4.0-rc3)");
+        let cli04 = versioned_cli(&config.join("bin04"), "names 0.17.0 (LEZ v0.4.1)");
         assert!(names.set_cli(cli04.to_string_lossy().into_owned()));
         // A fresh module (the next Basecamp start) is on LEZ 0.4 with those settings.
         let again = Names::default();
@@ -18546,7 +18547,7 @@ mod tests {
         let old = versioned_cli(&config.join("old"), "names 0.1.0");
         assert!(names.set_cli(old.to_string_lossy().into_owned()));
         assert!(names.cli_setup().err().unwrap().contains("is not a LEZ 0.4 one"));
-        let new = versioned_cli(&config.join("new"), "names 0.17.0 (LEZ v0.4.0-rc3)");
+        let new = versioned_cli(&config.join("new"), "names 0.17.0 (LEZ v0.4.1)");
         assert!(names.set_cli(new.to_string_lossy().into_owned()));
         std::fs::create_dir_all(lez04_wallet_dir(&config)).unwrap();
         assert!(same_dir(&names.cli_setup().ok().unwrap().wallet, &lez04_wallet_dir(&config)), "LEZ 0.4's own folder");
@@ -18657,7 +18658,7 @@ mod tests {
             "nonces": { PUBLIC: "3", payer.trim_start_matches("Public/"): "41" },
         });
         let tail = "case \"$*\" in\n\
-             *--version*) echo 'names 0.17.0 (LEZ v0.4.0-rc3)' ;;\n\
+             *--version*) echo 'names 0.17.0 (LEZ v0.4.1)' ;;\n\
              *\"public-call plan\"*) cat \"$(dirname \"$0\")/plan-out.json\" ;;\n\
              *\"public-call sign\"*) echo 'signing-not-expected' > \"$(dirname \"$0\")/signed\"; echo '{}' ;;\n\
              *) echo 'unexpected'; exit 1 ;;\n\
@@ -18736,7 +18737,7 @@ mod tests {
             "nonces": { PUBLIC: "3", payer.trim_start_matches("Public/"): "41" },
         });
         let tail = "case \"$*\" in\n\
-             *--version*) echo 'names 0.17.0 (LEZ v0.4.0-rc3)' ;;\n\
+             *--version*) echo 'names 0.17.0 (LEZ v0.4.1)' ;;\n\
              *\"public-call plan\"*) cat \"$(dirname \"$0\")/plan-out.json\" ;;\n\
              *\"public-call sign\"*) echo 'signing-not-expected' > \"$(dirname \"$0\")/signed\"; echo '{}' ;;\n\
              *) echo 'unexpected'; exit 1 ;;\n\
@@ -18919,7 +18920,7 @@ mod tests {
         let refused = parsed(&names.request_access("to claim".into()));
         as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
         // A fresh install is on our LEZ 0.4 (wallet-1121).
-        assert!(refused["error"].as_str().unwrap_or_else(|| panic!("{refused}")).contains("has no wallet on LEZ 0.4 yet"), "{refused}");
+        assert!(refused["error"].as_str().unwrap_or_else(|| panic!("{refused}")).contains("has no wallet on LEZ 0.4"), "{refused}");
         assert!(names.store().requests.is_empty(), "nothing left waiting");
     }
 
@@ -19121,7 +19122,7 @@ mod tests {
     /// quick probes, and a relayed burn toward bridge v5 waiting for the person.
     fn as_the_host(label: &str, url: &str, cli_takes: u64) -> (Names, std::path::PathBuf) {
         let tail = format!(
-            "case \"$*\" in\n *--version*) echo 'names 0.17.0 (LEZ v0.4.0-rc3)' ;;\n *--help*) exit 0 ;;\n *prover-status*) echo '{{\"bare\": true}}' ;;\n *) sleep {cli_takes}; echo '{{}}' ;;\n esac"
+            "case \"$*\" in\n *--version*) echo 'names 0.17.0 (LEZ v0.4.1)' ;;\n *--help*) exit 0 ;;\n *prover-status*) echo '{{\"bare\": true}}' ;;\n *) sleep {cli_takes}; echo '{{}}' ;;\n esac"
         );
         let (mut names, dir) = with_wallet(label, &tail);
         names.served = served::Served::threaded();
@@ -19300,12 +19301,12 @@ mod tests {
     /// version is known, the faucet is asked once, and its answer is the press's.
     #[test]
     fn a_faucet_press_while_the_cli_s_version_is_read_is_pending_then_asks_the_faucet_once() {
-        const KEY: &str = "f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9";
+        const KEY: &str = "00f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9";
         let mine = registry::account_text(&deposit::key_account(&deposit::public_key_text(KEY).unwrap()));
         let account = format!("Public/{mine}");
         let accounts = json!({ "public": [mine], "private": [], "keys": { mine.clone(): KEY } });
         // A CLI that takes 3 s to say its version (well past any call's wait).
-        let tail = format!("case \"$*\" in\n *--version*) sleep 3; echo 'names 0.17.0 (LEZ v0.4.0-rc3)' ;;\n *) echo '{accounts}' ;;\n esac");
+        let tail = format!("case \"$*\" in\n *--version*) sleep 3; echo 'names 0.17.0 (LEZ v0.4.1)' ;;\n *) echo '{accounts}' ;;\n esac");
         let (mut names, dir) = with_wallet("faucet-version", &tail);
         let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counted = asked.clone();
@@ -19436,7 +19437,7 @@ mod tests {
         let cli = std::path::PathBuf::from(names.cli.clone().unwrap());
         std::fs::write(
             &cli,
-            "#!/bin/sh\nsleep 20\ncase \"$*\" in\n *--version*) echo 'names 0.17.0 (LEZ v0.4.0-rc3)' ;;\n *--help*) exit 0 ;;\n *prover-status*) echo '{\"bare\": true}' ;;\n *) echo '{}' ;;\n esac\n",
+            "#!/bin/sh\nsleep 20\ncase \"$*\" in\n *--version*) echo 'names 0.17.0 (LEZ v0.4.1)' ;;\n *--help*) exit 0 ;;\n *prover-status*) echo '{\"bare\": true}' ;;\n *) echo '{}' ;;\n esac\n",
         )
         .unwrap();
         // The node: loaded, silent; held after its first no-answer, as in a module build.
@@ -19485,7 +19486,7 @@ mod tests {
                 .all(|what| answers[what]["busy"] != true && answers[what]["error"].as_str().is_some_and(|why| why.contains("node")));
             let hashed = answers["file_sha256"]["value"] == json!(sha);
             let version = names.cli_lines.lock().unwrap().get(&cli).map(|(_, line)| line.clone());
-            if node_said && hashed && version.as_deref() == Some("names 0.17.0 (LEZ v0.4.0-rc3)") {
+            if node_said && hashed && version.as_deref() == Some("names 0.17.0 (LEZ v0.4.1)") {
                 break;
             }
             assert!(
@@ -19827,8 +19828,9 @@ mod tests {
         // the wallet's own accounts come from the CLI, which this stand-in lists none of: 20.
         let configs = cold.iter().filter(|method| method.contains("a Config")).count();
         assert_eq!(configs, 6, "each Config once, for the balances and the sheet: {cold:?}");
-        assert_eq!(cold.iter().filter(|method| *method == "getAccountView").count(), 3, "{cold:?}");
-        assert_eq!(cold.len(), 2 + 4 + 6 + 4 + 1 + 3, "{cold:?}");
+        // v8 (0.19): the registry's settings and the clock, read as 2 `getAccountView`s.
+        assert_eq!(cold.iter().filter(|method| *method == "getAccountView").count(), 2, "{cold:?}");
+        assert_eq!(cold.len(), 2 + 4 + 6 + 4 + 1 + 2, "{cold:?}");
         // The sheet was made from those same reads: v5's burn checked against v5's Config.
         assert_eq!(sheet["burn"]["bridge_label"], "bridge v5", "{sheet}");
         // The next reads (every 30 s while the Wallet shows): the chain, the accounts and the
@@ -19920,7 +19922,7 @@ mod tests {
             })
         };
         let tail = "case \"$*\" in\n\
-             *--version*) echo 'names 0.17.0 (LEZ v0.4.0-rc3)' ;;\n\
+             *--version*) echo 'names 0.17.0 (LEZ v0.4.1)' ;;\n\
              *\"public-call plan\"*) touch \"$(dirname \"$0\")/planned\"; cat \"$(dirname \"$0\")/plan-out.json\" ;;\n\
              *\"public-call sign\"*) touch \"$(dirname \"$0\")/signed\"; cat \"$(dirname \"$0\")/sign-out.json\" ;;\n\
              *) echo 'unexpected'; exit 1 ;;\n\
