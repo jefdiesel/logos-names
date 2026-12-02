@@ -12112,7 +12112,7 @@ Item {
                     Hint {
                         visible: root.namesNet === "0.4" && root.hasCliWallet
                         font.pixelSize: root.px(16)
-                        text: "Test LEZ comes from the bridge test network's faucet: “Get " + (root.faucetInfo !== null && root.faucetInfo.amount ? root.grouped(root.faucetInfo.amount) : "10,000,000") + " test LEZ” beside each public account in your wallet. Bridged Sepolia tokens arrive with Receive from Ethereum."
+                        text: "Test LEZ comes from the network's faucet: “Get " + (root.faucetInfo !== null && root.faucetInfo.amount ? root.grouped(root.faucetInfo.amount) : "10,000,000") + " test LEZ” beside each public account in your wallet. Bridged Sepolia tokens arrive with Receive from Ethereum."
                     }
                     Action {
                         visible: root.namesNet === "0.3" && root.hasCliWallet && !root.canShield && !root.hasPrivateFunds && !root.faucetSent
@@ -13688,7 +13688,7 @@ Item {
                             }
                             Link { text: "Manage accounts in Settings ›"; color: root.dim; font.pixelSize: root.px(15); onPressed: { root.go("settings"); root.loadAccounts() } }
                         }
-                        Hint { visible: root.walletTab === "assets" || root.walletTab === "accounts"; font.pixelSize: root.px(14); text: "Private balances on the bridge test network are not shown yet." }
+                        Hint { visible: root.walletTab === "assets" || root.walletTab === "accounts"; font.pixelSize: root.px(14); text: "Private balances on the LEZ testnet are not shown yet." }
                         Hint { visible: root.walletTab === "assets"; font.pixelSize: root.px(14); text: root.moveCan ? "Move beside a wrapped token sends it to another account here. Sending test LEZ isn't in the wallet yet." : "Sending on the bridge test network isn't in the wallet yet, apart from paying a name and bridging to Ethereum." }
                     }
                     // What runs on LEZ 0.3 only, unavailable while LEZ 0.4 is shown.
@@ -15453,7 +15453,7 @@ Item {
                         RowLayout {
                             visible: root.sbSources.length === 0 && root.sbPrivateSources.length === 0 && !root.sbPrivateView.reading
                             spacing: 14
-                            StatusLine { Layout.fillWidth: false; kind: root.bridgeNet === null ? "working" : ""; text: root.bridgeNet === null ? "Reading your accounts on the bridge test network…" : root.sbElsewhere !== "" ? root.sbElsewhere : "None of your public accounts holds bridged tokens that can go back to Ethereum yet" + (root.sbChosen !== null ? " on the bridge chosen in Settings → Bridge." : " (bridge v4 or v5).") }
+                            StatusLine { Layout.fillWidth: false; kind: root.bridgeNet === null ? "working" : ""; text: root.bridgeNet === null ? "Reading your accounts on the LEZ testnet…" : root.sbElsewhere !== "" ? root.sbElsewhere : "None of your public accounts holds bridged tokens that can go back to Ethereum yet" + (root.sbChosen !== null ? " on the bridge chosen in Settings → Bridge." : " (bridge v4 or v5).") }
                             Action { visible: root.bridgeNet !== null; label: "Receive from Ethereum"; onPressed: root.openEthReceive() }
                         }
                     }
@@ -16928,7 +16928,7 @@ Item {
                     }
                     Part { text: "Accounts" }
                     // Which network this list is: never one network's accounts read as the other's.
-                    Hint { color: root.ink; font.pixelSize: root.px(15); text: "On " + (root.namesNet === "0.4" ? "LEZ 0.4 (the bridge test network)" : "LEZ 0.3 (the public Logos testnet)") + ": the accounts of that network's wallet. Switch networks under Network, above." }
+                    Hint { color: root.ink; font.pixelSize: root.px(15); text: "On " + (root.namesNet === "0.4" ? "LEZ 0.4.1 (the LEZ testnet)" : "LEZ 0.3 (the old testnet)") + ": the accounts of that network's wallet. Switch networks under Network, above." }
                     Hint { visible: !root.cliOld || root.cliAccounts !== null; text: "Your wallet's accounts. The one marked Pays is where payments and new names come from, one private and one public. Names you hold stay with the accounts holding them, and payments to a name still go where the name points." }
                     Hint { visible: root.cliPath === ""; text: "Install Names on this computer first to see your accounts." }
                     Hint { visible: root.cliPath !== "" && root.cliAccounts === null && root.accountsError === ""; text: "Reading your accounts…" }
