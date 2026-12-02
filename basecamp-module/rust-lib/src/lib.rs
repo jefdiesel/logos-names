@@ -22,7 +22,8 @@
 //! deposit comes back to whoever releases it. One- and two-character names are
 //! locked, and three-character names take a higher deposit; the module proves a
 //! name's length tier from a built-in copy of the short-name list. Claiming a
-//! name is commit, then reveal at least 15 minutes later (see `register_name`).
+//! name is commit, then reveal at least 5 minutes later for public names
+//! (15 minutes for private names; see `register_name`).
 //!
 //! Reading needs nothing but the sequencer. Changing a name needs a signature.
 //! The keys stay in the person's own `names` CLI wallet, and this module hands
@@ -69,6 +70,7 @@ mod shortlist;
 mod sigterm;
 mod wallet;
 mod zones;
+mod profile;
 use text::is_http_url;
 
 use changes::{Change, Mention};
@@ -89,29 +91,49 @@ const DEFAULT_REGISTRY: &str = "38jEfVV1RCyMzu1FGbYcCn5FqxCxKyY58VgzjruAh2gq";
 // under `lez04` in config.json. The names network in use (`names_network`) picks one set;
 // nothing of one is ever used for the other: each has its own CLI, wallet folder and zones.
 
-/// LEZ 0.4, the bridge test network: its RPC, through the public filter. On the Mac mini
-/// that runs the chain, `http://127.0.0.1:3290` reaches it directly (`set_sequencer`).
-const LEZ04_SEQUENCER: &str = "https://lez.nameswallet.app/";
-/// The LNS registry on LEZ 0.4 (branch `rc3-port`, deployed 2026-11-13; deposit mode).
-const LEZ04_REGISTRY: &str = "6Yxj5k8AiuBSuMAYVQFGrYKjJGUSSaWWgoB9D9XXN3gA";
-/// LEZ 0.4's chain id: the channel `getChannelId` gives at `LEZ04_SEQUENCER` (read 2026-11-19).
-/// With the built-in RPC, home never takes a sequencer that serves another chain; another chain
-/// is entered as a custom network (Settings, Network; docs/wallet/NETWORKS.md).
-const LEZ04_CHANNEL: &str = "2da7f7dfb6e51a28c942ea80391aa518253ec515e98d28cb4d83cc9e16ff5374";
-/// Written into config.json once our LEZ 0.4 became every install's network (wallet-1121, Jef:
-/// "next update goes to 0.4"): a file without it was saved by an earlier build, whose
-/// `names_network` was its default rather than a choice, and opens on LEZ 0.4 once (its LEZ 0.3
-/// settings kept as they are). With it, the saved network is the person's choice and stands.
+/// LEZ 0.4: the network profile's chain (`profile.rs`, the repo's networks/*.json; Names 0.19:
+/// the official LEZ testnet, LEZ v0.4.1, registry v8). Its RPC: `set_sequencer` may change it.
+fn lez04_sequencer() -> &'static str {
+    profile::sequencer()
+}
+/// The LNS registry on LEZ 0.4: the profile's.
+fn lez04_registry() -> &'static str {
+    profile::registry()
+}
+/// LEZ 0.4's chain id: the channel the profile's chain is on. With the built-in RPC, home never
+/// takes a sequencer that serves another chain; another chain is entered as a custom network
+/// (Settings, Network; docs/wallet/NETWORKS.md).
+fn lez04_channel() -> &'static str {
+    profile::channel()
+}
+/// What Names 0.17-0.18 had built in for LEZ 0.4 (our own rc3 chain, the bridge test network):
+/// a saved setting equal to one of these was the old default, not a choice, and is dropped once
+/// so the install moves to the profile's chain (`apply_network`).
+const OLD_LEZ04_SEQUENCERS: [&str; 2] = ["https://lez.nameswallet.app/", "https://lez.nameswallet.app"];
+const OLD_LEZ04_REGISTRY: &str = "6Yxj5k8AiuBSuMAYVQFGrYKjJGUSSaWWgoB9D9XXN3gA";
+const OLD_LEZ04_CHANNEL: &str = "2da7f7dfb6e51a28c942ea80391aa518253ec515e98d28cb4d83cc9e16ff5374";
+/// Registries a saved setting may name that this build never uses: the profile's retired ones
+/// and the 0.17-0.18 rc3 registry (`OLD_LEZ04_REGISTRY`).
+fn retired_registries() -> Vec<&'static str> {
+    profile::retired().chain(std::iter::once(OLD_LEZ04_REGISTRY)).collect()
+}
+/// Written into config.json once the saved network is the person's choice. Bumped for Names 0.19
+/// (LEZ v0.4.1, the official testnet): a file saved by an earlier build opens on LEZ 0.4 once
+/// (its LEZ 0.3 settings kept as they are, the old rc3 defaults dropped). With it, the saved
+/// network is the person's choice and stands.
 const NET_DEFAULT_MARK: &str = "default_network";
-const NET_DEFAULT_SEEN: &str = "lez-0.4";
+const NET_DEFAULT_SEEN: &str = "lez-0.4.1";
 /// What LEZ 0.4's home zone is called in the history and in other apps' requests, so
 /// nothing done there is ever counted or approved as LEZ 0.3's (`bridge_net::ZONE`).
 const LEZ04_HOME_ID: &str = bridge_net::ZONE;
 /// The settings in config.json that belong to one names network.
 const NET_KEYS: [&str; 9] = ["sequencer", "registry", "cli", "cli_wallet", "wallet_config", "wallet_storage", "token_program", "zones", "zone"];
 /// What a LEZ 0.4 names CLI says after its version (`names --version`): the module runs
-/// only such a CLI on LEZ 0.4, and tells when LEZ 0.3 is given one (it reads, can't send).
-const LEZ04_CLI_MARK: &str = "(LEZ v0.4";
+/// only a CLI built for the profile's LEZ version on LEZ 0.4 ("(LEZ v0.4.1)"; an rc3 tool from
+/// Names 0.18 says "(LEZ v0.4.0-rc3)" and is not run), and tells when LEZ 0.3 is given one.
+fn lez04_cli_mark() -> String {
+    format!("(LEZ v{})", profile::lez_version())
+}
 /// The LEZ 0.4 names tool this build installs (Settings and Welcome, "Install"): a release asset,
 /// and the SHA-256 it must have before it is made executable or run. Apple silicon Macs only.
 const LEZ04_TOOL_URL: &str = "https://github.com/jefdiesel/logos-names/releases/download/wallet-0.17.0-test.1/names-cli-0.17.0-lez04-darwin-arm64";
@@ -147,8 +169,8 @@ impl Net {
     /// How the app names it, beside every action: `{id, version, name}`.
     fn shown(self) -> Value {
         match self {
-            Net::Lez03 => json!({ "id": "lez-0.3", "version": "LEZ 0.3", "name": "public Logos testnet" }),
-            Net::Lez04 => json!({ "id": "lez-0.4", "version": "LEZ 0.4", "name": "bridge test network" }),
+            Net::Lez03 => json!({ "id": "lez-0.3", "version": "LEZ 0.3", "name": "old LEZ 0.3 testnet" }),
+            Net::Lez04 => json!({ "id": "lez-0.4", "version": format!("LEZ {}", profile::lez_version()), "name": "LEZ testnet" }),
         }
     }
 }
@@ -167,15 +189,6 @@ fn lez04_wallet_dir(config: &std::path::Path) -> std::path::PathBuf {
 
 /// The snapshot of the earlier chain, published as a static file with the web app.
 const CLAIMS_SNAPSHOT: &str = "https://logos-names.wrapit.workers.dev/claims/lez-0.3.json";
-/// Registries a saved configuration may still name whose names use an older
-/// derivation and can't be read by this version (v2, v3, v4.0 and v4.1 on the
-/// public testnet). They are ignored.
-const RETIRED_REGISTRIES: [&str; 4] = [
-    "DugXYzVqYsXJumqsjaGtoZeJ742WmdRHGpByi8pNJm2z",
-    "66nUvzJtTxA729aUpTcAWDrb7cV9Heb2bDzceHQhLYad",
-    "E6oXebf6sicLtYBpEMijFdB8mqbXg3HRsWfYoJBgjvdj",
-    "2PXg3SSmh5hvECTz4xcfV2d5YvxwyF6yVhpnjTokzCkX",
-];
 
 pub trait NamesModule: Send + 'static {
     /// Where to send a payment for `name` (`jef.lez` or `jef`). The value is
@@ -295,7 +308,7 @@ pub trait NamesModule: Send + 'static {
     /// steps, so that nobody watching pending transactions can take the name
     /// first: the first call sends a commitment, which hides the name, and
     /// answers `stage: "committed"` with `ready_at` (milliseconds, chain time,
-    /// about 15 minutes on). Calling `register_name` again from then on sends the
+    /// about 5 minutes on). Calling `register_name` again from then on sends the
     /// reveal that claims the name (`stage: "revealed"`), and once that has
     /// landed, answers `stage: "registered"` without sending anything. A call
     /// before `ready_at` sends nothing. The commitment is kept on this device
@@ -408,19 +421,6 @@ pub trait NamesModule: Send + 'static {
     /// Names app only.
     fn network_custom(&mut self, rpc: String, chain_id: String, file_url: String, apply: bool) -> String;
 
-    // ── Deeds: a name's optional free NFT (SPEC.md §8.6) ────────────────
-
-    /// Whether each of `names_json` (a JSON list of names) can have a deed: `{<name>: true |
-    /// false | null}`. True for the normal tier (5 to 32 characters, not locked or reserved),
-    /// false for the others, null while it is still being read (on a thread of its own, from the
-    /// names CLI's list; asked again, it answers). A name's deed itself is in `resolve` (`deed`).
-    /// Names app only.
-    fn deed_tiers(&mut self, names_json: String) -> String;
-
-    /// Claims the deed of `name`, held by this wallet: free (gas only), optional, once while it is
-    /// held; a CLI job (`names deed claim`), followed with `job` like a transfer. Refused on LEZ
-    /// 0.3 (deeds are on LEZ 0.4) and for a name that already has one. Names app only.
-    fn deed_claim(&mut self, name: String) -> String;
 
     /// Sets the one bridge program the Wallet reads on LEZ 0.4 (its Config lists the bridged
     /// tokens): a program ID, or empty for the built-in default. It replaces the whole list
@@ -1447,6 +1447,57 @@ pub trait NamesModule: Send + 'static {
     /// request stays pending. Names app only.
     fn approve_inscription(&mut self, request_id: String, from_key: String) -> String;
 
+    // ── LEZ 0.4 LNS Registry v8 (paid terms, subnames, NFTs, market, sites) ──
+    // Every parameter here is String so QML calls marshal cleanly.
+
+    /// Quotes registering or renewing `name` for `term` (`30d`, `1y`, `5y`, `permanent`):
+    /// `{name, tier, price_tier, term, mode, deposit, base_price, rerelease_premium,
+    /// total_price, in_grace, grace_ends, premium_ends, claims_until, prices: {30d, 1y, 5y, permanent}}`.
+    fn quote_registration(&mut self, name: String, term: String) -> String;
+
+    /// Public commit-reveal registration (5-minute wait) with an explicit `term` (`30d`, `1y`, `5y`, `permanent`).
+    fn register_with_term(&mut self, name: String, owner: String, private_account: String, term: String) -> String;
+
+    /// Private CLI registration (15-minute wait) with `as_public` (`"true"`/`"false"`) and `term` (`30d`/`1y`/`5y`/`permanent`).
+    fn cli_register_term(&mut self, name: String, as_public: String, term: String) -> String;
+
+    /// Renews a top-level `name` for `term` (`30d`, `1y`, `5y`, `permanent`). Anyone may pay to renew.
+    fn renew_name(&mut self, name: String, term: String) -> String;
+
+    /// Creates `<label>.<parent>` (`revocable`: `"true"` or `"false"`, `owner`: empty or `Public/…`/`Private/…`).
+    fn subname_create(&mut self, parent: String, label: String, owner: String, revocable: String) -> String;
+
+    /// Revokes a revocable subname `<label>.<parent>`.
+    fn subname_revoke(&mut self, parent: String, label: String) -> String;
+
+    /// Turns subname sales on/off on `parent` (`enabled`: `"true"`/`"false"`, `price`, `payout`: `Public/<id>`).
+    fn subname_set_sale(&mut self, parent: String, enabled: String, price: String, payout: String) -> String;
+
+    /// Buys permanent subname `<label>.<parent>` from a parent with subname sales enabled (commit-reveal).
+    fn subname_buy(&mut self, parent: String, label: String) -> String;
+
+    /// Lists top-level `name` for atomic resale (`price >= 40`, `pay_to`: `Public/<id>` or empty,
+    /// `expires_at`: duration like `7d` or empty, `public_name`: `"true"`/`"false"`).
+    fn list_name(&mut self, name: String, price: String, pay_to: String, expires_at: String, public_name: String) -> String;
+
+    /// Cancels an active resale listing on `name`.
+    fn cancel_listing(&mut self, name: String) -> String;
+
+    /// Atomically buys listed `name` (97.5% to seller `pay_to`, 2.5% treasury fee).
+    fn buy_name(&mut self, name: String) -> String;
+
+    /// Transfers `name` to `new_owner` (`Public/…` or `Private/…`) via its tied `lez_nft` v3 NFT.
+    fn transfer_via_nft(&mut self, name: String, new_owner: String) -> String;
+
+    /// Toggles public sites-directory listing (`discover`: `"on"` or `"off"`, optional `title`).
+    fn set_discover(&mut self, name: String, discover: String, title: String) -> String;
+
+    /// Lists verified sites from the on-chain sites directory (`page`: `""` for all pages or `"0"`, `"1"`, …).
+    fn sites_list(&mut self, page: String) -> String;
+
+    /// Lists verified active marketplace listings from all 16 `MarketBucket` PDAs.
+    fn market_listings(&mut self) -> String;
+
     /// Called once the module is wired to the host.
     fn on_context_ready(&mut self, _ctx: &RustModuleContext) {}
 }
@@ -1747,7 +1798,7 @@ fn installer_script() -> String {
 set -eu
 env > "$NAMES_INSTALL_DIR/../installer-env"
 printf '#!/bin/sh\necho "names 9.9.9-test"\n' > "$NAMES_INSTALL_DIR/names"
-printf '#!/bin/sh\necho "r0vm 3.0.5"\n' > "$NAMES_INSTALL_DIR/r0vm"
+printf '#!/bin/sh\necho "r0vm 3.1.0"\n' > "$NAMES_INSTALL_DIR/r0vm"
 chmod 755 "$NAMES_INSTALL_DIR/names" "$NAMES_INSTALL_DIR/r0vm"
 echo "Installed $NAMES_INSTALL_DIR/names"
 "#
@@ -1763,8 +1814,8 @@ fn install_dir() -> Option<std::path::PathBuf> {
 impl Default for Names {
     fn default() -> Self {
         let mut names = Self {
-            sequencer: DEFAULT_SEQUENCER.to_owned(),
-            program: registry::parse_account(DEFAULT_REGISTRY).ok(),
+            sequencer: profile::sequencer().to_owned(),
+            program: registry::parse_account(profile::registry()).ok(),
             derived: HashMap::new(),
             wallet_files: None,
             cli: None,
@@ -1833,7 +1884,7 @@ const WALLET_SDK_VERSION: &str = "1.0";
 /// `get_config` reports it so the Names app can refuse a module from another
 /// release (the app's own metadata asks for at least this at install, but an
 /// older module can still be the one loaded).
-const MODULE_VERSION: &str = "0.18.4";
+const MODULE_VERSION: &str = "0.19.0";
 
 /// How far this computer's clock may run ahead of the chain's before a registration's commitment
 /// is dropped as expired by it (`Commitment::expired_by_local_clock`).
@@ -2471,6 +2522,11 @@ struct Commitment {
     secret: [u8; 32],
     /// The chain time the commitment claimed.
     made: u64,
+    /// Whether this was a public `CommitPublic` (5-minute wait, 1-minute window) rather
+    /// than a legacy/private `Commit` (15-minute wait, 10-minute window).
+    public: bool,
+    /// Term index chosen for registration (`0`=30d, `1`=1y, `2`=5y, `3`=permanent).
+    term: u8,
     /// The `private_account` choice for the reveal.
     private_account: String,
     /// The private account `auto` made for this name, once made: reused by a
@@ -2493,6 +2549,8 @@ impl Commitment {
             "owner": registry::account_text(&self.owner),
             "secret": registry::hex(&self.secret),
             "made": self.made,
+            "public": self.public,
+            "term": self.term,
             "private_account": self.private_account,
             "auto_account": self.auto_account,
             "accounts_made": self.accounts_made,
@@ -2506,6 +2564,8 @@ impl Commitment {
             owner: registry::parse_account(value["owner"].as_str()?).ok()?,
             secret: registry::unhex(value["secret"].as_str()?).ok()?.try_into().ok()?,
             made: value["made"].as_u64()?,
+            public: value["public"].as_bool().unwrap_or(false),
+            term: value["term"].as_u64().and_then(|t| u8::try_from(t).ok()).unwrap_or(changes::REGISTER_TERM),
             private_account: value["private_account"].as_str().unwrap_or_default().to_owned(),
             auto_account: value["auto_account"].as_str().map(str::to_owned),
             accounts_made: value["accounts_made"].as_u64().map_or(0, |made| made.min(u64::from(u8::MAX)) as u8),
@@ -2514,15 +2574,20 @@ impl Commitment {
         })
     }
 
+    fn window_ms(&self) -> u64 {
+        if self.public { registry::PUBLIC_TIME_WINDOW_MS } else { registry::TIME_WINDOW_MS }
+    }
+
     /// When the reveal may be sent, in chain time.
     fn ready_at(&self) -> u64 {
-        self.made.saturating_add(registry::MIN_COMMIT_AGE_MS)
+        let wait = if self.public { registry::PUBLIC_MIN_COMMIT_AGE_MS } else { registry::MIN_COMMIT_AGE_MS };
+        self.made.saturating_add(wait)
     }
 
     /// Whether a reveal claiming `chain_now` can still land before the
     /// commitment expires.
     fn usable_at(&self, chain_now: u64) -> bool {
-        chain_now.saturating_add(registry::TIME_WINDOW_MS) < self.made.saturating_add(registry::MAX_COMMIT_AGE_MS)
+        chain_now.saturating_add(self.window_ms()) < self.made.saturating_add(registry::MAX_COMMIT_AGE_MS)
     }
 
     /// Whether the commitment is past use by this computer's clock `local`, which may run ahead of
@@ -2633,6 +2698,36 @@ fn saved_bridges(block: &Value) -> Vec<AccountId> {
     out
 }
 
+/// LEZ 0.4's saved settings without what Names 0.17-0.18 had built in for our own rc3 chain
+/// (its sequencer, registry and home zone on its channel): those were defaults, and Names 0.19
+/// runs on the profile's chain (the official LEZ testnet). Anything the person chose stays.
+/// `old_build`: the file was saved by a build before 0.19, whose bundled names tool in the module's
+/// folder (`LEZ04_TOOL_FILE`) is an rc3 one: it is dropped, so Names installs the 0.4.1 tool it
+/// ships over it (a CLI the person chose elsewhere stays, and is refused until it is a 0.4.1 one).
+fn without_old_lez04_defaults(block: &Value, old_build: bool) -> Value {
+    let mut block = block.clone();
+    let Some(map) = block.as_object_mut() else { return block };
+    if old_build && map.get("cli").and_then(Value::as_str).is_some_and(|cli| std::path::Path::new(cli).file_name().and_then(|f| f.to_str()) == Some(LEZ04_TOOL_FILE)) {
+        map.remove("cli");
+    }
+    if map.get("sequencer").and_then(Value::as_str).is_some_and(|rpc| OLD_LEZ04_SEQUENCERS.contains(&rpc.trim())) {
+        map.remove("sequencer");
+    }
+    if map.get("registry").and_then(Value::as_str) == Some(OLD_LEZ04_REGISTRY) {
+        map.remove("registry");
+    }
+    let old_zone = |zone: &Value| {
+        zone["channel"].as_str().is_some_and(|channel| channel.eq_ignore_ascii_case(OLD_LEZ04_CHANNEL))
+            || zone["sequencer"].as_str().is_some_and(|rpc| OLD_LEZ04_SEQUENCERS.contains(&rpc.trim()))
+    };
+    if map.get("zones").and_then(Value::as_array).is_some_and(|zones| zones.iter().any(old_zone)) {
+        map.remove("zones");
+        map.remove("zone");
+    }
+    // A custom network entered by hand on the old chain names that chain: it stays, as chosen.
+    block
+}
+
 impl Names {
     /// Applies a saved configuration on the names network it names (`names_network`):
     /// LEZ 0.3's settings are the flat fields, LEZ 0.4's are under `lez04`. A file an earlier
@@ -2648,11 +2743,11 @@ impl Names {
             }
             Net::Lez04 => {
                 self.net = Net::Lez04;
-                self.sequencer = LEZ04_SEQUENCER.to_owned();
-                self.program = registry::parse_account(LEZ04_REGISTRY).ok();
-                self.zones = zones::Zones::new(bare_home(LEZ04_SEQUENCER)).with_home_id(LEZ04_HOME_ID);
+                self.sequencer = lez04_sequencer().to_owned();
+                self.program = registry::parse_account(lez04_registry()).ok();
+                self.zones = zones::Zones::new(bare_home(lez04_sequencer())).with_home_id(LEZ04_HOME_ID);
                 let mut view = saved.clone();
-                let block = &saved["lez04"];
+                let block = &without_old_lez04_defaults(&saved["lez04"], saved[NET_DEFAULT_MARK] != NET_DEFAULT_SEEN);
                 for key in NET_KEYS {
                     view[key] = block[key].clone();
                 }
@@ -2669,7 +2764,7 @@ impl Names {
                 }
                 // The registry is LEZ 0.4's unless one was set there.
                 if block["registry"].as_str().is_none() {
-                    self.program = registry::parse_account(LEZ04_REGISTRY).ok();
+                    self.program = registry::parse_account(lez04_registry()).ok();
                 }
                 // Zones are LEZ 0.3's: LEZ 0.4 has its home only, known by its own id.
                 let home = self.zones.home().clone();
@@ -2840,7 +2935,7 @@ impl Names {
             "" => network::default_file_url(&wanted),
             given => given.to_owned(),
         };
-        let builtin = wanted == LEZ04_CHANNEL;
+        let builtin = wanted == lez04_channel();
         let file = match network::fetch(&file_url, deadline) {
             Ok(text) => Some(network::parse(&text, &wanted).map_err(|why| format!("{why}. Nothing was changed."))?),
             // Our own LEZ 0.4 needs no file: the built-in ids stand.
@@ -2863,7 +2958,7 @@ impl Names {
         let (registry_id, bridges) = match &file {
             Some(file) if !file.bridge_programs.is_empty() => (registry::account_text(&file.registry), file.bridge_programs.iter().map(registry::account_text).collect::<Vec<_>>()),
             Some(file) => (registry::account_text(&file.registry), builtin_bridges()),
-            None => (LEZ04_REGISTRY.to_owned(), builtin_bridges()),
+            None => (lez04_registry().to_owned(), builtin_bridges()),
         };
         let now_registry = self.program.as_ref().map(registry::account_text).unwrap_or_default();
         let now_bridges: Vec<String> = self.bridge_programs_now().iter().map(registry::account_text).collect();
@@ -2973,9 +3068,9 @@ impl Names {
         self.keep_bridge_tokens_before_change();
         let left_rpc = self.lez04_rpc();
         self.custom_last = self.custom.take();
-        self.sequencer = LEZ04_SEQUENCER.to_owned();
+        self.sequencer = lez04_sequencer().to_owned();
         self.zones = self.zones_now();
-        self.program = registry::parse_account(LEZ04_REGISTRY).ok();
+        self.program = registry::parse_account(lez04_registry()).ok();
         self.bridge_programs = Vec::new();
         self.forget_all_reads();
         self.token_info.clear();
@@ -3003,7 +3098,7 @@ impl Names {
         if let Some(url) = saved["sequencer"].as_str().filter(|url| is_http_url(url)) {
             self.sequencer = url.to_owned();
         }
-        if let Some(program) = saved["registry"].as_str().filter(|program| !RETIRED_REGISTRIES.contains(program)) {
+        if let Some(program) = saved["registry"].as_str().filter(|program| !profile::retired().any(|retired| retired == *program)) {
             self.program = registry::parse_account(program).ok().or(self.program);
         }
         // Paths are checked as set_* checks them, so one saved before those checks
@@ -3132,8 +3227,8 @@ impl Names {
         });
         config["custom_network"] = custom;
         config["custom_network_last"] = last;
-        config["lez04_chain"] = json!(LEZ04_CHANNEL);
-        config["lez04_default_rpc"] = json!(LEZ04_SEQUENCER);
+        config["lez04_chain"] = json!(lez04_channel());
+        config["lez04_default_rpc"] = json!(lez04_sequencer());
         // When a read last saw LEZ 0.4 reset (seconds), for a day: a file read, no network.
         config["network_reset_at"] = json!(config_dir().and_then(|dir| bridge_net::reset_seen(&dir, now())));
         // What the CLI said its version is, if it was asked already (cli_status asks): get_config
@@ -3539,7 +3634,7 @@ impl Names {
     }
 
     /// The chain LEZ 0.4's home must be, when it is known: the custom network's chain id, or
-    /// `LEZ04_CHANNEL` while home uses the built-in RPC. None on LEZ 0.3, and on LEZ 0.4 with
+    /// `lez04_channel()` while home uses the built-in RPC. None on LEZ 0.3, and on LEZ 0.4 with
     /// another RPC set by hand (a test chain on this computer), where home's channel is learned
     /// as on LEZ 0.3.
     fn expected_chain(&self) -> Option<String> {
@@ -3550,7 +3645,7 @@ impl Names {
             return Some(chain.to_owned());
         }
         let bare = |url: &str| url.trim().trim_end_matches('/').to_owned();
-        (bare(&self.zones.home().sequencer) == bare(LEZ04_SEQUENCER)).then(|| LEZ04_CHANNEL.to_owned())
+        (bare(&self.zones.home().sequencer) == bare(lez04_sequencer())).then(|| lez04_channel().to_owned())
     }
 
     /// Has zone `index` use the sequencer at `url`, and returns the zone's channel. The
@@ -3717,7 +3812,7 @@ impl Names {
                     "no names CLI for LEZ 0.4 is set: give the path of a LEZ 0.4 names CLI in App settings (none is published yet)",
                 )?;
                 let line = self.cli_line(&program)?;
-                if !line.contains(LEZ04_CLI_MARK) {
+                if !line.contains(&lez04_cli_mark()) {
                     return Err(format!(
                         "the names CLI set for LEZ 0.4 ({line}) is not a LEZ 0.4 one; give the path of a LEZ 0.4 names CLI in App settings. Nothing was sent."
                     ));
@@ -3769,7 +3864,7 @@ impl Names {
         }
         if let Some(set) = self.cli.clone() {
             match self.cli_line(std::path::Path::new(&set)) {
-                Ok(line) if line.contains(LEZ04_CLI_MARK) => {
+                Ok(line) if line.contains(&lez04_cli_mark()) => {
                     return Ok(json!({ "installed": true, "path": set, "version": line, "prover": false, "job": null }));
                 }
                 // Its version is still being read: said so (nothing done), never a download meanwhile.
@@ -3829,7 +3924,7 @@ impl Names {
         }
         std::fs::rename(&part, &ours).map_err(|error| format!("couldn't put the names tool in place: {error}"))?;
         let line = match cli::version(&ours) {
-            Ok(line) if line.contains(LEZ04_CLI_MARK) => line,
+            Ok(line) if line.contains(&lez04_cli_mark()) => line,
             Ok(line) => return Err(format!("the shipped tool says \"{line}\", not a LEZ 0.4 names tool")),
             Err(error) => return Err(error),
         };
@@ -3870,7 +3965,7 @@ impl Names {
         let probed = program.clone();
         let snap = self.served.read(&key, std::time::Duration::from_secs(24 * 3600), served::Lane::Free, move || {
             let line = probed.as_deref().and_then(|path| cli::version(path).ok());
-            let speaks_04 = line.as_deref().is_some_and(|line| line.contains(LEZ04_CLI_MARK));
+            let speaks_04 = line.as_deref().is_some_and(|line| line.contains(&lez04_cli_mark()));
             Ok(json!({
                 "outdated": probed.as_deref().is_some_and(|path| !cli::speaks_module(path)),
                 "cli_line": line,
@@ -3916,7 +4011,7 @@ impl Names {
             if sha != lez04_tool_sha() {
                 return Ok(Value::Null);
             }
-            Ok(cli::version(&checked).ok().filter(|line| line.contains(LEZ04_CLI_MARK)).map_or(Value::Null, Value::from))
+            Ok(cli::version(&checked).ok().filter(|line| line.contains(&lez04_cli_mark())).map_or(Value::Null, Value::from))
         });
         let line = match snap.value_or("the LEZ 0.4 names tool") {
             Ok(line) => line.as_str().map(str::to_owned),
@@ -4443,7 +4538,7 @@ impl Names {
     /// sequencer, the account's public key (LEZ 0.4, from the wallet's CLI when not given) and the
     /// deposit channel. For a plan (a module build) read on a thread of its own and kept 30 s,
     /// busy until it is back; for a send, on the spot, as before.
-    fn bridge_inputs(&self, account: &AccountId, given: Option<[u8; 32]>, plan: bool) -> Result<(deposit::Lez, Option<[u8; 32]>, String), String> {
+    fn bridge_inputs(&self, account: &AccountId, given: Option<[u8; 33]>, plan: bool) -> Result<(deposit::Lez, Option<[u8; 33]>, String), String> {
         let sequencer = self.sequencer.clone();
         let setup = self.cli_setup();
         if let Err(why) = &setup {
@@ -4474,7 +4569,7 @@ impl Names {
         };
         let lez = if value["v04"] == true { deposit::Lez::V04 } else { deposit::Lez::V03 };
         let key = match value["key"].as_str() {
-            Some(text) => Some(<[u8; 32]>::try_from(registry::unhex(text)?).map_err(|_| "the account's key isn't 32 bytes".to_owned())?),
+            Some(text) => Some(<[u8; 33]>::try_from(registry::unhex(text)?).map_err(|_| "the account's key isn't 33 bytes".to_owned())?),
             None => None,
         };
         let channel = value["channel"].as_str().ok_or("LEZ didn't say where deposits go")?.to_owned();
@@ -4660,8 +4755,8 @@ impl Names {
 
     /// One step of registering `name` for `owner`: commit, wait, reveal, or
     /// report that it is done. See [`NamesModule::register`].
-    fn register_step(&mut self, typed: &str, owner: &str, private_account: &str, may_commit: bool) -> Result<Value, String> {
-        let name = registry::parse_name(typed)?;
+    fn register_step(&mut self, typed: &str, owner: &str, private_account: &str, may_commit: bool, term: u8) -> Result<Value, String> {
+        let name = registry::parse_top_level_name(typed)?;
         self.names_here()?;
         let registry = self.registry()?;
         let owner = registry::parse_account(owner)?;
@@ -4684,6 +4779,7 @@ impl Names {
         // What `auto` already made for this name, kept if a new commitment
         // replaces this one, so it isn't left unused.
         let carried = saved.as_ref().and_then(|saved| saved.auto_account.clone());
+        let slot = registry::slot_id(&name, &derived.id);
         let status = |stage: &str, tx: Option<&str>, ready_at: Option<u64>| {
             json!({
                 "name": name,
@@ -4691,6 +4787,7 @@ impl Names {
                 "tx": tx,
                 "stage": stage,
                 "ready_at": ready_at,
+                "term": registry::term_label(term),
             })
         };
 
@@ -4698,7 +4795,7 @@ impl Names {
             .resolve(&name, &derived)
             .map_err(|why| format!("couldn't check whether {name} is already registered ({why}), so nothing was sent"))?;
         if let Some(record) = found {
-            if !record.is_held_by(&derived.id, &owner) {
+            if !record.is_held_by_name(&name, &derived, &owner) {
                 return Err(format!("{name}{} is already registered, so nothing was sent", registry::NAME_SUFFIX));
             }
             // An earlier reveal has landed.
@@ -4727,9 +4824,9 @@ impl Names {
             return Err(no_new("has a commitment still usable"));
         }
         if let Some(mut saved) = saved.filter(|saved| saved.usable_at(chain_now)) {
-            let promised = registry::commitment(&derived.id, &registry::owner_tag(&derived.id, &owner), &saved.secret);
+            let promised = registry::commitment(&slot, &registry::owner_tag(&slot, &owner), &saved.secret);
             let landed = registry.commitment_made(&promised)?.is_some();
-            if !landed && chain_now < saved.made.saturating_add(registry::TIME_WINDOW_MS) {
+            if !landed && chain_now < saved.made.saturating_add(saved.window_ms()) {
                 // Sent, and still able to land.
                 return Ok(status("committed", None, Some(saved.ready_at())));
             }
@@ -4737,7 +4834,7 @@ impl Names {
                 if chain_now < saved.ready_at() {
                     return Ok(status("committed", None, Some(saved.ready_at())));
                 }
-                if saved.revealed_at.is_some_and(|at| chain_now < at.saturating_add(registry::TIME_WINDOW_MS)) {
+                if saved.revealed_at.is_some_and(|at| chain_now < at.saturating_add(saved.window_ms())) {
                     // A reveal is on its way and may still land.
                     return Ok(status("revealed", saved.revealed.as_deref(), Some(saved.ready_at())));
                 }
@@ -4776,7 +4873,7 @@ impl Names {
                 } else {
                     Some(wallet::private_keys(&self.cli_setup()?, &choice)?)
                 };
-                let change = match registry.reveal(&name, &derived, &owner, &saved.secret, keys) {
+                let change = match registry.reveal(&name, &derived, &owner, &saved.secret, saved.term, keys) {
                     Ok(change) => change,
                     Err(why) => {
                         self.log_activity(json!({
@@ -4831,7 +4928,7 @@ impl Names {
                 commitments.put(&registry.program, &name, &saved);
                 commitments.save();
                 self.remember(&registry.program, &name);
-                return Ok(merged(sent, &json!({ "stage": "revealed", "ready_at": saved.ready_at() })));
+                return Ok(merged(sent, &json!({ "stage": "revealed", "ready_at": saved.ready_at(), "term": registry::term_label(saved.term) })));
             }
             // The commitment never landed: make a new one (only when the person asked).
             if !may_commit {
@@ -4840,7 +4937,7 @@ impl Names {
         }
 
         let secret: [u8; 32] = registry::fresh_bytes()?;
-        let (change, made) = registry.commit(&name, &derived, &owner, &secret)?;
+        let (change, made) = registry.commit(&name, &derived, &owner, &secret, term)?;
         let reveal_fee_max = self.cli_setup().ok().map_or(0, |setup| self.reveal_max_fee(&setup));
         let sent = self.send_with_reserve(&registry, &held, &name, &change, Some(reveal_fee_max))?;
         self.log_activity(json!({
@@ -4856,6 +4953,8 @@ impl Names {
             owner,
             secret,
             made,
+            public: true,
+            term,
             private_account: private_account.trim().to_owned(),
             // The account `auto` made carries over; the attempt count starts again.
             auto_account: carried,
@@ -4866,7 +4965,7 @@ impl Names {
         commitments.put(&registry.program, &name, &saved);
         commitments.save();
         self.remember(&registry.program, &name);
-        Ok(merged(sent, &json!({ "stage": "committed", "ready_at": saved.ready_at() })))
+        Ok(merged(sent, &json!({ "stage": "committed", "ready_at": saved.ready_at(), "term": registry::term_label(term) })))
     }
 
     /// The names remembered for this registry (`mine`'s list: registrations made through the
@@ -4935,7 +5034,7 @@ impl Names {
         let record = record?;
         let accounts = cli::wallet_accounts(&self.names_setup().ok()?, start.deadline).ok()?;
         accounts.into_iter().find(|account| {
-            account.split_once('/').and_then(|(_, id)| registry::parse_account(id).ok()).is_some_and(|id| registry::owner_tag(&derived.id, &id) == record.owner)
+            account.split_once('/').and_then(|(_, id)| registry::parse_account(id).ok()).is_some_and(|id| record.is_held_by_name(&name, &derived, &id))
         })
     }
 
@@ -4949,7 +5048,7 @@ impl Names {
         let record = registry::Registry::by(&self.home_sequencer(), program, start.deadline).record(name, &derived).map_err(|why| start_refused(&why))?;
         start.record_read = Some(name.to_owned());
         match record {
-            Some(record) if record.owner == registry::owner_tag(&derived.id, &account) => {
+            Some(record) if record.is_held_by_name(name, &derived, &account) => {
                 Err(format!("{} already holds {name}, so nothing was sent", registry::account_text(&account)))
             }
             // A name nobody registered has nothing to hand over: refused before any job
@@ -4988,9 +5087,9 @@ impl Names {
         }
         // Every registry this module knows, whichever is configured now
         // (not-a-sink-forgets-default-registry-after-set-registry).
-        let known_registry = [DEFAULT_REGISTRY, LEZ04_REGISTRY]
+        let known_registry = [DEFAULT_REGISTRY, lez04_registry()]
             .into_iter()
-            .chain(RETIRED_REGISTRIES)
+            .chain(retired_registries())
             .any(|program| registry::parse_account(program).is_ok_and(|program| program == *id));
         if known_registry || Some(*id) == self.program || Some(*id) == self.token_program {
             return Err(format!("that is a program's account, which can't {what}"));
@@ -5496,7 +5595,7 @@ fn mine_read(setup: &cli::Setup, registry: &Registry, remembered: &[String], rev
     for ((name, resolved), derived) in remembered.iter().zip(resolved).zip(&derived) {
         let Some(resolved) = resolved else { continue };
         found.push(name.clone());
-        if let Some(holder) = held.iter().find(|account| resolved.is_held_by(&derived.id, account)) {
+        if let Some(holder) = held.iter().find(|account| resolved.is_held_by_name(name, derived, account)) {
             names.push(json!({
                 "name": name,
                 "display": format!("{name}{}", registry::NAME_SUFFIX),
@@ -5518,7 +5617,7 @@ fn mine_read(setup: &cli::Setup, registry: &Registry, remembered: &[String], rev
         .iter()
         .filter(|(name, owner)| {
             let derived = derived_of(name);
-            registry.resolve(name, &derived).ok().flatten().is_some_and(|record| record.is_held_by(&derived.id, owner))
+            registry.resolve(name, &derived).ok().flatten().is_some_and(|record| record.is_held_by_name(name, &derived, owner))
         })
         .map(|(name, _)| name.clone())
         .collect();
@@ -5530,8 +5629,11 @@ fn resolve_answer(registry: &Registry, name: &str, derived: &Derived) -> Result<
     let Some(resolved) = registry.resolve(name, derived)? else {
         return Ok(Value::Null);
     };
-    let mut value = resolved.to_json();
-    value["deposit"] = Value::from(registry.deposit(&derived.id)?.to_string());
+    let settings = registry.settings().ok().flatten();
+    let mut value = resolved.to_json_with(settings.as_ref(), registry::local_now());
+    let slot = registry::slot_id(name, &derived.id);
+    let deposit = if registry::split_subname(name).is_some() { 0 } else { registry.deposit(&slot)? };
+    value["deposit"] = Value::from(deposit.to_string());
     Ok(value)
 }
 
@@ -5578,8 +5680,8 @@ fn reverse_answer(registry: &Registry, account: &AccountId, remembered: &[String
 /// match). A name past its grace period counts for nothing.
 fn held_name_for(account: &AccountId, held: &[(String, registry::NameId, Option<registry::Resolved>)], own: bool, now: u64) -> Option<String> {
     held.iter()
-        .find(|(_, id, record)| {
-            record.as_ref().is_some_and(|record| !record.gone(now) && (record.profile.account == Some(*account) || (own && record.is_held_by(id, account))))
+        .find(|(name, id, record)| {
+            record.as_ref().is_some_and(|record| !record.gone(now) && (record.profile.account == Some(*account) || (own && (record.is_held_by(&registry::slot_id(name, id), account) || (record.version < 7 && record.is_held_by(id, account))))))
         })
         .map(|(name, _, _)| name.clone())
 }
@@ -5649,10 +5751,12 @@ fn derived_kept(name: &str) -> Derived {
 
 /// What registering a name of `tier` takes under `settings`, for `deposit`.
 fn deposit_json(name: &str, tier: u8, settings: Option<&Settings>, now: u64) -> Value {
+    let price_tier = registry::price_tier_for_len(name.len());
     let mut value = json!({
         "name": name,
         "display": format!("{name}{}", registry::NAME_SUFFIX),
         "tier": changes::tier_text(tier),
+        "price_tier": price_tier,
         "mode": Settings::mode_text(settings),
         "claims_until": settings.filter(|settings| settings.claims_open(now)).map(|settings| settings.claims_until),
     });
@@ -5665,9 +5769,25 @@ fn deposit_json(name: &str, tier: u8, settings: Option<&Settings>, now: u64) -> 
     };
     value["deposit"] = deposit;
     if let Some(settings) = settings.filter(|settings| !settings.deposit_mode()) {
-        value["fee"] = Value::from(settings.prices[usize::from(changes::REGISTER_TERM)].to_string());
+        value["fee"] = Value::from(settings.price_for(price_tier, changes::REGISTER_TERM).to_string());
+        value["prices"] = json!({
+            "30d": settings.price_for(price_tier, registry::TERM_30D).to_string(),
+            "1y": settings.price_for(price_tier, registry::TERM_1Y).to_string(),
+            "5y": settings.price_for(price_tier, registry::TERM_5Y).to_string(),
+            "permanent": settings.price_for(price_tier, registry::TERM_PERMANENT).to_string(),
+        });
+        value["premium_start"] = Value::from(settings.premium_start.to_string());
     }
     value
+}
+
+fn tier_prices_json(row: &[u128; registry::TERMS]) -> Value {
+    json!({
+        "30d": row[0].to_string(),
+        "1y": row[1].to_string(),
+        "5y": row[2].to_string(),
+        "permanent": row[3].to_string(),
+    })
 }
 
 fn settings_json(settings: &Settings, now: u64) -> Value {
@@ -5679,11 +5799,15 @@ fn settings_json(settings: &Settings, now: u64) -> Value {
         },
         "admin": registry::account_text(&settings.admin),
         "treasury": registry::account_text(&settings.treasury),
-        "prices": {
-            "30d": settings.prices[0].to_string(),
-            "1y": settings.prices[1].to_string(),
-            "5y": settings.prices[2].to_string(),
+        "prices": tier_prices_json(&settings.prices[usize::from(registry::PRICE_TIER_8_PLUS)]),
+        "tiers": {
+            "5": tier_prices_json(&settings.prices[usize::from(registry::PRICE_TIER_5)]),
+            "6-7": tier_prices_json(&settings.prices[usize::from(registry::PRICE_TIER_6_7)]),
+            "8+": tier_prices_json(&settings.prices[usize::from(registry::PRICE_TIER_8_PLUS)]),
         },
+        "premium_start": settings.premium_start.to_string(),
+        "nft_program": (settings.nft_program != [0; 32]).then(|| registry::account_text(&settings.nft_program)),
+        "sale_fee_bps": registry::SALE_FEE_BPS,
         "claims_until": settings.claims_open(now).then_some(settings.claims_until),
         // Names this short are locked (placed by the registry's admin), with the reserved list.
         "locked_up_to": shortlist::LOCKED_UP_TO,
@@ -5719,7 +5843,7 @@ fn rejected_settings(saved: &Value) -> HashMap<String, Value> {
         }
     };
     keep("sequencer", saved["sequencer"].as_str().is_some_and(is_http_url));
-    keep("registry", saved["registry"].as_str().is_some_and(|program| !RETIRED_REGISTRIES.contains(&program) && registry::parse_account(program).is_ok()));
+    keep("registry", saved["registry"].as_str().is_some_and(|program| !retired_registries().contains(&program) && registry::parse_account(program).is_ok()));
     keep("cli", saved["cli"].as_str().is_some_and(|path| !path.is_empty() && cli::is_executable(std::path::Path::new(path)) && own(path, false, true)));
     keep("cli_wallet", saved["cli_wallet"].as_str().is_some_and(|dir| !dir.is_empty() && own(dir, true, false)));
     let files_ok = matches!((saved["wallet_config"].as_str(), saved["wallet_storage"].as_str()), (Some(config), Some(storage)) if own(config, false, false) && own(storage, false, false));
@@ -5730,16 +5854,6 @@ fn rejected_settings(saved: &Value) -> HashMap<String, Value> {
     out
 }
 
-/// One name's tier answer: its value, a plain error sentence when the read failed, or null
-/// only while the first read is still under way. A failed read must not look like "waiting":
-/// the app retries null for ever but shows the error line instead.
-fn deed_tier_answer(snap: &served::Snap) -> Value {
-    match (&snap.value, &snap.error) {
-        (Some(value), _) => value.clone(),
-        (None, Some(why)) if !snap.updating => json!({ "error": why }),
-        _ => Value::Null,
-    }
-}
 
 /// A failed tier read is kept by `served.read` for `every` (a day here). Clear just this key
 /// before the next read so a fresh call retries once the cause is gone. `forget` takes a prefix
@@ -5995,7 +6109,7 @@ impl NamesModule for Names {
                 let derived = known.unwrap_or_else(|| derived_kept(&checked));
                 let held = wallet::accounts(&setup)?.public;
                 let found = Registry::new(&sequencer, program).resolve(&checked, &derived)?;
-                Ok(Value::Bool(found.is_some_and(|resolved| held.iter().any(|account| resolved.is_held_by(&derived.id, account)))))
+                Ok(Value::Bool(found.is_some_and(|resolved| held.iter().any(|account| resolved.is_held_by_name(&checked, &derived, account)))))
             });
             let held = match snap.value_or("whether your wallet holds it") {
                 Ok(held) => *held == true,
@@ -6047,7 +6161,7 @@ impl NamesModule for Names {
         }
         // The proof a registration carries comes from the names CLI, which holds the list.
         shortlist::use_cli(self.names_setup().ok());
-        reply(self.register_step(&name, &owner, &private_account, true))
+        reply(self.register_step(&name, &owner, &private_account, true, changes::REGISTER_TERM))
     }
 
     fn reveal_name(&mut self, name: String, owner: String, private_account: String) -> String {
@@ -6055,7 +6169,7 @@ impl NamesModule for Names {
             return reply(Err(refused));
         }
         shortlist::use_cli(self.names_setup().ok());
-        reply(self.register_step(&name, &owner, &private_account, false))
+        reply(self.register_step(&name, &owner, &private_account, false, changes::REGISTER_TERM))
     }
 
     fn receive_privately(&mut self, name: String, private_account: String) -> String {
@@ -6260,50 +6374,6 @@ impl NamesModule for Names {
         })())
     }
 
-    fn deed_tiers(&mut self, names_json: String) -> String {
-        if let Err(refused) = only_the_names_app() {
-            return reply(Err(refused));
-        }
-        // The tier comes from the names CLI's list of locked names, as for a registration.
-        shortlist::use_cli(self.names_setup().ok());
-        reply((|| {
-            let asked: Vec<String> = serde_json::from_str(&names_json).map_err(|_| "give the names as a JSON list".to_owned())?;
-            let mut out = Map::new();
-            for typed in asked.into_iter().take(64) {
-                let Ok(name) = registry::parse_name(&typed) else { continue };
-                if !(5..=32).contains(&name.chars().count()) {
-                    out.insert(name, Value::Bool(false));
-                    continue;
-                }
-                // The tier never changes: read once a day at most, on a thread of its own.
-                let asked_name = name.clone();
-                let key = format!("deed-tier:{name}");
-                retry_failed_tier(&self.served, &key);
-                let snap = self.served.read(&key, std::time::Duration::from_secs(24 * 3600), served::Lane::Cli, move || {
-                    let id = registry::derive(&asked_name).id;
-                    shortlist::length_proof(&id).map(|(_, tier)| Value::Bool(tier == shortlist::TIER_NORMAL))
-                });
-                out.insert(name, deed_tier_answer(&snap));
-            }
-            Ok(Value::Object(out))
-        })())
-    }
-
-    fn deed_claim(&mut self, name: String) -> String {
-        if let Err(refused) = only_the_names_app() {
-            return reply(Err(refused));
-        }
-        if self.net != Net::Lez04 {
-            return reply(Err("name NFTs are on LEZ 0.4; switch to it in Settings → Network. Nothing was done.".to_owned()));
-        }
-        let typed = registry::normalize_name(&name);
-        let mut start = Start::new(&self.home_sequencer());
-        let out = self.cli_job_by(&name, "deed_claim", &mut start, |_, name, _| Ok((cli::deed_claim_args(name), None, Value::Null)));
-        self.log_started(&out, json!({ "kind": "deed_claim", "chain": "lez", "name": typed }));
-        // The name's record changes (it gains its deed): read it afresh.
-        self.forget_reads(&name);
-        out
-    }
 
     fn network_custom(&mut self, rpc: String, chain_id: String, file_url: String, apply: bool) -> String {
         if let Err(refused) = only_the_names_app() {
@@ -8270,7 +8340,7 @@ impl NamesModule for Names {
                 plan["split_fee_allowance"] = json!(SPLIT_FEE_ALLOWANCE.to_string());
             }
             if !send {
-                let deposit = chain_fee::Shape::Deposit { channel: channel.clone(), metadata: registry::hex(&account).len() / 2 };
+                let deposit = chain_fee::Shape::Deposit { channel: channel.clone(), metadata: metadata.len() };
                 match &note {
                     Some(note) => chain_fee_about(&mut plan, "fee_about", &deposit, &from, Some(note))?,
                     None => plan["fee_about"] = Value::Null,
@@ -9280,6 +9350,268 @@ impl NamesModule for Names {
         }
         reply(self.inscription_approved(request_id.trim(), &from_key))
     }
+
+    // ── LEZ 0.4 LNS Registry v8 ─────────────────────────────────────────
+
+    fn quote_registration(&mut self, name: String, term: String) -> String {
+        reply((|| {
+            let name = registry::parse_top_level_name(&name)?;
+            let term_idx = registry::parse_term(&term)?;
+            let registry = self.registry()?;
+            let derived = self.derived(&name);
+            let tier = shortlist::tier_of_name(&name);
+            let price_tier = registry::price_tier_for_len(name.len());
+            let settings = registry.settings()?;
+            let now = registry.now().unwrap_or_else(|_| registry::local_now());
+            let existing = registry.record(&name, &derived)?;
+            let in_grace = existing.as_ref().is_some_and(|r| r.in_grace(now));
+            let grace_ends = existing.as_ref().and_then(registry::Resolved::grace_ends);
+            let (premium, premium_ends) = match (&existing, &settings) {
+                (Some(old), Some(s)) if !s.deposit_mode() => {
+                    let p = old.rerelease_elapsed(now).map_or(0, |el| registry::rerelease_premium(s.premium_start, el));
+                    let ends = old.grace_ends().map(|g| g.saturating_add(registry::PREMIUM_DURATION_MS));
+                    (p, if p > 0 { ends } else { None })
+                }
+                _ => (0, None),
+            };
+            let deposit = match &settings {
+                _ if tier == shortlist::TIER_LOCKED => None,
+                Some(s) if s.deposit_mode() => Some(s.deposits[usize::from(tier == shortlist::TIER_THREE)]),
+                _ => Some(0),
+            };
+            let base_price = match &settings {
+                Some(s) if !s.deposit_mode() => s.price_for(price_tier, term_idx),
+                _ => 0,
+            };
+            let total_price = match &settings {
+                Some(s) if s.deposit_mode() => deposit.unwrap_or(0),
+                Some(_) => base_price.saturating_add(premium),
+                None => 0,
+            };
+            let prices = match &settings {
+                Some(s) if !s.deposit_mode() => tier_prices_json(&s.prices[usize::from(price_tier)]),
+                _ => json!({ "30d": "0", "1y": "0", "5y": "0", "permanent": "0" }),
+            };
+            Ok(json!({
+                "name": name,
+                "display": format!("{name}{}", registry::NAME_SUFFIX),
+                "tier": changes::tier_text(tier),
+                "price_tier": price_tier,
+                "term": registry::term_label(term_idx),
+                "mode": Settings::mode_text(settings.as_ref()),
+                "deposit": deposit.map(|d| d.to_string()),
+                "base_price": base_price.to_string(),
+                "rerelease_premium": premium.to_string(),
+                "total_price": total_price.to_string(),
+                "in_grace": in_grace,
+                "grace_ends": grace_ends,
+                "premium_ends": premium_ends,
+                "claims_until": settings.as_ref().filter(|s| s.claims_open(now)).map(|s| s.claims_until),
+                "prices": prices,
+            }))
+        })())
+    }
+
+    fn register_with_term(&mut self, name: String, owner: String, private_account: String, term: String) -> String {
+        if let Err(refused) = only_the_names_app() {
+            return reply(Err(refused));
+        }
+        let term_idx = match registry::parse_term(&term) {
+            Ok(t) => t,
+            Err(error) => return reply(Err(error)),
+        };
+        shortlist::use_cli(self.names_setup().ok());
+        reply(self.register_step(&name, &owner, &private_account, true, term_idx))
+    }
+
+    fn cli_register_term(&mut self, name: String, as_public: String, term: String) -> String {
+        if let Err(refused) = only_the_names_app() {
+            return reply(Err(refused));
+        }
+        let public = matches!(as_public.trim().to_ascii_lowercase().as_str(), "true" | "1" | "yes" | "public");
+        let command = match cli::register_args_with_term(&name, public, &term) {
+            Ok(command) => command,
+            Err(error) => return reply(Err(error)),
+        };
+        self.cli_job(&name, "register", |_, _, _| Ok((command, None, Value::Null)))
+    }
+
+    fn renew_name(&mut self, name: String, term: String) -> String {
+        if let Err(refused) = only_the_names_app() {
+            return reply(Err(refused));
+        }
+        let command = match cli::renew_args(&name, &term) {
+            Ok(command) => command,
+            Err(error) => return reply(Err(error)),
+        };
+        self.forget_reads(&name);
+        let out = self.cli_job(&name, "renew", |_, _, _| Ok((command, None, Value::Null)));
+        self.log_started(&out, json!({ "kind": "renew", "chain": "lez", "name": registry::normalize_name(&name), "term": term.trim() }));
+        out
+    }
+
+    fn subname_create(&mut self, parent: String, label: String, owner: String, revocable: String) -> String {
+        if let Err(refused) = only_the_names_app() {
+            return reply(Err(refused));
+        }
+        let is_revocable = !matches!(revocable.trim().to_ascii_lowercase().as_str(), "false" | "0" | "no" | "permanent");
+        let command = match cli::subname_create_args(&parent, &label, &owner, is_revocable) {
+            Ok(command) => command,
+            Err(error) => return reply(Err(error)),
+        };
+        let full = command.last().cloned().unwrap_or_default();
+        self.forget_reads(&full);
+        let out = self.cli_job(&full, "subname_create", |_, _, _| Ok((command, None, Value::Null)));
+        self.log_started(&out, json!({ "kind": "subname_create", "chain": "lez", "name": full, "revocable": is_revocable }));
+        self.forget_mine();
+        out
+    }
+
+    fn subname_revoke(&mut self, parent: String, label: String) -> String {
+        if let Err(refused) = only_the_names_app() {
+            return reply(Err(refused));
+        }
+        let command = match cli::subname_revoke_args(&parent, &label) {
+            Ok(command) => command,
+            Err(error) => return reply(Err(error)),
+        };
+        let full = command.last().cloned().unwrap_or_default();
+        self.forget_reads(&full);
+        let out = self.cli_job(&full, "subname_revoke", |_, _, _| Ok((command, None, Value::Null)));
+        self.log_started(&out, json!({ "kind": "subname_revoke", "chain": "lez", "name": full }));
+        self.forget_mine();
+        out
+    }
+
+    fn subname_set_sale(&mut self, parent: String, enabled: String, price: String, payout: String) -> String {
+        if let Err(refused) = only_the_names_app() {
+            return reply(Err(refused));
+        }
+        let on = matches!(enabled.trim().to_ascii_lowercase().as_str(), "true" | "1" | "yes" | "on");
+        let command = match cli::subname_sale_args(&parent, on, &price, &payout) {
+            Ok(command) => command,
+            Err(error) => return reply(Err(error)),
+        };
+        self.forget_reads(&parent);
+        let out = self.cli_job(&parent, "subname_sale", |_, _, _| Ok((command, None, Value::Null)));
+        self.log_started(&out, json!({ "kind": "subname_sale", "chain": "lez", "name": registry::normalize_name(&parent), "enabled": on }));
+        out
+    }
+
+    fn subname_buy(&mut self, parent: String, label: String) -> String {
+        if let Err(refused) = only_the_names_app() {
+            return reply(Err(refused));
+        }
+        let command = match cli::subname_buy_args(&parent, &label) {
+            Ok(command) => command,
+            Err(error) => return reply(Err(error)),
+        };
+        let full = command.last().cloned().unwrap_or_default();
+        self.forget_reads(&full);
+        let out = self.cli_job(&full, "subname_buy", |_, _, _| Ok((command, None, Value::Null)));
+        self.log_started(&out, json!({ "kind": "subname_buy", "chain": "lez", "name": full }));
+        self.forget_mine();
+        out
+    }
+
+    fn list_name(&mut self, name: String, price: String, pay_to: String, expires_at: String, public_name: String) -> String {
+        if let Err(refused) = only_the_names_app() {
+            return reply(Err(refused));
+        }
+        let show_name = matches!(public_name.trim().to_ascii_lowercase().as_str(), "true" | "1" | "yes" | "on");
+        let command = match cli::list_args(&name, &price, &pay_to, &expires_at, show_name) {
+            Ok(command) => command,
+            Err(error) => return reply(Err(error)),
+        };
+        self.forget_reads(&name);
+        let out = self.cli_job(&name, "list", |_, _, _| Ok((command, None, Value::Null)));
+        self.log_started(&out, json!({ "kind": "list", "chain": "lez", "name": registry::normalize_name(&name), "amount": cli::amount_text(&price).ok() }));
+        out
+    }
+
+    fn cancel_listing(&mut self, name: String) -> String {
+        if let Err(refused) = only_the_names_app() {
+            return reply(Err(refused));
+        }
+        let command = match cli::cancel_args(&name) {
+            Ok(command) => command,
+            Err(error) => return reply(Err(error)),
+        };
+        self.forget_reads(&name);
+        let out = self.cli_job(&name, "cancel", |_, _, _| Ok((command, None, Value::Null)));
+        self.log_started(&out, json!({ "kind": "cancel", "chain": "lez", "name": registry::normalize_name(&name) }));
+        out
+    }
+
+    fn buy_name(&mut self, name: String) -> String {
+        if let Err(refused) = only_the_names_app() {
+            return reply(Err(refused));
+        }
+        let command = match cli::buy_args(&name) {
+            Ok(command) => command,
+            Err(error) => return reply(Err(error)),
+        };
+        self.forget_reads(&name);
+        let out = self.cli_job(&name, "buy", |_, _, _| Ok((command, None, Value::Null)));
+        self.log_started(&out, json!({ "kind": "buy", "chain": "lez", "name": registry::normalize_name(&name) }));
+        self.forget_mine();
+        out
+    }
+
+    fn transfer_via_nft(&mut self, name: String, new_owner: String) -> String {
+        if let Err(refused) = only_the_names_app() {
+            return reply(Err(refused));
+        }
+        let command = match cli::transfer_via_nft_args(&name, &new_owner) {
+            Ok(command) => command,
+            Err(error) => return reply(Err(error)),
+        };
+        let to = command[4].clone();
+        let bare = command[3].clone();
+        let mut start = Start::new(&self.home_sequencer());
+        if let Err(refused) = self.may_hold(&to, &mut start) {
+            return reply(Err(refused));
+        }
+        if let Err(refused) = self.not_held_by(&bare, &to, &mut start) {
+            return reply(Err(refused));
+        }
+        self.forget_reads(&name);
+        let out = self.cli_job_by(&name, "transfer_via_nft", &mut start, |_, _, _| Ok((command, None, Value::Null)));
+        self.log_started(&out, json!({ "kind": "transfer_via_nft", "chain": "lez", "name": bare, "to": to }));
+        self.forget_mine();
+        out
+    }
+
+    fn set_discover(&mut self, name: String, discover: String, title: String) -> String {
+        if let Err(refused) = only_the_names_app() {
+            return reply(Err(refused));
+        }
+        let off = matches!(discover.trim().to_ascii_lowercase().as_str(), "off" | "false" | "0" | "no");
+        let command = match cli::set_discover_args(&name, off, &title) {
+            Ok(command) => command,
+            Err(error) => return reply(Err(error)),
+        };
+        self.forget_reads(&name);
+        let out = self.cli_job(&name, "set_discover", |_, _, _| Ok((command, None, Value::Null)));
+        self.log_started(&out, json!({ "kind": "set_discover", "chain": "lez", "name": registry::normalize_name(&name), "discover_off": off }));
+        out
+    }
+
+    fn sites_list(&mut self, page: String) -> String {
+        reply((|| {
+            let page = page.trim();
+            let filter = if page.is_empty() {
+                None
+            } else {
+                Some(page.parse::<u16>().map_err(|_| "page must be a whole number (0, 1, ...)".to_owned())?)
+            };
+            self.registry()?.site_directory(filter)
+        })())
+    }
+
+    fn market_listings(&mut self) -> String {
+        reply((|| Ok(Value::from(self.registry()?.market_listings()?)))())
+    }
 }
 
 // ── Wallet Provider SDK: the parts behind the methods ───────────────────
@@ -9735,7 +10067,7 @@ impl Names {
         if message.is_empty() {
             return Err(call("this request has nothing to send".to_owned()));
         }
-        let mut mentions = vec![Mention { account: signer, program, seed: None, signs: true }];
+        let mut mentions = vec![Mention { account: signer, program, seed: None, pda_program: None, signs: true }];
         let mut reads_clock = false;
         for reached in provider::stored_reached(request).map_err(call)? {
             let account = if reached.account == provider::SIGNER { signer } else { registry::parse_account(&reached.account).map_err(call)? };
@@ -9755,6 +10087,7 @@ impl Names {
                 account,
                 program: reached.program(&program),
                 seed: reached.seed,
+                pda_program: None,
                 signs: !reached.reads && account == signer && reached.seed.is_none(),
             });
         }
@@ -10470,8 +10803,8 @@ impl Names {
             }
         };
         add(Some(DEFAULT_REGISTRY.to_owned()), "names_registry");
-        add(Some(LEZ04_REGISTRY.to_owned()), "names_registry");
-        for retired in RETIRED_REGISTRIES {
+        add(Some(lez04_registry().to_owned()), "names_registry");
+        for retired in retired_registries() {
             add(Some(retired.to_owned()), "names_registry");
         }
         add(self.program.as_ref().map(registry::account_text), "names_registry");
@@ -12027,7 +12360,7 @@ mod tests {
     /// A module with the built-in defaults, ignoring any saved configuration.
     fn fresh() -> Names {
         Names {
-            sequencer: DEFAULT_SEQUENCER.to_owned(),
+            sequencer: profile::sequencer().to_owned(),
             program: None,
             derived: HashMap::new(),
             wallet_files: None,
@@ -12082,10 +12415,10 @@ mod tests {
 
     #[test]
     fn the_default_registry_is_v5_and_a_retired_one_is_not_kept() {
-        let v5 = registry::parse_account(DEFAULT_REGISTRY).expect("an account");
+        let v5 = registry::parse_account(profile::registry()).expect("an account");
         let mut names = fresh();
         names.program = Some(v5);
-        names.apply_saved(&json!({ "registry": RETIRED_REGISTRIES[0], "sequencer": "http://127.0.0.1:3040" }));
+        names.apply_saved(&json!({ "registry": profile::retired().next().unwrap(), "sequencer": "http://127.0.0.1:3040" }));
         assert_eq!(names.program, Some(v5));
         assert_eq!(names.sequencer, "http://127.0.0.1:3040");
         let other = registry::account_text(&[7; 32]);
@@ -12097,10 +12430,11 @@ mod tests {
     fn a_bad_name_is_refused_before_any_network_call() {
         let mut names = fresh();
         names.program = Some([7; 32]);
-        let answer = parsed(&names.resolve("jef.eth".into()));
+        let answer = parsed(&names.resolve("a.b.c".into()));
         assert_eq!(answer["success"], false);
         assert_eq!(names.normalize("Jef.LEZ".into()), "jef");
-        assert_eq!(names.normalize("jef.eth".into()), "");
+        assert_eq!(names.normalize("Blog.Jef".into()), "blog.jef");
+        assert_eq!(names.normalize("a.b.c".into()), "");
     }
 
     /// MF-2: the reveal driver's call can only finish a registration whose commitment is kept on
@@ -12158,7 +12492,7 @@ mod tests {
         let mut names = fresh();
         names.program = Some([7; 32]);
         for answer in [
-            names.register_name("jef.eth".into(), "x".into(), String::new()),
+            names.register_name("a.b.c".into(), "x".into(), String::new()),
             names.release("-jef".into()),
             names.set_primary("x".into(), "not a name".into()),
             names.receive_privately("j f".into(), "auto".into()),
@@ -12194,12 +12528,14 @@ mod tests {
         let deposits = Settings {
             admin: [1; 32],
             treasury: [2; 32],
-            prices: [10, 20, 30],
+            prices: [[10, 20, 30, 400]; registry::PRICE_TIERS],
             mode: registry::MODE_DEPOSIT,
             deposits: [100, 2_000],
             claims_root: [7; 32],
             claims_until: 50,
             claims_program: [8; 32],
+            premium_start: 0,
+            nft_program: [0; 32],
         };
         let normal = deposit_json("logos", shortlist::TIER_NORMAL, Some(&deposits), 49);
         assert_eq!(normal["claims_until"], 50, "while claims are open");
@@ -12256,6 +12592,8 @@ mod tests {
             owner: [1; 32],
             secret: [5; 32],
             made: 1_000_000,
+            public: true,
+            term: changes::REGISTER_TERM,
             private_account: "auto".into(),
             auto_account: None,
             accounts_made: 0,
@@ -12263,15 +12601,18 @@ mod tests {
             revealed_at: Some(2_000_000),
         };
         assert_eq!(Commitment::from_json(&saved.to_json()), Some(saved.clone()));
-        assert_eq!(saved.ready_at(), 1_000_000 + 15 * 60 * 1000);
-        assert!(saved.usable_at(1_000_000 + registry::MAX_COMMIT_AGE_MS - registry::TIME_WINDOW_MS - 1));
-        assert!(!saved.usable_at(1_000_000 + registry::MAX_COMMIT_AGE_MS - registry::TIME_WINDOW_MS));
-        // Deep review B7: this computer's clock a few hours (up to a day) ahead of the chain's
-        // never drops it; only one past use by more than a day does.
-        let last = 1_000_000 + registry::MAX_COMMIT_AGE_MS - registry::TIME_WINDOW_MS;
-        assert!(!saved.expired_by_local_clock(last + 20 * 60 * 60 * 1000));
-        assert!(!saved.expired_by_local_clock(last + LOCAL_CLOCK_SLACK_MS - 1));
-        assert!(saved.expired_by_local_clock(last + LOCAL_CLOCK_SLACK_MS));
+        assert_eq!(saved.ready_at(), 1_000_000 + 5 * 60 * 1000);
+        assert!(saved.usable_at(1_000_000 + registry::MAX_COMMIT_AGE_MS - registry::PUBLIC_TIME_WINDOW_MS - 1));
+        assert!(!saved.usable_at(1_000_000 + registry::MAX_COMMIT_AGE_MS - registry::PUBLIC_TIME_WINDOW_MS));
+
+        // Legacy saved commitment without "public" defaults to 15-minute wait and 10-minute window.
+        let mut legacy_json = saved.to_json();
+        legacy_json.as_object_mut().unwrap().remove("public");
+        let legacy = Commitment::from_json(&legacy_json).expect("legacy decodes");
+        assert!(!legacy.public);
+        assert_eq!(legacy.ready_at(), 1_000_000 + 15 * 60 * 1000);
+        assert!(legacy.usable_at(1_000_000 + registry::MAX_COMMIT_AGE_MS - registry::TIME_WINDOW_MS - 1));
+        assert!(!legacy.usable_at(1_000_000 + registry::MAX_COMMIT_AGE_MS - registry::TIME_WINDOW_MS));
 
         let path = std::env::temp_dir().join(format!("logos-names-pending-{}-{}.json", std::process::id(), now()));
         let mut pending = Pending::load(path.clone());
@@ -12367,7 +12708,7 @@ mod tests {
         assert!(!dir.join("jobs").exists() || std::fs::read_dir(dir.join("jobs")).unwrap().count() == 0, "nothing ran");
         // A private account is never on the chain to be seen: it goes.
         let derived = registry::derive("xferalpha");
-        registry::RECORDS.with(|records| records.borrow_mut().push((derived.id, registry::Resolved { owner: [3; 32], expires: registry::NEVER, profile: registry::Profile::default(), claimed: false, deed: None, sealed: registry::Sealed::Opened })));
+        registry::RECORDS.with(|records| records.borrow_mut().push((derived.id, registry::Resolved::simple([3; 32], registry::NEVER, registry::Profile::default(), false))));
         let started = parsed(&names.cli_transfer("xferalpha".into(), format!("Private/{unseen}")));
         let id = started["value"]["id"].as_str().expect("a job").to_owned();
         assert_eq!(job_end(&mut names, &id)["state"], "done");
@@ -12438,7 +12779,7 @@ mod tests {
         names.bridge_key = Some("ab".repeat(32));
         names.bridge_node = Some("http://127.0.0.1:8080".into());
         let refused = parsed(&names.cli_bridge_to("5".into(), "12".repeat(32), "NOT-AN-ACCOUNT".into(), "http://127.0.0.1:4321".into(), false));
-        assert_eq!(refused["error"], "the bridge credits a public LEZ account: Public/ and its ID, or the account's public key (64 hex characters)", "{refused}");
+        assert_eq!(refused["error"], "the bridge credits a public LEZ account: Public/ and its ID, or the account's public key (66 hex characters)", "{refused}");
         assert_eq!((names.bridge_key.clone(), names.bridge_node.clone()), (Some("ab".repeat(32)), Some("http://127.0.0.1:8080".to_owned())));
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -12707,7 +13048,7 @@ mod tests {
         let (mut names, dir) = with_fake_cli("startdeadline", "exit 0");
         let seen = "9Dk3PQD467hXAbsbMzrFYVPu5HFvUqKkU7VdoQD9oirA";
         let derived = registry::derive("xferslow");
-        registry::RECORDS.with(|records| records.borrow_mut().push((derived.id, registry::Resolved { owner: [3; 32], expires: registry::NEVER, profile: registry::Profile::default(), claimed: false, deed: None, sealed: registry::Sealed::Opened })));
+        registry::RECORDS.with(|records| records.borrow_mut().push((derived.id, registry::Resolved::simple([3; 32], registry::NEVER, registry::Profile::default(), false))));
         // Each read takes 3.2 s: either alone fits the 6 s a job start has, the two together don't.
         registry::STUB_DELAY.with(|delay| delay.set(std::time::Duration::from_millis(3200)));
         let started = std::time::Instant::now();
@@ -12801,7 +13142,7 @@ mod tests {
         let (mut names, dir) = with_fake_cli("mineoct", &tail);
         let derived = registry::derive("seqoct");
         let owner = registry::owner_tag(&derived.id, &registry::parse_account(holder).unwrap());
-        registry::RECORDS.with(|records| records.borrow_mut().push((derived.id, registry::Resolved { owner, expires: registry::NEVER, profile: registry::Profile::default(), claimed: false, deed: None, sealed: registry::Sealed::Opened })));
+        registry::RECORDS.with(|records| records.borrow_mut().push((derived.id, registry::Resolved::simple(owner, registry::NEVER, registry::Profile::default(), false))));
         let mine = parsed(&names.cli_mine());
         assert_eq!(mine["success"], true, "{mine}");
         // goneold has no record (the stand-in sequencer gives none): it really is gone.
@@ -12817,7 +13158,7 @@ mod tests {
     fn a_name_listed_from_its_record_reads_as_the_cli_writes_it() {
         assert_eq!(cli::readable(0), "1970-01-01 00:00:00Z");
         assert_eq!(cli::readable(1_794_243_900_000), "2026-11-09 17:05:00Z");
-        let record = |expires| registry::Resolved { owner: [3; 32], expires, profile: registry::Profile::default(), claimed: false, deed: None, sealed: registry::Sealed::Opened };
+        let record = |expires| registry::Resolved::simple([3; 32], expires, registry::Profile::default(), false);
         let held = cli::held_entry("jef", &record(1_794_243_900_000), "Private/CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk", 1_794_243_000_000);
         assert_eq!((held["state"].as_str(), held["lapsed"].as_bool(), held["private"].as_bool()), (Some("held until 2026-11-09 17:05:00Z"), Some(false), Some(true)));
         let lapsed = cli::held_entry("jef", &record(1_794_243_900_000), "Public/CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk", 1_794_243_900_000);
@@ -12859,7 +13200,7 @@ mod tests {
         let mut names = fresh();
         assert!(!names.set_registry("not-an-account".into()));
         assert!(!names.set_sequencer("ftp://example.test".into()));
-        assert_eq!(parsed(&names.get_config())["sequencer"], DEFAULT_SEQUENCER);
+        assert_eq!(parsed(&names.get_config())["sequencer"], profile::sequencer());
         assert_eq!(parsed(&names.get_config())["registry"], Value::Null);
         assert!(is_http_url("http://127.0.0.1:3040"));
         assert!(!is_http_url("ftp://example.test"));
@@ -12887,7 +13228,7 @@ mod tests {
         assert!(is_http_url("http://[::1]:3040/"));
         let mut names = fresh();
         assert!(!names.set_sequencer("http://evil.test".into()));
-        assert_eq!(parsed(&names.get_config())["sequencer"], DEFAULT_SEQUENCER);
+        assert_eq!(parsed(&names.get_config())["sequencer"], profile::sequencer());
     }
 
     /// bridge-plan-node-stopped-blames-the-sequencer: with the node stopped and the sequencer
@@ -12933,7 +13274,7 @@ mod tests {
         let mut names = fresh();
         let asked = json!([format!("Public/{owner}"), "Private/4wBqpZM9xaSheZzJSMawUKKwhdpChKbZ5eu5ky4Vigw"]).to_string();
         let first = parsed(&names.bridge_net_balances(asked.clone()));
-        assert_eq!((first["success"].as_bool(), first["value"]["network"].as_str(), first["value"]["private_accounts"].as_u64()), (Some(true), Some("bridge test network"), Some(1)), "{first}");
+        assert_eq!((first["success"].as_bool(), first["value"]["network"].as_str(), first["value"]["private_accounts"].as_u64()), (Some(true), Some("LEZ testnet"), Some(1)), "{first}");
         let mut value = first["value"].clone();
         for _ in 0..100 {
             if !value["read"].is_null() {
@@ -13142,7 +13483,7 @@ mod tests {
     #[test]
     fn a_bridge_to_lez_0_4_carries_the_accounts_key_and_is_refused_without_it() {
         const E8: &str = "e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8";
-        const KEY: &str = "f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9";
+        const KEY: &str = "00f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9";
         let key = deposit::public_key_text(KEY).unwrap();
         let mine = deposit::key_account(&key);
         let other = "7wx3U7qMRWopjKXH67t9WpuNiNyB12pXUhB6CNA1LznR";
@@ -13187,7 +13528,7 @@ mod tests {
         assert_eq!(activity::bridge_op_id(&bare), Some(op));
         // Another's account by its public key: that key is the evidence.
         node_answers("wallet_get_notes", json!({ "notes": [{ "id": "e9".repeat(32), "value": "1000000" }, { "id": "c1de", "value": "5000000" }] }));
-        let theirs = "dff1d77f2a671c5f36183726db2341be58feae1da2deced843240f7b502ba659";
+        let theirs = "00dff1d77f2a671c5f36183726db2341be58feae1da2deced843240f7b502ba659";
         let by_key = parsed(&names.chain_bridge(NODE_KEY.into(), theirs.into(), "1000000".into(), false));
         let their_account = deposit::key_account(&deposit::public_key_text(theirs).unwrap());
         assert_eq!(by_key["value"]["to"], registry::account_text(&their_account), "{by_key}");
@@ -13623,7 +13964,7 @@ mod tests {
         assert_eq!(parsed(&names.app_note(CHAT_NOTE.into(), chat.into()))["success"], true);
         let holder = registry::parse_account(PUBLIC).unwrap();
         let derived = registry::derive("emptied");
-        let emptied = registry::Resolved { owner: registry::owner_tag(&derived.id, &holder), expires: registry::NEVER, profile: registry::Profile::bare("emptied"), claimed: false, deed: None, sealed: registry::Sealed::Empty };
+        let emptied = registry::Resolved { sealed: registry::Sealed::Empty, ..registry::Resolved::simple(registry::owner_tag(&derived.id, &holder), registry::NEVER, registry::Profile::bare("emptied"), false) };
         registry::RECORDS.with(|records| records.borrow_mut().push((derived.id, emptied.clone())));
 
         let first = parsed(&names.repair_name("emptied".into()));
@@ -13639,7 +13980,7 @@ mod tests {
         // Complete: nothing to send.
         let whole = registry::Profile { account: Some(holder), texts: vec![("chat".into(), chat.into())], ..registry::Profile::bare("whole") };
         let derived_whole = registry::derive("whole");
-        registry::RECORDS.with(|records| records.borrow_mut().push((derived_whole.id, registry::Resolved { owner: registry::owner_tag(&derived_whole.id, &holder), profile: whole, sealed: registry::Sealed::Opened, ..emptied.clone() })));
+        registry::RECORDS.with(|records| records.borrow_mut().push((derived_whole.id, registry::Resolved { sealed: registry::Sealed::Opened, ..registry::Resolved::simple(registry::owner_tag(&derived_whole.id, &holder), profile: whole, sealed: registry::Sealed::Opened, ..emptied.clone() })));
         assert_eq!(parsed(&names.repair_name("whole".into()))["value"]["why"], "complete");
 
         // Someone else's name: refused, nothing signed.
@@ -13661,7 +14002,7 @@ mod tests {
         let (mut names, dir) = with_wallet("self-transfer", "exit 0");
         let derived = registry::derive("ovone");
         let holder = registry::parse_account(PRIVATE).unwrap();
-        registry::RECORDS.with(|records| records.borrow_mut().push((derived.id, registry::Resolved { owner: registry::owner_tag(&derived.id, &holder), expires: registry::NEVER, profile: registry::Profile::default(), claimed: false, deed: None, sealed: registry::Sealed::Opened })));
+        registry::RECORDS.with(|records| records.borrow_mut().push((derived.id, registry::Resolved::simple(registry::owner_tag(&derived.id, &holder), registry::NEVER, registry::Profile::default(), false))));
         let refused = parsed(&names.cli_transfer("ovone".into(), format!("Private/{PRIVATE}")));
         assert_eq!(refused["error"], format!("{PRIVATE} already holds ovone, so nothing was sent"), "{refused}");
         assert!(std::fs::read_dir(dir.join("jobs")).map_or(true, |entries| entries.count() == 0), "no job");
@@ -13713,14 +14054,14 @@ mod tests {
     fn a_payment_to_a_programs_account_or_the_empty_one_is_refused() {
         let (mut names, dir) = with_wallet("pay-program", "exit 0");
         names.token_program = Some([5; 32]);
-        for to in [registry::account_text(&[7; 32]), registry::account_text(&[5; 32]), DEFAULT_REGISTRY.to_owned(), RETIRED_REGISTRIES[1].to_owned()] {
+        for to in [registry::account_text(&[7; 32]), registry::account_text(&[5; 32]), profile::registry().to_owned(), profile::retired().nth(1).unwrap().to_owned()] {
             let refused = parsed(&names.cli_pay_account(format!("Public/{to}"), "1000".into(), false));
             assert_eq!(refused["error"], "that is a program's account, which can't take a payment", "{to}: {refused}");
         }
         let empty = parsed(&names.cli_pay_account(format!("Public/{}", registry::account_text(&[0; 32])), "1000".into(), false));
         assert_eq!(empty["error"], "that is the empty account (all 1s), which no one holds", "{empty}");
         assert!(std::fs::read_dir(dir.join("jobs")).map_or(true, |entries| entries.count() == 0), "nothing ran");
-        assert!(!activity::all(&config_dir().unwrap()).iter().any(|e| e["kind"] == "pay_account" && e["to"].as_str().is_some_and(|to| to.contains(DEFAULT_REGISTRY))), "no history row");
+        assert!(!activity::all(&config_dir().unwrap()).iter().any(|e| e["kind"] == "pay_account" && e["to"].as_str().is_some_and(|to| to.contains(profile::registry()))), "no history row");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -13730,13 +14071,13 @@ mod tests {
     fn every_known_registry_is_refused_as_a_destination_whichever_is_configured() {
         let mut names = fresh();
         names.program = Some([9; 32]);
-        for program in std::iter::once(DEFAULT_REGISTRY).chain(RETIRED_REGISTRIES) {
+        for program in std::iter::once(profile::registry()).chain(profile::retired()) {
             let id = registry::parse_account(program).unwrap();
             assert_eq!(names.not_a_sink(&id, "take a bridge"), Err("that is a program's account, which can't take a bridge".to_owned()), "{program}");
         }
         assert!(names.not_a_sink(&[9; 32], "take a bridge").is_err(), "the configured one");
         assert!(names.not_a_sink(&[4; 32], "take a bridge").is_ok(), "anyone else's");
-        let bridged = parsed(&names.chain_bridge("66".repeat(32), format!("Public/{DEFAULT_REGISTRY}"), "5000000".into(), false));
+        let bridged = parsed(&names.chain_bridge("66".repeat(32), format!("Public/{}", profile::registry()), "5000000".into(), false));
         assert_eq!(bridged["error"], "that is a program's account, which can't take a bridge", "{bridged}");
     }
 
@@ -13750,7 +14091,7 @@ mod tests {
         let (mut names, dir) = with_wallet("rp-holder", &tail);
         let derived = registry::derive("probealpha");
         let holder = registry::parse_account(PUBLIC).unwrap();
-        registry::RECORDS.with(|records| records.borrow_mut().push((derived.id, registry::Resolved { owner: registry::owner_tag(&derived.id, &holder), expires: registry::NEVER, profile: registry::Profile::default(), claimed: false, deed: None, sealed: registry::Sealed::Opened })));
+        registry::RECORDS.with(|records| records.borrow_mut().push((derived.id, registry::Resolved::simple(registry::owner_tag(&derived.id, &holder), registry::NEVER, registry::Profile::default(), false))));
         let started = parsed(&names.cli_receive_privately("probealpha".into()));
         assert_eq!(started["success"], true, "{started}");
         let history = activity::all(&config_dir().unwrap());
@@ -15363,13 +15704,7 @@ mod tests {
         let account = registry::parse_account("BawxwquWtPEVcrwSFftD6jS3XFxZNv4qYrV8pkyo9mu7").unwrap();
         let other = registry::parse_account(PUBLIC).unwrap();
         let record = |name: &str, publishes: Option<AccountId>, holder: &AccountId, id: &registry::NameId| registry::Resolved {
-            owner: registry::owner_tag(id, holder),
-            expires: registry::NEVER,
-            profile: registry::Profile { account: publishes, ..registry::Profile::bare(name) },
-            claimed: false,
-            deed: None,
-            sealed: registry::Sealed::Opened,
-        };
+            owner: registry::owner_tag(id, holder), registry::NEVER, registry::Profile { account: publishes, ..registry::Profile::bare(name) }, false) };
         let (jef04, jefdiesel, quiet) = ([4_u8; 32], [7_u8; 32], [9_u8; 32]);
         let held = vec![
             ("jef04".to_owned(), jef04, Some(record("jef04", Some(other), &other, &jef04))),
@@ -16022,7 +16357,7 @@ mod tests {
         connect(&mut names, "lez_bridge", &account);
         // D4: the registry can't be declared through the module.
         as_caller(app("lez_bridge"));
-        let refused = parsed(&names.declare_programs(json!([bridge, LEZ04_REGISTRY]).to_string(), "".into()));
+        let refused = parsed(&names.declare_programs(json!([bridge, lez04_registry()]).to_string(), "".into()));
         assert!(refused["error"].as_str().unwrap().contains("Names registry"), "{refused}");
         let refused = parsed(&names.declare_programs(json!([DEFAULT_REGISTRY]).to_string(), "".into()));
         assert!(refused["error"].as_str().unwrap().contains("Names registry"), "{refused}");
@@ -16034,11 +16369,11 @@ mod tests {
         let asked = parsed(&names.propose_relayed_call(account.clone(), call.to_string(), String::new()));
         let id = asked["value"]["request"].as_str().unwrap_or_else(|| panic!("{asked}")).to_owned();
         // D1: as if an earlier build had stored it to the registry (and let it be declared).
-        names.store().private.declare("lez_bridge", &[LEZ04_REGISTRY.to_owned()]).unwrap();
+        names.store().private.declare("lez_bridge", &[lez04_registry().to_owned()]).unwrap();
         {
             let stored = names.store().get_mut(&id).unwrap();
-            stored["program"] = json!(LEZ04_REGISTRY);
-            stored["report"]["program"] = json!(LEZ04_REGISTRY);
+            stored["program"] = json!(lez04_registry());
+            stored["report"]["program"] = json!(lez04_registry());
         }
         let at_approval = approve(&mut names, &id, &account);
         assert!(at_approval["error"].as_str().unwrap().contains("refuses"), "{at_approval}");
@@ -17156,17 +17491,18 @@ mod tests {
 
     #[test]
     fn the_account_list_is_checked_before_the_app_sees_it() {
-        let key = "ab".repeat(32);
+        let pub_key = format!("00{}", "ab".repeat(32));
+        let npk = "ab".repeat(32);
         let list = format!(
-            r#"[{{"account":"Public/{PUBLIC}","kind":"public","label":"Main","balance":"12","default":true,"public_key":"{key}"}},{{"account":"Private/{PRIVATE}","kind":"private","label":"bad\u0007","balance":"x","default":false,"public_key":"{key}","npk":"{key}"}}]"#
+            r#"[{{"account":"Public/{PUBLIC}","kind":"public","label":"Main","balance":"12","default":true,"public_key":"{pub_key}"}},{{"account":"Private/{PRIVATE}","kind":"private","label":"bad\u0007","balance":"x","default":false,"public_key":"{pub_key}","npk":"{npk}"}}]"#
         );
         let (mut names, dir) = with_wallet("accounts-list", &format!("echo '{list}'"));
         let got = parsed(&names.cli_accounts());
         assert_eq!(got["success"], true, "{got}");
         let rows = got["value"].as_array().unwrap();
-        assert_eq!(rows[0], json!({ "account": format!("Public/{PUBLIC}"), "kind": "public", "label": "Main", "balance": "12", "default": true, "public_key": key, "npk": null }));
+        assert_eq!(rows[0], json!({ "account": format!("Public/{PUBLIC}"), "kind": "public", "label": "Main", "balance": "12", "default": true, "public_key": pub_key, "npk": null }));
         // A private account's npk comes through (a public key: a name's profile publishes it).
-        assert_eq!(rows[1], json!({ "account": format!("Private/{PRIVATE}"), "kind": "private", "label": null, "balance": null, "default": false, "public_key": null, "npk": key }));
+        assert_eq!(rows[1], json!({ "account": format!("Private/{PRIVATE}"), "kind": "private", "label": null, "balance": null, "default": false, "public_key": null, "npk": npk }));
         // Another app can't read the wallet's accounts this way.
         as_caller(app("snoop_ui"));
         assert_eq!(parsed(&names.cli_accounts())["success"], false);
@@ -17702,7 +18038,7 @@ mod tests {
         let empty = std::env::temp_dir().join(format!("logos-names-module-zones-empty-{}-{}", std::process::id(), now()));
         cli::private_dir(&empty).unwrap();
         names.cli_wallet = Some(empty.to_string_lossy().into_owned());
-        sequencer_says(DEFAULT_SEQUENCER, Ok(&"01".repeat(32)));
+        sequencer_says(profile::sequencer(), Ok(&"01".repeat(32)));
         sequencer_says("https://other.example", Ok(&"03".repeat(32)));
         sequencer_says("https://quiet.example", Err("no answer"));
         assert!(!names.set_sequencer("https://other.example".into()), "another chain is never taken unasked");
@@ -17839,14 +18175,14 @@ mod tests {
     fn a_bridge_names_its_zone_and_stops_when_the_sequencer_names_another_chain() {
         let mut names = fresh();
         let _ = std::fs::remove_dir_all(config_dir().unwrap());
-        sequencer_says(DEFAULT_SEQUENCER, Ok(&"01".repeat(32)));
+        sequencer_says(profile::sequencer(), Ok(&"01".repeat(32)));
         node_answers("wallet_get_notes", json!({ "notes": [{ "id": "e9ac", "value": "1000000" }, { "id": "c1de", "value": "5000000" }] }));
         node_answers("channel_deposit_with_notes", json!("ac".repeat(32)));
         node_answers("get_channel_state", json!({ "configuration_threshold": 3 }));
         assert_eq!(parsed(&names.zone_list())["value"]["zones"][0]["channel"], "01".repeat(32));
         let plan = parsed(&names.chain_bridge(NODE_KEY.into(), format!("Public/{OTHER}"), "1000000".into(), false));
         assert_eq!((plan["value"]["zone"].as_str(), plan["value"]["zone_name"].as_str(), plan["value"]["channel"].as_str()), (Some("home"), Some("Home"), Some("01".repeat(32).as_str())), "{plan}");
-        sequencer_says(DEFAULT_SEQUENCER, Ok(&"03".repeat(32)));
+        sequencer_says(profile::sequencer(), Ok(&"03".repeat(32)));
         for send in [false, true] {
             let refused = parsed(&names.chain_bridge(NODE_KEY.into(), format!("Public/{OTHER}"), "1000000".into(), send));
             assert_eq!(refused["error"], "Home's sequencer now names another chain (channel 03030303…0303, not 01010101…0101). Nothing was sent; check the zone's sequencer.", "{refused}");
@@ -17912,8 +18248,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&config);
         std::fs::create_dir_all(&config).unwrap();
         let fresh_install = Names::default();
-        assert_eq!((fresh_install.net, fresh_install.sequencer.as_str()), (Net::Lez04, LEZ04_SEQUENCER));
-        assert_eq!(fresh_install.program.map(|p| registry::account_text(&p)).as_deref(), Some(LEZ04_REGISTRY));
+        assert_eq!((fresh_install.net, fresh_install.sequencer.as_str()), (Net::Lez04, lez04_sequencer()));
+        assert_eq!(fresh_install.program.map(|p| registry::account_text(&p)).as_deref(), Some(lez04_registry()));
         assert_eq!(fresh_install.zones.current_id(), LEZ04_HOME_ID);
         assert!(!config.join("config.json").exists(), "a fresh start writes nothing");
 
@@ -17983,7 +18319,7 @@ mod tests {
         assert_eq!(wrong["error"].as_str(), Some("that RPC serves chain c7c7c7c7…c7c7, not the chain id you entered (d8d8d8d8…d8d8). Nothing was changed."), "{wrong}");
         assert!(parsed(&names.network_custom(url.clone(), "c7c7".into(), url.clone(), false))["error"].as_str().unwrap().contains("64 hex characters"));
         assert!(parsed(&names.network_custom("http://example.org/".into(), chain.clone(), url.clone(), false))["error"].as_str().unwrap().contains("isn't one the wallet can use"));
-        assert_eq!((names.sequencer.as_str(), names.custom.is_null()), (LEZ04_SEQUENCER, true));
+        assert_eq!((names.sequencer.as_str(), names.custom.is_null()), (lez04_sequencer(), true));
         // A file for another chain is refused too.
         let other_file = custom_network(&chain, &HEIGHT, network_file(&"e9".repeat(32), &reg, &[], "x"));
         assert!(parsed(&names.network_custom(url.clone(), chain.clone(), other_file, false))["error"].as_str().unwrap().contains("for another chain (e9e9e9e9…e9e9)"));
@@ -17994,7 +18330,7 @@ mod tests {
         assert_eq!((value["chain_id"].as_str(), value["height"].as_u64(), value["registry"].as_str(), value["in_use"].as_bool()), (Some(chain.as_str()), Some(500), Some(reg.as_str()), Some(false)), "{found}");
         assert_eq!(value["name"], "Reset test chain", "the file's text is cleaned");
         assert!(value["reset"].is_null());
-        assert_eq!(names.sequencer, LEZ04_SEQUENCER, "a check changes nothing");
+        assert_eq!(names.sequencer, lez04_sequencer(), "a check changes nothing");
 
         // Switched: the RPC typed (never the file's), the file's registry and bridges, its NFT programs.
         let set = parsed(&names.network_custom(url.clone(), chain.clone(), url.clone(), true));
@@ -18022,7 +18358,7 @@ mod tests {
 
         // Our own LEZ 0.4 again: the built-in RPC, registry and bridges; the custom one is offered again.
         let ours = parsed(&names.set_names_network("lez-0.4".into()));
-        assert_eq!((ours["value"]["network_choice"].as_str(), ours["value"]["sequencer"].as_str(), ours["value"]["registry"].as_str()), (Some("lez-0.4"), Some(LEZ04_SEQUENCER), Some(LEZ04_REGISTRY)), "{ours}");
+        assert_eq!((ours["value"]["network_choice"].as_str(), ours["value"]["sequencer"].as_str(), ours["value"]["registry"].as_str()), (Some("lez-0.4"), Some(lez04_sequencer()), Some(lez04_registry())), "{ours}");
         assert_eq!(ours["value"]["bridge_programs"], json!(bridge_net::DEFAULT_BRIDGE_PROGRAMS));
         assert_eq!(ours["value"]["custom_network_last"]["chain_id"], chain.as_str());
         assert_eq!(names.cli_wallet, wallet_before);
@@ -18058,70 +18394,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(&config);
     }
 
-    /// Our own LEZ 0.4 lists Logos's NFT program (the one LNS name deeds are minted on) built in:
-    /// listed, not removable; LEZ 0.3 and a custom network don't have it built in.
+    /// Names 0.19: no NFT program is built in (the rc3 chain's reference NFT program isn't on the
+    /// profile's chain); a person adds one, or a custom network's file names it.
     #[test]
-    fn our_lez04_lists_the_deed_nft_program_built_in() {
-        let config = config_dir().unwrap();
-        let _ = std::fs::remove_dir_all(&config);
-        std::fs::create_dir_all(&config).unwrap();
-        let mut names = Names::default();
-        let listed = parsed(&names.nft_programs());
-        assert!(listed["value"].as_array().unwrap().iter().any(|p| p["program"] == registry::DEED_NFT_PROGRAM && p["built_in"] == true), "{listed}");
-        assert!(names.nft_listed(registry::DEED_NFT_PROGRAM).is_ok());
-        let removed = parsed(&names.nft_program_remove(registry::DEED_NFT_PROGRAM.into()));
-        assert!(removed["error"].as_str().unwrap_or_default().contains("built into this network"), "{removed}");
-        names.custom = json!({ "chain_id": "c7".repeat(32) });
-        assert!(names.nft_built_in().is_empty(), "a custom network's come from its file");
-        names.custom = Value::Null;
+    fn no_nft_program_is_built_in_on_the_profiles_chain() {
+        let mut names = fresh();
+        names.net = Net::Lez04;
+        assert!(names.nft_built_in().is_empty());
         names.net = Net::Lez03;
         assert!(names.nft_built_in().is_empty());
-        let _ = std::fs::remove_dir_all(&config);
-    }
-
-    /// A failed tier read is an error sentence, not null. Null means "still reading", which the
-    /// app retries for ever with nothing shown; a read that failed with no value must speak.
-    #[test]
-    fn a_failed_tier_read_answers_an_error_sentence_not_null() {
-        let why = "the names CLI isn't installed; install Names first";
-        let failed = served::Snap {
-            error: Some(why.to_owned()),
-            ..served::Snap::default()
-        };
-        assert_eq!(deed_tier_answer(&failed), json!({ "error": why }));
-        let waiting = served::Snap { updating: true, ..failed.clone() };
-        assert_eq!(deed_tier_answer(&waiting), Value::Null);
-        let stale = served::Snap {
-            value: Some(Value::Bool(true)),
-            ..failed
-        };
-        assert_eq!(deed_tier_answer(&stale), Value::Bool(true));
-        assert_eq!(deed_tier_answer(&served::Snap::default()), Value::Null);
-    }
-
-    /// A failed tier read is tried again on the next call, not held for the day `every` says.
-    /// The exact-key forget must leave a sibling name alone when one key prefixes another.
-    #[test]
-    fn a_failed_tier_read_is_tried_again_on_the_next_call() {
-        let mut names = fresh();
-        names.served = served::Served::threaded();
-        let key = "deed-tier:jef05";
-        let sibling = "deed-tier:jef051";
-        for k in [key, sibling] {
-            let snap = names.served.read(k, std::time::Duration::from_secs(24 * 3600), served::Lane::Cli, || Err("the names CLI isn't installed".to_owned()));
-            assert!(snap.error.is_some() && snap.value.is_none(), "{snap:?}");
-        }
-        let answer = parsed(&names.deed_tiers(json!(["jef05"]).to_string()));
-        assert_eq!(answer["success"], true, "{answer}");
-        assert!(names.served.peek(key).error.is_none(), "the failed read was forgotten and tried again: {answer}");
-        // The proof runs on a thread of its own and can outlast the first call's short wait.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-        while names.served.peek(key).value.is_none() && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-        let again = parsed(&names.deed_tiers(json!(["jef05"]).to_string()));
-        assert!(again["value"]["jef05"].is_boolean(), "the next call got the fresh tier: {again}");
-        assert!(names.served.peek(sibling).error.is_some(), "a sibling name's read was left alone");
     }
 
     /// Our own LEZ 0.4's chain id with no published file (404): the built-in ids stand. Another
@@ -18136,10 +18417,10 @@ mod tests {
             Some("getLastBlockId") => registry::rpc_ok(json!(HEIGHT.load(std::sync::atomic::Ordering::SeqCst))),
             _ => (404, String::new()),
         });
-        sequencer_says(&rpc, Ok(LEZ04_CHANNEL));
+        sequencer_says(&rpc, Ok(lez04_channel()));
         let mut names = Names::default();
-        let found = parsed(&names.network_custom(rpc.clone(), LEZ04_CHANNEL.into(), rpc.clone(), false));
-        assert_eq!((found["value"]["file_missing"].as_bool(), found["value"]["builtin"].as_bool(), found["value"]["registry"].as_str()), (Some(true), Some(true), Some(LEZ04_REGISTRY)), "{found}");
+        let found = parsed(&names.network_custom(rpc.clone(), lez04_channel().into(), rpc.clone(), false));
+        assert_eq!((found["value"]["file_missing"].as_bool(), found["value"]["builtin"].as_bool(), found["value"]["registry"].as_str()), (Some(true), Some(true), Some(lez04_registry())), "{found}");
         assert_eq!(found["value"]["bridge_programs"], json!(bridge_net::DEFAULT_BRIDGE_PROGRAMS));
         sequencer_says(&rpc, Ok(&"b2".repeat(32)));
         let other = parsed(&names.network_custom(rpc.clone(), "b2".repeat(32), rpc.clone(), false));
@@ -18209,8 +18490,8 @@ mod tests {
 
         let switched = parsed(&names.set_names_network("lez-0.4".into()));
         assert_eq!(switched["value"]["names_network"]["version"], "LEZ 0.4", "{switched}");
-        assert_eq!(switched["value"]["registry"], LEZ04_REGISTRY);
-        assert_eq!(switched["value"]["sequencer"], LEZ04_SEQUENCER);
+        assert_eq!(switched["value"]["registry"], lez04_registry());
+        assert_eq!(switched["value"]["sequencer"], lez04_sequencer());
         assert_eq!(names.zones.current_id(), LEZ04_HOME_ID, "LEZ 0.4's history is never LEZ 0.3's home");
         assert_eq!(names.cli, None, "LEZ 0.3's CLI is not carried over");
         assert!(same_dir(&cli::find_wallet(names.cli_wallet.as_deref()).unwrap(), &lez04_wallet_dir(&config)));
@@ -18219,10 +18500,10 @@ mod tests {
         assert_eq!(file["names_network"], "lez-0.4");
         assert_eq!(file["registry"], DEFAULT_REGISTRY, "the flat fields stay LEZ 0.3's: {file}");
         assert_eq!(file["cli"], json!(cli03));
-        assert_eq!(file["lez04"]["registry"], LEZ04_REGISTRY);
+        assert_eq!(file["lez04"]["registry"], lez04_registry());
 
         // A setting changed on LEZ 0.4 stays there.
-        assert!(names.set_sequencer("http://127.0.0.1:9".into()) || names.sequencer == LEZ04_SEQUENCER);
+        assert!(names.set_sequencer("http://127.0.0.1:9".into()) || names.sequencer == lez04_sequencer());
         let cli04 = versioned_cli(&config.join("bin04"), "names 0.17.0 (LEZ v0.4.0-rc3)");
         assert!(names.set_cli(cli04.to_string_lossy().into_owned()));
         // A fresh module (the next Basecamp start) is on LEZ 0.4 with those settings.
@@ -18286,7 +18567,7 @@ mod tests {
         let redeployed = registry::account_text(&[5; 32]);
         assert!(names.set_bridge_program(format!("Public/{redeployed}")));
         assert_eq!(saved_file()["lez04"]["bridge_program"], redeployed.as_str());
-        assert_ne!(saved_file()["registry"], LEZ04_REGISTRY, "LEZ 0.4's registry never goes into LEZ 0.3's flat fields");
+        assert_ne!(saved_file()["registry"], lez04_registry(), "LEZ 0.4's registry never goes into LEZ 0.3's flat fields");
         assert!(!names.set_bridge_program("not a program".into()));
         assert!(!names.set_bridge_program(registry::account_text(&registry::NATIVE_TOKEN)));
         assert_eq!(parsed(&names.set_names_network("lez-0.4".into()))["value"]["bridge_program"], redeployed.as_str());
@@ -18313,7 +18594,7 @@ mod tests {
         assert!(names.set_bridge_programs(json!([format!("Public/{a}"), b]).to_string()));
         assert_eq!(saved_file()["lez04"]["bridge_programs"], json!([a, b]));
         assert_eq!(saved_file()["lez04"]["bridge_program"], a.as_str(), "the first, for an earlier 0.17 build");
-        assert_ne!(saved_file()["registry"], LEZ04_REGISTRY, "LEZ 0.4's registry never goes into LEZ 0.3's flat fields");
+        assert_ne!(saved_file()["registry"], lez04_registry(), "LEZ 0.4's registry never goes into LEZ 0.3's flat fields");
         assert_eq!(parsed(&names.get_config())["bridge_programs"], json!([a, b]));
         assert_eq!(Names::default().bridge_programs_now().iter().map(registry::account_text).collect::<Vec<_>>(), vec![a.clone(), b.clone()], "after a restart");
         // Refused, and nothing changed: a repeat, the native token, not a program, more than
@@ -18495,10 +18776,10 @@ mod tests {
         // (3) A stored declaration that names the wallet's own registry can't be approved.
         as_caller(app("lez_bridge"));
         let declared = parsed(&names.declare_programs(json!([bridge]).to_string(), "".into()))["value"]["request"].as_str().unwrap().to_owned();
-        names.store().get_mut(&declared).unwrap()["programs"] = json!([bridge, LEZ04_REGISTRY]);
+        names.store().get_mut(&declared).unwrap()["programs"] = json!([bridge, lez04_registry()]);
         let refused = approve(&mut names, &declared, "");
         assert!(refused["error"].as_str().unwrap_or_else(|| panic!("{refused}")).contains("one of the wallet's own programs"), "{refused}");
-        assert!(!names.store().private.declared_of("lez_bridge").contains(&LEZ04_REGISTRY.to_owned()));
+        assert!(!names.store().private.declared_of("lez_bridge").contains(&lez04_registry().to_owned()));
 
         // S-1: the sequencer stops naming the token program read above; it stays refused. And the
         // default bridge's token program is refused with no Config read at all.
@@ -18526,7 +18807,7 @@ mod tests {
         as_caller(app("lez_bridge"));
         let refused = parsed(&names.propose_token_source(bridge.to_owned(), definitions.clone()));
         assert!(refused["error"].as_str().unwrap_or_else(|| panic!("{refused}")).contains("is a bridge program"), "{refused}");
-        let refused = parsed(&names.propose_token_source(LEZ04_REGISTRY.to_owned(), definitions.clone()));
+        let refused = parsed(&names.propose_token_source(lez04_registry().to_owned(), definitions.clone()));
         assert!(refused["error"].as_str().unwrap_or_else(|| panic!("{refused}")).contains("one of the wallet's own programs"), "{refused}");
         let fine = parsed(&names.propose_token_source(registry::account_text(&[14; 32]), definitions.clone()));
         let stored_id = fine["value"]["request"].as_str().or(fine["value"]["id"].as_str()).unwrap_or_else(|| panic!("{fine}")).to_owned();
@@ -20222,14 +20503,7 @@ mod tests {
         let (mut names, dir) = with_wallet("no-taken-name", "echo 'should not run'; exit 1");
         as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
         let derived = registry::derive("taken");
-        let taken_record = registry::Resolved {
-            owner: [9; 32],
-            expires: registry::NEVER,
-            profile: registry::Profile::bare("taken"),
-            claimed: false,
-            deed: None,
-            sealed: registry::Sealed::Empty,
-        };
+        let taken_record = registry::Resolved { sealed: registry::Sealed::Empty, ..registry::Resolved::simple([9; 32], registry::NEVER, registry::Profile::bare("taken"), false) };
         registry::RECORDS.with(|records| records.borrow_mut().push((derived.id, taken_record)));
         // Registered and not lapsed: refused in plain words, no job started.
         let refused = parsed(&names.cli_register("taken".into(), true));
@@ -20275,6 +20549,125 @@ mod tests {
             (modified, json!({ "bare": true, "unchecked_max_fee": { "commit": "1200000", "register": "4455000", "change": "1500000" } })),
         );
         assert_eq!(names.reveal_max_fee(&setup), 4_455_000);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Read-only checks against the profile's real chain (the official LEZ testnet), through the
+    /// module's own decoders: run with `NAMES_REAL_CHAIN=1 cargo test real_chain -- --nocapture`.
+    /// Sends nothing. Skipped (passes) without the variable.
+    #[test]
+    fn real_chain_read_only_checks() {
+        if std::env::var_os("NAMES_REAL_CHAIN").is_none() {
+            return;
+        }
+        let rpc = profile::sequencer();
+        let program = registry::parse_account(profile::registry()).expect("the profile's registry");
+        let registry = Registry::new(rpc, program);
+        let settings = registry.settings().expect("settings read").expect("the registry is configured");
+        println!("registry {} on {rpc}: mode {} deposits {:?} nft_program {} claims_until {} premium_start {}",
+            profile::registry(), settings.mode, settings.deposits, registry::account_text(&settings.nft_program), settings.claims_until, settings.premium_start);
+        println!("prices (tier 5 / 6-7 / 8+, terms 30d 1y 5y permanent): {:?}", settings.prices);
+        assert_eq!(registry::account_text(&settings.nft_program), profile::nft(), "the registry ties names to the profile's lez_nft");
+        let quote = |name: &str| settings.price_for(registry::price_tier_for_len(name.len()), registry::TERM_1Y);
+        println!("quote 1y: walletnineteen {} | jefda {} | jefdie {}", quote("walletnineteen"), quote("jefda"), quote("jefdie"));
+        for name in ["jef", "jefdiesel", "walletnineteen-unused"] {
+            let derived = registry::derive(name);
+            match registry.resolve(name, &derived) {
+                Ok(found) => println!("resolve {name}: {}", found.map_or("not registered".to_owned(), |r| r.to_json_with(Some(&settings), registry::local_now()).to_string())),
+                Err(why) => println!("resolve {name}: read failed: {why}"),
+            }
+        }
+        println!("chain now {:?}", registry.now());
+        // What a bridge deposit needs, read as chain_bridge reads it (no send).
+        let channel = ureq::post(rpc).send_json(json!({ "jsonrpc": "2.0", "id": 1, "method": "getChannelId", "params": {} })).ok()
+            .and_then(|r| r.into_json::<Value>().ok()).map(|v| v["result"].clone());
+        println!("channel {channel:?} (profile {})", profile::channel());
+        let probe = json!({ "jsonrpc": "2.0", "id": 1, "method": crate::deposit::PROBE_METHOD, "params": [crate::deposit::PROBE_ACCOUNT] });
+        let reply = match ureq::post(rpc).send_json(probe) { Ok(r) | Err(ureq::Error::Status(_, r)) => r.into_json::<Value>().unwrap_or(Value::Null), Err(_) => Value::Null };
+        let lez = crate::deposit::lez_of(&reply);
+        println!("deposit LEZ line: {lez:?}");
+        assert_eq!(lez, Some(crate::deposit::Lez::V04));
+    }
+
+    /// Names 0.19: what 0.17-0.18 had built in for our rc3 chain is dropped from LEZ 0.4's saved
+    /// settings once (sequencer, registry, a home zone on its channel, the bundled rc3 tool), so the
+    /// install opens on the profile's chain; what the person chose stays.
+    #[test]
+    fn old_rc3_defaults_are_dropped_and_choices_kept() {
+        let old = json!({ "sequencer": "https://lez.nameswallet.app/", "registry": OLD_LEZ04_REGISTRY,
+            "zones": [{ "name": "home", "channel": OLD_LEZ04_CHANNEL, "sequencer": "https://lez.nameswallet.app/" }], "zone": 0,
+            "cli": "/x/modules/names/bin/names-lez04", "main_name": "jef" });
+        let kept = without_old_lez04_defaults(&old, true);
+        for key in ["sequencer", "registry", "zones", "zone", "cli"] {
+            assert!(kept.get(key).is_none(), "{key}: {kept}");
+        }
+        assert_eq!(kept["main_name"], "jef");
+        let chosen = json!({ "sequencer": "http://127.0.0.1:3940", "registry": "7UDc3BkLYFtZnzrztiui4zZidXAcGYg1LVGbk3xqTB3U", "cli": "/opt/names" });
+        assert_eq!(without_old_lez04_defaults(&chosen, true), chosen);
+        // Saved by 0.19 already: its own bundled tool stays.
+        let now = json!({ "cli": "/x/modules/names/bin/names-lez04" });
+        assert_eq!(without_old_lez04_defaults(&now, false), now);
+        assert!(retired_registries().contains(&OLD_LEZ04_REGISTRY));
+        assert_eq!(lez04_cli_mark(), format!("(LEZ v{})", profile::lez_version()));
+        assert!(lez04_cli_mark().starts_with("(LEZ v0.4."), "{}", lez04_cli_mark());
+    }
+
+    #[test]
+    fn v8_cli_jobs_and_validation_work() {
+        let (mut names, dir) = with_fake_cli("v8-jobs", "exit 0");
+        // Registration with term
+        let reg = parsed(&names.cli_register_term("alice".into(), "true".into(), "permanent".into()));
+        assert_eq!(reg["success"], true, "{reg}");
+        let done = job_end(&mut names, reg["value"]["id"].as_str().unwrap());
+        assert!(done["log_tail"].as_str().unwrap().contains("[--public]\n[--term=permanent]\n[--]\n[alice]"), "{done}");
+
+        // Renew
+        let ren = parsed(&names.renew_name("alice".into(), "5y".into()));
+        assert_eq!(ren["success"], true, "{ren}");
+        let done = job_end(&mut names, ren["value"]["id"].as_str().unwrap());
+        assert!(done["log_tail"].as_str().unwrap().contains("[renew]\n[--term=5y]\n[--]\n[alice]"), "{done}");
+
+        // List / cancel / buy validation and jobs
+        assert_eq!(parsed(&names.list_name("alice".into(), "39".into(), String::new(), String::new(), "false".into()))["success"], false);
+        let listed = parsed(&names.list_name("alice".into(), "1000".into(), format!("Public/{PUBLIC}"), "7d".into(), "true".into()));
+        assert_eq!(listed["success"], true, "{listed}");
+        let done = job_end(&mut names, listed["value"]["id"].as_str().unwrap());
+        assert!(done["log_tail"].as_str().unwrap().contains("[list]\n"), "{done}");
+        let cancelled = parsed(&names.cancel_listing("alice".into()));
+        assert_eq!(cancelled["success"], true, "{cancelled}");
+        let done = job_end(&mut names, cancelled["value"]["id"].as_str().unwrap());
+        assert!(done["log_tail"].as_str().unwrap().contains("[cancel]\n[--]\n[alice]"), "{done}");
+        let bought = parsed(&names.buy_name("alice".into()));
+        assert_eq!(bought["success"], true, "{bought}");
+        let done = job_end(&mut names, bought["value"]["id"].as_str().unwrap());
+        assert!(done["log_tail"].as_str().unwrap().contains("[buy]\n[--]\n[alice]"), "{done}");
+
+        // Subnames & discover
+        let sub = parsed(&names.subname_create("alice".into(), "blog".into(), String::new(), "true".into()));
+        assert_eq!(sub["success"], true, "{sub}");
+        let done = job_end(&mut names, sub["value"]["id"].as_str().unwrap());
+        assert!(done["log_tail"].as_str().unwrap().contains("[subname]\n[create]\n[--revocable]\n[--]\n[blog.alice]"), "{done}");
+        let rev = parsed(&names.subname_revoke("alice".into(), "blog".into()));
+        assert_eq!(rev["success"], true, "{rev}");
+        job_end(&mut names, rev["value"]["id"].as_str().unwrap());
+        let sale = parsed(&names.subname_set_sale("alice".into(), "true".into(), "500".into(), format!("Public/{PUBLIC}")));
+        assert_eq!(sale["success"], true, "{sale}");
+        job_end(&mut names, sale["value"]["id"].as_str().unwrap());
+        let buy_sub = parsed(&names.subname_buy("alice".into(), "shop".into()));
+        assert_eq!(buy_sub["success"], true, "{buy_sub}");
+        job_end(&mut names, buy_sub["value"]["id"].as_str().unwrap());
+        let disc = parsed(&names.set_discover("alice".into(), "off".into(), String::new()));
+        assert_eq!(disc["success"], true, "{disc}");
+        let done = job_end(&mut names, disc["value"]["id"].as_str().unwrap());
+        assert!(done["log_tail"].as_str().unwrap().contains("[profile]\n[--no-discover]\n[--]\n[alice]"), "{done}");
+
+        // Empty site directory and market listings from null sequencer
+        let sites = parsed(&names.sites_list(String::new()));
+        assert_eq!(sites["success"], true, "{sites}");
+        assert_eq!(sites["value"]["total_listed"], 0);
+        let market = parsed(&names.market_listings());
+        assert_eq!(market["success"], true, "{market}");
+        assert_eq!(market["value"], json!([]));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

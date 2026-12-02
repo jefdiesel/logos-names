@@ -8,7 +8,10 @@
 //     --to Public/<id>    recipient, which must already be on the chain
 //                         (default Public/BJzLuDRny4wMmMCiJg8j3oajcv4wkZP9QcRNuefFKgn8)
 //     --amount N          default 1000
-//     --rpc URL           a LEZ 0.4 sequencer; the default is the Names test chain, still on 0.3
+//     --rpc URL           a LEZ sequencer (default: the default profile's, networks/index.json)
+//     --lez-version V     the chain's LEZ version (default: the profile's, else asked of the
+//                         sequencer); the zone is read from it (getZoneId) and checked
+//     --zone HEX          pin the zone: refused if the sequencer says another
 //     --gas-limit N       default 1000, as the names CLI uses for a native transfer
 //     --preflight         send even when the balance can't cover it: expects "Incorrect fee" (the
 //                         fee screen), which the node only reaches after decoding the transaction
@@ -20,7 +23,9 @@ import { readFileSync, writeFileSync } from "node:fs";
 import * as lez from "./lez-tx.js";
 
 const DEFAULT_TO = "Public/BJzLuDRny4wMmMCiJg8j3oajcv4wkZP9QcRNuefFKgn8";
-const DEFAULT_RPC = "https://lez.buggers.online";
+const NETWORKS = JSON.parse(readFileSync(new URL("./networks.json", import.meta.url)));
+const PROFILE = NETWORKS.networks.find((network) => network.name === NETWORKS.default);
+const DEFAULT_RPC = PROFILE.web?.rpc ?? PROFILE.rpc;
 
 const [command, keyfile, ...rest] = process.argv.slice(2);
 const option = (name, fallback) => {
@@ -28,15 +33,15 @@ const option = (name, fallback) => {
   return at >= 0 ? rest[at + 1] : fallback;
 };
 const flag = (name) => rest.includes(`--${name}`);
-const readKey = (path) => lez.checkPrivateKey(lez.fromHex(readFileSync(path, "utf8").trim()));
+const readKey = (path) => lez.checkAccountSecret(lez.fromHex(readFileSync(path, "utf8").trim()));
 const show = (accountId) => `Public/${lez.formatAccountId(accountId)}`;
 
 async function send() {
   const rpcUrl = option("rpc", DEFAULT_RPC);
   const amount = BigInt(option("amount", "1000"));
   const gasLimit = BigInt(option("gas-limit", String(lez.NATIVE_TRANSFER_GAS_LIMIT)));
-  const privateKey = readKey(keyfile);
-  const from = lez.accountIdOfPrivateKey(privateKey);
+  const secret = readKey(keyfile);
+  const from = lez.publicAccountId(secret);
   const to = lez.parseAccountId(option("to", DEFAULT_TO));
   if (lez.equalBytes(from, to)) throw new Error("sender and recipient are the same account");
 
@@ -48,7 +53,12 @@ async function send() {
   console.log(`to        ${show(to)}  balance ${toBefore}`);
 
   const maxFee = lez.maxFeeFor(gasLimit);
-  const signed = lez.signTransfer({ privateKey, to, nonce, amount, gasLimit, tip: 0n, maxFee });
+  const network = await lez.signingNetwork(rpcUrl, {
+    lez_version: option("lez-version", rpcUrl === DEFAULT_RPC ? PROFILE.lez_version : ""),
+    zone_id: option("zone", rpcUrl === DEFAULT_RPC ? PROFILE.zone_id : ""),
+  });
+  console.log(`network   LEZ ${network.lezVersion}${network.zone ? `, zone ${network.zone}` : ""}`);
+  const signed = lez.signTransfer({ secret, to, nonce, amount, gasLimit, tip: 0n, maxFee, network });
   const reserve = lez.feeReserve({ gasLimit, dataBytes: signed.wire.length, quote });
   console.log(`tx        ${signed.hash}  (${signed.wire.length} bytes; gas_limit ${gasLimit}, max_fee ${maxFee}, reserve ≈ ${reserve})`);
   if (reserve > maxFee) throw new Error(`max_fee ${maxFee} is below the reserve ${reserve}; raise --gas-limit`);
@@ -90,16 +100,16 @@ async function send() {
 
 try {
   if (command === "new") {
-    const key = lez.randomPrivateKey();
+    const key = lez.randomAccountSecret();
     writeFileSync(keyfile, `${lez.toHex(key)}\n`, { mode: 0o600, flag: "wx" });
-    console.log(show(lez.accountIdOfPrivateKey(key)));
+    console.log(show(lez.publicAccountId(key)));
   } else if (command === "account") {
     const key = readKey(keyfile);
-    console.log(`${show(lez.accountIdOfPrivateKey(key))}  (x-only public key ${lez.toHex(lez.publicKeyOf(key))})`);
+    console.log(`${show(lez.publicAccountId(key))}  (initial SigningKeyState ${lez.toHex(lez.initialKeyBytes(key))})`);
   } else if (command === "send") {
     await send();
   } else {
-    console.log("usage: node lez-tx-send.mjs new|account|send <keyfile> [--to Public/<id>] [--amount N] [--rpc URL] [--gas-limit N] [--preflight]");
+    console.log("usage: node lez-tx-send.mjs new|account|send <keyfile> [--to Public/<id>] [--amount N] [--rpc URL] [--lez-version V] [--zone HEX] [--gas-limit N] [--preflight]");
     process.exit(2);
   }
 } catch (error) {

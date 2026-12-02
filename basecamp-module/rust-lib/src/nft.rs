@@ -967,15 +967,12 @@ impl Names {
         format!("{}#{}", self.zones.current_id(), self.net.id())
     }
 
-    /// The NFT programs built into the network in use: on our own LEZ 0.4, Logos's NFT program
-    /// that LNS name deeds are minted on (`registry::DEED_NFT_PROGRAM`, deployed 2026-11-19). A
-    /// custom network's come from its network file instead (added to the list).
+    /// The NFT programs built into the network in use: none. Logos's reference NFT program
+    /// (`registry::DEED_NFT_PROGRAM`) was built in on our own rc3 LEZ 0.4 only; the profile's
+    /// chain (the official LEZ testnet) has no deployment of it, and an LNS name's own NFT
+    /// (lez_nft v3) is shown with the name. A custom network's come from its network file.
     pub(crate) fn nft_built_in(&self) -> Vec<Value> {
-        if self.net == crate::Net::Lez04 && self.custom.is_null() {
-            vec![json!({ "program": crate::registry::DEED_NFT_PROGRAM, "label": "Logos NFT program (LNS name cards)", "added": 0, "built_in": true })]
-        } else {
-            Vec::new()
-        }
+        Vec::new()
     }
 
     /// The NFT programs of the network in use: the built-in ones, then the person's.

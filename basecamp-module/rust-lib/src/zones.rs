@@ -366,7 +366,7 @@ mod tests {
 
     const A: &str = "0101010101010101010101010101010101010101010101010101010101010101";
     const B: &str = "abababababababababababababababababababababababababababababababab";
-    const REGISTRY: &str = "38jEfVV1RCyMzu1FGbYcCn5FqxCxKyY58VgzjruAh2gq";
+    const REGISTRY: &str = "7UDc3BkLYFtZnzrztiui4zZidXAcGYg1LVGbk3xqTB3U";
 
     fn home() -> Zone {
         Zone {

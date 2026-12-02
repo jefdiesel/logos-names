@@ -1,0 +1,15 @@
+{
+  "name": "local",
+  "about": "A chain on this machine, as deploy/rehearse.sh boots it. No zone is pinned: it is read from the sequencer (getZoneId).",
+  "lez_version": "",
+  "rpc": "http://127.0.0.1:3940",
+  "channel_id": "",
+  "zone_id": "",
+  "programs": {
+    "registry": "",
+    "nft": "",
+    "board": "",
+    "token": "",
+    "retired_registries": []
+  }
+}

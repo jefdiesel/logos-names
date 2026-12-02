@@ -2,11 +2,11 @@
   "name": "names",
   "display_name": "Names",
   "author": "lns:names",
-  "version": "0.18.4",
+  "version": "0.19.0",
   "type": "core",
   "interface": "cdylib",
   "category": "wallet",
-  "description": "Resolve, register and manage private .lez names for any Logos app (registry v5: refundable deposits)",
+  "description": "Resolve, register and manage private .lez names for any Logos app (registry v8)",
   "main": "names_plugin",
   "dependencies": [],
 

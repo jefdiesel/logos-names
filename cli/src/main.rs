@@ -24,24 +24,28 @@ use lee::{
 use lee_core::{
     NullifierPublicKey, PrivateAccountKind,
     account::{AccountId, Actor},
+    execution_state::Authority,
     program::{PROGRAM_LOADER_ACCOUNT_ID, PdaSeed, ProgramHeader},
 };
 use names_core::{
     GRACE_MS, Instruction, LengthProof, MAX_COMMIT_AGE_MS, MIN_COMMIT_AGE_MS, MODE_DEPOSIT, MODE_FEE,
-    LEGACY_SUFFIX, Message as RegistryMessage, NAME_SUFFIX, TIER_LOCKED, TIER_THREE, TIME_WINDOW_MS, NameId,
-    commitment_seed, deposit_address, name_seeds, settings_seed, shortlist,
-    NameRecord, Page, Settings, commitment,
+    LEGACY_SUFFIX, Message as RegistryMessage, NAME_SUFFIX, PUBLIC_MIN_COMMIT_AGE_MS,
+    PUBLIC_TIME_WINDOW_MS, SiteDirOp, TERM_PERMANENT, TIER_LOCKED, TIER_THREE, TIME_WINDOW_MS, NameId,
+    commitment_seed, deposit_address, name_seeds, nft_token_address, nft_token_id, price_tier_for_len,
+    sale_split, settings_seed, shortlist, split_subname, subname_page_address, subname_record_address,
+    tiered_id, NameRecord, Page, Settings, commitment,
     normalize_name, owner_tag, page_address, record_address, settings_address,
-    validate_name, OwnerTag, TIER_NORMAL, decode_record, deed as lns_deed, deed_definition_address,
-    deed_definition_seed, deed_holding_address, deed_holding_seed,
+    validate_name,
 };
 use names_seal::{
     Derived, PageContent, Profile, TextRecord, derive, open_page, open_profile, seal_page,
     seal_profile, validate_page, validate_profile, validate_text_key,
 };
+use program_loader_core::LoaderActorState as _;
 use rpc::Rpc;
 use wallet::{
-    AccountIdentity, AccountMention, PASSWORD_ENV_VAR, WalletCore, WalletSequencerClient as _,
+    AccountIdentity, AccountMention, FeeParams, PASSWORD_ENV_VAR, WalletCore, WalletSequencerClient as _,
+    account::AccountIdWithPrivacy,
     config::{SequencerConnectionData, WalletConfigOverrides},
     max_fee_for,
     program_facades::{
@@ -130,11 +134,27 @@ fn queue_public(then_public: &mut Vec<String>, name: &str, public: bool, fresh: 
     }
 }
 
+/// How long a commitment must wait before its reveal: 5 minutes for a public
+/// `CommitPublic`, 15 minutes for a private `Commit`.
+fn commit_wait_ms(public: bool) -> u64 {
+    if public { PUBLIC_MIN_COMMIT_AGE_MS } else { MIN_COMMIT_AGE_MS }
+}
+
+/// How long a commit or reveal's claimed timestamp stays valid: 1 minute for a public
+/// transaction, 10 minutes for a private one.
+fn commit_window_ms(public: bool) -> u64 {
+    if public { PUBLIC_TIME_WINDOW_MS } else { TIME_WINDOW_MS }
+}
+
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Pending {
     owner: String,
     secret: String,
     made: u64,
+    /// Whether this commitment was sent publicly (`CommitPublic`, 5-minute wait).
+    /// Entries saved before v0.4.0 omit this field and default to `false` (15-minute wait).
+    #[serde(default)]
+    public: bool,
     /// Why the last reveal gave up, so `names mine` can say so.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     failed: Option<String>,
@@ -239,36 +259,6 @@ fn short_list() -> Result<&'static shortlist::ShortList> {
 }
 
 /// The proof of where `id` sits relative to the short-name list, and its tier.
-/// A name's deed (see `names_core::deed`).
-#[derive(Subcommand)]
-enum DeedCommand {
-    /// The deed's definition, the deed account holding it and what both hold.
-    Show {
-        #[arg(value_parser = parse_name)]
-        name: String,
-    },
-    /// Claim the deed of a name you hold: free (no deposit, no fee beyond gas),
-    /// optional, once while you hold it. Locked, reserved and short names have no deed.
-    Claim {
-        #[arg(value_parser = parse_name)]
-        name: String,
-        /// Sign from this account of the wallet even if it doesn't hold the name (the
-        /// program refuses it: for testing that refusal on a chain).
-        #[arg(long, hide = true, value_parser = parse_new_owner)]
-        signer: Option<AccountId>,
-    },
-    /// Try to move (or with --burn, burn) a name's deed directly through the NFT
-    /// program, signed by its holder, bypassing LNS. The NFT program refuses it: only
-    /// the registry can authorize a deed account. For testing that refusal.
-    #[command(hide = true)]
-    ProbeDirect {
-        #[arg(value_parser = parse_name)]
-        name: String,
-        #[arg(long)]
-        burn: bool,
-    },
-}
-
 /// A public holder's account on its name's profile, when the profile has none: a name is an
 /// address (SPEC.md §5). A private holder is never written, which would unmask it; its
 /// receiving keys are its address. An account already there (a shop's) is kept. Returns
@@ -308,33 +298,19 @@ fn default_private() -> Result<AccountId> {
 /// The text entry linking a name to a Logos account (an AccountLog address).
 const LOGOS_ACCOUNT_KEY: &str = "logos.account";
 
-/// The registry on the public LEZ testnet (v4, deployed 2026-10-16). Used unless
-/// `--program` or `LOGOS_NAMES_PROGRAM` names another.
-const DEFAULT_PROGRAM: &str = "38jEfVV1RCyMzu1FGbYcCn5FqxCxKyY58VgzjruAh2gq";
-/// The earlier registries on the public testnet (v2, v3, v4.0, v4.1), as the Basecamp module
-/// lists them (`RETIRED_REGISTRIES`): their accounts are programs' too, and a bridge to one
-/// lands where nobody can use it (cli-bridge-retired-registry-account-accepted).
-const RETIRED_PROGRAMS: [&str; 4] = [
-    "DugXYzVqYsXJumqsjaGtoZeJ742WmdRHGpByi8pNJm2z",
-    "66nUvzJtTxA729aUpTcAWDrb7cV9Heb2bDzceHQhLYad",
-    "E6oXebf6sicLtYBpEMijFdB8mqbXg3HRsWfYoJBgjvdj",
-    "2PXg3SSmh5hvECTz4xcfV2d5YvxwyF6yVhpnjTokzCkX",
-];
-
-/// The programs' accounts `names bridge` refuses: every registry it knows, current and
-/// retired, and the ones named by `--program` and `--token-program`.
-fn bridge_sinks(program: Option<AccountId>, token_program: Option<AccountId>) -> Vec<AccountId> {
-    std::iter::once(DEFAULT_PROGRAM).chain(RETIRED_PROGRAMS).filter_map(|program| program.parse().ok()).chain(program).chain(token_program).collect()
+/// The programs' accounts `names bridge` refuses: the network profile's registry and its
+/// retired ones (a bridge to one lands where nobody can use it,
+/// cli-bridge-retired-registry-account-accepted), and the ones named by `--program` and
+/// `--token-program`.
+fn bridge_sinks(net: &network::Network, program: Option<AccountId>, token_program: Option<AccountId>) -> Vec<AccountId> {
+    net.registry.iter().chain(&net.retired_registries).filter_map(|program| program.parse().ok()).chain(program).chain(token_program).collect()
 }
-/// The public LEZ testnet's sequencer, reached directly: no server of ours sits between a
-/// user and the chain.
-const DEFAULT_RPC: &str = "https://testnet.lez.logos.co";
 
 #[derive(Parser)]
 #[command(
     name = "names",
     // The LEZ line this CLI speaks: the Names module runs only a CLI marked LEZ v0.4 on LEZ 0.4.
-    version = concat!(env!("CARGO_PKG_VERSION"), " (LEZ v0.4.0-rc3)"),
+    version = concat!(env!("CARGO_PKG_VERSION"), " (LEZ ", env!("NAMES_LEZ_TAG"), ")"),
     about = "Register and resolve Logos names",
     long_about = "Register and resolve Logos names on the Logos Execution Zone (LEZ).\n\n\
         Looking a name up needs no setup. Anything that changes the chain signs and pays \
@@ -375,6 +351,12 @@ struct Cli {
     /// is built in: every deployment is a different program (docs/wallet/NFT.md).
     #[arg(long, env = "NAMES_NFT_PROGRAM", global = true, value_parser = parse_account)]
     nft_program: Option<AccountId>,
+
+    /// The network profile: a name (`lez-testnet`, `local`, ... or your own file in
+    /// ~/.config/logos-names/networks/<name>.json) or a path to one. It gives the sequencer,
+    /// the LEZ version, the pinned zone and the registry; `--rpc` and `--program` still win.
+    #[arg(long, env = "LOGOS_NAMES_NETWORK", global = true)]
+    network: Option<String>,
 
     /// How to speak to the token program: `prototype` is the one in `wallet-tokens/`.
     #[arg(long, env = "NAMES_TOKEN_CODEC", global = true, default_value = "prototype", value_parser = tokens::CODECS)]
@@ -429,7 +411,7 @@ enum Command {
         /// appears on chain; each change then takes a proof of a few minutes.
         #[arg(long, value_parser = parse_account)]
         owner: Option<AccountId>,
-        /// How long to hold the name: 30d, 1y or 5y.
+        /// How long to hold the name: 30d, 1y, 5y or permanent.
         #[arg(long, default_value = "1y", value_parser = parse_term)]
         term: u8,
         /// Claim this time, in milliseconds, instead of reading the chain's clock.
@@ -446,27 +428,29 @@ enum Command {
         #[arg(long)]
         public: bool,
     },
-    /// Hold a name for longer. Anyone may pay for it.
+    /// Hold a name for longer (30d, 1y, 5y or permanent). Anyone may pay for it.
     Renew {
         #[arg(value_parser = parse_name)]
         name: String,
-        /// How long to add: 30d, 1y or 5y.
+        /// How long to add: 30d, 1y, 5y or permanent.
         #[arg(long, default_value = "1y", value_parser = parse_term)]
         term: u8,
         /// Account that pays; the wallet must hold its key. Defaults to the owner.
         #[arg(long, value_parser = parse_account)]
         payer: Option<AccountId>,
     },
-    /// Set the registry's admin, treasury and prices. Anyone may while it has no
-    /// settings; afterwards the wallet must hold the admin's key.
+    /// Set the registry's admin, treasury, prices, premium and NFT program. The first
+    /// settings are signed by the registry program's own account (the wallet must hold the
+    /// program's key) and bind the NFT program for good; afterwards the admin's key signs.
     Configure {
         #[arg(long)]
         admin: AccountId,
         /// Account the fees are paid to.
         #[arg(long)]
         treasury: AccountId,
-        /// Prices in base units for 30d, 1y and 5y, separated by commas (fee mode).
-        #[arg(long, value_delimiter = ',', default_value = "0,0,0")]
+        /// Prices in base units separated by commas: 12 values (3 length tiers x 4 terms:
+        /// 30d,1y,5y,permanent), 4 values (all tiers), or 3 legacy values (30d,1y,5y).
+        #[arg(long, value_delimiter = ',', default_value = "0,0,0,0")]
         prices: Vec<u128>,
         /// `deposit` (names are held by a refundable deposit) or `fee` (names are
         /// rented for a term and fees go to the treasury).
@@ -476,6 +460,12 @@ enum Command {
         /// separated by a comma (deposit mode).
         #[arg(long, value_delimiter = ',', default_value = "0,0")]
         deposits: Vec<u128>,
+        /// Starting day-0 falling re-release premium for lapsed names (0 disables).
+        #[arg(long, default_value_t = 0, value_parser = parse_shield, allow_hyphen_values = true)]
+        premium_start: u128,
+        /// The tied `lez_nft` v3 program ID (permanently bound on initial configure).
+        #[arg(long, value_parser = parse_account)]
+        nft_program: Option<AccountId>,
         /// Sign with this account instead of the settings' admin.
         #[arg(long, hide = true)]
         signer: Option<AccountId>,
@@ -494,6 +484,97 @@ enum Command {
         /// option the current claim settings stay.
         #[arg(long)]
         claims_until: Option<u64>,
+    },
+    /// Admin: update one cell of the 3x4 registration/renewal price table.
+    SetPrice {
+        /// Length tier: `5` (0), `6-7` (1), or `8+` (2).
+        #[arg(long, value_parser = v8::parse_price_tier)]
+        tier: u8,
+        /// Term: `30d`, `1y`, `5y`, or `permanent`.
+        #[arg(long, value_parser = parse_term)]
+        term: u8,
+        /// Price in native token base units (0 is allowed).
+        #[arg(value_parser = parse_shield, allow_hyphen_values = true)]
+        price: u128,
+        #[arg(long, hide = true)]
+        signer: Option<AccountId>,
+    },
+    /// Admin: set the starting 21-day falling re-release premium for lapsed names (0 disables).
+    SetPremium {
+        /// Starting premium in native token base units.
+        #[arg(value_parser = parse_shield, allow_hyphen_values = true)]
+        amount: u128,
+        #[arg(long, hide = true)]
+        signer: Option<AccountId>,
+    },
+    /// Admin: change the registry's treasury account while keeping all other settings.
+    SetTreasury {
+        #[arg(value_parser = parse_account)]
+        treasury: AccountId,
+        #[arg(long, hide = true)]
+        signer: Option<AccountId>,
+    },
+    /// Manage one-level subnames (`label.parent`): create, revoke, configure sales, or buy.
+    #[command(subcommand)]
+    Subname(v8::SubnameCommand),
+    /// List a top-level name for sale (fixed price >= 40; 2.5% treasury fee, 97.5% to seller).
+    List {
+        #[arg(value_parser = parse_name)]
+        name: String,
+        /// Fixed sale price in base units (at least 40).
+        #[arg(value_parser = tokens::parse_amount, allow_hyphen_values = true)]
+        price: u128,
+        /// Public account receiving 97.5% of the sale price (required if seller is private).
+        #[arg(long, value_parser = parse_account)]
+        pay_to: Option<AccountId>,
+        /// Optional listing expiry (e.g. `7d`, `24h`, `30m`, or Unix ms timestamp).
+        #[arg(long)]
+        expires: Option<String>,
+        /// Publish the name in plaintext in the public marketplace directory (`MarketBucket`).
+        #[arg(long)]
+        public_name: bool,
+    },
+    /// Cancel an active marketplace listing for a name you hold.
+    Cancel {
+        #[arg(value_parser = parse_name)]
+        name: String,
+    },
+    /// Buy a listed top-level name (pays 97.5% to the seller and 2.5% to the registry treasury).
+    Buy {
+        #[arg(value_parser = parse_name)]
+        name: String,
+        /// Account that buys and owns the name; defaults to the setup's private account.
+        #[arg(long, value_parser = parse_account)]
+        buyer: Option<AccountId>,
+    },
+    /// Browse names listed publicly in the on-chain marketplace directory.
+    Market {
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Browse LNS sites listed in the on-chain sites directory (verified locally).
+    Sites {
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Shield a name's tied NFT deed into a private deed account.
+    ShieldDeed {
+        #[arg(value_parser = parse_name)]
+        name: String,
+        #[arg(long, value_parser = parse_account)]
+        deed: AccountId,
+    },
+    /// Unshield a name's tied NFT deed back to the public NFT token record.
+    UnshieldDeed {
+        #[arg(value_parser = parse_name)]
+        name: String,
+    },
+    /// Refresh a shielded NFT deed's expiry after renewing the name.
+    RefreshDeed {
+        #[arg(value_parser = parse_name)]
+        name: String,
     },
     /// Print the root of the claims list a snapshot of the earlier chain makes, for
     /// `configure`, and how many names it holds.
@@ -604,6 +685,12 @@ enum Command {
         /// name's payment keys and public account stay.
         #[arg(long)]
         replace: bool,
+        /// Opt out of the public LNS sites directory (`discover=off`).
+        #[arg(long, conflicts_with = "discover")]
+        no_discover: bool,
+        /// Opt back into the public LNS sites directory (clears `discover=off`).
+        #[arg(long, conflicts_with = "no_discover")]
+        discover: bool,
     },
     /// Point NAME to another name (SPEC.md §7, Forwarding): paying, messaging or viewing NAME
     /// then uses TO, one hop. `--clear` removes the forward.
@@ -635,7 +722,11 @@ enum Command {
         name: String,
         /// The new holder, public or private. Only a tag of it reaches the chain.
         #[arg(value_parser = parse_new_owner)]
-        new_owner: AccountId },
+        new_owner: AccountId,
+        /// Transfer via the linked NFT program instead of the registry directly.
+        #[arg(long)]
+        via_nft: bool,
+    },
     /// Show a name in your browser: a profile card made from its entries, linking to
     /// its page (served at `/page`) when it has one. It is read from the chain
     /// on this machine and served only to this machine (127.0.0.1); no server sees
@@ -660,6 +751,15 @@ enum Command {
         file: PathBuf,
         #[arg(long, default_value = "text/html; charset=utf-8")]
         content_type: String,
+        /// Do not list this site in the public LNS sites directory (`discover=off`).
+        #[arg(long, conflicts_with = "discover")]
+        no_discover: bool,
+        /// List this site in the public LNS sites directory even if `discover=off` was set.
+        #[arg(long, conflicts_with = "no_discover")]
+        discover: bool,
+        /// Optional short title shown in the LNS sites directory (up to 64 bytes).
+        #[arg(long)]
+        title: Option<String>,
     },
     /// Remove the name's page.
     ClearPage {
@@ -713,7 +813,7 @@ enum Command {
         /// are used, so it may be a little more.
         #[arg(value_parser = tokens::parse_amount, allow_hyphen_values = true)]
         amount: u128,
-        /// The LEZ public account to credit: `Public/<id>`, or its public key (64 hex
+        /// The LEZ public account to credit: `Public/<id>`, or its public key (66 hex
         /// characters). LEZ 0.4 credits a bridge only to an account named by its key, so for
         /// an account this wallet doesn't hold, give its key (its owner can tell it).
         #[arg(long)]
@@ -732,10 +832,6 @@ enum Command {
         #[arg(long)]
         yes: bool,
     },
-    /// A name's deed: an optional 1-of-1 NFT that goes with it once claimed.
-    /// `names deed show <name>`, `names deed claim <name>`.
-    #[command(subcommand)]
-    Deed(DeedCommand),
     /// The Logos Blockchain, through your own node: status, balances, sending to a
     /// key or a name, stake and leader rewards. Run `names chain help`.
     #[command(subcommand)]
@@ -886,6 +982,7 @@ mod fees;
 mod plan;
 mod module;
 mod private_call;
+mod network;
 mod prover;
 mod public_call;
 mod rpc;
@@ -903,6 +1000,7 @@ mod nft;
 #[path = "../../basecamp-module/rust-lib/src/nft_wire.rs"]
 #[allow(dead_code)]
 mod nft_wire;
+mod v8;
 mod zone;
 #[path = "../../basecamp-module/rust-lib/src/zones.rs"]
 #[allow(dead_code)] // the module's own parts
@@ -965,11 +1063,11 @@ fn parse_payee_name(input: &str) -> Result<String, String> {
 }
 
 /// The LEZ account `names bridge` credits: a public one (`Public/<id>` or bare, or its
-/// public key as 64 hex, which names the account and is what LEZ 0.4 needs for one this
+/// public key as 66 hex, which names the account and is what LEZ 0.4 needs for one this
 /// wallet doesn't hold) that someone can use, never the empty account or a program's
 /// (`programs`), as the Basecamp module refuses them
 /// (cli-bridge-direct-amount-zero-and-private-prefix). With the key when one was given.
-fn bridge_destination(to: &str, programs: &[AccountId]) -> Result<(AccountId, Option<[u8; 32]>), String> {
+fn bridge_destination(to: &str, programs: &[AccountId]) -> Result<(AccountId, Option<[u8; 33]>), String> {
     let to = to.trim();
     if to.starts_with("Private/") {
         return Err("the bridge credits a public account: give --to as Public/<id>".to_owned());
@@ -1001,17 +1099,20 @@ fn lez_version(rpc: &str) -> Result<deposit::Lez> {
     deposit::lez_of(&reply).ok_or_else(|| anyhow!(deposit::UNKNOWN_LEZ))
 }
 
-/// The public key of `account` when this wallet holds it: what LEZ 0.4 needs to credit a
-/// bridge to it. Opening the wallet reads its file and signs nothing.
-async fn held_public_key(overrides: Option<WalletConfigOverrides>, account: AccountId) -> Option<[u8; 32]> {
+/// The initial signing key of `account` (`SigningKeyState`, 33 bytes) when this wallet
+/// holds it: what LEZ 0.4 needs to credit a bridge to it. Opening the wallet reads its
+/// file and signs nothing.
+async fn held_public_key(overrides: Option<WalletConfigOverrides>, account: AccountId) -> Option<[u8; 33]> {
     let wallet = open_wallet(overrides, false, false).await.ok()?;
-    wallet.get_account_public_signing_key(account).map(|key| *lee::PublicKey::new_from_private_key(key).value())
+    wallet
+        .get_account_initial_key(account)
+        .and_then(|key| borsh::to_vec(&key).ok()?.try_into().ok())
 }
 
 /// The metadata of a deposit crediting `to` (`deposit::metadata`), for the LEZ at `rpc`:
 /// on 0.4 with `key` (given as `--to`) or the wallet's own key for `to`, and refused in
 /// plain words, before anything is sent, when neither is there.
-async fn bridge_metadata(rpc: &str, overrides: Option<WalletConfigOverrides>, to: AccountId, key: Option<[u8; 32]>) -> Result<Vec<u8>> {
+async fn bridge_metadata(rpc: &str, overrides: Option<WalletConfigOverrides>, to: AccountId, key: Option<[u8; 33]>) -> Result<Vec<u8>> {
     let lez = lez_version(rpc)?;
     let key = match (lez, key) {
         (deposit::Lez::V04, None) => held_public_key(overrides, to).await,
@@ -1120,11 +1221,12 @@ fn base64_encode(bytes: &[u8]) -> String {
 }
 
 fn parse_term(input: &str) -> Result<u8, String> {
-    match input {
+    match input.trim().to_ascii_lowercase().as_str() {
         "30d" => Ok(0),
         "1y" => Ok(1),
         "5y" => Ok(2),
-        _ => Err("term must be 30d, 1y or 5y".to_owned()),
+        "permanent" | "perm" => Ok(TERM_PERMANENT),
+        _ => Err("term must be 30d, 1y, 5y or permanent".to_owned()),
     }
 }
 
@@ -1172,10 +1274,12 @@ struct Client {
     proved_ms: Option<u64>,
 }
 
-/// What registering a name costs. `amount` leaves the payer, to the name's deposit
-/// account in deposit mode, and otherwise to `treasury`.
+/// What registering a name costs. `amount` (`base + premium`) leaves the payer, to the
+/// name's deposit account in deposit mode, and otherwise to `treasury`.
 struct Cost {
     amount: u128,
+    base: u128,
+    premium: u128,
     deposit: bool,
     treasury: Option<AccountId>,
 }
@@ -1381,145 +1485,14 @@ impl Client {
         vec![self.own_actor(signer), self.registry_actor(record), self.registry_actor(page)]
     }
 
-    /// The NFT program's actor on the registry account behind `seed` (a deed's definition
-    /// or a deed account). The seed is what lets a transaction create it.
-    fn nft_on(&self, seed: PdaSeed) -> AccountMention {
-        AccountIdentity::PublicPda { program: self.program, seed }.select_program_actor_state(lns_deed::NFT_PROGRAM)
-    }
-
-    /// What a change to the deed of `id` minted with `nonce` reaches: its definition and
-    /// the deed accounts of `holders`, under the NFT program; for a mint, also the
-    /// registry's own actor on the first holder's deed account (the mint's first hop).
-    fn deed_mentions(&self, id: &NameId, nonce: &[u8; 32], holders: &[OwnerTag], minting: bool) -> Vec<AccountMention> {
-        let definition = deed_definition_address(&self.program, id, nonce);
-        let mut mentions = vec![self.nft_on(deed_definition_seed(id, nonce))];
-        for (index, holder) in holders.iter().enumerate() {
-            let seed = deed_holding_seed(&definition, holder);
-            mentions.push(self.nft_on(seed));
-            if minting && index == 0 {
-                mentions.push(self.registry_actor(seed));
-            }
-        }
-        mentions
-    }
-
-    /// The NFT program deeds are minted on, as deployed; refused unless it is the pinned image.
-    async fn nft_program(&self) -> Result<Program> {
-        let program = self
-            .program_at(lns_deed::NFT_PROGRAM, "LOGOS_NAMES_NFT_ELF", "lns-nft", "the NFT program deeds are minted on")
-            .await?;
-        if image_bytes(program.id()) != lns_deed::NFT_PROGRAM_IMAGE_ID {
-            bail!(
-                "the NFT program at {} is not the one deeds are pinned to (image {})",
-                lns_deed::NFT_PROGRAM,
-                hex::encode(lns_deed::NFT_PROGRAM_IMAGE_ID)
-            );
-        }
-        Ok(program)
-    }
-
-    /// The deed of `name`, what its definition and its holder's deed account hold, as JSON.
-    async fn deed_show(&self, name: &str) -> Result<serde_json::Value> {
-        let (Derived { id, .. }, record, _) = self.lookup_held(name).await?;
-        let Some(deed) = record.deed else {
-            let (_, tier) = length_proof(&id)?;
-            let why = if tier == TIER_NORMAL {
-                "no deed claimed: its holder can claim one for free with `names deed claim`"
-            } else {
-                "locked, reserved and short names have no deed"
-            };
-            return Ok(serde_json::json!({ "name": name, "deed": null, "why": why }));
-        };
-        let holding = deed_holding_address(&self.program, &deed.definition, &record.owner);
-        let definition_state = lns_deed::decode_state(&self.actor_state_of(deed.definition, lns_deed::NFT_PROGRAM).await?);
-        let holding_state = lns_deed::decode_state(&self.actor_state_of(holding, lns_deed::NFT_PROGRAM).await?);
-        let definition_json = match definition_state {
-            Some(lns_deed::NftState::Definition(found)) => serde_json::json!({
-                "name": found.name,
-                "printable_supply": found.printable_supply.to_string(),
-                "standard": format!("{:?}", found.metadata.standard),
-                "uri": found.metadata.uri,
-                "creators": found.metadata.creators,
-            }),
-            other => serde_json::json!({ "unexpected": format!("{other:?}") }),
-        };
-        let holding_json = match holding_state {
-            Some(lns_deed::NftState::Master(master)) => serde_json::json!({
-                "kind": "master",
-                "definition": master.definition_id.to_string(),
-                "balance": master.print_balance.to_string(),
-                "holds_the_deed": master.definition_id == deed.definition && master.print_balance == 1,
-            }),
-            other => serde_json::json!({ "unexpected": format!("{other:?}") }),
-        };
-        Ok(serde_json::json!({
-            "name": name,
-            "nft_program": lns_deed::NFT_PROGRAM.to_string(),
-            "definition": deed.definition.to_string(),
-            "nonce": hex::encode(deed.nonce),
-            "holding": holding.to_string(),
-            "holder_tag": hex::encode(record.owner),
-            "definition_state": definition_json,
-            "holding_state": holding_json,
-        }))
-    }
-
-    /// Sends the NFT program's own Transfer (to the holder's account) or Burn straight to
-    /// the deed account of `name`, signed by its holder here: what a marketplace would do.
-    /// The NFT program refuses it, since no signature authorizes a registry PDA.
-    async fn deed_probe_direct(&mut self, name: &str, burn: bool) -> Result<()> {
-        let (Derived { id, .. }, record, _) = self.lookup_held(name).await?;
-        let deed = record.deed.ok_or_else(|| anyhow!("{name}{NAME_SUFFIX} has no deed"))?;
-        let holder = self.holder(name, &id, &record)?;
-        let seed = deed_holding_seed(&deed.definition, &record.owner);
-        let message = if burn {
-            lns_deed::NftMessage::Burn { amount: 1 }
-        } else {
-            lns_deed::NftMessage::Transfer { to: holder }
-        };
-        let mentions = vec![
-            self.nft_on(seed),
-            self.signer(holder).select_program_actor_state(lns_deed::NFT_PROGRAM),
-            self.nft_on(deed_definition_seed(&id, &deed.nonce)),
-        ];
-        println!(
-            "sending the NFT program's {} to the deed account {} directly, signed by {holder}",
-            if burn { "Burn" } else { "Transfer" },
-            deed_holding_address(&self.program, &deed.definition, &record.owner)
-        );
-        let programs = vec![(lns_deed::NFT_PROGRAM, self.nft_program().await?)];
-        self.transact(mentions, borsh::to_vec(&message)?, programs, 0, DEED_CYCLES).await
-    }
-
-    /// Claims the deed of `name`, held here: free, optional, once while it is held.
-    async fn deed_claim(&mut self, name: &str, signer: Option<AccountId>) -> Result<()> {
-        let (Derived { id, .. }, record, _) = self.lookup_held(name).await?;
-        if record.deed.is_some() {
-            bail!("{name}{NAME_SUFFIX} already has a deed (`names deed show {name}`)");
-        }
-        let (length, tier) = length_proof(&id)?;
-        if tier != TIER_NORMAL {
-            bail!("{name}{NAME_SUFFIX} is locked (one to four characters, or reserved), so it has no deed");
-        }
-        let holder = match signer {
-            Some(signer) => signer,
-            None => self.holder(name, &id, &record)?,
-        };
-        let mut nonce = [0u8; 32];
-        getrandom::fill(&mut nonce).map_err(|e| anyhow!("no randomness: {e}"))?;
-        let [record_seed, ..] = name_seeds(&id);
-        let mut mentions = vec![self.own_actor(holder), self.registry_actor(record_seed)];
-        mentions.extend(self.deed_mentions(&id, &nonce, &[owner_tag(&id, &holder)], true));
-        println!("claiming the deed of {name}{NAME_SUFFIX} (free): definition {}", deed_definition_address(&self.program, &id, &nonce));
-        self.send_with(mentions, &Instruction::ClaimDeed { id, nonce, length }, 0, true).await
-    }
-
     async fn record(&self, id: &NameId) -> Result<Option<NameRecord>> {
         let bytes = self.actor_state(record_address(&self.program, id)).await?;
         if bytes.is_empty() {
             return Ok(None);
         }
-        Ok(Some(decode_record(&bytes).context("the record does not hold a name record")?))
+        Ok(Some(
+            borsh::from_slice(&lez03_record(bytes)).context("the record does not hold a name record")?,
+        ))
     }
 
     async fn settings(&self) -> Result<Option<Settings>> {
@@ -1531,41 +1504,72 @@ impl Client {
             borsh::from_slice(&lez03_settings(bytes)).context("the settings account does not hold settings")?,
         ))
     }
+    /// The chain's time in milliseconds, from the clock program's account; fails closed
+    /// when the clock cannot be read or decoded, so public `CommitPublic`/`Register` calls
+    /// never fall back to a local-clock guess inside their 1-minute validity window.
+    async fn chain_now(&self) -> Result<u64> {
+        let state = self
+            .actor_state_of(CLOCK_PROGRAM_ACCOUNT_ID, clock_account_id())
+            .await
+            .context("could not read the chain's clock")?;
+        if state.is_empty() {
+            bail!("the chain's clock account is empty");
+        }
+        let data = borsh::from_slice::<ClockAccountData>(&state)
+            .context("the chain's clock account did not decode")?;
+        Ok(data.timestamp)
+    }
+
     /// The chain's time in milliseconds, from the clock program's account. If that
     /// cannot be read, this machine's clock set back a minute, so that it is not ahead
     /// of the next block.
     async fn now(&self) -> u64 {
-        self.actor_state_of(CLOCK_PROGRAM_ACCOUNT_ID, clock_account_id())
+        self.chain_now()
             .await
-            .ok()
-            .and_then(|state| borsh::from_slice::<ClockAccountData>(&state).ok())
-            .map_or_else(|| local_now().saturating_sub(60_000), |data| data.timestamp)
+            .unwrap_or_else(|_| local_now().saturating_sub(60_000))
     }
 
-    /// What `payer` owes for `term`, and the treasury it goes to when there is a fee.
-    /// The treasury itself pays nothing.
-    async fn price(&self, payer: AccountId, term: u8) -> Result<(u128, Option<AccountId>)> {
+    /// What `payer` owes for `price_tier` and `term`, and the treasury it goes to when there
+    /// is a fee. The treasury itself pays nothing.
+    async fn price(&self, price_tier: u8, payer: AccountId, term: u8) -> Result<(u128, Option<AccountId>)> {
         Ok(match self.settings().await? {
             Some(settings) if settings.mode == MODE_FEE && settings.treasury != payer => {
-                let fee = settings.prices[usize::from(term)];
+                let fee = settings.prices[usize::from(price_tier)][usize::from(term)];
                 (fee, (fee != 0).then_some(settings.treasury))
             }
             _ => (0, None),
         })
     }
 
-    /// What registering a name of tier `tier` costs `payer`: in deposit mode the deposit
-    /// for its length, otherwise the fee for `term`.
-    async fn registration_cost(&self, tier: u8, payer: AccountId, term: u8) -> Result<Cost> {
+    /// What registering a name of shortlist `tier` and length `price_tier` costs `payer`,
+    /// including any 21-day falling re-release premium when overwriting a lapsed `existing` record.
+    async fn registration_cost(
+        &self,
+        tier: u8,
+        price_tier: u8,
+        payer: AccountId,
+        term: u8,
+        existing: Option<&NameRecord>,
+        now: u64,
+    ) -> Result<Cost> {
         match self.settings().await? {
             Some(settings) if settings.mode == MODE_DEPOSIT => {
                 // The admin places names without a deposit.
                 let amount = if payer == settings.admin { 0 } else { settings.deposits[usize::from(tier == TIER_THREE)] };
-                Ok(Cost { amount, deposit: true, treasury: None })
+                Ok(Cost { amount, base: amount, premium: 0, deposit: true, treasury: None })
             }
-            _ => {
-                let (amount, treasury) = self.price(payer, term).await?;
-                Ok(Cost { amount, deposit: false, treasury })
+            settings => {
+                let (base, mut treasury) = self.price(price_tier, payer, term).await?;
+                let (premium, _) = if settings.as_ref().is_some_and(|s| s.treasury == payer) {
+                    (0, None)
+                } else {
+                    v8::lapsed_premium(settings.as_ref(), existing, now)
+                };
+                let amount = base.saturating_add(premium);
+                if amount > 0 && treasury.is_none() {
+                    treasury = settings.as_ref().map(|s| s.treasury);
+                }
+                Ok(Cost { amount, base, premium, deposit: false, treasury })
             }
         }
     }
@@ -1611,17 +1615,21 @@ impl Client {
     /// The record of `name` and its opened profile, whether or not the name has
     /// lapsed: its holder may still change it. A record whose sealed bytes are empty
     /// or do not open as this name's has nothing set: a blank profile.
+    ///
+    /// Note: in v8, `Derived.id` returned here is the top-level name's `slot_id`
+    /// (`tiered_id(base_id, price_tier_for_len(name.len()))`).
     async fn lookup_held(&self, name: &str) -> Result<(Derived, NameRecord, Profile)> {
         let derived = derive(name);
+        let slot = v8::slot_id(name, &derived.id);
         let record = self
-            .record(&derived.id)
+            .record(&slot)
             .await?
             .ok_or_else(|| anyhow!("{name} is not registered"))?;
         let profile = open_profile(&derived.key, &record.sealed, name).unwrap_or_else(|| Profile {
             name: name.to_owned(),
             ..Profile::default()
         });
-        Ok((derived, record, profile))
+        Ok((Derived { id: slot, key: derived.key }, record, profile))
     }
 
     /// A new private account in the wallet, and the keys a payer needs to pay it
@@ -1661,11 +1669,17 @@ impl Client {
         public: bool,
         rpc: Option<&str>,
     ) -> Result<bool> {
-        let Derived { id, key } = derive(name);
+        if split_subname(name).is_some() {
+            bail!("{name} is a subname; use `names subname create {name}` or `names subname buy {name}`");
+        }
+        let Derived { id: base_id, key } = derive(name);
+        let price_tier = price_tier_for_len(name.len());
+        let slot = tiered_id(&base_id, price_tier);
         // Check first, so a taken name isn't given a receiving account it won't use.
         // The program refuses it anyway; this only makes the refusal come sooner.
-        if let Some(held) = self.record(&id).await? {
-            if held.owner == owner_tag(&id, &owner) && load_defaults().pending.contains_key(name) {
+        let existing = self.record(&slot).await?;
+        if let Some(held) = &existing {
+            if held.owner == owner_tag(&slot, &owner) && load_defaults().pending.contains_key(name) {
                 // An earlier reveal landed after `register` stopped waiting for it.
                 let mut defaults = load_defaults();
                 defaults.pending.remove(name);
@@ -1677,7 +1691,7 @@ impl Client {
                 bail!("{name}{NAME_SUFFIX} is already registered");
             }
         }
-        let (length, tier) = length_proof(&id)?;
+        let (length, tier) = length_proof(&base_id)?;
         if tier == TIER_LOCKED {
             let admin = self.settings().await?.map(|settings| settings.admin);
             if admin != Some(owner) {
@@ -1686,10 +1700,14 @@ impl Client {
                 );
             }
         }
-        let cost = self.registration_cost(tier, owner, term).await?;
+        let settings = self.settings().await?;
+        let quote_now = now.unwrap_or(self.now().await);
+        let cost = self
+            .registration_cost(tier, price_tier, owner, term, existing.as_ref(), quote_now)
+            .await?;
         let (fee, deposit) = (cost.amount, cost.deposit);
-        if let Some(settings) = self.settings().await? {
-            if settings.claims_root != [0; 32] && self.now().await < settings.claims_until {
+        if let Some(settings) = &settings {
+            if settings.claims_root != [0; 32] && quote_now < settings.claims_until {
                 println!(
                     "warning: names from the earlier chain can still be claimed, until {}. If {name}{NAME_SUFFIX} was held there, its holder's claim replaces this registration, and the deposit stays in the name's account for them",
                     readable(settings.claims_until)
@@ -1701,22 +1719,31 @@ impl Client {
                 "{name}{NAME_SUFFIX} takes a deposit of {fee}, held for as long as you keep the name and refunded when you release it"
             );
             println!("(the deposit stops name squatting: holding many names ties up many deposits; nobody keeps it)");
+        } else if !deposit {
+            println!(
+                "{name}{NAME_SUFFIX} ({}, {}): price {} (base {}{})",
+                v8::tier_label(price_tier),
+                v8::term_label(term),
+                fee,
+                cost.base,
+                if cost.premium > 0 {
+                    format!(" + re-release premium {}", cost.premium)
+                } else {
+                    String::new()
+                }
+            );
         }
-        let holder = owner_tag(&id, &owner);
+        let holder = owner_tag(&slot, &owner);
 
         // Step 1: commit. The commitment hides the identifier, so watching
         // pending transactions doesn't let anyone claim the name first.
+        let is_public_owner = !self.is_private(owner);
         let mut defaults = load_defaults();
         let resumed = defaults
             .pending
             .get(name)
             .filter(|p| p.owner == owner.to_string() && local_now() < p.made.saturating_add(MAX_COMMIT_AGE_MS))
-            .and_then(|p| Some((parse_hex32(&p.secret)?, p.made)));
-        // The deposit or fee is only taken at the reveal, 15 minutes on, and making the name
-        // public takes two more private steps after it: all are checked now, before the commit,
-        // so a short account doesn't commit and fail at the end
-        // (register-as-public-silently-stays-private). A resumed registration checks its reveal
-        // as it sends it.
+            .and_then(|p| Some((parse_hex32(&p.secret)?, p.made, p.public)));
         if resumed.is_none() {
             if self.is_private(owner) {
                 let steps = self.registration_steps(name, owner, fee, deposit, public).await?;
@@ -1738,7 +1765,7 @@ impl Client {
                 }
             }
         }
-        let (secret, made) = match resumed {
+        let (secret, made, commit_public) = match resumed {
             Some(found) => {
                 println!("resuming the commitment to {name}{NAME_SUFFIX} made earlier");
                 if let Some(pending) = defaults.pending.get_mut(name) {
@@ -1751,18 +1778,26 @@ impl Client {
             None => {
                 let mut secret = [0u8; 32];
                 getrandom::fill(&mut secret).map_err(|e| anyhow!("no randomness: {e}"))?;
-                let promised = commitment(&id, &holder, &secret);
+                let promised = commitment(&slot, &holder, &secret);
                 println!("step 1 of 2: committing to {name}{NAME_SUFFIX}");
-                // A commit that missed its window is dropped and charged nothing, and the miss
-                // measured this computer's proof: one more try claims a time that allows for it.
+                if is_public_owner {
+                    // Warm the cached registry bytecode before reading the chain clock so
+                    // fetching it never consumes the 1-minute CommitPublic validity window.
+                    let _ = self.program().await?;
+                }
                 let mut attempt = 0;
                 let made = loop {
                     attempt += 1;
-                    let made = self.claim_time(owner).await;
+                    let made = self.claim_time(owner).await?;
+                    let instruction = if is_public_owner {
+                        Instruction::CommitPublic { commitment: promised, now: made }
+                    } else {
+                        Instruction::Commit { commitment: promised, now: made }
+                    };
                     let sent = self
                         .send(
                             vec![self.own_actor(owner), self.registry_actor(commitment_seed(&promised))],
-                            &Instruction::Commit { commitment: promised, now: made },
+                            &instruction,
                             0,
                         )
                         .await;
@@ -1770,6 +1805,9 @@ impl Client {
                         self.note_proof();
                         break made;
                     };
+                    if is_public_owner {
+                        return Err(error);
+                    }
                     let (error, missed) = self.past_window(error, made).await;
                     if !missed {
                         return Err(error);
@@ -1780,49 +1818,58 @@ impl Client {
                     }
                     println!("the commitment did not land ({error:#}); trying again (attempt {} of {COMMIT_ATTEMPTS})", attempt + 1);
                 };
-                // note_proof saved the measurement to the file; keep it when this copy is saved.
                 defaults.proof_ms = load_defaults().proof_ms;
                 defaults.pending.insert(
                     name.to_owned(),
-                    Pending { owner: owner.to_string(), secret: hex::encode(secret), made, failed: None },
+                    Pending { owner: owner.to_string(), secret: hex::encode(secret), made, public: is_public_owner, failed: None },
                 );
                 queue_public(&mut defaults.then_public, name, public, true);
                 save_defaults(&defaults)?;
-                (secret, made)
+                (secret, made, is_public_owner)
             }
         };
-        // What this commitment asked, now queued with it: a resumed one keeps a `--public`
-        // asked when it was made, and the background finish is told so by its own arguments.
         let public = defaults.then_public.iter().any(|queued| queued == name);
 
         // Step 2: reveal, once the commitment is old enough.
-        let ready = made.saturating_add(MIN_COMMIT_AGE_MS);
+        let wait_ms = commit_wait_ms(commit_public);
+        let ready = made.saturating_add(wait_ms);
         if !wait {
             let log = self.finish_in_background(name, owner, term, public, rpc)?;
-            println!(
-                "{name}{NAME_SUFFIX} is committed; it finishes by itself in about {} minutes, from {}",
-                MIN_COMMIT_AGE_MS / 60_000 + 5,
-                readable(ready)
-            );
-            println!(
-                "  it waits until the commitment is {} minutes old, so someone who sees the reveal can't take the name first,",
-                MIN_COMMIT_AGE_MS / 60_000
-            );
-            println!("  then proves the last step on this computer ({}); keep this computer on and awake", proving_words());
+            if commit_public {
+                println!(
+                    "{name}{NAME_SUFFIX} is committed; it finishes by itself in about {} minutes, from {}",
+                    wait_ms / 60_000,
+                    readable(ready)
+                );
+                println!(
+                    "  it waits until the commitment is {} minutes old, so nobody who saw it can take the name first;",
+                    wait_ms / 60_000
+                );
+                println!("  keep this computer on and awake until then");
+            } else {
+                println!(
+                    "{name}{NAME_SUFFIX} is committed; it finishes by itself in about {} minutes, from {}",
+                    wait_ms / 60_000 + 5,
+                    readable(ready)
+                );
+                println!(
+                    "  it waits until the commitment is {} minutes old, so nobody who saw it can take the name first,",
+                    wait_ms / 60_000
+                );
+                println!("  then proves the last step on this computer ({}); keep this computer on and awake", proving_words());
+            }
             println!("check with `names mine`; the log is {}", log.display());
             return Ok(false);
         }
         loop {
-            let chain_now = self.now().await;
+            let chain_now = if commit_public { self.chain_now().await? } else { self.now().await };
             if chain_now >= ready {
                 break;
             }
             let wait = (ready - chain_now).div_ceil(1000);
-            println!("waiting {wait}s before revealing (the commitment must be {} minutes old)", MIN_COMMIT_AGE_MS / 60_000);
+            println!("waiting {wait}s before revealing (the commitment must be {} minutes old)", wait_ms / 60_000);
             tokio::time::sleep(std::time::Duration::from_secs(wait.clamp(5, 30))).await;
         }
-        // Every name can be paid from the start: the profile carries receiving
-        // keys of a fresh private account.
         let (receiving, npk, vpk) = self.new_receiving_keys()?;
         let mut profile = Profile {
             name: name.to_owned(),
@@ -1835,57 +1882,85 @@ impl Client {
         complete_account(&mut profile, owner, self.is_private(owner));
         let sealed = seal_profile(&key, &profile);
         println!("payments to {name}{NAME_SUFFIX} will arrive privately at Private/{receiving}");
-        let promised = commitment(&id, &holder, &secret);
-        // A reveal claims a time before its proof is made, and the program takes it only
-        // within TIME_WINDOW_MS of that (`proving_lead`); a slow proof or chain can land it
-        // outside. The commitment stays usable for MAX_COMMIT_AGE_MS, so try again.
+        let promised = commitment(&slot, &holder, &secret);
+        if is_public_owner {
+            let _ = self.program().await?;
+        }
+        let window_ms = commit_window_ms(commit_public);
         let expires_at = made.saturating_add(MAX_COMMIT_AGE_MS);
-        // A lapsed registration's deed is burned by this one.
-        let lapsed_deed = self.record(&id).await?.and_then(|old| old.deed.map(|deed| (deed, old.owner)));
         let mut attempt = 0;
         loop {
             attempt += 1;
             let claimed = match now {
                 Some(now) => now,
-                None => self.claim_time(owner).await,
+                None => self.claim_time(owner).await?,
             };
-            let kind = if deposit { "a deposit" } else { "a fee" };
-            println!("step 2 of 2: registering {name}{NAME_SUFFIX} at {claimed} for {kind} of {fee}");
-            let mut mentions = self.on_record_and_page(&id, owner);
+            // Re-read existing record and recompute cost at `claimed` (falling premium decays over time).
+            let live_existing = self.record(&slot).await?;
+            let reveal_cost = self
+                .registration_cost(tier, price_tier, owner, term, live_existing.as_ref(), claimed)
+                .await?;
+            let reveal_fee = reveal_cost.amount;
+            let kind = if reveal_cost.deposit { "a deposit" } else { "a fee" };
+            println!(
+                "step 2 of 2: registering {name}{NAME_SUFFIX} ({}) at {claimed} for {kind} of {reveal_fee}{}",
+                v8::term_label(term),
+                if reveal_cost.premium > 0 {
+                    format!(" (base {} + premium {})", reveal_cost.base, reveal_cost.premium)
+                } else {
+                    String::new()
+                }
+            );
+            let mut mentions = self.on_record_and_page(&slot, owner);
             mentions.push(self.registry_actor(settings_seed()));
             mentions.push(self.registry_actor(commitment_seed(&promised)));
-            mentions.extend(self.paying(&id, owner, &cost));
-            if let Some((deed, old_owner)) = &lapsed_deed {
-                mentions.extend(self.deed_mentions(&id, &deed.nonce, &[*old_owner], false));
+            // Declare the new tied NFT token PDA (and old token/market/site cleanup if overwriting a lapsed name).
+            let r#gen = v8::register_generation(&slot, &holder, claimed, &secret);
+            let new_token = nft_token_id(&slot, &r#gen);
+            self.push_nft_mention(&mut mentions, settings.as_ref(), &new_token);
+            self.push_nft_config_mention(&mut mentions, settings.as_ref());
+            if let Some(prev) = &live_existing {
+                if prev.nft_token_id != new_token {
+                    self.push_nft_mention(&mut mentions, settings.as_ref(), &prev.nft_token_id);
+                }
+                self.push_cleanup_mentions(&mut mentions, &slot, prev);
             }
-            // Registering mints no deed: the holder may claim one later (`names deed claim`).
-            let instruction = Instruction::Register {
-                id,
-                sealed: sealed.clone(),
-                term,
-                fee,
-                treasury: cost.treasury,
-                now: claimed,
-                secret,
-                deposit,
-                length: length.clone(),
-            };
-            let sent = self.send_with(mentions, &instruction, fee, lapsed_deed.is_some()).await;
+            mentions.extend(self.paying(&slot, owner, &reveal_cost));
+            let sent = self
+                .send(
+                    mentions,
+                    &Instruction::Register {
+                        id: base_id,
+                        sealed: sealed.clone(),
+                        term,
+                        fee: reveal_fee,
+                        treasury: reveal_cost.treasury,
+                        now: claimed,
+                        secret,
+                        deposit: reveal_cost.deposit,
+                        length: length.clone(),
+                        price_tier,
+                    },
+                    reveal_fee,
+                )
+                .await;
             let Err(error) = sent else {
                 self.note_proof();
                 break;
             };
-            // The wait may have given up on a reveal that landed after all.
-            match self.record(&id).await {
+            match self.record(&slot).await {
                 Ok(Some(held)) if held.owner == holder => break,
                 Ok(Some(_)) => return Err(self.give_up(name, error.context("someone else holds the name"))),
                 _ => {}
+            }
+            if is_public_owner {
+                return Err(self.give_up(name, error));
             }
             let (error, missed) = self.past_window(error, claimed).await;
             if missed {
                 self.note_proof();
             }
-            if attempt >= REVEAL_ATTEMPTS || self.now().await.saturating_add(TIME_WINDOW_MS) >= expires_at {
+            if attempt >= REVEAL_ATTEMPTS || self.now().await.saturating_add(window_ms) >= expires_at {
                 return Err(self.give_up(name, error));
             }
             println!("the reveal did not land ({error:#}); trying again (attempt {} of {REVEAL_ATTEMPTS})", attempt + 1);
@@ -1897,13 +1972,14 @@ impl Client {
         Ok(true)
     }
 
-    /// The time a commit or registration signed by `owner` claims: the chain's, and for a
-    /// private owner, whose proof is made after the time is claimed, later by `proving_lead`.
-    async fn claim_time(&self, owner: AccountId) -> u64 {
-        let now = self.now().await;
+    /// The time a commit or registration signed by `owner` claims: the chain's (failing closed
+    /// for public owners so a 1-minute window is never built from a local clock guess), and for
+    /// a private owner, whose proof is made after the time is claimed, later by `proving_lead`.
+    async fn claim_time(&self, owner: AccountId) -> Result<u64> {
         if !self.is_private(owner) {
-            return now;
+            return self.chain_now().await;
         }
+        let now = self.now().await;
         let lead = proving_lead(load_defaults().proof_ms);
         if lead > 0 {
             println!(
@@ -1912,7 +1988,7 @@ impl Client {
                 (lead + TIME_WINDOW_MS / 2).div_ceil(60_000)
             );
         }
-        now.saturating_add(lead)
+        Ok(now.saturating_add(lead))
     }
 
     /// Saves how long the last private transaction took to prove, for `claim_time`.
@@ -1996,27 +2072,42 @@ impl Client {
         save_defaults(&defaults)?;
         Ok(log)
     }
-    /// Adds `term` to the time `name` is held for, paid by `payer` or else its owner.
+    /// Adds `term` (including `permanent`) to the time `name` is held for, paid by `payer` or else its owner.
     async fn renew(&mut self, name: &str, term: u8, payer: Option<AccountId>) -> Result<()> {
-        let (Derived { id, .. }, record, _) = self.lookup(name).await?;
+        if split_subname(name).is_some() {
+            bail!("subnames do not renew independently; renew the parent name instead");
+        }
+        let (Derived { id: slot, .. }, record, _) = self.lookup(name).await?;
         if record.expires == u64::MAX {
-            bail!("{name}{NAME_SUFFIX} is held by a deposit: it doesn't expire, so there is nothing to renew");
+            bail!("{name}{NAME_SUFFIX} is permanent (no expiry), so there is nothing to renew");
         }
         let payer = match payer {
             Some(payer) => payer,
-            None => self.holder(name, &id, &record)?,
+            None => self.holder(name, &slot, &record).or_else(|_| default_private())?,
         };
-        let (fee, treasury) = self.price(payer, term).await?;
-        let now = self.now().await;
-        println!("renewing {name}{NAME_SUFFIX} at {now} for a fee of {fee}");
-        let [record, ..] = name_seeds(&id);
+        let settings = self.settings().await?;
+        let (fee, treasury) = self.price(record.price_tier, payer, term).await?;
+        let now = self.claim_time(payer).await?;
+        println!(
+            "renewing {name}{NAME_SUFFIX} ({}, {}) at {now} for a fee of {fee}",
+            v8::tier_label(record.price_tier),
+            v8::term_label(term)
+        );
+        let [rec_seed, ..] = name_seeds(&slot);
         let mut mentions = vec![
             self.own_actor(payer),
-            self.registry_actor(record),
+            self.registry_actor(rec_seed),
             self.registry_actor(settings_seed()),
         ];
-        mentions.extend(self.paying(&id, payer, &Cost { amount: fee, deposit: false, treasury }));
-        self.send(mentions, &Instruction::Renew { id, term, fee, treasury, now }, fee).await
+        self.push_nft_mention(&mut mentions, settings.as_ref(), &record.nft_token_id);
+        if record.listing.as_ref().is_some_and(|l| l.in_market) {
+            mentions.push(self.market_bucket_actor(&slot));
+        }
+        if let Some(page) = record.site_listed {
+            mentions.push(self.registry_actor(names_core::site_bucket_seed(names_core::bucket_of(&slot), page)));
+        }
+        mentions.extend(self.paying(&slot, payer, &Cost { amount: fee, base: fee, premium: 0, deposit: false, treasury }));
+        self.send(mentions, &Instruction::Renew { id: slot, term, fee, treasury, now }, fee).await
     }
 
     /// Sets the registry's settings, signed by their admin or, while there are none,
@@ -2026,9 +2117,11 @@ impl Client {
         &mut self,
         admin: AccountId,
         treasury: AccountId,
-        prices: [u128; 3],
+        prices: [[u128; 4]; 3],
         mode: u8,
         deposits: [u128; 2],
+        premium_start: u128,
+        nft_program: Option<AccountId>,
         signer: Option<AccountId>,
         claims: claims::ClaimSettings,
     ) -> Result<()> {
@@ -2038,6 +2131,9 @@ impl Client {
             (None, Some(settings)) => settings.admin,
             (None, None) => self.program,
         };
+        let nft_program = nft_program
+            .or_else(|| settings.as_ref().map(|s| s.nft_program))
+            .unwrap_or_else(|| AccountId::new([0; 32]));
         // A change of prices must not end a claim period.
         let claims = claims.over(settings.as_ref());
         self.send(
@@ -2051,6 +2147,8 @@ impl Client {
                 claims_root: claims.root,
                 claims_until: claims.until,
                 claims_program: claims.program,
+                premium_start,
+                nft_program,
             },
             0,
         )
@@ -2073,16 +2171,18 @@ impl Client {
         if snapshot.program != settings.claims_program || snapshot.root() != settings.claims_root {
             bail!("that snapshot is not the one this registry's claims list was made from");
         }
-        let Derived { id, key } = derive(name);
+        let Derived { id: base_id, key } = derive(name);
+        let price_tier = price_tier_for_len(name.len());
+        let slot = tiered_id(&base_id, price_tier);
         let (proof, record) = snapshot
-            .claim(&id)
+            .claim(&base_id)
             .ok_or_else(|| anyhow!("{name}{NAME_SUFFIX} is not in the snapshot"))?;
         let key_chain = self.wallet.storage().key_chain();
         let holder = key_chain
             .public_account_ids()
             .map(|(account, _)| account)
             .chain(key_chain.private_account_ids().map(|(account, _)| account))
-            .find(|account| owner_tag(&id, account) == record.owner)
+            .find(|account| owner_tag(&base_id, account) == record.owner)
             .ok_or_else(|| {
                 anyhow!(
                     "no account in this wallet held {name}{NAME_SUFFIX} on the earlier chain. A public account comes back \
@@ -2090,21 +2190,16 @@ impl Client {
                      public` until its ID appears); a private one does not, because LEZ 0.4 derives other private account IDs"
                 )
             })?;
-        let mut replaced_deed = None;
-        if let Some(held) = self.record(&id).await? {
+        let existing = self.record(&slot).await?;
+        if let Some(held) = &existing {
             if held.claimed {
                 bail!("{name}{NAME_SUFFIX} was already claimed");
             }
             println!("{name}{NAME_SUFFIX} was registered here since; this claim replaces that registration");
-            replaced_deed = held.deed.map(|deed| (deed, held.owner));
         }
         println!("claiming {name}{NAME_SUFFIX}, held by {holder} on the earlier chain");
-        let mut mentions = self.on_record_and_page(&id, holder);
+        let mut mentions = self.on_record_and_page(&slot, holder);
         mentions.push(self.registry_actor(settings_seed()));
-        // The replaced registration's deed is burned.
-        if let Some((deed, owner)) = &replaced_deed {
-            mentions.extend(self.deed_mentions(&id, &deed.nonce, &[*owner], false));
-        }
         // The profile comes back as it was, made an address for this chain: the holder's account
         // when it is public, and receiving keys when it had none (SPEC.md §5).
         let mut profile = open_profile(&key, &record.sealed, name).unwrap_or_else(|| Profile { name: name.to_owned(), ..Profile::default() });
@@ -2114,20 +2209,44 @@ impl Client {
         } else {
             record.sealed.clone()
         };
-        self.send_with(mentions, &Instruction::Claim { id, sealed, now, proof }, 0, replaced_deed.is_some()).await?;
+        let new_owner = owner_tag(&slot, &holder);
+        let r#gen = v8::claim_generation(&slot, &new_owner, now);
+        let new_token = nft_token_id(&slot, &r#gen);
+        self.push_nft_mention(&mut mentions, Some(&settings), &new_token);
+        self.push_nft_config_mention(&mut mentions, Some(&settings));
+        if let Some(prev) = &existing {
+            if prev.nft_token_id != new_token {
+                self.push_nft_mention(&mut mentions, Some(&settings), &prev.nft_token_id);
+            }
+            self.push_cleanup_mentions(&mut mentions, &slot, prev);
+        }
+        self.send(
+            mentions,
+            &Instruction::Claim {
+                id: base_id,
+                sealed,
+                now,
+                proof,
+                price_tier,
+            },
+            0,
+        )
+        .await?;
         let mut defaults = load_defaults();
         if !defaults.names.contains(&name.to_owned()) {
             defaults.names.push(name.to_owned());
             save_defaults(&defaults)?;
         }
         println!("{name}{NAME_SUFFIX} is yours again");
-        // The claim emptied the page; the old one goes back in a transaction of its own,
-        // since a page can be far larger than a claim.
-        if let Some(page) = snapshot.page(&id) {
+        if let Some(page) = snapshot.page(&base_id) {
             println!("restoring its page");
             self.send(
-                self.on_record_and_page(&id, holder),
-                &Instruction::SetPage { id, sealed: page },
+                self.on_record_and_page(&slot, holder),
+                &Instruction::SetPage {
+                    id: slot,
+                    sealed: page,
+                    site_dir: SiteDirOp::Keep,
+                },
                 0,
             )
             .await?;
@@ -2177,8 +2296,11 @@ impl Client {
     /// Changes the profile of `name`: reads and opens it, applies `change`, then
     /// seals the whole of it again and replaces the record's sealed bytes.
     async fn edit(&mut self, name: &str, change: impl FnOnce(&mut Profile) -> Result<()>) -> Result<()> {
-        let (Derived { id, key }, record, mut profile) = self.lookup_held(name).await?;
-        let holder = self.holder(name, &id, &record)?;
+        if split_subname(name).is_some() {
+            return self.edit_subname(name, change).await;
+        }
+        let (Derived { id: slot, key }, record, mut profile) = self.lookup_held(name).await?;
+        let holder = self.holder(name, &slot, &record)?;
         change(&mut profile)?;
         // Whatever the change, the profile sealed is an address (SPEC.md §5): a name left
         // without its account or receiving keys (a transfer empties a profile) is mended by
@@ -2186,10 +2308,33 @@ impl Client {
         self.complete_profile(name, &mut profile, holder)?;
         validate_profile(&profile).map_err(|reason| anyhow!(reason))?;
         let sealed = seal_profile(&key, &profile);
-        let [record, ..] = name_seeds(&id);
+        let has_page = !self.actor_state(page_address(&self.program, &slot)).await?.is_empty();
+        let has_site = has_page || v8::has_cid_site(&profile);
+        let active_page = if has_site && record.site_listed.is_none() && !v8::discover_is_off(&profile) {
+            self.site_dir_header().await?.active_page[usize::from(names_core::bucket_of(&slot))]
+        } else {
+            0
+        };
+        let now = self.now().await;
+        let site_dir = v8::site_dir_op_for_edit(name, &record, &profile, has_page, now, active_page);
+        let [rec_seed, ..] = name_seeds(&slot);
+        let mut mentions = vec![self.own_actor(holder), self.registry_actor(rec_seed)];
+        match &site_dir {
+            SiteDirOp::Keep => {}
+            SiteDirOp::Upsert { page, .. } => mentions.extend(self.site_actors(&slot, *page)),
+            SiteDirOp::Remove => {
+                if let Some(page) = record.site_listed {
+                    mentions.extend(self.site_actors(&slot, page));
+                }
+            }
+        }
         self.send(
-            vec![self.own_actor(holder), self.registry_actor(record)],
-            &Instruction::SetRecord { id, sealed },
+            mentions,
+            &Instruction::SetRecord {
+                id: slot,
+                sealed,
+                site_dir,
+            },
             0,
         )
         .await
@@ -2197,8 +2342,24 @@ impl Client {
 
     /// Seals `page` as the page of `name`; `None` removes the page.
     async fn set_page(&mut self, name: &str, page: Option<PageContent>) -> Result<()> {
-        let (Derived { id, key }, record, _) = self.lookup_held(name).await?;
-        let holder = self.holder(name, &id, &record)?;
+        self.set_page_with_opts(name, page, false, false, None).await
+    }
+
+    /// Seals `page` as the page of `name`, with explicit sites-directory opt-out/title options.
+    async fn set_page_with_opts(
+        &mut self,
+        name: &str,
+        page: Option<PageContent>,
+        no_discover: bool,
+        force_discover: bool,
+        title: Option<&str>,
+    ) -> Result<()> {
+        if split_subname(name).is_some() {
+            return self.set_page_subname(name, page).await;
+        }
+        let (Derived { id: slot, key }, record, profile) = self.lookup_held(name).await?;
+        let holder = self.holder(name, &slot, &record)?;
+        let publishing = page.is_some();
         let sealed = match page {
             Some(page) => {
                 validate_page(&page).map_err(|reason| anyhow!(reason))?;
@@ -2206,72 +2367,110 @@ impl Client {
             }
             None => Vec::new(),
         };
-        self.send(self.on_record_and_page(&id, holder), &Instruction::SetPage { id, sealed }, 0).await
+        let active_page = if publishing && !no_discover {
+            self.site_dir_header().await?.active_page[usize::from(names_core::bucket_of(&slot))]
+        } else {
+            0
+        };
+        let now = self.now().await;
+        let site_dir = v8::site_dir_op_for_page(
+            name,
+            &record,
+            &profile,
+            publishing,
+            no_discover,
+            force_discover,
+            title,
+            now,
+            active_page,
+        );
+        let mut mentions = self.on_record_and_page(&slot, holder);
+        match &site_dir {
+            SiteDirOp::Keep => {}
+            SiteDirOp::Upsert { page, .. } => mentions.extend(self.site_actors(&slot, *page)),
+            SiteDirOp::Remove => {
+                if let Some(page) = record.site_listed {
+                    mentions.extend(self.site_actors(&slot, page));
+                }
+            }
+        }
+        self.send(
+            mentions,
+            &Instruction::SetPage {
+                id: slot,
+                sealed,
+                site_dir,
+            },
+            0,
+        )
+        .await
     }
 
     /// Hands `name` to `new_owner`, clearing what the current owner set on it.
     async fn transfer(&mut self, name: &str, new_owner: AccountId) -> Result<()> {
+        if split_subname(name).is_some() {
+            return self.transfer_subname(name, new_owner).await;
+        }
         if new_owner == self.program {
             bail!("that is the registry program's account, which can't hold a name");
         }
-        let (Derived { id, .. }, record, _) = self.lookup_held(name).await?;
-        // To its own holder it would only cost a fee and clear the name's receiving keys
-        // and texts (transfer-to-self-wipes-receiving-keys).
-        if holds_already(&id, &record.owner, &new_owner) {
+        let (Derived { id: slot, .. }, record, _) = self.lookup_held(name).await?;
+        if holds_already(&slot, &record.owner, &new_owner) {
             bail!("{new_owner} already holds {name}{NAME_SUFFIX}, so nothing was sent");
         }
-        let holder = self.holder(name, &id, &record)?;
-        let new_tag = owner_tag(&id, &new_owner);
-        let mut mentions = self.on_record_and_page(&id, holder);
-        // The deed goes with the name, in the same transaction.
-        if let Some(deed) = &record.deed {
-            println!("its deed moves with it, to the new holder's deed account {}", deed_holding_address(&self.program, &deed.definition, &new_tag));
-            mentions.extend(self.deed_mentions(&id, &deed.nonce, &[record.owner, new_tag], false));
-        }
-        self.send_with(mentions, &Instruction::Transfer { id, new_owner: new_tag }, 0, record.deed.is_some()).await
+        let holder = self.holder(name, &slot, &record)?;
+        let settings = self.settings().await?;
+        let now = self.now().await;
+        let mut mentions = self.on_record_and_page(&slot, holder);
+        mentions.push(self.registry_actor(settings_seed()));
+        self.push_nft_mention(&mut mentions, settings.as_ref(), &record.nft_token_id);
+        self.push_cleanup_mentions(&mut mentions, &slot, &record);
+        self.send(
+            mentions,
+            &Instruction::Transfer {
+                id: slot,
+                new_owner: owner_tag(&slot, &new_owner),
+                now,
+            },
+            0,
+        )
+        .await
     }
 
     /// Releases `name`, emptying its record and page.
     async fn release(&mut self, name: &str) -> Result<()> {
-        let (Derived { id, .. }, record, _) = self.lookup_held(name).await?;
-        let holder = self.holder(name, &id, &record)?;
+        if split_subname(name).is_some() {
+            return self.release_subname(name).await;
+        }
+        let (Derived { id: slot, .. }, record, _) = self.lookup_held(name).await?;
+        let holder = self.holder(name, &slot, &record)?;
+        let settings = self.settings().await?;
         // The deposit account's whole balance comes back to whoever releases.
-        let held = deposit_address(&self.program, &id);
-        // A read that failed is no refund of 0: the release would leave the deposit behind.
+        let held = deposit_address(&self.program, &slot);
         let refund = self
             .wallet
             .get_account_balance(held)
             .await
             .with_context(|| format!("could not read {name}{NAME_SUFFIX}'s deposit, so nothing was released"))?;
-        let mut mentions = self.on_record_and_page(&id, holder);
+        let mut mentions = self.on_record_and_page(&slot, holder);
+        mentions.push(self.registry_actor(settings_seed()));
+        self.push_nft_mention(&mut mentions, settings.as_ref(), &record.nft_token_id);
+        self.push_cleanup_mentions(&mut mentions, &slot, &record);
         if refund > 0 {
             println!("releasing {name}{NAME_SUFFIX}; its deposit of {refund} comes back to you");
-            mentions.push(self.registry_balance(name_seeds(&id)[2]));
+            mentions.push(self.registry_balance(name_seeds(&slot)[2]));
             mentions.push(self.signer(holder).balance());
         }
-        // Its deed is burned.
-        if let Some(deed) = &record.deed {
-            println!("its deed is burned");
-            mentions.extend(self.deed_mentions(&id, &deed.nonce, &[record.owner], false));
-        }
-        self.send_with(mentions, &Instruction::Release { id, refund }, 0, record.deed.is_some()).await
+        self.send(mentions, &Instruction::Release { id: slot, refund }, 0).await
     }
 
     /// Sends `instruction` from the signer whose actor is `mentions[0]`; `spent` is
     /// what it moves out of the signer's balance besides the fee.
     async fn send(&mut self, mentions: Vec<AccountMention>, instruction: &Instruction, spent: u128) -> Result<()> {
-        self.send_with(mentions, instruction, spent, false).await
-    }
-
-    /// [`Self::send`], with the NFT program run too when the change reaches a deed (`deeds`).
-    async fn send_with(&mut self, mentions: Vec<AccountMention>, instruction: &Instruction, spent: u128, deeds: bool) -> Result<()> {
-        let program = self.program().await?;
+        let programs = self.programs_for(&mentions).await?;
         let message = borsh::to_vec(&RegistryMessage::Instruction(instruction.clone()))?;
-        let mut programs = vec![(self.program, program)];
-        if deeds {
-            programs.push((lns_deed::NFT_PROGRAM, self.nft_program().await?));
-        }
-        let cycles = call_cycles(instruction) + if deeds { DEED_CYCLES } else { 0 };
+        // A change that runs the name's tied NFT too (v8) is priced for it when sent unchecked.
+        let cycles = call_cycles(instruction) + if programs.len() > 1 { NFT_CYCLES } else { 0 };
         self.transact(mentions, message, programs, spent, cycles).await
     }
 
@@ -2344,22 +2543,20 @@ impl Client {
                 println!("  details: at most {} (the cap this call declares; gas limit {limit})", short_amount(max_fee_for(limit)));
                 (cycles, limit)
             };
-            self.check_payer(&mentions, message.len(), spent, limit, cycles).await?;
+            let max_fee = self.check_payer(&mentions, message.len(), spent, limit, cycles).await?;
             if dry_run {
                 bail!("LOGOS_NAMES_DRY_RUN is set, so nothing was sent");
             }
-            let saved = self.wallet.config().clone();
-            let mut config = saved.clone();
-            config.gas_limit = limit;
-            self.wallet.set_config(config);
-            // Unchecked, the wallet's own run before sending is skipped too: it runs only when
-            // the limit or the cap is left to it, so both are pinned (and put back after).
-            if !prover::can_run() {
-                self.wallet.set_fee_params(wallet::FeeParams { gas_limit: Some(limit), max_fee: Some(max_fee_for(limit)), ..wallet::FeeParams::default() });
-            }
+            // Pin both gas_limit and max_fee so WalletCore::send_public skips its own
+            // measure_public (program fetch + 2 redundant simulations) and bounds revert burn;
+            // unchecked (the bundled tool, no r0vm), the wallet's own run is skipped this way too.
+            self.wallet.set_fee_params(FeeParams {
+                gas_limit: Some(limit),
+                max_fee: Some(max_fee),
+                ..Default::default()
+            });
             let sent = self.wallet.send_pub_tx(mentions, 0, message).await;
-            self.wallet.set_config(saved);
-            self.wallet.set_fee_params(wallet::FeeParams::default());
+            self.wallet.set_fee_params(FeeParams::default());
             sent.context("the sequencer did not accept the transaction")?
         };
         println!("submitted {hash}");
@@ -2367,7 +2564,11 @@ impl Client {
         println!("applied in block {block}");
         match before {
             Some(before) => {
-                if let Some(line) = fees::paid_line_of(before, self.held_by(&paying).await, spent) {
+                let line = match block_fee {
+                    Some(paid) => Some(format!("fee paid: {paid}")),
+                    None => fees::paid_line_of(before, self.held_by(&paying).await, spent),
+                };
+                if let Some(line) = line {
                     println!("{line}");
                 }
             }
@@ -2397,7 +2598,7 @@ impl Client {
             .iter()
             .filter(|mention| mention.authorizes)
             .filter_map(|mention| mention.identity.public_account_id())
-            .filter(|account| self.wallet.get_account_public_signing_key(*account).is_some())
+            .filter(|account| self.wallet.get_account_initial_key(*account).is_some())
             .collect();
         for id in signers {
             held = held.saturating_add(self.wallet.get_account_balance(id).await.ok()?);
@@ -2464,24 +2665,32 @@ impl Client {
             let state = self.actor_state_of(actor.account_id, actor.program_account_id).await?;
             states.insert(*actor, state.into());
         }
-        let signers: std::collections::BTreeSet<AccountId> = mentions
+        let signers_set: std::collections::BTreeSet<AccountId> = mentions
             .iter()
             .filter(|mention| mention.authorizes && mention.identity.public_account_id().is_some())
             .map(|mention| mention.identity.account_id())
-            .filter(|account| self.wallet.get_account_public_signing_key(*account).is_some())
+            .filter(|account| self.wallet.get_account_initial_key(*account).is_some())
             .collect();
-        let signers: Vec<AccountId> = signers.into_iter().collect();
+        let signers: Vec<AccountId> = signers_set.iter().copied().collect();
         let nonces = self.wallet.get_accounts_nonces(&signers).await?;
+        let public_actors = mentions.iter().map(|mention| {
+            let authority = if mention.authorizes && signers_set.contains(&mention.identity.account_id()) {
+                Authority::Signer
+            } else {
+                Authority::None
+            };
+            (mention.actor(), authority)
+        });
         let root = actors.first().copied().ok_or_else(|| anyhow!("a call needs a root actor"))?;
         let tx = TxMessage::new(
             root,
             message.to_vec(),
-            actors,
+            public_actors,
             signers.into_iter().zip(nonces).collect(),
             None,
             Vec::new(),
         );
-        let witness = WitnessSet::for_message(&tx, &[]);
+        let witness = WitnessSet::from_raw_parts(Vec::new());
         let tx = PublicTransaction::new(tx, witness);
         let simulation = Simulation { public_actor_states: states, admitted_accounts: None };
         let catalog: ProgramCatalog = programs.into_iter().collect();
@@ -2498,12 +2707,13 @@ impl Client {
     /// Checks that the account paying a public call's fee holds what the call takes from
     /// it (a fee or deposit) plus the fee reserve at `limit`, so a short account is told
     /// so here instead of refused by the sequencer. The reserve is priced at the highest
-    /// base fees the next block can have.
-    async fn check_payer(&self, mentions: &[AccountMention], bytes: usize, spent: u128, limit: u64, cycles: u64) -> Result<()> {
+    /// base fees the next block can have. Returns the `max_fee` cap for `limit`.
+    async fn check_payer(&self, mentions: &[AccountMention], bytes: usize, spent: u128, limit: u64, cycles: u64) -> Result<u128> {
+        let cap = max_fee_for(limit);
         // The wallet has the first funded signing account pay the fee.
         let Some(payer) = mentions.iter().find(|mention| mention.authorizes).map(|mention| mention.identity.account_id())
         else {
-            return Ok(());
+            return Ok(cap);
         };
         let quote = self.wallet.client().get_fee_state().await?;
         // The transaction's bytes are billed too: signatures, nonces and actors besides the message.
@@ -2513,7 +2723,6 @@ impl Client {
         if std::env::var_os("LOGOS_NAMES_DRY_RUN").is_some() {
             println!("fee reserve: {reserve} from Public/{payer}, plus {spent} the call moves");
         }
-        let cap = max_fee_for(limit);
         if reserve > cap {
             bail!("the chain's fees are too high right now: this call's fee reserve of {reserve} is above the wallet's cap of {cap}");
         }
@@ -2526,7 +2735,7 @@ impl Client {
             }
             bail!("Public/{payer} holds {balance}; about {reserve} is held for the fee while this runs");
         }
-        Ok(())
+        Ok(cap)
     }
 
     /// Pays `amount` to the public account `name` points at.
@@ -2798,7 +3007,10 @@ impl Client {
         }
         // Said before any claim, so a job that stops partway still names its payer.
         println!("fee paid from Private/{payer}");
-        self.wallet.set_private_fee_payer(Some(payer));
+        self.wallet.set_fee_params(FeeParams {
+            payer: Some(AccountIdWithPrivacy::Private(payer)),
+            ..Default::default()
+        });
         let total = pending.len();
         let waiting: Vec<(u128, AccountId)> =
             pending.iter().chain(&later).map(|message| (message.native_credit().unwrap_or(0), message.body.to.account_id)).collect();
@@ -2859,6 +3071,9 @@ impl Client {
 
     /// The name's page, opened with its key, if it has one.
     async fn page(&self, name: &str) -> Result<Option<PageContent>> {
+        if split_subname(name).is_some() {
+            return self.page_subname(name).await;
+        }
         let (Derived { id, key }, _, _) = self.lookup(name).await?;
         let bytes = self.actor_state(page_address(&self.program, &id)).await?;
         if bytes.is_empty() {
@@ -2869,8 +3084,33 @@ impl Client {
     }
 
     async fn resolve(&self, name: &str) -> Result<serde_json::Value> {
-        let (Derived { id, key }, record, profile) = self.lookup(name).await?;
-        let page_bytes = self.actor_state(page_address(&self.program, &id)).await?;
+        if split_subname(name).is_some() {
+            return self.resolve_subname(name).await;
+        }
+        let (Derived { id: slot, key }, record, profile) = self.lookup_held(name).await?;
+        let settings = self.settings().await?;
+        let now = local_now();
+        let grace_ends = (record.expires != u64::MAX).then(|| record.expires.saturating_add(GRACE_MS));
+        let past_grace = grace_ends.is_some_and(|g| now >= g);
+        if past_grace {
+            let (premium, premium_ends) = v8::lapsed_premium(settings.as_ref(), Some(&record), now);
+            if premium > 0 {
+                return Ok(serde_json::json!({
+                    "name": name,
+                    "registered": false,
+                    "lapsed": true,
+                    "in_grace": false,
+                    "past_grace": true,
+                    "expired_at": record.expires,
+                    "grace_ended": grace_ends,
+                    "rerelease_premium": premium.to_string(),
+                    "premium_ends": premium_ends,
+                    "price_tier": record.price_tier,
+                }));
+            }
+            bail!("{name} is not registered");
+        }
+        let page_bytes = self.actor_state(page_address(&self.program, &slot)).await?;
         let page = if page_bytes.is_empty() {
             None
         } else {
@@ -2884,25 +3124,60 @@ impl Client {
                 "bytes": page.body.len(),
             })
         });
+        let discover_off = v8::discover_is_off(&profile);
         let texts: serde_json::Map<String, serde_json::Value> = profile
             .texts
             .into_iter()
             .map(|text| (text.key, text.value.into()))
             .collect();
+        let in_grace = record.expires != u64::MAX && now >= record.expires;
+        let nft_program = settings.as_ref().map(|s| s.nft_program).filter(|p| *p != AccountId::new([0; 32]));
+        let nft_json = if record.nft_token_id != [0; 32] {
+            serde_json::json!({
+                "token_id": hex::encode(record.nft_token_id),
+                "token_account": nft_program.map(|p| nft_token_address(&p, &record.nft_token_id).to_string()),
+                "program": nft_program.map(|p| p.to_string()),
+                "shielded": record.nft_shielded,
+            })
+        } else {
+            serde_json::Value::Null
+        };
+        let listing_json = record.listing.map(|l| {
+            let (seller, fee) = sale_split(l.price);
+            serde_json::json!({
+                "price": l.price.to_string(),
+                "fee": fee.to_string(),
+                "seller_receives": seller.to_string(),
+                "pay_to": l.pay_to.to_string(),
+                "expires_at": l.expires_at,
+                "nonce": l.nonce,
+                "in_market": l.in_market,
+            })
+        });
+        let subname_sale_json = record.subname_sale.map(|s| {
+            serde_json::json!({
+                "price": s.price.to_string(),
+                "payout": s.payout.to_string(),
+            })
+        });
         Ok(serde_json::json!({
             "name": name,
-            // The chain keeps only a tag of the holder; this wallet can tell
-            // whether it is one of its own accounts, and nobody can tell more.
-            "held_by": self.holder(name, &id, &record).ok().map(|account| account.to_string()),
+            "held_by": self.holder(name, &slot, &record).ok().map(|account| account.to_string()),
+            "price_tier": record.price_tier,
+            "permanent": record.expires == u64::MAX,
             "expires": (record.expires != u64::MAX).then_some(record.expires),
-            // A name held by a deposit never expires (its expiry is u64::MAX).
             "expires_date": if record.expires == u64::MAX { "never".to_owned() } else { readable(record.expires) },
-            "lapsed": local_now() >= record.expires,
-            // A name never shows an address: payers' wallets use its receiving keys
-            // without printing them, and `names pay` pays them.
+            "lapsed": in_grace,
+            "in_grace": in_grace,
+            "grace_ends": grace_ends,
+            "rerelease_premium_start": settings.as_ref().filter(|s| s.premium_start > 0).map(|s| s.premium_start.to_string()),
             "payable_privately": profile.npk.is_some() && !profile.vpk.is_empty(),
-            // Only if the holder chose to publish one.
             "public_account": profile.account.map(|account| AccountId::new(account).to_string()),
+            "nft": nft_json,
+            "listing": listing_json,
+            "subname_sale": subname_sale_json,
+            "site_listed": record.site_listed,
+            "discover_off": discover_off,
             "texts": texts,
             "page": page,
         }))
@@ -3124,11 +3399,23 @@ async fn run_wallet(args: Vec<String>, overrides: Option<WalletConfigOverrides>)
     };
     let mut sent = None;
 
-    // LEZ rc3's wallet arguments: the fee ones become the send's FeeParams, as in its own
-    // `wallet` binary (lez/wallet/src/main.rs).
-    let Args { continuous_run, dry_run, allow_revert, gas_limit, max_fee, tip, fee_headroom, fee_payer, refund_to, command } =
-        Args::parse_from(std::iter::once("names wallet".to_owned()).chain(args));
-    let fee_params = FeeParams { gas_limit, max_fee, tip, headroom_blocks: fee_headroom, payer: fee_payer, refund_to };
+    let Args {
+        continuous_run,
+        dry_run,
+        allow_revert,
+        gas_limit,
+        max_fee,
+        tip,
+        fee_headroom,
+        fee_payer,
+        refund_to,
+        command,
+    } = Args::parse_from(std::iter::once("names wallet".to_owned()).chain(args));
+    let mut overrides = overrides.unwrap_or_default();
+    if fee_headroom.is_some() {
+        overrides.fee_headroom_blocks = fee_headroom;
+    }
+    let overrides = Some(overrides);
     write_default_wallet_files()?;
     let config_path = fetch_config_path()?;
     let storage_path = fetch_persistent_storage_path()?;
@@ -3145,7 +3432,8 @@ async fn run_wallet(args: Vec<String>, overrides: Option<WalletConfigOverrides>)
         let mut wallet = if storage_path.exists() {
             let password = wallet_password(&storage_path)?;
             let rpc = Rpc::for_wallet(&config_path, overrides.as_ref())?;
-            WalletCore::new_update_chain_with_client(config_path, storage_path, overrides, &password, rpc).context(OLD_WALLET)?
+            WalletCore::new_update_chain_with_client(config_path, storage_path, overrides, &password, rpc)
+                .map_err(open_storage_error)?
         } else {
             let rpc = Rpc::for_wallet(&config_path, overrides.as_ref())?;
             let (mut wallet, mnemonic) =
@@ -3162,11 +3450,20 @@ async fn run_wallet(args: Vec<String>, overrides: Option<WalletConfigOverrides>)
         };
         wallet.set_dry_run(dry_run);
         wallet.set_allow_revert(allow_revert);
-        wallet.set_fee_params(fee_params);
+        wallet.set_fee_params(FeeParams {
+            gas_limit,
+            max_fee,
+            tip,
+            headroom_blocks: fee_headroom,
+            payer: fee_payer,
+            refund_to,
+        });
         match execute_subcommand(&mut wallet, command).await {
             // A dry run ends the command on the error channel with its report.
             Err(error) => match error.root_cause().downcast_ref() {
-                Some(ExecutionFailureKind::DryRun(report)) => println!("{report}"),
+                Some(ExecutionFailureKind::DryRun(report)) => {
+                    println!("{report}");
+                }
                 _ => return Err(error),
             },
             Ok(SubcommandReturnValue::TransactionExecuted { tx_hash }) => sent = Some(tx_hash),
@@ -3175,7 +3472,8 @@ async fn run_wallet(args: Vec<String>, overrides: Option<WalletConfigOverrides>)
     } else if continuous_run {
         let password = wallet_password(&storage_path)?;
         let rpc = Rpc::for_wallet(&config_path, overrides.as_ref())?;
-        let mut wallet = WalletCore::new_update_chain_with_client(config_path, storage_path, overrides, &password, rpc).context(OLD_WALLET)?;
+        let mut wallet = WalletCore::new_update_chain_with_client(config_path, storage_path, overrides, &password, rpc)
+            .map_err(open_storage_error)?;
         execute_continuous_run(&mut wallet).await?;
     } else {
         let mut help = Args::command().name("names wallet");
@@ -3189,9 +3487,19 @@ fn makes_account(command: &wallet::cli::Command) -> bool {
     matches!(command, wallet::cli::Command::Account(wallet::cli::account::AccountSubcommand::New(_)))
 }
 
-/// Why an existing wallet may not open: LEZ 0.4 cannot read a 0.3 wallet's file.
-const OLD_WALLET: &str = "cannot open the wallet; a wallet from LEZ 0.3 does not load on 0.4: move it aside and bring its \
+/// Why an existing wallet may not open: LEZ 0.4.0 cannot read a pre-0.4.0 wallet's file.
+const OLD_WALLET: &str = "cannot open the wallet; a wallet from LEZ 0.3 or 0.4.0-rc1 does not load on 0.4.0: move it aside and bring its \
     public accounts back from its recovery phrase with `names wallet restore-keys`";
+
+/// Preserves `WrongPassword` errors as-is instead of misreporting an encrypted v0.4.0
+/// wallet as an incompatible older wallet format.
+fn open_storage_error(error: anyhow::Error) -> anyhow::Error {
+    if error.chain().any(|cause| cause.is::<wallet::storage::WrongPassword>()) {
+        error
+    } else {
+        error.context(OLD_WALLET)
+    }
+}
 
 /// The password of a new wallet: `LEE_WALLET_PASSWORD` if set, else none, which leaves
 /// its storage unencrypted. Nothing prompts, because apps run `names` without a terminal.
@@ -3206,9 +3514,16 @@ fn new_wallet_password() -> String {
 /// The wallet's password, read once (`read_password` may ask at the terminal): each save
 /// opens the stored wallet again to take in what other processes added (`save_wallet`).
 fn wallet_password(storage_path: &std::path::Path) -> Result<String> {
+    use std::io::IsTerminal as _;
     static READ: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     if let Some(password) = READ.get() {
         return Ok(password.clone());
+    }
+    if wallet::storage::Storage::is_encrypted(storage_path).unwrap_or(false)
+        && std::env::var(PASSWORD_ENV_VAR).map_or(true, |value| value.is_empty())
+        && !std::io::stdin().is_terminal()
+    {
+        bail!("this wallet is encrypted; set {PASSWORD_ENV_VAR} or run in a terminal to unlock it");
     }
     let password = read_password(storage_path)?.to_string();
     Ok(READ.get_or_init(|| password).clone())
@@ -3277,7 +3592,7 @@ fn take_in_saved_accounts<C: wallet::WalletSequencerClient>(wallet: &mut WalletC
     let mine: std::collections::BTreeSet<AccountId> = wallet.storage().key_chain().public_account_ids().map(|(id, _)| id).collect();
     let imported: Vec<AccountId> = saved.public_account_ids().filter(|(id, at)| at.is_none() && !mine.contains(id)).map(|(id, _)| id).collect();
     for id in imported {
-        if let Some(key) = saved.pub_account_signing_key(id) {
+        if let Some(key) = saved.pub_account_secret(id) {
             wallet.storage_mut().key_chain_mut().add_imported_public_account(key.clone());
         }
     }
@@ -3367,7 +3682,7 @@ async fn open_wallet(overrides: Option<WalletConfigOverrides>, save: bool, creat
         let password = wallet_password(&storage_path)?;
         match WalletCore::new_update_chain_with_client(fetch_config_path()?, storage_path.clone(), overrides.clone(), &password, rpc.clone()) {
             Ok(wallet) => return Ok(wallet),
-            Err(error) if save => return Err(error).context(OLD_WALLET),
+            Err(error) if save => return Err(open_storage_error(error)),
             // Reading the chain signs nothing, so a wallet that won't load (one from
             // LEZ 0.3) mustn't stop it: use a throwaway one, which is never saved.
             Err(_) => {}
@@ -3392,8 +3707,10 @@ async fn open_wallet(overrides: Option<WalletConfigOverrides>, save: bool, creat
 }
 
 /// The sequencer the wallet should use instead of the one in its config: `--rpc` if
-/// given, else the public LEZ testnet unless `--program` names another registry.
-fn sequencer_overrides(cli: &Cli) -> Result<Option<WalletConfigOverrides>> {
+/// given, else the network profile's unless `--program` names another registry. With
+/// `pin_zone` (the home chain) and a LEZ that signs the zone, the profile's pinned zone is
+/// checked against the sequencer's and given to the wallet; unpinned, the wallet asks.
+fn sequencer_overrides(cli: &Cli, net: &network::Network, pin_zone: bool) -> Result<Option<WalletConfigOverrides>> {
     // The public testnet sometimes takes a few minutes to include a transaction; the
     // wallet's default wait gives up first and reports a failure that isn't one.
     let mut overrides = WalletConfigOverrides {
@@ -3403,12 +3720,26 @@ fn sequencer_overrides(cli: &Cli) -> Result<Option<WalletConfigOverrides>> {
     let rpc = match (&cli.rpc, &cli.program) {
         (Some(rpc), _) => rpc.as_str(),
         (None, Some(_)) => return Ok(Some(overrides)),
-        (None, None) => DEFAULT_RPC,
+        (None, None) => net.rpc.as_str(),
     };
     let sequencer_addr = rpc.parse().map_err(|_| anyhow!("{rpc} is not a URL"))?;
     overrides.sequencer = Some(SequencerConnectionData { sequencer_addr, basic_auth: None });
+    if pin_zone {
+        if let Some(zone) = net.checked_zone(rpc)? {
+            set_zone(&mut overrides, zone);
+        }
+    }
     Ok(Some(overrides))
 }
+
+/// Has the wallet sign for `zone` (LEZ versions whose signatures cover it).
+#[cfg(lez_signs_zone)]
+fn set_zone(overrides: &mut WalletConfigOverrides, zone: [u8; 32]) {
+    overrides.zone_id = Some(Some(sequencer_service_protocol::ZoneId(zone)));
+}
+/// This LEZ's signatures cover no zone (`checked_zone` gives none for it).
+#[cfg(not(lez_signs_zone))]
+fn set_zone(_overrides: &mut WalletConfigOverrides, _zone: [u8; 32]) {}
 
 /// What `names setup` says of the public account before moving `shield` to private, from the
 /// read of its balance (`None`: nothing to move, nothing read): nothing when it holds enough,
@@ -3463,16 +3794,18 @@ fn gas_limit_for(cycles: u64) -> u64 {
 /// costs more than a commit (5,811,525 against 5,199,394 on a local chain).
 fn call_cycles(instruction: &Instruction) -> u64 {
     match instruction {
-        Instruction::Commit { .. } => COMMIT_CYCLES,
-        Instruction::Register { .. } | Instruction::Claim { .. } | Instruction::ClaimDeed { .. } => REVEAL_CYCLES,
+        Instruction::Commit { .. } | Instruction::CommitPublic { .. } => COMMIT_CYCLES,
+        Instruction::Register { .. } | Instruction::Claim { .. } => REVEAL_CYCLES,
         Instruction::Release { .. } => RELEASE_CYCLES,
         _ => CHANGE_CYCLES,
     }
 }
 
-/// What a deed's messages add to a call's cycles (mint, move or burn: the NFT program's
-/// two or three steps, about 28,000 gas each on rc3, and the registry's hop), with room.
-const DEED_CYCLES: u64 = 150_000;
+/// What a name's tied NFT adds to a call's cycles when the NFT program runs too (v8: mint on
+/// Register/Claim, move on Transfer, burn on Release; the NFT program's steps, about 28,000 gas
+/// each as measured for deeds on rc3, and the registry's hop), with room. Used only for a call
+/// sent unchecked (no r0vm here).
+const NFT_CYCLES: u64 = 150_000;
 
 /// An image id as the bytes a header stores (eight little-endian words).
 fn image_bytes(id: lee_core::program::ProgramId) -> [u8; 32] {
@@ -3523,7 +3856,7 @@ fn unchecked_limit(cycles: u64) -> u64 {
 /// The arguments of the background `names register` that finishes a registration: the same
 /// name, holder and term, `--public` only when this registration asked for it.
 fn finisher_args(name: &str, owner: AccountId, term: u8, public: bool) -> Vec<String> {
-    let term = ["30d", "1y", "5y"][usize::from(term)];
+    let term = ["30d", "1y", "5y", "permanent"][usize::from(term)];
     let mut args: Vec<String> = ["register", name, "--owner", &owner.to_string(), "--term", term, "--wait"].iter().map(|arg| (*arg).to_owned()).collect();
     if public {
         args.push("--public".to_owned());
@@ -3934,16 +4267,14 @@ fn lez03_actor_state(reply: &serde_json::Value, program: &str) -> Option<Vec<u8>
     }
 }
 
-/// The registry before version 6 (the one on the LEZ 0.3 testnet).
-const BEFORE_CLAIMS: u8 = 6;
+/// A name record as this build reads it: v5/v6/v7 records are upgraded to v8 defaults.
+fn lez03_record(bytes: Vec<u8>) -> Vec<u8> {
+    v8::upgrade_record_bytes(bytes)
+}
 
-/// The settings as this build reads them: ones written before version 6 have no claims
-/// list, so they get an empty one (root, end time and earlier registry, all zeros).
-fn lez03_settings(mut bytes: Vec<u8>) -> Vec<u8> {
-    if bytes.first().is_some_and(|version| *version < BEFORE_CLAIMS) {
-        bytes.extend([0; 32 + 8 + 32]);
-    }
-    bytes
+/// The settings as this build reads them: v5/v6/v7 settings are upgraded to v8 defaults.
+fn lez03_settings(bytes: Vec<u8>) -> Vec<u8> {
+    v8::upgrade_settings_bytes(bytes)
 }
 
 /// A native balance from a sequencer's `getAccountView` result (16 little-endian bytes
@@ -4014,18 +4345,29 @@ struct Landed {
     fee: Option<u128>,
 }
 
-/// The transaction `sent` in `block`, if the block holds it. A block ends with its fee
-/// transaction (whose summary is what its charged transactions used and paid, together)
-/// and its clock transaction.
+/// The transaction `sent` in `block`, if the block holds it. In LEZ v0.4.0 each user
+/// transaction has a parallel [`common::block::TransactionReceipt`] giving its exact outcome
+/// and fee; if a block carries no receipt at `position`, fall back to the trailing fee
+/// transaction's summary.
 fn landed_in(block: &common::block::Block, sent: &HashType) -> Option<Landed> {
     let transactions = &block.body.transactions;
     let position = transactions.iter().position(|tx| tx.hash() == *sent)?;
+    if let Some(receipt) = block.body.receipts.get(position) {
+        let charged = receipt.fee.fee_base > 0
+            || receipt.fee.tip > 0
+            || receipt.fee.gas_exec > 0
+            || receipt.fee.gas_stor > 0;
+        return Some(Landed {
+            reverted: !receipt.success,
+            fee: charged.then(|| receipt.fee.fee_base.saturating_add(receipt.fee.tip)),
+        });
+    }
     let users = transactions.len().checked_sub(2)?;
     let charged: Vec<bool> = transactions[..users]
         .iter()
         .map(|tx| match tx {
             LeeTransaction::PrivacyPreserving(_) => true,
-            LeeTransaction::Public(tx) => tx.message().execution.fee.is_some(),
+            LeeTransaction::Public(tx) => tx.message().fee.is_some(),
         })
         .collect();
     let summary = match transactions.get(users) {
@@ -4044,12 +4386,18 @@ fn landed_in(block: &common::block::Block, sent: &HashType) -> Option<Landed> {
     let own = match &transactions[position] {
         LeeTransaction::Public(tx) => tx
             .message()
-            .execution
             .fee
             .and_then(|fee| Some((u64::try_from(borsh::to_vec(&transactions[position]).ok()?.len()).ok()?, u128::from(fee.tip)))),
         LeeTransaction::PrivacyPreserving(_) => None,
     };
-    Some(landing(position, &charged, &block.body.reverted, summary, own))
+    let reverted: Vec<u64> = block
+        .body
+        .receipts
+        .iter()
+        .enumerate()
+        .filter_map(|(i, receipt)| (!receipt.success).then(|| u64::try_from(i).ok()).flatten())
+        .collect();
+    Some(landing(position, &charged, &reverted, summary, own))
 }
 
 /// A block's fee summary: the gas its charged transactions used and what they paid.
@@ -4178,17 +4526,21 @@ async fn run() -> Result<()> {
         println!("{status}");
         return Ok(());
     }
+    // The network: its sequencer, LEZ version, pinned zone and registry (networks/*.json).
+    let net = network::Network::load(cli.network.as_deref())?;
     if let Command::Zone(command) = &cli.command {
         let home_wallet = fetch_persistent_storage_path().ok().and_then(|storage| storage.parent().map(std::path::Path::to_owned));
-        return zone::run(command, DEFAULT_RPC, home_wallet.as_deref());
+        return zone::run(command, &net.rpc, home_wallet.as_deref());
     }
     // The zone this command runs on (`names zone`): its sequencer, and for an added zone its
     // own wallet folder. `--rpc` names a sequencer directly and sets the zones aside.
     let on_zone = match zone::config_dir() {
-        Ok(dir) => zone::applied(&dir, DEFAULT_RPC, cli.rpc.is_some(), cli.zone.as_deref())?,
+        Ok(dir) => zone::applied(&dir, &net.rpc, cli.rpc.is_some(), cli.zone.as_deref())?,
         Err(nowhere) if cli.zone.is_some() => return Err(nowhere),
         Err(_) => None,
     };
+    // The profile pins the home chain's zone; an added zone is another chain.
+    let on_home = on_zone.as_ref().is_none_or(|zone| zone.home);
     if let Some(on_zone) = on_zone {
         if !on_zone.home {
             if !runs_off_home(&cli.command) {
@@ -4206,7 +4558,7 @@ async fn run() -> Result<()> {
             cli.rpc = Some(sequencer);
         }
     }
-    let overrides = sequencer_overrides(&cli)?;
+    let overrides = sequencer_overrides(&cli, &net, on_home)?;
     match cli.command {
         Command::Wallet { args } => {
             // Every --amount is read as every other amount, before anything is sent.
@@ -4262,8 +4614,8 @@ async fn run() -> Result<()> {
             return sent.map(|_| ());
         }
         Command::Bridge { amount, to, from_key, node, max_fee, yes } => {
-            let rpc = cli.rpc.as_deref().unwrap_or(DEFAULT_RPC);
-            return bridge(rpc, overrides, &node, amount, &to, &bridge_sinks(cli.program, cli.token_program), &from_key, max_fee, yes).await;
+            let rpc = cli.rpc.as_deref().unwrap_or(&net.rpc);
+            return bridge(rpc, overrides, &node, amount, &to, &bridge_sinks(&net, cli.program, cli.token_program), &from_key, max_fee, yes).await;
         }
         // Only a name target needs the registry; everything else is between you and your node.
         Command::Chain(command) if command.name().is_none() => return chain::run(command.clone(), None),
@@ -4280,7 +4632,12 @@ async fn run() -> Result<()> {
     }
     let program = match cli.program {
         Some(program) => program,
-        None => DEFAULT_PROGRAM.parse().map_err(|_| anyhow!("bad built-in program ID"))?,
+        None => net
+            .registry
+            .as_deref()
+            .ok_or_else(|| anyhow!("the network profile {} names no registry: pass --program (or LOGOS_NAMES_PROGRAM)", net.source))?
+            .parse()
+            .map_err(|_| anyhow!("the registry in the network profile {} isn't an account id", net.source))?,
     };
 
     if let Command::ClaimsRoot { snapshot } = &cli.command {
@@ -4296,11 +4653,24 @@ async fn run() -> Result<()> {
         return Ok(());
     }
     if let Command::Address { name } = &cli.command {
-        let Derived { id, .. } = derive(name);
-        println!("id     {}", hex::encode(id));
-        println!("record {}", record_address(&program, &id));
-        println!("page   {}", page_address(&program, &id));
-        println!("deposit {}", deposit_address(&program, &id));
+        if let Some((_, parent)) = split_subname(name) {
+            let parent_slot = v8::slot_id(parent, &derive(parent).id);
+            let sub_id = derive(name).id;
+            println!("parent_slot {}", hex::encode(parent_slot));
+            println!("sub_id      {}", hex::encode(sub_id));
+            println!("record      {}", subname_record_address(&program, &parent_slot, &sub_id));
+            println!("page        {}", subname_page_address(&program, &parent_slot, &sub_id));
+            return Ok(());
+        }
+        let Derived { id: base_id, .. } = derive(name);
+        let tier = price_tier_for_len(name.len());
+        let slot = tiered_id(&base_id, tier);
+        println!("base_id {}", hex::encode(base_id));
+        println!("slot_id {}", hex::encode(slot));
+        println!("tier    {} ({})", tier, v8::tier_label(tier));
+        println!("record  {}", record_address(&program, &slot));
+        println!("page    {}", page_address(&program, &slot));
+        println!("deposit {}", deposit_address(&program, &slot));
         return Ok(());
     }
 
@@ -4313,6 +4683,8 @@ async fn run() -> Result<()> {
                     | Command::Chain(_)
                     | Command::Open { .. }
                     | Command::Settings
+                    | Command::Market { .. }
+                    | Command::Sites { .. }
                     | Command::VerifyAccount { .. }
                     | Command::Token(tokens::TokenCommand::Info { .. })
                     | Command::Nft(nft::NftCommand::Info { .. })
@@ -4437,10 +4809,17 @@ async fn run() -> Result<()> {
         Command::Receive { fee_from, list, all } => client.receive(fee_from, list, all).await,
         Command::Mine { add } => {
             if let Some(name) = add {
-                let (Derived { id, .. }, record, _) = client.lookup(&name).await?;
-                client
-                    .holder(&name, &id, &record)
-                    .with_context(|| format!("this wallet doesn't hold {name}{NAME_SUFFIX}, so it isn't added"))?;
+                if split_subname(&name).is_some() {
+                    let (_, sub_derived, sub, _, _) = client.lookup_subname(&name, true).await?;
+                    client
+                        .subname_holder(&name, &sub_derived.id, &sub)
+                        .with_context(|| format!("this wallet doesn't hold {name}{NAME_SUFFIX}, so it isn't added"))?;
+                } else {
+                    let (Derived { id, .. }, record, _) = client.lookup(&name).await?;
+                    client
+                        .holder(&name, &id, &record)
+                        .with_context(|| format!("this wallet doesn't hold {name}{NAME_SUFFIX}, so it isn't added"))?;
+                }
                 let mut defaults = load_defaults();
                 if !defaults.names.contains(&name) {
                     defaults.names.push(name.clone());
@@ -4457,7 +4836,7 @@ async fn run() -> Result<()> {
                     ),
                     None => println!(
                         "{name}{NAME_SUFFIX}  registering, {} (log: {})",
-                        until(pending.made.saturating_add(MIN_COMMIT_AGE_MS)),
+                        until(pending.made.saturating_add(commit_wait_ms(pending.public))),
                         register_log(name)?.display()
                     ),
                 }
@@ -4470,8 +4849,33 @@ async fn run() -> Result<()> {
             // held": an app takes that for a name gone (cli-mine-empty-list-when-account-views-fail).
             let mut unread = 0_usize;
             for name in &defaults.names {
-                let id = derive(name).id;
-                let record = match client.record(&id).await {
+                if let Some((_, parent)) = split_subname(name) {
+                    let parent_slot = v8::slot_id(parent, &derive(parent).id);
+                    let sub_id = derive(name).id;
+                    let sub = match client.subname_record(&parent_slot, &sub_id).await {
+                        Ok(sub) => sub,
+                        Err(_) => {
+                            unread += 1;
+                            println!("{name}{NAME_SUFFIX}  unknown: the sequencer didn't answer");
+                            continue;
+                        }
+                    };
+                    match sub {
+                        Some(sub) if client.subname_holder(name, &sub_id, &sub).is_ok() => {
+                            let private = matches!(client.subname_holder(name, &sub_id, &sub), Ok(a) if client.is_private(a));
+                            let by = if private { "; held privately" } else { "; held by a public account" };
+                            let kind = match sub.kind {
+                                names_core::SubnameKind::Permanent => "permanent subname",
+                                names_core::SubnameKind::Revocable { .. } => "revocable subname",
+                            };
+                            println!("{name}{NAME_SUFFIX}  {kind}{by}");
+                        }
+                        _ => println!("{name}{NAME_SUFFIX}  no longer held by this wallet"),
+                    }
+                    continue;
+                }
+                let slot = v8::slot_id(name, &derive(name).id);
+                let record = match client.record(&slot).await {
                     Ok(record) => record.filter(|record| local_now() < record.expires.saturating_add(GRACE_MS)),
                     Err(_) => {
                         unread += 1;
@@ -4480,18 +4884,25 @@ async fn run() -> Result<()> {
                     }
                 };
                 match record {
-                    Some(record) if client.holder(name, &id, &record).is_ok() => {
+                    Some(record) if client.holder(name, &slot, &record).is_ok() => {
                         // Apps read this suffix to tell a private holder from a public one.
-                        let private = matches!(client.holder(name, &id, &record), Ok(account) if client.is_private(account));
+                        let private = matches!(client.holder(name, &slot, &record), Ok(account) if client.is_private(account));
                         let by = if private { "; held privately" } else { "; held by a public account" };
+                        let listed = record
+                            .listing
+                            .map(|l| format!("; listed for {}", l.price))
+                            .unwrap_or_default();
                         if record.expires == u64::MAX {
-                            println!("{name}{NAME_SUFFIX}  held by a deposit (no expiry){by}");
+                            println!("{name}{NAME_SUFFIX}  permanent (no expiry){listed}{by}");
+                        } else if local_now() >= record.expires {
+                            let grace_end = record.expires.saturating_add(GRACE_MS);
+                            println!(
+                                "{name}{NAME_SUFFIX}  lapsed (grace until {}){listed}{by}",
+                                readable(grace_end)
+                            );
                         } else {
-                            let state = if local_now() >= record.expires { "lapsed" } else { "held" };
-                            println!("{name}{NAME_SUFFIX}  {state} until {}{by}", readable(record.expires));
+                            println!("{name}{NAME_SUFFIX}  held until {}{listed}{by}", readable(record.expires));
                         }
-                        // Asked to be public and still private: said on a line of its own, which
-                        // the app reads (register-as-public-silently-stays-private).
                         if private && defaults.then_public.contains(name) && !defaults.pending.contains_key(name) {
                             match defaults.public_failed.get(name) {
                                 Some(why) => println!("{name}{NAME_SUFFIX}  not public yet: making it public stopped: {why}; `names make-public {name}` tries again"),
@@ -4572,6 +4983,8 @@ async fn run() -> Result<()> {
             prices,
             mode,
             deposits,
+            premium_start,
+            nft_program,
             signer,
             claims_snapshot,
             claims_root,
@@ -4579,16 +4992,58 @@ async fn run() -> Result<()> {
             claims_until,
         } => {
             let claims = claims::ClaimSettings::from_args(claims_snapshot, claims_root, claims_program, claims_until)?;
-            let prices = <[u128; 3]>::try_from(prices)
-                .map_err(|_| anyhow!("--prices takes three prices: 30d,1y,5y"))?;
+            let prices = v8::parse_prices_matrix(&prices).map_err(|e| anyhow!(e))?;
             let deposits = <[u128; 2]>::try_from(deposits)
                 .map_err(|_| anyhow!("--deposits takes two amounts: normal,three-character"))?;
             let mode = if mode == "deposit" { MODE_DEPOSIT } else { MODE_FEE };
-            client.configure(admin, treasury, prices, mode, deposits, signer, claims).await
+            client
+                .configure(
+                    admin,
+                    treasury,
+                    prices,
+                    mode,
+                    deposits,
+                    premium_start,
+                    nft_program,
+                    signer,
+                    claims,
+                )
+                .await
         }
+        Command::SetPrice { tier, term, price, signer } => {
+            client.set_price(tier, term, price, signer).await
+        }
+        Command::SetPremium { amount, signer } => client.set_premium(amount, signer).await,
+        Command::SetTreasury { treasury, signer } => client.set_treasury(treasury, signer).await,
+        Command::Subname(cmd) => client.subname(cmd).await,
+        Command::List {
+            name,
+            price,
+            pay_to,
+            expires,
+            public_name,
+        } => {
+            client
+                .list_name(&name, price, pay_to, expires.as_deref(), public_name)
+                .await
+        }
+        Command::Cancel { name } => client.cancel_listing(&name).await,
+        Command::Buy { name, buyer } => {
+            let buyer = match buyer {
+                Some(b) => b,
+                None => default_private()?,
+            };
+            client.buy_name(&name, buyer).await
+        }
+        Command::Market { json } => client.market(json).await,
+        Command::Sites { json } => client.sites(json).await,
+        Command::ShieldDeed { name, deed } => client.shield_deed(&name, deed).await,
+        Command::UnshieldDeed { name } => client.unshield_deed(&name).await,
+        Command::RefreshDeed { name } => client.refresh_deed(&name).await,
         Command::Settings => {
             let settings = client.settings().await?.map(|settings| {
                 serde_json::json!({
+                    "version": settings.version,
                     "admin": settings.admin.to_string(),
                     "mode": if settings.mode == MODE_DEPOSIT { "deposit" } else { "fee" },
                     "deposits": {
@@ -4596,11 +5051,9 @@ async fn run() -> Result<()> {
                         "three_characters": settings.deposits[1].to_string(),
                     },
                     "treasury": settings.treasury.to_string(),
-                    "prices": {
-                        "30d": settings.prices[0].to_string(),
-                        "1y": settings.prices[1].to_string(),
-                        "5y": settings.prices[2].to_string(),
-                    },
+                    "prices": v8::prices_json(&settings.prices),
+                    "premium_start": settings.premium_start.to_string(),
+                    "nft_program": settings.nft_program.to_string(),
                     "claims": {
                         "root": hex::encode(settings.claims_root),
                         "until": settings.claims_until,
@@ -4714,7 +5167,7 @@ async fn run() -> Result<()> {
             }
             Ok(())
         }
-        Command::Profile { name, display, bio, avatar, theme, color, font, cid, set, clear, replace } => {
+        Command::Profile { name, display, bio, avatar, theme, color, font, cid, set, mut clear, replace, no_discover, discover } => {
             let mut changes: Vec<(String, String)> = Vec::new();
             for (key, value) in [("display", display), ("bio", bio), ("theme", theme), ("color", color), ("font", font), ("cid", cid)] {
                 if let Some(value) = value {
@@ -4724,9 +5177,14 @@ async fn run() -> Result<()> {
             if let Some(path) = avatar {
                 changes.push(("avatar".to_owned(), image_data_url(&path)?));
             }
+            if no_discover {
+                changes.push((v8::DISCOVER_KEY.to_owned(), "off".to_owned()));
+            } else if discover {
+                clear.push(v8::DISCOVER_KEY.to_owned());
+            }
             changes.extend(set);
             if changes.is_empty() && clear.is_empty() && !replace {
-                bail!("nothing to change: give at least one entry, --set, --clear or --replace");
+                bail!("nothing to change: give at least one entry, --set, --clear, --no-discover, --discover or --replace");
             }
             client
                 .edit(&name, |profile| {
@@ -4791,13 +5249,13 @@ async fn run() -> Result<()> {
                 })
                 .await
         }
-        Command::Transfer { name, new_owner } => client.transfer(&name, new_owner).await,
-        Command::Deed(DeedCommand::Show { name }) => {
-            println!("{}", serde_json::to_string_pretty(&client.deed_show(&name).await?)?);
-            Ok(())
+        Command::Transfer { name, new_owner, via_nft } => {
+            if via_nft {
+                client.transfer_via_nft(&name, new_owner).await
+            } else {
+                client.transfer(&name, new_owner).await
+            }
         }
-        Command::Deed(DeedCommand::Claim { name, signer }) => client.deed_claim(&name, signer).await,
-        Command::Deed(DeedCommand::ProbeDirect { name, burn }) => client.deed_probe_direct(&name, burn).await,
         Command::Release { name } => client.release(&name).await,
         Command::Open { name, port, no_browser, storage } => {
             let name = client.following(&name).await?;
@@ -4810,11 +5268,20 @@ async fn run() -> Result<()> {
             name,
             file,
             content_type,
+            no_discover,
+            discover,
+            title,
         } => {
             let body = std::fs::read(&file)
                 .with_context(|| format!("cannot read {}", file.display()))?;
             client
-                .set_page(&name, Some(PageContent { content_type, body }))
+                .set_page_with_opts(
+                    &name,
+                    Some(PageContent { content_type, body }),
+                    no_discover,
+                    discover,
+                    title.as_deref(),
+                )
                 .await
         }
         Command::ClearPage { name } => client.set_page(&name, None).await,
@@ -4832,7 +5299,11 @@ async fn run() -> Result<()> {
             }
         }
         Command::Resolve { name } => {
-            let used = client.following(&name).await?;
+            let used = if split_subname(&name).is_some() {
+                name.clone()
+            } else {
+                client.following(&name).await.unwrap_or_else(|_| name.clone())
+            };
             let mut resolved = client.resolve(&used).await?;
             if used != name {
                 resolved["forwarded_from"] = name.into();
@@ -4902,7 +5373,7 @@ mod shortlist_tests {
 }
 
 /// The deposit encoding the module and `names bridge` share (`deposit.rs`), fed to LEZ
-/// 0.4's own decoder (`bridge_core`, v0.4.0-rc1): real-bridges-to-lez-0.4-never-mint. The
+/// 0.4's own decoder (`bridge_core`, v0.4.0): real-bridges-to-lez-0.4-never-mint. The
 /// sequencer runs `DepositMetadata::try_from_slice` on a final deposit's metadata and
 /// credits `recipient.account_id()`; a decode failure leaves the deposit in custody.
 #[cfg(test)]
@@ -4910,8 +5381,11 @@ mod bridge_metadata_tests {
     use super::deposit::{self, Evidence, Lez};
     use borsh::BorshDeserialize as _;
     use bridge_core::DepositMetadata;
-    use lee::{AccountId, PrivateKey, PublicKey};
-    use lee_core::program::PdaSeed;
+    use lee::AccountId;
+    use lee_core::{
+        program::PdaSeed,
+        signing_key::{KeyType, SigningKeyState},
+    };
     use sha2::Digest as _;
 
     /// 32 bytes that look random, the same every run.
@@ -4919,18 +5393,18 @@ mod bridge_metadata_tests {
         sha2::Sha256::digest(seed.to_le_bytes()).into()
     }
 
-    /// The wallet's own accounts: the key the CLI reads from its signing key makes metadata
-    /// that LEZ 0.4 decodes to that very account.
+    /// The wallet's own accounts: the initial signing key (`SigningKeyState`, 33 bytes)
+    /// makes metadata that LEZ 0.4.0 decodes to that very account.
     #[test]
     fn a_wallet_accounts_key_decodes_to_that_account() {
         for seed in 0..64 {
-            let Ok(private) = PrivateKey::try_new(bytes(seed)) else { continue };
-            let public = PublicKey::new_from_private_key(&private);
-            let account = AccountId::from(&public);
-            assert_eq!(deposit::key_account(public.value()), *account.value(), "the account of a key");
-            let metadata = deposit::metadata(Lez::V04, account.value(), Some(&Evidence::Key(*public.value()))).expect("metadata");
+            let key = SigningKeyState { key_type: KeyType::Schnorr, key_commitment: bytes(seed) };
+            let account = AccountId::for_initial_key(&key).expect("schnorr account");
+            let encoded: [u8; 33] = borsh::to_vec(&key).expect("borsh").try_into().expect("33 bytes");
+            assert_eq!(deposit::key_account(&encoded), *account.value(), "the account of a key");
+            let metadata = deposit::metadata(Lez::V04, account.value(), Some(&Evidence::Key(encoded))).expect("metadata");
             let decoded = DepositMetadata::try_from_slice(&metadata).expect("LEZ 0.4 decodes it");
-            assert_eq!(decoded.recipient.account_id(), account, "credits the account");
+            assert_eq!(decoded.recipient.account_id(), Some(account), "credits the account");
             assert_eq!(deposit::credited(Lez::V04, &metadata), Some(*account.value()));
         }
     }
@@ -4946,25 +5420,18 @@ mod bridge_metadata_tests {
         assert!(DepositMetadata::try_from_slice(&metadata).is_err(), "0.4 can't");
     }
 
-    /// The curve check in `deposit.rs` (the module has no curve library) agrees with LEZ's
-    /// own `PublicKey::try_new`, which the decoder runs, for thousands of 32-byte values;
-    /// metadata is made only from a key LEZ accepts.
+    /// The key-type check in `deposit.rs` agrees with LEZ v0.4.0's `DepositMetadata` decoder
+    /// for every 1-byte tag (`0x00` = Schnorr valid, `0x01..=0xff` rejected).
     #[test]
-    fn the_curve_check_agrees_with_lez() {
-        let (mut valid, mut invalid) = (0, 0);
-        for seed in 0..4000 {
-            let candidate = bytes(seed);
-            let lez = PublicKey::try_new(candidate).is_ok();
-            assert_eq!(deposit::valid_public_key(&candidate), lez, "{}", hex::encode(candidate));
+    fn the_key_type_check_agrees_with_lez() {
+        for tag in 0..=255_u8 {
+            let mut candidate = [0_u8; 33];
+            candidate[0] = tag;
+            candidate[1..].copy_from_slice(&bytes(u64::from(tag)));
             let decodes = DepositMetadata::try_from_slice(&[&[1, 0][..], &candidate[..]].concat()).is_ok();
-            assert_eq!(decodes, lez, "the decoder accepts exactly the keys LEZ does");
+            assert_eq!(deposit::valid_public_key(&candidate), decodes, "tag {tag:#x}");
             let made = deposit::metadata(Lez::V04, &deposit::key_account(&candidate), Some(&Evidence::Key(candidate)));
-            assert_eq!(made.is_ok(), lez);
-            if lez { valid += 1 } else { invalid += 1 }
-        }
-        assert!(valid > 1000 && invalid > 1000, "both kinds seen: {valid} valid, {invalid} not");
-        for edge in [[0_u8; 32], [0xff; 32]] {
-            assert_eq!(deposit::valid_public_key(&edge), PublicKey::try_new(edge).is_ok(), "{}", hex::encode(edge));
+            assert_eq!(made.is_ok(), decodes, "tag {tag:#x}");
         }
     }
 
@@ -4975,7 +5442,7 @@ mod bridge_metadata_tests {
         let account = AccountId::for_public_pda(&AccountId::new(program), &PdaSeed::new(seed));
         assert_eq!(deposit::pda_account(&program, &seed), *account.value());
         let metadata = deposit::metadata(Lez::V04, account.value(), Some(&Evidence::Pda { program, seed })).expect("metadata");
-        assert_eq!(DepositMetadata::try_from_slice(&metadata).expect("decodes").recipient.account_id(), account);
+        assert_eq!(DepositMetadata::try_from_slice(&metadata).expect("decodes").recipient.account_id(), Some(account));
     }
 
     /// The receipt LEZ writes when it mints a deposit, and the bridge program, as LEZ 0.4's
@@ -4997,7 +5464,7 @@ mod bridge_metadata_tests {
         let refusal = deposit::metadata(Lez::V04, account.value(), None).unwrap_err();
         let said = refusal.words(&|id: &[u8; 32]| AccountId::new(*id).to_string());
         assert!(said.contains(&format!("doesn't hold Public/{account}")), "{said}");
-        assert!(said.contains("public key (64 hex characters"), "{said}");
+        assert!(said.contains("public key (66 hex characters"), "{said}");
         assert!(said.ends_with("Nothing was sent."), "{said}");
     }
 }
@@ -5165,15 +5632,11 @@ mod lez03_tests {
     #[test]
     fn version_5_records_and_settings_decode() {
         let v5 = unhex(&format!("05{}{}01000000ab", "01".repeat(32), "ff".repeat(8)));
-        let record: NameRecord = names_core::decode_record(&v5).expect("a v5 record decodes");
-        assert_eq!((record.owner, record.expires, record.sealed, record.claimed, record.deed), ([1; 32], u64::MAX, vec![0xab], false, None));
+        let record: NameRecord = borsh::from_slice(&lez03_record(v5)).expect("a v5 record decodes");
+        assert_eq!((record.version, record.owner, record.expires, record.sealed, record.claimed), (5, [1; 32], u64::MAX, vec![0xab], false));
         let v6 = unhex(&format!("06{}{}01000000ab01", "01".repeat(32), "ff".repeat(8)));
-        let record: NameRecord = names_core::decode_record(&v6).expect("a v6 record decodes");
-        assert!(record.claimed && record.deed.is_none());
-        // A version 7 record (deeds) reads too, with its deed.
-        let v7 = unhex(&format!("07{}{}01000000ab0001{}{}", "01".repeat(32), "ff".repeat(8), "22".repeat(32), "33".repeat(32)));
-        let record: NameRecord = names_core::decode_record(&v7).expect("a v7 record decodes");
-        assert_eq!(record.deed.map(|deed| (deed.definition, deed.nonce)), Some((lee_core::account::AccountId::new([0x22; 32]), [0x33; 32])));
+        let record: NameRecord = borsh::from_slice(&lez03_record(v6)).expect("a v6 record decodes");
+        assert!(record.claimed);
 
         let admin = "b6b80d9b12a1f9e36d60476dd4e41b4a2d5412671592f7447827728f83557808";
         let live = unhex(&format!("05{admin}{admin}{}01{}{}", "00".repeat(48), "00e1f505000000000000000000000000", "00943577000000000000000000000000"));
@@ -5296,25 +5759,26 @@ mod input_tests {
     /// empty account was accepted.
     #[test]
     fn a_bridge_is_refused_before_anything_is_asked() {
-        let registry: AccountId = DEFAULT_PROGRAM.parse().unwrap();
+        let net = network::Network::built_in("lez-testnet").unwrap();
+        let default_program = net.registry.clone().unwrap();
+        let registry: AccountId = default_program.parse().unwrap();
         let someone = "CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk";
         assert_eq!(bridge_destination(&format!("Private/{someone}"), &[registry]).unwrap_err(), "the bridge credits a public account: give --to as Public/<id>");
         assert_eq!(bridge_destination("Public/11111111111111111111111111111111", &[registry]).unwrap_err(), "that is the empty account (all 1s), which no one holds");
-        assert_eq!(bridge_destination(&format!("Public/{DEFAULT_PROGRAM}"), &[registry]).unwrap_err(), "that is a program's account, which can't take a bridge");
+        assert_eq!(bridge_destination(&format!("Public/{default_program}"), &[registry]).unwrap_err(), "that is a program's account, which can't take a bridge");
         let (id, key) = bridge_destination(&format!("Public/{someone}"), &[registry]).unwrap();
         assert_eq!((id.to_string().as_str(), key), (someone, None));
-        // Its public key names the account too, and is kept for the deposit's metadata.
-        let key = "f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9";
+        // Its initial signing key (SigningKeyState, 66 hex) names the account too, and is kept for the deposit's metadata.
+        let key = "00f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9";
         let (id, given) = bridge_destination(key, &[registry]).unwrap();
-        assert_eq!(id, AccountId::from(&key.parse::<lee::PublicKey>().unwrap()));
+        assert_eq!(id, AccountId::for_initial_key(&key.parse::<lee_core::signing_key::SigningKeyState>().unwrap()).unwrap());
         assert_eq!(given.map(hex::encode).as_deref(), Some(key));
-        // cli-bridge-03-skips-curve-check: a key that isn't one (BIP-340 vector 5) is refused
-        // whatever LEZ runs, before the sequencer is asked, as its account is no one's.
-        let off = bridge_destination("eefdea4cdb677750a420fee807eacf21eb9898ae79b9768766e4faa04a2d4a34", &[registry]).unwrap_err();
+        // An unknown KeyType tag (0x01) is refused whatever LEZ runs, before the sequencer is asked.
+        let off = bridge_destination("01eefdea4cdb677750a420fee807eacf21eb9898ae79b9768766e4faa04a2d4a34", &[registry]).unwrap_err();
         assert!(off.contains("isn't a public key LEZ accepts") && off.ends_with("Nothing was sent."), "{off}");
         // cli-bridge-retired-registry-account-accepted: v2 and v4.1 took a deposit.
-        let sinks = bridge_sinks(None, Some(someone.parse().unwrap()));
-        for program in std::iter::once(DEFAULT_PROGRAM).chain(RETIRED_PROGRAMS).chain([someone]) {
+        let sinks = bridge_sinks(&net, None, Some(someone.parse().unwrap()));
+        for program in std::iter::once(default_program.as_str()).chain(net.retired_registries.iter().map(String::as_str)).chain([someone]) {
             assert_eq!(bridge_destination(&format!("Public/{program}"), &sinks).unwrap_err(), "that is a program's account, which can't take a bridge", "{program}");
         }
         assert_eq!(sinks.len(), 6);
@@ -5575,7 +6039,7 @@ mod job_ties_and_failed_reads {
         // public-request-lost-when-registration-fails-after-commit: a `--public` registration
         // that committed and then failed keeps its request with the commitment it resumes.
         defaults.then_public.push("vpubr".to_owned());
-        defaults.pending.insert("vpubr".to_owned(), Pending { owner: String::new(), secret: String::new(), made: 0, failed: None });
+        defaults.pending.insert("vpubr".to_owned(), Pending { owner: String::new(), secret: String::new(), made: 0, public: false, failed: None });
         defaults.registration_failed("vpubr");
         assert!(defaults.then_public.contains(&"vpubr".to_owned()));
         // Once nothing is left to resume, a failure takes the request with it.
@@ -5702,5 +6166,52 @@ mod registration_need_tests {
         assert!(2_195_104 < need);
         // An admin's registration has no deposit, but still pays both fees.
         assert!(registration_need(&quote(8, 8), 0) > 2_427_426);
+    }
+}
+
+#[cfg(test)]
+mod commit_public_tests {
+    use super::*;
+
+    #[test]
+    fn pending_serde_defaults_missing_public_to_false_and_round_trips_true() {
+        // Pending entries written before v0.4.0 omit `public` and must keep the 15-minute wait.
+        let legacy: Pending = serde_json::from_str(
+            r#"{"owner":"CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk","secret":"aa","made":1000}"#,
+        )
+        .expect("legacy Pending decodes");
+        assert!(!legacy.public);
+        assert_eq!(commit_wait_ms(legacy.public), MIN_COMMIT_AGE_MS);
+        assert_eq!(commit_window_ms(legacy.public), TIME_WINDOW_MS);
+
+        let public_pending = Pending {
+            owner: legacy.owner.clone(),
+            secret: legacy.secret.clone(),
+            made: 2_000,
+            public: true,
+            failed: None,
+        };
+        let encoded = serde_json::to_string(&public_pending).expect("encodes");
+        let decoded: Pending = serde_json::from_str(&encoded).expect("decodes");
+        assert!(decoded.public);
+        assert_eq!(commit_wait_ms(decoded.public), PUBLIC_MIN_COMMIT_AGE_MS);
+        assert_eq!(commit_window_ms(decoded.public), PUBLIC_TIME_WINDOW_MS);
+    }
+
+    #[test]
+    fn commit_public_wait_window_and_gas_accounting() {
+        assert_eq!(commit_wait_ms(true), 5 * 60 * 1000);
+        assert_eq!(commit_wait_ms(false), 15 * 60 * 1000);
+        assert_eq!(commit_window_ms(true), 60 * 1000);
+        assert_eq!(commit_window_ms(false), 10 * 60 * 1000);
+
+        let public_commit = Instruction::CommitPublic { commitment: [0xC0; 32], now: 1_000 };
+        let private_commit = Instruction::Commit { commitment: [0xC0; 32], now: 1_000 };
+        assert_eq!(call_cycles(&public_commit), COMMIT_CYCLES);
+        assert_eq!(call_cycles(&public_commit), call_cycles(&private_commit));
+
+        let limit = gas_limit_for(call_cycles(&public_commit));
+        assert_eq!(limit, 34_821);
+        assert!(max_fee_for(limit) > 0);
     }
 }

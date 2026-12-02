@@ -1,6 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["core", "seal", "accountlog", "methods", "methods/guest", "cli", "tools/shortlist", "tools/engine-test", "board/core", "board/methods", "board/methods/guest", "testimonial/core", "testimonial/methods", "testimonial/methods/guest", "testimonial/engine-test", "testimonial/engine-test/forwarder", "testimonial/engine-test/forwarder/guest", "testimonial/client"]
+# The engine test runs the registry with lez_nft v3 from a sibling checkout (../lez-nft),
+# so it is its own workspace and the rest builds without that checkout.
+exclude = ["tools/engine-test"]
+members = ["core", "seal", "accountlog", "methods", "methods/guest", "cli", "tools/shortlist", "board/core", "board/methods", "board/methods/guest", "testimonial/core", "testimonial/methods", "testimonial/methods/guest", "testimonial/engine-test", "testimonial/engine-test/forwarder", "testimonial/engine-test/forwarder/guest", "testimonial/client"]
 
 [workspace.package]
 version = "0.1.0"
@@ -14,19 +17,23 @@ names_accountlog = { path = "accountlog" }
 board_core = { path = "board/core" }
 testimonial_core = { path = "testimonial/core" }
 
-# Pinned to LEZ v0.4.0-rc3 (bafd07be) on the 0.4 line; moved from v0.4.0-rc1 (1806e873).
-lee_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.0-rc3" }
-wallet = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.0-rc3" }
-clock_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.0-rc3" }
-lee = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.0-rc3" }
-common = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.0-rc3" }
-fee_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.0-rc3" }
-system_accounts = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.0-rc3" }
-sequencer_service_rpc = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.0-rc3", features = ["client"] }
-risc0-zkvm = { version = "3.0.5", default-features = false, features = ["std"] }
+# Pinned to LEZ v0.4.1 (scripts/lez-tag.sh keeps every manifest on networks/lez-versions.json "build").
+lee_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
+program_loader_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
+wallet = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
+clock_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
+lee = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
+common = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
+fee_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
+system_accounts = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
+sequencer_service_protocol = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
+sequencer_service_rpc = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1", features = ["client"] }
+risc0-zkvm = { version = "3.1.0", default-features = false, features = ["std"] }
 borsh = "1.5.7"
 argon2 = "0.6"
 
-# Same keccak patch LEZ applies, so the guest matches what the zone builds.
+# Same patches LEZ applies, so the guest matches what the zone builds.
 [patch.crates-io]
 keccak = { git = "https://github.com/logos-blockchain/sponges", rev = "3a56e99771beedf04946eab21a4a62adc2951377" }
+curve25519-dalek = { git = "https://github.com/risc0/curve25519-dalek", rev = "385adda1fa3b66d9aaa8b8fcc99ddc324d33ba32" }
+crypto-bigint = { git = "https://github.com/risc0/RustCrypto-crypto-bigint", rev = "3ab63a6f1048833f7047d5a50532e4a4cc789384" }

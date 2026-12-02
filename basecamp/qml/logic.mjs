@@ -272,6 +272,21 @@ export function addNameNotYours(line) {
 /// The one line shown under a name in My names when its NFT tier could not be
 /// checked. `reason` is the module's plain error sentence, or why the read never
 /// finished. A trailing full stop is removed so the line has just one.
+/// A name's tied NFT (registry v8) from a `resolve` answer, in the shape the app's name cards
+/// use (`nameDeeds[name].deed`): `{definition, nft_program, token_account, shielded}` with
+/// `definition` the token id; null when the answer carries none.
+export function nameNftOf(record) {
+    var nft = record && typeof record === "object" ? record.nft : null
+    if (!nft || typeof nft !== "object" || !nft.token_id)
+        return null
+    return {
+        definition: String(nft.token_id),
+        nft_program: String(nft.program || "").replace(/^Public\//, ""),
+        token_account: String(nft.token_account || ""),
+        shielded: nft.shielded === true
+    }
+}
+
 export function deedCheckLine(name, reason) {
     var why = String(reason || "").trim().replace(/[.!?]+$/, "")
     return "Couldn't check whether " + name + " can have an NFT: " + (why || "the check didn't finish") + ". Open Names again to retry."
@@ -801,6 +816,16 @@ export function activityLine(entry, now, account, labelOf, asItWas) {
         break
     case "token_send": title = "Sent a token"; sub = "to " + whoShown(e.to); break
     case "transfer": title = "Gave " + (e.name || "a name") + " away"; sub = "to " + whoShown(e.to); sign = ""; break
+    case "transfer_via_nft": title = "Transferred " + (e.name || "a name") + " via NFT"; sub = "to " + whoShown(e.to); sign = ""; break
+    case "renew": title = "Renewed " + (e.name || "a name"); sub = "on LEZ" + (e.term ? " (" + termLabel(e.term) + ")" : ""); break
+    case "list": title = "Listed " + (e.name || "a name") + " for sale"; sub = "on LEZ"; sign = ""; break
+    case "cancel": title = "Cancelled listing for " + (e.name || "a name"); sub = "on LEZ"; sign = ""; break
+    case "buy": title = "Bought " + (e.name || "a name"); sub = "on LEZ"; break
+    case "subname_create": title = "Created subname " + (e.name || ""); sub = "on LEZ"; sign = ""; break
+    case "subname_revoke": title = "Revoked subname " + (e.name || ""); sub = "on LEZ"; sign = ""; break
+    case "subname_sale": title = "Updated subname sales for " + (e.name || "a name"); sub = "on LEZ"; sign = ""; break
+    case "subname_buy": title = "Bought subname " + (e.name || ""); sub = "on LEZ"; break
+    case "set_discover": title = "Updated site listing for " + (e.name || "a name"); sub = "on LEZ"; sign = ""; break
     case "receive_privately": title = "Private payments to " + (e.name || "a name"); sub = "on LEZ, new receiving keys"; sign = ""; break
     case "deed_claim": title = "Claimed the NFT of " + (e.name || "a name"); sub = "on LEZ 0.4, its LNS name card"; sign = ""; break
     // Names did this by itself: the name had no account to be paid at (handed to this wallet,
@@ -840,7 +865,7 @@ export function activityLine(entry, now, account, labelOf, asItWas) {
         break
     case "arrived":
         title = "Arrived"
-        sub = "in " + whoShown(e.to) + (e.chain === "logos" ? " on the Logos Blockchain" : e.chain === "lez-0.4" ? " on LEZ 0.4, the bridge test network" : " on LEZ")
+        sub = "in " + whoShown(e.to) + (e.chain === "logos" ? " on the Logos Blockchain" : e.chain === "lez-0.4" ? " on the LEZ testnet" : " on LEZ")
         // On the bridge test network a token's rise is told in its own units.
         if (e.chain === "lez-0.4" && e.token) {
             var units = e.amount ? e.amount : e.at_least
@@ -1043,7 +1068,7 @@ export function publicReceivingKey(cliAccounts, account, balance, found) {
     return neverUsed ? String(row.public_key) : ""
 }
 
-/// Exact decimal subtraction `a - b` for non-negative integer strings without BigInt.
+/// Exact decimal subtraction `a - b` for non-negative integer strings (no big-integer type in QML).
 /// Unlike `subDigits` (null when b > a), returns `"0"` when `a <= b` or either input is not decimal digits.
 export function subDigitsOrZero(a, b) {
     var x = String(a || "").replace(/^0+(?=\d)/, "")
@@ -1281,14 +1306,14 @@ export function inscribeCanApprove(state) {
 
 /// What the two networks are called, everywhere in the app.
 export var NET_03 = { id: "0.3", version: "LEZ 0.3", name: "public Logos testnet" }
-export var NET_04 = { id: "0.4", version: "LEZ 0.4", name: "bridge test network" }
+export var NET_04 = { id: "0.4", version: "LEZ 0.4.1", name: "LEZ testnet" }
 
 // ── Settings, Network (wallet-1121): the one network switch, and a custom network ───────────
 
 /// The three choices in Settings, Network: `id` is get_config's `network_choice`.
 export const NETWORK_CHOICES = [
-    { id: "lez-0.4", version: "LEZ 0.4 · Bridge test network", note: "Our own chain, the default. Bridged Sepolia tokens arrive here." },
-    { id: "lez-0.3", version: "LEZ 0.3 · Logos testnet", note: "The public Logos testnet, with its own wallet and names." },
+    { id: "lez-0.4", version: "LEZ 0.4.1 · LEZ testnet", note: "Logos's official testnet, the default: names (registry v8) and Get tokens from Logos." },
+    { id: "lez-0.3", version: "LEZ 0.3 · old testnet", note: "The LEZ 0.3 testnet, retired: the public testnet now runs LEZ 0.4.1." },
     { id: "custom", version: "Custom network", note: "A LEZ 0.4 chain by its RPC URL and chain id: one that isn't built in, or ours after a reset." }
 ]
 
@@ -1331,20 +1356,20 @@ export function customNetworkProblem(rpc, chainId, fileUrl) {
 /// else the built-in one's.
 export function networkName(choice, custom) {
     if (choice === "custom" && custom && custom.name) return String(custom.name)
-    return choice === "lez-0.3" ? "the Logos testnet" : "the bridge test network"
+    return choice === "lez-0.3" ? "the old LEZ 0.3 testnet" : "the LEZ testnet"
 }
 
 /// What "Runs on" says for LEZ 0.4 (rich text): our network's words, or a custom network's own
 /// name, escaped (it comes from a network file).
 export function net04Html(choice, custom) {
-    var words = choice === "custom" && custom && custom.name ? String(custom.name).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;") : "bridge test network"
+    var words = choice === "custom" && custom && custom.name ? String(custom.name).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;") : "LEZ testnet"
     return "<b>LEZ 0.4</b> · " + words
 }
 
 /// A reset of LEZ 0.4 seen at `resetAt` (seconds), in a sentence ("" with none).
 export function networkResetLine(resetAt, name, clock) {
     if (!resetAt) return ""
-    var n = String(name || "the bridge test network")
+    var n = String(name || "the LEZ testnet")
     return n.charAt(0).toUpperCase() + n.slice(1) + " was reset at " + clock(resetAt) + ". What was held there before is gone; everything shown was read again."
 }
 
@@ -1407,7 +1432,7 @@ export function mergedAccounts(first, more) {
 export function publicIdProblem(text) {
     var id = String(text === null || text === undefined ? "" : text).trim()
     if (id === "") return "Paste a public account ID."
-    if (/^Private\//.test(id)) return "A private account can't be read on the bridge test network yet."
+    if (/^Private\//.test(id)) return "A private account can't be read on the LEZ testnet yet."
     id = id.replace(/^Public\//, "")
     return /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(id) ? "" : "That isn't a public account ID: 32 to 44 letters and digits, without 0, O, I or l."
 }
@@ -1434,12 +1459,12 @@ export function bridgeNetStatus(value, clock, name) {
     if (read && read.reset_at)
         out.reset = networkResetLine(read.reset_at, name, clock) + " Settings → Network says whether it has new ids."
     if (!read) {
-        out.line = error ? "Can't read the bridge test network: " + error.replace(/^can't reach the bridge test network: /, "") : "Reading the bridge test network…"
+        out.line = error ? "Can't read the LEZ testnet: " + error.replace(/^can't reach the (bridge test network|LEZ testnet): /, "") : "Reading the LEZ testnet…"
         out.tone = error ? "bad" : "plain"
         return out
     }
     if (error) {
-        out.line = "Can't reach the bridge test network now. Showing what it said at " + clock(read.read_at) + "."
+        out.line = "Can't reach the LEZ testnet now. Showing what it said at " + clock(read.read_at) + "."
         out.tone = "warn"
         return out
     }
@@ -1982,7 +2007,7 @@ export function runningClaimJob(jobs) {
 export const CLAIM_PHASES = [
     { key: "approve", word: "Approved", hint: "You approve the claim in this app; your wallet signs it" },
     { key: "relay", word: "Relayed", hint: "The bridge's relay checks it, sends it and pays the fee" },
-    { key: "confirm", word: "Confirmed", hint: "It waits for its block on the bridge test network" }
+    { key: "confirm", word: "Confirmed", hint: "It waits for its block on the LEZ testnet" }
 ]
 export function claimPhases(job) {
     var order = ["approve", "relay", "confirm", "done"]
@@ -2934,9 +2959,9 @@ export function bridgeSetupState(s) {
 
 // ── What's new: three lines at the top of Settings after an update (change them with each build) ──
 export const WHATS_NEW = [
-    "Registering checks you can pay the deposit and both steps' fees before step 1, and says why a name stopped.",
-    "Activity shows what each send took from your balance, and each arrival once.",
-    "A cleaner Wallet: your accounts titled by their names, with tabs for Bridge, Watch and Accounts.",
+    "Runs on Logos's official LEZ testnet (v0.4.1) with the new LNS registry.",
+    "Choose a term when you register (30 days to permanent) and see its price first.",
+    "Each name has its own NFT that moves with it; subnames, sales and the sites directory too.",
 ]
 
 /// Receive from Ethereum, the deposit step: what to do, in order (owner, 2026-11-16: "this page
@@ -4667,4 +4692,128 @@ function privateSendBackSourcesOf(accounts, holdings, tokens, burns) {
         })
     })
     return { rows: out, reading: reading, held: held }
+}
+
+// ── LEZ 0.4 LNS Registry v8 helpers (plain decimal strings: Qt QML has no big integers) ──
+
+/// Exact arbitrary-length decimal division by 40, rounded up (`ceil(n / 40)`),
+/// used for the 2.5% marketplace treasury fee. Returns null for non-digit input.
+export function divCeil40(digits) {
+    var x = String(digits === null || digits === undefined ? "" : digits).trim().replace(/^0+(?=\d)/, "")
+    if (!/^\d+$/.test(x))
+        return null
+    if (x === "0")
+        return "0"
+    var q = ""
+    var rem = 0
+    for (var i = 0; i < x.length; i++) {
+        rem = rem * 10 + (x.charCodeAt(i) - 48)
+        var d = Math.floor(rem / 40)
+        rem = rem % 40
+        if (q !== "" || d > 0)
+            q += String(d)
+    }
+    if (q === "")
+        q = "0"
+    return rem > 0 ? addDigits(q, "1") : q
+}
+
+/// Exact marketplace split for a listing price (minimum 40):
+/// `{price, fee, seller}` where fee = ceil(price / 40) (2.5% treasury)
+/// and seller = price - fee (97.5% seller payout). Returns null if invalid or < 40.
+export function saleSplit(priceDigits) {
+    var p = String(priceDigits === null || priceDigits === undefined ? "" : priceDigits).trim().replace(/^0+(?=\d)/, "")
+    if (!/^\d+$/.test(p) || !atLeast(p, "40"))
+        return null
+    var fee = divCeil40(p)
+    var seller = subDigits(p, fee)
+    if (fee === null || seller === null)
+        return null
+    return { price: p, fee: fee, seller: seller }
+}
+
+/// Plain-English label for a registration/renewal term.
+export function termLabel(term) {
+    switch (String(term || "").trim().toLowerCase()) {
+    case "30d": return "30 days"
+    case "1y": return "1 year"
+    case "5y": return "5 years"
+    case "permanent": return "Permanent"
+    default: return String(term || "")
+    }
+}
+
+/// Selected term's pricing breakdown from `quote_registration`'s reply:
+/// `{mode, base, premium, total, label}`, or null if no quote yet.
+export function quotePrice(quote, term) {
+    if (!quote || typeof quote !== "object")
+        return null
+    var chosen = String(term || quote.term || "1y")
+    if (quote.mode === "deposit") {
+        var dep = quote.deposit !== null && quote.deposit !== undefined ? String(quote.deposit) : "0"
+        return { mode: "deposit", base: dep, premium: "0", total: dep, label: termLabel(chosen) }
+    }
+    var prices = quote.prices && typeof quote.prices === "object" ? quote.prices : {}
+    var base = prices[chosen] !== undefined && prices[chosen] !== null ? String(prices[chosen]) : String(quote.base_price || "0")
+    var premium = String(quote.rerelease_premium || "0")
+    var total = addDigits(base, premium) || base
+    return { mode: String(quote.mode || "fee"), base: base, premium: premium, total: total, label: termLabel(chosen) }
+}
+
+/// Plain-English status line for a name's expiry, 30-day grace period, and 21-day re-release premium.
+export function graceAndPremiumText(record, nowMs) {
+    if (!record || typeof record !== "object")
+        return ""
+    if (record.permanent || record.never)
+        return "Permanent — never expires"
+    var now = Number(nowMs) || 0
+    if (record.in_grace) {
+        var left = record.grace_ends ? Math.max(0, Math.round((Number(record.grace_ends) - now) / 1000)) : 0
+        return left > 0
+            ? "In 30-day grace period (" + durationWords(left) + " left to renew before re-release)."
+            : "In 30-day grace period. Renew now to keep it."
+    }
+    if (record.lapsed)
+        return "Lapsed — after grace, anyone can register it with a 21-day falling re-release premium."
+    if (record.expires) {
+        var rem = Math.max(0, Math.round((Number(record.expires) - now) / 1000))
+        return rem > 0 ? "Active (" + durationWords(rem) + " remaining)" : "Expired"
+    }
+    return ""
+}
+
+/// Whether the name opted out of the public LNS sites directory (`discover=off`).
+export function discoverIsOff(record) {
+    if (!record || typeof record !== "object")
+        return false
+    if (record.discover_off === true)
+        return true
+    return !!(record.texts && typeof record.texts.discover === "string" && record.texts.discover.trim().toLowerCase() === "off")
+}
+
+/// Validation for a subname label (`<label>.<parent>`): 1-32 chars a-z, 0-9, hyphens,
+/// no leading/trailing hyphen, no `--`. Returns "" when valid.
+export function subnameLabelProblem(label) {
+    var s = String(label === null || label === undefined ? "" : label).trim().toLowerCase()
+    if (s === "")
+        return "Enter a subname label, such as blog."
+    if (s.length > 32)
+        return "A subname label is at most 32 characters."
+    if (!/^[a-z0-9-]+$/.test(s))
+        return "Use lowercase letters, digits, or hyphens only."
+    if (s.charAt(0) === "-" || s.charAt(s.length - 1) === "-")
+        return "A subname label can't start or end with a hyphen."
+    if (s.indexOf("--") >= 0)
+        return "A subname label can't contain two hyphens in a row (--)."
+    return ""
+}
+
+/// Validation for a marketplace listing price (whole number >= 40). Returns "" when valid.
+export function listingPriceProblem(text) {
+    var read = amountRead(text)
+    if (read.problem !== "")
+        return read.problem
+    if (!atLeast(read.digits, "40"))
+        return "The minimum listing price is 40."
+    return ""
 }

@@ -3,3 +3,6 @@ target/
 .chain-origin
 dist/
 node_modules/
+deploy/state/
+deploy/rehearsal/
+*.wallet/

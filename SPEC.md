@@ -21,7 +21,16 @@ Guessing is cheap for short and common names (below).
 - **The chain keeps no list of names.** Record addresses can still be listed by
   scanning blocks, and a guessed name can be checked against them. A record's
   owner tag doesn't link it to the holder's other records, but a public holder,
-  or receiving keys shared between names, can.
+  or receiving keys shared between names, can. Two public directories,
+  added in v8, list names on purpose:
+  - **Marketplace directory (`MarketBucket`):** populated only when a seller
+    explicitly passes `display_name: Some(name)` on `List` (omitting it creates
+    an unlisted OTC sale).
+  - **Sites directory (`SiteBucket`):** populated by default when a top-level
+    name publishes a website, with an explicit owner opt-out (`discover=off`).
+    Names without a website and names published with `discover=off` never enter
+    `SiteBucket`. Even when listed, a private holder's `AccountId` remains hidden
+    behind its unlinkable `OwnerTag`.
 
 What this does not hide:
 
@@ -87,22 +96,33 @@ What this does not hide:
 
 ## 2. Names
 
-- A name is 1 to 32 bytes of `a-z`, `0-9` and `-`, and does not start or end
-  with `-`.
-- **A name is written bare: `jef`.** No suffix and no `@`, in apps, wallets,
-  chat and posts alike, the way a handle is written. LNS (the Logos Name Service)
-  is the service, not part of the name.
+- A **label** (a top-level name, or either side of a subname) is 1 to 32 bytes of
+  `a-z`, `0-9` and `-`, does not start or end with `-`, and **does not contain
+  `--`** (two consecutive hyphens are refused anywhere in a new label so the
+  HTTPS gateway's `label--parent` encoding is unambiguous).
+- **Subnames (v7).** One level only: `label.parent`, where `label` and `parent`
+  are each a valid label and the total length of `label.parent` is at most **62
+  bytes** (so the gateway's single-label form `label--parent` is at most 63
+  bytes, the RFC 1035 DNS label limit). Multi-level subnames such as
+  `a.b.alice` are invalid.
+- **A name is written bare: `jef` or `blog.alice`.** No suffix and no `@`, in
+  apps, wallets, chat and posts alike, the way a handle is written. LNS (the
+  Logos Name Service) is the service, not part of the name.
 - **Name or address.** Wherever a field takes either (a wallet's "send to"), a
   client first tries the input as a LEZ account ID (base58, 32 bytes) and
   otherwise treats it as a name. A name that also decodes as an account ID is
   refused, so `jef` or `sammy123` can never be an address and the two never clash.
-- **Links:** `lns:jef` names a name unambiguously where it leaves Logos (a URI, a
-  QR code).
+- **Links:** `lns:jef` or `lns://blog.alice` names a name unambiguously where it
+  leaves Logos (a URI, a QR code).
 - **Normalisation.** Before using input as a name, a client trims surrounding
-  whitespace, lowers ASCII case, removes one leading `lns:`, then one leading `@`,
-  then one trailing `.lez` (the old suffix, still accepted when typed or pasted).
-  It then rejects the result unless it is a valid name and not an account ID.
-  `Jef`, `@jef`, `lns:jef` and `Jef.LEZ` all become `jef`; `jef.eth` is rejected.
+  whitespace, lowers ASCII case, removes one leading `lns://` or `lns:`, then
+  one leading `@`, then one trailing `.lez` (the old suffix, still accepted when
+  typed or pasted). It then rejects the result unless it is a valid top-level
+  name or one-level subname and not an account ID. `Jef`, `@jef`, `lns:jef`,
+  `lns://jef` and `Jef.LEZ` all become `jef`; `lns://Blog.Alice` becomes
+  `blog.alice`; `a--b` and `a.b.alice` are rejected. (Note: because trailing
+  `.lez` is stripped for legacy input, the locked three-character name `lez`
+  MUST NOT issue subnames while `.lez` stripping remains active.)
 
 Because the chain cannot check a name it never sees, these rules are enforced
 by clients. Two clients that normalise differently would disagree about which
@@ -118,11 +138,46 @@ id     = SHA-256("logos-names/v5/id"  ‖ master)
 key    = SHA-256("logos-names/v5/key" ‖ master)
 ```
 
-`name` is the normalised name, as UTF-8 bytes (names are ASCII). Argon2id is
-the variant of RFC 9106; no secret and no associated data are used. `id` is
-public: it is what the chain knows the name by. `key` is never sent anywhere:
-it opens and seals what the name resolves to. Neither can be turned back into
-the name except by guessing.
+`name` is the normalised name, as UTF-8 bytes (names are ASCII), whether a
+top-level name (`alice`) or a subname (`blog.alice`). Argon2id is the variant of
+RFC 9106; no secret and no associated data are used. `id` is public: it is what
+the chain knows the name by. `key` is never sent anywhere: it opens and seals
+what the name resolves to. Neither can be turned back into the name except by
+guessing.
+
+- **Top-level slot identifier (v7).** Every top-level name has a length-based
+  pricing tier `price_tier`: `0` for 1–5 characters (1–4 stay locked via
+  `SHORTLIST_ROOT`; 5 is the shortest public tier), `1` for 6–7 characters, and
+  `2` for 8–32 characters. Its on-chain slot identifier is:
+
+  ```
+  slot_id = SHA-256("logos-names/v7/tier/" ‖ price_tier (1 byte) ‖ id (32 bytes))
+  ```
+
+  `Register` and `Claim` take the base `id` (for `SHORTLIST_ROOT` and legacy
+  snapshot verification) plus `price_tier`, and derive `slot_id` on chain.
+  Every other top-level instruction (`Renew`, `SetRecord`, `SetPage`,
+  `Transfer`, `Release`) and the record/page/deposit PDAs use `slot_id`. Because
+  the program computes `slot_id` from the same `price_tier` it charges for, a
+  cheaper tier can never occupy or spoof a shorter name's record slot — without
+  revealing the name on chain and without enumerating 5–7 character names into
+  the shortlist.
+
+- **Subname identifiers and privacy (v7).** A subname `blog.alice` passes the
+  full normalised string `"blog.alice"` into the exact same Argon2id scheme to
+  produce `sub_id` and `sub_key`. Passing `"label.parent"` directly into
+  Argon2id means:
+  - subname identifiers are disjoint from top-level identifiers (dots never
+    appear in top-level names);
+  - knowing `alice` (and `alice`'s `master` / `id` / `key`) does **not** make
+    enumerating `alice`'s subnames cheap: every candidate label costs a full
+    64 MiB Argon2id derivation (~70–140 ms on an Apple M4, ~1,700/s on an RTX
+    4090), and a dictionary built for top-level names or for another parent
+    cannot be reused for `alice`;
+  - resolving `blog.alice` needs both `parent_slot_id` (from `alice`) and
+    `(sub_id, sub_key)` (from `blog.alice`): two Argon2id derivations (~140–280 ms
+    native, ~1 s pure JS, 64 MiB peak RAM sequentially), or one when the parent
+    is already cached.
 
 The salt is one fixed string, shared by every registry and every network. That
 is deliberate: a name keeps the same identifier and key on testnet and on
@@ -140,18 +195,29 @@ SHOULD NOT derive on behalf of anonymous callers.
 ## 4. Where a name lives
 
 A registry is one LEZ program, identified by its account ID (the `program`
-below). All of a registry's data is in **that program's actor state** on three
-kinds of account, and one settings account. On LEZ 0.4 an account holds one
+below). All of a registry's data is in **that program's actor state** on the
+accounts below, and one settings account. On LEZ 0.4 an account holds one
 state per program, and the pair of account and program is an *actor*.
 
 | Data | Account ID |
 |---|---|
-| Name record | `PDA(program, SHA-256("logos-names/v5/name/" ‖ id))` |
-| Page | `PDA(program, SHA-256("logos-names/v5/page/" ‖ id))` |
+| Top-level name record | `PDA(program, SHA-256("logos-names/v5/name/" ‖ slot_id))` |
+| Top-level page | `PDA(program, SHA-256("logos-names/v5/page/" ‖ slot_id))` |
+| Subname record (v7) | `PDA(program, SHA-256("logos-names/v7/subname/" ‖ parent_slot_id ‖ sub_id))` |
+| Subname page (v7) | `PDA(program, SHA-256("logos-names/v7/subpage/" ‖ parent_slot_id ‖ sub_id))` |
 | Reverse record | the account itself |
 | Settings | `PDA(program, SHA-256("logos-names/v5/config"))` |
 | Commitment | `PDA(program, SHA-256("logos-names/v5/commit/" ‖ c))`, section 8 |
-| Deposit (the native balance is the data) | `PDA(program, SHA-256("logos-names/v5/deposit/" ‖ id))`, section 8.2 |
+| Deposit (the native balance is the data) | `PDA(program, SHA-256("logos-names/v5/deposit/" ‖ slot_id))`, section 8.2 |
+| Market directory bucket (`0..16`, v8) | `PDA(program, SHA-256("logos-names/v8/market/" ‖ bucket))`, `bucket = slot_id[0] & 0x0f` |
+| Site directory header (v8) | `PDA(program, SHA-256("logos-names/v8/sites-meta"))` |
+| Site directory bucket (`0..16`, `page: u16 LE`, v8) | `PDA(program, SHA-256("logos-names/v8/sites/" ‖ bucket ‖ page_le))` |
+| Tied name NFT record (in `settings.nft_program`, v8) | `PDA(nft_program, SHA-256("lez-nft/v3/token/" ‖ token_id))`, `token_id = SHA-256("logos-names/v8/nft-token/" ‖ slot_id ‖ mint_generation)` |
+
+Keying a subname's record and page PDAs by both `parent_slot_id` and `sub_id`
+isolates every parent's subname namespace on chain: holding `alice` can never
+create, occupy, or overwrite a subname under `bob`, even though the chain never
+sees the name strings.
 
 `PDA(program, seed)` is LEZ's public program-derived address:
 
@@ -183,31 +249,72 @@ same call with `shards` in place of `actor_states`.
 
 All data is [borsh](https://borsh.io)-encoded. `String` is a `u32` length and
 UTF-8 bytes; `Vec<u8>` is a `u32` length and bytes; `Option<T>` is one tag byte
-(`0` none, `1` some) then `T`; integers are little-endian; `AccountId` is 32
-raw bytes.
+(`0` none, `1` some) then `T`; fixed arrays `[T; N]` are `N` consecutive items
+with no length prefix; integers are little-endian; `AccountId` is 32 raw bytes.
 
-On the chain:
+On the chain (version 8):
 
 ```rust
-struct NameRecord { version: u8, owner: [u8; 32], expires: u64, sealed: Vec<u8>, claimed: bool }   // version 6; owner is the owner tag; sealed at most 12,288 bytes
-struct Page       { version: u8, sealed: Vec<u8> }                     // sealed at most 81,920 bytes
-struct PrimaryName { version: u8, name: String }                       // the reverse record, in the clear
-struct Settings   { version: u8, admin: AccountId, treasury: AccountId, prices: [u128; 3], mode: u8, deposits: [u128; 2],
-                    claims_root: [u8; 32], claims_until: u64, claims_program: AccountId }   // mode 0 fee, 1 deposit; deposits: normal, three-character
+struct SubnameSale   { price: u128, payout: AccountId }
+struct Listing       { price: u128, pay_to: AccountId, expires_at: Option<u64>,
+                       nonce: u64, in_market: bool }
+struct NameRecord    { version: u8, owner: [u8; 32], expires: u64, sealed: Vec<u8>, claimed: bool,
+                       price_tier: u8, generation: [u8; 32], subname_sale: Option<SubnameSale>,
+                       nft_token_id: [u8; 32], nft_shielded: bool, listing: Option<Listing>,
+                       listing_nonce: u64, site_listed: Option<u16> }
+enum   SubnameKind   { Permanent, Revocable { parent_generation: [u8; 32] } }
+struct SubnameRecord { version: u8, owner: [u8; 32], kind: SubnameKind, sealed: Vec<u8> }
+struct Commitment    { version: u8, made: u64, public: bool }
+struct Page          { version: u8, sealed: Vec<u8> }
+struct PrimaryName   { version: u8, name: String }
+struct Settings      { version: u8, admin: AccountId, treasury: AccountId,
+                       prices: [[u128; 4]; 3], mode: u8, deposits: [u128; 2],
+                       claims_root: [u8; 32], claims_until: u64, claims_program: AccountId,
+                       premium_start: u128, nft_program: AccountId }
+struct MarketEntry   { id: [u8; 32], price: u128, pay_to: AccountId, expires_at: Option<u64>,
+                       name_expires: u64, price_tier: u8, nonce: u64, nft_token_id: [u8; 32],
+                       display_name: Option<String> }
+struct MarketBucket  { version: u8, entries: Vec<MarketEntry> } // <= 64 entries
+struct SiteEntry     { id: [u8; 32], name: String, title: String, updated_at: u64, name_expires: u64 }
+struct SiteBucket    { version: u8, entries: Vec<SiteEntry> }   // <= 32 entries
+struct SiteDirHeader { version: u8, active_page: [u16; 16], total_listed: u32 }
+enum   SiteDirOp     { Keep, Upsert { name: String, title: String, page: u16, now: u64 }, Remove }
 ```
 
-Records and settings before version 6 end at `sealed` and `deposits`, and a reader
-treats them as never claimed and taking no claims. `claimed` marks a name carried over
-from an earlier chain (section 8.4), and stays true through a transfer.
+- `NameRecord.sealed` and `SubnameRecord.sealed` are at most 12,288 bytes;
+  `Page.sealed` is at most 81,920 bytes.
+- `NameRecord.owner` is `owner_tag(slot_id, holder)`. `SubnameRecord.owner` is
+  `owner_tag(sub_id, holder)`.
+- `NameRecord.generation` is a 32-byte token unique to that hold:
+  - `Register`: `SHA-256("logos-names/v7/gen/register" ‖ slot_id ‖ owner ‖ now_le ‖ secret)`
+  - `Claim`: `SHA-256("logos-names/v7/gen/claim" ‖ slot_id ‖ owner ‖ now_le)`
+  - `Transfer`: `SHA-256("logos-names/v7/gen/transfer" ‖ prev_generation ‖ new_owner)`
+  Revocable subnames store the parent's `generation` at creation time so they
+  automatically detach when the parent is transferred, released, or re-registered
+  (section 8.6).
+- `NameRecord.claimed` marks a name carried over from an earlier chain (section
+  8.4), and stays true through a transfer.
+- `expires` is a time in milliseconds since the Unix epoch, as LEZ block
+  timestamps are; `u64::MAX` means permanent (never expires).
+- `Settings.prices` is a 3 × 4 row-major table `[price_tier][term]` in the
+  native token's base units (12 consecutive `u128` values, 192 bytes):
 
-`expires` is a time in milliseconds since the Unix epoch, as LEZ block
-timestamps are. `prices` are in the native token's base units, one per term:
+| Length tier (`price_tier`) | Names | 30 days (`0`) | 1 year (`1`) | 5 years (`2`) | Permanent (`3`) |
+|---|---|---:|---:|---:|---:|
+| `0` (`PRICE_TIER_5`) | 5 chars (and admin-placed 1–4) | 2,000,000 | 20,000,000 | 80,000,000 | 400,000,000 |
+| `1` (`PRICE_TIER_6_7`) | 6–7 chars | 500,000 | 5,000,000 | 20,000,000 | 100,000,000 |
+| `2` (`PRICE_TIER_8_PLUS`) | 8–32 chars | 100,000 | 1,000,000 | 4,000,000 | 20,000,000 |
+
+The numbers above are the starting placeholders (`DEFAULT_PRICES`); the admin
+can change any cell at any time via `Configure` or `SetPrice`, affecting new
+purchases and renewals only. Term lengths:
 
 | Term | Index | Length |
 |---|---|---|
 | 30 days | 0 | 2,592,000,000 ms |
 | 1 year | 1 | 31,536,000,000 ms |
 | 5 years | 2 | 157,680,000,000 ms |
+| Permanent | 3 | `expires = u64::MAX` (never lapses) |
 
 A registry whose settings account is empty charges nothing.
 
@@ -257,12 +364,30 @@ transactions contain is identifiers and sealed bytes.
 
 ## 6. Resolving
 
-**Forward (name to profile).** Normalise the name, derive `id` and `key`, derive
-the record account, read the registry's actor state on it, decode `NameRecord`, open
-`sealed`. One derivation and one account read. A client that uses the name then
-follows its `forward` entry, if it has one (section 7, Forwarding).
+**Forward (top-level name to profile).** Normalise the name, derive `id` and
+`key`, compute `slot_id = tiered_id(id, price_tier_for_len(name.len()))`, derive
+the record account from `slot_id`, read the registry's actor state on it, decode
+`NameRecord`, open `sealed`. One derivation and one account read. A client that
+uses the name then follows its `forward` entry, if it has one (section 7,
+Forwarding).
 
-**Expiry.** A name is held for a term and then lapses. With `now` the reader's
+**Forward (subname `label.parent` to profile, v7).** Normalise the name, split
+into `(label, parent)`, derive `parent_slot_id` (from `parent`) and
+`(sub_id, sub_key)` (from `label.parent`), read `SubnameRecord` at
+`subname_record_address(program, parent_slot_id, sub_id)`:
+
+- If absent or empty, the subname is unregistered.
+- If `kind` is `Permanent`: it never expires and is independent of `parent`.
+  Open `sealed` with `sub_key` and confirm `profile.name == "label.parent"`.
+- If `kind` is `Revocable { parent_generation }`: the client MUST also read
+  `parent`'s `NameRecord` at `record_address(program, parent_slot_id)`. Unless
+  `parent` exists, `now < parent.expires + grace`, and
+  `parent.generation == parent_generation`, the client MUST treat the subname as
+  unregistered (ignoring its `sealed` profile and page). Otherwise open `sealed`
+  with `sub_key` (and inherit the parent's `expires` / `lapsed` status).
+
+**Expiry.** A top-level name is held for a term and then lapses (unless
+permanent or deposit-held, where `expires == u64::MAX`). With `now` the reader's
 own clock in milliseconds and a grace period of 30 days (2,592,000,000 ms):
 
 - `now < expires`: the name is active.
@@ -342,6 +467,7 @@ application-defined and should be namespaced, for example `myapp.setting`.
 | `blockchain` | The holder's Logos Blockchain public key, 64 lowercase hex characters, where `names chain send <amount> <name>` sends. It is followed through a `forward` like any payment. |
 | `forward` | Another name this one points to, written bare (`names`). See [Forwarding](#forwarding). |
 | `app.<module>` | An app this name publishes: JSON with the package's root hash, as the LEZ Program Registry defines it ([APPS.md](https://github.com/jefdiesel/lez-program-registry/blob/main/docs/APPS.md)). |
+| `discover` | Site directory opt-out flag (`discover=off`, trimmed and case-insensitive, mirroring `gateway=off`). Publishing a top-level website lists it in `SiteBucket` by default unless `discover=off` is set (section 8.10). |
 
 ### Forwarding
 
@@ -393,27 +519,56 @@ What a transaction sends the registry is a borsh `Message`, and a client only ev
 sends its first variant:
 
 ```rust
-enum Message { Instruction(Instruction), Effect(Effect) }
+enum Message {
+    Instruction(Instruction),                                // 0
+    Effect(Effect),                                          // 1
+    RequireHolder { tag: [u8; 32] },                         // 2
+    NftTransferHook {                                        // 3 (v8: from settings.nft_program's token PDA only)
+        id: [u8; 32],
+        token_id: [u8; 32],
+        expected_old_owner: [u8; 32],
+        new_owner: [u8; 32],
+        now: u64,
+    },
+}
 ```
 
 So the bytes of a transaction's message are the tag `00`, then the `Instruction`.
 `Effect` is how the registry talks to itself, and it refuses one from anyone else.
+`NftTransferHook` is accepted only on `record_address(program, &id)` from `(nft_token_address(settings.nft_program, token_id), settings.nft_program)`.
 
 `Instruction` is a borsh enum, in this order (the variant index is its first byte).
 `id` is 32 raw bytes.
 
 | # | Instruction | Fields | Actors to declare, beyond the signer's (section 8.3) |
 |---|---|---|---|
-| 0 | `Register` | `id, sealed: Vec<u8>, term: u8, fee: u128, treasury: Option<AccountId>, now: u64, secret: [u8; 32], deposit: bool, length: LengthProof` | record, page, settings, commitment, and if `fee` is not 0 the signer's balance and the balance of the treasury (fee mode) or the name's deposit account (deposit mode) |
-| 1 | `Renew` | `id, term: u8, fee: u128, treasury: Option<AccountId>, now: u64` | record, settings, and if `fee` is not 0 the signer's balance and the treasury's |
-| 2 | `SetRecord` | `id, sealed: Vec<u8>` | record |
-| 3 | `SetPage` | `id, sealed: Vec<u8>` | record, page |
-| 4 | `Transfer` | `id, new_owner: [u8; 32]` (the new holder's owner tag) | record, page |
-| 5 | `Release` | `id, refund: u128` | record, page, and if `refund` is not 0 the deposit account's balance and the signer's |
-| 6 | `SetPrimary` | `name: String` | none: it writes the signer's own actor |
-| 7 | `Configure` | `admin: AccountId, treasury: AccountId, prices: [u128; 3], mode: u8, deposits: [u128; 2], claims_root: [u8; 32], claims_until: u64, claims_program: AccountId` | settings; the signer is the program's own account the first time, then the admin |
-| 8 | `Commit` | `commitment: [u8; 32], now: u64` | commitment |
-| 9 | `Claim` | `id, sealed: Vec<u8>, now: u64, proof: Vec<[u8; 32]>` | record, page, settings |
+| 0 | `Register` | `id` (base id), `sealed: Vec<u8>, term: u8, fee: u128, treasury: Option<AccountId>, now: u64, secret: [u8; 32], deposit: bool, length: LengthProof, price_tier: u8` | record (`slot_id`), page (`slot_id`), settings, commitment (`slot_id`), `(new_token_pda, nft_program)`, plus `(old_token_pda, nft_program)` / market bucket / site bucket + header if overwriting a lapsed name, plus balances if `fee > 0` |
+| 1 | `Renew` | `id` (`slot_id`), `term: u8, fee: u128, treasury: Option<AccountId>, now: u64` | record, settings, `(token_pda, nft_program)`, plus market bucket if listed in market, site bucket if `site_listed`, plus balances if `fee > 0` |
+| 2 | `SetRecord` | `id` (`slot_id`), `sealed: Vec<u8>, site_dir: SiteDirOp` | record, plus site bucket + site dir header when `site_dir` is `Upsert` or `Remove` (on a listed name) |
+| 3 | `SetPage` | `id` (`slot_id`), `sealed: Vec<u8>, site_dir: SiteDirOp` | record, page, plus site bucket + site dir header when `site_dir` is `Upsert` or `Remove` |
+| 4 | `Transfer` | `id` (`slot_id`), `new_owner: [u8; 32]`, `now: u64` | record, page, settings, `(token_pda, nft_program)`, plus market bucket if `in_market`, site bucket + header if `site_listed` |
+| 5 | `Release` | `id` (`slot_id`), `refund: u128` | record, page, settings, `(token_pda, nft_program)`, plus market bucket / site bucket + header if listed, plus deposit & signer balances if `refund > 0` |
+| 6 | `SetPrimary` | `name: String` (top-level or `label.parent`) | none: it writes the signer's own actor |
+| 7 | `Configure` | `admin, treasury, prices: [[u128; 4]; 3], mode: u8, deposits: [u128; 2], claims_root: [u8; 32], claims_until: u64, claims_program: AccountId, premium_start: u128, nft_program: AccountId` | settings; signer is the program's own account first time (permanently binding `nft_program`), then `admin` |
+| 8 | `Commit` | `commitment: [u8; 32], now: u64` | commitment (private path: 10-minute window, 15-minute minimum age) |
+| 9 | `Claim` | `id` (base id), `sealed: Vec<u8>, now: u64, proof: Vec<[u8; 32]>, price_tier: u8` | record (`slot_id`), page (`slot_id`), settings, `(new_token_pda, nft_program)`, plus `(old_token_pda, nft_program)` / market bucket / site bucket + header if overwriting |
+| 10 | `CommitPublic` | `commitment: [u8; 32], now: u64` | commitment (public path: 1-minute window, 5-minute minimum age) |
+| 11 | `SetPrice` | `price_tier: u8, term: u8, price: u128` | settings; signer must be the admin |
+| 12 | `SetSubnameSale` | `id` (parent `slot_id`), `sale: Option<SubnameSale>` | parent record |
+| 13 | `CreateSubname` | `parent_id` (`slot_id`), `sub_id`, `owner: [u8; 32]`, `revocable: bool`, `sealed: Vec<u8>`, `now: u64` | parent record, subname record, subname page |
+| 14 | `RevokeSubname` | `parent_id`, `sub_id`, `now: u64` | parent record, subname record, subname page |
+| 15 | `BuySubname` | `parent_id`, `sub_id`, `sealed: Vec<u8>`, `price: u128`, `payout: Option<AccountId>`, `now: u64`, `secret: [u8; 32]` | parent record, subname record, subname page, commitment, and if `price > 0` signer's and `payout`'s balances |
+| 16 | `SetSubnameRecord` | `parent_id`, `sub_id`, `sealed: Vec<u8>`, `now: Option<u64>` | subname record, plus parent record when `now` is `Some` (required for revocable) |
+| 17 | `SetSubnamePage` | `parent_id`, `sub_id`, `sealed: Vec<u8>`, `now: Option<u64>` | subname record, subname page, plus parent record when `now` is `Some` |
+| 18 | `TransferSubname` | `parent_id`, `sub_id`, `new_owner: [u8; 32]`, `now: Option<u64>` | subname record, subname page, plus parent record when `now` is `Some` |
+| 19 | `ReleaseSubname` | `parent_id`, `sub_id`, `now: Option<u64>` | subname record, subname page, plus parent record when `now` is `Some` |
+| 20 | `SetPremium` | `premium_start: u128` | settings; signer must be the admin |
+| 21 | `List` | `id` (`slot_id`), `price: u128`, `pay_to: AccountId`, `expires_at: Option<u64>`, `now: u64`, `display_name: Option<String>` | record, plus market bucket when `display_name.is_some()` or replacing an `in_market` listing |
+| 22 | `Cancel` | `id` (`slot_id`) | record, plus market bucket if `in_market` |
+| 23 | `Buy` | `id` (`slot_id`), `price: u128`, `pay_to: AccountId`, `treasury: AccountId`, `expected_nonce: u64`, `now: u64` | record, page, settings, `(token_pda, nft_program)`, signer balance, `pay_to` balance, `treasury` balance, plus market bucket if `in_market` and site bucket + header if `site_listed` |
+| 24 | `ShieldDeed` | `id` (`slot_id`), `deed_account: AccountId`, `now: u64` | record, settings, `(token_pda, nft_program)`, private `deed_account` witness |
+| 25 | `UnshieldDeed` | `id` (`slot_id`) | record, settings, `(token_pda, nft_program)`, private `deed_account` witness |
+| 26 | `RefreshShieldedDeed` | `id` (`slot_id`) | record, settings, `(token_pda, nft_program)`, private `deed_account` witness |
 
 Rules:
 
@@ -441,26 +596,46 @@ Rules:
   last transaction of each block, so the value read is the previous block's time,
   never ahead of the next block's. It does not use its own clock: a
   transaction whose `now` is ahead of the chain fails and is still charged.
-- **Fees.** `fee` must equal the settings' price for `term`, and `treasury` must
-  be the settings' treasury; the program then moves `fee` from the signer to
-  `treasury` with a native token transfer in the same transaction. When the
-  settings account is empty, the price for the term is 0, or the signer is the
-  treasury itself, `fee` is 0 and no treasury is named. A client reads the
-  settings account first.
+- **Fees.** In fee mode (`mode = 0`), `fee` must equal
+  `settings.prices[price_tier][term]`, and `treasury` must be the settings'
+  treasury; the program then moves `fee` from the signer to `treasury` with a
+  native token transfer in the same transaction. `term = 3` (`TERM_PERMANENT`)
+  sets `expires = u64::MAX` (on either `Register` or `Renew`). On `Renew`, the
+  name's `price_tier` is read directly from its stored `NameRecord` so a short
+  name cannot renew at a cheaper tier. When the settings account is empty, the
+  cell price is 0, or the signer is the treasury itself, `fee` is 0 and no
+  treasury is named. `SetPrice` lets the admin update any single cell of
+  `settings.prices` (affecting new purchases and renewals only). A client reads
+  the settings account first.
 - **Claiming is commit, then reveal** (since registry version 4), so nobody watching
-  pending transactions can register an identifier first. `Commit` stores, at
-  `PDA(program, SHA-256("logos-names/v5/commit/" ‖ c))`, when it was made, where
+  pending transactions can register an identifier first. `Commit` (private path) or
+  `CommitPublic` (public path) stores, at
+  `PDA(program, SHA-256("logos-names/v5/commit/" ‖ c))`, when it was made and which
+  path it was made under (`public: bool`), where
   `c = SHA-256("logos-names/v5/commitment" ‖ id ‖ tag ‖ secret)`, `tag` is the
   owner tag of the account that will reveal it and `secret` is 32 random bytes
   the client keeps. `Register` names that commitment account and `secret`; the
   program recomputes `c` with the payer's tag, so a reveal seen pending can't
-  be replayed for another account. The commitment must have been made at least
-  15 minutes and less than 24 hours before the reveal's `now`; the reveal uses it
-  up. `Commit` and `Register` are valid only in a block whose timestamp is in
-  `[now, now + 10 minutes)` (room for a private holder's proof), so a claimed
-  time is at most 10 minutes early and at least 5 minutes really pass between a commitment and its reveal: longer than a
-  reveal waits to be included, so a commitment made after seeing one loses.
-  A `Commit` refuses to overwrite a commitment that can still be revealed.
+  be replayed for another account. Because the guest program's `ReceiveInput` does
+  not expose whether the transaction is public or privacy-preserving, `Register`
+  takes no path flag: the commitment actor reads the stored `public` bit that was
+  bound when the commitment's clock window was enforced on-chain, and applies the
+  matching minimum age and reveal clock window:
+  - **Private (`Commit`):** valid in a block whose timestamp is in
+    `[now, now + 10 minutes)` (room for a private holder's proof), and revealable
+    at least 15 minutes and less than 24 hours before the reveal's `now` (also
+    under `[now, now + 10 minutes)`). At least `15 - 10 = 5 minutes` really pass
+    between commit and reveal.
+  - **Public (`CommitPublic`):** valid in a block whose timestamp is in
+    `[now, now + 1 minute)` (no slow proof, only room to reach the next block),
+    and revealable at least 5 minutes and less than 24 hours before the reveal's
+    `now` (with the commitment actor also enforcing `[now, now + 1 minute)` on
+    the reveal). A public commit can claim a time up to 1 minute old, so a
+    5-minute wait means at least 4 real minutes between commit and reveal. A
+    10-minute-window `Commit` cannot be revealed on the shorter public wait,
+    because the wait follows the stored `public` bit.
+  The reveal uses the commitment up. Both `Commit` and `CommitPublic` refuse to
+  overwrite a commitment that can still be revealed.
 - `Register` succeeds if the name is unregistered, or if its record's
   `expires + grace <= now`. The payer becomes the owner (its tag is stored), `expires` becomes
   `now` plus the term, and any page left by a lapsed holder is emptied. Its
@@ -642,41 +817,177 @@ free of deposit until `claims_until`:
 
 ### 8.5 Proving a holder to another program
 
-A program can't read the registry's state. `Message::RequireHolder { tag }`, sent to a name's record actor, changes nothing and refuses unless `tag` holds that record. The board uses it to check that a poster holds the name.
+A program can't read the registry's state. `Message::RequireHolder { tag }`, sent to a top-level name's record actor, changes nothing and refuses unless `tag` holds that record. The board uses it to check that a poster holds the name.
 
-### 8.6 Deeds (optional NFTs)
+### 8.6 Subnames (v7)
 
-A name of the normal tier (5–32 characters, not on the locked list) can have a deed: a
-1-of-1 NFT of Logos's NFT program (`lez-programs` `dea23c2`, image `4fbb2872…df58`,
-deployed from header `CjrUpegdA1RjqDN43T8P19kAkwnD1quAkNkER8k3dw9G` on every chain this
-registry runs on; `core/src/deed.rs`). LNS stays the source of truth: the deed follows the
-name and nothing outside LNS can move it.
+A top-level name holder (`parent`) may create or sell one-level subnames
+`label.parent`. Subnames cannot have sub-subnames: `CreateSubname` and
+`BuySubname` always look up the parent at `record_address(program, parent_id)`
+(`v5/name/`), while subnames live at `subname_record_address` (`v7/subname/`).
 
-- **Claiming** is optional and free: `Instruction::ClaimDeed { id, nonce, length }` from
-  the holder (no deposit, no fee beyond gas). Refused for anyone but the holder, for a name
-  that already has a deed, and for locked, reserved and short names (`length` proves the
-  tier). `nonce` is 32 random bytes. Registering never mints a deed.
-- **Where it lives.** Definition `D = PDA(registry, SHA-256("lns-deed/v1/definition/" ‖ id ‖ nonce))`,
-  printable supply 1; the deed is its master, held at
-  `PDA(registry, SHA-256("lns-deed/v1/holding/" ‖ D ‖ owner tag))`. A PDA has no key, so
-  only the registry's seed grant authorizes it: the NFT program refuses a holder's own
-  `Transfer` or `Burn` of a deed. The record (version 7) gains `deed: Option<{definition, nonce}>`;
-  a record without a deed is still written as version 6, byte for byte.
-- **Transfer** of a name with a deed moves the deed to the new holder's deed account in
-  the same transaction (to a private recipient too: the deed account depends only on the
-  tag). A name without one transfers as before. **Release** burns the deed (the
-  definition's supply goes to 0); a registration over a lapsed or claimed-over record
-  burns the old one. A new registration may claim a fresh deed (new nonce, new definition
-  and deed account); used accounts are never reused.
-- **Metadata** is the same for every deed and never names the name: name
-  `LNS name deed`, standard `Simple`, uri `https://nameswallet.app/lns/deed.png`,
-  creators `LNS registry`.
-- **Actors a client declares** (with PDA evidence for any it creates), besides the usual:
-  for `ClaimDeed`, the record, `(D, NFT)`, and the holder's deed account under both the
-  NFT program and the registry; for a `Transfer` of a deeded name, `(D, NFT)` and both deed
-  accounts under the NFT program; for a `Release` or a burn, `(D, NFT)` and the holder's
-  deed account under the NFT program. The transaction runs the NFT program too. A client
-  that leaves them out is refused (`UndeclaredActor`) and nothing moves.
+- **Parent creation (`CreateSubname`).** Only the parent's holder (public or
+  private — checked via `owner_tag(parent_slot_id, signer)`) may call this,
+  while the parent is active (`now < parent.expires`, bounded to
+  `[now, now + TIME_WINDOW_MS)`). No deposit, no protocol fee (transaction gas
+  only), and no commit-reveal. The parent chooses `revocable: bool` per subname,
+  stored visibly on `SubnameRecord.kind`. Creating a subname refuses to
+  overwrite an existing `Permanent` subname or an active `Revocable` subname
+  matching the parent's current `generation`, but overwrites a stale `Revocable`
+  subname from an earlier parent generation (and empties its page).
+- **Revoking (`RevokeSubname`).** Only the parent's holder (while not past
+  grace) may revoke a `Revocable` subname, emptying its record and page.
+  `Permanent` subnames can never be revoked.
+- **Follow rules (without on-chain enumeration).** Every top-level `NameRecord`
+  carries a unique 32-byte `generation` token that changes on every `Register`,
+  `Claim`, and `Transfer`:
+  - **Parent transfer:** `Transfer` advances `parent.generation` and clears
+    `parent.subname_sale`. All `Permanent` subnames stay unaffected with their
+    holders. All `Revocable` subnames immediately detach from their previous
+    holders (their stored `parent_generation` no longer matches), stop resolving,
+    cannot be updated by their previous holders, and can be revoked or directly
+    reclaimed/reissued by the new parent holder in one transaction.
+  - **Parent release:** `Release` empties the parent's record. `Permanent`
+    subnames continue to resolve and can still be updated, transferred, and
+    released (`now: None`). `Revocable` subnames immediately become invalid;
+    even if someone later re-registers the parent, its fresh `generation` cannot
+    match the old one, so old revocable subnames stay released forever.
+  - **Parent lapse / renewal:** `Renew` keeps `parent.generation` unchanged, so
+    revocable subnames survive parent renewals and remain usable during the
+    parent's 30-day grace period, then lapse with the parent once grace ends.
+- **Using a subname (`SetSubnameRecord`, `SetSubnamePage`, `TransferSubname`,
+  `ReleaseSubname`).** Each takes `now: Option<u64>`:
+  - `Permanent` subnames pass `now: None` and never touch the parent's record.
+  - `Revocable` subnames MUST pass `now: Some(now)` (bounded to
+    `[now, now + TIME_WINDOW_MS)`); the program verifies the parent exists, has
+    not passed grace, and still holds the subname's `parent_generation`.
+  - `TransferSubname` empties `sealed` and the subname's page and preserves
+    `SubnameKind`. `ReleaseSubname` empties the subname's record and page,
+    freeing `label.parent` for the parent to issue or sell again.
+- **Public subname sales (`SetSubnameSale`, `BuySubname`).** The parent's holder
+  sets `sale: Some(SubnameSale { price, payout })` (or `None` to switch sales
+  off). Anyone may claim any free `label.parent` by committing via `Commit` or
+  `CommitPublic` over
+  `subname_commitment(parent_slot_id, sub_id, owner_tag(sub_id, buyer), secret)`
+  (`SHA-256("logos-names/v7/sub-commitment" ‖ parent_slot_id ‖ sub_id ‖ holder ‖ secret)`)
+  and revealing with `BuySubname`. Commit-reveal prevents blind mempool sniping
+  of irreversible permanent subnames (and protects slow-proving private buyers).
+  When `price > 0`, `BuySubname` transfers `price` in native tokens from the
+  buyer to `payout` in the same transaction; `price = 0` allows free permanent
+  claims. Sold subnames are always `Permanent`.
+  - **Private parent holder selling subnames:** LEZ 0.4's `native_token::Message::Transfer`
+    credits a public `AccountId` (shielded private credits require ML-KEM
+    ciphertexts a guest cannot verify or generate). A private parent holder
+    enables sales via a privacy-preserving `SetSubnameSale` (never revealing
+    their private holding account) pointing `payout` at a dedicated public
+    receiving account already admitted on chain, and can shield those proceeds
+    whenever desired.
+
+### 8.7 Tied Top-Level Name NFTs (`lez_nft` v3 Lockstep, v8)
+
+Every top-level name has a tied 1-of-1 NFT in our standalone `lez_nft` v3
+program (`settings.nft_program`, bound once on initial `Configure` and
+immutable thereafter; must not be the native token program or the registry
+itself). **Subnames do not receive NFTs.** The deployer MUST run `Configure`
+before opening public registration so every registered name is paired with its
+NFT from birth.
+
+- **Single source of truth:** `names_core` is authoritative for name validity,
+  expiry, grace, `generation`, sealed profile/page, listings, and canonical
+  `owner`.
+- **Unified `OwnerTag`:** `lez_nft` v3 computes `owner_tag(&linked.target, account)`
+  (`SHA-256("logos-names/v5/owner" ‖ slot_id ‖ account)`) for linked tokens, so
+  `NameRecord.owner` and `NftRecord.owner` hold the identical 32-byte tag.
+- **Token ID lifecycle:** `token_id = SHA-256("logos-names/v8/nft-token/" ‖ slot_id ‖ mint_generation)`.
+  Stays fixed across `Transfer`, `Buy`, `NftTransferHook`, and `Renew`; rotates
+  on re-registration after grace or legacy `Claim` (atomically burning the old
+  token and minting the new token in the same transaction); burned on `Release`.
+- **Registry → NFT (`lez_nft::Message::AuthoritySync`, tag `0x02`):** Always
+  emitted by `Actor::new(settings_address(REGISTRY), REGISTRY)` to
+  `Actor::new(nft_token_address(nft_program, token_id), nft_program)` with one
+  of 7 `NftAuthorityOp` variants: `Mint` (`0`), `Transfer` (`1`), `Burn` (`2`),
+  `SetExpiry` (`3`), `Shield` (`4`), `Unshield` (`5`), `RefreshShielded` (`6`).
+- **NFT → Registry (`names_core::Message::NftTransferHook`, tag `0x03`):** Plain
+  transfers initiated on `lez_nft` send `NftTransferHook` to
+  `(record_address(REGISTRY, &id), REGISTRY)` (no callback back to `lez_nft`,
+  zero cycles). `names_core` verifies `from == (nft_token_address(settings.nft_program, token_id), settings.nft_program)`,
+  checks active/unshielded/owner/token match, clears profile, page, subname
+  sales, listing, and site directory entry, advances `generation`, updates
+  `owner`, and bounds the tx to `[now, now + TIME_WINDOW_MS)`. Plain transfers
+  in either direction charge **0 protocol fee**.
+- **Opt-in LP-0001 Shielded Deeds:** `ShieldDeed { id, deed_account, now }`
+  moves custody into a private PDA `deed_account = for_private_pda(nft_program, nft_deed_seed(token_id), npk, vpk)`
+  (without exposing `npk`/`vpk` in public calldata). Refused if listed, lapsed,
+  already shielded, or unclaimed before `claims_until`. While `nft_shielded`,
+  `Transfer`, `NftTransferHook`, `List`, `Buy`, and `Release` are refused until
+  `UnshieldDeed { id }` is called. `Renew` still succeeds publicly and
+  `RefreshShieldedDeed { id }` updates `PrivateDeed.expires`.
+
+### 8.8 Atomic Secondary Sales (`List`, `Cancel`, `Buy`, v8)
+
+Top-level names support atomic fixed-price resale with a **fixed 2.5% (`1 / 40`)
+treasury fee** (`sale_split(price) = (price - fee, fee)` where
+`fee = price.div_ceil(40)`, `MIN_SALE_PRICE = 40`):
+
+- **`List`:** Signed by active, unshielded holder. Increments monotonic
+  `NameRecord.listing_nonce` (defeating price-hike / relist front-running).
+  `pay_to` is an admitted public `AccountId` (a fresh unlinked public account
+  for private sellers). If `display_name: Some(name)` (validated as a top-level
+  label), inserts/updates `MarketBucket(slot_id[0] & 0x0f)` (≤ 64 entries/bucket,
+  lazily pruning expired entries); if `None`, creates an unlisted OTC sale
+  touching no market bucket. Clients reading `MarketBucket` MUST verify
+  `tiered_id(Argon2id(display_name), price_tier) == entry.id` locally and drop spoofs.
+- **`Cancel`:** Signed by holder (allowed even during grace). Clears `listing`
+  and removes from `MarketBucket` if `in_market`.
+- **`Buy`:** Signed by buyer (public or private), bounded to `[now, now + 10m)`.
+  Commits to exact `(price, pay_to, treasury, expected_nonce)`. Refuses self-buy,
+  shielded deeds, lapsed names (`now >= expires`), expired listings, or stale
+  nonces. Transfers `price - fee` (97.5%) to `pay_to` and `fee` (2.5%) to
+  `settings.treasury` (or a single transfer of `price` when `pay_to == treasury`),
+  clears profile/page/subname_sale/listing/site_listed, advances `generation`,
+  and syncs `NftAuthorityOp::Transfer` to `lez_nft` atomically in one transaction.
+- **Listing death:** Listings die immediately on `Transfer`, `NftTransferHook`,
+  `Release`, `Claim`, `Buy`, listing expiry, name expiry (`now >= expires`), and
+  are permanently cleared on `Renew` during grace so a dead listing never resurrects.
+
+### 8.9 Re-Release Premium (21-Day Falling Dutch Auction, v8)
+
+In fee mode (`MODE_FEE`), when a lapsed term name passes its 30-day grace period
+(`now >= held.expires + GRACE_MS`), re-registration during the next 21 days
+(`PREMIUM_DURATION_MS = 21 * DAY_MS`) owes `base_price + rerelease_premium(settings.premium_start, elapsed)`:
+
+- Halves every 24 hours with linear intra-day interpolation, reaching `0`
+  continuously at day 21 (`DEFAULT_PREMIUM_START = 4_000_000_000`; `0` disables).
+- Admin-adjustable via `Configure` or `SetPremium`.
+- Paid 100% to `settings.treasury` inside the single `Register` transfer.
+- Never applies to never-registered names, voluntarily released names (`Release`
+  empties the record), `MODE_DEPOSIT`, or treasury self-registrations.
+- Fee-mode `RequirePrice` enforces `fee >= owed` when `owed > 0` (and `fee == 0`
+  when `owed == 0`), allowing in-flight private proofs to succeed if the admin
+  lowers prices or `premium_start` mid-proof while rejecting underpayment.
+
+### 8.10 Sites Directory (`SiteBucket` & `SiteDirHeader`, Option A, v8)
+
+Top-level names that publish a website are discoverable by default via 16
+paginated `SiteBucket(bucket, page)` PDAs (`bucket = slot_id[0] & 0x0f`,
+`MAX_SITE_BUCKET_ENTRIES = 32` per page) and one `SiteDirHeader` PDA:
+
+- **Holder control:** `SetRecord` and `SetPage` carry `site_dir: SiteDirOp`
+  (`Keep`, `Upsert { name, title, page, now }`, or `Remove`).
+  - Routine edits and `discover=off` sites pass `SiteDirOp::Keep` (zero extra
+    actors or write gas).
+  - `Upsert` validates `name` as a top-level label (`<= 32` B) and `title`
+    (`<= 64` B, no ASCII control bytes), bounds `[now, now + 10m)`, refuses
+    lapsed names, lazily prunes entries past their 30-day grace period, enforces
+    `page <= SiteDirHeader.active_page[bucket]` (preventing pagination griefing),
+    and advances `active_page[bucket]` when the frontier page reaches 32 live entries.
+  - `Remove` deletes the entry and decrements `SiteDirHeader.total_listed`.
+- **Automatic lifecycle sync:** `Transfer`, `NftTransferHook`, `Buy`, `Release`,
+  `Claim`, and lapsed `Register` atomically remove any `SiteEntry` when
+  `record.site_listed.is_some()`. `Renew` updates `SiteEntry.name_expires`.
+- **Mandatory client spoof check:** Readers MUST normalize `entry.name`, run
+  Argon2id + `tiered_id`, and drop any entry whose derived `slot_id != entry.id`.
+
 ## 9. Events
 
 The registry emits LEZ program events. The selector is the first 8 bytes of
@@ -684,11 +995,21 @@ The registry emits LEZ program events. The selector is the first 8 bytes of
 
 | Event | Selector (hex) | Data |
 |---|---|---|
-| `logos_names::Registered` | `e87848390f741b1a` | `id, expires: u64` |
-| `logos_names::Claimed` | `b04995efabf61acb` | `id` |
-| `logos_names::Renewed` | `c0a35e0e73dbcc59` | `id, expires: u64` (`now` plus the term: the earliest the new expiry can be) |
-| `logos_names::Transferred` | `b78a6f5ae756bf67` | `id` |
-| `logos_names::Released` | `3d2e60d8d0ed2a9a` | `id` |
+| `logos_names::Registered` | `e87848390f741b1a` | `id` (`slot_id`), `expires: u64` |
+| `logos_names::Claimed` | `b04995efabf61acb` | `id` (`slot_id`) |
+| `logos_names::Renewed` | `c0a35e0e73dbcc59` | `id` (`slot_id`), `expires: u64` (`now` plus the term, or `u64::MAX` for permanent) |
+| `logos_names::Transferred` | `b78a6f5ae756bf67` | `id` (`slot_id`) |
+| `logos_names::Released` | `3d2e60d8d0ed2a9a` | `id` (`slot_id`) |
+| `logos_names::SubnameCreated` | *(compute via `event_selector`)* | `sub_id: NameId, revocable: bool` |
+| `logos_names::SubnameBought` | *(compute via `event_selector`)* | `sub_id: NameId` |
+| `logos_names::SubnameRevoked` | *(compute via `event_selector`)* | `sub_id: NameId` |
+| `logos_names::SubnameTransferred` | *(compute via `event_selector`)* | `sub_id: NameId` |
+| `logos_names::SubnameReleased` | *(compute via `event_selector`)* | `sub_id: NameId` |
+| `logos_names::Listed` | *(compute via `event_selector`)* | `id: NameId, price: u128, expires_at: Option<u64>, nonce: u64` |
+| `logos_names::ListingCancelled` | *(compute via `event_selector`)* | `id: NameId` |
+| `logos_names::Sold` | *(compute via `event_selector`)* | `id: NameId, price: u128, fee: u128` |
+| `logos_names::SiteListed` | *(compute via `event_selector`)* | `id: NameId, updated_at: u64` |
+| `logos_names::SiteUnlisted` | *(compute via `event_selector`)* | `id: NameId` |
 
 Events are emitted before the registry has checked the record, so an event can
 exist for a change that was refused: they are hints to confirm against the
@@ -773,16 +1094,59 @@ transaction's message is `00` followed by the encoding:
 
 | Instruction | Encoding |
 |---|---|
-| `Register { id, sealed: [ee, ff], term: 1, fee: 100000, treasury: None, now: 1700000000000, secret: 32 × 0x5a, deposit: false, length: Membership { index: 7, tier: 3, path: [] } }` | `00` ‖ id ‖ `02000000eeff` ‖ `01` ‖ `a0860100000000000000000000000000` ‖ `00` ‖ `0068e5cf8b010000` ‖ `5a` 32 times ‖ `00` ‖ `00` ‖ `07000000` ‖ `03` ‖ `00000000` |
-| `Renew { id, term: 2, fee: 0, treasury: None, now: 1700000000000 }` | `01` ‖ id ‖ `02` ‖ `00` 16 times ‖ `00` ‖ `0068e5cf8b010000` |
-| `SetRecord { id, sealed: [ee] }` | `02` ‖ id ‖ `01000000ee` |
-| `SetPage { id, sealed: [] }` | `03` ‖ id ‖ `00000000` |
-| `Transfer { id, new_owner: 32 bytes of 0x02 }` | `04` ‖ id ‖ `02` 32 times |
-| `Release { id, refund: 0 }` | `05` ‖ id ‖ `00` 16 times |
+| `Register { id, sealed: [ee, ff], term: 1, fee: 100000, treasury: None, now: 1700000000000, secret: 32 × 0x5a, deposit: false, length: Membership { index: 7, tier: 3, path: [] }, price_tier: 2 }` | `00` ‖ id ‖ `02000000eeff` ‖ `01` ‖ `a0860100000000000000000000000000` ‖ `00` ‖ `0068e5cf8b010000` ‖ `5a` × 32 ‖ `00` ‖ `00` ‖ `07000000` ‖ `03` ‖ `00000000` ‖ `02` |
+| `Renew { id, term: 2, fee: 0, treasury: None, now: 1700000000000 }` | `01` ‖ id ‖ `02` ‖ `00` × 16 ‖ `00` ‖ `0068e5cf8b010000` |
+| `SetRecord { id, sealed: [ee], site_dir: Keep }` | `02` ‖ id ‖ `01000000ee` ‖ `00` |
+| `SetRecord { id, sealed: [ee], site_dir: Upsert { name: "alice", title: "hi", page: 0, now: 1700000000000 } }` | `02` ‖ id ‖ `01000000ee` ‖ `0105000000616c69636502000000686900000068e5cf8b010000` |
+| `SetPage { id, sealed: [], site_dir: Remove }` | `03` ‖ id ‖ `00000000` ‖ `02` |
+| `Transfer { id, new_owner: 32 × 0x02, now: 1700000000000 }` | `04` ‖ id ‖ `02` × 32 ‖ `0068e5cf8b010000` |
+| `Release { id, refund: 0 }` | `05` ‖ id ‖ `00` × 16 |
 | `SetPrimary { name: "jef" }` | `06030000006a6566` |
-| `Configure { admin: 32 × 0x01, treasury: 32 × 0x02, prices: [1, 2, 3], mode: 0, deposits: [0, 0], claims_root: 32 × 0x00, claims_until: 0, claims_program: 32 × 0x07 }` | `07` ‖ `01` 32 times ‖ `02` 32 times ‖ three 16-byte little-endian numbers ‖ `00` ‖ `00` 72 times ‖ `07` 32 times |
-| `Commit { commitment: 32 × 0xc0, now: 1700000000000 }` | `08` ‖ `c0` 32 times ‖ `0068e5cf8b010000` |
-| `Claim { id, sealed: [ee], now: 1700000000000, proof: [32 × 0x01, 32 × 0x02] }` | `09` ‖ id ‖ `01000000ee` ‖ `0068e5cf8b010000` ‖ `02000000` ‖ `01` 32 times ‖ `02` 32 times |
+| `Configure { admin: 32 × 0x01, treasury: 32 × 0x02, prices: [[1,2,3,4],[5,6,7,8],[9,10,11,12]], mode: 0, deposits: [0, 0], claims_root: 32 × 0x00, claims_until: 0, claims_program: 32 × 0x07, premium_start: 4000000000, nft_program: 32 × 0x09 }` | `07` ‖ `01` × 32 ‖ `02` × 32 ‖ twelve 16-byte LE numbers (`01..0c`) ‖ `00` ‖ `00` × 72 ‖ `07` × 32 ‖ `00286bee000000000000000000000000` ‖ `09` × 32 |
+| `Commit { commitment: 32 × 0xc0, now: 1700000000000 }` | `08` ‖ `c0` × 32 ‖ `0068e5cf8b010000` |
+| `Claim { id, sealed: [ee], now: 1700000000000, proof: [32 × 0x01, 32 × 0x02], price_tier: 1 }` | `09` ‖ id ‖ `01000000ee` ‖ `0068e5cf8b010000` ‖ `02000000` ‖ `01` × 32 ‖ `02` × 32 ‖ `01` |
+| `CommitPublic { commitment: 32 × 0xc0, now: 1700000000000 }` | `0a` ‖ `c0` × 32 ‖ `0068e5cf8b010000` |
+| `SetPrice { price_tier: 0, term: 3, price: 400000000 }` | `0b00030084d717000000000000000000000000` |
+| `SetSubnameSale { id, sale: Some({ price: 100000, payout: 32 × 0x02 }) }` | `0c` ‖ id ‖ `01` ‖ `a0860100000000000000000000000000` ‖ `02` × 32 |
+| `SetSubnameSale { id, sale: None }` | `0c` ‖ id ‖ `00` |
+| `CreateSubname { parent_id: id, sub_id: 32 × 0x33, owner: 32 × 0x02, revocable: true, sealed: [ee], now: 1700000000000 }` | `0d` ‖ id ‖ `33` × 32 ‖ `02` × 32 ‖ `01` ‖ `01000000ee` ‖ `0068e5cf8b010000` |
+| `RevokeSubname { parent_id: id, sub_id: 32 × 0x33, now: 1700000000000 }` | `0e` ‖ id ‖ `33` × 32 ‖ `0068e5cf8b010000` |
+| `BuySubname { parent_id: id, sub_id: 32 × 0x33, sealed: [ee], price: 100000, payout: Some(32 × 0x02), now: 1700000000000, secret: 32 × 0x5a }` | `0f` ‖ id ‖ `33` × 32 ‖ `01000000ee` ‖ `a0860100000000000000000000000000` ‖ `01` ‖ `02` × 32 ‖ `0068e5cf8b010000` ‖ `5a` × 32 |
+| `SetSubnameRecord { parent_id: id, sub_id: 32 × 0x33, sealed: [ee], now: None }` | `10` ‖ id ‖ `33` × 32 ‖ `01000000ee` ‖ `00` |
+| `SetSubnamePage { parent_id: id, sub_id: 32 × 0x33, sealed: [], now: None }` | `11` ‖ id ‖ `33` × 32 ‖ `00000000` ‖ `00` |
+| `TransferSubname { parent_id: id, sub_id: 32 × 0x33, new_owner: 32 × 0x02, now: Some(1700000000000) }` | `12` ‖ id ‖ `33` × 32 ‖ `02` × 32 ‖ `01` ‖ `0068e5cf8b010000` |
+| `ReleaseSubname { parent_id: id, sub_id: 32 × 0x33, now: None }` | `13` ‖ id ‖ `33` × 32 ‖ `00` |
+| `SetPremium { premium_start: 4000000000 }` | `1400286bee000000000000000000000000` |
+| `List { id, price: 10000000, pay_to: 32 × 0x02, expires_at: Some(1700000000000), now: 1700000000000, display_name: Some("alice") }` | `15` ‖ id ‖ `80969800000000000000000000000000` ‖ `02` × 32 ‖ `01` ‖ `0068e5cf8b010000` ‖ `0068e5cf8b010000` ‖ `01` ‖ `05000000616c696365` |
+| `List { id, price: 10000000, pay_to: 32 × 0x02, expires_at: None, now: 1700000000000, display_name: None }` | `15` ‖ id ‖ `80969800000000000000000000000000` ‖ `02` × 32 ‖ `00` ‖ `0068e5cf8b010000` ‖ `00` |
+| `Cancel { id }` | `16` ‖ id |
+| `Buy { id, price: 10000000, pay_to: 32 × 0x02, treasury: 32 × 0x03, expected_nonce: 1, now: 1700000000000 }` | `17` ‖ id ‖ `80969800000000000000000000000000` ‖ `02` × 32 ‖ `03` × 32 ‖ `0100000000000000` ‖ `0068e5cf8b010000` |
+| `ShieldDeed { id, deed_account: 32 × 0x0a, now: 1700000000000 }` | `18` ‖ id ‖ `0a` × 32 ‖ `0068e5cf8b010000` |
+| `UnshieldDeed { id }` | `19` ‖ id |
+| `RefreshShieldedDeed { id }` | `1a` ‖ id |
+
+Cross-program messages (v8):
+
+| Message | Encoding |
+|---|---|
+| `names_core::Message::NftTransferHook { id, token_id: 32 × 0x44, expected_old_owner: 32 × 0x01, new_owner: 32 × 0x02, now: 1700000000000 }` | `03` ‖ id ‖ `44` × 32 ‖ `01` × 32 ‖ `02` × 32 ‖ `0068e5cf8b010000` |
+| `lez_nft::Message::AuthoritySync(Transfer { token_id: 32 × 0x44, new_owner: 32 × 0x02 })` | `0201` ‖ `44` × 32 ‖ `02` × 32 |
+| `lez_nft::Message::AuthoritySync(Burn { token_id: 32 × 0x44 })` | `0202` ‖ `44` × 32 |
+| `lez_nft::Message::AuthoritySync(SetExpiry { token_id: 32 × 0x44, expires: u64::MAX })` | `0203` ‖ `44` × 32 ‖ `ffffffffffffffff` |
+| `lez_nft::Message::AuthoritySync(Shield { token_id: 32 × 0x44, deed_account: 32 × 0x0a, expires: u64::MAX })` | `0204` ‖ `44` × 32 ‖ `0a` × 32 ‖ `ffffffffffffffff` |
+| `lez_nft::Message::AuthoritySync(Unshield { token_id: 32 × 0x44 })` | `0205` ‖ `44` × 32 |
+| `lez_nft::Message::AuthoritySync(RefreshShielded { token_id: 32 × 0x44, expires: u64::MAX })` | `0206` ‖ `44` × 32 ‖ `ffffffffffffffff` |
+
+Account records (version 8):
+
+| Account record | Encoding |
+|---|---|
+| `NameRecord { version: 8, owner: 32 × 0x01, expires: u64::MAX, sealed: [ee], claimed: false, price_tier: 0, generation: 32 × 0x99, subname_sale: Some({ price: 100000, payout: 32 × 0x02 }), nft_token_id: 32 × 0x44, nft_shielded: false, listing: Some({ price: 10000000, pay_to: 32 × 0x03, expires_at: None, nonce: 1, in_market: true }), listing_nonce: 1, site_listed: Some(0) }` | `08` ‖ `01` × 32 ‖ `ffffffffffffffff` ‖ `01000000ee` ‖ `00` ‖ `00` ‖ `99` × 32 ‖ `01` ‖ `a0860100000000000000000000000000` ‖ `02` × 32 ‖ `44` × 32 ‖ `00` ‖ `01` ‖ `80969800000000000000000000000000` ‖ `03` × 32 ‖ `00` ‖ `0100000000000000` ‖ `01` ‖ `0100000000000000` ‖ `010000` |
+| `SubnameRecord { version: 8, owner: 32 × 0x02, kind: Permanent, sealed: [ee] }` | `08` ‖ `02` × 32 ‖ `00` ‖ `01000000ee` |
+| `SubnameRecord { version: 8, owner: 32 × 0x02, kind: Revocable { parent_generation: 32 × 0x99 }, sealed: [] }` | `08` ‖ `02` × 32 ‖ `01` ‖ `99` × 32 ‖ `00000000` |
+| `SiteDirHeader { version: 8, active_page: [0; 16], total_listed: 1 }` | `08` ‖ `00` × 32 ‖ `01000000` |
+| `SiteBucket { version: 8, entries: [{ id, name: "alice", title: "hi", updated_at: 1700000000000, name_expires: u64::MAX }] }` | `0801000000` ‖ id ‖ `05000000616c696365` ‖ `020000006869` ‖ `0068e5cf8b010000` ‖ `ffffffffffffffff` |
+| `MarketBucket { version: 8, entries: [{ id, price: 10000000, pay_to: 32 × 0x02, expires_at: None, name_expires: u64::MAX, price_tier: 0, nonce: 1, nft_token_id: 32 × 0x44, display_name: Some("alice") }] }` | `0801000000` ‖ id ‖ `80969800000000000000000000000000` ‖ `02` × 32 ‖ `00` ‖ `ffffffffffffffff` ‖ `00` ‖ `0100000000000000` ‖ `44` × 32 ‖ `01` ‖ `05000000616c696365` |
 
 `claim_leaf(32 × 0x07, 32 × 0x08)` is `0ec9619438b0876b837235e0b00766a9244925d4fb7071f59221da38b98c9aff`.
 
@@ -1074,9 +1438,10 @@ still holds. A name registered elsewhere appears once it is looked up and kept.
 **Registering** is two steps, so that nobody watching pending transactions can
 take the name first. `register_name(name, owner, private_account)` registers to
 `owner` (base58), a public account in the open wallet, which pays the deposit
-(see `deposit`). The first call sends a commitment, which hides the name, and
-answers `stage: "committed"` with `ready_at` (milliseconds, chain time, about
-15 minutes on). Calling `register_name` again from then on sends the reveal that
+(see `deposit`). The first call sends a commitment (`CommitPublic`, since the
+owner is public), which hides the name, and answers `stage: "committed"` with
+`ready_at` (milliseconds, chain time, about 5 minutes on). Calling
+`register_name` again from then on sends the reveal that
 claims the name (`stage: "revealed"`), and once that has landed it answers
 `stage: "registered"` without sending anything. A call before `ready_at` sends
 nothing. The commitment is kept on this device and stays usable for 24 hours.
@@ -1148,7 +1513,13 @@ has a deed (which adds `deed` at the end); a record without a deed is still writ
 version 6. Readers must accept 6 and 7 and read a record's `deed` only at version 7. A future version uses new strings, so its identifiers
 and accounts never collide with this one's, and a client can support both.
 
-Record version 6 and the LEZ 0.4 transaction format keep every `v5` string, on
-purpose: a name keeps its identifier, key and record address across the chains,
-which is what lets a claim (section 8.4) find it. The `v6` strings are new values
-used only for claims.
+Record version 6 and the LEZ 0.4 transaction format kept every `v5` string so a
+name keeps its base identifier and key across chains for `Claim` (section 8.4).
+Version 7 keeps the `v5` Argon2id derivation and `v5`/`v6` strings unchanged and
+adds `v7` domain strings for length-tier slot identifiers (`v7/tier/`), subname
+accounts (`v7/subname/`, `v7/subpage/`), subname purchase commitments
+(`v7/sub-commitment`), and hold generation tokens (`v7/gen/*`).
+Version 8 keeps all `v5`/`v6`/`v7` strings unchanged and adds `v8` domain
+strings for tied top-level name NFT token IDs (`v8/nft-token/`), marketplace
+directory buckets (`v8/market/`), and the sites directory (`v8/sites-meta`,
+`v8/sites/`).

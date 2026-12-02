@@ -11,25 +11,41 @@
 // says whether it pointed somewhere other than the defaults. Whatever is stored is
 // checked again at load, like a fresh choice in the drawer.
 
-export const CHAINS = {
-  "https://lez.buggers.online/lez": {
-    registry: "38jEfVV1RCyMzu1FGbYcCn5FqxCxKyY58VgzjruAh2gq",
-    board: "8PwnCKStKQtoBxJCgopCG6CPPMJCUWba1SDG1SXtXYTf",
-  },
-  "https://lez.buggers.online": {
-    registry: "m82S3dUDxdcMBtZtXpHXYcVhU68U7bS4AKqsi6NomJm",
-    board: "CKqLLZrTUNiw5KLtQCZ9oSDXWWEtCHLpKjp7pQAaP5q4",
-  },
-};
+// The chains this page offers: networks.json next to it (made from the repo's networks/*.json
+// by scripts/networks.mjs; edit it on the server to change chains, no rebuild). Each network
+// is { name, lez_version, rpc, zone_id, programs: { registry, board }, web: { rpc, label, note } };
+// only the ones with `web` are offered, at `web.rpc` (else `rpc`).
+async function loadNetworks() {
+  const url = new URL("./networks.json", import.meta.url);
+  if (url.protocol === "file:") {
+    // Node (the tests): the same file, read from disk.
+    const { readFile } = await import("node:fs/promises");
+    return JSON.parse(await readFile(url, "utf8"));
+  }
+  const res = await fetch(url, { cache: "no-cache" });
+  if (!res.ok) throw new Error(`networks.json: HTTP ${res.status}`);
+  return res.json();
+}
+export const NETWORKS = await loadNetworks();
+export const webRpc = (network) => network.web?.rpc ?? network.rpc;
+export const CHAINS = Object.freeze(Object.fromEntries(NETWORKS.networks.filter((network) => network.web).map((network) => [
+  webRpc(network),
+  Object.freeze({ registry: network.programs?.registry ?? "", board: network.programs?.board ?? "", label: network.web.label ?? network.name, note: network.web.note ?? "" }),
+])));
+const DEFAULT_NETWORK = NETWORKS.networks.find((network) => network.name === NETWORKS.default && network.web) ??
+  NETWORKS.networks.find((network) => network.web);
 // The Logos messaging (Waku) node chat connects to: the default "door" on a stable
-// named tunnel. Changeable in Settings only.
-export const DEFAULT_PEER =
+// named tunnel (a profile's `web.peer` replaces it). Changeable in Settings only.
+export const DEFAULT_PEER = DEFAULT_NETWORK.web?.peer ??
   "/dns4/msg.buggers.online/tcp/443/wss/p2p/16Uiu2HAkxrwXguVQUCPqMyXrn9VuPNce2xoK9Nr7AW2zcHQeS6dg";
 export const DEFAULTS = Object.freeze({
-  rpc: "https://lez.buggers.online/lez",
-  ...CHAINS["https://lez.buggers.online/lez"],
+  rpc: webRpc(DEFAULT_NETWORK),
+  ...CHAINS[webRpc(DEFAULT_NETWORK)],
   peer: DEFAULT_PEER,
 });
+/** The network profile of `rpc`: a listed chain's, else (another RPC) one naming no LEZ
+ * version, so the signer asks the sequencer (lez-tx.js signingNetwork). */
+export const networkFor = (rpc) => NETWORKS.networks.find((network) => webRpc(network) === rpc) ?? { name: "custom", lez_version: "" };
 export const PRESETS = Object.keys(CHAINS);
 export const STORE_KEY = "lns-app-settings-v2";
 export const LEGACY_KEY = "lns-app-settings";

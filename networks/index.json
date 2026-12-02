@@ -1,0 +1,4 @@
+{
+  "default": "lez-testnet",
+  "networks": ["lez-testnet", "names-test", "local"]
+}

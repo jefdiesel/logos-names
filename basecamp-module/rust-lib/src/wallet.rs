@@ -25,9 +25,10 @@ const SEND: Duration = Duration::from_secs(120);
 pub struct Held {
     pub public: Vec<AccountId>,
     pub private: Vec<(AccountId, u128)>,
-    /// Each public account's public key, when the CLI tells them (none from an older one):
-    /// what LEZ 0.4 needs to credit a bridge to it. Only a key that is the account's.
-    pub keys: Vec<(AccountId, [u8; 32])>,
+    /// Each public account's initial signing key (`SigningKeyState`, 33 bytes), when the
+    /// CLI tells them (none from an older one): what LEZ 0.4 needs to credit a bridge to it.
+    /// Only a key that is the account's.
+    pub keys: Vec<(AccountId, [u8; 33])>,
 }
 
 fn request(words: &[&str]) -> Vec<String> {
@@ -65,13 +66,13 @@ fn parse_held(answer: &Value) -> Held {
 /// The public key of `account` when this wallet holds it (`Held::keys`): what LEZ 0.4
 /// needs to credit a bridge to it. `None` for an account it doesn't hold, or when the CLI
 /// is too old to tell keys.
-pub fn public_key(setup: &Setup, account: &AccountId) -> Result<Option<[u8; 32]>, String> {
+pub fn public_key(setup: &Setup, account: &AccountId) -> Result<Option<[u8; 33]>, String> {
     held_key(&accounts(setup)?, account)
 }
 
 /// `public_key` from what the wallet holds: an account it holds without a key (an older
 /// CLI) is said so, not taken for another's.
-fn held_key(held: &Held, account: &AccountId) -> Result<Option<[u8; 32]>, String> {
+fn held_key(held: &Held, account: &AccountId) -> Result<Option<[u8; 33]>, String> {
     if let Some((_, key)) = held.keys.iter().find(|(held, _)| held == account) {
         return Ok(Some(*key));
     }
@@ -135,12 +136,16 @@ fn fresh_for_auto(choice: &str, keys: &Value) -> Result<(), String> {
 }
 
 fn mention_json(mention: &Mention) -> Value {
-    json!({
+    let mut obj = json!({
         "account": registry::account_text(&mention.account),
         "program": registry::account_text(&mention.program),
         "seed": mention.seed.as_ref().map(|seed| registry::hex(seed)),
         "signs": mention.signs,
-    })
+    });
+    if let Some(pda_program) = mention.pda_program.as_ref() {
+        obj["pda_program"] = Value::from(registry::account_text(pda_program));
+    }
+    obj
 }
 
 fn change_json(change: &Change) -> Value {
@@ -207,7 +212,7 @@ mod tests {
     /// account's (what a bridge to it on LEZ 0.4 carries).
     #[test]
     fn a_public_accounts_key_is_kept_only_when_it_is_the_accounts() {
-        let key = "f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9";
+        let key = "00f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9";
         let mine = crate::deposit::key_account(&crate::deposit::public_key_text(key).unwrap());
         let held = parse_held(&json!({ "public": [registry::account_text(&mine), registry::account_text(&[3; 32])], "private": [],
             "keys": { registry::account_text(&mine): key, registry::account_text(&[3; 32]): key } }));
@@ -224,8 +229,9 @@ mod tests {
         let change = Change {
             message: vec![0, 8],
             mentions: vec![
-                Mention { account: [1; 32], program: [7; 32], seed: None, signs: true },
-                Mention { account: [2; 32], program: [7; 32], seed: Some([3; 32]), signs: false },
+                Mention { account: [1; 32], program: [7; 32], seed: None, pda_program: None, signs: true },
+                Mention { account: [2; 32], program: [7; 32], seed: Some([3; 32]), pda_program: None, signs: false },
+                Mention { account: [4; 32], program: [9; 32], seed: Some([5; 32]), pda_program: Some([9; 32]), signs: false },
             ],
             signer: [1; 32],
             needs: 5,
@@ -236,8 +242,10 @@ mod tests {
         assert_eq!(sent["spent"], "5");
         assert_eq!(sent["mentions"][0]["seed"], Value::Null);
         assert_eq!(sent["mentions"][0]["signs"], true);
+        assert!(sent["mentions"][0].get("pda_program").is_none());
         assert_eq!(sent["mentions"][1]["seed"], "03".repeat(32));
         assert_eq!(sent["mentions"][1]["program"], registry::account_text(&[7; 32]));
+        assert_eq!(sent["mentions"][2]["pda_program"], registry::account_text(&[9; 32]));
     }
 
     #[test]

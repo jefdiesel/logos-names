@@ -1,59 +1,64 @@
 //! Logos Names: a private name registry for the Logos Execution Zone (LEZ v0.4).
 //!
-//! A name such as `jef.lez` resolves to where it can be paid, some free-form
-//! entries and an optional page. The registry never stores a name, so finding
-//! one means knowing or guessing it (short and common names are cheap to guess):
+//! Version 8 unifies every finalized 0.4 testnet feature into one registry:
 //!
-//! - The chain never sees a name. Clients derive a 32-byte identifier from the
-//!   name and every instruction, account address and event uses only that.
-//! - What a name resolves to is stored sealed: encrypted by the client under a
-//!   key that is also derived from the name. This program stores the bytes and
-//!   cannot read them.
-//! - There is no list of names (record addresses can still be found by scanning).
-//!
-//! - No holder is named. A record keeps a tag of its holder's account bound to
-//!   that one name ([`owner_tag`]), and no effect or event carries an account.
-//!   A holder acting from a LEZ private account, through a privacy-preserving
-//!   transaction, never appears on chain; one acting from a public account is
-//!   seen signing, and can be tested against its names' tags (SPEC.md section 1).
-//!
-//! What stays public is that some identifier is registered, until when, and
-//! the fee paid into the treasury.
-//!
-//! Each name owns this program's actor on two accounts, both derived from its
-//! identifier: the record ([`record_address`]) and the page ([`page_address`]).
-//! A reverse record, the one thing a holder may choose to publish in the
-//! clear, lives on the holder's own account.
-//!
-//! A name is held for a term, paid for in the native token to the registry's
-//! treasury, and lapses unless renewed. The prices and the treasury are the
-//! registry's settings ([`settings_address`]).
-//!
-//! The registry keeps no history. Releasing a name empties its record and page;
-//! transferring a name empties everything its last holder sealed.
-//!
-//! A name is claimed in two steps, commit then reveal ([`Instruction::Commit`],
-//! [`Instruction::Register`]), so that watching pending transactions doesn't let
-//! anyone register an identifier before the person who knows its name: the
-//! commitment hides the identifier, and the reveal is bound to the committed
-//! holder and only valid a while after the commitment.
-//!
-//! A transaction is one [`Message::Instruction`] to the signer's own actor of
-//! this program. [`instruct`] sees no other actor's state, so it derives every
-//! address itself and sends each check or change as a [`Message::Effect`] to the
-//! actor it concerns, where [`apply`] sees that actor's state. Only this program's
-//! own actors may send an effect, and any failure undoes the whole transaction.
-//! [`apply`] sees no clock either: the time is the sender's claim, which
-//! [`instruct`] binds to the block's timestamp and passes on inside the effects.
-//!
-//! A name of the normal tier can also have a deed: a 1-of-1 NFT of Logos's NFT
-//! program ([`deed`]), which its holder claims for free if they want one
-//! ([`Instruction::ClaimDeed`]), held in an account only this program can authorize. The record says which deed is the name's; the record's
-//! actor moves the deed with every transfer and burns it on release, so the name
-//! and its deed never part. LNS stays the source of truth: the deed follows it.
+//! - **Privacy-by-default names:** Clients derive a 32-byte identifier and
+//!   encryption key via Argon2id; records and pages are sealed with AES-256-GCM;
+//!   holders are stored as unlinkable [`OwnerTag`]s; private holders act inside
+//!   LEZ's privacy circuit without ever revealing their account.
+//! - **Commit-reveal with 5m public / 15m private waits:** [`Instruction::CommitPublic`]
+//!   (1-minute window, 5-minute wait) and [`Instruction::Commit`] (10-minute window,
+//!   15-minute wait).
+//! - **Admin-adjustable LEZ length-tier × term pricing:** 3 length tiers (5 chars
+//!   and admin-placed 1–4; 6–7 chars; 8+ chars) × 4 terms (30d, 1y, 5y, permanent
+//!   at 20× a year), bound into `slot_id = tiered_id(base_id, price_tier)`. Locked
+//!   1–4 char and reserved names remain admin-only via [`SHORTLIST_ROOT`].
+//! - **21-day falling re-release premium:** After a lapsed term name's 30-day
+//!   grace period ends, re-registration charges an admin-adjustable premium
+//!   halving daily over 21 days to 0, paid 100% to `settings.treasury`.
+//! - **One-level subnames:** `label.parent` (total ≤ 62 bytes, `--` banned),
+//!   `Revocable` (bound to parent `generation`) or `Permanent`, with parent-run
+//!   primary sales (`SetSubnameSale` / `BuySubname`).
+//! - **Top-level names as tied 1-of-1 NFTs (`lez_nft` v3 lockstep):** Every
+//!   top-level name has a tied 1-of-1 NFT in `settings.nft_program` (bound once
+//!   at `Configure`, immutable thereafter). Registry is the source of truth;
+//!   plain transfers work in both directions (Registry → NFT and NFT → Registry
+//!   via [`Message::NftTransferHook`]) with 0 protocol fee. Opt-in LP-0001
+//!   shielded deeds (`ShieldDeed` / `UnshieldDeed` / `RefreshShieldedDeed`)
+//!   enable hidden membership proofs.
+//! - **Atomic on-chain resale:** `List` / `Cancel` / `Buy` for top-level names
+//!   with a fixed 2.5% (`1 / 40`) treasury fee, public `pay_to` account, optional
+//!   plaintext `display_name` in 16 `MarketBucket` PDAs, and automatic listing
+//!   death on transfer, expiry, grace renewal, release, claim, or re-registration.
+//! - **Permissionless on-chain sites directory (`SiteBucket`):** Option A from
+//!   `notes/DISCOVERY.md` — 16 paginated buckets × 32 entries/page + `SiteDirHeader`,
+//!   top-level names only for now, updated atomically in `SetRecord` / `SetPage`
+//!   (`SiteDirOp::Keep` = 0 extra gas on routine edits or `discover=off` opt-out),
+//!   and cleaned up atomically on transfer, sale, release, claim, or re-registration.
 
-pub mod deed;
+pub mod discovery;
+pub mod market;
+pub mod nft;
 pub mod shortlist;
+#[cfg(test)]
+mod tests;
+
+pub use discovery::{
+    MAX_SITE_BUCKET_ENTRIES, MAX_SITE_NAME_BYTES, MAX_SITE_TITLE_BYTES, SITE_BUCKETS, SiteBucket,
+    SiteDirHeader, SiteDirOp, SiteEntry, site_bucket_address, site_bucket_seed,
+    site_dir_header_address, site_dir_header_seed, validate_site_title,
+};
+pub use market::{
+    DEFAULT_PREMIUM_START, Listing, MARKET_BUCKETS, MAX_BUCKET_ENTRIES, MIN_SALE_PRICE,
+    MarketBucket, MarketEntry, PREMIUM_DAYS, PREMIUM_DURATION_MS, SALE_FEE_BPS, SALE_FEE_DIVISOR,
+    bucket_of, market_bucket_address, market_bucket_seed, rerelease_premium, sale_split,
+};
+pub use nft::{
+    DEFAULT_DEED_CONTENT, LinkedAuthority, NFT_MESSAGE_TAG_AUTHORITY_SYNC, NftAuthorityOp,
+    NftAuthoritySyncMessage, nft_deed_seed, nft_token_address, nft_token_id, nft_token_seed,
+};
+pub use shortlist::{LengthProof, TIER_LOCKED, TIER_NORMAL, TIER_THREE};
+
 use borsh::{BorshDeserialize, BorshSerialize};
 use lee_core::{
     account::{AccountId, Actor},
@@ -61,29 +66,31 @@ use lee_core::{
     program::{PdaSeed, ProgramEvent, ReceiveInput, Response, SyncMessage},
 };
 
-/// Record layout version written by this program. Version 3 holds an owner
-/// tag where version 2 held the owner's account; version 4 records are laid out
-/// as version 3's, and are only written after a commitment ([`Instruction::Commit`]).
-/// Version 5 records are laid out as version 3's; a name registered in deposit
-/// mode never lapses (`expires` is `u64::MAX`).
-/// Version 6 records add [`NameRecord::claimed`] and run on LEZ 0.4.
-/// Version 7 records add [`NameRecord::deed`]. A record without a deed is still
-/// written as version 6, so readers built before deeds keep reading it; one with a
-/// deed is version 7 ([`encode_record`], [`decode_record`]).
-pub const VERSION: u8 = 7;
-/// The first record version with [`NameRecord::deed`].
-pub const DEED_VERSION: u8 = 7;
+/// Record layout version written by this program.
+///
+/// - v3–v5: `OwnerTag` ownership, commit-reveal, shortlist, deposit mode.
+/// - v6: `claimed` flag and LEZ 0.4 actor model.
+/// - v7: length-tier × term pricing (including permanent), `generation`,
+///   `subname_sale`, and one-level subnames (`SubnameRecord`).
+/// - v8: tied top-level name NFTs (`lez_nft` v3 lockstep), atomic `List`/`Cancel`/`Buy`
+///   with fixed 2.5% treasury fee, 21-day falling re-release premium, opt-in
+///   LP-0001 shielded deeds, and the paginated `SiteBucket` sites directory.
+pub const VERSION: u8 = 8;
+
+/// Maximum byte length of a single name label (top-level name, or either side
+/// of a subname `label.parent`).
 pub const MAX_NAME_LEN: usize = 32;
-/// How names are written for people: bare, `jef` (SPEC 2). Kept as a constant
-/// so every message that shows a name shows it the same way.
+/// Maximum byte length of a full subname `label.parent`. Chosen as 62 so that
+/// the gateway's single-label encoding `label--parent` is at most 63 bytes,
+/// the RFC 1035 DNS label limit.
+pub const MAX_SUBNAME_LEN: usize = 62;
+/// How names are written for people: bare, `jef` (SPEC 2).
 pub const NAME_SUFFIX: &str = "";
-/// The suffix names used to be written with. Typed or pasted, it is still
-/// accepted and removed, as are a leading `@` and an `lns:` prefix.
+/// Legacy suffix still accepted and stripped on input.
 pub const LEGACY_SUFFIX: &str = ".lez";
 /// Room for a sealed profile with private receiving keys and sixteen entries.
 pub const MAX_SEALED_RECORD_LEN: usize = 12 * 1024;
-/// LEZ caps actor data at 100 KiB, but a page that large does not fit one
-/// transaction under the wallet's default gas limit: 80 KiB applies, 96 KiB fails.
+/// LEZ caps actor data at 100 KiB; 80 KiB fits comfortably within one tx gas budget.
 pub const MAX_SEALED_PAGE_LEN: usize = 80 * 1024;
 
 const NAME_SEED_DOMAIN: &[u8] = b"logos-names/v5/name/";
@@ -94,223 +101,203 @@ const COMMITMENT_DOMAIN: &[u8] = b"logos-names/v5/commitment";
 const COMMITMENT_SEED_DOMAIN: &[u8] = b"logos-names/v5/commit/";
 const DEPOSIT_SEED_DOMAIN: &[u8] = b"logos-names/v5/deposit/";
 const CLAIM_LEAF_DOMAIN: &[u8] = b"logos-names/v6/claim-leaf";
-/// A deed's definition: `H(domain ‖ id ‖ nonce)`, the nonce new for each registration.
-const DEED_DEFINITION_SEED_DOMAIN: &[u8] = b"lns-deed/v1/definition/";
-/// A deed's holding: `H(domain ‖ definition ‖ owner tag)`, one per holder of one registration.
-const DEED_HOLDING_SEED_DOMAIN: &[u8] = b"lns-deed/v1/holding/";
 const CLAIM_NODE_DOMAIN: &[u8] = b"logos-names/v6/claim-node";
+const TIER_ID_DOMAIN: &[u8] = b"logos-names/v7/tier/";
+const SUBNAME_SEED_DOMAIN: &[u8] = b"logos-names/v7/subname/";
+const SUBPAGE_SEED_DOMAIN: &[u8] = b"logos-names/v7/subpage/";
+const SUBNAME_COMMITMENT_DOMAIN: &[u8] = b"logos-names/v7/sub-commitment";
+const GEN_REGISTER_DOMAIN: &[u8] = b"logos-names/v7/gen/register";
+const GEN_CLAIM_DOMAIN: &[u8] = b"logos-names/v7/gen/claim";
+const GEN_TRANSFER_DOMAIN: &[u8] = b"logos-names/v7/gen/transfer";
 
-/// The registry charges a fee per term, paid to its treasury; names lapse.
+/// The registry charges a fee per term, paid to its treasury; names lapse
+/// (unless registered or renewed with [`TERM_PERMANENT`]).
 pub const MODE_FEE: u8 = 0;
 /// The registry takes a deposit, held in the name's deposit account until the
 /// name is released; names never lapse.
 pub const MODE_DEPOSIT: u8 = 1;
 
-/// How far a commit or a reveal may be from the time it claims: it is valid only
-/// in a block whose timestamp is in `[now, now + TIME_WINDOW_MS)`. So a claimed
-/// time is at most this much earlier than the real one. Long enough for a
-/// private holder's proof (minutes on a laptop) to be made and included.
+/// Timestamp validity window for private commits/reveals, claims, and standard
+/// time-bounded instructions (`[now, now + TIME_WINDOW_MS)` = 10 minutes).
 pub const TIME_WINDOW_MS: u64 = 10 * 60 * 1000;
-/// How long a commitment must wait before its reveal. With a claimed time off
-/// by at most [`TIME_WINDOW_MS`], at least `MIN_COMMIT_AGE_MS - TIME_WINDOW_MS`
-/// (five minutes) really passes between a commitment and its reveal, so a
-/// reveal seen pending can't be beaten by a commitment made after seeing it.
+/// Minimum age of a private commitment ([`Instruction::Commit`]) before reveal (15 minutes).
 pub const MIN_COMMIT_AGE_MS: u64 = 15 * 60 * 1000;
-/// How long a commitment can still be revealed.
+/// Timestamp validity window for public commits ([`Instruction::CommitPublic`])
+/// and their reveals (`[now, now + PUBLIC_TIME_WINDOW_MS)` = 1 minute).
+pub const PUBLIC_TIME_WINDOW_MS: u64 = 60 * 1000;
+/// Minimum age of a public commitment ([`Instruction::CommitPublic`]) before reveal (5 minutes).
+pub const PUBLIC_MIN_COMMIT_AGE_MS: u64 = 5 * 60 * 1000;
+/// Maximum age of any commitment before it expires (24 hours).
 pub const MAX_COMMIT_AGE_MS: u64 = 24 * 60 * 60 * 1000;
 
-const DAY_MS: u64 = 24 * 60 * 60 * 1000;
-/// How long each term holds a name, in milliseconds as LEZ block timestamps
-/// are: 30 days, one year, five years. An instruction names a term by its index.
+pub(crate) const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+/// Finite term durations in milliseconds: 30 days, 1 year, 5 years.
+/// Term index 3 is [`TERM_PERMANENT`] (`expires = u64::MAX`).
 pub const TERM_LENGTHS_MS: [u64; 3] = [30 * DAY_MS, 365 * DAY_MS, 5 * 365 * DAY_MS];
-/// How long after its expiry a name can still be renewed, and by nobody else
-/// registered.
+/// Number of pricing terms: 30 days, 1 year, 5 years, permanent.
+pub const TERMS: usize = 4;
+pub const TERM_30D: u8 = 0;
+pub const TERM_1Y: u8 = 1;
+pub const TERM_5Y: u8 = 2;
+pub const TERM_PERMANENT: u8 = 3;
+/// Number of length-based pricing tiers: 5 chars (and admin-placed 1–4), 6–7 chars, 8+ chars.
+pub const PRICE_TIERS: usize = 3;
+pub const PRICE_TIER_5: u8 = 0;
+pub const PRICE_TIER_6_7: u8 = 1;
+pub const PRICE_TIER_8_PLUS: u8 = 2;
+/// Starting placeholder price table `[price_tier][term]` in LEZ native base units:
+/// 1y = 20M / 5M / 1M (5 / 6–7 / 8+ chars); 30d = 1/10×, 5y = 4×, permanent = 20×.
+/// Admin-adjustable on chain via [`Instruction::Configure`] or [`Instruction::SetPrice`].
+pub const DEFAULT_PRICES: [[u128; TERMS]; PRICE_TIERS] = [
+    [2_000_000, 20_000_000, 80_000_000, 400_000_000],
+    [500_000, 5_000_000, 20_000_000, 100_000_000],
+    [100_000, 1_000_000, 4_000_000, 20_000_000],
+];
+/// Grace period after expiry (30 days) during which only renewal or release is allowed.
 pub const GRACE_MS: u64 = 30 * DAY_MS;
 
-/// What the chain knows a name by: 32 bytes a client derives from the name.
-/// The derivation is deliberately slow and is not this program's business.
+/// What the chain knows a name by: 32 bytes derived from the name.
 pub type NameId = [u8; 32];
 
-/// What a record keeps in place of its holder's account: a tag binding the
-/// account to this one name ([`owner_tag`]). Holding several names, or
-/// changing one, publishes nothing that links them, and a holder acting from
-/// a private account never appears on chain at all.
+/// Unlinkable owner tag binding a holder's `AccountId` to one name (`slot_id` or `sub_id`).
 pub type OwnerTag = [u8; 32];
 
-/// A registered name. `sealed` is opaque here: only someone who knows the name
-/// can open it.
+/// Subname primary sales settings stored on a parent name's record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct SubnameSale {
+    /// Price in native token base units to buy any free subname of this parent.
+    /// `0` allows anyone to claim free permanent subnames (gas only).
+    pub price: u128,
+    /// Public account receiving the native-token payment in the same transaction.
+    /// Ignored when `price == 0`.
+    pub payout: AccountId,
+}
+
+/// A registered top-level name (v8), stored at [`record_address`].
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct NameRecord {
     pub version: u8,
-    /// The tag of the account that may change, transfer or release the name.
+    /// The tag of the account that may change, transfer, list, or release the name.
     pub owner: OwnerTag,
-    /// When the name lapses, in milliseconds since the Unix epoch.
+    /// Expiry in milliseconds since Unix epoch (`u64::MAX` for permanent/claimed/deposit).
     pub expires: u64,
     pub sealed: Vec<u8>,
-    /// Carried over from an earlier chain by [`Instruction::Claim`]. It holds
-    /// the name against a second claim, including after a transfer.
+    /// Carried over from an earlier chain by [`Instruction::Claim`].
     pub claimed: bool,
-    /// The name's deed, if it has one ([`deed`]). Version 7 on.
-    pub deed: Option<Deed>,
+    /// Length-based pricing tier (`0`, `1`, or `2`), bound into `slot_id` via [`tiered_id`].
+    pub price_tier: u8,
+    /// Unique hold generation token. Advances on `Register`, `Claim`, `Transfer`,
+    /// `Buy`, and `NftTransferHook`; revocable subnames bind to this value.
+    pub generation: [u8; 32],
+    /// Public subname sale settings for this parent; cleared on transfer/sale/release.
+    pub subname_sale: Option<SubnameSale>,
+    /// Tied 1-of-1 NFT token ID in `settings.nft_program`, derived on `Register`/`Claim`.
+    pub nft_token_id: [u8; 32],
+    /// True while custody of the tied NFT is shielded inside a private LP-0001 deed PDA.
+    pub nft_shielded: bool,
+    /// Active secondary resale listing; `None` when not for sale.
+    pub listing: Option<Listing>,
+    /// Strictly monotonic counter incremented on every `List` to defeat front-running.
+    pub listing_nonce: u64,
+    /// Sites directory page index if currently listed in `SiteBucket(bucket_of(&slot_id), page)`.
+    pub site_listed: Option<u16>,
 }
 
-/// Which NFT is a name's deed. The definition is a registry account derived from
-/// the name and `nonce` ([`deed_definition_address`]); the deed itself sits in the
-/// holder's deed account ([`deed_holding_address`]).
+/// Whether a subname is permanent or revocable by its parent's holder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
-pub struct Deed {
-    pub definition: AccountId,
-    pub nonce: [u8; 32],
+pub enum SubnameKind {
+    /// Independent of the parent once created or bought; never expires and cannot be revoked.
+    Permanent,
+    /// Controlled by the parent's holder and bound to `parent_generation`.
+    Revocable { parent_generation: [u8; 32] },
 }
 
-/// A deed to mint, as an effect carries it: the name, its nonce and the
-/// definition they derive.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
-pub struct NewDeed {
-    pub id: NameId,
-    pub nonce: [u8; 32],
-    pub definition: AccountId,
+/// A registered one-level subname (`label.parent`), stored at [`subname_record_address`].
+/// Subnames have no tied NFTs and are not listed in `SiteBucket` in v8.
+#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct SubnameRecord {
+    pub version: u8,
+    pub owner: OwnerTag,
+    pub kind: SubnameKind,
+    pub sealed: Vec<u8>,
 }
 
-/// The record layout before version 7, which [`decode_record`] still reads.
-#[derive(BorshDeserialize)]
-struct RecordV6 {
-    version: u8,
-    owner: OwnerTag,
-    expires: u64,
-    sealed: Vec<u8>,
-    claimed: bool,
-}
-
-#[derive(BorshSerialize)]
-struct RecordV6Out<'a> {
-    version: u8,
-    owner: &'a OwnerTag,
-    expires: u64,
-    sealed: &'a [u8],
-    claimed: bool,
-}
-
-/// Encodes a record: version 7 with its deed, or, without one, version 6 exactly as
-/// the registry wrote before deeds, so that older readers (which refuse trailing
-/// bytes) still read every name that has no deed.
-#[must_use]
-pub fn encode_record(record: &NameRecord) -> Vec<u8> {
-    match record.deed {
-        Some(_) => to_bytes(&NameRecord { version: DEED_VERSION, ..record.clone() }),
-        None => to_bytes(&RecordV6Out {
-            version: 6,
-            owner: &record.owner,
-            expires: record.expires,
-            sealed: &record.sealed,
-            claimed: record.claimed,
-        }),
-    }
-}
-
-/// Decodes a record of any version this registry wrote: a version 6 record (or an
-/// older one, which ends at `sealed`) has no deed.
-pub fn decode_record(bytes: &[u8]) -> Result<NameRecord, borsh::io::Error> {
-    match bytes.first() {
-        Some(version) if *version >= DEED_VERSION => borsh::from_slice(bytes),
-        Some(version) => {
-            let mut bytes = bytes.to_vec();
-            if *version < 6 {
-                bytes.push(0);
-            }
-            let old: RecordV6 = borsh::from_slice(&bytes)?;
-            let _ = old.version;
-            Ok(NameRecord {
-                version: 6,
-                owner: old.owner,
-                expires: old.expires,
-                sealed: old.sealed,
-                claimed: old.claimed,
-                deed: None,
-            })
-        }
-        None => Err(borsh::io::Error::new(borsh::io::ErrorKind::UnexpectedEof, "an empty record")),
-    }
-}
-
-/// A commitment to claim some name: when it was made. The name, its
-/// identifier and the holder are hidden in the commitment's address.
+/// A commitment to register a top-level name or buy a subname.
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct Commitment {
     pub version: u8,
-    /// The committer's claimed time, at most [`TIME_WINDOW_MS`] early.
     pub made: u64,
+    pub public: bool,
 }
 
-/// A name's page, sealed like its record.
+/// A name's sealed on-chain page.
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct Page {
     pub version: u8,
     pub sealed: Vec<u8>,
 }
 
-/// The reverse record on an account: the name it chooses to be shown as. This
-/// is the one place a name appears in the clear, and only if its holder asks.
+/// The opt-in reverse record on an account.
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct PrimaryName {
     pub version: u8,
     pub name: String,
 }
 
-/// The registry's settings. While the settings account is empty the registry
-/// charges nothing.
+/// The registry's settings (v8), stored at [`settings_address`].
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct Settings {
     pub version: u8,
-    /// The account that may change the settings.
+    /// The account that may update settings, prices, and re-release premium.
     pub admin: AccountId,
-    /// The account fees are paid to. It pays nothing itself.
+    /// The account that receives registration/renewal fees, re-release premiums,
+    /// and the fixed 2.5% secondary-sale fee.
     pub treasury: AccountId,
-    /// The price of each term in the native token's base units, by term index.
-    /// Used in [`MODE_FEE`].
-    pub prices: [u128; 3],
+    /// Admin-adjustable LEZ price table `[price_tier][term]` in native token base units.
+    pub prices: [[u128; TERMS]; PRICE_TIERS],
     /// [`MODE_FEE`] or [`MODE_DEPOSIT`].
     pub mode: u8,
-    /// The deposit for a normal name and for a three-character name, in
-    /// [`MODE_DEPOSIT`]. A change applies to new registrations only: each name's
-    /// deposit stays in its own account.
+    /// Deposits for normal and three-character names when in [`MODE_DEPOSIT`].
     pub deposits: [u128; 2],
-    /// The root of the names carried over from an earlier chain
-    /// ([`claim_root`]); all zeros while there are none.
+    /// Root of the legacy claims list; all zeros when claims are disabled.
     pub claims_root: [u8; 32],
-    /// Claims are accepted before this time, in milliseconds since the Unix epoch.
+    /// Claims cutoff timestamp in milliseconds since Unix epoch.
     pub claims_until: u64,
-    /// The registry on the earlier chain that the claims list was taken from.
+    /// Earlier-chain registry program ID for legacy claims.
     pub claims_program: AccountId,
+    /// Day-0 re-release premium after a lapsed name's 30-day grace period ends
+    /// (halving daily over 21 days to 0). `0` disables the premium.
+    pub premium_start: u128,
+    /// Our standalone `lez_nft` v3 program ID, bound once on initial `Configure`
+    /// and immutable thereafter.
+    pub nft_program: AccountId,
 }
 
-/// What this program receives. A transaction sends an [`Instruction`] to the
-/// signer's own actor; everything else is this program talking to itself.
+/// Top-level message accepted by this program.
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub enum Message {
+    /// `0x00`: User/admin instruction sent to the signer's own registry actor.
     Instruction(Instruction),
+    /// `0x01`: Internal self-effect sent between actors of this program.
     Effect(Effect),
-    /// To a record actor, from anyone: refused unless `tag` holds the name. It
-    /// changes nothing and tells nothing the record does not already show, and it
-    /// is how another program, such as the board, checks who holds a name: an
-    /// actor sees only its own state, so it has to ask.
+    /// `0x02`: Read-only ownership check on a record actor, callable by any program.
     RequireHolder { tag: OwnerTag },
+    /// `0x03`: Cross-program lockstep hook sent by `(nft_token_address, settings.nft_program)`
+    /// to `(record_address(program, &id), program)` on a plain NFT-side transfer.
+    NftTransferHook {
+        id: NameId,
+        token_id: [u8; 32],
+        expected_old_owner: OwnerTag,
+        new_owner: OwnerTag,
+        now: u64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub enum Instruction {
-    /// Reveal a commitment and claim a name that is unregistered, or lapsed
-    /// past its grace period, for the payer, with its first sealed profile
-    /// (which may be empty). The commitment must be
-    /// [`commitment(id, owner_tag(id, payer), secret)`](commitment), made at
-    /// least [`MIN_COMMIT_AGE_MS`] and less than [`MAX_COMMIT_AGE_MS`] before
-    /// `now`; revealing uses it up. `now` is the sender's claim of the time; the
-    /// transaction is only valid in a block whose timestamp is in
-    /// `[now, now + TIME_WINDOW_MS)`. With `deposit` false (fee mode), `fee`
-    /// is the settings' price for `term`, paid to the treasury; with `deposit`
-    /// true (deposit mode), `fee` is the settings' deposit for the name's
-    /// length, paid into the name's deposit account, and `term` is ignored.
-    /// The signer pays. `treasury` is where a fee goes, in fee mode.
+    /// `0x00`: Reveal a commitment and register a top-level name (fresh or past grace).
+    /// In fee mode, `fee` covers `base_price + rerelease_premium` (if in the 21-day
+    /// re-release window); mints a tied 1-of-1 NFT (and burns any lapsed predecessor's NFT).
     Register {
         id: NameId,
         sealed: Vec<u8>,
@@ -320,11 +307,12 @@ pub enum Instruction {
         now: u64,
         secret: [u8; 32],
         deposit: bool,
-        /// Where the name's identifier sits relative to the short-name list,
-        /// which decides its tier ([`shortlist`]).
         length: LengthProof,
+        price_tier: u8,
     },
-    /// Extend a name that is active or in grace by `term`; anyone may pay.
+    /// `0x01`: Extend a top-level name (`id` = `slot_id`) that is active or in grace.
+    /// Clears any dead listing if renewing out of grace, refreshes site/listing expiry,
+    /// and mirrors the new expiry to the tied NFT.
     Renew {
         id: NameId,
         term: u8,
@@ -332,207 +320,564 @@ pub enum Instruction {
         treasury: Option<AccountId>,
         now: u64,
     },
-    /// Replace the name's sealed profile.
-    SetRecord { id: NameId, sealed: Vec<u8> },
-    /// Write the name's sealed page; empty removes it.
-    SetPage { id: NameId, sealed: Vec<u8> },
-    /// Hand the name to a new owner. Everything the last owner sealed is
-    /// emptied, profile and page, so the name never keeps routing payments or
-    /// messages to them.
-    Transfer { id: NameId, new_owner: OwnerTag },
-    /// Give the name up. Its record and page are emptied, so nothing of it
-    /// remains and anyone may register it again, and `refund` moves from the
-    /// name's deposit account to the owner: a client passes the account's whole
-    /// balance (0 for a name with no deposit).
+    /// `0x02`: Replace a top-level name's sealed profile, optionally updating its
+    /// [`SiteBucket`] directory entry (`SiteDirOp::Keep` touches no directory actor).
+    SetRecord {
+        id: NameId,
+        sealed: Vec<u8>,
+        site_dir: SiteDirOp,
+    },
+    /// `0x03`: Write or clear a top-level name's sealed page, optionally updating
+    /// its [`SiteBucket`] directory entry.
+    SetPage {
+        id: NameId,
+        sealed: Vec<u8>,
+        site_dir: SiteDirOp,
+    },
+    /// `0x04`: Plain transfer of an active, unshielded top-level name (0 protocol fee).
+    /// Empties profile and page, clears subname sales, listing, and site directory entry,
+    /// advances `generation`, and syncs ownership to the tied NFT.
+    Transfer {
+        id: NameId,
+        new_owner: OwnerTag,
+        now: u64,
+    },
+    /// `0x05`: Release an unshielded top-level name, emptying its record and page,
+    /// removing any listing and site directory entry, burning its tied NFT, and
+    /// refunding any deposit.
     Release { id: NameId, refund: u128 },
-    /// Publish `name` as what the signer's account is shown as; an empty name
-    /// removes it. Unlike everything else here, this puts a name on the chain
-    /// in the clear.
+    /// `0x06`: Publish or clear the signer's reverse record (top-level or `label.parent`).
     SetPrimary { name: String },
-    /// Set the registry's settings. The first settings must be signed by the
-    /// program's own account, whose key only its deployer holds; afterwards
-    /// only by their admin.
+    /// `0x07`: Create or update registry settings. Initial call must be signed by the
+    /// program's own account and permanently binds `nft_program`; later calls require
+    /// `settings.admin` and must pass the same `nft_program`.
     Configure {
         admin: AccountId,
         treasury: AccountId,
-        prices: [u128; 3],
+        prices: [[u128; TERMS]; PRICE_TIERS],
         mode: u8,
         deposits: [u128; 2],
         claims_root: [u8; 32],
         claims_until: u64,
         claims_program: AccountId,
+        premium_start: u128,
+        nft_program: AccountId,
     },
-    /// Commit to claiming a name: the first step of [`Instruction::Register`].
-    /// `commitment` is [`commitment`]`(id, owner_tag(id, payer), secret)` for
-    /// the account that will reveal it; nothing here names the name, its
-    /// identifier or that account. Valid only in a block whose timestamp is in
-    /// `[now, now + TIME_WINDOW_MS)`. Anyone may commit; whoever signs pays.
+    /// `0x08`: Private commitment (10-minute clock window, 15-minute minimum wait).
     Commit { commitment: [u8; 32], now: u64 },
-    /// Take back a name held on an earlier chain, with no deposit: the signer
-    /// must be the account that held it there, shown by `proof` against the
-    /// settings' `claims_root`. There is no commitment step, because only that
-    /// account can use the proof. A name with a record that wasn't claimed is
-    /// overwritten: claims outrank registrations until `claims_until`. Valid only
-    /// in a block whose timestamp is in `[now, now + TIME_WINDOW_MS)`.
+    /// `0x09`: Legacy snapshot claim into `tiered_id(&id, price_tier)` (permanent).
+    /// Burns any overwritten unclaimed registration's NFT and clears its listing/site entry.
     Claim {
         id: NameId,
         sealed: Vec<u8>,
         now: u64,
         proof: ClaimProof,
+        price_tier: u8,
     },
-    /// Claim the name's deed: mint it into the signer's deed account. Optional and
-    /// free (no deposit, no fee beyond gas). Only the name's holder may, only once
-    /// while the name is held (a deed burns with a release, and a new registration
-    /// may claim a fresh one), and only for a name of the normal tier, which `length`
-    /// shows: locked, reserved and short names have no deed. `nonce` is new and random;
-    /// it decides the deed's definition ([`deed_definition_address`]).
-    ClaimDeed {
+    /// `0x0a`: Public fast commitment (1-minute clock window, 5-minute minimum wait).
+    CommitPublic { commitment: [u8; 32], now: u64 },
+    /// `0x0b`: Update one cell of `settings.prices[price_tier][term]` (admin only).
+    SetPrice {
+        price_tier: u8,
+        term: u8,
+        price: u128,
+    },
+    /// `0x0c`: Enable or disable primary subname sales on a parent name.
+    SetSubnameSale {
         id: NameId,
-        nonce: [u8; 32],
-        length: LengthProof,
+        sale: Option<SubnameSale>,
     },
+    /// `0x0d`: Create a one-level subname (`label.parent`) by the parent's holder.
+    CreateSubname {
+        parent_id: NameId,
+        sub_id: NameId,
+        owner: OwnerTag,
+        revocable: bool,
+        sealed: Vec<u8>,
+        now: u64,
+    },
+    /// `0x0e`: Revoke a revocable subname by the parent's holder.
+    RevokeSubname {
+        parent_id: NameId,
+        sub_id: NameId,
+        now: u64,
+    },
+    /// `0x0f`: Buy a permanent subname from a parent with subname sales enabled (commit-reveal).
+    BuySubname {
+        parent_id: NameId,
+        sub_id: NameId,
+        sealed: Vec<u8>,
+        price: u128,
+        payout: Option<AccountId>,
+        now: u64,
+        secret: [u8; 32],
+    },
+    /// `0x10`: Replace a subname's sealed profile.
+    SetSubnameRecord {
+        parent_id: NameId,
+        sub_id: NameId,
+        sealed: Vec<u8>,
+        now: Option<u64>,
+    },
+    /// `0x11`: Write or clear a subname's sealed page.
+    SetSubnamePage {
+        parent_id: NameId,
+        sub_id: NameId,
+        sealed: Vec<u8>,
+        now: Option<u64>,
+    },
+    /// `0x12`: Transfer a subname to a new owner.
+    TransferSubname {
+        parent_id: NameId,
+        sub_id: NameId,
+        new_owner: OwnerTag,
+        now: Option<u64>,
+    },
+    /// `0x13`: Release a subname.
+    ReleaseSubname {
+        parent_id: NameId,
+        sub_id: NameId,
+        now: Option<u64>,
+    },
+    /// `0x14`: Update `settings.premium_start` (day-0 re-release premium; `0` disables). Admin only.
+    SetPremium { premium_start: u128 },
+    /// `0x15`: List an active, unshielded top-level name for atomic resale.
+    /// `pay_to` must be an admitted public account. If `display_name` is `Some`,
+    /// publishes the listing into `MarketBucket(bucket_of(&id))`; if `None`, it
+    /// is an unlisted OTC listing touching no market bucket.
+    List {
+        id: NameId,
+        price: u128,
+        pay_to: AccountId,
+        expires_at: Option<u64>,
+        now: u64,
+        display_name: Option<String>,
+    },
+    /// `0x16`: Cancel an active (or in-grace) secondary-sale listing on a top-level name.
+    Cancel { id: NameId },
+    /// `0x17`: Atomically buy a listed top-level name, splitting `price` into
+    /// 97.5% to `pay_to` and 2.5% (`div_ceil(40)`) to `treasury`, transferring
+    /// both `NameRecord` and the tied NFT in one transaction.
+    Buy {
+        id: NameId,
+        price: u128,
+        pay_to: AccountId,
+        treasury: AccountId,
+        expected_nonce: u64,
+        now: u64,
+    },
+    /// `0x18`: Opt-in LP-0001 shielding of an active, unlisted top-level name's
+    /// tied NFT into the private PDA `deed_account`. Refused while claims are open
+    /// for unclaimed names. Blocks transfer/list/buy/release until unshielded.
+    ShieldDeed {
+        id: NameId,
+        deed_account: AccountId,
+        now: u64,
+    },
+    /// `0x19`: Unshield a top-level name's tied NFT from its private LP-0001 deed PDA.
+    UnshieldDeed { id: NameId },
+    /// `0x1a`: Refresh `PrivateDeed.expires` after renewing a shielded top-level name.
+    RefreshShieldedDeed { id: NameId },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub enum Effect {
-    /// On the record: refused unless the actor is empty or holds a record
-    /// whose grace period ended by `now`.
-    /// A lapsed record's deed is burned with it.
+    /// On the record: register a fresh or past-grace name, compute re-release
+    /// premium elapsed time, clean up any lapsed market/site entries, and forward
+    /// price validation + NFT burn/mint to settings.
     Register {
+        id: NameId,
         owner: OwnerTag,
         now: u64,
         expires: u64,
         sealed: Vec<u8>,
+        price_tier: u8,
+        generation: [u8; 32],
+        token_id: [u8; 32],
+        fee: u128,
+        treasury: Option<AccountId>,
+        term: u8,
+        deposit: bool,
+        shortlist_tier: u8,
     },
-    /// On the record: add `term_ms` to the later of its expiry and `now`,
-    /// refused once its grace period has ended.
-    Renew { now: u64, term_ms: u64 },
-    /// On the settings: changes nothing, refused unless `fee` is what the payer
-    /// owes for `term` and `treasury`, when a fee is paid, is where it is owed.
-    /// `payer` is the payer's tag for the name `id`, so the treasury can be
-    /// told apart without the payer being named.
+    /// On the record: extend expiry, clear dead listing if renewing out of grace,
+    /// refresh active listing/site expiry, and forward `RequirePrice` + `SetExpiry`.
+    Renew {
+        id: NameId,
+        payer: OwnerTag,
+        treasury: Option<AccountId>,
+        term: u8,
+        fee: u128,
+        now: u64,
+    },
+    /// On settings: verify shortlist lock, mode, treasury, base price + optional
+    /// 21-day re-release premium.
     RequirePrice {
         id: NameId,
         payer: OwnerTag,
         treasury: Option<AccountId>,
         term: u8,
         fee: u128,
-        /// Paid as a deposit (deposit mode) rather than a fee (fee mode).
         deposit: bool,
-        /// The name's length tier, as proven against the short-name list.
-        tier: u8,
+        shortlist_tier: u8,
+        price_tier: u8,
+        premium_elapsed: Option<u64>,
     },
-    /// On the settings: replace them, refused unless `signer` is their admin,
-    /// or, while there are none, unless the program's own account signed.
+    /// On settings: write initial or updated settings (`nft_program` immutable once set).
     WriteSettings {
         signer: AccountId,
         by_program: bool,
         admin: AccountId,
         treasury: AccountId,
-        prices: [u128; 3],
+        prices: [[u128; TERMS]; PRICE_TIERS],
         mode: u8,
         deposits: [u128; 2],
         claims_root: [u8; 32],
         claims_until: u64,
         claims_program: AccountId,
+        premium_start: u128,
+        nft_program: AccountId,
     },
-    /// On the settings: changes nothing, refused unless `proof` shows `holder`
-    /// held `id` on the earlier chain and claims are open at `now`.
+    /// On settings: update one cell of `prices` (admin only).
+    SetPrice {
+        signer: AccountId,
+        price_tier: u8,
+        term: u8,
+        price: u128,
+    },
+    /// On settings: update `premium_start` (admin only).
+    SetPremium {
+        signer: AccountId,
+        premium_start: u128,
+    },
+    /// On settings: verify `treasury == settings.treasury` (for `Buy`).
+    RequireTreasury { treasury: AccountId },
+    /// On settings: verify `from` is `(nft_token_address(settings.nft_program, token_id), settings.nft_program)`.
+    RequireNftTokenSender { from: Actor, token_id: [u8; 32] },
+    /// On settings: forward `NftAuthorityOp` to `settings.nft_program` (refused if unconfigured).
+    SyncNft { op: NftAuthorityOp },
+    /// On settings: verify claims window allows shielding, then forward `NftAuthorityOp::Shield`.
+    ShieldNft {
+        token_id: [u8; 32],
+        deed_account: AccountId,
+        expires: u64,
+        claimed: bool,
+        now: u64,
+    },
+    /// On settings: verify legacy claim proof and claims window.
     RequireClaim {
         id: NameId,
         holder: OwnerTag,
         now: u64,
         proof: ClaimProof,
     },
-    /// On the record: hold it for `owner` for good, refused if it was claimed.
-    Claim { owner: OwnerTag, sealed: Vec<u8> },
-    /// On the record: replace the sealed profile, refused unless `signer` owns it.
-    Seal { signer: OwnerTag, sealed: Vec<u8> },
-    /// On the record: give it to `new_owner` with an empty profile, refused
-    /// unless `signer` owns it.
+    /// On the record: claim a name permanently, burning any overwritten unclaimed NFT
+    /// and cleaning up stale market/site entries.
+    Claim {
+        id: NameId,
+        owner: OwnerTag,
+        sealed: Vec<u8>,
+        price_tier: u8,
+        generation: [u8; 32],
+        token_id: [u8; 32],
+    },
+    /// On the record: replace `sealed` and apply `site_dir`.
+    Seal {
+        id: NameId,
+        signer: OwnerTag,
+        sealed: Vec<u8>,
+        site_dir: SiteDirOp,
+    },
+    /// On the record: transfer active, unshielded name; clear sealed, subname_sale,
+    /// listing, site_listed; bump generation; sync NFT `Transfer`.
     Transfer {
+        id: NameId,
         signer: OwnerTag,
         new_owner: OwnerTag,
+        now: u64,
     },
-    /// On the record: empty it, refused unless `signer` owns it.
-    Remove { signer: OwnerTag },
-    /// On the record: changes nothing, refused unless `signer` owns it.
-    RequireOwner { signer: OwnerTag },
-    /// On the page account; an empty value empties it.
+    /// On the record: release unshielded name; clean up listing & site_listed; burn NFT.
+    Remove { id: NameId, signer: OwnerTag },
+    /// On the record: verify owner and optionally apply `site_dir` (for `SetPage`).
+    RequireOwner {
+        id: NameId,
+        signer: OwnerTag,
+        site_dir: SiteDirOp,
+    },
+    /// On the record: create or update a secondary-sale listing.
+    List {
+        id: NameId,
+        signer: OwnerTag,
+        price: u128,
+        pay_to: AccountId,
+        expires_at: Option<u64>,
+        now: u64,
+        display_name: Option<String>,
+    },
+    /// On the record: cancel an active or in-grace listing.
+    CancelListing { id: NameId, signer: OwnerTag },
+    /// On the record: execute an atomic secondary purchase and sync NFT `Transfer`.
+    Buy {
+        id: NameId,
+        buyer: OwnerTag,
+        price: u128,
+        pay_to: AccountId,
+        expected_nonce: u64,
+        now: u64,
+    },
+    /// On the record: mark `nft_shielded = true` and forward `ShieldNft` to settings.
+    ShieldDeed {
+        signer: OwnerTag,
+        deed_account: AccountId,
+        now: u64,
+    },
+    /// On the record: mark `nft_shielded = false` and forward `Unshield` to settings.
+    UnshieldDeed { signer: OwnerTag },
+    /// On the record: forward `RefreshShielded` with current `record.expires` to settings.
+    RefreshShieldedDeed { signer: OwnerTag },
+    /// On a `MarketBucket` PDA: insert or update a listing (with lazy expiry pruning).
+    UpsertListing { entry: MarketEntry, now: u64 },
+    /// On a `MarketBucket` PDA: idempotently remove a listing.
+    RemoveListing { id: NameId },
+    /// On a `MarketBucket` PDA: refresh `name_expires` on an active listing after `Renew`.
+    RefreshListingExpiry { id: NameId, name_expires: u64 },
+    /// On a `SiteBucket` PDA: insert or update a site entry (with lazy post-grace pruning).
+    UpsertSite {
+        entry: SiteEntry,
+        page: u16,
+        now: u64,
+    },
+    /// On a `SiteBucket` PDA: idempotently remove a site entry and decrement `SiteDirHeader`.
+    RemoveSite { id: NameId },
+    /// On a `SiteBucket` PDA: refresh `name_expires` on a listed site after `Renew`.
+    RefreshSiteExpiry { id: NameId, new_expires: u64 },
+    /// On `SiteDirHeader`: validate `page <= active_page[bucket]`, update `total_listed`,
+    /// and advance `active_page[bucket]` when the frontier page hits 32 entries.
+    RecordSiteUpsert {
+        bucket_index: u8,
+        page: u16,
+        page_full: bool,
+        added: u32,
+        pruned: u32,
+    },
+    /// On `SiteDirHeader`: decrement `total_listed`.
+    DecrementSiteCount { count: u32 },
+    /// On a page account (top-level or subname); empty empties it.
     WritePage { sealed: Vec<u8> },
     /// On the signer's own account.
     WritePrimary { name: String },
-    /// On a commitment account: record that it was made at `now`, refused if
-    /// one is there that can still be revealed.
-    Commit { now: u64 },
-    /// On a commitment account: use it up, refused unless it was made at least
-    /// [`MIN_COMMIT_AGE_MS`] and less than [`MAX_COMMIT_AGE_MS`] before `now`.
+    /// On a commitment account.
+    Commit { now: u64, public: bool },
+    /// On a commitment account.
     Reveal { now: u64 },
-    /// On the record: give it `deed` and mint it to `signer`, refused unless
-    /// `signer` owns it and it has no deed yet.
-    ClaimDeed { signer: OwnerTag, deed: NewDeed },
-    /// On a deed account, from a record: create the deed's definition (the
-    /// account behind `definition_seed`) with this account as its master. Its own
-    /// seed grant authorizes this account for the whole creation; the definition
-    /// is authorized by the seed passed on to it.
-    CreateDeed { definition_seed: [u8; 32] },
+    /// On the parent record: update `subname_sale`.
+    SetSubnameSale {
+        signer: OwnerTag,
+        sale: Option<SubnameSale>,
+    },
+    /// On the parent record: authorize `CreateSubname`.
+    AuthorizeCreateSubname {
+        signer: OwnerTag,
+        parent_id: NameId,
+        sub_id: NameId,
+        owner: OwnerTag,
+        revocable: bool,
+        sealed: Vec<u8>,
+        now: u64,
+    },
+    /// On the parent record: authorize `BuySubname`.
+    AuthorizeBuySubname {
+        parent_id: NameId,
+        sub_id: NameId,
+        owner: OwnerTag,
+        sealed: Vec<u8>,
+        price: u128,
+        payout: Option<AccountId>,
+        now: u64,
+    },
+    /// On the parent record: verify owner & parent not past grace (for `RevokeSubname`).
+    RequireParentOwner { signer: OwnerTag, now: u64 },
+    /// On the parent record: verify parent liveness and forward its `generation` to subname.
+    VerifyParentForSubname {
+        parent_id: NameId,
+        sub_id: NameId,
+        now: u64,
+    },
+    /// On the subname record: write a new subname.
+    WriteSubname {
+        owner: OwnerTag,
+        kind: SubnameKind,
+        current_parent_generation: [u8; 32],
+        sealed: Vec<u8>,
+    },
+    /// On the subname record: revoke a revocable subname.
+    RevokeSubname,
+    /// On the subname record: check revocable subname's `parent_generation`.
+    RequireSubnameParentGeneration { parent_generation: [u8; 32] },
+    /// On the subname record: replace `sealed`.
+    SubnameSeal {
+        signer: OwnerTag,
+        sealed: Vec<u8>,
+        require_permanent: bool,
+    },
+    /// On the subname record: transfer ownership and clear `sealed`.
+    SubnameTransfer {
+        signer: OwnerTag,
+        new_owner: OwnerTag,
+        require_permanent: bool,
+    },
+    /// On the subname record: empty it.
+    SubnameRemove {
+        signer: OwnerTag,
+        require_permanent: bool,
+    },
+    /// On the subname record: verify owner (for `SetSubnamePage`).
+    SubnameRequireOwner {
+        signer: OwnerTag,
+        require_permanent: bool,
+    },
 }
 
-/// Emitted when a name is claimed. Events are emitted while planning, before
-/// the program has checked the record, so they are hints: confirm each against
-/// the record. They carry the identifier, never the name, and never a holder.
+// ── Events ──────────────────────────────────────────────────────────────
+
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct Registered {
     pub id: NameId,
     pub expires: u64,
 }
 
-/// Emitted when a name is carried over. A hint, like [`Registered`].
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct Claimed {
     pub id: NameId,
 }
 
-/// Emitted when a name's term is extended. A hint, like [`Registered`].
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct Renewed {
     pub id: NameId,
     pub expires: u64,
 }
 
-/// Emitted when a name is handed to a new owner. A hint, like [`Registered`].
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct Transferred {
     pub id: NameId,
 }
 
-/// Emitted when a name is released. A hint, like [`Registered`].
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct Released {
+    pub id: NameId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct SubnameCreated {
+    pub sub_id: NameId,
+    pub revocable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct SubnameBought {
+    pub sub_id: NameId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct SubnameRevoked {
+    pub sub_id: NameId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct SubnameTransferred {
+    pub sub_id: NameId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct SubnameReleased {
+    pub sub_id: NameId,
+}
+
+/// Emitted when a top-level name is listed (or re-listed) for secondary sale.
+#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct Listed {
+    pub id: NameId,
+    pub price: u128,
+    pub expires_at: Option<u64>,
+    pub nonce: u64,
+}
+
+/// Emitted when a secondary-sale listing is cancelled.
+#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct ListingCancelled {
+    pub id: NameId,
+}
+
+/// Emitted when a top-level name is sold atomically via [`Instruction::Buy`].
+#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct Sold {
+    pub id: NameId,
+    pub price: u128,
+    pub fee: u128,
+}
+
+/// Emitted when a top-level site is added or updated in the sites directory.
+#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct SiteListed {
+    pub id: NameId,
+    pub updated_at: u64,
+}
+
+/// Emitted when a top-level site is removed from the sites directory.
+#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct SiteUnlisted {
     pub id: NameId,
 }
 
 impl Registered {
     pub const SELECTOR_NAME: &str = "logos_names::Registered";
 }
-
 impl Claimed {
     pub const SELECTOR_NAME: &str = "logos_names::Claimed";
 }
-
 impl Renewed {
     pub const SELECTOR_NAME: &str = "logos_names::Renewed";
 }
-
 impl Released {
     pub const SELECTOR_NAME: &str = "logos_names::Released";
 }
-
 impl Transferred {
     pub const SELECTOR_NAME: &str = "logos_names::Transferred";
 }
+impl SubnameCreated {
+    pub const SELECTOR_NAME: &str = "logos_names::SubnameCreated";
+}
+impl SubnameBought {
+    pub const SELECTOR_NAME: &str = "logos_names::SubnameBought";
+}
+impl SubnameRevoked {
+    pub const SELECTOR_NAME: &str = "logos_names::SubnameRevoked";
+}
+impl SubnameTransferred {
+    pub const SELECTOR_NAME: &str = "logos_names::SubnameTransferred";
+}
+impl SubnameReleased {
+    pub const SELECTOR_NAME: &str = "logos_names::SubnameReleased";
+}
+impl Listed {
+    pub const SELECTOR_NAME: &str = "logos_names::Listed";
+}
+impl ListingCancelled {
+    pub const SELECTOR_NAME: &str = "logos_names::ListingCancelled";
+}
+impl Sold {
+    pub const SELECTOR_NAME: &str = "logos_names::Sold";
+}
+impl SiteListed {
+    pub const SELECTOR_NAME: &str = "logos_names::SiteListed";
+}
+impl SiteUnlisted {
+    pub const SELECTOR_NAME: &str = "logos_names::SiteUnlisted";
+}
 
-fn sha256(bytes: &[u8]) -> [u8; 32] {
+// ── Hashing, PDAs, and validation ───────────────────────────────────────
+
+pub(crate) fn sha256(bytes: &[u8]) -> [u8; 32] {
     use risc0_zkvm::sha::{Impl, Sha256 as _};
 
     Impl::hash_bytes(bytes)
@@ -541,8 +886,7 @@ fn sha256(bytes: &[u8]) -> [u8; 32] {
         .expect("SHA-256 output is 32 bytes")
 }
 
-/// LEZ's convention for event selectors: the first 8 bytes of
-/// `sha256("<program>::<EventName>")`.
+/// LEZ's convention for event selectors: first 8 bytes of `sha256("<program>::<EventName>")`.
 #[must_use]
 pub fn event_selector(selector_name: &str) -> [u8; 8] {
     sha256(selector_name.as_bytes())[..8]
@@ -564,12 +908,31 @@ fn seed(domain: &[u8], id: &NameId) -> PdaSeed {
     PdaSeed::new(sha256(&bytes))
 }
 
-/// The seeds behind a name's accounts. LEZ 0.4 admits a new public account only
-/// with evidence of where it comes from, so a client lists the seed of every
-/// account a transaction may create.
+fn subname_seed(domain: &[u8], parent_id: &NameId, sub_id: &NameId) -> PdaSeed {
+    let mut bytes = Vec::with_capacity(domain.len() + 64);
+    bytes.extend_from_slice(domain);
+    bytes.extend_from_slice(parent_id);
+    bytes.extend_from_slice(sub_id);
+    PdaSeed::new(sha256(&bytes))
+}
+
+/// The seeds behind a top-level name's record, page, and deposit accounts (`id` = `slot_id`).
 #[must_use]
 pub fn name_seeds(id: &NameId) -> [PdaSeed; 3] {
-    [seed(NAME_SEED_DOMAIN, id), seed(PAGE_SEED_DOMAIN, id), seed(DEPOSIT_SEED_DOMAIN, id)]
+    [
+        seed(NAME_SEED_DOMAIN, id),
+        seed(PAGE_SEED_DOMAIN, id),
+        seed(DEPOSIT_SEED_DOMAIN, id),
+    ]
+}
+
+/// The seeds behind a subname's record and page accounts.
+#[must_use]
+pub fn subname_seeds(parent_id: &NameId, sub_id: &NameId) -> [PdaSeed; 2] {
+    [
+        subname_seed(SUBNAME_SEED_DOMAIN, parent_id, sub_id),
+        subname_seed(SUBPAGE_SEED_DOMAIN, parent_id, sub_id),
+    ]
 }
 
 /// The seed behind [`commitment_address`].
@@ -584,9 +947,37 @@ pub fn settings_seed() -> PdaSeed {
     PdaSeed::new(sha256(SETTINGS_SEED_DOMAIN))
 }
 
-/// The tag that stands for `account` as the holder of the name `id`. Anyone who
-/// knows both can compute it; from the tag alone neither can be recovered, and
-/// the same account holding two names gets two unrelated tags.
+/// The pricing tier for a top-level name of byte length `len`:
+/// `0` (`PRICE_TIER_5`) for 5 chars (and admin-placed 1–4 char names),
+/// `1` (`PRICE_TIER_6_7`) for 6–7 chars, `2` (`PRICE_TIER_8_PLUS`) for 8+ chars.
+#[must_use]
+pub const fn price_tier_for_len(len: usize) -> u8 {
+    if len <= 5 {
+        PRICE_TIER_5
+    } else if len <= 7 {
+        PRICE_TIER_6_7
+    } else {
+        PRICE_TIER_8_PLUS
+    }
+}
+
+/// Derives the on-chain slot identifier of a top-level name from its base
+/// identifier (`derive(name).id`) and length-based `price_tier`.
+#[must_use]
+pub fn tiered_id(base_id: &NameId, price_tier: u8) -> NameId {
+    assert!(
+        usize::from(price_tier) < PRICE_TIERS,
+        "price tier must be 0 (<=5 chars), 1 (6-7 chars), or 2 (8+ chars)"
+    );
+    let mut bytes = Vec::with_capacity(TIER_ID_DOMAIN.len() + 1 + 32);
+    bytes.extend_from_slice(TIER_ID_DOMAIN);
+    bytes.push(price_tier);
+    bytes.extend_from_slice(base_id);
+    sha256(&bytes)
+}
+
+/// Unified owner tag shared by `names_core` and linked tokens in `lez_nft` v3:
+/// `SHA-256("logos-names/v5/owner" || id || account)`.
 #[must_use]
 pub fn owner_tag(id: &NameId, account: &AccountId) -> OwnerTag {
     let mut bytes = Vec::with_capacity(OWNER_TAG_DOMAIN.len() + 64);
@@ -596,8 +987,7 @@ pub fn owner_tag(id: &NameId, account: &AccountId) -> OwnerTag {
     sha256(&bytes)
 }
 
-/// What a claim commits to: the name's identifier, the tag of the account that
-/// will hold it, and a secret the committer picks at random.
+/// Commitment for a top-level registration (`slot_id`, `owner_tag`, `secret`).
 #[must_use]
 pub fn commitment(id: &NameId, holder: &OwnerTag, secret: &[u8; 32]) -> [u8; 32] {
     let mut bytes = Vec::with_capacity(COMMITMENT_DOMAIN.len() + 96);
@@ -608,26 +998,96 @@ pub fn commitment(id: &NameId, holder: &OwnerTag, secret: &[u8; 32]) -> [u8; 32]
     sha256(&bytes)
 }
 
-/// The account holding the commitment `commitment` under the registry `program`.
+/// Commitment for a public subname purchase ([`Instruction::BuySubname`]).
+#[must_use]
+pub fn subname_commitment(
+    parent_id: &NameId,
+    sub_id: &NameId,
+    holder: &OwnerTag,
+    secret: &[u8; 32],
+) -> [u8; 32] {
+    let mut bytes = Vec::with_capacity(SUBNAME_COMMITMENT_DOMAIN.len() + 128);
+    bytes.extend_from_slice(SUBNAME_COMMITMENT_DOMAIN);
+    bytes.extend_from_slice(parent_id);
+    bytes.extend_from_slice(sub_id);
+    bytes.extend_from_slice(holder);
+    bytes.extend_from_slice(secret);
+    sha256(&bytes)
+}
+
+/// The `generation` a registration writes; with [`nft_token_id`] it gives the token a
+/// `Register` mints, whose PDA the transaction must declare.
+#[must_use]
+pub fn register_generation(
+    slot_id: &NameId,
+    owner: &OwnerTag,
+    now: u64,
+    secret: &[u8; 32],
+) -> [u8; 32] {
+    let mut bytes = Vec::with_capacity(GEN_REGISTER_DOMAIN.len() + 104);
+    bytes.extend_from_slice(GEN_REGISTER_DOMAIN);
+    bytes.extend_from_slice(slot_id);
+    bytes.extend_from_slice(owner);
+    bytes.extend_from_slice(&now.to_le_bytes());
+    bytes.extend_from_slice(secret);
+    sha256(&bytes)
+}
+
+/// The `generation` a [`Instruction::Claim`] writes (see [`register_generation`]).
+#[must_use]
+pub fn claim_generation(slot_id: &NameId, owner: &OwnerTag, now: u64) -> [u8; 32] {
+    let mut bytes = Vec::with_capacity(GEN_CLAIM_DOMAIN.len() + 72);
+    bytes.extend_from_slice(GEN_CLAIM_DOMAIN);
+    bytes.extend_from_slice(slot_id);
+    bytes.extend_from_slice(owner);
+    bytes.extend_from_slice(&now.to_le_bytes());
+    sha256(&bytes)
+}
+
+fn transfer_generation(prev: &[u8; 32], new_owner: &OwnerTag) -> [u8; 32] {
+    let mut bytes = Vec::with_capacity(GEN_TRANSFER_DOMAIN.len() + 64);
+    bytes.extend_from_slice(GEN_TRANSFER_DOMAIN);
+    bytes.extend_from_slice(prev);
+    bytes.extend_from_slice(new_owner);
+    sha256(&bytes)
+}
+
 #[must_use]
 pub fn commitment_address(program: &AccountId, commitment: &[u8; 32]) -> AccountId {
     AccountId::for_public_pda(program, &seed(COMMITMENT_SEED_DOMAIN, commitment))
 }
 
-/// Valid only in a block whose timestamp is in `[now, now + TIME_WINDOW_MS)`.
-fn bounded_window(response: Response, now: u64) -> Response {
+const fn commit_window_ms(public: bool) -> u64 {
+    if public {
+        PUBLIC_TIME_WINDOW_MS
+    } else {
+        TIME_WINDOW_MS
+    }
+}
+
+const fn min_commit_age_ms(public: bool) -> u64 {
+    if public {
+        PUBLIC_MIN_COMMIT_AGE_MS
+    } else {
+        MIN_COMMIT_AGE_MS
+    }
+}
+
+/// Valid only in a block whose timestamp is in `[now, now + window_ms)`.
+fn bounded_window_of(response: Response, now: u64, window_ms: u64) -> Response {
     let window = lee_core::program::TimestampValidityWindow::try_from((
         Some(now),
-        Some(after(now, TIME_WINDOW_MS)),
+        Some(after(now, window_ms)),
     ))
     .expect("a window of positive length");
     response.timestamp_window(window)
 }
 
-/// The leaf of a name on the claims list: the address of its record on the
-/// earlier chain and its holder's tag. Addresses, not identifiers, because a
-/// snapshot can see which accounts hold records but not, for a name registered
-/// privately, which identifier made them. So the list publishes no identifier.
+/// Valid only in a block whose timestamp is in `[now, now + TIME_WINDOW_MS)`.
+fn bounded_window(response: Response, now: u64) -> Response {
+    bounded_window_of(response, now, TIME_WINDOW_MS)
+}
+
 #[must_use]
 pub fn claim_leaf(old_record: &AccountId, holder: &OwnerTag) -> [u8; 32] {
     let mut bytes = Vec::with_capacity(CLAIM_LEAF_DOMAIN.len() + 64);
@@ -638,7 +1098,11 @@ pub fn claim_leaf(old_record: &AccountId, holder: &OwnerTag) -> [u8; 32] {
 }
 
 fn claim_node(left: &[u8; 32], right: &[u8; 32]) -> [u8; 32] {
-    let (low, high) = if left <= right { (left, right) } else { (right, left) };
+    let (low, high) = if left <= right {
+        (left, right)
+    } else {
+        (right, left)
+    };
     let mut bytes = Vec::with_capacity(CLAIM_NODE_DOMAIN.len() + 64);
     bytes.extend_from_slice(CLAIM_NODE_DOMAIN);
     bytes.extend_from_slice(low);
@@ -646,11 +1110,8 @@ fn claim_node(left: &[u8; 32], right: &[u8; 32]) -> [u8; 32] {
     sha256(&bytes)
 }
 
-/// A path from a leaf to the claims root. Pairs are hashed in sorted order, so
-/// a path needs no directions.
 pub type ClaimProof = Vec<[u8; 32]>;
 
-/// One level up: pairs hashed, an odd last node carried as is.
 fn claim_level(level: &[[u8; 32]]) -> Vec<[u8; 32]> {
     level
         .chunks(2)
@@ -662,10 +1123,11 @@ fn claim_level(level: &[[u8; 32]]) -> Vec<[u8; 32]> {
         .collect()
 }
 
-/// The root of the claims list `leaves`; all zeros for an empty list.
 #[must_use]
 pub fn claim_root(leaves: &[[u8; 32]]) -> [u8; 32] {
-    let Some(first) = leaves.first() else { return [0; 32] };
+    let Some(first) = leaves.first() else {
+        return [0; 32];
+    };
     let mut level = leaves.to_vec();
     while level.len() > 1 {
         level = claim_level(&level);
@@ -673,7 +1135,6 @@ pub fn claim_root(leaves: &[[u8; 32]]) -> [u8; 32] {
     level.first().copied().unwrap_or(*first)
 }
 
-/// The proof for the leaf at `index` of `leaves`.
 #[must_use]
 pub fn claim_proof(leaves: &[[u8; 32]], mut index: usize) -> ClaimProof {
     let mut proof = Vec::new();
@@ -689,68 +1150,61 @@ pub fn claim_proof(leaves: &[[u8; 32]], mut index: usize) -> ClaimProof {
 }
 
 fn claim_holds(root: &[u8; 32], leaf: [u8; 32], proof: &[[u8; 32]]) -> bool {
-    proof.iter().fold(leaf, |node, sibling| claim_node(&node, sibling)) == *root
+    proof
+        .iter()
+        .fold(leaf, |node, sibling| claim_node(&node, sibling))
+        == *root
 }
 
-/// The account holding the record of the name `id` under the registry `program`.
 #[must_use]
 pub fn record_address(program: &AccountId, id: &NameId) -> AccountId {
     AccountId::for_public_pda(program, &seed(NAME_SEED_DOMAIN, id))
 }
 
-/// The account holding the page of the name `id` under the registry `program`.
 #[must_use]
 pub fn page_address(program: &AccountId, id: &NameId) -> AccountId {
     AccountId::for_public_pda(program, &seed(PAGE_SEED_DOMAIN, id))
 }
 
-/// The account holding the deposit of the name `id` under the registry
-/// `program`, as its native balance. Only the registry can move it, on release.
 #[must_use]
 pub fn deposit_address(program: &AccountId, id: &NameId) -> AccountId {
     AccountId::for_public_pda(program, &seed(DEPOSIT_SEED_DOMAIN, id))
 }
 
-fn sha256_of(parts: &[&[u8]]) -> [u8; 32] {
-    sha256(&parts.concat())
-}
-
-
-/// The seed of the deed definition of the name `id` minted with `nonce`.
 #[must_use]
-pub fn deed_definition_seed(id: &NameId, nonce: &[u8; 32]) -> PdaSeed {
-    PdaSeed::new(sha256_of(&[DEED_DEFINITION_SEED_DOMAIN, id, nonce]))
+pub fn subname_record_address(
+    program: &AccountId,
+    parent_id: &NameId,
+    sub_id: &NameId,
+) -> AccountId {
+    AccountId::for_public_pda(
+        program,
+        &subname_seed(SUBNAME_SEED_DOMAIN, parent_id, sub_id),
+    )
 }
 
-/// The deed definition of the name `id` minted with `nonce` under the registry
-/// `program`: an NFT definition of supply 1, which only the registry can create.
 #[must_use]
-pub fn deed_definition_address(program: &AccountId, id: &NameId, nonce: &[u8; 32]) -> AccountId {
-    AccountId::for_public_pda(program, &deed_definition_seed(id, nonce))
+pub fn subname_page_address(
+    program: &AccountId,
+    parent_id: &NameId,
+    sub_id: &NameId,
+) -> AccountId {
+    AccountId::for_public_pda(
+        program,
+        &subname_seed(SUBPAGE_SEED_DOMAIN, parent_id, sub_id),
+    )
 }
 
-/// The seed of the account where the holder tagged `owner` keeps the deed `definition`.
-#[must_use]
-pub fn deed_holding_seed(definition: &AccountId, owner: &OwnerTag) -> PdaSeed {
-    PdaSeed::new(sha256_of(&[DEED_HOLDING_SEED_DOMAIN, definition.value(), owner]))
-}
-
-/// Where the holder tagged `owner` keeps the deed `definition` under the registry
-/// `program`. Only the registry can authorize it, so only the registry can move or
-/// burn the deed; the address names no account, only the tag the record shows.
-#[must_use]
-pub fn deed_holding_address(program: &AccountId, definition: &AccountId, owner: &OwnerTag) -> AccountId {
-    AccountId::for_public_pda(program, &deed_holding_seed(definition, owner))
-}
-
-/// The account holding the settings of the registry `program`.
 #[must_use]
 pub fn settings_address(program: &AccountId) -> AccountId {
-    AccountId::for_public_pda(program, &PdaSeed::new(sha256(SETTINGS_SEED_DOMAIN)))
+    AccountId::for_public_pda(program, &settings_seed())
 }
 
-pub fn validate_name(name: &str) -> Result<(), &'static str> {
-    let bytes = name.as_bytes();
+/// Checks a single label (a top-level name, or either side of `label.parent`):
+/// 1–32 ASCII chars of `a-z`, `0-9`, `-`, not starting or ending with `-`, and
+/// never containing `--`.
+pub fn validate_label(label: &str) -> Result<(), &'static str> {
+    let bytes = label.as_bytes();
     let charset_ok = bytes
         .iter()
         .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-');
@@ -759,18 +1213,51 @@ pub fn validate_name(name: &str) -> Result<(), &'static str> {
         || !charset_ok
         || bytes[0] == b'-'
         || bytes[bytes.len() - 1] == b'-'
+        || bytes.windows(2).any(|w| w == b"--")
     {
-        return Err("name must be 1-32 chars of a-z, 0-9 or '-', not starting or ending with '-'");
+        return Err(
+            "name must be 1-32 chars of a-z, 0-9 or '-', not starting or ending with '-', and without '--'",
+        );
     }
     Ok(())
 }
 
-/// Turns what a person typed, such as `Jef`, `@jef`, `lns:jef` or `jef.lez`,
+/// Splits a valid one-level subname `label.parent` into `(label, parent)`.
+#[must_use]
+pub fn split_subname(name: &str) -> Option<(&str, &str)> {
+    if name.len() > MAX_SUBNAME_LEN {
+        return None;
+    }
+    let (label, parent) = name.split_once('.')?;
+    validate_label(label).ok()?;
+    validate_label(parent).ok()?;
+    Some((label, parent))
+}
+
+/// Checks a top-level name (`alice`) or a one-level subname (`blog.alice`).
+pub fn validate_name(name: &str) -> Result<(), &'static str> {
+    if let Some((label, parent)) = name.split_once('.') {
+        if name.len() > MAX_SUBNAME_LEN {
+            return Err(
+                "subname must be at most 62 chars (so gateway label--parent fits in 63 bytes)",
+            );
+        }
+        validate_label(label)?;
+        validate_label(parent)?;
+        return Ok(());
+    }
+    validate_label(name)
+}
+
+/// Normalizes user input (`Jef`, `@jef`, `lns:jef`, `lns://blog.alice`, `jef.lez`)
 /// into the bare name. The result still has to pass [`validate_name`].
 #[must_use]
 pub fn normalize_name(input: &str) -> String {
     let lowered = input.trim().to_ascii_lowercase();
-    let bare = lowered.strip_prefix("lns:").unwrap_or(&lowered);
+    let bare = lowered
+        .strip_prefix("lns://")
+        .or_else(|| lowered.strip_prefix("lns:"))
+        .unwrap_or(&lowered);
     let bare = bare.strip_prefix('@').unwrap_or(bare);
     bare.strip_suffix(LEGACY_SUFFIX).unwrap_or(bare).to_owned()
 }
@@ -782,24 +1269,21 @@ fn checked<T>(result: Result<T, &'static str>) -> T {
 fn term_length(term: u8) -> u64 {
     *TERM_LENGTHS_MS
         .get(usize::from(term))
-        .unwrap_or_else(|| panic!("term must be 0, 1 or 2"))
+        .unwrap_or_else(|| panic!("term must be 0, 1, 2 or 3"))
+}
+
+fn check_term(term: u8) {
+    assert!(usize::from(term) < TERMS, "term must be 0, 1, 2 or 3");
 }
 
 fn after(time: u64, length: u64) -> u64 {
     time.checked_add(length).expect("the time is out of range")
 }
 
-pub use shortlist::{LengthProof, TIER_LOCKED, TIER_NORMAL, TIER_THREE};
+/// The root of the locked-name list ([`shortlist`]): 1–4 char names + reserved list.
+pub const SHORTLIST_ROOT: [u8; 32] =
+    hex_literal(b"9778bed49005fe7401d25685a27d9cf3e681fa0582b562336cdb8ee9661d990c");
 
-/// The root of the locked-name list ([`shortlist`]): the identifiers of every name
-/// of one to four characters and of the reserved list (`reserved/reserved.csv`:
-/// nouns, first names, web3 projects, brands, and the app-store and wallet names),
-/// all locked. Set from `tools/shortlist`'s output (`shortlist/root.hex`) for the v5
-/// derivation: 1,845,226 names and two sentinels, depth 21. Regenerate it if the
-/// derivation or the reserved list changes.
-pub const SHORTLIST_ROOT: [u8; 32] = hex_literal(b"9778bed49005fe7401d25685a27d9cf3e681fa0582b562336cdb8ee9661d990c");
-
-/// 64 hex characters as 32 bytes, at compile time.
 const fn hex_literal(hex: &[u8; 64]) -> [u8; 32] {
     const fn nibble(c: u8) -> u8 {
         match c {
@@ -817,7 +1301,6 @@ const fn hex_literal(hex: &[u8; 64]) -> [u8; 32] {
     out
 }
 
-/// The tier `proof` shows for the name `id`; refuses a proof that does not hold.
 fn length_tier(id: &NameId, proof: &LengthProof) -> u8 {
     #[cfg(not(test))]
     let checked = shortlist::verify(&SHORTLIST_ROOT, id, proof);
@@ -830,52 +1313,98 @@ fn self_actor(account_id: AccountId, program: &AccountId) -> Actor {
     Actor::new(account_id, *program)
 }
 
-fn effect(to: AccountId, program: &AccountId, effect: Effect) -> SyncMessage {
+pub(crate) fn effect(to: AccountId, program: &AccountId, effect: Effect) -> SyncMessage {
     SyncMessage::new(self_actor(to, program), &Message::Effect(effect))
 }
 
-/// Checks and charges a registration or renewal for the signing `payer`. The
-/// settings decide in `apply` whether the amount is right; the money moves by a
-/// native transfer, which the payer's signature authorizes. It is credited in
-/// this transaction as long as the client declares the account paid.
-#[allow(clippy::too_many_arguments)]
-fn charge(
-    response: Response,
-    program: &AccountId,
-    payer: &AccountId,
-    id: &NameId,
-    treasury: Option<AccountId>,
-    term: u8,
-    fee: u128,
-    deposit: bool,
-    tier: u8,
-) -> Response {
-    let to = match (fee, deposit) {
-        (0, _) => None,
-        (1.., true) => Some(deposit_address(program, id)),
-        (1.., false) => Some(treasury.expect("a fee is paid to the treasury")),
-    };
-    let response = response.send(self::effect(
-        settings_address(program),
-        program,
-        Effect::RequirePrice {
-            id: *id,
-            payer: owner_tag(id, payer),
-            treasury: if deposit { None } else { to },
-            term,
-            fee,
-            deposit,
-            tier,
-        },
-    ));
-    match to {
-        Some(to) => response.send(SyncMessage::new(
-            Actor::native_balance(*payer),
-            &native_token::Message::Transfer { to, amount: fee },
-        )),
-        None => response,
+fn sync_nft_effect(program: &AccountId, op: NftAuthorityOp) -> SyncMessage {
+    effect(settings_address(program), program, Effect::SyncNft { op })
+}
+
+fn linked_authority(program: &AccountId, slot_id: &NameId) -> LinkedAuthority {
+    LinkedAuthority {
+        program: *program,
+        authority_actor: settings_address(program),
+        target: *slot_id,
+        record_actor: record_address(program, slot_id),
     }
 }
+
+fn validate_site_dir_op(site_dir: &SiteDirOp) -> Option<u64> {
+    match site_dir {
+        SiteDirOp::Keep | SiteDirOp::Remove => None,
+        SiteDirOp::Upsert {
+            name, title, now, ..
+        } => {
+            checked(validate_label(name));
+            checked(validate_site_title(title));
+            Some(*now)
+        }
+    }
+}
+
+fn apply_site_dir_on_record(
+    program: &AccountId,
+    id: NameId,
+    record: &mut NameRecord,
+    site_dir: SiteDirOp,
+) -> (bool, Option<SyncMessage>, Option<ProgramEvent>) {
+    match site_dir {
+        SiteDirOp::Keep => (false, None, None),
+        SiteDirOp::Upsert {
+            name,
+            title,
+            page,
+            now,
+        } => {
+            assert!(
+                now < record.expires,
+                "lapsed name cannot be listed in the sites directory"
+            );
+            if let Some(old_page) = record.site_listed {
+                assert!(
+                    old_page == page,
+                    "name is already listed on another directory page; update on that page or remove first"
+                );
+            }
+            record.site_listed = Some(page);
+            let entry = SiteEntry {
+                id,
+                name,
+                title,
+                updated_at: now,
+                name_expires: record.expires,
+            };
+            let msg = effect(
+                site_bucket_address(program, bucket_of(&id), page),
+                program,
+                Effect::UpsertSite { entry, page, now },
+            );
+            let evt = event(
+                SiteListed::SELECTOR_NAME,
+                &SiteListed {
+                    id,
+                    updated_at: now,
+                },
+            );
+            (true, Some(msg), Some(evt))
+        }
+        SiteDirOp::Remove => match record.site_listed.take() {
+            Some(page) => {
+                let msg = effect(
+                    site_bucket_address(program, bucket_of(&id), page),
+                    program,
+                    Effect::RemoveSite { id },
+                );
+                let evt = event(SiteUnlisted::SELECTOR_NAME, &SiteUnlisted { id });
+                (true, Some(msg), Some(evt))
+            }
+            None => (false, None, None),
+        },
+    }
+}
+
+// ── Entry points ────────────────────────────────────────────────────────
 
 /// Handles a message to one of this program's actors. The guest's entry point.
 #[must_use]
@@ -883,25 +1412,115 @@ pub fn handle(input: &ReceiveInput, message: Message) -> Response {
     match message {
         Message::Instruction(instruction) => instruct(input, instruction),
         Message::Effect(effect) => {
-            assert!(input.from_own_program(), "only this program may send an effect");
-            let sent = deed_messages(&effect, input);
-            let response = match apply(effect, &input.pre_state) {
-                Some(state) => Response::set_state(state),
-                None => Response::keep_state(),
+            assert!(
+                input.from_own_program(),
+                "only this program may send an effect"
+            );
+            let reveal_window = match &effect {
+                Effect::Reveal { now } => load_commitment(&input.pre_state)
+                    .map(|held| (*now, commit_window_ms(held.public))),
+                _ => None,
             };
-            sent.into_iter().fold(response, Response::send)
+            let response = apply(&input.receiver.program_account_id, effect, &input.pre_state);
+            match reveal_window {
+                Some((now, window_ms)) => bounded_window_of(response, now, window_ms),
+                None => response,
+            }
         }
         Message::RequireHolder { tag } => {
             load_owned(&input.pre_state, &tag);
             Response::keep_state()
         }
+        Message::NftTransferHook {
+            id,
+            token_id,
+            expected_old_owner,
+            new_owner,
+            now,
+        } => {
+            let from = input.from.expect("nft transfer hook requires a sender");
+            let program = &input.receiver.program_account_id;
+            assert!(
+                input.receiver.account_id == record_address(program, &id),
+                "nft transfer hook must target the name record actor"
+            );
+            let response = apply_nft_transfer_hook(
+                program,
+                from,
+                id,
+                token_id,
+                expected_old_owner,
+                new_owner,
+                now,
+                &input.pre_state,
+            );
+            bounded_window(response, now)
+        }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_nft_transfer_hook(
+    program: &AccountId,
+    from: Actor,
+    id: NameId,
+    token_id: [u8; 32],
+    expected_old_owner: OwnerTag,
+    new_owner: OwnerTag,
+    now: u64,
+    pre_data: &[u8],
+) -> Response {
+    assert!(!pre_data.is_empty(), "name is not registered");
+    let mut record: NameRecord =
+        borsh::from_slice(pre_data).expect("a record actor holds a valid record");
+    assert!(record.nft_token_id == token_id, "token id mismatch");
+    assert!(!record.nft_shielded, "unshield private deed before transfer");
+    assert!(record.owner == expected_old_owner, "owner mismatch");
+    assert!(
+        now < record.expires,
+        "lapsed name cannot transfer; renew first"
+    );
+
+    let remove_market = record.listing.take().is_some_and(|l| l.in_market);
+    let remove_site = record.site_listed.take();
+    record.owner = new_owner;
+    record.sealed = Vec::new();
+    record.subname_sale = None;
+    record.generation = transfer_generation(&record.generation, &new_owner);
+
+    let mut response = Response::set_state(to_bytes(&record))
+        .event(event(Transferred::SELECTOR_NAME, &Transferred { id }))
+        .send(effect(
+            settings_address(program),
+            program,
+            Effect::RequireNftTokenSender { from, token_id },
+        ))
+        .send(effect(
+            page_address(program, &id),
+            program,
+            Effect::WritePage { sealed: Vec::new() },
+        ));
+    if remove_market {
+        response = response.send(effect(
+            market_bucket_address(program, bucket_of(&id)),
+            program,
+            Effect::RemoveListing { id },
+        ));
+    }
+    if let Some(page) = remove_site {
+        response = response.send(effect(
+            site_bucket_address(program, bucket_of(&id), page),
+            program,
+            Effect::RemoveSite { id },
+        ));
+    }
+    response
 }
 
 /// Turns an instruction from the signer into the effects it has on other actors.
 #[must_use]
 pub fn instruct(input: &ReceiveInput, instruction: Instruction) -> Response {
-    assert!(input.is_authorized, "the signer's account must sign");
+    assert!(input.is_authorized(), "the signer's account must sign");
     let program = &input.receiver.program_account_id;
     let signer = &input.receiver.account_id;
     let response = Response::keep_state();
@@ -917,92 +1536,196 @@ pub fn instruct(input: &ReceiveInput, instruction: Instruction) -> Response {
             secret,
             deposit,
             length,
+            price_tier,
         } => {
             assert!(
                 sealed.len() <= MAX_SEALED_RECORD_LEN,
                 "sealed profile exceeds {MAX_SEALED_RECORD_LEN} bytes"
             );
-            // A deposit holds the name until it is released.
-            let expires = if deposit { u64::MAX } else { after(now, term_length(term)) };
-            let tier = length_tier(&id, &length);
-            let owner = owner_tag(&id, signer);
-            // Bound to the holder: a reveal seen pending can't be replayed for
-            // another account.
-            let promised = commitment(&id, &owner, &secret);
-            let response = charge(response, program, signer, &id, treasury, term, fee, deposit, tier);
-            bounded_window(response, now)
-                .send(self::effect(
+            let expires = if deposit {
+                u64::MAX
+            } else {
+                check_term(term);
+                if term == TERM_PERMANENT {
+                    u64::MAX
+                } else {
+                    after(now, term_length(term))
+                }
+            };
+            let shortlist_tier = length_tier(&id, &length);
+            let slot_id = tiered_id(&id, price_tier);
+            let owner = owner_tag(&slot_id, signer);
+            let promised = commitment(&slot_id, &owner, &secret);
+            let generation = register_generation(&slot_id, &owner, now, &secret);
+            let token_id = nft_token_id(&slot_id, &generation);
+            let to = match (fee, deposit) {
+                (0, _) => None,
+                (1.., true) => Some(deposit_address(program, &slot_id)),
+                (1.., false) => Some(treasury.expect("a fee is paid to the treasury")),
+            };
+            let response = bounded_window(response, now)
+                .send(effect(
                     commitment_address(program, &promised),
                     program,
                     Effect::Reveal { now },
                 ))
-                .event(event(Registered::SELECTOR_NAME, &Registered { id, expires }))
-                .send(self::effect(
-                    record_address(program, &id),
-                    program,
-                    Effect::Register { owner, now, expires, sealed },
+                .event(event(
+                    Registered::SELECTOR_NAME,
+                    &Registered {
+                        id: slot_id,
+                        expires,
+                    },
                 ))
-                // A lapsed holder's page must not outlive their hold on the name.
-                .send(self::effect(
-                    page_address(program, &id),
+                .send(effect(
+                    record_address(program, &slot_id),
+                    program,
+                    Effect::Register {
+                        id: slot_id,
+                        owner,
+                        now,
+                        expires,
+                        sealed,
+                        price_tier,
+                        generation,
+                        token_id,
+                        fee,
+                        treasury: if deposit { None } else { to },
+                        term,
+                        deposit,
+                        shortlist_tier,
+                    },
+                ))
+                .send(effect(
+                    page_address(program, &slot_id),
                     program,
                     Effect::WritePage { sealed: Vec::new() },
-                ))
+                ));
+            match to {
+                Some(to) => response.send(
+                    SyncMessage::new(
+                        Actor::native_balance(*signer),
+                        &native_token::Message::Transfer { to, amount: fee },
+                    )
+                    .with_lent_grant(input),
+                ),
+                None => response,
+            }
         }
-        Instruction::Renew { id, term, fee, treasury, now } => {
-            let term_ms = term_length(term);
-            charge(response, program, signer, &id, treasury, term, fee, false, TIER_NORMAL)
-                // Valid only in a block at least as late as `now`, so `now` is
-                // never in the future and `apply` can use it as the time.
-                .timestamp_window(now..)
-                // The new expiry depends on the record, which only `apply` sees;
-                // the event carries the least it can be.
+        Instruction::Renew {
+            id,
+            term,
+            fee,
+            treasury,
+            now,
+        } => {
+            check_term(term);
+            let to = if fee == 0 {
+                None
+            } else {
+                Some(treasury.expect("a fee is paid to the treasury"))
+            };
+            let event_expires = if term == TERM_PERMANENT {
+                u64::MAX
+            } else {
+                after(now, term_length(term))
+            };
+            let response = bounded_window(response, now)
                 .event(event(
                     Renewed::SELECTOR_NAME,
-                    &Renewed { id, expires: after(now, term_ms) },
+                    &Renewed {
+                        id,
+                        expires: event_expires,
+                    },
                 ))
-                .send(self::effect(
+                .send(effect(
                     record_address(program, &id),
                     program,
-                    Effect::Renew { now, term_ms },
-                ))
+                    Effect::Renew {
+                        id,
+                        payer: owner_tag(&id, signer),
+                        treasury: to,
+                        term,
+                        fee,
+                        now,
+                    },
+                ));
+            match to {
+                Some(to) => response.send(
+                    SyncMessage::new(
+                        Actor::native_balance(*signer),
+                        &native_token::Message::Transfer { to, amount: fee },
+                    )
+                    .with_lent_grant(input),
+                ),
+                None => response,
+            }
         }
-        Instruction::SetRecord { id, sealed } => {
+        Instruction::SetRecord {
+            id,
+            sealed,
+            site_dir,
+        } => {
             assert!(
                 sealed.len() <= MAX_SEALED_RECORD_LEN,
                 "sealed profile exceeds {MAX_SEALED_RECORD_LEN} bytes"
             );
-            response.send(self::effect(
+            let response = match validate_site_dir_op(&site_dir) {
+                Some(now) => bounded_window(response, now),
+                None => response,
+            };
+            response.send(effect(
                 record_address(program, &id),
                 program,
-                Effect::Seal { signer: owner_tag(&id, signer), sealed },
+                Effect::Seal {
+                    id,
+                    signer: owner_tag(&id, signer),
+                    sealed,
+                    site_dir,
+                },
             ))
         }
-        Instruction::SetPage { id, sealed } => {
+        Instruction::SetPage {
+            id,
+            sealed,
+            site_dir,
+        } => {
             assert!(
                 sealed.len() <= MAX_SEALED_PAGE_LEN,
                 "sealed page exceeds {MAX_SEALED_PAGE_LEN} bytes"
             );
+            let response = match validate_site_dir_op(&site_dir) {
+                Some(now) => bounded_window(response, now),
+                None => response,
+            };
             response
-                .send(self::effect(
+                .send(effect(
                     record_address(program, &id),
                     program,
-                    Effect::RequireOwner { signer: owner_tag(&id, signer) },
+                    Effect::RequireOwner {
+                        id,
+                        signer: owner_tag(&id, signer),
+                        site_dir,
+                    },
                 ))
-                .send(self::effect(
+                .send(effect(
                     page_address(program, &id),
                     program,
                     Effect::WritePage { sealed },
                 ))
         }
-        Instruction::Transfer { id, new_owner } => response
+        Instruction::Transfer { id, new_owner, now } => bounded_window(response, now)
             .event(event(Transferred::SELECTOR_NAME, &Transferred { id }))
-            .send(self::effect(
+            .send(effect(
                 record_address(program, &id),
                 program,
-                Effect::Transfer { signer: owner_tag(&id, signer), new_owner },
+                Effect::Transfer {
+                    id,
+                    signer: owner_tag(&id, signer),
+                    new_owner,
+                    now,
+                },
             ))
-            .send(self::effect(
+            .send(effect(
                 page_address(program, &id),
                 program,
                 Effect::WritePage { sealed: Vec::new() },
@@ -1010,12 +1733,15 @@ pub fn instruct(input: &ReceiveInput, instruction: Instruction) -> Response {
         Instruction::Release { id, refund } => {
             let response = response
                 .event(event(Released::SELECTOR_NAME, &Released { id }))
-                .send(self::effect(
+                .send(effect(
                     record_address(program, &id),
                     program,
-                    Effect::Remove { signer: owner_tag(&id, signer) },
+                    Effect::Remove {
+                        id,
+                        signer: owner_tag(&id, signer),
+                    },
                 ))
-                .send(self::effect(
+                .send(effect(
                     page_address(program, &id),
                     program,
                     Effect::WritePage { sealed: Vec::new() },
@@ -1023,8 +1749,6 @@ pub fn instruct(input: &ReceiveInput, instruction: Instruction) -> Response {
             if refund == 0 {
                 return response;
             }
-            // Whoever holds the name gets its deposit: only the owner passes
-            // `Remove`, and only this program can sign for the deposit account.
             response.send(native_token::custody_transfer(
                 deposit_address(program, &id),
                 seed(DEPOSIT_SEED_DOMAIN, &id),
@@ -1036,11 +1760,7 @@ pub fn instruct(input: &ReceiveInput, instruction: Instruction) -> Response {
             if !name.is_empty() {
                 checked(validate_name(&name));
             }
-            // The one instruction on the signer's own actor.
-            match apply(Effect::WritePrimary { name }, &input.pre_state) {
-                Some(state) => Response::set_state(state),
-                None => response,
-            }
+            apply(program, Effect::WritePrimary { name }, &input.pre_state)
         }
         Instruction::Configure {
             admin,
@@ -1051,9 +1771,14 @@ pub fn instruct(input: &ReceiveInput, instruction: Instruction) -> Response {
             claims_root,
             claims_until,
             claims_program,
+            premium_start,
+            nft_program,
         } => {
-            assert!(mode == MODE_FEE || mode == MODE_DEPOSIT, "mode must be fee (0) or deposit (1)");
-            response.send(self::effect(
+            assert!(
+                mode == MODE_FEE || mode == MODE_DEPOSIT,
+                "mode must be fee (0) or deposit (1)"
+            );
+            response.send(effect(
                 settings_address(program),
                 program,
                 Effect::WriteSettings {
@@ -1067,162 +1792,521 @@ pub fn instruct(input: &ReceiveInput, instruction: Instruction) -> Response {
                     claims_root,
                     claims_until,
                     claims_program,
+                    premium_start,
+                    nft_program,
                 },
             ))
         }
-        Instruction::Commit { commitment, now } => bounded_window(response, now).send(self::effect(
+        Instruction::SetPrice {
+            price_tier,
+            term,
+            price,
+        } => {
+            assert!(
+                usize::from(price_tier) < PRICE_TIERS,
+                "price tier must be 0 (<=5 chars), 1 (6-7 chars), or 2 (8+ chars)"
+            );
+            check_term(term);
+            response.send(effect(
+                settings_address(program),
+                program,
+                Effect::SetPrice {
+                    signer: *signer,
+                    price_tier,
+                    term,
+                    price,
+                },
+            ))
+        }
+        Instruction::SetPremium { premium_start } => response.send(effect(
+            settings_address(program),
+            program,
+            Effect::SetPremium {
+                signer: *signer,
+                premium_start,
+            },
+        )),
+        Instruction::Commit { commitment, now } => bounded_window(response, now).send(effect(
             commitment_address(program, &commitment),
             program,
-            Effect::Commit { now },
+            Effect::Commit { now, public: false },
         )),
-        Instruction::Claim { id, sealed, now, proof } => {
+        Instruction::CommitPublic { commitment, now } => {
+            bounded_window_of(response, now, PUBLIC_TIME_WINDOW_MS).send(effect(
+                commitment_address(program, &commitment),
+                program,
+                Effect::Commit { now, public: true },
+            ))
+        }
+        Instruction::Claim {
+            id,
+            sealed,
+            now,
+            proof,
+            price_tier,
+        } => {
             assert!(
                 sealed.len() <= MAX_SEALED_RECORD_LEN,
                 "sealed profile exceeds {MAX_SEALED_RECORD_LEN} bytes"
             );
-            let owner = owner_tag(&id, signer);
+            let slot_id = tiered_id(&id, price_tier);
+            let old_holder = owner_tag(&id, signer);
+            let owner = owner_tag(&slot_id, signer);
+            let generation = claim_generation(&slot_id, &owner, now);
+            let token_id = nft_token_id(&slot_id, &generation);
             bounded_window(response, now)
-                .event(event(Claimed::SELECTOR_NAME, &Claimed { id }))
-                .send(self::effect(
+                .event(event(Claimed::SELECTOR_NAME, &Claimed { id: slot_id }))
+                .send(effect(
                     settings_address(program),
                     program,
-                    Effect::RequireClaim { id, holder: owner, now, proof },
+                    Effect::RequireClaim {
+                        id,
+                        holder: old_holder,
+                        now,
+                        proof,
+                    },
                 ))
-                .send(self::effect(
-                    record_address(program, &id),
+                .send(effect(
+                    record_address(program, &slot_id),
                     program,
-                    Effect::Claim { owner, sealed },
+                    Effect::Claim {
+                        id: slot_id,
+                        owner,
+                        sealed,
+                        price_tier,
+                        generation,
+                        token_id,
+                    },
                 ))
-                // Whatever a registrant wrote before this claim goes with them.
-                .send(self::effect(
-                    page_address(program, &id),
+                .send(effect(
+                    page_address(program, &slot_id),
                     program,
                     Effect::WritePage { sealed: Vec::new() },
                 ))
         }
-        Instruction::ClaimDeed { id, nonce, length } => {
+        Instruction::List {
+            id,
+            price,
+            pay_to,
+            expires_at,
+            now,
+            display_name,
+        } => {
             assert!(
-                length_tier(&id, &length) == TIER_NORMAL,
-                "this name is locked (one to four characters, or on the reserved list), so it has no deed"
+                price >= MIN_SALE_PRICE,
+                "sale price must be at least {MIN_SALE_PRICE}"
             );
-            response.send(self::effect(
+            if let Some(exp) = expires_at {
+                assert!(exp > now, "listing expiry must be in the future");
+            }
+            if let Some(ref name) = display_name {
+                checked(validate_label(name));
+            }
+            bounded_window(response, now).send(effect(
                 record_address(program, &id),
                 program,
-                Effect::ClaimDeed { signer: owner_tag(&id, signer), deed: new_deed(program, id, nonce) },
+                Effect::List {
+                    id,
+                    signer: owner_tag(&id, signer),
+                    price,
+                    pay_to,
+                    expires_at,
+                    now,
+                    display_name,
+                },
             ))
         }
-    }
-}
-
-fn new_deed(program: &AccountId, id: NameId, nonce: [u8; 32]) -> NewDeed {
-    NewDeed { id, nonce, definition: deed_definition_address(program, &id, &nonce) }
-}
-
-/// The NFT program's actor on `account`.
-fn nft_actor(account: AccountId) -> Actor {
-    Actor::new(account, deed::NFT_PROGRAM)
-}
-
-/// Mints `deed` into the deed account of `owner`. Two hops, because each delivery is
-/// authorized only for the seed of its own receiver, and the NFT program needs both
-/// the definition and the master authorized: the deed account's registry actor,
-/// granted its seed, asks the definition (granted its own seed) to create itself,
-/// and the definition's `InitMaster` to the deed account inherits the first grant.
-fn mint_deed(program: &AccountId, deed: &NewDeed, owner: &OwnerTag) -> SyncMessage {
-    let definition_seed = deed_definition_seed(&deed.id, &deed.nonce);
-    assert!(
-        AccountId::for_public_pda(program, &definition_seed) == deed.definition,
-        "a deed's definition is derived from its name and nonce"
-    );
-    let holding = deed_holding_seed(&deed.definition, owner);
-    SyncMessage::new(
-        self_actor(AccountId::for_public_pda(program, &holding), program),
-        &Message::Effect(Effect::CreateDeed { definition_seed: *definition_seed.as_bytes() }),
-    )
-    .with_pda_seeds([holding])
-}
-
-/// Burns the deed `definition` held by `owner`: its master's one unit goes, and the
-/// definition's supply drops to 0. The deed account and definition are never reused.
-fn burn_deed(program: &AccountId, definition: &AccountId, owner: &OwnerTag) -> SyncMessage {
-    let holding = deed_holding_seed(definition, owner);
-    SyncMessage::new(
-        nft_actor(AccountId::for_public_pda(program, &holding)),
-        &deed::NftMessage::Burn { amount: 1 },
-    )
-    .with_pda_seeds([holding])
-}
-
-/// Moves the deed `definition` from the deed account of `from` to that of `to`: it
-/// readies `to`'s holding (a no-op if it already holds this deed's definition), then
-/// sends. The credit is delivered in the same transaction when the client declares
-/// the new deed account's NFT actor, as it must.
-fn move_deed(program: &AccountId, definition: &AccountId, from: &OwnerTag, to: &OwnerTag) -> [SyncMessage; 2] {
-    let (old, new) = (deed_holding_seed(definition, from), deed_holding_seed(definition, to));
-    let new_account = AccountId::for_public_pda(program, &new);
-    [
-        SyncMessage::new(nft_actor(new_account), &deed::NftMessage::InitializeHolding { definition: *definition })
-            .with_pda_seeds([new]),
-        SyncMessage::new(
-            nft_actor(AccountId::for_public_pda(program, &old)),
-            &deed::NftMessage::Transfer { to: new_account },
-        )
-        .with_pda_seeds([old]),
-    ]
-}
-
-/// What a record's or a deed account's actor sends besides changing its own state,
-/// for `effect` on `input`: the deed's moves. Computed from the state before the
-/// effect; the effect itself refuses whatever it doesn't allow, which undoes these too.
-fn deed_messages(effect: &Effect, input: &ReceiveInput) -> Vec<SyncMessage> {
-    let program = &input.receiver.program_account_id;
-    let held = || (!input.pre_state.is_empty()).then(|| load_record(&input.pre_state));
-    match effect {
-        // A lapsed record's deed goes with it; the new registrant may claim a fresh one.
-        Effect::Register { .. } => held()
-            .and_then(|old| old.deed.map(|old_deed| burn_deed(program, &old_deed.definition, &old.owner)))
-            .into_iter()
-            .collect(),
-        Effect::Claim { .. } => held()
-            .and_then(|old| old.deed.map(|old_deed| burn_deed(program, &old_deed.definition, &old.owner)))
-            .into_iter()
-            .collect(),
-        Effect::Transfer { signer, new_owner } if signer != new_owner => held()
-            .and_then(|record| record.deed)
-            .map(|deed| move_deed(program, &deed.definition, signer, new_owner).to_vec())
-            .unwrap_or_default(),
-        Effect::Remove { signer } => held()
-            .and_then(|record| record.deed)
-            .map(|deed| vec![burn_deed(program, &deed.definition, signer)])
-            .unwrap_or_default(),
-        Effect::ClaimDeed { signer, deed } => vec![mint_deed(program, deed, signer)],
-        Effect::CreateDeed { definition_seed } => {
-            assert!(input.is_authorized, "only the registry's own deed account creates a deed");
-            let seed = PdaSeed::new(*definition_seed);
-            vec![SyncMessage::new(
-                nft_actor(AccountId::for_public_pda(program, &seed)),
-                &deed::new_definition(input.receiver.account_id),
-            )
-            .with_pda_seeds([seed])]
+        Instruction::Cancel { id } => response
+            .event(event(
+                ListingCancelled::SELECTOR_NAME,
+                &ListingCancelled { id },
+            ))
+            .send(effect(
+                record_address(program, &id),
+                program,
+                Effect::CancelListing {
+                    id,
+                    signer: owner_tag(&id, signer),
+                },
+            )),
+        Instruction::Buy {
+            id,
+            price,
+            pay_to,
+            treasury,
+            expected_nonce,
+            now,
+        } => {
+            assert!(
+                price >= MIN_SALE_PRICE,
+                "sale price must be at least {MIN_SALE_PRICE}"
+            );
+            let (seller_amount, fee) = sale_split(price);
+            let buyer = owner_tag(&id, signer);
+            let response = bounded_window(response, now)
+                .event(event(Sold::SELECTOR_NAME, &Sold { id, price, fee }))
+                .send(effect(
+                    settings_address(program),
+                    program,
+                    Effect::RequireTreasury { treasury },
+                ))
+                .send(effect(
+                    record_address(program, &id),
+                    program,
+                    Effect::Buy {
+                        id,
+                        buyer,
+                        price,
+                        pay_to,
+                        expected_nonce,
+                        now,
+                    },
+                ))
+                .send(effect(
+                    page_address(program, &id),
+                    program,
+                    Effect::WritePage { sealed: Vec::new() },
+                ));
+            if pay_to == treasury {
+                response.send(
+                    SyncMessage::new(
+                        Actor::native_balance(*signer),
+                        &native_token::Message::Transfer {
+                            to: treasury,
+                            amount: price,
+                        },
+                    )
+                    .with_lent_grant(input),
+                )
+            } else {
+                response
+                    .send(
+                        SyncMessage::new(
+                            Actor::native_balance(*signer),
+                            &native_token::Message::Transfer {
+                                to: pay_to,
+                                amount: seller_amount,
+                            },
+                        )
+                        .with_lent_grant(input),
+                    )
+                    .send(
+                        SyncMessage::new(
+                            Actor::native_balance(*signer),
+                            &native_token::Message::Transfer {
+                                to: treasury,
+                                amount: fee,
+                            },
+                        )
+                        .with_lent_grant(input),
+                    )
+            }
         }
-        _ => Vec::new(),
+        Instruction::ShieldDeed {
+            id,
+            deed_account,
+            now,
+        } => bounded_window(response, now).send(effect(
+            record_address(program, &id),
+            program,
+            Effect::ShieldDeed {
+                signer: owner_tag(&id, signer),
+                deed_account,
+                now,
+            },
+        )),
+        Instruction::UnshieldDeed { id } => response.send(effect(
+            record_address(program, &id),
+            program,
+            Effect::UnshieldDeed {
+                signer: owner_tag(&id, signer),
+            },
+        )),
+        Instruction::RefreshShieldedDeed { id } => response.send(effect(
+            record_address(program, &id),
+            program,
+            Effect::RefreshShieldedDeed {
+                signer: owner_tag(&id, signer),
+            },
+        )),
+        Instruction::SetSubnameSale { id, sale } => response.send(effect(
+            record_address(program, &id),
+            program,
+            Effect::SetSubnameSale {
+                signer: owner_tag(&id, signer),
+                sale,
+            },
+        )),
+        Instruction::CreateSubname {
+            parent_id,
+            sub_id,
+            owner,
+            revocable,
+            sealed,
+            now,
+        } => {
+            assert!(
+                sealed.len() <= MAX_SEALED_RECORD_LEN,
+                "sealed profile exceeds {MAX_SEALED_RECORD_LEN} bytes"
+            );
+            bounded_window(response, now)
+                .event(event(
+                    SubnameCreated::SELECTOR_NAME,
+                    &SubnameCreated { sub_id, revocable },
+                ))
+                .send(effect(
+                    record_address(program, &parent_id),
+                    program,
+                    Effect::AuthorizeCreateSubname {
+                        signer: owner_tag(&parent_id, signer),
+                        parent_id,
+                        sub_id,
+                        owner,
+                        revocable,
+                        sealed,
+                        now,
+                    },
+                ))
+        }
+        Instruction::RevokeSubname {
+            parent_id,
+            sub_id,
+            now,
+        } => bounded_window(response, now)
+            .event(event(
+                SubnameRevoked::SELECTOR_NAME,
+                &SubnameRevoked { sub_id },
+            ))
+            .send(effect(
+                record_address(program, &parent_id),
+                program,
+                Effect::RequireParentOwner {
+                    signer: owner_tag(&parent_id, signer),
+                    now,
+                },
+            ))
+            .send(effect(
+                subname_record_address(program, &parent_id, &sub_id),
+                program,
+                Effect::RevokeSubname,
+            ))
+            .send(effect(
+                subname_page_address(program, &parent_id, &sub_id),
+                program,
+                Effect::WritePage { sealed: Vec::new() },
+            )),
+        Instruction::BuySubname {
+            parent_id,
+            sub_id,
+            sealed,
+            price,
+            payout,
+            now,
+            secret,
+        } => {
+            assert!(
+                sealed.len() <= MAX_SEALED_RECORD_LEN,
+                "sealed profile exceeds {MAX_SEALED_RECORD_LEN} bytes"
+            );
+            let to = if price == 0 {
+                None
+            } else {
+                Some(payout.expect("a subname purchase payment needs the parent's payout account"))
+            };
+            let owner = owner_tag(&sub_id, signer);
+            let promised = subname_commitment(&parent_id, &sub_id, &owner, &secret);
+            let response = bounded_window(response, now)
+                .send(effect(
+                    commitment_address(program, &promised),
+                    program,
+                    Effect::Reveal { now },
+                ))
+                .event(event(
+                    SubnameBought::SELECTOR_NAME,
+                    &SubnameBought { sub_id },
+                ))
+                .send(effect(
+                    record_address(program, &parent_id),
+                    program,
+                    Effect::AuthorizeBuySubname {
+                        parent_id,
+                        sub_id,
+                        owner,
+                        sealed,
+                        price,
+                        payout: to,
+                        now,
+                    },
+                ));
+            match to {
+                Some(to) => response.send(
+                    SyncMessage::new(
+                        Actor::native_balance(*signer),
+                        &native_token::Message::Transfer { to, amount: price },
+                    )
+                    .with_lent_grant(input),
+                ),
+                None => response,
+            }
+        }
+        Instruction::SetSubnameRecord {
+            parent_id,
+            sub_id,
+            sealed,
+            now,
+        } => {
+            assert!(
+                sealed.len() <= MAX_SEALED_RECORD_LEN,
+                "sealed profile exceeds {MAX_SEALED_RECORD_LEN} bytes"
+            );
+            let (response, require_permanent) =
+                with_optional_parent_check(response, program, &parent_id, &sub_id, now);
+            response.send(effect(
+                subname_record_address(program, &parent_id, &sub_id),
+                program,
+                Effect::SubnameSeal {
+                    signer: owner_tag(&sub_id, signer),
+                    sealed,
+                    require_permanent,
+                },
+            ))
+        }
+        Instruction::SetSubnamePage {
+            parent_id,
+            sub_id,
+            sealed,
+            now,
+        } => {
+            assert!(
+                sealed.len() <= MAX_SEALED_PAGE_LEN,
+                "sealed page exceeds {MAX_SEALED_PAGE_LEN} bytes"
+            );
+            let (response, require_permanent) =
+                with_optional_parent_check(response, program, &parent_id, &sub_id, now);
+            response
+                .send(effect(
+                    subname_record_address(program, &parent_id, &sub_id),
+                    program,
+                    Effect::SubnameRequireOwner {
+                        signer: owner_tag(&sub_id, signer),
+                        require_permanent,
+                    },
+                ))
+                .send(effect(
+                    subname_page_address(program, &parent_id, &sub_id),
+                    program,
+                    Effect::WritePage { sealed },
+                ))
+        }
+        Instruction::TransferSubname {
+            parent_id,
+            sub_id,
+            new_owner,
+            now,
+        } => {
+            let (response, require_permanent) =
+                with_optional_parent_check(response, program, &parent_id, &sub_id, now);
+            response
+                .event(event(
+                    SubnameTransferred::SELECTOR_NAME,
+                    &SubnameTransferred { sub_id },
+                ))
+                .send(effect(
+                    subname_record_address(program, &parent_id, &sub_id),
+                    program,
+                    Effect::SubnameTransfer {
+                        signer: owner_tag(&sub_id, signer),
+                        new_owner,
+                        require_permanent,
+                    },
+                ))
+                .send(effect(
+                    subname_page_address(program, &parent_id, &sub_id),
+                    program,
+                    Effect::WritePage { sealed: Vec::new() },
+                ))
+        }
+        Instruction::ReleaseSubname {
+            parent_id,
+            sub_id,
+            now,
+        } => {
+            let (response, require_permanent) =
+                with_optional_parent_check(response, program, &parent_id, &sub_id, now);
+            response
+                .event(event(
+                    SubnameReleased::SELECTOR_NAME,
+                    &SubnameReleased { sub_id },
+                ))
+                .send(effect(
+                    subname_record_address(program, &parent_id, &sub_id),
+                    program,
+                    Effect::SubnameRemove {
+                        signer: owner_tag(&sub_id, signer),
+                        require_permanent,
+                    },
+                ))
+                .send(effect(
+                    subname_page_address(program, &parent_id, &sub_id),
+                    program,
+                    Effect::WritePage { sealed: Vec::new() },
+                ))
+        }
     }
 }
 
-fn to_bytes<T: BorshSerialize>(value: &T) -> Vec<u8> {
+fn with_optional_parent_check(
+    response: Response,
+    program: &AccountId,
+    parent_id: &NameId,
+    sub_id: &NameId,
+    now: Option<u64>,
+) -> (Response, bool) {
+    match now {
+        Some(now) => (
+            bounded_window(response, now).send(effect(
+                record_address(program, parent_id),
+                program,
+                Effect::VerifyParentForSubname {
+                    parent_id: *parent_id,
+                    sub_id: *sub_id,
+                    now,
+                },
+            )),
+            false,
+        ),
+        None => (response, true),
+    }
+}
+
+pub(crate) fn to_bytes<T: BorshSerialize>(value: &T) -> Vec<u8> {
     borsh::to_vec(value).expect("borsh serialization is infallible")
 }
 
-/// Decodes the record in `pre_data`, refusing unless `signer` is its owner's tag.
 fn load_owned(pre_data: &[u8], signer: &OwnerTag) -> NameRecord {
     assert!(!pre_data.is_empty(), "name is not registered");
-    let record = load_record(pre_data);
+    let record: NameRecord =
+        borsh::from_slice(pre_data).expect("a record actor holds a valid record");
     assert!(record.owner == *signer, "signer does not own this name");
     record
 }
 
-fn load_record(pre_data: &[u8]) -> NameRecord {
-    decode_record(pre_data).expect("a record actor holds a valid record")
+fn load_owned_subname(
+    pre_data: &[u8],
+    signer: &OwnerTag,
+    require_permanent: bool,
+) -> SubnameRecord {
+    assert!(!pre_data.is_empty(), "subname is not registered");
+    let record: SubnameRecord =
+        borsh::from_slice(pre_data).expect("a subname record actor holds a valid subname record");
+    if require_permanent {
+        assert!(
+            matches!(record.kind, SubnameKind::Permanent),
+            "revocable subnames must be checked against the parent"
+        );
+    }
+    assert!(record.owner == *signer, "signer does not own this subname");
+    record
 }
 
 fn load_settings(pre_data: &[u8]) -> Option<Settings> {
@@ -1230,44 +2314,199 @@ fn load_settings(pre_data: &[u8]) -> Option<Settings> {
         .then(|| borsh::from_slice(pre_data).expect("the settings actor holds valid settings"))
 }
 
-/// Applies one effect to the actor it targets. `pre_data` is the actor's
-/// current data (empty if unset). Returns the new data, or `None` to leave the
-/// actor untouched. Panicking fails the whole transaction.
+fn load_commitment(pre_data: &[u8]) -> Option<Commitment> {
+    (!pre_data.is_empty())
+        .then(|| borsh::from_slice(pre_data).expect("a commitment actor holds a commitment"))
+}
+
+/// Applies one effect to the actor it targets. Panicking fails the whole transaction.
 #[must_use]
-pub fn apply(effect: Effect, pre_data: &[u8]) -> Option<Vec<u8>> {
+pub fn apply(program: &AccountId, effect: Effect, pre_data: &[u8]) -> Response {
     match effect {
         Effect::Register {
+            id,
             owner,
             now,
             expires,
             sealed,
+            price_tier,
+            generation,
+            token_id,
+            fee,
+            treasury,
+            term,
+            deposit,
+            shortlist_tier,
         } => {
-            if !pre_data.is_empty() {
-                let held = load_record(pre_data);
-                assert!(
-                    held.expires.saturating_add(GRACE_MS) <= now,
-                    "name is already registered"
-                );
-            }
-            Some(encode_record(&NameRecord {
+            let (premium_elapsed, old_token_id, remove_market, remove_site, listing_nonce) =
+                if !pre_data.is_empty() {
+                    let held: NameRecord =
+                        borsh::from_slice(pre_data).expect("a record actor holds a valid record");
+                    assert!(held.expires != u64::MAX, "name is already registered");
+                    let grace_end = held.expires.saturating_add(GRACE_MS);
+                    assert!(grace_end <= now, "name is already registered");
+                    let elapsed = now - grace_end;
+                    let premium_elapsed = (elapsed < PREMIUM_DURATION_MS).then_some(elapsed);
+                    (
+                        premium_elapsed,
+                        Some(held.nft_token_id),
+                        held.listing.is_some_and(|l| l.in_market),
+                        held.site_listed,
+                        held.listing_nonce,
+                    )
+                } else {
+                    (None, None, false, None, 0)
+                };
+
+            let mut response = Response::set_state(to_bytes(&NameRecord {
                 version: VERSION,
                 owner,
                 expires,
                 sealed,
                 claimed: false,
-                deed: None,
+                price_tier,
+                generation,
+                subname_sale: None,
+                nft_token_id: token_id,
+                nft_shielded: false,
+                listing: None,
+                listing_nonce,
+                site_listed: None,
             }))
+            .send(self::effect(
+                settings_address(program),
+                program,
+                Effect::RequirePrice {
+                    id,
+                    payer: owner,
+                    treasury,
+                    term,
+                    fee,
+                    deposit,
+                    shortlist_tier,
+                    price_tier,
+                    premium_elapsed,
+                },
+            ));
+
+            if let Some(old_token_id) = old_token_id {
+                response = response.send(sync_nft_effect(
+                    program,
+                    NftAuthorityOp::Burn {
+                        token_id: old_token_id,
+                    },
+                ));
+            }
+            response = response.send(sync_nft_effect(
+                program,
+                NftAuthorityOp::Mint {
+                    token_id,
+                    owner,
+                    linked: linked_authority(program, &id),
+                    content: DEFAULT_DEED_CONTENT.to_vec(),
+                    expires,
+                },
+            ));
+            if remove_market {
+                response = response.send(self::effect(
+                    market_bucket_address(program, bucket_of(&id)),
+                    program,
+                    Effect::RemoveListing { id },
+                ));
+            }
+            if let Some(page) = remove_site {
+                response = response.send(self::effect(
+                    site_bucket_address(program, bucket_of(&id), page),
+                    program,
+                    Effect::RemoveSite { id },
+                ));
+            }
+            response
         }
-        Effect::Renew { now, term_ms } => {
+        Effect::Renew {
+            id,
+            payer,
+            treasury,
+            term,
+            fee,
+            now,
+        } => {
             assert!(!pre_data.is_empty(), "name is not registered");
-            let mut record = load_record(pre_data);
-            assert!(record.expires != u64::MAX, "a name held by a deposit does not lapse or renew");
+            let mut record: NameRecord =
+                borsh::from_slice(pre_data).expect("a record actor holds a valid record");
+            assert!(
+                record.expires != u64::MAX,
+                "a permanent or deposit-held name does not lapse or renew"
+            );
             assert!(
                 now < after(record.expires, GRACE_MS),
                 "name has lapsed and must be registered again"
             );
-            record.expires = after(record.expires.max(now), term_ms);
-            Some(encode_record(&record))
+            let was_in_grace = now >= record.expires;
+            let dead_market_listing = if was_in_grace {
+                record.listing.take().is_some_and(|l| l.in_market)
+            } else {
+                false
+            };
+            let active_market_listing =
+                !was_in_grace && record.listing.is_some_and(|l| l.in_market);
+            record.expires = if term == TERM_PERMANENT {
+                u64::MAX
+            } else {
+                after(record.expires.max(now), term_length(term))
+            };
+            let price_tier = record.price_tier;
+            let new_expires = record.expires;
+            let token_id = record.nft_token_id;
+            let site_page = record.site_listed;
+
+            let mut response = Response::set_state(to_bytes(&record))
+                .send(self::effect(
+                    settings_address(program),
+                    program,
+                    Effect::RequirePrice {
+                        id,
+                        payer,
+                        treasury,
+                        term,
+                        fee,
+                        deposit: false,
+                        shortlist_tier: TIER_NORMAL,
+                        price_tier,
+                        premium_elapsed: None,
+                    },
+                ))
+                .send(sync_nft_effect(
+                    program,
+                    NftAuthorityOp::SetExpiry {
+                        token_id,
+                        expires: new_expires,
+                    },
+                ));
+            if dead_market_listing {
+                response = response.send(self::effect(
+                    market_bucket_address(program, bucket_of(&id)),
+                    program,
+                    Effect::RemoveListing { id },
+                ));
+            } else if active_market_listing {
+                response = response.send(self::effect(
+                    market_bucket_address(program, bucket_of(&id)),
+                    program,
+                    Effect::RefreshListingExpiry {
+                        id,
+                        name_expires: new_expires,
+                    },
+                ));
+            }
+            if let Some(page) = site_page {
+                response = response.send(self::effect(
+                    site_bucket_address(program, bucket_of(&id), page),
+                    program,
+                    Effect::RefreshSiteExpiry { id, new_expires },
+                ));
+            }
+            response
         }
         Effect::RequirePrice {
             id,
@@ -1276,14 +2515,16 @@ pub fn apply(effect: Effect, pre_data: &[u8]) -> Option<Vec<u8>> {
             term,
             fee,
             deposit,
-            tier,
+            shortlist_tier,
+            price_tier,
+            premium_elapsed,
         } => {
             let settings = load_settings(pre_data);
-            if tier == TIER_LOCKED {
-                // Locked names are released by the admin registering them, then
-                // transferring them to whoever they are for.
+            if shortlist_tier == TIER_LOCKED {
                 assert!(
-                    settings.as_ref().is_some_and(|settings| payer == owner_tag(&id, &settings.admin)),
+                    settings
+                        .as_ref()
+                        .is_some_and(|settings| payer == owner_tag(&id, &settings.admin)),
                     "this name is locked (one to four characters, or on the reserved list); only the registry's admin may register it"
                 );
             }
@@ -1300,32 +2541,36 @@ pub fn apply(effect: Effect, pre_data: &[u8]) -> Option<Vec<u8>> {
                         }
                     );
                     if deposit_mode && payer == owner_tag(&id, &settings.admin) {
-                        // The admin places names (a locked one it releases, a
-                        // built-in one) without a deposit; there is nothing to
-                        // refund when they are released.
                         0
                     } else if deposit_mode {
-                        settings.deposits[usize::from(tier == TIER_THREE)]
+                        settings.deposits[usize::from(shortlist_tier == TIER_THREE)]
                     } else if payer == owner_tag(&id, &settings.treasury) {
-                        // A treasury paying itself would move nothing.
                         0
                     } else {
                         assert!(
                             treasury.is_none_or(|treasury| treasury == settings.treasury),
                             "the treasury account is not the registry's treasury"
                         );
-                        settings.prices[usize::from(term)]
+                        let base = settings.prices[usize::from(price_tier)][usize::from(term)];
+                        let premium = premium_elapsed
+                            .map_or(0, |e| rerelease_premium(settings.premium_start, e));
+                        base.checked_add(premium).expect("total fee overflow")
                     }
                 }
-                // An unconfigured registry charges nothing.
-                None => 0,
+                // Every name gets its NFT, so nothing registers before `Configure` binds
+                // the NFT program.
+                None => panic!("the registry has no settings"),
             };
-            assert!(
-                fee == owed,
-                "{}",
-                if deposit { "the deposit is not this name's deposit" } else { "the fee is not the price of this term" }
-            );
-            None
+            if deposit {
+                assert!(fee == owed, "the deposit is not this name's deposit");
+            } else if owed == 0 {
+                assert!(fee == 0, "the fee is not the price of this term");
+            } else {
+                // `fee >= owed` lets an in-flight private proof succeed if the admin
+                // lowers a price or `premium_start` mid-proof, while rejecting underpayment.
+                assert!(fee >= owed, "the fee is not the price of this term");
+            }
+            Response::keep_state()
         }
         Effect::WriteSettings {
             signer,
@@ -1338,15 +2583,31 @@ pub fn apply(effect: Effect, pre_data: &[u8]) -> Option<Vec<u8>> {
             claims_root,
             claims_until,
             claims_program,
+            premium_start,
+            nft_program,
         } => {
+            assert!(
+                nft_program != native_token::NATIVE_TOKEN_PROGRAM_ID,
+                "nft_program cannot be the native token program"
+            );
+            assert!(
+                nft_program != *program,
+                "nft_program cannot be the registry itself"
+            );
             match load_settings(pre_data) {
                 Some(settings) => {
                     assert!(signer == settings.admin, "signer is not the registry's admin");
+                    assert!(
+                        nft_program == settings.nft_program,
+                        "nft_program is immutable once configured"
+                    );
                 }
-                // Nobody but the deployer can configure a fresh registry.
-                None => assert!(by_program, "the first settings must be signed by the program's own account"),
+                None => assert!(
+                    by_program,
+                    "the first settings must be signed by the program's own account"
+                ),
             }
-            Some(to_bytes(&Settings {
+            Response::set_state(to_bytes(&Settings {
                 version: VERSION,
                 admin,
                 treasury,
@@ -1356,53 +2617,506 @@ pub fn apply(effect: Effect, pre_data: &[u8]) -> Option<Vec<u8>> {
                 claims_root,
                 claims_until,
                 claims_program,
+                premium_start,
+                nft_program,
             }))
         }
-        Effect::RequireClaim { id, holder, now, proof } => {
+        Effect::SetPrice {
+            signer,
+            price_tier,
+            term,
+            price,
+        } => {
+            let mut settings = load_settings(pre_data).expect("the registry has no settings");
+            assert!(signer == settings.admin, "signer is not the registry's admin");
+            settings.prices[usize::from(price_tier)][usize::from(term)] = price;
+            Response::set_state(to_bytes(&settings))
+        }
+        Effect::SetPremium {
+            signer,
+            premium_start,
+        } => {
+            let mut settings = load_settings(pre_data).expect("the registry has no settings");
+            assert!(signer == settings.admin, "signer is not the registry's admin");
+            settings.premium_start = premium_start;
+            Response::set_state(to_bytes(&settings))
+        }
+        Effect::RequireTreasury { treasury } => {
             let settings = load_settings(pre_data).expect("the registry has no settings");
-            assert!(settings.claims_root != [0; 32], "this registry takes no claims");
+            assert!(
+                treasury == settings.treasury,
+                "the treasury account is not the registry's treasury"
+            );
+            Response::keep_state()
+        }
+        Effect::RequireNftTokenSender { from, token_id } => {
+            let settings = load_settings(pre_data).expect("the registry has no settings");
+            assert!(
+                from.program_account_id == settings.nft_program,
+                "transfer hook must come from the configured nft program"
+            );
+            assert!(
+                from.account_id == nft_token_address(&settings.nft_program, &token_id),
+                "transfer hook must come from the token's pda"
+            );
+            Response::keep_state()
+        }
+        Effect::SyncNft { op } => {
+            let settings = load_settings(pre_data).expect("the registry has no settings");
+            Response::keep_state().send(nft::authority_sync_message(&settings.nft_program, op))
+        }
+        Effect::ShieldNft {
+            token_id,
+            deed_account,
+            expires,
+            claimed,
+            now,
+        } => {
+            let settings = load_settings(pre_data).expect("the registry has no settings");
+            if !claimed {
+                assert!(
+                    settings.claims_root == [0; 32] || now >= settings.claims_until,
+                    "cannot shield an unclaimed name while claims are open"
+                );
+            }
+            Response::keep_state().send(nft::authority_sync_message(
+                &settings.nft_program,
+                NftAuthorityOp::Shield {
+                    token_id,
+                    deed_account,
+                    expires,
+                },
+            ))
+        }
+        Effect::RequireClaim {
+            id,
+            holder,
+            now,
+            proof,
+        } => {
+            let settings = load_settings(pre_data).expect("the registry has no settings");
+            assert!(
+                settings.claims_root != [0; 32],
+                "this registry takes no claims"
+            );
             assert!(now < settings.claims_until, "the claim period has ended");
             let leaf = claim_leaf(&record_address(&settings.claims_program, &id), &holder);
             assert!(
                 claim_holds(&settings.claims_root, leaf, &proof),
                 "this account did not hold this name"
             );
-            None
+            Response::keep_state()
         }
-        Effect::Claim { owner, sealed } => {
-            if !pre_data.is_empty() {
-                let held = load_record(pre_data);
+        Effect::Claim {
+            id,
+            owner,
+            sealed,
+            price_tier,
+            generation,
+            token_id,
+        } => {
+            let (old_token_id, remove_market, remove_site, listing_nonce) = if !pre_data.is_empty()
+            {
+                let held: NameRecord =
+                    borsh::from_slice(pre_data).expect("a record state holds a valid record");
                 assert!(!held.claimed, "this name was already claimed");
-            }
-            Some(encode_record(&NameRecord {
+                assert!(
+                    !held.nft_shielded,
+                    "cannot overwrite a shielded deed during claim"
+                );
+                (
+                    Some(held.nft_token_id),
+                    held.listing.is_some_and(|l| l.in_market),
+                    held.site_listed,
+                    held.listing_nonce,
+                )
+            } else {
+                (None, false, None, 0)
+            };
+            let mut response = Response::set_state(to_bytes(&NameRecord {
                 version: VERSION,
                 owner,
                 expires: u64::MAX,
                 sealed,
                 claimed: true,
-                deed: None,
-            }))
+                price_tier,
+                generation,
+                subname_sale: None,
+                nft_token_id: token_id,
+                nft_shielded: false,
+                listing: None,
+                listing_nonce,
+                site_listed: None,
+            }));
+            if let Some(old_token_id) = old_token_id {
+                response = response.send(sync_nft_effect(
+                    program,
+                    NftAuthorityOp::Burn {
+                        token_id: old_token_id,
+                    },
+                ));
+            }
+            response = response.send(sync_nft_effect(
+                program,
+                NftAuthorityOp::Mint {
+                    token_id,
+                    owner,
+                    linked: linked_authority(program, &id),
+                    content: DEFAULT_DEED_CONTENT.to_vec(),
+                    expires: u64::MAX,
+                },
+            ));
+            if remove_market {
+                response = response.send(self::effect(
+                    market_bucket_address(program, bucket_of(&id)),
+                    program,
+                    Effect::RemoveListing { id },
+                ));
+            }
+            if let Some(page) = remove_site {
+                response = response.send(self::effect(
+                    site_bucket_address(program, bucket_of(&id), page),
+                    program,
+                    Effect::RemoveSite { id },
+                ));
+            }
+            response
         }
-        Effect::Seal { signer, sealed } => {
+        Effect::Seal {
+            id,
+            signer,
+            sealed,
+            site_dir,
+        } => {
             let mut record = load_owned(pre_data, &signer);
             record.sealed = sealed;
-            Some(encode_record(&record))
+            let (_, site_msg, site_evt) =
+                apply_site_dir_on_record(program, id, &mut record, site_dir);
+            let mut response = Response::set_state(to_bytes(&record));
+            if let Some(msg) = site_msg {
+                response = response.send(msg);
+            }
+            if let Some(evt) = site_evt {
+                response = response.event(evt);
+            }
+            response
         }
-        Effect::Transfer { signer, new_owner } => {
+        Effect::Transfer {
+            id,
+            signer,
+            new_owner,
+            now,
+        } => {
             let mut record = load_owned(pre_data, &signer);
+            assert!(!record.nft_shielded, "unshield private deed before transfer");
+            assert!(
+                now < record.expires,
+                "lapsed name cannot transfer; renew first"
+            );
+            let remove_market = record.listing.take().is_some_and(|l| l.in_market);
+            let remove_site = record.site_listed.take();
+            let token_id = record.nft_token_id;
             record.owner = new_owner;
             record.sealed = Vec::new();
-            Some(encode_record(&record))
+            record.generation = transfer_generation(&record.generation, &new_owner);
+            record.subname_sale = None;
+
+            let mut response = Response::set_state(to_bytes(&record)).send(sync_nft_effect(
+                program,
+                NftAuthorityOp::Transfer {
+                    token_id,
+                    new_owner,
+                },
+            ));
+            if remove_market {
+                response = response.send(self::effect(
+                    market_bucket_address(program, bucket_of(&id)),
+                    program,
+                    Effect::RemoveListing { id },
+                ));
+            }
+            if let Some(page) = remove_site {
+                response = response.send(self::effect(
+                    site_bucket_address(program, bucket_of(&id), page),
+                    program,
+                    Effect::RemoveSite { id },
+                ));
+            }
+            response
         }
-        Effect::Remove { signer } => {
-            load_owned(pre_data, &signer);
-            Some(Vec::new())
+        Effect::Remove { id, signer } => {
+            let record = load_owned(pre_data, &signer);
+            assert!(
+                !record.nft_shielded,
+                "unshield private deed before releasing name"
+            );
+            let mut response = Response::set_state(Vec::new()).send(sync_nft_effect(
+                program,
+                NftAuthorityOp::Burn {
+                    token_id: record.nft_token_id,
+                },
+            ));
+            if record.listing.is_some_and(|l| l.in_market) {
+                response = response.send(self::effect(
+                    market_bucket_address(program, bucket_of(&id)),
+                    program,
+                    Effect::RemoveListing { id },
+                ));
+            }
+            if let Some(page) = record.site_listed {
+                response = response.send(self::effect(
+                    site_bucket_address(program, bucket_of(&id), page),
+                    program,
+                    Effect::RemoveSite { id },
+                ));
+            }
+            response
         }
-        Effect::RequireOwner { signer } => {
-            load_owned(pre_data, &signer);
-            None
+        Effect::RequireOwner {
+            id,
+            signer,
+            site_dir,
+        } => {
+            let mut record = load_owned(pre_data, &signer);
+            let (changed, site_msg, site_evt) =
+                apply_site_dir_on_record(program, id, &mut record, site_dir);
+            let mut response = if changed {
+                Response::set_state(to_bytes(&record))
+            } else {
+                Response::keep_state()
+            };
+            if let Some(msg) = site_msg {
+                response = response.send(msg);
+            }
+            if let Some(evt) = site_evt {
+                response = response.event(evt);
+            }
+            response
         }
-        Effect::WritePage { sealed } => Some(if sealed.is_empty() {
+        Effect::List {
+            id,
+            signer,
+            price,
+            pay_to,
+            expires_at,
+            now,
+            display_name,
+        } => {
+            let mut record = load_owned(pre_data, &signer);
+            assert!(!record.nft_shielded, "unshield private deed before listing");
+            assert!(
+                now < record.expires,
+                "lapsed name cannot be listed; renew first"
+            );
+            let was_in_market = record.listing.is_some_and(|l| l.in_market);
+            let nonce = record
+                .listing_nonce
+                .checked_add(1)
+                .expect("listing nonce overflow");
+            record.listing_nonce = nonce;
+            let in_market = display_name.is_some();
+            record.listing = Some(Listing {
+                price,
+                pay_to,
+                expires_at,
+                nonce,
+                in_market,
+            });
+            let name_expires = record.expires;
+            let price_tier = record.price_tier;
+            let nft_token_id = record.nft_token_id;
+            let mut response = Response::set_state(to_bytes(&record)).event(event(
+                Listed::SELECTOR_NAME,
+                &Listed {
+                    id,
+                    price,
+                    expires_at,
+                    nonce,
+                },
+            ));
+            if in_market {
+                response = response.send(self::effect(
+                    market_bucket_address(program, bucket_of(&id)),
+                    program,
+                    Effect::UpsertListing {
+                        entry: MarketEntry {
+                            id,
+                            price,
+                            pay_to,
+                            expires_at,
+                            name_expires,
+                            price_tier,
+                            nonce,
+                            nft_token_id,
+                            display_name,
+                        },
+                        now,
+                    },
+                ));
+            } else if was_in_market {
+                response = response.send(self::effect(
+                    market_bucket_address(program, bucket_of(&id)),
+                    program,
+                    Effect::RemoveListing { id },
+                ));
+            }
+            response
+        }
+        Effect::CancelListing { id, signer } => {
+            let mut record = load_owned(pre_data, &signer);
+            let listing = record.listing.take().expect("name is not listed for sale");
+            let mut response = Response::set_state(to_bytes(&record));
+            if listing.in_market {
+                response = response.send(self::effect(
+                    market_bucket_address(program, bucket_of(&id)),
+                    program,
+                    Effect::RemoveListing { id },
+                ));
+            }
+            response
+        }
+        Effect::Buy {
+            id,
+            buyer,
+            price,
+            pay_to,
+            expected_nonce,
+            now,
+        } => {
+            assert!(!pre_data.is_empty(), "name is not registered");
+            let mut record: NameRecord =
+                borsh::from_slice(pre_data).expect("a record actor holds a valid record");
+            assert!(
+                !record.nft_shielded,
+                "deed is shielded and cannot be bought"
+            );
+            assert!(buyer != record.owner, "cannot buy your own name");
+            assert!(now < record.expires, "lapsed name cannot be bought");
+            let listing = record.listing.take().expect("name is not listed for sale");
+            assert!(listing.price == price, "sale price does not match listing");
+            assert!(
+                listing.pay_to == pay_to,
+                "payout account does not match listing"
+            );
+            assert!(listing.nonce == expected_nonce, "listing has changed");
+            assert!(
+                listing.expires_at.is_none_or(|exp| now < exp),
+                "listing has expired"
+            );
+
+            let remove_market = listing.in_market;
+            let remove_site = record.site_listed.take();
+            let token_id = record.nft_token_id;
+            record.owner = buyer;
+            record.sealed = Vec::new();
+            record.subname_sale = None;
+            record.generation = transfer_generation(&record.generation, &buyer);
+
+            let mut response = Response::set_state(to_bytes(&record)).send(sync_nft_effect(
+                program,
+                NftAuthorityOp::Transfer {
+                    token_id,
+                    new_owner: buyer,
+                },
+            ));
+            if remove_market {
+                response = response.send(self::effect(
+                    market_bucket_address(program, bucket_of(&id)),
+                    program,
+                    Effect::RemoveListing { id },
+                ));
+            }
+            if let Some(page) = remove_site {
+                response = response.send(self::effect(
+                    site_bucket_address(program, bucket_of(&id), page),
+                    program,
+                    Effect::RemoveSite { id },
+                ));
+            }
+            response
+        }
+        Effect::ShieldDeed {
+            signer,
+            deed_account,
+            now,
+        } => {
+            let mut record = load_owned(pre_data, &signer);
+            assert!(!record.nft_shielded, "deed is already shielded");
+            assert!(
+                record.listing.is_none(),
+                "cancel listing before shielding deed"
+            );
+            assert!(
+                now < record.expires,
+                "lapsed name cannot be shielded; renew first"
+            );
+            record.nft_shielded = true;
+            let token_id = record.nft_token_id;
+            let expires = record.expires;
+            let claimed = record.claimed;
+            Response::set_state(to_bytes(&record)).send(self::effect(
+                settings_address(program),
+                program,
+                Effect::ShieldNft {
+                    token_id,
+                    deed_account,
+                    expires,
+                    claimed,
+                    now,
+                },
+            ))
+        }
+        Effect::UnshieldDeed { signer } => {
+            let mut record = load_owned(pre_data, &signer);
+            assert!(record.nft_shielded, "deed is not shielded");
+            record.nft_shielded = false;
+            let token_id = record.nft_token_id;
+            Response::set_state(to_bytes(&record)).send(sync_nft_effect(
+                program,
+                NftAuthorityOp::Unshield { token_id },
+            ))
+        }
+        Effect::RefreshShieldedDeed { signer } => {
+            let record = load_owned(pre_data, &signer);
+            assert!(record.nft_shielded, "deed is not shielded");
+            Response::keep_state().send(sync_nft_effect(
+                program,
+                NftAuthorityOp::RefreshShielded {
+                    token_id: record.nft_token_id,
+                    expires: record.expires,
+                },
+            ))
+        }
+        Effect::UpsertListing { entry, now } => market::apply_upsert_listing(entry, now, pre_data),
+        Effect::RemoveListing { id } => market::apply_remove_listing(id, pre_data),
+        Effect::RefreshListingExpiry { id, name_expires } => {
+            market::apply_refresh_listing_expiry(id, name_expires, pre_data)
+        }
+        Effect::UpsertSite { entry, page, now } => {
+            discovery::apply_upsert_site(program, entry, page, now, pre_data)
+        }
+        Effect::RemoveSite { id } => discovery::apply_remove_site(program, id, pre_data),
+        Effect::RefreshSiteExpiry { id, new_expires } => {
+            discovery::apply_refresh_site_expiry(id, new_expires, pre_data)
+        }
+        Effect::RecordSiteUpsert {
+            bucket_index,
+            page,
+            page_full,
+            added,
+            pruned,
+        } => discovery::apply_record_site_upsert(
+            bucket_index,
+            page,
+            page_full,
+            added,
+            pruned,
+            pre_data,
+        ),
+        Effect::DecrementSiteCount { count } => {
+            discovery::apply_decrement_site_count(count, pre_data)
+        }
+        Effect::WritePage { sealed } => Response::set_state(if sealed.is_empty() {
             Vec::new()
         } else {
             to_bytes(&Page {
@@ -1410,7 +3124,7 @@ pub fn apply(effect: Effect, pre_data: &[u8]) -> Option<Vec<u8>> {
                 sealed,
             })
         }),
-        Effect::WritePrimary { name } => Some(if name.is_empty() {
+        Effect::WritePrimary { name } => Response::set_state(if name.is_empty() {
             Vec::new()
         } else {
             to_bytes(&PrimaryName {
@@ -1418,2119 +3132,225 @@ pub fn apply(effect: Effect, pre_data: &[u8]) -> Option<Vec<u8>> {
                 name,
             })
         }),
-        Effect::Commit { now } => {
+        Effect::Commit { now, public } => {
             if let Some(held) = load_commitment(pre_data) {
                 assert!(
                     after(held.made, MAX_COMMIT_AGE_MS) <= now,
                     "this commitment was already made"
                 );
             }
-            Some(to_bytes(&Commitment { version: VERSION, made: now }))
+            Response::set_state(to_bytes(&Commitment {
+                version: VERSION,
+                made: now,
+                public,
+            }))
         }
         Effect::Reveal { now } => {
-            let made = load_commitment(pre_data).expect("no commitment to reveal").made;
+            let held = load_commitment(pre_data).expect("no commitment to reveal");
             assert!(
-                after(made, MIN_COMMIT_AGE_MS) <= now,
+                after(held.made, min_commit_age_ms(held.public)) <= now,
                 "the commitment is too recent; reveal it later"
             );
-            assert!(now < after(made, MAX_COMMIT_AGE_MS), "the commitment has expired");
-            Some(Vec::new())
+            assert!(
+                now < after(held.made, MAX_COMMIT_AGE_MS),
+                "the commitment has expired"
+            );
+            Response::set_state(Vec::new())
         }
-        Effect::ClaimDeed { signer, deed } => {
+        Effect::SetSubnameSale { signer, sale } => {
             let mut record = load_owned(pre_data, &signer);
-            assert!(record.deed.is_none(), "this name already has a deed");
-            record.deed = Some(Deed { definition: deed.definition, nonce: deed.nonce });
-            Some(encode_record(&record))
+            record.subname_sale = sale;
+            Response::set_state(to_bytes(&record))
         }
-        // The deed account's own registry actor keeps no state.
-        Effect::CreateDeed { .. } => None,
-    }
-}
-
-fn load_commitment(pre_data: &[u8]) -> Option<Commitment> {
-    (!pre_data.is_empty())
-        .then(|| borsh::from_slice(pre_data).expect("a commitment actor holds a commitment"))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The tests' stand-in for the short-name list: two locked names and two
-    /// three-character names, among ids the other tests don't use.
-    pub(super) const LOCKED_NAME: NameId = [0x11; 32];
-    pub(super) const LOCKED_NAME_2: NameId = [0x12; 32];
-    pub(super) const THREE_NAME: NameId = [0x33; 32];
-    pub(super) const THREE_NAME_2: NameId = [0x34; 32];
-
-    fn test_list() -> &'static shortlist::ShortList {
-        static LIST: std::sync::OnceLock<shortlist::ShortList> = std::sync::OnceLock::new();
-        LIST.get_or_init(|| {
-            shortlist::ShortList::new(vec![
-                (LOCKED_NAME, TIER_LOCKED),
-                (LOCKED_NAME_2, TIER_LOCKED),
-                (THREE_NAME, TIER_THREE),
-                (THREE_NAME_2, TIER_THREE),
-            ])
-            .expect("a valid test list")
-        })
-    }
-
-    pub(super) fn verify_against_test_list(id: &NameId, proof: &LengthProof) -> Result<u8, &'static str> {
-        let list = test_list();
-        shortlist::verify_depth(&list.root(), id, proof, list.depth())
-    }
-
-    /// The true length proof for `id` under the test list.
-    fn length_of(id: &NameId) -> LengthProof {
-        test_list().prove(id).expect("a proof")
-    }
-
-    #[test]
-    fn anyone_can_ask_who_holds_a_name_and_only_the_holder_passes() {
-        let held = to_bytes(&NameRecord {
-            version: VERSION,
-            owner: [1; 32],
-            expires: u64::MAX,
-            sealed: Vec::new(),
-            claimed: false,
-            deed: None,
-        });
-        let asked = |pre_state: Vec<u8>, tag| {
-            let input = ReceiveInput {
-                receiver: Actor::new(ALICE, PROGRAM),
-                from: Some(Actor::new(BOB, AccountId::new([9; 32]))),
-                is_authorized: false,
-                pre_state: pre_state.into(),
-                message: Vec::new().into(),
-            };
-            std::panic::catch_unwind(|| handle(&input, Message::RequireHolder { tag }).post_state)
-        };
-        assert_eq!(asked(held.clone(), [1; 32]).expect("the holder passes"), None);
-        assert!(asked(held, [2; 32]).is_err(), "anyone else is refused");
-        assert!(asked(Vec::new(), [1; 32]).is_err(), "an unregistered name is refused");
-    }
-
-    const PROGRAM: AccountId = AccountId::new([7; 32]);
-    const ALICE: AccountId = AccountId::new([1; 32]);
-    const BOB: AccountId = AccountId::new([2; 32]);
-    const JEF: NameId = [0xAA; 32];
-    const ADA: NameId = [0xBB; 32];
-    const CAROL: AccountId = AccountId::new([3; 32]);
-    const NOW: u64 = 1_700_000_000_000;
-    const YEAR: u64 = TERM_LENGTHS_MS[1];
-    const MONTH: u64 = TERM_LENGTHS_MS[0];
-    const PRICES: [u128; 3] = [10_000, 100_000, 400_000];
-
-    use lee_core::program::{TimestampValidityWindow};
-
-    // The tests were written against explicit account lists. They keep them: the
-    // signer is the list's authorized account, and everything else the actor
-    // model now derives for itself is checked by asserting on the messages.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    struct AccountMeta {
-        account_id: AccountId,
-        is_authorized: bool,
-    }
-
-    impl AccountMeta {
-        fn native_balance(account_id: AccountId, is_authorized: bool) -> Self {
-            Self { account_id, is_authorized }
-        }
-    }
-
-    struct PlanInput {
-        receive: ReceiveInput,
-        treasury: Option<AccountId>,
-    }
-
-    struct Target {
-        account_id: AccountId,
-    }
-
-    struct Sent {
-        selector: Target,
-        data: Vec<u8>,
-    }
-
-    struct Output {
-        effects: Vec<Sent>,
-        events: Vec<ProgramEvent>,
-        chained_calls: Vec<SyncMessage>,
-        timestamp_validity_window: TimestampValidityWindow,
-    }
-
-    struct Planned(Output);
-
-    impl Planned {
-        fn output(&self) -> &Output {
-            &self.0
-        }
-    }
-
-    fn meta(account_id: AccountId, is_authorized: bool) -> AccountMeta {
-        AccountMeta { account_id, is_authorized }
-    }
-
-    fn input(accounts: Vec<AccountMeta>, instruction: &Instruction) -> PlanInput {
-        let signer = accounts.iter().find(|account| account.is_authorized).copied();
-        let receiver = signer.or(accounts.last().copied()).expect("some account");
-        let paid = accounts.last().filter(|account| !account.is_authorized).map(|account| account.account_id);
-        PlanInput {
-            receive: ReceiveInput {
-                receiver: Actor::new(receiver.account_id, PROGRAM),
-                from: None,
-                is_authorized: signer.is_some(),
-                pre_state: Default::default(),
-                message: borsh::to_vec(instruction).expect("the instruction serializes"),
-            },
-            treasury: paid,
-        }
-    }
-
-    fn plan(input: &PlanInput, mut instruction: Instruction) -> Planned {
-        match &mut instruction {
-            Instruction::Register { treasury, deposit: false, .. } | Instruction::Renew { treasury, .. } => {
-                *treasury = input.treasury;
-            }
-            _ => {}
-        }
-        let primary = match &instruction {
-            Instruction::SetPrimary { name } => Some(name.clone()),
-            _ => None,
-        };
-        let response = instruct(&input.receive, instruction);
-        let (mine, chained_calls): (Vec<_>, Vec<_>) = response
-            .sync_messages
-            .into_iter()
-            .partition(|message| message.to.program_account_id == PROGRAM);
-        let mut effects: Vec<Sent> = mine
-            .into_iter()
-            .map(|message| {
-                let Ok(Message::Effect(effect)) = borsh::from_slice(&message.message) else {
-                    panic!("this program only sends itself effects");
-                };
-                Sent {
-                    selector: Target { account_id: message.to.account_id },
-                    data: borsh::to_vec(&effect).expect("the effect serializes"),
-                }
-            })
-            .collect();
-        if let Some(name) = primary {
-            effects.push(Sent {
-                selector: Target { account_id: input.receive.receiver.account_id },
-                data: borsh::to_vec(&Effect::WritePrimary { name }).expect("the effect serializes"),
-            });
-        }
-        Planned(Output {
-            effects,
-            events: response.events,
-            chained_calls,
-            timestamp_validity_window: response.validity.timestamps,
-        })
-    }
-
-    fn run_plan(accounts: Vec<AccountMeta>, instruction: Instruction) -> Vec<(AccountId, Effect)> {
-        plan(&input(accounts, &instruction), instruction)
-            .output()
-            .effects
-            .iter()
-            .map(|effect| {
-                (
-                    effect.selector.account_id,
-                    borsh::from_slice(&effect.data).expect("the effect decodes"),
-                )
-            })
-            .collect()
-    }
-
-    fn run_plan_events(accounts: Vec<AccountMeta>, instruction: Instruction) -> Vec<ProgramEvent> {
-        plan(&input(accounts, &instruction), instruction)
-            .output()
-            .events
-            .clone()
-    }
-
-    fn native(account_id: AccountId) -> AccountMeta {
-        AccountMeta::native_balance(account_id, true)
-    }
-
-    /// The accounts of a `Register` that pays no fee.
-    /// The secret the test registrations commit with.
-    const SECRET: [u8; 32] = [5; 32];
-
-
-    fn committed(id: &NameId, holder: AccountId) -> AccountId {
-        commitment_address(&PROGRAM, &commitment(id, &owner_tag(id, &holder), &SECRET))
-    }
-
-    fn on_registration(id: &NameId, payer: AccountId) -> Vec<AccountMeta> {
-        vec![
-            meta(record_address(&PROGRAM, id), false),
-            meta(page_address(&PROGRAM, id), false),
-            meta(settings_address(&PROGRAM), false),
-            meta(committed(id, payer), false),
-            native(payer),
-        ]
-    }
-
-    /// The accounts of a `Renew` that pays no fee.
-    fn on_renewal(id: &NameId, payer: AccountId) -> Vec<AccountMeta> {
-        vec![
-            meta(record_address(&PROGRAM, id), false),
-            meta(settings_address(&PROGRAM), false),
-            native(payer),
-        ]
-    }
-
-    /// The accounts with the treasury a fee is paid to added.
-    fn paying(mut accounts: Vec<AccountMeta>, treasury: AccountId) -> Vec<AccountMeta> {
-        accounts.push(AccountMeta::native_balance(treasury, false));
-        accounts
-    }
-
-    /// A free one-year registration at `NOW`.
-    fn register(id: NameId, sealed: Vec<u8>) -> Instruction {
-        register_at(id, sealed, 1, 0, NOW)
-    }
-
-    fn register_at(id: NameId, sealed: Vec<u8>, term: u8, fee: u128, now: u64) -> Instruction {
-        Instruction::Register {
-            id,
-            sealed,
-            term,
-            fee,
-            treasury: None,
-            now,
-            secret: SECRET,
-            deposit: false,
-            length: length_of(&id),
-        }
-    }
-
-    fn on_record(id: &NameId, signer: AccountId) -> Vec<AccountMeta> {
-        vec![meta(record_address(&PROGRAM, id), false), meta(signer, true)]
-    }
-
-    fn on_record_and_page(id: &NameId, signer: AccountId) -> Vec<AccountMeta> {
-        vec![
-            meta(record_address(&PROGRAM, id), false),
-            meta(page_address(&PROGRAM, id), false),
-            meta(signer, true),
-        ]
-    }
-
-    /// Runs an instruction against a tiny in-memory chain: plans it, then
-    /// applies every effect to the actor it targets, all or nothing.
-    #[derive(Default)]
-    struct Chain {
-        actors: std::collections::BTreeMap<AccountId, Vec<u8>>,
-    }
-
-    impl Chain {
-        fn run(&mut self, accounts: Vec<AccountMeta>, instruction: Instruction) {
-            // Tests that are not about commitments register as if one had been
-            // made long enough before.
-            if let (Instruction::Register { now, .. }, Some(slot)) = (&instruction, accounts.get(3)) {
-                self.actors.entry(slot.account_id).or_insert_with(|| {
-                    to_bytes(&Commitment { version: VERSION, made: now - MIN_COMMIT_AGE_MS })
-                });
-            }
-            self.run_exactly(accounts, instruction);
-        }
-
-        fn run_exactly(&mut self, accounts: Vec<AccountMeta>, instruction: Instruction) {
-            let mut next = self.actors.clone();
-            for (account, effect) in run_plan(accounts, instruction) {
-                let before = next.get(&account).cloned().unwrap_or_default();
-                if let Some(after) = apply(effect, &before) {
-                    next.insert(account, after);
-                }
-            }
-            self.actors = next;
-        }
-
-        fn data(&self, account: &AccountId) -> &[u8] {
-            self.actors.get(account).map_or(&[], Vec::as_slice)
-        }
-
-        fn record(&self, id: &NameId) -> Option<NameRecord> {
-            let data = self.data(&record_address(&PROGRAM, id));
-            (!data.is_empty()).then(|| decode_record(data).expect("a record"))
-        }
-
-        fn page(&self, id: &NameId) -> Option<Page> {
-            let data = self.data(&page_address(&PROGRAM, id));
-            (!data.is_empty()).then(|| borsh::from_slice(data).expect("a page"))
-        }
-
-        fn settings(&self) -> Option<Settings> {
-            let data = self.data(&settings_address(&PROGRAM));
-            (!data.is_empty()).then(|| borsh::from_slice(data).expect("settings decode"))
-        }
-
-        fn commit(&mut self, id: &NameId, holder: AccountId, now: u64) {
-            let promised = commitment(id, &owner_tag(id, &holder), &SECRET);
-            self.run_exactly(
-                vec![meta(commitment_address(&PROGRAM, &promised), false), meta(CAROL, true)],
-                Instruction::Commit { commitment: promised, now },
-            );
-        }
-
-        fn reveal(&mut self, id: &NameId, holder: AccountId, now: u64) {
-            self.run_exactly(on_registration(id, holder), register_at(*id, Vec::new(), 1, 0, now));
-        }
-
-        /// The first settings are signed by the program's own account, as its
-        /// deployer does; later ones by `signer`.
-        fn configure(&mut self, signer: AccountId, admin: AccountId, prices: [u128; 3]) {
-            let signer = if self.settings().is_none() { PROGRAM } else { signer };
-            self.run(
-                vec![meta(settings_address(&PROGRAM), false), meta(signer, true)],
-                Instruction::Configure {
-                    admin,
-                    treasury: BOB,
-                    prices,
-                    mode: MODE_FEE,
-                    deposits: [0, 0],
-                    claims_root: [0; 32],
-                    claims_until: 0,
-                    claims_program: PROGRAM,
-                },
-            );
-        }
-
-        fn renew(&mut self, id: &NameId, payer: AccountId, now: u64) {
-            self.run(
-                on_renewal(id, payer),
-                Instruction::Renew {
-                    id: *id,
-                    term: 0,
-                    fee: 0,
-                    treasury: None,
-                    now,
-                },
-            );
-        }
-
-        fn register(&mut self, id: &NameId, owner: AccountId, sealed: &[u8]) {
-            self.run(
-                on_registration(id, owner),
-                register(*id, sealed.to_vec()),
-            );
-        }
-    }
-
-    #[test]
-    fn a_name_is_registered_with_its_first_profile() {
-        let mut chain = Chain::default();
-        chain.register(&JEF, ALICE, b"sealed profile");
-        assert_eq!(
-            chain.record(&JEF),
-            Some(NameRecord {
-                version: 6,
-                owner: owner_tag(&JEF, &ALICE),
-                expires: NOW + TERM_LENGTHS_MS[1],
-                sealed: b"sealed profile".to_vec(),
-                claimed: false,
-                deed: None,
-            })
-        );
-    }
-
-    #[test]
-    #[should_panic(expected = "name is already registered")]
-    fn a_registered_name_cannot_be_registered_again() {
-        let mut chain = Chain::default();
-        chain.register(&JEF, ALICE, b"");
-        chain.register(&JEF, BOB, b"");
-    }
-
-    #[test]
-    #[should_panic(expected = "the signer's account must sign")]
-    fn registering_needs_the_owners_signature() {
-        let mut chain = Chain::default();
-        chain.run(
-            on_registration(&JEF, ALICE)
-                .into_iter()
-                .map(|account| AccountMeta { is_authorized: false, ..account })
-                .collect(),
-            register(JEF, Vec::new()),
-        );
-    }
-
-    #[test]
-    fn the_owner_replaces_the_profile() {
-        let mut chain = Chain::default();
-        chain.register(&JEF, ALICE, b"first");
-        chain.run(
-            on_record(&JEF, ALICE),
-            Instruction::SetRecord {
-                id: JEF,
-                sealed: b"second".to_vec(),
-            },
-        );
-        let record = chain.record(&JEF).expect("registered");
-        assert_eq!(record.sealed, b"second");
-        assert_eq!(record.owner, owner_tag(&JEF, &ALICE));
-    }
-
-    #[test]
-    #[should_panic(expected = "signer does not own this name")]
-    fn someone_else_cannot_replace_the_profile() {
-        let mut chain = Chain::default();
-        chain.register(&JEF, ALICE, b"first");
-        chain.run(
-            on_record(&JEF, BOB),
-            Instruction::SetRecord {
-                id: JEF,
-                sealed: b"hijacked".to_vec(),
-            },
-        );
-    }
-
-    #[test]
-    #[should_panic(expected = "name is not registered")]
-    fn an_unregistered_name_has_no_profile_to_replace() {
-        let mut chain = Chain::default();
-        chain.run(
-            on_record(&JEF, ALICE),
-            Instruction::SetRecord {
-                id: JEF,
-                sealed: b"x".to_vec(),
-            },
-        );
-    }
-
-    #[test]
-    #[should_panic(expected = "sealed profile exceeds")]
-    fn an_oversized_profile_is_refused() {
-        let mut chain = Chain::default();
-        chain.register(&JEF, ALICE, &vec![0; MAX_SEALED_RECORD_LEN + 1]);
-    }
-
-    #[test]
-    fn the_owner_writes_and_removes_the_page() {
-        let mut chain = Chain::default();
-        chain.register(&JEF, ALICE, b"");
-        chain.run(
-            on_record_and_page(&JEF, ALICE),
-            Instruction::SetPage {
-                id: JEF,
-                sealed: b"sealed page".to_vec(),
-            },
-        );
-        assert_eq!(
-            chain.page(&JEF),
-            Some(Page {
-                version: VERSION,
-                sealed: b"sealed page".to_vec(),
-            })
-        );
-        chain.run(
-            on_record_and_page(&JEF, ALICE),
-            Instruction::SetPage {
-                id: JEF,
-                sealed: Vec::new(),
-            },
-        );
-        assert_eq!(chain.page(&JEF), None);
-    }
-
-    #[test]
-    #[should_panic(expected = "signer does not own this name")]
-    fn someone_else_cannot_write_the_page() {
-        let mut chain = Chain::default();
-        chain.register(&JEF, ALICE, b"");
-        chain.run(
-            on_record_and_page(&JEF, BOB),
-            Instruction::SetPage {
-                id: JEF,
-                sealed: b"defaced".to_vec(),
-            },
-        );
-    }
-
-    #[test]
-    #[should_panic(expected = "sealed page exceeds")]
-    fn an_oversized_page_is_refused() {
-        let mut chain = Chain::default();
-        chain.register(&JEF, ALICE, b"");
-        chain.run(
-            on_record_and_page(&JEF, ALICE),
-            Instruction::SetPage {
-                id: JEF,
-                sealed: vec![0; MAX_SEALED_PAGE_LEN + 1],
-            },
-        );
-    }
-
-    #[test]
-    fn a_transfer_hands_over_the_name_and_empties_what_was_sealed() {
-        let mut chain = Chain::default();
-        chain.register(&JEF, ALICE, b"alice's profile");
-        chain.run(
-            on_record_and_page(&JEF, ALICE),
-            Instruction::SetPage {
-                id: JEF,
-                sealed: b"alice's page".to_vec(),
-            },
-        );
-        chain.run(
-            on_record_and_page(&JEF, ALICE),
-            Instruction::Transfer {
-                id: JEF,
-                new_owner: owner_tag(&JEF, &BOB),
-            },
-        );
-        assert_eq!(
-            chain.record(&JEF),
-            Some(NameRecord {
-                version: 6,
-                owner: owner_tag(&JEF, &BOB),
-                expires: NOW + TERM_LENGTHS_MS[1],
-                sealed: Vec::new(),
-                claimed: false,
-                deed: None,
-            })
-        );
-        assert_eq!(chain.page(&JEF), None);
-
-        // The new owner can use it; the old one no longer can.
-        chain.run(
-            on_record(&JEF, BOB),
-            Instruction::SetRecord {
-                id: JEF,
-                sealed: b"bob's profile".to_vec(),
-            },
-        );
-        assert_eq!(chain.record(&JEF).expect("registered").sealed, b"bob's profile");
-    }
-
-    #[test]
-    #[should_panic(expected = "signer does not own this name")]
-    fn someone_else_cannot_transfer_the_name() {
-        let mut chain = Chain::default();
-        chain.register(&JEF, ALICE, b"");
-        chain.run(
-            on_record_and_page(&JEF, BOB),
-            Instruction::Transfer {
-                id: JEF,
-                new_owner: owner_tag(&JEF, &BOB),
-            },
-        );
-    }
-
-    #[test]
-    #[should_panic(expected = "signer does not own this name")]
-    fn the_last_owner_cannot_change_a_transferred_name() {
-        let mut chain = Chain::default();
-        chain.register(&JEF, ALICE, b"");
-        chain.run(
-            on_record_and_page(&JEF, ALICE),
-            Instruction::Transfer {
-                id: JEF,
-                new_owner: owner_tag(&JEF, &BOB),
-            },
-        );
-        chain.run(
-            on_record(&JEF, ALICE),
-            Instruction::SetRecord {
-                id: JEF,
-                sealed: b"still mine".to_vec(),
-            },
-        );
-    }
-
-    #[test]
-    fn a_released_name_leaves_nothing_and_can_be_registered_again() {
-        let mut chain = Chain::default();
-        chain.register(&JEF, ALICE, b"alice's profile");
-        chain.run(
-            on_record_and_page(&JEF, ALICE),
-            Instruction::SetPage {
-                id: JEF,
-                sealed: b"alice's page".to_vec(),
-            },
-        );
-        chain.run(on_record_and_page(&JEF, ALICE), Instruction::Release { id: JEF, refund: 0 });
-        assert_eq!(chain.record(&JEF), None);
-        assert_eq!(chain.page(&JEF), None);
-        assert!(chain.data(&record_address(&PROGRAM, &JEF)).is_empty());
-        assert!(chain.data(&page_address(&PROGRAM, &JEF)).is_empty());
-
-        chain.register(&JEF, BOB, b"bob's profile");
-        assert_eq!(chain.record(&JEF).expect("registered").owner, owner_tag(&JEF, &BOB));
-    }
-
-    #[test]
-    #[should_panic(expected = "signer does not own this name")]
-    fn someone_else_cannot_release_the_name() {
-        let mut chain = Chain::default();
-        chain.register(&JEF, ALICE, b"");
-        chain.run(on_record_and_page(&JEF, BOB), Instruction::Release { id: JEF, refund: 0 });
-    }
-
-    #[test]
-    #[should_panic(expected = "name is not registered")]
-    fn an_unregistered_name_cannot_be_released() {
-        let mut chain = Chain::default();
-        chain.run(on_record_and_page(&JEF, ALICE), Instruction::Release { id: JEF, refund: 0 });
-    }
-
-    #[test]
-    fn one_names_changes_never_touch_another() {
-        let mut chain = Chain::default();
-        chain.register(&JEF, ALICE, b"jef");
-        chain.register(&ADA, BOB, b"ada");
-        chain.run(on_record_and_page(&JEF, ALICE), Instruction::Release { id: JEF, refund: 0 });
-        assert_eq!(chain.record(&ADA).expect("registered").sealed, b"ada");
-        assert_eq!(chain.actors.values().filter(|data| !data.is_empty()).count(), 1);
-    }
-
-    #[test]
-    fn an_account_publishes_and_withdraws_the_name_it_is_shown_as() {
-        let mut chain = Chain::default();
-        chain.run(
-            vec![meta(ALICE, true)],
-            Instruction::SetPrimary { name: "jef".into() },
-        );
-        let primary: PrimaryName = borsh::from_slice(chain.data(&ALICE)).expect("a reverse record");
-        assert_eq!(primary.name, "jef");
-
-        chain.run(
-            vec![meta(ALICE, true)],
-            Instruction::SetPrimary { name: String::new() },
-        );
-        assert!(chain.data(&ALICE).is_empty());
-    }
-
-    #[test]
-    #[should_panic(expected = "name must be 1-32 chars")]
-    fn a_published_name_must_be_a_valid_name() {
-        let mut chain = Chain::default();
-        chain.run(
-            vec![meta(ALICE, true)],
-            Instruction::SetPrimary { name: "Not A Name".into() },
-        );
-    }
-
-    #[test]
-    #[should_panic(expected = "the signer's account must sign")]
-    fn nobody_can_publish_a_name_for_someone_elses_account() {
-        let mut chain = Chain::default();
-        chain.run(
-            vec![meta(ALICE, false)],
-            Instruction::SetPrimary { name: "jef".into() },
-        );
-    }
-
-    #[test]
-    fn names_are_normalised_and_checked() {
-        for typed in ["jef", "jef.lez", "Jef.LEZ", "  jef.lez  "] {
-            assert_eq!(normalize_name(typed), "jef", "{typed}");
-        }
-        for name in ["a", "jef", "my-name-2", &"a".repeat(32)] {
-            assert!(validate_name(name).is_ok(), "{name}");
-        }
-        for name in ["", "-jef", "jef-", "Jef", "j f", "jef.eth", &"a".repeat(33)] {
-            assert!(validate_name(name).is_err(), "{name}");
-        }
-    }
-
-    #[test]
-    fn a_names_two_accounts_differ_from_each_other_and_from_other_names() {
-        let all = [
-            record_address(&PROGRAM, &JEF),
-            page_address(&PROGRAM, &JEF),
-            record_address(&PROGRAM, &ADA),
-            page_address(&PROGRAM, &ADA),
-        ];
-        for (index, account) in all.iter().enumerate() {
-            assert!(!all[index + 1..].contains(account));
-        }
-        assert_ne!(record_address(&PROGRAM, &JEF), record_address(&ALICE, &JEF));
-    }
-
-    /// The vectors in SPEC.md: other implementations must produce the same bytes.
-    #[test]
-    fn addresses_and_instructions_match_the_specification() {
-        let id: NameId = core::array::from_fn(|index| index as u8);
-        assert_eq!(record_address(&PROGRAM, &id).to_string(), RECORD_VECTOR);
-        assert_eq!(page_address(&PROGRAM, &id).to_string(), PAGE_VECTOR);
-
-        let hex = |instruction: &Instruction| -> String {
-            borsh::to_vec(instruction)
-                .expect("the instruction serializes")
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect()
-        };
-        let id_hex: String = id.iter().map(|byte| format!("{byte:02x}")).collect();
-        assert_eq!(
-            hex(&Instruction::Register {
-                id,
-                sealed: vec![0xEE, 0xFF],
-                term: 1,
-                fee: 100_000,
-                treasury: None,
-                now: 1_700_000_000_000,
-                secret: [0x5A; 32],
-                deposit: false,
-                length: LengthProof::Membership(shortlist::Membership { index: 7, tier: TIER_THREE, path: Vec::new() }),
-            }),
-            format!(
-                "00{id_hex}02000000eeff01a0860100000000000000000000000000000068e5cf8b010000{}00000700000003{}",
-                "5a".repeat(32),
-                "00".repeat(4)
-            )
-        );
-        assert_eq!(
-            hex(&Instruction::Commit {
-                commitment: [0xC0; 32],
-                now: 1_700_000_000_000,
-            }),
-            format!("08{}0068e5cf8b010000", "c0".repeat(32))
-        );
-        assert_eq!(
-            hex(&Instruction::Renew {
-                id,
-                term: 2,
-                fee: 0,
-                treasury: None,
-                now: 1_700_000_000_000,
-            }),
-            format!("01{id_hex}02{}0068e5cf8b010000", "00".repeat(17))
-        );
-        assert_eq!(
-            hex(&Instruction::Configure {
-                admin: ALICE,
-                treasury: BOB,
-                prices: [1, 2, 3],
-                mode: MODE_FEE,
-                deposits: [0, 0],
-                claims_root: [0; 32],
-                claims_until: 0,
-                claims_program: PROGRAM,
-            }),
-            format!(
-                "07{}{}01{z}02{z}03{z}00{}",
-                "01".repeat(32),
-                "02".repeat(32),
-                format!("{}{}", "00".repeat(72), "07".repeat(32)),
-                z = "00".repeat(15)
-            )
-        );
-        assert_eq!(
-            hex(&Instruction::SetRecord { id, sealed: vec![0xEE] }),
-            format!("02{id_hex}01000000ee")
-        );
-        assert_eq!(
-            hex(&Instruction::SetPage { id, sealed: Vec::new() }),
-            format!("03{id_hex}00000000")
-        );
-        assert_eq!(
-            hex(&Instruction::Transfer { id, new_owner: [0x02; 32] }),
-            format!("04{id_hex}{}", "02".repeat(32))
-        );
-        assert_eq!(hex(&Instruction::Release { id, refund: 0 }), format!("05{id_hex}{}", "00".repeat(16)));
-        assert_eq!(
-            hex(&Instruction::SetPrimary { name: "jef".into() }),
-            "06030000006a6566"
-        );
-    }
-
-    const RECORD_VECTOR: &str = "7bwwvMLtxqqNYiXsd5bYaq8e31E1odYf6jAK5z7tmUdd";
-    const PAGE_VECTOR: &str = "8M4vmdxCXL4eS8QXiHSdbeUUPt5Vbx1UVjLcv2cPk9Y5";
-
-    #[test]
-    fn events_carry_the_identifier_and_never_a_name() {
-        let events = run_plan_events(
-            on_registration(&JEF, ALICE),
-            register(JEF, Vec::new()),
-        );
-        assert_eq!(events.len(), 1);
-        let registered = &events[0];
-        assert_eq!(registered.selector, event_selector(Registered::SELECTOR_NAME));
-        assert_eq!(
-            borsh::from_slice::<Registered>(&registered.data).expect("decodes"),
-            Registered {
-                id: JEF,
-                expires: NOW + TERM_LENGTHS_MS[1],
-            }
-        );
-
-        let events = run_plan_events(
-            on_record_and_page(&JEF, ALICE),
-            Instruction::Transfer {
-                id: JEF,
-                new_owner: owner_tag(&JEF, &BOB),
-            },
-        );
-        assert_eq!(events[0].selector, event_selector(Transferred::SELECTOR_NAME));
-
-        let events = run_plan_events(on_record_and_page(&JEF, ALICE), Instruction::Release { id: JEF, refund: 0 });
-        assert_eq!(events[0].selector, event_selector(Released::SELECTOR_NAME));
-
-        // Changing a profile or a page says nothing at all.
-        assert!(run_plan_events(
-            on_record(&JEF, ALICE),
-            Instruction::SetRecord { id: JEF, sealed: vec![1] },
-        )
-        .is_empty());
-    }
-
-    #[test]
-    fn no_effect_or_event_names_a_holder() {
-        // What a private transaction publishes is its effects on public
-        // accounts and its events: neither may carry the holder's account.
-        let holder = ALICE.into_value();
-        let carries_holder = |bytes: &[u8]| bytes.windows(32).any(|window| window == holder);
-        let instructions = [
-            (on_registration(&JEF, ALICE), register(JEF, vec![9])),
-            (on_record(&JEF, ALICE), Instruction::SetRecord { id: JEF, sealed: vec![9] }),
-            (on_record_and_page(&JEF, ALICE), Instruction::SetPage { id: JEF, sealed: vec![9] }),
-            (
-                on_record_and_page(&JEF, ALICE),
-                Instruction::Transfer { id: JEF, new_owner: owner_tag(&JEF, &BOB) },
-            ),
-            (on_record_and_page(&JEF, ALICE), Instruction::Release { id: JEF, refund: 0 }),
-        ];
-        for (accounts, instruction) in instructions {
-            let output = plan(&input(accounts, &instruction), instruction);
-            let output = output.output();
-            for effect in &output.effects {
-                assert!(!carries_holder(&effect.data), "an effect carries the holder");
-            }
-            for event in &output.events {
-                assert!(!carries_holder(&event.data), "an event carries the holder");
-            }
-        }
-        // The same holder gets an unrelated tag for each name.
-        assert_ne!(owner_tag(&JEF, &ALICE), owner_tag(&ADA, &ALICE));
-    }
-
-    #[test]
-    fn a_name_past_its_grace_period_can_be_registered_by_anyone() {
-        let mut chain = Chain::default();
-        chain.register(&JEF, ALICE, b"alice's profile");
-        chain.run(
-            on_record_and_page(&JEF, ALICE),
-            Instruction::SetPage {
-                id: JEF,
-                sealed: b"alice's page".to_vec(),
-            },
-        );
-        let later = NOW + YEAR + GRACE_MS;
-        chain.run(
-            on_registration(&JEF, BOB),
-            register_at(JEF, b"bob's profile".to_vec(), 0, 0, later),
-        );
-        assert_eq!(
-            chain.record(&JEF),
-            Some(NameRecord {
-                version: 6,
-                owner: owner_tag(&JEF, &BOB),
-                expires: later + MONTH,
-                sealed: b"bob's profile".to_vec(),
-                claimed: false,
-                deed: None,
-            })
-        );
-        assert_eq!(chain.page(&JEF), None);
-    }
-
-    #[test]
-    #[should_panic(expected = "name is already registered")]
-    fn a_name_in_its_grace_period_cannot_be_registered() {
-        let mut chain = Chain::default();
-        chain.register(&JEF, ALICE, b"");
-        chain.run(
-            on_registration(&JEF, BOB),
-            register_at(JEF, Vec::new(), 1, 0, NOW + YEAR + GRACE_MS - 1),
-        );
-    }
-
-    #[test]
-    fn a_renewal_extends_from_the_later_of_the_expiry_and_now() {
-        let mut chain = Chain::default();
-        chain.register(&JEF, ALICE, b"profile");
-        chain.renew(&JEF, ALICE, NOW + 1);
-        let record = chain.record(&JEF).expect("registered");
-        assert_eq!(record.expires, NOW + YEAR + MONTH);
-        assert_eq!(record.sealed, b"profile");
-
-        // In grace, and paid for by someone else: the name stays its owner's.
-        let late = record.expires + GRACE_MS - 1;
-        chain.renew(&JEF, BOB, late);
-        let record = chain.record(&JEF).expect("registered");
-        assert_eq!((record.owner, record.expires), (owner_tag(&JEF, &ALICE), late + MONTH));
-    }
-
-    #[test]
-    #[should_panic(expected = "name has lapsed")]
-    fn a_name_past_its_grace_period_cannot_be_renewed() {
-        let mut chain = Chain::default();
-        chain.register(&JEF, ALICE, b"");
-        chain.renew(&JEF, ALICE, NOW + YEAR + GRACE_MS);
-    }
-
-    #[test]
-    #[should_panic(expected = "name is not registered")]
-    fn an_unregistered_name_cannot_be_renewed() {
-        Chain::default().renew(&JEF, ALICE, NOW);
-    }
-
-    #[test]
-    #[should_panic(expected = "term must be 0, 1 or 2")]
-    fn an_unknown_term_is_refused() {
-        Chain::default().run(
-            on_registration(&JEF, ALICE),
-            register_at(JEF, Vec::new(), 3, 0, NOW),
-        );
-    }
-
-    #[test]
-    #[should_panic(expected = "the fee is not the price of this term")]
-    fn an_unconfigured_registry_takes_no_fee() {
-        Chain::default().run(
-            paying(on_registration(&JEF, ALICE), BOB),
-            register_at(JEF, Vec::new(), 1, 5, NOW),
-        );
-    }
-
-    #[test]
-    fn a_configured_registry_charges_the_price_of_the_term() {
-        let mut chain = Chain::default();
-        chain.configure(ALICE, ALICE, PRICES);
-        chain.run(
-            paying(on_registration(&JEF, ALICE), BOB),
-            register_at(JEF, Vec::new(), 1, PRICES[1], NOW),
-        );
-        chain.run(
-            paying(on_renewal(&JEF, CAROL), BOB),
-            Instruction::Renew {
-                id: JEF,
-                term: 2,
-                fee: PRICES[2],
-                treasury: None,
-                now: NOW,
-            },
-        );
-        let record = chain.record(&JEF).expect("registered");
-        assert_eq!((record.owner, record.expires), (owner_tag(&JEF, &ALICE), NOW + YEAR + 5 * YEAR));
-    }
-
-    #[test]
-    #[should_panic(expected = "the fee is not the price of this term")]
-    fn a_wrong_fee_is_refused() {
-        let mut chain = Chain::default();
-        chain.configure(ALICE, ALICE, PRICES);
-        chain.run(
-            paying(on_registration(&JEF, ALICE), BOB),
-            register_at(JEF, Vec::new(), 1, PRICES[0], NOW),
-        );
-    }
-
-    #[test]
-    #[should_panic(expected = "the fee is not the price of this term")]
-    fn a_configured_registry_is_not_free() {
-        let mut chain = Chain::default();
-        chain.configure(ALICE, ALICE, PRICES);
-        chain.register(&JEF, ALICE, b"");
-    }
-
-    #[test]
-    #[should_panic(expected = "the treasury account is not the registry's treasury")]
-    fn a_fee_paid_to_another_account_is_refused() {
-        let mut chain = Chain::default();
-        chain.configure(ALICE, ALICE, PRICES);
-        chain.run(
-            paying(on_registration(&JEF, ALICE), CAROL),
-            register_at(JEF, Vec::new(), 1, PRICES[1], NOW),
-        );
-    }
-
-    #[test]
-    fn the_treasury_pays_nothing() {
-        let mut chain = Chain::default();
-        chain.configure(ALICE, ALICE, PRICES);
-        chain.register(&JEF, BOB, b"");
-        assert_eq!(chain.record(&JEF).expect("registered").owner, owner_tag(&JEF, &BOB));
-    }
-
-    #[test]
-    #[should_panic(expected = "the fee is not the price of this term")]
-    fn the_treasury_cannot_pay_itself_a_fee() {
-        let mut chain = Chain::default();
-        chain.configure(ALICE, ALICE, PRICES);
-        chain.run(
-            paying(on_registration(&JEF, BOB), BOB),
-            register_at(JEF, Vec::new(), 1, PRICES[1], NOW),
-        );
-    }
-
-    #[test]
-    #[should_panic(expected = "the first settings must be signed by the program's own account")]
-    fn nobody_but_the_deployer_configures_a_fresh_registry() {
-        Chain::default().run(
-            vec![meta(settings_address(&PROGRAM), false), meta(CAROL, true)],
-            Instruction::Configure {
-                admin: CAROL,
-                treasury: CAROL,
-                prices: PRICES,
-                mode: MODE_FEE,
-                deposits: [0, 0],
-                claims_root: [0; 32],
-                claims_until: 0,
-                claims_program: PROGRAM,
-            },
-        );
-    }
-
-    #[test]
-    fn a_name_is_claimed_by_commit_then_reveal() {
-        let mut chain = Chain::default();
-        chain.commit(&JEF, ALICE, NOW - MIN_COMMIT_AGE_MS);
-        chain.reveal(&JEF, ALICE, NOW);
-        assert_eq!(chain.record(&JEF).map(|r| r.owner), Some(owner_tag(&JEF, &ALICE)));
-        assert!(chain.data(&committed(&JEF, ALICE)).is_empty(), "revealing uses the commitment up");
-    }
-
-    #[test]
-    #[should_panic(expected = "the commitment is too recent")]
-    fn a_reveal_waits_for_its_commitment_to_age() {
-        let mut chain = Chain::default();
-        chain.commit(&JEF, ALICE, NOW);
-        chain.reveal(&JEF, ALICE, NOW + MIN_COMMIT_AGE_MS - 1);
-    }
-
-    #[test]
-    #[should_panic(expected = "the commitment has expired")]
-    fn an_old_commitment_cannot_be_revealed() {
-        let mut chain = Chain::default();
-        chain.commit(&JEF, ALICE, NOW);
-        chain.reveal(&JEF, ALICE, NOW + MAX_COMMIT_AGE_MS);
-    }
-
-    #[test]
-    #[should_panic(expected = "no commitment to reveal")]
-    fn a_reveal_without_a_commitment_is_refused() {
-        Chain::default().reveal(&JEF, ALICE, NOW);
-    }
-
-    /// A front-runner who sees Alice's reveal pending knows `id` and `secret`, but
-    /// the commitment is bound to Alice, so it can't claim the name with it.
-    #[test]
-    #[should_panic(expected = "no commitment to reveal")]
-    fn a_seen_reveal_cannot_be_replayed_for_another_account() {
-        let mut chain = Chain::default();
-        chain.commit(&JEF, ALICE, NOW - MIN_COMMIT_AGE_MS);
-        chain.run_exactly(on_registration(&JEF, BOB), register_at(JEF, Vec::new(), 1, 0, NOW));
-    }
-
-    #[test]
-    #[should_panic(expected = "this commitment was already made")]
-    fn a_live_commitment_cannot_be_reset() {
-        let mut chain = Chain::default();
-        chain.commit(&JEF, ALICE, NOW - MIN_COMMIT_AGE_MS);
-        chain.commit(&JEF, ALICE, NOW);
-    }
-
-    #[test]
-    fn commit_and_reveal_are_valid_only_near_their_claimed_time() {
-        let promised = commitment(&JEF, &owner_tag(&JEF, &ALICE), &SECRET);
-        for instruction in [
-            Instruction::Commit { commitment: promised, now: NOW },
-            register_at(JEF, Vec::new(), 1, 0, NOW),
-        ] {
-            let accounts = match &instruction {
-                Instruction::Commit { .. } => {
-                    vec![meta(commitment_address(&PROGRAM, &promised), false), meta(CAROL, true)]
-                }
-                _ => on_registration(&JEF, ALICE),
-            };
-            let window = plan(&input(accounts, &instruction), instruction).output().timestamp_validity_window;
-            assert_eq!((window.start(), window.end()), (Some(NOW), Some(NOW + TIME_WINDOW_MS)));
-        }
-    }
-
-    #[test]
-    fn the_deployer_configures_a_fresh_registry_and_then_only_its_admin() {
-        let mut chain = Chain::default();
-        assert_eq!(chain.settings(), None);
-        chain.configure(CAROL, ALICE, PRICES);
-        chain.configure(ALICE, ALICE, [1, 2, 3]);
-        assert_eq!(
-            chain.settings(),
-            Some(Settings {
-                version: VERSION,
-                admin: ALICE,
-                treasury: BOB,
-                prices: [1, 2, 3],
-                mode: MODE_FEE,
-                deposits: [0, 0],
-                claims_root: [0; 32],
-                claims_until: 0,
-                claims_program: PROGRAM,
-            })
-        );
-    }
-
-    #[test]
-    #[should_panic(expected = "signer is not the registry's admin")]
-    fn someone_else_cannot_configure_a_configured_registry() {
-        let mut chain = Chain::default();
-        chain.configure(CAROL, ALICE, PRICES);
-        chain.configure(CAROL, CAROL, PRICES);
-    }
-
-    #[test]
-    #[should_panic(expected = "the signer's account must sign")]
-    fn configuring_needs_a_signature() {
-        Chain::default().run(
-            vec![meta(settings_address(&PROGRAM), false), meta(ALICE, false)],
-            Instruction::Configure {
-                admin: ALICE,
-                treasury: BOB,
-                prices: PRICES,
-                mode: MODE_FEE,
-                deposits: [0, 0],
-                claims_root: [0; 32],
-                claims_until: 0,
-                claims_program: PROGRAM,
-            },
-        );
-    }
-
-    #[test]
-    fn a_fee_is_one_native_transfer_from_the_payer_to_the_treasury() {
-        let instruction = register_at(JEF, Vec::new(), 1, PRICES[1], NOW);
-        let planned = plan(
-            &input(paying(on_registration(&JEF, ALICE), BOB), &instruction),
-            instruction,
-        );
-        let output = planned.output();
-        let [call] = output.chained_calls.as_slice() else {
-            panic!("expected one transfer");
-        };
-        assert!(call.to == Actor::native_balance(ALICE));
-        assert_eq!(
-            call.message,
-            borsh::to_vec(&native_token::Message::Transfer { to: BOB, amount: PRICES[1] })
-                .expect("the transfer serializes")
-        );
-        let window = output.timestamp_validity_window;
-        assert!(window.is_valid_for(NOW) && !window.is_valid_for(NOW - 1));
-
-        let instruction = register(JEF, Vec::new());
-        let planned = plan(&input(on_registration(&JEF, ALICE), &instruction), instruction);
-        assert!(planned.output().chained_calls.is_empty());
-    }
-
-    const DEPOSITS: [u128; 2] = [100_000_000, 2_000_000_000];
-
-    impl Chain {
-        /// A registry in deposit mode, administered by `admin`.
-        fn configure_deposits(&mut self, admin: AccountId) {
-            self.run(
-                vec![meta(settings_address(&PROGRAM), false), meta(PROGRAM, true)],
-                Instruction::Configure {
-                    admin,
-                    treasury: BOB,
-                    prices: PRICES,
-                    mode: MODE_DEPOSIT,
-                    deposits: DEPOSITS,
-                    claims_root: [0; 32],
-                    claims_until: 0,
-                    claims_program: PROGRAM,
-                },
-            );
-        }
-
-        /// A deposit-mode registration of `id` for `holder`, paying `deposit`.
-        fn register_with_deposit(&mut self, id: &NameId, holder: AccountId, deposit: u128, now: u64) {
-            let mut accounts = on_registration(id, holder);
-            if deposit > 0 {
-                accounts.push(AccountMeta::native_balance(deposit_address(&PROGRAM, id), false));
-            }
-            self.run(accounts, deposit_registration(*id, deposit, now));
-        }
-    }
-
-    fn deposit_registration(id: NameId, deposit: u128, now: u64) -> Instruction {
-        Instruction::Register {
-            id,
-            sealed: Vec::new(),
-            term: 0,
-            fee: deposit,
-            treasury: None,
-            now,
-            secret: SECRET,
-            deposit: true,
-            length: length_of(&id),
-        }
-    }
-
-    /// The `[record, page, owner]` accounts of a release, with the owner's native
-    /// actor, and the deposit account when something is refunded.
-    fn on_release(id: &NameId, owner: AccountId, refund: u128) -> Vec<AccountMeta> {
-        let mut accounts = vec![
-            meta(record_address(&PROGRAM, id), false),
-            meta(page_address(&PROGRAM, id), false),
-            AccountMeta::native_balance(owner, true),
-        ];
-        if refund > 0 {
-            accounts.push(AccountMeta::native_balance(deposit_address(&PROGRAM, id), false));
-        }
-        accounts
-    }
-
-    fn only_call(accounts: Vec<AccountMeta>, instruction: Instruction) -> SyncMessage {
-        let planned = plan(&input(accounts, &instruction), instruction);
-        let [call] = planned.output().chained_calls.as_slice() else {
-            panic!("expected one chained call");
-        };
-        call.clone()
-    }
-
-    #[test]
-    fn a_deposit_moves_from_the_payer_into_the_names_deposit_account() {
-        let mut accounts = on_registration(&JEF, ALICE);
-        accounts.push(AccountMeta::native_balance(deposit_address(&PROGRAM, &JEF), false));
-        let call = only_call(accounts, deposit_registration(JEF, DEPOSITS[0], NOW));
-        assert!(call.to == Actor::native_balance(ALICE));
-        let to = deposit_address(&PROGRAM, &JEF);
-        assert_eq!(
-            call.message,
-            borsh::to_vec(&native_token::Message::Transfer { to, amount: DEPOSITS[0] }).expect("serializes")
-        );
-        assert!(call.pda_seeds.is_empty(), "the payer's own signature authorizes a deposit");
-    }
-
-    #[test]
-    fn a_name_held_by_a_deposit_never_lapses() {
-        let mut chain = Chain::default();
-        chain.configure_deposits(CAROL);
-        chain.register_with_deposit(&JEF, ALICE, DEPOSITS[0], NOW);
-        let record = chain.record(&JEF).expect("registered");
-        assert_eq!(record.expires, u64::MAX);
-        assert_eq!(record.owner, owner_tag(&JEF, &ALICE));
-        assert_eq!(record.version, 6, "a record without a deed keeps the version 6 layout");
-    }
-
-    #[test]
-    #[should_panic(expected = "name is already registered")]
-    fn nobody_takes_a_deposit_held_name_even_decades_later() {
-        let mut chain = Chain::default();
-        chain.configure_deposits(CAROL);
-        chain.register_with_deposit(&JEF, ALICE, DEPOSITS[0], NOW);
-        chain.register_with_deposit(&JEF, BOB, DEPOSITS[0], NOW + 50 * YEAR);
-    }
-
-    #[test]
-    #[should_panic(expected = "the deposit is not this name's deposit")]
-    fn a_short_deposit_is_refused() {
-        let mut chain = Chain::default();
-        chain.configure_deposits(CAROL);
-        chain.register_with_deposit(&JEF, ALICE, DEPOSITS[0] - 1, NOW);
-    }
-
-    #[test]
-    #[should_panic(expected = "the deposit is not this name's deposit")]
-    fn no_deposit_is_refused_in_deposit_mode() {
-        let mut chain = Chain::default();
-        chain.configure_deposits(CAROL);
-        chain.register_with_deposit(&JEF, ALICE, 0, NOW);
-    }
-
-    #[test]
-    #[should_panic(expected = "the registry takes deposits")]
-    fn a_fee_registration_is_refused_in_deposit_mode() {
-        let mut chain = Chain::default();
-        chain.configure_deposits(CAROL);
-        chain.run(paying(on_registration(&JEF, ALICE), BOB), register_at(JEF, Vec::new(), 1, PRICES[1], NOW));
-    }
-
-    #[test]
-    #[should_panic(expected = "the registry charges fees, not deposits")]
-    fn a_deposit_registration_is_refused_in_fee_mode() {
-        let mut chain = Chain::default();
-        chain.configure(PROGRAM, ALICE, PRICES);
-        chain.register_with_deposit(&JEF, ALICE, DEPOSITS[0], NOW);
-    }
-
-    #[test]
-    #[should_panic(expected = "the registry takes deposits")]
-    fn names_do_not_renew_in_deposit_mode() {
-        let mut chain = Chain::default();
-        chain.configure_deposits(CAROL);
-        chain.register_with_deposit(&JEF, ALICE, DEPOSITS[0], NOW);
-        chain.run(
-            paying(on_renewal(&JEF, ALICE), BOB),
-            Instruction::Renew { id: JEF, term: 1, fee: PRICES[1], treasury: None, now: NOW },
-        );
-    }
-
-    #[test]
-    #[should_panic(expected = "a name held by a deposit does not lapse or renew")]
-    fn a_deposit_name_cannot_be_renewed_even_after_a_switch_to_fees() {
-        let mut chain = Chain::default();
-        chain.configure_deposits(CAROL);
-        chain.register_with_deposit(&JEF, ALICE, DEPOSITS[0], NOW);
-        chain.configure(CAROL, CAROL, PRICES);
-        chain.run(
-            paying(on_renewal(&JEF, ALICE), BOB),
-            Instruction::Renew { id: JEF, term: 1, fee: PRICES[1], treasury: None, now: NOW },
-        );
-    }
-
-    #[test]
-    fn a_release_refunds_the_deposit_to_the_holder_from_the_names_account() {
-        let call = only_call(
-            on_release(&JEF, ALICE, DEPOSITS[0]),
-            Instruction::Release { id: JEF, refund: DEPOSITS[0] },
-        );
-        assert!(call.to == Actor::native_balance(deposit_address(&PROGRAM, &JEF)));
-        assert_eq!(
-            call.message,
-            borsh::to_vec(&native_token::Message::Transfer { to: ALICE, amount: DEPOSITS[0] }).expect("serializes")
-        );
-        // Only the registry can sign for the deposit account.
-        assert!(call.pda_seeds.iter().eq([&seed(DEPOSIT_SEED_DOMAIN, &JEF)]));
-    }
-
-    #[test]
-    #[should_panic(expected = "signer does not own this name")]
-    fn only_the_holder_collects_the_deposit() {
-        let mut chain = Chain::default();
-        chain.configure_deposits(CAROL);
-        chain.register_with_deposit(&JEF, ALICE, DEPOSITS[0], NOW);
-        chain.run(on_release(&JEF, BOB, DEPOSITS[0]), Instruction::Release { id: JEF, refund: DEPOSITS[0] });
-    }
-
-    #[test]
-    fn a_transferred_name_keeps_its_deposit_for_the_new_holder() {
-        let mut chain = Chain::default();
-        chain.configure_deposits(CAROL);
-        chain.register_with_deposit(&JEF, ALICE, DEPOSITS[0], NOW);
-        chain.run(
-            on_record_and_page(&JEF, ALICE),
-            Instruction::Transfer { id: JEF, new_owner: owner_tag(&JEF, &BOB) },
-        );
-        // The new holder releases it and is refunded; the old one no longer can.
-        chain.run(on_release(&JEF, BOB, DEPOSITS[0]), Instruction::Release { id: JEF, refund: DEPOSITS[0] });
-        assert!(chain.record(&JEF).is_none());
-    }
-
-    #[test]
-    fn a_released_deposit_name_can_be_registered_again() {
-        let mut chain = Chain::default();
-        chain.configure_deposits(CAROL);
-        chain.register_with_deposit(&JEF, ALICE, DEPOSITS[0], NOW);
-        chain.run(on_release(&JEF, ALICE, DEPOSITS[0]), Instruction::Release { id: JEF, refund: DEPOSITS[0] });
-        chain.register_with_deposit(&JEF, BOB, DEPOSITS[0], NOW + MONTH);
-        assert_eq!(chain.record(&JEF).expect("registered").owner, owner_tag(&JEF, &BOB));
-    }
-
-    #[test]
-    fn the_admin_switches_modes_and_changes_deposits() {
-        let mut chain = Chain::default();
-        chain.configure_deposits(CAROL);
-        chain.run(
-            vec![meta(settings_address(&PROGRAM), false), meta(CAROL, true)],
-            Instruction::Configure {
-                admin: CAROL,
-                treasury: BOB,
-                prices: PRICES,
-                mode: MODE_DEPOSIT,
-                deposits: [5, 50],
-                claims_root: [0; 32],
-                claims_until: 0,
-                claims_program: PROGRAM,
-            },
-        );
-        assert_eq!(chain.settings().expect("configured").deposits, [5, 50]);
-        chain.register_with_deposit(&JEF, ALICE, 5, NOW);
-    }
-
-    #[test]
-    #[should_panic(expected = "mode must be fee (0) or deposit (1)")]
-    fn an_unknown_mode_is_refused() {
-        let mut chain = Chain::default();
-        chain.run(
-            vec![meta(settings_address(&PROGRAM), false), meta(PROGRAM, true)],
-            Instruction::Configure { admin: CAROL, treasury: BOB, prices: PRICES, mode: 2, deposits: DEPOSITS, claims_root: [0; 32], claims_until: 0, claims_program: PROGRAM },
-        );
-    }
-
-    fn deposit_registration_with(id: NameId, deposit: u128, length: LengthProof) -> Instruction {
-        Instruction::Register {
-            id,
-            sealed: Vec::new(),
-            term: 0,
-            fee: deposit,
-            treasury: None,
-            now: NOW,
-            secret: SECRET,
-            deposit: true,
-            length,
-        }
-    }
-
-    fn with_deposit_account(id: &NameId, holder: AccountId) -> Vec<AccountMeta> {
-        let mut accounts = on_registration(id, holder);
-        accounts.push(AccountMeta::native_balance(deposit_address(&PROGRAM, id), false));
-        accounts
-    }
-
-    #[test]
-    fn a_three_character_name_takes_the_higher_deposit() {
-        let mut chain = Chain::default();
-        chain.configure_deposits(CAROL);
-        chain.register_with_deposit(&THREE_NAME, ALICE, DEPOSITS[1], NOW);
-        assert!(chain.record(&THREE_NAME).is_some());
-    }
-
-    #[test]
-    #[should_panic(expected = "the deposit is not this name's deposit")]
-    fn a_three_character_name_is_refused_at_the_normal_deposit() {
-        let mut chain = Chain::default();
-        chain.configure_deposits(CAROL);
-        chain.register_with_deposit(&THREE_NAME, ALICE, DEPOSITS[0], NOW);
-    }
-
-    #[test]
-    #[should_panic(expected = "the length proof does not hold")]
-    fn a_short_name_cannot_pass_as_a_normal_one() {
-        // A non-membership proof built around the short name's neighbours.
-        let around_ada = length_of(&ADA);
-        let mut chain = Chain::default();
-        chain.configure_deposits(CAROL);
-        chain.run(with_deposit_account(&THREE_NAME, ALICE), deposit_registration_with(THREE_NAME, DEPOSITS[0], around_ada));
-    }
-
-    #[test]
-    #[should_panic(expected = "the length proof does not hold")]
-    fn a_short_name_cannot_borrow_another_short_names_proof() {
-        let mut chain = Chain::default();
-        chain.configure_deposits(CAROL);
-        chain.run(
-            with_deposit_account(&LOCKED_NAME, ALICE),
-            deposit_registration_with(LOCKED_NAME, DEPOSITS[1], length_of(&THREE_NAME)),
-        );
-    }
-
-    #[test]
-    #[should_panic(expected = "only the registry's admin may register it")]
-    fn a_locked_name_is_refused_to_everyone_but_the_admin() {
-        let mut chain = Chain::default();
-        chain.configure_deposits(CAROL);
-        chain.register_with_deposit(&LOCKED_NAME, ALICE, DEPOSITS[0], NOW);
-    }
-
-    #[test]
-    fn the_admin_releases_a_locked_name_by_registering_and_transferring_it() {
-        let mut chain = Chain::default();
-        chain.configure_deposits(CAROL);
-        chain.register_with_deposit(&LOCKED_NAME, CAROL, 0, NOW);
-        chain.run(
-            on_record_and_page(&LOCKED_NAME, CAROL),
-            Instruction::Transfer { id: LOCKED_NAME, new_owner: owner_tag(&LOCKED_NAME, &ALICE) },
-        );
-        assert_eq!(chain.record(&LOCKED_NAME).expect("held").owner, owner_tag(&LOCKED_NAME, &ALICE));
-    }
-
-    #[test]
-    #[should_panic(expected = "only the registry's admin may register it")]
-    fn locked_names_are_locked_in_fee_mode_too() {
-        let mut chain = Chain::default();
-        chain.configure(PROGRAM, CAROL, PRICES);
-        chain.run(on_registration(&LOCKED_NAME_2, ALICE), register_at(LOCKED_NAME_2, Vec::new(), 1, 0, NOW));
-    }
-
-    #[test]
-    #[should_panic(expected = "only the registry's admin may register it")]
-    fn an_unconfigured_registry_locks_short_names() {
-        let mut chain = Chain::default();
-        chain.run(on_registration(&LOCKED_NAME, ALICE), register_at(LOCKED_NAME, Vec::new(), 1, 0, NOW));
-    }
-
-    #[test]
-    fn the_admin_places_a_name_without_a_deposit() {
-        let mut chain = Chain::default();
-        chain.configure_deposits(CAROL);
-        chain.register_with_deposit(&THREE_NAME, CAROL, 0, NOW);
-        chain.run(
-            on_record_and_page(&THREE_NAME, CAROL),
-            Instruction::Transfer { id: THREE_NAME, new_owner: owner_tag(&THREE_NAME, &ALICE) },
-        );
-        assert_eq!(chain.record(&THREE_NAME).expect("held").owner, owner_tag(&THREE_NAME, &ALICE));
-    }
-
-    #[test]
-    #[should_panic(expected = "the deposit is not this name's deposit")]
-    fn only_the_admin_skips_the_deposit() {
-        let mut chain = Chain::default();
-        chain.configure_deposits(CAROL);
-        chain.register_with_deposit(&THREE_NAME, ALICE, 0, NOW);
-    }
-
-    const OLD_PROGRAM: AccountId = AccountId::new([8; 32]);
-
-    fn claims(holders: &[(NameId, AccountId)]) -> Vec<[u8; 32]> {
-        holders
-            .iter()
-            .map(|(id, holder)| claim_leaf(&record_address(&OLD_PROGRAM, id), &owner_tag(id, holder)))
-            .collect()
-    }
-
-    impl Chain {
-        fn open_claims(&mut self, leaves: &[[u8; 32]], until: u64) {
-            self.run(
-                vec![meta(settings_address(&PROGRAM), false), meta(PROGRAM, true)],
-                Instruction::Configure {
-                    admin: CAROL,
-                    treasury: BOB,
-                    prices: [0; 3],
-                    mode: MODE_DEPOSIT,
-                    deposits: [DEPOSITS[0], DEPOSITS[1]],
-                    claims_root: claim_root(leaves),
-                    claims_until: until,
-                    claims_program: OLD_PROGRAM,
-                },
-            );
-        }
-
-        fn claim(&mut self, id: &NameId, holder: AccountId, leaves: &[[u8; 32]], index: usize, sealed: &[u8]) {
-            self.run(
-                vec![meta(holder, true)],
-                Instruction::Claim {
-                    id: *id,
-                    sealed: sealed.to_vec(),
-                    now: NOW,
-                    proof: claim_proof(leaves, index),
-                },
-            );
-        }
-    }
-
-    #[test]
-    fn claim_proofs_hold_for_every_list_size() {
-        for size in 1_u8..40 {
-            let leaves: Vec<[u8; 32]> = (0..size).map(|i| [i; 32]).collect();
-            let root = claim_root(&leaves);
-            for (index, leaf) in leaves.iter().enumerate() {
-                assert!(claim_holds(&root, *leaf, &claim_proof(&leaves, index)), "{size}/{index}");
-                assert!(!claim_holds(&root, [0xEE; 32], &claim_proof(&leaves, index)));
-            }
-        }
-    }
-
-    #[test]
-    fn a_holder_claims_their_name_for_free_and_for_good() {
-        let mut chain = Chain::default();
-        let leaves = claims(&[(JEF, ALICE), (ADA, BOB)]);
-        chain.open_claims(&leaves, NOW + YEAR);
-        chain.claim(&JEF, ALICE, &leaves, 0, b"sealed");
-        let record = chain.record(&JEF).expect("claimed");
-        assert_eq!(record.owner, owner_tag(&JEF, &ALICE));
-        assert_eq!(record.expires, u64::MAX);
-        assert_eq!(record.sealed, b"sealed");
-        assert!(record.claimed);
-    }
-
-    #[test]
-    fn a_claim_moves_no_money() {
-        let leaves = claims(&[(JEF, ALICE)]);
-        let instruction = Instruction::Claim { id: JEF, sealed: Vec::new(), now: NOW, proof: claim_proof(&leaves, 0) };
-        let planned = plan(&input(vec![meta(ALICE, true)], &instruction), instruction);
-        assert!(planned.output().chained_calls.is_empty());
-    }
-
-    #[test]
-    #[should_panic(expected = "this account did not hold this name")]
-    fn someone_else_cannot_use_a_holders_proof() {
-        let mut chain = Chain::default();
-        let leaves = claims(&[(JEF, ALICE), (ADA, BOB)]);
-        chain.open_claims(&leaves, NOW + YEAR);
-        chain.claim(&JEF, BOB, &leaves, 0, b"");
-    }
-
-    #[test]
-    #[should_panic(expected = "this name was already claimed")]
-    fn a_name_is_claimed_once_even_after_a_transfer() {
-        let mut chain = Chain::default();
-        let leaves = claims(&[(JEF, ALICE)]);
-        chain.open_claims(&leaves, NOW + YEAR);
-        chain.claim(&JEF, ALICE, &leaves, 0, b"");
-        chain.run(on_record_and_page(&JEF, ALICE), Instruction::Transfer { id: JEF, new_owner: owner_tag(&JEF, &BOB) });
-        chain.claim(&JEF, ALICE, &leaves, 0, b"");
-    }
-
-    #[test]
-    fn a_claim_outranks_a_registration_of_the_same_name() {
-        let mut chain = Chain::default();
-        let leaves = claims(&[(JEF, ALICE)]);
-        chain.open_claims(&leaves, NOW + YEAR);
-        chain.register_with_deposit(&JEF, BOB, DEPOSITS[0], NOW);
-        chain.claim(&JEF, ALICE, &leaves, 0, b"");
-        assert_eq!(chain.record(&JEF).expect("claimed").owner, owner_tag(&JEF, &ALICE));
-    }
-
-    #[test]
-    #[should_panic(expected = "name is already registered")]
-    fn a_claimed_name_cannot_be_registered_over() {
-        let mut chain = Chain::default();
-        let leaves = claims(&[(JEF, ALICE)]);
-        chain.open_claims(&leaves, NOW + YEAR);
-        chain.claim(&JEF, ALICE, &leaves, 0, b"");
-        chain.register_with_deposit(&JEF, BOB, DEPOSITS[0], NOW);
-    }
-
-    #[test]
-    #[should_panic(expected = "the claim period has ended")]
-    fn claims_stop_at_the_end_of_the_period() {
-        let mut chain = Chain::default();
-        let leaves = claims(&[(JEF, ALICE)]);
-        chain.open_claims(&leaves, NOW);
-        chain.claim(&JEF, ALICE, &leaves, 0, b"");
-    }
-
-    #[test]
-    #[should_panic(expected = "this registry takes no claims")]
-    fn a_registry_without_a_root_takes_no_claims() {
-        let mut chain = Chain::default();
-        chain.open_claims(&[], NOW + YEAR);
-        chain.claim(&JEF, ALICE, &[[0; 32]], 0, b"");
-    }
-
-    #[test]
-    #[should_panic(expected = "only this program may send an effect")]
-    fn outsiders_cannot_send_effects() {
-        let receive = ReceiveInput {
-            receiver: Actor::new(record_address(&PROGRAM, &JEF), PROGRAM),
-            from: None,
-            is_authorized: true,
-            pre_state: Default::default(),
-            message: Vec::new(),
-        };
-        let _ = handle(&receive, Message::Effect(Effect::Remove { signer: owner_tag(&JEF, &ALICE) }));
-    }
-
-    #[test]
-    fn another_programs_effect_is_refused_too() {
-        let receive = ReceiveInput {
-            receiver: Actor::new(record_address(&PROGRAM, &JEF), PROGRAM),
-            from: Some(Actor::new(ALICE, BOB)),
-            is_authorized: false,
-            pre_state: Default::default(),
-            message: Vec::new(),
-        };
-        assert!(!receive.from_own_program());
-    }
-
-    // ---- deeds -------------------------------------------------------------------------
-    //
-    // These check what the record's and the deed account's actors send, message by message.
-    // That the NFT program accepts them (the nested grant, the credit in the same
-    // transaction, a direct move refused) runs on the real engine in `tools/engine-test`.
-
-    const NFT: AccountId = deed::NFT_PROGRAM;
-
-    /// A message from the registry's own actor `from` to `to`, as the engine delivers it.
-    fn from_registry(to: AccountId, pre_state: Vec<u8>, is_authorized: bool) -> ReceiveInput {
-        ReceiveInput {
-            receiver: Actor::new(to, PROGRAM),
-            from: Some(Actor::new(ALICE, PROGRAM)),
-            is_authorized,
-            pre_state: pre_state.into(),
-            message: Vec::new().into(),
-        }
-    }
-
-    fn effect_at(to: AccountId, pre_state: Vec<u8>, effect: Effect) -> Response {
-        handle(&from_registry(to, pre_state, false), Message::Effect(effect))
-    }
-
-    fn deeded(owner: OwnerTag, nonce: [u8; 32]) -> (Vec<u8>, Deed) {
-        let deed = Deed { definition: deed_definition_address(&PROGRAM, &JEF, &nonce), nonce };
-        let record = NameRecord {
-            version: VERSION,
+        Effect::AuthorizeCreateSubname {
+            signer,
+            parent_id,
+            sub_id,
             owner,
-            expires: u64::MAX,
-            sealed: b"profile".to_vec(),
-            claimed: false,
-            deed: Some(deed),
-        };
-        (to_bytes(&record), deed)
-    }
-
-    fn nft_message(sent: &SyncMessage) -> deed::NftMessage {
-        assert_eq!(sent.to.program_account_id, NFT, "sent to the NFT program");
-        borsh::from_slice(&sent.message).expect("an NFT message")
-    }
-
-    fn registry_effect(sent: &SyncMessage) -> Effect {
-        assert_eq!(sent.to.program_account_id, PROGRAM, "sent to the registry");
-        match borsh::from_slice(&sent.message).expect("a registry message") {
-            Message::Effect(effect) => effect,
-            other => panic!("not an effect: {other:?}"),
+            revocable,
+            sealed,
+            now,
+        } => {
+            let parent = load_owned(pre_data, &signer);
+            assert!(now < parent.expires, "parent name has lapsed");
+            let kind = if revocable {
+                SubnameKind::Revocable {
+                    parent_generation: parent.generation,
+                }
+            } else {
+                SubnameKind::Permanent
+            };
+            Response::keep_state()
+                .send(self::effect(
+                    subname_record_address(program, &parent_id, &sub_id),
+                    program,
+                    Effect::WriteSubname {
+                        owner,
+                        kind,
+                        current_parent_generation: parent.generation,
+                        sealed,
+                    },
+                ))
+                .send(self::effect(
+                    subname_page_address(program, &parent_id, &sub_id),
+                    program,
+                    Effect::WritePage { sealed: Vec::new() },
+                ))
         }
-    }
-
-    fn seeds(seeds: &[PdaSeed]) -> std::collections::BTreeSet<PdaSeed> {
-        seeds.iter().copied().collect()
-    }
-
-    /// A real private account's id: the recipient a private holder gives.
-    fn private_account(byte: u8) -> AccountId {
-        let vpk = lee_core::encryption::shared_key_derivation::MlKem768EncapsulationKey::from_seed(&[byte; 32], &[byte; 32]);
-        AccountId::for_regular_private_account(&lee_core::NullifierPublicKey([byte; 32]), &vpk)
-    }
-
-    #[test]
-    fn deed_seeds_are_version_tagged_and_new_for_each_registration() {
-        let (one, two) = ([1; 32], [2; 32]);
-        let d1 = deed_definition_address(&PROGRAM, &JEF, &one);
-        assert_ne!(d1, deed_definition_address(&PROGRAM, &JEF, &two), "a new nonce is a new definition");
-        assert_ne!(d1, deed_definition_address(&PROGRAM, &ADA, &one), "another name is another definition");
-        let tag = owner_tag(&JEF, &ALICE);
-        assert_ne!(deed_holding_address(&PROGRAM, &d1, &tag), deed_holding_address(&PROGRAM, &d1, &owner_tag(&JEF, &BOB)));
-        assert_ne!(
-            deed_holding_address(&PROGRAM, &d1, &tag),
-            deed_holding_address(&PROGRAM, &deed_definition_address(&PROGRAM, &JEF, &two), &tag),
-            "the holding of a later registration is a new account too"
-        );
-        let mut expected = b"lns-deed/v1/definition/".to_vec();
-        expected.extend(JEF);
-        expected.extend(one);
-        assert_eq!(deed_definition_seed(&JEF, &one), PdaSeed::new(sha256(&expected)));
-        let mut expected = b"lns-deed/v1/holding/".to_vec();
-        expected.extend(d1.value());
-        expected.extend(tag);
-        assert_eq!(deed_holding_seed(&d1, &tag), PdaSeed::new(sha256(&expected)));
-    }
-
-    #[test]
-    fn a_registration_never_mints_a_deed() {
-        let effects = run_plan(on_registration(&JEF, ALICE), register(JEF, Vec::new()));
-        assert!(effects.iter().all(|(_, effect)| !matches!(effect, Effect::ClaimDeed { .. })));
-        let mut chain = Chain::default();
-        chain.register(&JEF, ALICE, b"x");
-        assert_eq!(chain.record(&JEF).expect("registered").deed, None);
-        assert_eq!(chain.data(&record_address(&PROGRAM, &JEF)).first(), Some(&6), "written as version 6");
-        let response = effect_at(
-            record_address(&PROGRAM, &JEF),
-            Vec::new(),
-            Effect::Register { owner: owner_tag(&JEF, &ALICE), now: NOW, expires: u64::MAX, sealed: Vec::new() },
-        );
-        assert!(response.sync_messages.is_empty(), "nothing else is sent");
-    }
-
-    #[test]
-    fn a_claim_mints_the_deed_through_the_deed_accounts_grant() {
-        let alice = owner_tag(&JEF, &ALICE);
-        let nonce = [4; 32];
-        let effects = run_plan(on_record(&JEF, ALICE), Instruction::ClaimDeed { id: JEF, nonce, length: length_of(&JEF) });
-        let [(record, Effect::ClaimDeed { signer, deed })] = effects.as_slice() else { panic!("one claim: {effects:?}") };
-        assert_eq!((*record, *signer), (record_address(&PROGRAM, &JEF), alice));
-        assert_eq!(deed.definition, deed_definition_address(&PROGRAM, &JEF, &nonce));
-        let mut chain = Chain::default();
-        chain.register(&JEF, ALICE, b"");
-        let held = chain.data(&record_address(&PROGRAM, &JEF)).to_vec();
-
-        // The record keeps the deed and asks the holder's deed account to create it.
-        let response = effect_at(*record, held, Effect::ClaimDeed { signer: alice, deed: *deed });
-        let stored = decode_record(response.post_state.as_ref().expect("written")).expect("a record");
-        assert_eq!(stored.deed, Some(Deed { definition: deed.definition, nonce }));
-        assert_eq!(response.post_state.as_ref().expect("written").first(), Some(&7), "a deeded record is version 7");
-        let [create] = response.sync_messages.as_slice() else { panic!("one message: {:?}", response.sync_messages) };
-        let holding = deed_holding_seed(&deed.definition, &alice);
-        assert_eq!(create.to, Actor::new(deed_holding_address(&PROGRAM, &deed.definition, &alice), PROGRAM));
-        assert_eq!(create.pda_seeds, seeds(&[holding]), "granted the deed account's seed");
-        let definition_seed = deed_definition_seed(&JEF, &nonce);
-        assert_eq!(registry_effect(create), Effect::CreateDeed { definition_seed: *definition_seed.as_bytes() });
-
-        // The deed account, authorized by that grant, has the definition create the deed with it as master.
-        let at = create.to.account_id;
-        let response = handle(&from_registry(at, Vec::new(), true), Message::Effect(registry_effect(create)));
-        assert_eq!(response.post_state, None, "the deed account's registry actor keeps no state");
-        let [new] = response.sync_messages.as_slice() else { panic!("one message") };
-        assert_eq!(new.to, Actor::new(deed.definition, NFT));
-        assert_eq!(new.pda_seeds, seeds(&[definition_seed]), "granted the definition's seed");
-        let deed::NftMessage::NewDefinition { name, printable_supply, metadata, master } = nft_message(new) else {
-            panic!("a new definition");
-        };
-        assert_eq!((name.as_str(), printable_supply, master), (deed::DEED_NAME, 1, at), "a 1-of-1 held by the deed account");
-        assert_eq!(metadata.standard, deed::MetadataStandard::Simple);
-        assert_eq!(metadata.uri, deed::DEED_URI);
-    }
-
-    #[test]
-    fn claiming_a_deed_is_free() {
-        let effects = run_plan(on_record(&JEF, ALICE), Instruction::ClaimDeed { id: JEF, nonce: [4; 32], length: length_of(&JEF) });
-        assert_eq!(effects.len(), 1, "only the record's claim");
-        let planned = plan(&input(on_record(&JEF, ALICE), &Instruction::ClaimDeed { id: JEF, nonce: [4; 32], length: length_of(&JEF) }), Instruction::ClaimDeed { id: JEF, nonce: [4; 32], length: length_of(&JEF) });
-        assert!(planned.output().chained_calls.is_empty(), "no native transfer: no deposit, no fee");
-    }
-
-    #[test]
-    #[should_panic(expected = "only the registry's own deed account creates a deed")]
-    fn a_deed_account_that_was_not_granted_creates_nothing() {
-        let _ = handle(
-            &from_registry(BOB, Vec::new(), false),
-            Message::Effect(Effect::CreateDeed { definition_seed: [1; 32] }),
-        );
-    }
-
-    #[test]
-    #[should_panic(expected = "only this program may send an effect")]
-    fn nobody_else_can_ask_for_a_deed() {
-        let receive = ReceiveInput {
-            receiver: Actor::new(BOB, PROGRAM),
-            from: Some(Actor::new(ALICE, CAROL)),
-            is_authorized: true,
-            pre_state: Default::default(),
-            message: Vec::new().into(),
-        };
-        let _ = handle(&receive, Message::Effect(Effect::CreateDeed { definition_seed: [1; 32] }));
-    }
-
-    #[test]
-    fn locked_reserved_and_short_names_get_no_deed_on_registration() {
-        for id in [LOCKED_NAME, THREE_NAME] {
-            let response = effect_at(
-                record_address(&PROGRAM, &id),
-                Vec::new(),
-                Effect::Register { owner: [1; 32], now: NOW, expires: u64::MAX, sealed: Vec::new() },
+        Effect::AuthorizeBuySubname {
+            parent_id,
+            sub_id,
+            owner,
+            sealed,
+            price,
+            payout,
+            now,
+        } => {
+            assert!(!pre_data.is_empty(), "parent name is not registered");
+            let parent: NameRecord =
+                borsh::from_slice(pre_data).expect("a record actor holds a valid record");
+            assert!(now < parent.expires, "parent name has lapsed");
+            let sale = parent
+                .subname_sale
+                .expect("subname sales are not enabled for this parent");
+            assert!(
+                price == sale.price,
+                "the payment does not match the parent's subname price"
             );
-            assert!(response.sync_messages.is_empty());
-            assert_eq!(decode_record(response.post_state.as_ref().expect("written")).expect("a record").deed, None);
+            if sale.price > 0 {
+                assert!(
+                    payout == Some(sale.payout),
+                    "the payout account is not the parent's payout account"
+                );
+            }
+            Response::keep_state()
+                .send(self::effect(
+                    subname_record_address(program, &parent_id, &sub_id),
+                    program,
+                    Effect::WriteSubname {
+                        owner,
+                        kind: SubnameKind::Permanent,
+                        current_parent_generation: parent.generation,
+                        sealed,
+                    },
+                ))
+                .send(self::effect(
+                    subname_page_address(program, &parent_id, &sub_id),
+                    program,
+                    Effect::WritePage { sealed: Vec::new() },
+                ))
         }
-    }
-
-    #[test]
-    fn a_transfer_moves_the_deed_with_the_name() {
-        let (alice, bob) = (owner_tag(&JEF, &ALICE), owner_tag(&JEF, &BOB));
-        let (record, deed) = deeded(alice, [1; 32]);
-        let response = effect_at(record_address(&PROGRAM, &JEF), record, Effect::Transfer { signer: alice, new_owner: bob });
-        let stored = decode_record(response.post_state.as_ref().expect("written")).expect("a record");
-        assert_eq!((stored.owner, stored.deed), (bob, Some(deed)), "same deed, new holder");
-        let [open, send] = response.sync_messages.as_slice() else { panic!("two messages") };
-        let (from, to) = (
-            deed_holding_address(&PROGRAM, &deed.definition, &alice),
-            deed_holding_address(&PROGRAM, &deed.definition, &bob),
-        );
-        assert_eq!(open.to, Actor::new(to, NFT));
-        assert_eq!(open.pda_seeds, seeds(&[deed_holding_seed(&deed.definition, &bob)]));
-        assert_eq!(nft_message(open), deed::NftMessage::InitializeHolding { definition: deed.definition });
-        assert_eq!(send.to, Actor::new(from, NFT));
-        assert_eq!(send.pda_seeds, seeds(&[deed_holding_seed(&deed.definition, &alice)]));
-        assert_eq!(nft_message(send), deed::NftMessage::Transfer { to });
-    }
-
-    #[test]
-    fn a_transfer_to_a_private_recipient_moves_the_deed_to_that_recipients_deed_account() {
-        let recipient = private_account(9);
-        let (alice, theirs) = (owner_tag(&JEF, &ALICE), owner_tag(&JEF, &recipient));
-        let (record, deed) = deeded(alice, [1; 32]);
-        // The instruction carries only the recipient's tag, as for anyone.
-        let effects = run_plan(on_record_and_page(&JEF, ALICE), Instruction::Transfer { id: JEF, new_owner: theirs });
-        assert!(effects.contains(&(record_address(&PROGRAM, &JEF), Effect::Transfer { signer: alice, new_owner: theirs })));
-        let response = effect_at(record_address(&PROGRAM, &JEF), record, Effect::Transfer { signer: alice, new_owner: theirs });
-        let to = deed_holding_address(&PROGRAM, &deed.definition, &theirs);
-        let [open, send] = response.sync_messages.as_slice() else { panic!("two messages") };
-        assert_eq!((open.to, send.to.account_id), (Actor::new(to, NFT), deed_holding_address(&PROGRAM, &deed.definition, &alice)));
-        assert_eq!(nft_message(send), deed::NftMessage::Transfer { to });
-        // The deed account names neither the private account nor its keys: only the tag.
-        assert_ne!(to, recipient);
-        // And the private holder can hand it on: a signer's tag is all the record checks.
-        let (record, _) = deeded(theirs, [1; 32]);
-        let response = effect_at(record_address(&PROGRAM, &JEF), record, Effect::Transfer { signer: theirs, new_owner: alice });
-        let [_, send] = response.sync_messages.as_slice() else { panic!("two messages") };
-        assert_eq!(send.to.account_id, to);
-    }
-
-    #[test]
-    #[should_panic(expected = "signer does not own this name")]
-    fn someone_else_cannot_move_the_deed_by_a_transfer() {
-        let (record, _) = deeded(owner_tag(&JEF, &ALICE), [1; 32]);
-        let bob = owner_tag(&JEF, &BOB);
-        let _ = effect_at(record_address(&PROGRAM, &JEF), record, Effect::Transfer { signer: bob, new_owner: bob });
-    }
-
-    #[test]
-    fn a_name_without_a_deed_transfers_as_before_and_reads_from_version_6() {
-        let alice = owner_tag(&JEF, &ALICE);
-        // A record written by the deployed (version 6) registry.
-        let mut v6 = vec![6];
-        v6.extend(alice);
-        v6.extend(u64::MAX.to_le_bytes());
-        v6.extend(3u32.to_le_bytes());
-        v6.extend(b"old");
-        v6.push(0);
-        let old = decode_record(&v6).expect("a version 6 record decodes");
-        assert_eq!((old.owner, old.sealed.as_slice(), old.deed, old.version), (alice, &b"old"[..], None, 6));
-        let bob = owner_tag(&JEF, &BOB);
-        let response = effect_at(record_address(&PROGRAM, &JEF), v6.clone(), Effect::Transfer { signer: alice, new_owner: bob });
-        assert!(response.sync_messages.is_empty(), "no deed, nothing else moves");
-        let written = response.post_state.expect("written");
-        assert_eq!(written.to_vec(), [&[6u8][..], &bob, &u64::MAX.to_le_bytes(), &[0, 0, 0, 0, 0]].concat(), "written back in the version 6 layout, which older readers read");
-        assert_eq!(decode_record(&written).expect("decodes").owner, bob);
-        // Release and RequireHolder read it too.
-        let response = effect_at(record_address(&PROGRAM, &JEF), v6.clone(), Effect::Remove { signer: alice });
-        assert!(response.sync_messages.is_empty());
-        assert_eq!(response.post_state.as_deref(), Some(&[][..]));
-        let asked = ReceiveInput { from: Some(Actor::new(BOB, CAROL)), ..from_registry(record_address(&PROGRAM, &JEF), v6, false) };
-        assert_eq!(handle(&asked, Message::RequireHolder { tag: alice }).post_state, None);
-        // A version 5 record (no `claimed`) decodes too.
-        let mut v5 = vec![5];
-        v5.extend(alice);
-        v5.extend(u64::MAX.to_le_bytes());
-        v5.extend(0u32.to_le_bytes());
-        assert_eq!(decode_record(&v5).expect("decodes").deed, None);
-    }
-
-    #[test]
-    fn a_release_burns_the_deed() {
-        let alice = owner_tag(&JEF, &ALICE);
-        let (record, deed) = deeded(alice, [1; 32]);
-        let response = effect_at(record_address(&PROGRAM, &JEF), record, Effect::Remove { signer: alice });
-        assert_eq!(response.post_state.as_deref(), Some(&[][..]), "the record is emptied");
-        let [burn] = response.sync_messages.as_slice() else { panic!("one message") };
-        assert_eq!(burn.to, Actor::new(deed_holding_address(&PROGRAM, &deed.definition, &alice), NFT));
-        assert_eq!(burn.pda_seeds, seeds(&[deed_holding_seed(&deed.definition, &alice)]));
-        assert_eq!(nft_message(burn), deed::NftMessage::Burn { amount: 1 });
-    }
-
-    #[test]
-    #[should_panic(expected = "signer does not own this name")]
-    fn someone_else_cannot_burn_the_deed_by_a_release() {
-        let (record, _) = deeded(owner_tag(&JEF, &ALICE), [1; 32]);
-        let _ = effect_at(record_address(&PROGRAM, &JEF), record, Effect::Remove { signer: owner_tag(&JEF, &BOB) });
-    }
-
-    #[test]
-    fn a_lapsed_names_deed_is_burned_when_it_is_registered_again() {
-        let alice = owner_tag(&JEF, &ALICE);
-        let (_, deed) = deeded(alice, [1; 32]);
-        let lapsed = to_bytes(&NameRecord {
-            version: VERSION,
-            owner: alice,
-            expires: NOW,
-            sealed: Vec::new(),
-            claimed: false,
-            deed: Some(deed),
-        });
-        let bob = owner_tag(&JEF, &BOB);
-        let later = NOW + GRACE_MS;
-        let response = effect_at(
-            record_address(&PROGRAM, &JEF),
-            lapsed,
-            Effect::Register { owner: bob, now: later, expires: later + YEAR, sealed: Vec::new() },
-        );
-        let [burn] = response.sync_messages.as_slice() else { panic!("one message") };
-        assert_eq!(burn.to, Actor::new(deed_holding_address(&PROGRAM, &deed.definition, &alice), NFT));
-        assert_eq!(nft_message(burn), deed::NftMessage::Burn { amount: 1 });
-        let held = response.post_state.expect("written").to_vec();
-        assert_eq!(decode_record(&held).expect("decodes").deed, None, "the new registrant has no deed yet");
-        // ...and may claim a fresh one: a new nonce, a new definition and deed account.
-        let fresh = new_deed(&PROGRAM, JEF, [2; 32]);
-        assert_ne!(fresh.definition, deed.definition);
-        let response = effect_at(record_address(&PROGRAM, &JEF), held, Effect::ClaimDeed { signer: bob, deed: fresh });
-        let [create] = response.sync_messages.as_slice() else { panic!("one message") };
-        assert_eq!(create.to.account_id, deed_holding_address(&PROGRAM, &fresh.definition, &bob));
-    }
-
-    #[test]
-    fn a_claim_over_a_registration_burns_the_registrants_deed() {
-        let alice = owner_tag(&JEF, &ALICE);
-        let (record, deed) = deeded(alice, [1; 32]);
-        let response = effect_at(record_address(&PROGRAM, &JEF), record, Effect::Claim { owner: owner_tag(&JEF, &BOB), sealed: Vec::new() });
-        let [burn] = response.sync_messages.as_slice() else { panic!("one message") };
-        assert_eq!(burn.to.account_id, deed_holding_address(&PROGRAM, &deed.definition, &alice));
-        assert_eq!(decode_record(&response.post_state.expect("written")).expect("decodes").deed, None);
-    }
-
-    #[test]
-    fn the_holder_claims_a_deed_for_a_name_registered_before_deeds() {
-        let alice = owner_tag(&JEF, &ALICE);
-        let nonce = [4; 32];
-        let effects = run_plan(
-            on_record(&JEF, ALICE),
-            Instruction::ClaimDeed { id: JEF, nonce, length: length_of(&JEF) },
-        );
-        let fresh = new_deed(&PROGRAM, JEF, nonce);
-        assert_eq!(effects, vec![(record_address(&PROGRAM, &JEF), Effect::ClaimDeed { signer: alice, deed: fresh })]);
-        let mut v6 = vec![6];
-        v6.extend(alice);
-        v6.extend(u64::MAX.to_le_bytes());
-        v6.extend(0u32.to_le_bytes());
-        v6.push(0);
-        let response = effect_at(record_address(&PROGRAM, &JEF), v6, Effect::ClaimDeed { signer: alice, deed: fresh });
-        let stored = decode_record(&response.post_state.clone().expect("written")).expect("decodes");
-        assert_eq!(stored.deed, Some(Deed { definition: fresh.definition, nonce }));
-        assert_eq!(stored.owner, alice);
-        let [create] = response.sync_messages.as_slice() else { panic!("one message") };
-        assert_eq!(create.to, Actor::new(deed_holding_address(&PROGRAM, &fresh.definition, &alice), PROGRAM));
-        assert_eq!(registry_effect(create), Effect::CreateDeed { definition_seed: *deed_definition_seed(&JEF, &nonce).as_bytes() });
-    }
-
-    #[test]
-    #[should_panic(expected = "this name already has a deed")]
-    fn a_name_has_one_deed() {
-        let alice = owner_tag(&JEF, &ALICE);
-        let (record, _) = deeded(alice, [1; 32]);
-        let _ = effect_at(record_address(&PROGRAM, &JEF), record, Effect::ClaimDeed { signer: alice, deed: new_deed(&PROGRAM, JEF, [2; 32]) });
-    }
-
-    #[test]
-    #[should_panic(expected = "signer does not own this name")]
-    fn only_the_holder_claims_the_deed() {
-        let (mut record, _) = deeded(owner_tag(&JEF, &ALICE), [1; 32]);
-        record = {
-            let mut r = decode_record(&record).expect("decodes");
-            r.deed = None;
-            to_bytes(&r)
-        };
-        let _ = effect_at(record_address(&PROGRAM, &JEF), record, Effect::ClaimDeed { signer: owner_tag(&JEF, &BOB), deed: new_deed(&PROGRAM, JEF, [2; 32]) });
-    }
-
-    #[test]
-    #[should_panic(expected = "so it has no deed")]
-    fn a_locked_name_cannot_claim_a_deed() {
-        let _ = run_plan(
-            on_record(&LOCKED_NAME, ALICE),
-            Instruction::ClaimDeed { id: LOCKED_NAME, nonce: [4; 32], length: length_of(&LOCKED_NAME) },
-        );
-    }
-
-    #[test]
-    #[should_panic(expected = "so it has no deed")]
-    fn a_three_character_name_cannot_claim_a_deed() {
-        let _ = run_plan(
-            on_record(&THREE_NAME, ALICE),
-            Instruction::ClaimDeed { id: THREE_NAME, nonce: [4; 32], length: length_of(&THREE_NAME) },
-        );
-    }
-
-    #[test]
-    #[should_panic(expected = "the length proof does not hold")]
-    fn a_locked_name_cannot_borrow_a_normal_names_proof_to_claim() {
-        let _ = run_plan(
-            on_record(&LOCKED_NAME, ALICE),
-            Instruction::ClaimDeed { id: LOCKED_NAME, nonce: [4; 32], length: length_of(&JEF) },
-        );
-    }
-
-    #[test]
-    #[should_panic(expected = "a deed's definition is derived from its name and nonce")]
-    fn a_deed_whose_definition_does_not_derive_is_refused() {
-        let wrong = NewDeed { id: JEF, nonce: [1; 32], definition: BOB };
-        let mut chain = Chain::default();
-        chain.register(&JEF, ALICE, b"");
-        let held = chain.data(&record_address(&PROGRAM, &JEF)).to_vec();
-        let _ = effect_at(record_address(&PROGRAM, &JEF), held, Effect::ClaimDeed { signer: owner_tag(&JEF, &ALICE), deed: wrong });
+        Effect::RequireParentOwner { signer, now } => {
+            let parent = load_owned(pre_data, &signer);
+            assert!(
+                now < parent.expires.saturating_add(GRACE_MS),
+                "parent name has lapsed"
+            );
+            Response::keep_state()
+        }
+        Effect::VerifyParentForSubname {
+            parent_id,
+            sub_id,
+            now,
+        } => {
+            assert!(!pre_data.is_empty(), "parent name is not registered");
+            let parent: NameRecord =
+                borsh::from_slice(pre_data).expect("a record actor holds a valid record");
+            assert!(
+                now < parent.expires.saturating_add(GRACE_MS),
+                "parent name has lapsed"
+            );
+            Response::keep_state().send(self::effect(
+                subname_record_address(program, &parent_id, &sub_id),
+                program,
+                Effect::RequireSubnameParentGeneration {
+                    parent_generation: parent.generation,
+                },
+            ))
+        }
+        Effect::WriteSubname {
+            owner,
+            kind,
+            current_parent_generation,
+            sealed,
+        } => {
+            if !pre_data.is_empty() {
+                let held: SubnameRecord = borsh::from_slice(pre_data)
+                    .expect("a subname record actor holds a valid subname record");
+                match held.kind {
+                    SubnameKind::Permanent => panic!("subname is already registered"),
+                    SubnameKind::Revocable { parent_generation } => {
+                        assert!(
+                            parent_generation != current_parent_generation,
+                            "subname is already registered"
+                        );
+                    }
+                }
+            }
+            Response::set_state(to_bytes(&SubnameRecord {
+                version: VERSION,
+                owner,
+                kind,
+                sealed,
+            }))
+        }
+        Effect::RevokeSubname => {
+            assert!(!pre_data.is_empty(), "subname is not registered");
+            let held: SubnameRecord = borsh::from_slice(pre_data)
+                .expect("a subname record actor holds a valid subname record");
+            assert!(
+                matches!(held.kind, SubnameKind::Revocable { .. }),
+                "permanent subnames cannot be revoked"
+            );
+            Response::set_state(Vec::new())
+        }
+        Effect::RequireSubnameParentGeneration { parent_generation } => {
+            assert!(!pre_data.is_empty(), "subname is not registered");
+            let held: SubnameRecord = borsh::from_slice(pre_data)
+                .expect("a subname record actor holds a valid subname record");
+            if let SubnameKind::Revocable {
+                parent_generation: expected,
+            } = held.kind
+            {
+                assert!(
+                    expected == parent_generation,
+                    "subname is no longer valid under the parent's current holder"
+                );
+            }
+            Response::keep_state()
+        }
+        Effect::SubnameSeal {
+            signer,
+            sealed,
+            require_permanent,
+        } => {
+            let mut record = load_owned_subname(pre_data, &signer, require_permanent);
+            record.sealed = sealed;
+            Response::set_state(to_bytes(&record))
+        }
+        Effect::SubnameTransfer {
+            signer,
+            new_owner,
+            require_permanent,
+        } => {
+            let mut record = load_owned_subname(pre_data, &signer, require_permanent);
+            record.owner = new_owner;
+            record.sealed = Vec::new();
+            Response::set_state(to_bytes(&record))
+        }
+        Effect::SubnameRemove {
+            signer,
+            require_permanent,
+        } => {
+            load_owned_subname(pre_data, &signer, require_permanent);
+            Response::set_state(Vec::new())
+        }
+        Effect::SubnameRequireOwner {
+            signer,
+            require_permanent,
+        } => {
+            load_owned_subname(pre_data, &signer, require_permanent);
+            Response::keep_state()
+        }
     }
 }

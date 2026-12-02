@@ -16,21 +16,41 @@ const DERIVE_PARAMS = { t: 3, m: 65536, p: 1, dkLen: 32, version: 0x13, asyncTic
 const ID_DOMAIN = "logos-names/v5/id";
 const KEY_DOMAIN = "logos-names/v5/key";
 const NAME_SEED_DOMAIN = "logos-names/v5/name/";
-const DEED_VERSION = 7;
-const DEED_DEFINITION_DOMAIN = "lns-deed/v1/definition/";
-const DEED_HOLDING_DOMAIN = "lns-deed/v1/holding/";
-// The NFT program deeds are minted on (core/src/deed.rs, registry.rs DEED_NFT_PROGRAM).
-const DEED_NFT_PROGRAM = "CjrUpegdA1RjqDN43T8P19kAkwnD1quAkNkER8k3dw9G";
 const PAGE_SEED_DOMAIN = "logos-names/v5/page/";
+const SETTINGS_SEED_DOMAIN = "logos-names/v5/config";
+const TIER_DOMAIN = "logos-names/v7/tier/";
+const SUBNAME_SEED_DOMAIN = "logos-names/v7/subname/";
+const SUBPAGE_SEED_DOMAIN = "logos-names/v7/subpage/";
+const MARKET_BUCKET_DOMAIN = "logos-names/v8/market/";
+const SITE_DIR_HEADER_DOMAIN = "logos-names/v8/sites-meta";
+const SITE_BUCKET_DOMAIN = "logos-names/v8/sites/";
 // Sealed data is bound to its kind, so a sealed page never opens as a record.
 const ASSOCIATED_DATA = { record: "logos-names/v5/record", page: "logos-names/v5/page" };
 const NONCE_LENGTH = 12;
 const TAG_LENGTH = 16;
 const PROFILE_BLOCK = 256;
-const NAME_PATTERN = /^(?!-)[a-z0-9-]{1,32}(?<!-)$/;
+const LABEL_PATTERN = /^(?!-)[a-z0-9-]{1,32}(?<!-)$/;
 
+/** Maximum byte length of a `label.parent` subname (so `label--parent` fits 63-byte DNS labels). */
+export const MAX_SUBNAME_LEN = 62;
 /** How long an expired name still resolves, in milliseconds: 30 days. */
 export const GRACE_MS = 2_592_000_000;
+export const PRICE_TIER_5 = 0;
+export const PRICE_TIER_6_7 = 1;
+export const PRICE_TIER_8_PLUS = 2;
+export const TERM_30D = 0;
+export const TERM_1Y = 1;
+export const TERM_5Y = 2;
+export const TERM_PERMANENT = 3;
+export const MARKET_BUCKETS = 16;
+export const SITE_BUCKETS = 16;
+export const MARKET_BUCKET_MAX = 64;
+export const SITE_BUCKET_MAX = 32;
+export const DEFAULT_PRICES = [
+  [2_000_000n, 20_000_000n, 80_000_000n, 400_000_000n],
+  [500_000n, 5_000_000n, 20_000_000n, 100_000_000n],
+  [100_000n, 1_000_000n, 4_000_000n, 20_000_000n],
+];
 
 function pad32(text) {
   const bytes = new Uint8Array(32);
@@ -113,21 +133,46 @@ export function normalizeName(input) {
   const lowered = String(input)
     .trim()
     .replace(/[A-Z]/g, (letter) => letter.toLowerCase());
-  let bare = lowered.startsWith("lns:") ? lowered.slice(4) : lowered;
+  let bare = lowered.startsWith("lns://")
+    ? lowered.slice(6)
+    : lowered.startsWith("lns:")
+      ? lowered.slice(4)
+      : lowered;
   if (bare.startsWith("@")) bare = bare.slice(1);
   return bare.endsWith(LEGACY_SUFFIX) ? bare.slice(0, -LEGACY_SUFFIX.length) : bare;
 }
 
+/** A single LNS label: 1–32 chars of `[a-z0-9-]`, no leading/trailing `-`, and no `--`. */
+export function isValidLabel(label) {
+  return typeof label === "string" && LABEL_PATTERN.test(label) && !label.includes("--");
+}
+
+/** Splits a one-level subname `label.parent`, returning `{ label, parent }` or `null`. */
+export function splitSubname(name) {
+  if (typeof name !== "string" || name.length > MAX_SUBNAME_LEN) return null;
+  const dot = name.indexOf(".");
+  if (dot < 0 || name.indexOf(".", dot + 1) >= 0) return null;
+  const label = name.slice(0, dot);
+  const parent = name.slice(dot + 1);
+  return isValidLabel(label) && isValidLabel(parent) ? { label, parent } : null;
+}
+
 export function isValidName(name) {
-  return typeof name === "string" && NAME_PATTERN.test(name);
+  return isValidLabel(name) || splitSubname(name) !== null;
+}
+
+/** Length-based pricing tier for a top-level name: 0 (<=5), 1 (6–7), 2 (8+). */
+export function priceTierForLen(len) {
+  if (len <= 5) return PRICE_TIER_5;
+  if (len <= 7) return PRICE_TIER_6_7;
+  return PRICE_TIER_8_PLUS;
 }
 
 /**
  * The identifier and key of `name`. The chain knows the name only by `id`;
  * `key` opens and seals what the name resolves to and is never sent anywhere.
- * The derivation is slow and memory-hard on purpose, to slow down guessing (short
- * and common names stay cheap to guess): about half a second and 64 MiB in pure
- * JavaScript.
+ * The derivation is slow and memory-hard on purpose, to make scanning for names
+ * expensive: about half a second and 64 MiB in pure JavaScript.
  */
 export async function deriveName(name) {
   if (!isValidName(name)) throw new Error(`invalid name: ${name}`);
@@ -138,68 +183,20 @@ export async function deriveName(name) {
   };
 }
 
-async function derivedAddress(program, domain, id) {
-  if (!(id instanceof Uint8Array) || id.length !== 32) throw new Error("name ID must be 32 bytes");
-  const seed = await sha256(concat(utf8.encode(domain), id));
-  return pdaFromSeed(program, seed);
+/** On-chain v7/v8 slot identifier for a top-level name, bound to its `priceTier`. */
+export async function tieredId(baseId, priceTier) {
+  if (!(baseId instanceof Uint8Array) || baseId.length !== 32) throw new Error("name ID must be 32 bytes");
+  return sha256(concat(utf8.encode(TIER_DOMAIN), Uint8Array.of(priceTier & 0xff), baseId));
 }
 
-/** A registry PDA from a seed already built by the caller (SPEC 8.6). */
-async function pdaFromSeed(program, seed) {
+async function pdaAddress(program, seed) {
   return base58Encode(await sha256(concat(PDA_PREFIX, accountIdBytes(program), seed)));
 }
 
-/**
- * The deed of name `id` held by `ownerTag` (hex), with the nonce from a version 7
- * record: its definition PDA and the holder's deed account (SPEC 8.6).
- */
-export async function deedAccounts(program, id, ownerTag, nonce) {
-  const nonceBytes = fromHex(nonce);
-  if (nonceBytes.length !== 32) throw new Error("deed nonce must be 32 bytes");
-  const definitionSeed = await sha256(concat(utf8.encode(DEED_DEFINITION_DOMAIN), id, nonceBytes));
-  const definition = await pdaFromSeed(program, definitionSeed);
-  const holdingSeed = await sha256(concat(utf8.encode(DEED_HOLDING_DOMAIN), base58Decode(definition), fromHex(ownerTag)));
-  const holding = await pdaFromSeed(program, holdingSeed);
-  return { definition, holding, nonce };
-}
-
-/**
- * Whether a deed's holding account really holds the master, read from the NFT
- * program. `deed` is the `{ definition, holding, nonce }` from `resolveName`.
- * Returns `{ held, kind, definition }`: kind is "master" or "copy" only while
- * held, else null. An empty or unreadable state is not treated as held; its
- * definition falls back to the one in `deed`.
- */
-export async function readDeed(rpcUrl, deed) {
-  const fallback = { held: false, kind: null, definition: deed.definition };
-  const bytes = await readActorState(rpcUrl, DEED_NFT_PROGRAM, deed.holding);
-  if (bytes.length === 0) return fallback;
-  try {
-    const reader = new Reader(bytes);
-    const tag = reader.u8();
-    if (tag !== 1 && tag !== 2) return fallback; // 0 is a definition, not a holding
-    const definition = base58Encode(reader.take(32));
-    // The NFT program writes u128 little-endian (nft_wire.rs). Only whether the
-    // balance is nonzero matters here, so any nonzero byte means print rights.
-    let held;
-    let kind;
-    if (tag === 1) {
-      const balanceBytes = reader.take(16);
-      held = balanceBytes.some((byte) => byte !== 0);
-      kind = "master";
-    } else {
-      held = reader.bool();
-      kind = "copy";
-    }
-    if (reader.offset !== bytes.length) return fallback; // trailing bytes: not a state we know
-    if (definition !== deed.definition) {
-      // A holding of another collection, even with a balance, is not this deed.
-      return { held: false, kind: null, definition };
-    }
-    return { held, kind: held ? kind : null, definition };
-  } catch {
-    return fallback; // a state the program would not write is never shown as held
-  }
+async function derivedAddress(program, domain, id) {
+  if (!(id instanceof Uint8Array) || id.length !== 32) throw new Error("name ID must be 32 bytes");
+  const seed = await sha256(concat(utf8.encode(domain), id));
+  return pdaAddress(program, seed);
 }
 
 /** Account holding the record of the name `id` under the registry `program`. */
@@ -210,6 +207,46 @@ export function recordAddress(program, id) {
 /** Account holding the page of the name `id` under the registry `program`. */
 export function pageAddress(program, id) {
   return derivedAddress(program, PAGE_SEED_DOMAIN, id);
+}
+
+/** Account holding the registry's settings under `program`. */
+export async function settingsAddress(program) {
+  return pdaAddress(program, await sha256(utf8.encode(SETTINGS_SEED_DOMAIN)));
+}
+
+/** Account holding a subname's record under `program`. */
+export async function subnameRecordAddress(program, parentSlotId, subId) {
+  if (!(parentSlotId instanceof Uint8Array) || parentSlotId.length !== 32) throw new Error("parent ID must be 32 bytes");
+  if (!(subId instanceof Uint8Array) || subId.length !== 32) throw new Error("subname ID must be 32 bytes");
+  const seed = await sha256(concat(utf8.encode(SUBNAME_SEED_DOMAIN), parentSlotId, subId));
+  return pdaAddress(program, seed);
+}
+
+/** Account holding a subname's page under `program`. */
+export async function subnamePageAddress(program, parentSlotId, subId) {
+  if (!(parentSlotId instanceof Uint8Array) || parentSlotId.length !== 32) throw new Error("parent ID must be 32 bytes");
+  if (!(subId instanceof Uint8Array) || subId.length !== 32) throw new Error("subname ID must be 32 bytes");
+  const seed = await sha256(concat(utf8.encode(SUBPAGE_SEED_DOMAIN), parentSlotId, subId));
+  return pdaAddress(program, seed);
+}
+
+/** Account holding marketplace bucket `bucket` (0..15). */
+export async function marketBucketAddress(program, bucket) {
+  const seed = await sha256(concat(utf8.encode(MARKET_BUCKET_DOMAIN), Uint8Array.of(bucket & 0xff)));
+  return pdaAddress(program, seed);
+}
+
+/** Account holding the site directory header (`SiteDirHeader`). */
+export async function siteDirHeaderAddress(program) {
+  return pdaAddress(program, await sha256(utf8.encode(SITE_DIR_HEADER_DOMAIN)));
+}
+
+/** Account holding site directory bucket `bucket` (0..15) page `page` (u16). */
+export async function siteBucketAddress(program, bucket, page) {
+  const seed = await sha256(
+    concat(utf8.encode(SITE_BUCKET_DOMAIN), Uint8Array.of(bucket & 0xff, page & 0xff, (page >>> 8) & 0xff)),
+  );
+  return pdaAddress(program, seed);
 }
 
 function sealingKey(key, usage) {
@@ -262,6 +299,10 @@ class Reader {
   u8() {
     return this.take(1)[0];
   }
+  u16() {
+    const [a, b] = this.take(2);
+    return a | (b << 8);
+  }
   u32() {
     const [a, b, c, d] = this.take(4);
     return (a | (b << 8) | (c << 16) | (d << 24)) >>> 0;
@@ -311,50 +352,156 @@ export async function ownerTag(id, accountId) {
   return toHex(await sha256(concat(utf8.encode("logos-names/v5/owner"), id, base58Decode(accountId))));
 }
 
+function decodeSubnameSale(reader) {
+  return {
+    price: reader.u128(),
+    payout: base58Encode(reader.take(32)),
+  };
+}
+
+function decodeListing(reader) {
+  return {
+    price: reader.u128(),
+    payTo: base58Encode(reader.take(32)),
+    expiresAt: reader.option(() => reader.u64()),
+    nonce: reader.u64(),
+    inMarket: reader.bool(),
+  };
+}
+
 /**
- * Decodes a record. Version 6 (LEZ 0.4) adds `claimed`: the name was carried over
- * from an earlier chain. Older records end at `sealed`, and were never claimed.
+ * Decodes a top-level `NameRecord` (versions 3–8).
+ * - v6 adds `claimed`.
+ * - v7 adds `priceTier`, `generation`, `subnameSale`.
+ * - v8 adds `nftTokenId`, `nftShielded`, `listing`, `listingNonce`, `siteListed`.
  */
 export function decodeNameRecord(bytes) {
   const reader = new Reader(bytes);
   const version = reader.u8();
-  return {
+  const base = {
     version,
     ownerTag: toHex(reader.take(32)),
     expires: reader.u64(),
     sealed: reader.byteVec(),
     claimed: version >= 6 ? reader.bool() : false,
-    deed: version >= DEED_VERSION
-      ? (() => {
-          const tag = reader.u8();
-          if (tag === 0) return null;
-          if (tag !== 1) throw new Error("the record's deed is unreadable");
-          return { definition: base58Encode(reader.take(32)), nonce: toHex(reader.take(32)) };
-        })()
-      : null,
+  };
+  if (version < 7) return base;
+  const v7 = {
+    ...base,
+    priceTier: reader.u8(),
+    generation: toHex(reader.take(32)),
+    subnameSale: reader.option(() => decodeSubnameSale(reader)),
+  };
+  if (version < 8) return v7;
+  return {
+    ...v7,
+    nftTokenId: toHex(reader.take(32)),
+    nftShielded: reader.bool(),
+    listing: reader.option(() => decodeListing(reader)),
+    listingNonce: reader.u64(),
+    siteListed: reader.option(() => reader.u16()),
   };
 }
 
-/** Decodes the registry's settings. Before version 6 they end at `deposits`, with no claims. */
+/** Decodes a v7/v8 `SubnameRecord`. */
+export function decodeSubnameRecord(bytes) {
+  const reader = new Reader(bytes);
+  const version = reader.u8();
+  const ownerTagHex = toHex(reader.take(32));
+  const kindTag = reader.u8();
+  let kind;
+  if (kindTag === 0) {
+    kind = { type: "permanent" };
+  } else if (kindTag === 1) {
+    kind = { type: "revocable", parentGeneration: toHex(reader.take(32)) };
+  } else {
+    throw new Error(`unknown subname kind: ${kindTag}`);
+  }
+  return { version, ownerTag: ownerTagHex, kind, sealed: reader.byteVec() };
+}
+
+/**
+ * Decodes the registry's settings (versions 5–8).
+ * - v5–v6: `prices` is `[u128; 3]`.
+ * - v7–v8: `prices` is `[[u128; 4]; 3]` (`[priceTier][term]`).
+ * - v8 adds `premiumStart` and `nftProgram`.
+ */
 export function decodeSettings(bytes) {
   const reader = new Reader(bytes);
   const version = reader.u8();
-  const settings = {
-    version,
-    admin: base58Encode(reader.take(32)),
-    treasury: base58Encode(reader.take(32)),
-    prices: [reader.u128(), reader.u128(), reader.u128()],
-    mode: reader.u8(),
-    deposits: [reader.u128(), reader.u128()],
+  const admin = base58Encode(reader.take(32));
+  const treasury = base58Encode(reader.take(32));
+  const prices =
+    version >= 7
+      ? Array.from({ length: 3 }, () => [reader.u128(), reader.u128(), reader.u128(), reader.u128()])
+      : [reader.u128(), reader.u128(), reader.u128()];
+  const mode = reader.u8();
+  const deposits = [reader.u128(), reader.u128()];
+  const settings = { version, admin, treasury, prices, mode, deposits };
+  if (version < 6) {
+    return { ...settings, claimsRoot: null, claimsUntil: 0, claimsProgram: null };
+  }
+  const v6 = {
+    ...settings,
+    claimsRoot: toHex(reader.take(32)),
+    claimsUntil: reader.u64(),
+    claimsProgram: base58Encode(reader.take(32)),
   };
-  return version < 6
-    ? { ...settings, claimsRoot: null, claimsUntil: 0, claimsProgram: null }
-    : {
-        ...settings,
-        claimsRoot: toHex(reader.take(32)),
-        claimsUntil: reader.u64(),
-        claimsProgram: base58Encode(reader.take(32)),
-      };
+  if (version < 8) return v6;
+  return {
+    ...v6,
+    premiumStart: reader.u128(),
+    nftProgram: base58Encode(reader.take(32)),
+  };
+}
+
+/** Decodes a v8 `MarketBucket` (`version || Vec<MarketEntry>`). */
+export function decodeMarketBucket(bytes) {
+  const reader = new Reader(bytes);
+  const version = reader.u8();
+  const count = reader.u32();
+  const entries = [];
+  for (let i = 0; i < count; i += 1) {
+    entries.push({
+      id: toHex(reader.take(32)),
+      price: reader.u128(),
+      payTo: base58Encode(reader.take(32)),
+      expiresAt: reader.option(() => reader.u64()),
+      nameExpires: reader.u64(),
+      priceTier: reader.u8(),
+      nonce: reader.u64(),
+      nftTokenId: toHex(reader.take(32)),
+      displayName: reader.option(() => reader.string()),
+    });
+  }
+  return { version, entries };
+}
+
+/** Decodes a v8 `SiteDirHeader` (`version || [u16; 16] || u32`). */
+export function decodeSiteDirHeader(bytes) {
+  const reader = new Reader(bytes);
+  const version = reader.u8();
+  const activePage = Array.from({ length: SITE_BUCKETS }, () => reader.u16());
+  const totalListed = reader.u32();
+  return { version, activePage, totalListed };
+}
+
+/** Decodes a v8 `SiteBucket` (`version || Vec<SiteEntry>`). */
+export function decodeSiteBucket(bytes) {
+  const reader = new Reader(bytes);
+  const version = reader.u8();
+  const count = reader.u32();
+  const entries = [];
+  for (let i = 0; i < count; i += 1) {
+    entries.push({
+      id: toHex(reader.take(32)),
+      name: reader.string(),
+      title: reader.string(),
+      updatedAt: reader.u64(),
+      nameExpires: reader.u64(),
+    });
+  }
+  return { version, entries };
 }
 
 export function decodePage(bytes) {
@@ -449,39 +596,80 @@ async function openAs(key, sealed, kind, decode) {
   }
 }
 
-/** The record of the name `id`, or null when it is not registered or is past grace at `now`. */
-async function readRecord(rpcUrl, program, id, now) {
-  const bytes = await readActorState(rpcUrl, program, await recordAddress(program, id));
+/** The record of the name slot `slotId`, or null when it is not registered or is past grace at `now`. */
+async function readRecord(rpcUrl, program, slotId, now) {
+  const bytes = await readActorState(rpcUrl, program, await recordAddress(program, slotId));
   if (bytes.length === 0) return null;
   const record = decodeNameRecord(bytes);
   return now >= record.expires + GRACE_MS ? null : record;
 }
 
 /**
+ * Reads a top-level name's raw on-chain `NameRecord` (including past-grace records so callers
+ * can inspect re-release premium, listing state, NFT token ID, and site directory page).
+ */
+export async function readRawNameRecord(rpcUrl, program, name) {
+  if (!isValidLabel(name)) throw new Error(`not a top-level name: ${name}`);
+  const { id: baseId, key } = await deriveName(name);
+  const priceTier = priceTierForLen(name.length);
+  const slotId = await tieredId(baseId, priceTier);
+  const bytes = await readActorState(rpcUrl, program, await recordAddress(program, slotId));
+  const record = bytes.length === 0 ? null : decodeNameRecord(bytes);
+  return { baseId, slotId, key, priceTier, record };
+}
+
+/** Reads an active subname record, checking parent liveness + generation for revocable subnames. */
+async function readActiveSubname(rpcUrl, program, name, split, now) {
+  const { id: parentBaseId } = await deriveName(split.parent);
+  const parentSlotId = await tieredId(parentBaseId, priceTierForLen(split.parent.length));
+  const { id: subId, key } = await deriveName(name);
+  const bytes = await readActorState(rpcUrl, program, await subnameRecordAddress(program, parentSlotId, subId));
+  if (bytes.length === 0) return null;
+  const sub = decodeSubnameRecord(bytes);
+  let expires = null;
+  if (sub.kind.type === "revocable") {
+    const parentRecord = await readRecord(rpcUrl, program, parentSlotId, now);
+    if (parentRecord === null || parentRecord.generation !== sub.kind.parentGeneration) return null;
+    expires = parentRecord.expires >= Number.MAX_SAFE_INTEGER ? null : parentRecord.expires;
+  }
+  return { parentSlotId, subId, key, sub, expires };
+}
+
+/**
  * What `name` resolves to at the time `now`, or null when it is not registered
- * or is past its grace period. `expires` is in milliseconds since the Unix
- * epoch; `lapsed` is true for a name that has expired and is in its grace
- * period, which still resolves. A record whose sealed profile is empty, does
- * not open with the name's key or names another name is a registered name with
- * nothing set.
+ * or is past its grace period. Supports both top-level names (using v7/v8 `tieredId`)
+ * and one-level subnames (`label.parent`). `expires` is in milliseconds since the Unix
+ * epoch (or null for permanent/deposit names); `lapsed` is true for a name that has
+ * expired and is in its grace period, which still resolves.
  */
 export async function resolveName(rpcUrl, program, name, now = Date.now()) {
-  const { id, key } = await deriveName(name);
-  const record = await readRecord(rpcUrl, program, id, now);
-  if (record === null) return null;
-  const { sealed } = record;
-  const deed = record.deed === null
-    ? null
-    : await deedAccounts(program, id, record.ownerTag, record.deed.nonce);
-  // A name held by a deposit (registry v5) never expires: its expiry is u64::MAX.
-  const expires = record.expires >= Number.MAX_SAFE_INTEGER ? null : record.expires;
+  if (!isValidName(name)) throw new Error(`invalid name: ${name}`);
+  const split = splitSubname(name);
+  let key;
+  let sealed;
+  let expires;
+  if (split === null) {
+    const { id: baseId, key: k } = await deriveName(name);
+    const slotId = await tieredId(baseId, priceTierForLen(name.length));
+    const record = await readRecord(rpcUrl, program, slotId, now);
+    if (record === null) return null;
+    key = k;
+    sealed = record.sealed;
+    expires = record.expires >= Number.MAX_SAFE_INTEGER ? null : record.expires;
+  } else {
+    const active = await readActiveSubname(rpcUrl, program, name, split, now);
+    if (active === null) return null;
+    key = active.key;
+    sealed = active.sub.sealed;
+    expires = active.expires;
+  }
   const held = { name, expires, lapsed: expires !== null && expires <= now };
   const profile = await openAs(key, sealed, "record", decodeProfile);
   if (profile === null || profile.name !== name) {
-    return { ...held, account: null, npk: null, vpk: null, texts: {}, deed };
+    return { ...held, account: null, npk: null, vpk: null, texts: {} };
   }
   const { account, npk, vpk, texts } = profile;
-  return { ...held, account, npk, vpk, texts, deed };
+  return { ...held, account, npk, vpk, texts };
 }
 
 /** The text entry that points a name to another (SPEC.md §7, Forwarding). */
@@ -538,11 +726,21 @@ export function publicView(record) {
  * open with the name's key.
  */
 export async function resolvePage(rpcUrl, program, name, now = Date.now()) {
-  const { id, key } = await deriveName(name);
-  if ((await readRecord(rpcUrl, program, id, now)) === null) return null;
-  const bytes = await readActorState(rpcUrl, program, await pageAddress(program, id));
+  if (!isValidName(name)) throw new Error(`invalid name: ${name}`);
+  const split = splitSubname(name);
+  if (split === null) {
+    const { id: baseId, key } = await deriveName(name);
+    const slotId = await tieredId(baseId, priceTierForLen(name.length));
+    if ((await readRecord(rpcUrl, program, slotId, now)) === null) return null;
+    const bytes = await readActorState(rpcUrl, program, await pageAddress(program, slotId));
+    if (bytes.length === 0) return null;
+    return openAs(key, decodePage(bytes).sealed, "page", decodePageContent);
+  }
+  const active = await readActiveSubname(rpcUrl, program, name, split, now);
+  if (active === null) return null;
+  const bytes = await readActorState(rpcUrl, program, await subnamePageAddress(program, active.parentSlotId, active.subId));
   if (bytes.length === 0) return null;
-  return openAs(key, decodePage(bytes).sealed, "page", decodePageContent);
+  return openAs(active.key, decodePage(bytes).sealed, "page", decodePageContent);
 }
 
 /**
@@ -555,10 +753,19 @@ export async function reverseLookup(rpcUrl, program, accountId, now = Date.now()
   if (bytes.length === 0) return null;
   const { name } = decodePrimaryName(bytes);
   if (!isValidName(name)) return null;
-  const { id, key } = await deriveName(name);
-  const record = await readRecord(rpcUrl, program, id, now);
-  if (record === null) return null;
-  if (record.ownerTag === (await ownerTag(id, accountId))) return name;
-  const profile = await openAs(key, record.sealed, "record", decodeProfile);
+  const split = splitSubname(name);
+  if (split === null) {
+    const { id: baseId, key } = await deriveName(name);
+    const slotId = await tieredId(baseId, priceTierForLen(name.length));
+    const record = await readRecord(rpcUrl, program, slotId, now);
+    if (record === null) return null;
+    if (record.ownerTag === (await ownerTag(slotId, accountId))) return name;
+    const profile = await openAs(key, record.sealed, "record", decodeProfile);
+    return profile !== null && profile.name === name && profile.account === accountId ? name : null;
+  }
+  const active = await readActiveSubname(rpcUrl, program, name, split, now);
+  if (active === null) return null;
+  if (active.sub.ownerTag === (await ownerTag(active.subId, accountId))) return name;
+  const profile = await openAs(active.key, active.sub.sealed, "record", decodeProfile);
   return profile !== null && profile.name === name && profile.account === accountId ? name : null;
 }

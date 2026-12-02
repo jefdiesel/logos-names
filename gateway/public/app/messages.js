@@ -28,7 +28,6 @@ const KEY_STORE = "lns-msg-device"; // vault record (see vault.js); old builds s
 const ME_STORE = "lns-msg-me:"; // + RPC: the name this device answers to on that chain
 const CONVO_STORE = "lns-msg-convos:"; // + RPC: { name: [message] }
 const KEEP = 200; // messages kept per conversation
-const TEST_RPC = "https://lez.buggers.online";
 
 const $ = (id) => document.getElementById(id);
 const el = (tag, props = {}, ...children) => {
@@ -402,7 +401,7 @@ const when = (at) =>
 function commandFor(name) {
   const who = name || "<yourname>";
   const key = toHex(device.publicKey);
-  return rpc() === TEST_RPC
+  return ctx.network?.()?.name === "names-test"
     ? `~/logos/lez-test/lez-test set-text ${who} msg ${key}`
     : `names set-text ${who} msg ${key}`;
 }
@@ -563,6 +562,7 @@ async function publishKey() {
   }
   const reg = await import("./register.js");
   reg.setRpc(ctx.settings().rpc);
+  reg.setNetwork(ctx.network?.() ?? {});
   const btn = $("msg-publish");
   btn.disabled = true;
   status.textContent = `Turning on messages for ${name}…`;

@@ -1,6 +1,6 @@
 // Checks the view's own logic (qml/logic.mjs, which qml/Main.qml imports), since the QML
 // engine cannot run in CI. Run with: node basecamp/logic.test.mjs
-import { atLeast, someAmount, entryShown, amountRead, amountProblem, amountDigits, AMOUNT_MAX, CHAIN_AMOUNT_MAX, jobProblem, tokenToProblem, tokenSendProves, tokenShown, feeEstimate, feePaid, accountTitle, accountsShown, publisherLine, durationWords, keyShown, chainToProblem, stakeLines, rewardsLine, grouped, addDigits, walletAssets, subDigits, walletGroups, stakeTable, activityLine, activityFor, agoShown, readNote, chainKeyTitle, chainKeySub, chainUsable, chainLaterNote, deedCheckLine } from "./qml/logic.mjs";
+import { nameNftOf, atLeast, someAmount, entryShown, amountRead, amountProblem, amountDigits, AMOUNT_MAX, CHAIN_AMOUNT_MAX, jobProblem, tokenToProblem, tokenSendProves, tokenShown, feeEstimate, feePaid, accountTitle, accountsShown, publisherLine, durationWords, keyShown, chainToProblem, stakeLines, rewardsLine, grouped, addDigits, walletAssets, subDigits, walletGroups, stakeTable, activityLine, activityFor, agoShown, readNote, chainKeyTitle, chainKeySub, chainUsable, chainLaterNote, deedCheckLine } from "./qml/logic.mjs";
 import { readFileSync } from "node:fs";
 import { SETTLE_CONSENT, settleNotOffered } from "./qml/logic.mjs";
 import { cliOutdatedLine, replyKind, revealNext, revealLine, mergeCliStatus, requestTickKey, requestWarnings, tickStep, connectShort, appLabel, othersWaiting, normalizedReply, noWalletSaid, onNet, preTicked, sameNetAnswer, askAgainAfter, REVEAL_REFUSED_RETRY_MS } from "./qml/logic.mjs";
@@ -518,7 +518,7 @@ import { inscribeTitle, inscribeChoice, inscribeFirstChoice, inscribeFee, inscri
 {
   const OWNER = "CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk";
   const OTHER = "BVDcg8SbSdCTKzx4mJbSpVgEuaoPEMhxmmRwvVCGyBnD";
-  check("net names", [NET_03.version + " " + NET_03.name, NET_04.version + " " + NET_04.name], ["LEZ 0.3 public Logos testnet", "LEZ 0.4 bridge test network"]);
+  check("net names", [NET_03.version + " " + NET_03.name, NET_04.version + " " + NET_04.name], ["LEZ 0.3 public Logos testnet", "LEZ 0.4.1 LEZ testnet"]);
   check("publicAccounts from both reads, once, no private",
     publicAccounts({ public: { account: OWNER, balance: "0" }, accounts: [{ account: "Public/" + OTHER, kind: "public" }, { account: "Private/" + OTHER, kind: "private" }] },
                    [{ account: "Public/" + OWNER, kind: "public" }]),
@@ -534,12 +534,12 @@ import { inscribeTitle, inscribeChoice, inscribeFirstChoice, inscribeFee, inscri
     accounts: [{ account: "Public/" + OWNER, found: true, native: "23786858", other_tokens: 0,
                  tokens: [{ definition: "9ANd", symbol: "dUSDC", decimals: 6, name: "Wrapped dUSDC (demo)", amount: "0" }, { definition: "DbPG", symbol: "wETH", decimals: 18, name: "Wrapped Sepolia ETH (demo)", amount: "100000000000000000" }] },
                { account: "Public/" + OTHER, found: false, native: "0", other_tokens: 0, tokens: [] }] };
-  check("bridgeNetStatus reading", bridgeNetStatus(null, clock), { line: "Reading the bridge test network…", tone: "plain", reset: "" });
+  check("bridgeNetStatus reading", bridgeNetStatus(null, clock), { line: "Reading the LEZ testnet…", tone: "plain", reset: "" });
   check("bridgeNetStatus never read, down", bridgeNetStatus({ read: null, error: "can't reach the bridge test network: it answered HTTP 502 instead of a reading" }, clock),
-    { line: "Can't read the bridge test network: it answered HTTP 502 instead of a reading", tone: "bad", reset: "" });
+    { line: "Can't read the LEZ testnet: it answered HTTP 502 instead of a reading", tone: "bad", reset: "" });
   check("bridgeNetStatus fresh", bridgeNetStatus({ read, error: null }, clock), { line: "Updated t100 · block 1,572", tone: "plain", reset: "" });
-  check("bridgeNetStatus stale", bridgeNetStatus({ read, error: "can't reach" }, clock).line, "Can't reach the bridge test network now. Showing what it said at t100.");
-  check("bridgeNetStatus reset", bridgeNetStatus({ read: Object.assign({}, read, { reset_at: 90 }) }, clock).reset, "The bridge test network was reset at t90. What was held there before is gone; everything shown was read again. Settings → Network says whether it has new ids.");
+  check("bridgeNetStatus stale", bridgeNetStatus({ read, error: "can't reach" }, clock).line, "Can't reach the LEZ testnet now. Showing what it said at t100.");
+  check("bridgeNetStatus reset", bridgeNetStatus({ read: Object.assign({}, read, { reset_at: 90 }) }, clock).reset, "The LEZ testnet was reset at t90. What was held there before is gone; everything shown was read again. Settings → Network says whether it has new ids.");
   check("bridgeNetStatus reset, a custom network's name", bridgeNetStatus({ read: Object.assign({}, read, { reset_at: 90 }) }, clock, "Reset test chain").reset, "Reset test chain was reset at t90. What was held there before is gone; everything shown was read again. Settings → Network says whether it has new ids.");
   check("bridgeNetRows", bridgeNetRows(read).map((r) => [r.title, r.found, r.assets.map((a) => a.symbol + " " + a.amount)]),
     [["Public account CCVd76Tk…pKnk", true, ["LEZ 23,786,858", "dUSDC 0", "wETH 0.1"]], ["Public account BVDcg8Sb…yBnD", false, []]]);
@@ -588,7 +588,7 @@ import { inscribeTitle, inscribeChoice, inscribeFirstChoice, inscribeFee, inscri
     tokens: [{ bridge: "A", symbol: "wETH", name: "Wrapped ETH", amount: "1", decimals: 0 }] }] })[0].assets.map((a) => a.name), ["Native", "Wrapped ETH"]);
   check("bridgeNetRows watched", bridgeNetRows({ accounts: [{ account: "Public/" + OTHER, found: false, watched: true }] }).map((r) => [r.title, r.watched]), [["Watched account BVDcg8Sb…yBnD", true]]);
   check("publicIdProblem", [publicIdProblem(OWNER), publicIdProblem(" Public/" + OWNER + " "), publicIdProblem(""), publicIdProblem("Private/" + OWNER), publicIdProblem("0OIl" + OWNER)],
-    ["", "", "Paste a public account ID.", "A private account can't be read on the bridge test network yet.", "That isn't a public account ID: 32 to 44 letters and digits, without 0, O, I or l."]);
+    ["", "", "Paste a public account ID.", "A private account can't be read on the LEZ testnet yet.", "That isn't a public account ID: 32 to 44 letters and digits, without 0, O, I or l."]);
   {
     const rows = [{ account: "a", found: true }, { account: "b", found: false }, { account: "c", found: false, watched: true }, { account: "d", found: false }];
     check("bridgeNetShown folds the empty ones", ((v) => [v.shown.map((r) => r.account), v.empty])(bridgeNetShown(rows, false)), [["a", "c"], 2]);
@@ -598,11 +598,11 @@ import { inscribeTitle, inscribeChoice, inscribeFirstChoice, inscribeFee, inscri
   check("bridgeNetRows none", [bridgeNetRows(null), bridgeNetRows({})], [[], []]);
   check("activityLine arrived on the bridge test network",
     ((l) => [l.title, l.sub, l.amount, l.sign, l.quiet, l.tone])(activityLine({ kind: "arrived", chain: "lez-0.4", network: "bridge-0.4", to: "Public/" + OWNER, amount: "100000000000000000", token: "DbPG", symbol: "wETH", decimals: 18, state: "arrived", at: 1 }, 2000)),
-    ["Arrived", "in Public CCVd76Tk…pKnk on LEZ 0.4, the bridge test network", "0.1 wETH", "+", true, "plain"]);
+    ["Arrived", "in Public CCVd76Tk…pKnk on the LEZ testnet", "0.1 wETH", "+", true, "plain"]);
   check("activityLine on LEZ 0.3 keeps its colours", ((l) => [l.quiet, l.tone])(activityLine({ kind: "arrived", chain: "lez", to: "Public/" + OWNER, amount: "5", state: "arrived", at: 1 }, 2000)).map((v) => v === undefined ? false : v), [false, "good"]);
   check("activityLine native on the bridge test network",
     ((l) => [l.sub, l.amount])(activityLine({ kind: "arrived", chain: "lez-0.4", to: "Public/" + OWNER, amount: "5", state: "arrived", at: 1 }, 2000)),
-    ["in Public CCVd76Tk…pKnk on LEZ 0.4, the bridge test network", "5"]);
+    ["in Public CCVd76Tk…pKnk on the LEZ testnet", "5"]);
   // The names network on LEZ 0.4: its own entries say LEZ 0.4, LEZ 0.3's accounts are added once.
   check("activityLine paid a name while on LEZ 0.4",
     ((l) => [l.title, l.sub])(activityLine({ kind: "pay", chain: "lez", zone: "bridge-0.4", name: "lns-smoke-ourzerofour", amount: "1000", state: "done", at: 1 }, 2000)),
@@ -2126,14 +2126,14 @@ import { inscribeTitle, inscribeChoice, inscribeFirstChoice, inscribeFee, inscri
      "Enter the network's chain id.", "A chain id is 64 hex characters (0-9 and a-f).",
      "The network file's address starts with https:// (http:// only for this computer).", "", "", "The RPC URL starts with https:// (http:// only for this computer)."]);
   check("network name", [L.networkName("lez-0.4", null), L.networkName("custom", { name: "Reset chain" }), L.networkName("custom", null), L.networkName("lez-0.3", null)],
-    ["the bridge test network", "Reset chain", "the bridge test network", "the Logos testnet"]);
+    ["the LEZ testnet", "Reset chain", "the LEZ testnet", "the old LEZ 0.3 testnet"]);
   check("a claimed name NFT in the history", [L.activityLine({ kind: "deed_claim", name: "turing", state: "done", at: 1 }).title], ["Claimed the NFT of turing"]);
   {
     const line = L.activityLine({ kind: "address_repair", name: "jefdiesel", from: "Public/FLBC4VrQ12UDpbG2ArnRgcwrZTz5cabKbT9oY1M7BE2Z", state: "done", at: 1 });
     check("a name Names pointed at its holder, in the history", [line.title, line.state, line.sign], ["jefdiesel now points at your account", "Done", ""]);
   }
-  check("runs on, LEZ 0.4", [L.net04Html("lez-0.4", null), L.net04Html("custom", { name: "<b>x</b> & y" })], ["<b>LEZ 0.4</b> · bridge test network", "<b>LEZ 0.4</b> · &lt;b&gt;x&lt;/b&gt; &amp; y"]);
-  check("reset line", [L.networkResetLine(0, "x", (t) => "t" + t), L.networkResetLine(90, "", (t) => "t" + t)], ["", "The bridge test network was reset at t90. What was held there before is gone; everything shown was read again."]);
+  check("runs on, LEZ 0.4", [L.net04Html("lez-0.4", null), L.net04Html("custom", { name: "<b>x</b> & y" })], ["<b>LEZ 0.4</b> · LEZ testnet", "<b>LEZ 0.4</b> · &lt;b&gt;x&lt;/b&gt; &amp; y"]);
+  check("reset line", [L.networkResetLine(0, "x", (t) => "t" + t), L.networkResetLine(90, "", (t) => "t" + t)], ["", "The LEZ testnet was reset at t90. What was held there before is gone; everything shown was read again."]);
   const found = { chain_id: CHAIN, rpc: "https://lez.nameswallet.app/", height: 33727, file_url: "https://nameswallet.app/networks/" + CHAIN + ".json", file_missing: false,
     registry: "6Yxj5k8AiuBSuMAYVQFGrYKjJGUSSaWWgoB9D9XXN3gA", bridge_programs: ["a", "b"], file: { nft_programs: [{ program: "p", label: "x" }], faucet: "https://lez.nameswallet.app/" }, in_use: false, differs: false, reset: null };
   check("found lines", L.networkFoundLines(found), ["Chain 2da7f7df…5374 · block 33,727 · RPC https://lez.nameswallet.app/", "Network file: https://nameswallet.app/networks/" + CHAIN + ".json",
@@ -2151,9 +2151,10 @@ import { inscribeTitle, inscribeChoice, inscribeFirstChoice, inscribeFee, inscri
   check("our LEZ 0.4 is the app's default too", /property string namesNet: "0\.4"/.test(qml), true);
   check("a cold start reads LEZ 0.4 only once the module said its network", /readonly property bool bridgeNetOnView: configKnown && walletNet === "0\.4"/.test(qml), true);
   check("a reset seen by the balance read checks the network file too", /rereadAfterReset\(resetAt\)\n(\s*\/\/[^\n]*\n)*\s*checkNetworkNow\(\)/.test(qml), true);
-  check("the claim button says Claiming… at once and only for a name that can have one",
-    [/label: root\.deedClaiming\(myName\.modelData\.name\) \? "Claiming…" : "Claim NFT"/.test(qml), /deedInfo\.deed === null && deedInfo\.normal === true/.test(qml), /FontLoader \{ id: gloockFont; source: "fonts\/Gloock-Regular\.ttf" \}/.test(qml)],
-    [true, true, true]);
+  // Registry v8: every name has its tied NFT, so there is no claim button and no deed_tiers read.
+  check("no NFT claim on v8: the card shows once resolve gives the name's nft",
+    [/Claim NFT|deed_claim|deed_tiers|deedClaiming/.test(qml), /visible: root\.namesNet === "0\.4" && !!deedInfo\.deed/.test(qml), /FontLoader \{ id: gloockFont; source: "fonts\/Gloock-Regular\.ttf" \}/.test(qml)],
+    [false, true, true]);
   check("every network button says what it is doing at once",
     [/label: root\.customChecking \? "Checking…" : "Check"/.test(qml), /root\.customSwitching \? "Switching…"/.test(qml), /label: root\.netChecking \? "Checking…" : "Check the network now"/.test(qml),
      /askLater\("network_custom", \[rpc, chain, file, false\]/.test(qml), /askLater\("network_custom", \[found\.rpc, found\.chain_id, found\.file_url, true\]/.test(qml)],
@@ -2171,11 +2172,16 @@ check("a failed deed check says why, once, and how to retry", [
   "Couldn't check whether jef can have an NFT: the check didn't finish. Open Names again to retry.",
 ]);
 const deedQml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
-check("the deed retry has a 20-try cap and shows the failure line", [
+check("the name NFT reads retry while busy, capped at 20", [
   /deedTries >= 20/.test(deedQml),
-  /Logic\.deedCheckLine\(myName\.modelData\.name/.test(deedQml),
-  /\(None, Some\(why\)\) if !snap\.updating/.test(readFileSync(new URL("../basecamp-module/rust-lib/src/lib.rs", import.meta.url), "utf8")),
-], [true, true, true]);
+  /deed: Logic\.nameNftOf\(value\)/.test(deedQml),
+], [true, true]);
+check("nameNftOf: a v8 resolve answer's nft, in the card's shape", [
+  nameNftOf({ nft: { token_id: "ab".repeat(32), token_account: "Public/X", program: "Public/Prog", shielded: true } }),
+  nameNftOf({ nft: null }), nameNftOf(null), nameNftOf({ nft: { token_id: "" } }),
+], [
+  { definition: "ab".repeat(32), nft_program: "Prog", token_account: "Public/X", shielded: true }, null, null, null,
+]);
 
 {
   // Back to the app that asked, once its request is answered (basecamp.apps.launch).
@@ -2388,6 +2394,82 @@ check("the deed retry has a 20-try cap and shows the failure line", [
       !qml.includes("take it back for free"),
     ],
     [true, true, true, true, true]);
+}
+
+// LEZ 0.4 LNS registry v8 helpers: exact decimal-string 2.5% fee split (no BigInt),
+// registration/renewal pricing, grace/re-release wording, subname & listing validation, discover=off.
+import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, discoverIsOff, subnameLabelProblem, listingPriceProblem } from "./qml/logic.mjs";
+{
+  const logicSource = readFileSync(new URL("./qml/logic.mjs", import.meta.url), "utf8");
+  check("no BigInt in logic.mjs", /\bBigInt\b/.test(logicSource), false);
+  check("no BigInt literals in logic.mjs", /(^|[^\w.])\d+n\b/m.test(logicSource.replace(/\/\/.*$/gm, "")), false);
+
+  check("divCeil40 boundaries", [divCeil40("0"), divCeil40("1"), divCeil40("39"), divCeil40("40"), divCeil40("41"), divCeil40("1000"), divCeil40("bad")],
+    ["0", "1", "1", "1", "2", "25", null]);
+  check("saleSplit boundaries", [saleSplit("39"), saleSplit("40"), saleSplit("41"), saleSplit("1000")], [
+    null,
+    { price: "40", fee: "1", seller: "39" },
+    { price: "41", fee: "2", seller: "39" },
+    { price: "1000", fee: "25", seller: "975" },
+  ]);
+  const maxSplit = saleSplit(AMOUNT_MAX);
+  check("saleSplit 128-bit AMOUNT_MAX exact", maxSplit, {
+    price: AMOUNT_MAX,
+    fee: "8507059173023461586584365185794205287",
+    seller: "331775307747915001876790242245974006168",
+  });
+  check("saleSplit 128-bit sums back to AMOUNT_MAX", addDigits(maxSplit.fee, maxSplit.seller), AMOUNT_MAX);
+
+  check("termLabel", ["30d", "1y", "5y", "permanent"].map(termLabel), ["30 days", "1 year", "5 years", "Permanent"]);
+
+  const feeQuoteV8 = {
+    mode: "fee",
+    term: "1y",
+    base_price: "500000",
+    rerelease_premium: "250000",
+    prices: { "30d": "100000", "1y": "500000", "5y": "2000000", "permanent": "10000000" },
+  };
+  check("quotePrice fee with premium", quotePrice(feeQuoteV8, "5y"), { mode: "fee", base: "2000000", premium: "250000", total: "2250000", label: "5 years" });
+  check("quotePrice deposit mode", quotePrice({ mode: "deposit", deposit: "1000000" }, "1y"), { mode: "deposit", base: "1000000", premium: "0", total: "1000000", label: "1 year" });
+
+  const now = 1794200000000;
+  check("graceAndPremiumText permanent", graceAndPremiumText({ permanent: true, never: true }, now), "Permanent — never expires");
+  check("graceAndPremiumText in grace", graceAndPremiumText({ in_grace: true, grace_ends: now + 86400 * 1000 * 5 }, now), "In 30-day grace period (5.0 days left to renew before re-release).");
+  check("graceAndPremiumText lapsed", graceAndPremiumText({ lapsed: true, in_grace: false }, now), "Lapsed — after grace, anyone can register it with a 21-day falling re-release premium.");
+  check("graceAndPremiumText active", graceAndPremiumText({ expires: now + 86400 * 1000 * 10 }, now), "Active (10.0 days remaining)");
+
+  check("discoverIsOff", [discoverIsOff({ discover_off: true }), discoverIsOff({ texts: { discover: "OFF" } }), discoverIsOff({ texts: { discover: "on" } }), discoverIsOff(null)], [true, true, false, false]);
+
+  check("subnameLabelProblem good", ["blog", "a", "my-sub-1"].map(subnameLabelProblem), ["", "", ""]);
+  check("subnameLabelProblem bad", ["", "-bad", "bad-", "a--b", "a.b", "a".repeat(33)].map((s) => subnameLabelProblem(s) !== ""), [true, true, true, true, true, true]);
+
+  check("listingPriceProblem", [listingPriceProblem("40"), listingPriceProblem("1,000"), listingPriceProblem("39"), listingPriceProblem("0"), listingPriceProblem("1,5")].map((p) => p === ""), [true, true, false, false, false]);
+  check("listingPriceProblem min message", listingPriceProblem("39"), "The minimum listing price is 40.");
+
+  const v8Now = 1794205600000;
+  check("activityLine v8 kinds", [
+    activityLine({ kind: "renew", chain: "lez", name: "ada", term: "5y", amount: "2000000", state: "done", at: 1794200000 }, v8Now).title,
+    activityLine({ kind: "list", chain: "lez", name: "ada", amount: "10000", state: "done", at: 1794200000 }, v8Now).title,
+    activityLine({ kind: "cancel", chain: "lez", name: "ada", state: "done", at: 1794200000 }, v8Now).title,
+    activityLine({ kind: "buy", chain: "lez", name: "ada", amount: "10000", state: "done", at: 1794200000 }, v8Now).title,
+    activityLine({ kind: "transfer_via_nft", chain: "lez", name: "ada", to: "Public/CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk", state: "done", at: 1794200000 }, v8Now).title,
+    activityLine({ kind: "subname_create", chain: "lez", name: "blog.ada", state: "done", at: 1794200000 }, v8Now).title,
+    activityLine({ kind: "subname_revoke", chain: "lez", name: "blog.ada", state: "done", at: 1794200000 }, v8Now).title,
+    activityLine({ kind: "subname_sale", chain: "lez", name: "ada", state: "done", at: 1794200000 }, v8Now).title,
+    activityLine({ kind: "subname_buy", chain: "lez", name: "blog.ada", state: "done", at: 1794200000 }, v8Now).title,
+    activityLine({ kind: "set_discover", chain: "lez", name: "ada", state: "done", at: 1794200000 }, v8Now).title,
+  ], [
+    "Renewed ada",
+    "Listed ada for sale",
+    "Cancelled listing for ada",
+    "Bought ada",
+    "Transferred ada via NFT",
+    "Created subname blog.ada",
+    "Revoked subname blog.ada",
+    "Updated subname sales for ada",
+    "Bought subname blog.ada",
+    "Updated site listing for ada",
+  ]);
 }
 
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");

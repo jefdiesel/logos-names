@@ -2,7 +2,7 @@
 //!
 //! It deploys the program, creates a token, mints, sends (public or private, either side),
 //! lists holdings and receives pending private credits, all through the stock LEZ `wallet`
-//! crate (tag v0.4.0-rc3). The sends reuse the wallet's native-transfer path with the token
+//! crate (tag v0.4.0-rc1). The sends reuse the wallet's native-transfer path with the token
 //! program in place of the native one; see `docs/wallet/TOKENS.md`.
 //!
 //! Safety: the wallet's built-in default sequencer is the public testnet. This tool always
@@ -14,23 +14,24 @@ use std::path::PathBuf;
 use anyhow::{Context as _, Result, anyhow, bail};
 use clap::{Parser, Subcommand};
 use common::{HashType, transaction::LeeTransaction};
-use lee::{PublicKey, privacy_preserving_transaction::circuit::ProgramCatalog, program::Program};
+use lee::{privacy_preserving_transaction::circuit::ProgramCatalog, program::Program};
 use lee_core::{
     NullifierPublicKey, PrivateAccountKind,
     account::{AccountId, Actor, Balance},
     encryption::ViewingPublicKey,
+    signing_key::SigningKeyState,
 };
 use sequencer_service_rpc::SequencerClient;
 use token_core::{Message, TokenDefinition, TokenState};
 use wallet::{
-    AccountIdentity, AsyncDelivery, ExecutionFailureKind, WalletCore,
+    AccountIdentity, AsyncDelivery, ExecutionFailureKind, FeeParams, WalletCore,
     config::{SequencerConnectionData, WalletConfigOverrides},
     program_facades::program_loader::ProgramLoader,
     utils::{fetch_config_path, fetch_persistent_storage_path, read_password},
 };
 
-/// `program_loader_core::MAX_SEGMENT_DATA_LEN` at v0.4.0-rc3 (unchanged from rc1)
-/// (lez/programs/program_loader/core/src/lib.rs:23).
+/// `program_loader_core::MAX_SEGMENT_DATA_LEN` at v0.4.0-rc1
+/// (lez/programs/program_loader/core/src/lib.rs:24).
 const MAX_SEGMENT_DATA_LEN: usize = 96 * 1024;
 
 #[derive(Parser)]
@@ -99,9 +100,9 @@ enum Command {
         /// A public account, or a private account of this wallet.
         #[arg(long, conflicts_with_all = ["to_pk", "to_npk", "to_vpk"])]
         to: Option<AccountId>,
-        /// A public account never used yet, by its public key (it must be admitted).
+        /// A public account never used yet, by its initial signing key (it must be admitted).
         #[arg(long)]
-        to_pk: Option<PublicKey>,
+        to_pk: Option<SigningKeyState>,
         /// Someone else's private account: its nullifier public key (hex)...
         #[arg(long, requires = "to_vpk")]
         to_npk: Option<String>,
@@ -169,6 +170,12 @@ fn open_wallet(overrides: WalletConfigOverrides) -> Result<WalletCore<SequencerC
     WalletCore::new_update_chain(fetch_config_path()?, storage_path, Some(overrides), &password)
 }
 
+/// rc1's `AccountMention::receiving`, gone in LEZ v0.4.0: a private account that only
+/// receives takes part without spending authority; a public one is left as it is.
+fn receiving(mention: wallet::AccountMention) -> wallet::AccountMention {
+    if mention.identity.is_private() { mention.without_authorization() } else { mention }
+}
+
 /// Runs the LEZ wallet's command line, as its `wallet` binary does (lez/wallet/src/main.rs),
 /// with the sequencer pinned. A new wallet's recovery phrase is not printed: this is a
 /// throwaway test wallet.
@@ -176,8 +183,18 @@ async fn run_wallet(args: Vec<String>, overrides: WalletConfigOverrides) -> Resu
     use clap::Parser as _;
     use wallet::cli::{Args, execute_subcommand};
 
-    let Args { command, dry_run, allow_revert, gas_limit, max_fee, tip, fee_headroom, fee_payer, refund_to, .. } =
-        Args::parse_from(std::iter::once("wallet-tokens wallet".to_owned()).chain(args));
+    let Args {
+        command,
+        dry_run,
+        allow_revert,
+        gas_limit,
+        max_fee,
+        tip,
+        fee_headroom,
+        fee_payer,
+        refund_to,
+        ..
+    } = Args::parse_from(std::iter::once("wallet-tokens wallet".to_owned()).chain(args));
     let config_path = fetch_config_path()?;
     let storage_path = fetch_persistent_storage_path()?;
     if let Some(parent) = config_path.parent() {
@@ -198,7 +215,14 @@ async fn run_wallet(args: Vec<String>, overrides: WalletConfigOverrides) -> Resu
     };
     wallet.set_dry_run(dry_run);
     wallet.set_allow_revert(allow_revert);
-    wallet.set_fee_params(wallet::FeeParams { gas_limit, max_fee, tip, headroom_blocks: fee_headroom, payer: fee_payer, refund_to });
+    wallet.set_fee_params(FeeParams {
+        gas_limit,
+        max_fee,
+        tip,
+        headroom_blocks: fee_headroom,
+        payer: fee_payer,
+        refund_to,
+    });
     match execute_subcommand(&mut wallet, command).await {
         Err(error) => match error.root_cause().downcast_ref() {
             Some(ExecutionFailureKind::DryRun(report)) => {
@@ -207,7 +231,7 @@ async fn run_wallet(args: Vec<String>, overrides: WalletConfigOverrides) -> Resu
             }
             _ => Err(error),
         },
-        Ok(_) => Ok(()),
+        result => result.map(|_| ()),
     }
 }
 
@@ -252,7 +276,7 @@ async fn run(wallet: &mut WalletCore<SequencerClient>, command: Command) -> Resu
             // Root: the new definition's actor, signed by its key. The supply's credit is async;
             // declaring the recipient's actor runs it in the same transaction.
             let mut accounts = vec![AccountIdentity::Public(definition).select_program_actor_state(program)];
-            accounts.push(identity(wallet, to).select_program_actor_state(program).receiving());
+            accounts.push(receiving(identity(wallet, to).select_program_actor_state(program)));
             let hash = wallet
                 .send_pub_tx_paid_by(accounts, 0, borsh::to_vec(&message)?, Some(payer))
                 .await?;
@@ -267,7 +291,7 @@ async fn run(wallet: &mut WalletCore<SequencerClient>, command: Command) -> Resu
                 accounts.push(AccountIdentity::PublicNoSign(definition).select_program_actor_state(program));
             }
             if to != authority {
-                accounts.push(identity(wallet, to).select_program_actor_state(program).receiving());
+                accounts.push(receiving(identity(wallet, to).select_program_actor_state(program)));
             }
             send(wallet, program, accounts, &message, AsyncDelivery::default()).await
         }
@@ -275,7 +299,8 @@ async fn run(wallet: &mut WalletCore<SequencerClient>, command: Command) -> Resu
             let sender = identity(wallet, from);
             let recipient = match (to, to_pk, to_npk, to_vpk) {
                 (Some(to), ..) => identity(wallet, to),
-                (None, Some(pk), ..) => AccountIdentity::PublicForeign(pk),
+                (None, Some(pk), ..) => AccountIdentity::public_foreign(pk)
+                    .ok_or_else(|| anyhow!("invalid initial public signing key"))?,
                 (None, None, Some(npk), Some(vpk)) => AccountIdentity::PrivateForeign {
                     npk: NullifierPublicKey(hex_array(&npk)?),
                     vpk: ViewingPublicKey::from_bytes(hex_bytes(&vpk)?)
@@ -305,7 +330,7 @@ async fn run(wallet: &mut WalletCore<SequencerClient>, command: Command) -> Resu
                 delivery.promotions.listed_only = true;
                 (None, delivery)
             } else {
-                (Some(mention.receiving()), AsyncDelivery::default())
+                (Some(receiving(mention)), AsyncDelivery::default())
             };
             let mut accounts = vec![sender.select_program_actor_state(program)];
             accounts.extend(declared);
@@ -366,7 +391,7 @@ fn identity(wallet: &WalletCore<SequencerClient>, account: AccountId) -> Account
     if let Some(private) = wallet.resolve_private_account(account) {
         return private;
     }
-    if wallet.get_account_public_signing_key(account).is_some() {
+    if wallet.get_account_initial_key(account).is_some() {
         AccountIdentity::Public(account)
     } else {
         AccountIdentity::PublicNoSign(account)

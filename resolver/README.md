@@ -1,9 +1,9 @@
 # @lns/resolver
 
-Resolve an LNS name against a LEZ sequencer and open what it holds. Read the
-name's optional NFT (a "deed") from its record, and check whether the deed
-account really holds it. Draw the holder's own name card locally as SVG; the
-public NFT image never shows the name.
+Resolve an LNS name against a LEZ sequencer and open what it holds (registry v8:
+top-level names and one-level subnames). Every top-level name is tied to its own
+1-of-1 NFT (lez_nft v3), whose token id is in the name's record. Draw the holder's
+own name card locally as SVG; the public NFT image never shows the name.
 
 The name is a placeholder and the package is private for now.
 
@@ -31,14 +31,10 @@ if (record) console.log(publicView(record)); // npk/vpk are not in this view
 ```
 
 ```js
-import { resolveName, readDeed } from "./names.js";
-const record = await resolveName(RPC, PROGRAM, "jef");
-console.log(record?.deed); // { definition, holding, nonce } or null
-if (record?.deed) console.log(await readDeed(RPC, record.deed)); // { held, kind, definition }
+import { decodeNameRecord, deriveName, priceTierForLen, readActorState, recordAddress, tieredId } from "./names.js";
+// A top-level name's record (registry v8) names its NFT: rec.nftTokenId (hex) and
+// rec.nftShielded. Every top-level name has one, minted when it is registered.
 ```
-
-To derive the accounts from raw record bytes instead, read the record address,
-`decodeNameRecord` it, then call `deedAccounts(program, id, rec.ownerTag, rec.deed.nonce)`.
 
 ```js
 import { nameCard } from "./card.js";
@@ -47,4 +43,4 @@ writeFileSync("jef.svg", nameCard("jefdiesel")); // a well-formed SVG string
 ```
 
 For the returned fields, the exact errors, the forward and page helpers, and the
-deed rules, see [AGENTS.md](AGENTS.md).
+NFT fields, see [AGENTS.md](AGENTS.md).

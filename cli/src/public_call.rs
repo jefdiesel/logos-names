@@ -199,13 +199,16 @@ impl Built {
     }
 }
 
-/// The transaction signed by `key` alone: the account's half.
+/// The transaction signed by `key` alone: the account's half (LEZ before v0.4.1: one signature
+/// per account over the message hash; v0.4.1's per-nonce key states are not done here yet).
+#[cfg(not(lez_signs_zone))]
 pub fn half_signed(message: Message, key: &lee::PrivateKey) -> PublicTransaction {
     let hash = message.hash();
     PublicTransaction::new(message, WitnessSet::from_raw_parts(vec![(Signature::new(key, &hash), PublicKey::new_from_private_key(key))]))
 }
 
 /// The payer's half added to `tx`.
+#[cfg(not(lez_signs_zone))]
 pub fn cosigned(tx: PublicTransaction, key: &lee::PrivateKey) -> PublicTransaction {
     let message = tx.message().clone();
     let hash = message.hash();
@@ -219,10 +222,10 @@ impl Client {
     /// a payer it can (`plan` and `sign` both).
     async fn public_call_message(&self, input: &CallInput) -> Result<(Built, Message)> {
         let built = input.build()?;
-        if self.wallet.get_account_public_signing_key(built.account).is_none() {
+        if self.wallet.get_account_initial_key(built.account).is_none() {
             bail!("Public/{} is not a public account of this wallet", built.account);
         }
-        if self.wallet.get_account_public_signing_key(built.fee.payer).is_some() {
+        if self.wallet.get_account_initial_key(built.fee.payer).is_some() {
             bail!("the fee payer Public/{} is one of this wallet's own accounts: a call this wallet pays for is an ordinary call", built.fee.payer);
         }
         let nonces = self.wallet.get_accounts_nonces(&[built.account, built.fee.payer]).await.context("could not read the nonces")?;
@@ -243,16 +246,31 @@ impl Client {
         if hash != expect.trim() {
             bail!("the call is no longer the one approved (hash {hash}, approved {expect}): the account or the payer was used since; nothing was signed");
         }
-        let key = self.wallet.get_account_public_signing_key(built.account).ok_or_else(|| anyhow!("the account's key is gone"))?;
-        let tx = half_signed(message.clone(), key);
-        let mut report = built.report(&message);
-        report["transaction"] = json!(hex::encode(borsh::to_vec(&tx)?));
-        println!("{report}");
-        Ok(())
+        #[cfg(lez_signs_zone)]
+        {
+            let _ = built;
+            bail!("{RELAYED_041}; nothing was signed");
+        }
+        #[cfg(not(lez_signs_zone))]
+        {
+            let key = self.wallet.get_account_public_signing_key(built.account).ok_or_else(|| anyhow!("the account's key is gone"))?;
+            let tx = half_signed(message.clone(), key);
+            let mut report = built.report(&message);
+            report["transaction"] = json!(hex::encode(borsh::to_vec(&tx)?));
+            println!("{report}");
+            Ok(())
+        }
     }
 
     /// The payer's side, for tests: adds this wallet's signature as the fee payer and submits.
     pub async fn public_call_cosign(&mut self, tx_hex: &str) -> Result<()> {
+        #[cfg(lez_signs_zone)]
+        {
+            let _ = tx_hex;
+            bail!("{RELAYED_041}; nothing was sent");
+        }
+        #[cfg(not(lez_signs_zone))]
+        {
         let bytes = hex::decode(tx_hex.trim()).map_err(|_| anyhow!("the transaction is hex"))?;
         if bytes.len() > MAX_TX_BYTES {
             bail!("the transaction is too long");
@@ -269,10 +287,17 @@ impl Client {
         let block = self.finish(hash).await.context("it was not applied")?;
         println!("applied in block {block}");
         Ok(())
+        }
     }
 }
 
-#[cfg(test)]
+/// Why a relayed call (another account pays) is refused on LEZ v0.4.1: its signatures sign
+/// every signer's next key state and the zone together, which the two-step half/co-sign here
+/// doesn't do yet (Names 0.19 follow-up).
+#[cfg(lez_signs_zone)]
+const RELAYED_041: &str = "a call another account pays for (a relayed call) isn't available on LEZ v0.4.1 yet";
+
+#[cfg(all(test, not(lez_signs_zone)))]
 mod tests {
     use super::*;
 

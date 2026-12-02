@@ -851,7 +851,7 @@ impl Client {
         }
         if self
             .wallet
-            .get_account_public_signing_key(account)
+            .get_account_initial_key(account)
             .is_some()
         {
             AccountIdentity::Public(account)
@@ -1174,7 +1174,7 @@ impl Client {
         payer: AccountId,
     ) -> Result<()> {
         check_token_name(name, tokens.codec.max_name_len())?;
-        if self.is_private(payer) || self.wallet.get_account_public_signing_key(payer).is_none() {
+        if self.is_private(payer) || self.wallet.get_account_initial_key(payer).is_none() {
             bail!("the payer must be a public account of this wallet");
         }
         let recipient = self.token_identity(to);
@@ -1305,24 +1305,23 @@ impl Client {
                 println!("This computer can't check the token call first. If the network refuses it, its whole fee reserve is still paid.");
                 (UNCHECKED_TOKEN_CYCLES, crate::unchecked_limit(UNCHECKED_TOKEN_CYCLES))
             };
-            self.check_payer(&paying, call.message.len(), 0, limit, cycles)
+            let max_fee = self
+                .check_payer(&paying, call.message.len(), 0, limit, cycles)
                 .await?;
             if std::env::var_os("LOGOS_NAMES_DRY_RUN").is_some() {
                 bail!("LOGOS_NAMES_DRY_RUN is set, so nothing was sent");
             }
-            let saved = self.wallet.config().clone();
-            let mut config = saved.clone();
-            config.gas_limit = limit;
-            self.wallet.set_config(config);
-            // Unchecked, the wallet's own run before sending is skipped too: both are pinned.
-            if !crate::prover::can_run() {
-                self.wallet.set_fee_params(wallet::FeeParams { gas_limit: Some(limit), max_fee: Some(wallet::max_fee_for(limit)), ..wallet::FeeParams::default() });
-            }
+            // Pinned both ways, so the wallet's own run before sending is skipped (unchecked,
+            // the bundled tool can't run it) and a refused call burns at most this.
+            self.wallet.set_fee_params(wallet::FeeParams {
+                gas_limit: Some(limit),
+                max_fee: Some(max_fee),
+                ..Default::default()
+            });
             let sent = self
                 .wallet
                 .send_pub_tx_paid_by(mentions, 0, call.message, payer)
                 .await;
-            self.wallet.set_config(saved);
             self.wallet.set_fee_params(wallet::FeeParams::default());
             sent.context("the sequencer did not accept the transaction")?
         };
@@ -1403,7 +1402,9 @@ impl Client {
                         pending.promotions.listed_only = true;
                         delivery = pending;
                     } else {
-                        mentions.push(mention.receiving());
+                        // rc1's `AccountMention::receiving`, gone in v0.4.0: a private
+                        // account that only receives takes part without spending authority.
+                        mentions.push(if mention.identity.is_private() { mention.without_authorization() } else { mention });
                     }
                 }
             }

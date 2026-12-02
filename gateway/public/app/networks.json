@@ -1,0 +1,67 @@
+{
+  "lez_build": "0.4.1",
+  "default": "lez-testnet",
+  "networks": [
+    {
+      "name": "lez-testnet",
+      "about": "The public LEZ testnet (Logos), LEZ v0.4.1. Registry v8 + lez_nft v3 deployed 2026-12-02 14:55 UTC (deploy/RUNBOOK.md). Channel and zone read from https://testnet.lez.logos.co. No board on this chain yet.",
+      "lez_version": "0.4.1",
+      "rpc": "https://testnet.lez.logos.co",
+      "channel_id": "0404040404040404040404040404040404040404040404040404040404040404",
+      "zone_id": "52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb",
+      "programs": {
+        "registry": "7UDc3BkLYFtZnzrztiui4zZidXAcGYg1LVGbk3xqTB3U",
+        "nft": "7vU4ESwYdZC7TjBV6gmyP9TfLZHYm9qRLce5JcfRx3po",
+        "board": "",
+        "token": "",
+        "retired_registries": [
+          "38jEfVV1RCyMzu1FGbYcCn5FqxCxKyY58VgzjruAh2gq",
+          "DugXYzVqYsXJumqsjaGtoZeJ742WmdRHGpByi8pNJm2z",
+          "66nUvzJtTxA729aUpTcAWDrb7cV9Heb2bDzceHQhLYad",
+          "E6oXebf6sicLtYBpEMijFdB8mqbXg3HRsWfYoJBgjvdj",
+          "2PXg3SSmh5hvECTz4xcfV2d5YvxwyF6yVhpnjTokzCkX"
+        ]
+      },
+      "web": {
+        "rpc": "https://lez.buggers.online/lez",
+        "label": "LEZ testnet",
+        "note": "Real names, such as jef and jefdiesel.",
+        "faucet": "https://lez.buggers.online/faucet"
+      }
+    },
+    {
+      "name": "names-test",
+      "about": "The Names test chain behind lez.buggers.online (test names only). Values moved unchanged from the web app; check the chain before relying on it.",
+      "lez_version": "",
+      "rpc": "https://lez.buggers.online",
+      "channel_id": "",
+      "zone_id": "",
+      "programs": {
+        "registry": "m82S3dUDxdcMBtZtXpHXYcVhU68U7bS4AKqsi6NomJm",
+        "nft": "",
+        "board": "CKqLLZrTUNiw5KLtQCZ9oSDXWWEtCHLpKjp7pQAaP5q4",
+        "token": "",
+        "retired_registries": []
+      },
+      "web": {
+        "label": "Names test chain",
+        "note": "Test names only, such as testpilot."
+      }
+    },
+    {
+      "name": "local",
+      "about": "A chain on this machine, as deploy/rehearse.sh boots it. No zone is pinned: it is read from the sequencer (getZoneId).",
+      "lez_version": "",
+      "rpc": "http://127.0.0.1:3940",
+      "channel_id": "",
+      "zone_id": "",
+      "programs": {
+        "registry": "",
+        "nft": "",
+        "board": "",
+        "token": "",
+        "retired_registries": []
+      }
+    }
+  ]
+}

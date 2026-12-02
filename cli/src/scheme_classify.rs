@@ -30,7 +30,7 @@ pub struct Held {
 #[must_use]
 pub fn held(kc: &UserKeyChain, private: bool, id: AccountId) -> Option<Held> {
     if !private {
-        let key = kc.pub_account_signing_key(id)?;
+        let key = kc.pub_account_secret(id)?;
         let in_tree = kc.public_account_ids().any(|(found, index)| found == id && index.is_some());
         return Some(Held { own: *key.value(), in_tree, kind: None });
     }

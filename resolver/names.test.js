@@ -7,29 +7,37 @@ import {
   GRACE_MS,
   base58Decode,
   base58Encode,
+  decodeMarketBucket,
   decodeNameRecord,
-  deedAccounts,
-  readDeed,
   decodePage,
   decodePageContent,
   decodePrimaryName,
   decodeProfile,
   decodeSettings,
+  decodeSiteBucket,
+  decodeSiteDirHeader,
+  decodeSubnameRecord,
   deriveName,
   forwardOf,
   encodePageContent,
   encodeProfile,
+  isValidLabel,
   isValidName,
   normalizeName,
   ownerTag,
   openSealed,
   pageAddress,
+  priceTierForLen,
   readActorState,
   recordAddress,
   resolveName,
   resolvePage,
   reverseLookup,
   seal,
+  splitSubname,
+  subnamePageAddress,
+  subnameRecordAddress,
+  tieredId,
 } from "./names.js";
 
 const RPC_URL = "http://sequencer.test";
@@ -72,8 +80,9 @@ const SEALED_PAGE =
   "92f033cb16a471d0";
 
 const jef = await deriveName("jef");
-/** What jef's record keeps for its holder `OWNER`. */
-const OWNER_TAG = await ownerTag(jef.id, OWNER);
+const JEF_SLOT_ID = await tieredId(jef.id, priceTierForLen("jef".length));
+/** What jef's record keeps for its holder `OWNER` (bound to its v7/v8 `slotId`). */
+const OWNER_TAG = await ownerTag(JEF_SLOT_ID, OWNER);
 
 test("a name derives its identifier and key", async () => {
   assert.equal(toHex(jef.id), JEF_ID);
@@ -84,7 +93,8 @@ test("a name derives its identifier and key", async () => {
     assert.equal(toHex(derived.key), key, name);
   }
   await assert.rejects(deriveName("Not Valid"), /invalid name/);
-  await assert.rejects(deriveName("jef.lez"), /invalid name/);
+  await assert.rejects(deriveName("a--b"), /invalid name/);
+  await assert.rejects(deriveName("a.b.c"), /invalid name/);
 });
 
 // RFC 9106 section 5.3 (Argon2id, version 0x13, with a secret and associated
@@ -118,17 +128,31 @@ test("base58 round-trips, including leading zero bytes", () => {
   assert.equal(base58Decode("1".repeat(32)).length, 32);
 });
 
-test("names are restricted to a safe charset", () => {
-  for (const good of ["a", "jef", "jef-2", "a".repeat(32)]) assert.ok(isValidName(good), good);
-  for (const bad of ["", "Jef", "jef.eth", "-jef", "jef-", "j f", "a".repeat(33), 42]) {
+test("names are restricted to a safe charset (v7/v8: no --, one-level subnames <= 62)", () => {
+  for (const good of ["a", "jef", "jef-2", "a".repeat(32)]) {
+    assert.ok(isValidLabel(good), good);
+    assert.ok(isValidName(good), good);
+  }
+  for (const sub of ["blog.alice", "a.b", `${"a".repeat(30)}.${"b".repeat(31)}`]) {
+    assert.ok(!isValidLabel(sub), `not a top-level label: ${sub}`);
+    assert.ok(isValidName(sub), `valid subname: ${sub}`);
+  }
+  assert.deepEqual(splitSubname("blog.alice"), { label: "blog", parent: "alice" });
+  assert.equal(splitSubname("alice"), null);
+  assert.equal(splitSubname("a.b.c"), null);
+  assert.equal(splitSubname(`${"a".repeat(31)}.${"b".repeat(31)}`), null, "63 > 62");
+  for (const bad of ["", "Jef", "a--b", "blog--alice", "a--b.alice", "blog.a--b", "a.b.c", "-jef", "jef-", "j f", "a".repeat(33), `${"a".repeat(31)}.${"b".repeat(31)}`, 42]) {
     assert.ok(!isValidName(bad), String(bad));
   }
 });
 
 test("typed names are normalised to the bare name", () => {
-  for (const typed of ["jef", "jef.lez", "Jef.LEZ", "  jef.lez  ", "@jef", "lns:jef", "LNS:@Jef.lez"]) assert.equal(normalizeName(typed), "jef");
+  for (const typed of ["jef", "jef.lez", "Jef.LEZ", "  jef.lez  ", "@jef", "lns:jef", "lns://jef", "LNS:@Jef.lez"]) {
+    assert.equal(normalizeName(typed), "jef");
+  }
+  assert.equal(normalizeName("lns://Blog.Alice"), "blog.alice");
   assert.equal(normalizeName("jef.lez.lez"), "jef.lez");
-  assert.ok(!isValidName(normalizeName("jef.eth")));
+  assert.ok(!isValidLabel(normalizeName("jef.eth")));
   assert.ok(!isValidName(normalizeName(".lez")));
   // Only ASCII is lowered: the Kelvin sign lowers to `k` in Unicode, and must not here.
   assert.ok(!isValidName(normalizeName("Kate")));
@@ -214,7 +238,6 @@ test("the on-chain layouts decode, and truncated data is refused", () => {
     expires: EXPIRES,
     sealed,
     claimed: false,
-    deed: null,
   });
   assert.equal(decodeNameRecord(recordShard(OWNER_TAG, sealed, 0x0102030405)).expires, 0x0102030405);
   assert.deepEqual(decodePage(borsh(2, sealed)), { version: 2, sealed });
@@ -267,43 +290,77 @@ test("settings decode, with claims from version 6", () => {
 });
 
 test("what the real engine stored reads back, in the shape the RPC serves it", async () => {
+  // gateway/app-src/vectors: transactions engine-run.mjs built with the browser's code, run
+  // through the LEZ v0.4.0 state machine with the registry and lez_nft v3 guests.
   const report = JSON.parse(readFileSync(new URL("../gateway/app-src/vectors/engine-report.json", import.meta.url)));
   const views = report.views;
   const [[program, state]] = Object.entries(views.claimedRecord.data.actor_states);
   const answer = (result) => {
     globalThis.fetch = async () => Response.json({ jsonrpc: "2.0", id: 1, result });
   };
+  // `lns_js_vectors run` already refused the report unless every step ended as expected.
 
   answer(views.claimedRecord);
   const record = decodeNameRecord(await readActorState(RPC_URL, program, "any"));
-  assert.equal(record.version, 6);
+  assert.equal(record.version, 8);
   assert.equal(record.claimed, true);
   assert.equal(record.sealed.length, 284);
   assert.ok(record.expires >= Number.MAX_SAFE_INTEGER);
+  assert.equal(record.nftTokenId.length, 64);
   assert.ok(state.length > 0);
 
   answer(views.settings);
   const settings = decodeSettings(await readActorState(RPC_URL, program, "any"));
-  assert.equal(settings.version, 6);
-  assert.equal(settings.mode, 1);
-  assert.deepEqual(settings.deposits, [1_000_000n, 1_000_000n]);
+  assert.equal(settings.version, 8);
+  assert.equal(settings.mode, 0);
+  assert.equal(settings.nftProgram, report.nftProgram);
+  assert.equal(settings.premiumStart, 64_000_000n);
   assert.equal(settings.claimsUntil, report.claimsUntil);
 
   answer(views.reverse);
   assert.equal(decodePrimaryName(await readActorState(RPC_URL, program, "any")).name, "alice");
 
-  // Registered by the app's register.js, sealed for real, stored by the real guest.
+  // Registered by the app's register.js for a year, sealed for real, stored by the real guest.
   answer(views.namedRecord);
-  assert.deepEqual(await resolveName(RPC_URL, program, "alice-lns"), {
+  const named = decodeNameRecord(await readActorState(RPC_URL, program, "any"));
+  assert.equal(named.priceTier, 2);
+  assert.equal(named.listing, null);
+  const resolved = await resolveName(RPC_URL, program, "alice-lns", 1_800_000_000_000);
+  assert.deepEqual(resolved, {
     name: "alice-lns",
-    expires: null,
+    expires: named.expires,
     lapsed: false,
     account: report.account,
     npk: null,
     vpk: null,
     texts: {},
-    deed: null,
   });
+  // Its tied NFT exists under the NFT program; the released name's record and NFT are gone,
+  // and the sale emptied the market bucket.
+  assert.ok(views.namedToken.data.actor_states[report.nftProgram].length > 0);
+  assert.equal(views.releasedRecord.data.actor_states[program].length, 0);
+  assert.equal(views.releasedToken.data.actor_states[report.nftProgram].length, 0);
+  assert.equal(views.marketBucket.data.actor_states[program].length, 0);
+  // The lapsed name's old NFT burned and the re-registration minted a new one.
+  assert.equal(views.lapsedToken.data.actor_states[report.nftProgram].length, 0);
+  assert.ok(views.reRegisteredToken.data.actor_states[report.nftProgram].length > 0);
+  answer(views.reRegisteredRecord);
+  const reRegistered = decodeNameRecord(await readActorState(RPC_URL, program, "any"));
+  assert.equal(reRegistered.listing, null);
+  assert.notEqual(reRegistered.generation, "00".repeat(32));
+  answer(views.siteHeader);
+  const header = decodeSiteDirHeader(await readActorState(RPC_URL, program, "any"));
+  assert.equal(header.totalListed, 0, "the buy took the site out of the directory");
+
+  // The year fees and the 2.5% sale fee reached the treasury; 97.5% the seller's payout account.
+  const salePrice = BigInt(report.salePrice);
+  const fee = (salePrice + 39n) / 40n;
+  const balances = Object.values(report.balances).map(BigInt);
+  // Two year registrations, two 30-day ones, the sale fee and the re-release premium.
+  const treasuryTotal = 1n + 2n * BigInt(report.yearPrice) + 2n * BigInt(report.thirtyDays) + fee + BigInt(report.premium);
+  assert.ok(BigInt(report.premium) > 0n, "the lapsed name cost a premium");
+  assert.ok(balances.includes(treasuryTotal), "treasury");
+  assert.ok(balances.includes(1n + salePrice - fee), "payout");
 
   // The selected actor has no state on an account that exists, and an account that doesn't.
   answer(views.emptyActor);
@@ -342,8 +399,8 @@ afterEach(() => {
   globalThis.fetch = realFetch;
 });
 
-const JEF_RECORD = await recordAddress(PROGRAM, jef.id);
-const JEF_PAGE = await pageAddress(PROGRAM, jef.id);
+const JEF_RECORD = await recordAddress(PROGRAM, JEF_SLOT_ID);
+const JEF_PAGE = await pageAddress(PROGRAM, JEF_SLOT_ID);
 const RESOLVED = {
   name: "jef",
   expires: EXPIRES,
@@ -352,7 +409,6 @@ const RESOLVED = {
   npk: null,
   vpk: null,
   texts: { chat: "hi" },
-  deed: null,
 };
 const NOTHING_SET = { ...RESOLVED, account: null, texts: {} };
 
@@ -524,114 +580,266 @@ test("a forward names another valid name, one hop (SPEC.md §7)", () => {
   assert.equal(forwardOf(record({ forward: "names" })), "names");
   assert.equal(forwardOf(record({ forward: " @Names " })), "names", "normalised");
   assert.equal(forwardOf(record({ forward: "nameswallet" })), null, "not to itself");
-  for (const bad of ["", "-bad", "a b", "x".repeat(33)]) assert.equal(forwardOf(record({ forward: bad })), null, bad);
+  for (const bad of ["", "-bad", "a b", "a--b", "x".repeat(33)]) assert.equal(forwardOf(record({ forward: bad })), null, bad);
   assert.equal(forwardOf(record({})), null);
   assert.equal(forwardOf(null), null);
 });
 
+// ---------- v7 / v8 codecs and subname resolution ----------
 
-const DEED_RECORD_PATH = new URL(
-  "../basecamp-module/rust-lib/testdata/deed/lns-deed-check.record.hex",
-  import.meta.url,
-);
-
-test("a version 7 record's deed is where the chain put it", async () => {
-  const bytes = Uint8Array.from(Buffer.from(readFileSync(DEED_RECORD_PATH, "utf8").trim(), "hex"));
-  assert.equal(bytes[0], 7);
-  const record = decodeNameRecord(bytes);
-  assert.equal(record.deed.definition, "9fPKWRnv8LVnMsJmHjLeN22bkf2Q4irjPcTra7c3y6ro");
-  assert.equal(record.deed.nonce, "227820f30ec501b9f7151601e763f5fe9b684ba54a45144823773c0c7c0ede75");
-  const registry = "6Yxj5k8AiuBSuMAYVQFGrYKjJGUSSaWWgoB9D9XXN3gA"; // the chain that produced this record
-  const { id } = await deriveName("lns-deed-check");
-  const accounts = await deedAccounts(registry, id, record.ownerTag, record.deed.nonce);
-  assert.equal(accounts.definition, record.deed.definition);
-  assert.equal(accounts.holding, "B56NfHYKptfSXimHLuVX4S6nNBfhVkWP8GWVCWAWxFCC");
-});
-
-test("a version 6 record, with or without a claim, has no deed", () => {
-  const sealed = Uint8Array.of(0xee, 0xff);
-  const raw = recordShard(OWNER_TAG, sealed);
-  raw[0] = 6;
-  const record = decodeNameRecord(Uint8Array.from([...raw, 1]));
-  assert.equal(record.claimed, true);
-  assert.equal(record.deed, null);
-  assert.equal("deed" in decodeNameRecord(recordShard(OWNER_TAG, sealed)), true);
-});
-
-test("resolving a v7 name returns its deed", async () => {
-  const nonce = "ab".repeat(32);
-  const expected = await deedAccounts(PROGRAM, jef.id, OWNER_TAG, nonce);
-  const shard = recordShard(OWNER_TAG, Buffer.from(SEALED_PROFILE, "hex"));
-  const definitionBytes = base58Decode(expected.definition);
-  const record = Uint8Array.from([
-    7,
-    ...shard.subarray(1), // version 7 keeps the shard's owner tag, expiry and sealed profile
-    1, // claimed
-    1, // deed: Some
-    ...definitionBytes,
-    ...Uint8Array.from(nonce.match(/../g).map((pair) => parseInt(pair, 16))),
-  ]);
-  stubSequencer({ [JEF_RECORD]: record });
-  const resolved = await resolveName(RPC_URL, PROGRAM, "jef");
-  assert.deepEqual(resolved.deed, expected);
-});
-
-// A real jef05 deed holding, read from https://lez.nameswallet.app/ on 2026-11-20.
-const DEED_NFT = "CjrUpegdA1RjqDN43T8P19kAkwnD1quAkNkER8k3dw9G";
-const JEF05_DEED = {
-  definition: "ERdxQuTRz1roxWiWKEz9nxjJcijdfWwdsZ5wzuXjJUR9",
-  holding: "Fe2ThKkmweBtau1mJf6ZJN8Sx5tLgnJKr12eJ6ujeVdz",
-  nonce: "553886ce80c1b34caedb8c7cfc0a46ad2480c49db6c449381ca7d0df3ae46cf5",
-};
-
-function stubDeed(bytes) {
-  globalThis.fetch = async (url, { body }) => {
-    assert.equal(url, RPC_URL);
-    const { id, method, params } = JSON.parse(body);
-    assert.equal(method, "getAccountView");
-    assert.equal(params[0].program_account_id, DEED_NFT);
-    assert.equal(params[0].account_id, JEF05_DEED.holding);
-    return Response.json({ jsonrpc: "2.0", id, result: { nonce: 0, data: { actor_states: { [DEED_NFT]: [...bytes] } } } });
-  };
+function u64Le(n) {
+  const out = new Uint8Array(8);
+  new DataView(out.buffer).setBigUint64(0, BigInt(n), true);
+  return out;
 }
+function u128Le(n) {
+  let v = BigInt(n);
+  const out = new Uint8Array(16);
+  for (let i = 0; i < 16; i += 1) {
+    out[i] = Number(v & 0xffn);
+    v >>= 8n;
+  }
+  return out;
+}
+const u16Le = (n) => Uint8Array.of(n & 0xff, (n >>> 8) & 0xff);
+const u32Le = (n) => Uint8Array.of(n & 0xff, (n >>> 8) & 0xff, (n >>> 16) & 0xff, (n >>> 24) & 0xff);
+const vec = (bytes) => Uint8Array.from([...u32Le(bytes.length), ...bytes]);
+const str = (text) => vec(new TextEncoder().encode(text));
 
-test("a real deed holding holds the master", async () => {
-  const hex = readFileSync(new URL("./fixtures/jef05-deed-holding.hex", import.meta.url), "utf8").trim();
-  const bytes = Uint8Array.from(hex.match(/../g).map((pair) => parseInt(pair, 16)));
-  assert.equal(bytes.length, 49);
-  stubDeed(bytes);
-  assert.deepEqual(await readDeed(RPC_URL, JEF05_DEED), {
-    held: true,
-    kind: "master",
-    definition: JEF05_DEED.definition,
+test("v7 and v8 NameRecord, SubnameRecord, Settings, MarketBucket, SiteDirHeader, SiteBucket decode", () => {
+  // Pinned v7 NameRecord vector from notes/SUBNAMES.md §2.4
+  const v7RecBytes = Uint8Array.from([
+    7, ...new Array(32).fill(1), ...new Array(8).fill(0xff), ...vec([0xee]),
+    0, 0, ...new Array(32).fill(0x99),
+    1, ...u128Le(100_000n), ...new Array(32).fill(2),
+  ]);
+  const v7Rec = decodeNameRecord(v7RecBytes);
+  assert.equal(v7Rec.version, 7);
+  assert.equal(v7Rec.priceTier, 0);
+  assert.equal(v7Rec.generation, "99".repeat(32));
+  assert.deepEqual(v7Rec.subnameSale, { price: 100_000n, payout: ACCOUNT });
+
+  // v8 NameRecord with listing, nft, and siteListed
+  const v8RecBytes = Uint8Array.from([
+    8, ...new Array(32).fill(1), ...u64Le(EXPIRES), ...vec([0xee]),
+    0, 2, ...new Array(32).fill(0xaa),
+    0, // subname_sale = None
+    ...new Array(32).fill(0xbb), // nft_token_id
+    1, // nft_shielded = true
+    1, ...u128Le(500_000n), ...new Array(32).fill(2), 1, ...u64Le(EXPIRES - 1000), ...u64Le(3), 1, // listing
+    ...u64Le(4), // listing_nonce
+    1, ...u16Le(2), // site_listed = Some(2)
+  ]);
+  const v8Rec = decodeNameRecord(v8RecBytes);
+  assert.equal(v8Rec.version, 8);
+  assert.equal(v8Rec.priceTier, 2);
+  assert.equal(v8Rec.nftTokenId, "bb".repeat(32));
+  assert.equal(v8Rec.nftShielded, true);
+  assert.deepEqual(v8Rec.listing, {
+    price: 500_000n,
+    payTo: ACCOUNT,
+    expiresAt: EXPIRES - 1000,
+    nonce: 3,
+    inMarket: true,
+  });
+  assert.equal(v8Rec.listingNonce, 4);
+  assert.equal(v8Rec.siteListed, 2);
+
+  // Pinned SubnameRecord vectors from notes/SUBNAMES.md §2.4
+  const permSub = decodeSubnameRecord(Uint8Array.from([8, ...new Array(32).fill(2), 0, ...vec([0xee])]));
+  assert.deepEqual(permSub.kind, { type: "permanent" });
+  assert.deepEqual(permSub.sealed, Uint8Array.of(0xee));
+  const revSub = decodeSubnameRecord(Uint8Array.from([8, ...new Array(32).fill(2), 1, ...new Array(32).fill(0x99), ...vec([])]));
+  assert.deepEqual(revSub.kind, { type: "revocable", parentGeneration: "99".repeat(32) });
+
+  // v8 Settings (3x4 prices + premiumStart + nftProgram)
+  const prices = [];
+  for (let i = 1; i <= 12; i += 1) prices.push(...u128Le(BigInt(i)));
+  const v8Settings = decodeSettings(Uint8Array.from([
+    8, ...new Array(32).fill(1), ...new Array(32).fill(2),
+    ...prices,
+    0, // mode = fee
+    ...u128Le(10n), ...u128Le(20n),
+    ...new Array(32).fill(0xab), ...u64Le(12345), ...new Array(32).fill(7),
+    ...u128Le(4_000_000_000n),
+    ...new Array(32).fill(8),
+  ]));
+  assert.equal(v8Settings.version, 8);
+  assert.deepEqual(v8Settings.prices, [
+    [1n, 2n, 3n, 4n],
+    [5n, 6n, 7n, 8n],
+    [9n, 10n, 11n, 12n],
+  ]);
+  assert.equal(v8Settings.premiumStart, 4_000_000_000n);
+  assert.equal(v8Settings.nftProgram, base58Encode(new Uint8Array(32).fill(8)));
+
+  // MarketBucket
+  const market = decodeMarketBucket(Uint8Array.from([
+    8, ...u32Le(1),
+    ...new Array(32).fill(0x11), ...u128Le(1_000_000n), ...new Array(32).fill(2),
+    0, ...u64Le(EXPIRES), 0, ...u64Le(5), ...new Array(32).fill(0x22),
+    1, ...str("alice"),
+  ]));
+  assert.equal(market.entries.length, 1);
+  assert.equal(market.entries[0].price, 1_000_000n);
+  assert.equal(market.entries[0].displayName, "alice");
+  assert.equal(market.entries[0].nonce, 5);
+
+  // SiteDirHeader & SiteBucket
+  const header = decodeSiteDirHeader(Uint8Array.from([
+    8, ...Array.from({ length: 16 }, (_, i) => [...u16Le(i)]).flat(), ...u32Le(42),
+  ]));
+  assert.equal(header.totalListed, 42);
+  assert.equal(header.activePage[5], 5);
+
+  const siteBucket = decodeSiteBucket(Uint8Array.from([
+    8, ...u32Le(1),
+    ...new Array(32).fill(0x33), ...str("alice"), ...str("Alice Blog"), ...u64Le(1000), ...u64Le(EXPIRES),
+  ]));
+  assert.deepEqual(siteBucket.entries[0], {
+    id: "33".repeat(32),
+    name: "alice",
+    title: "Alice Blog",
+    updatedAt: 1000,
+    nameExpires: EXPIRES,
   });
 });
 
-test("a holding of another definition is not this deed", async () => {
-  const hex = readFileSync(new URL("./fixtures/jef05-deed-holding.hex", import.meta.url), "utf8").trim();
-  const bytes = Uint8Array.from(hex.match(/../g).map((pair) => parseInt(pair, 16)));
-  bytes[3] ^= 0xff; // one byte of the definition, after the tag
-  stubDeed(bytes);
-  const got = await readDeed(RPC_URL, JEF05_DEED);
-  assert.equal(got.held, false);
-  assert.equal(got.kind, null);
-  assert.notEqual(got.definition, JEF05_DEED.definition);
+test("subnames resolve for permanent and revocable records, and dead revocable subnames return null", async () => {
+  const sub = await deriveName("blog.jef");
+  const subRecordAddr = await subnameRecordAddress(PROGRAM, JEF_SLOT_ID, sub.id);
+  const subPageAddr = await subnamePageAddress(PROGRAM, JEF_SLOT_ID, sub.id);
+  const subProfile = { name: "blog.jef", account: ACCOUNT, npk: null, vpk: null, texts: { cid: "bafy123" } };
+  const sealedSub = await seal(sub.key, encodeProfile(subProfile), "record", NONCE);
+  const sealedSubPage = await seal(sub.key, encodePageContent(PAGE), "page", NONCE);
+  const gen = new Array(32).fill(0x77);
+  const parentRec = Uint8Array.from([
+    8, ...Buffer.from(OWNER_TAG, "hex"), ...u64Le(EXPIRES), ...vec([]),
+    0, 0, ...gen, 0, ...new Array(32).fill(0x88), 0, 0, ...u64Le(0), 0,
+  ]);
+  const permSubRec = Uint8Array.from([8, ...new Array(32).fill(2), 0, ...vec(sealedSub)]);
+  const revSubRec = Uint8Array.from([8, ...new Array(32).fill(2), 1, ...gen, ...vec(sealedSub)]);
+  const staleRevSubRec = Uint8Array.from([8, ...new Array(32).fill(2), 1, ...new Array(32).fill(0x66), ...vec(sealedSub)]);
+
+  // Permanent subname resolves even without parent record
+  stubSequencer({ [subRecordAddr]: permSubRec, [subPageAddr]: borsh(8, sealedSubPage) });
+  const permResolved = await resolveName(RPC_URL, PROGRAM, "blog.jef", EXPIRES - 1);
+  assert.deepEqual(permResolved, { name: "blog.jef", expires: null, lapsed: false, account: ACCOUNT, npk: null, vpk: null, texts: { cid: "bafy123" } });
+  assert.deepEqual(await resolvePage(RPC_URL, PROGRAM, "blog.jef", EXPIRES - 1), PAGE);
+
+  // Revocable subname resolves when parent matches generation and is alive
+  stubSequencer({ [JEF_RECORD]: parentRec, [subRecordAddr]: revSubRec, [subPageAddr]: borsh(8, sealedSubPage) });
+  const revResolved = await resolveName(RPC_URL, PROGRAM, "blog.jef", EXPIRES - 1);
+  assert.equal(revResolved.expires, EXPIRES);
+  assert.equal(revResolved.lapsed, false);
+  assert.deepEqual(await resolvePage(RPC_URL, PROGRAM, "blog.jef", EXPIRES - 1), PAGE);
+
+  // Revocable subname returns null if parent generation rotated (transfer) or parent past grace or missing
+  stubSequencer({ [JEF_RECORD]: parentRec, [subRecordAddr]: staleRevSubRec });
+  assert.equal(await resolveName(RPC_URL, PROGRAM, "blog.jef", EXPIRES - 1), null);
+  stubSequencer({ [JEF_RECORD]: parentRec, [subRecordAddr]: revSubRec });
+  assert.equal(await resolveName(RPC_URL, PROGRAM, "blog.jef", EXPIRES + GRACE_MS), null);
+  stubSequencer({ [subRecordAddr]: revSubRec });
+  assert.equal(await resolveName(RPC_URL, PROGRAM, "blog.jef", EXPIRES - 1), null);
 });
 
-test("an empty deed account holds nothing", async () => {
-  stubDeed(new Uint8Array());
-  assert.deepEqual(await readDeed(RPC_URL, JEF05_DEED), {
-    held: false,
-    kind: null,
-    definition: JEF05_DEED.definition,
+
+// ---------- states the compiled names_core v8 encoded (gateway/app-src/vectors gen) ----------
+
+test("v8 states made by the compiled names_core decode field for field", async () => {
+  const vectors = JSON.parse(readFileSync(new URL("../gateway/app-src/vectors/vectors-0.4.0.json", import.meta.url)));
+  const { v8 } = vectors;
+  const fromHex = (text) => Uint8Array.from(Buffer.from(text, "hex"));
+  const NOW = 1_700_000_000_000;
+  const DAY = 86_400_000;
+  const id = (byte) => base58Encode(new Uint8Array(32).fill(byte));
+  const payout = v8.accounts.payout;
+
+  // Slot derivation and the record/page addresses, with this file's own (async) derivations.
+  const baseId = fromHex(v8.id);
+  assert.deepEqual(await Promise.all([0, 1, 2].map(async (tier) => toHex(await tieredId(baseId, tier)))), v8.tieredIds);
+  const slot = fromHex(v8.slot);
+  const registry = id(7);
+  assert.equal(await recordAddress(registry, slot), v8.slotRecord);
+  assert.equal(await pageAddress(registry, slot), v8.slotPage);
+  assert.equal(await ownerTag(slot, vectors.addresses.alice), v8.slotOwnerTag);
+  assert.equal(await subnameRecordAddress(registry, slot, fromHex(v8.subname.sub)), v8.subname.record);
+  assert.equal(await subnamePageAddress(registry, slot, fromHex(v8.subname.sub)), v8.subname.page);
+  for (let len = 0; len <= 12; len += 1) assert.equal(priceTierForLen(len), v8.priceTierForLen[len], `tier of ${len}`);
+
+  const full = decodeNameRecord(fromHex(v8.states.fullRecord));
+  assert.deepEqual(full, {
+    version: 8,
+    ownerTag: v8.slotOwnerTag,
+    expires: NOW + 365 * DAY,
+    sealed: Uint8Array.of(0xee, 0xff),
+    claimed: false,
+    priceTier: 2,
+    generation: v8.registerGeneration,
+    subnameSale: { price: 50_000n, payout },
+    nftTokenId: v8.nft.tokenId,
+    nftShielded: false,
+    listing: { price: 3_000_017n, payTo: payout, expiresAt: NOW + 1000, nonce: 4, inMarket: true },
+    listingNonce: 4,
+    siteListed: 2,
   });
-});
+  const bare = decodeNameRecord(fromHex(v8.states.bareRecord));
+  assert.equal(bare.claimed, true);
+  assert.ok(bare.expires >= Number.MAX_SAFE_INTEGER, "u64::MAX means permanent");
+  assert.equal(bare.priceTier, 0);
+  assert.equal(bare.generation, v8.claimGeneration);
+  assert.equal(bare.subnameSale, null);
+  assert.equal(bare.nftShielded, true);
+  assert.equal(bare.listing, null);
+  assert.equal(bare.siteListed, null);
+  assert.equal(bare.sealed.length, 0);
 
-test("a master with no print rights and an unowned copy do not hold", async () => {
-  const id = Uint8Array.from(Buffer.from(
-    "c777a7b0f37917d23a11b61e43f97e94d585ad3952fa5d14a7362e76ae72dbcc", "hex"));
-  stubDeed(Uint8Array.from([1, ...id, ...new Array(16).fill(0)]));
-  assert.deepEqual(await readDeed(RPC_URL, JEF05_DEED), { held: false, kind: null, definition: JEF05_DEED.definition });
-  stubDeed(Uint8Array.from([2, ...id, 0]));
-  assert.deepEqual(await readDeed(RPC_URL, JEF05_DEED), { held: false, kind: null, definition: JEF05_DEED.definition });
+  const settings = decodeSettings(fromHex(v8.states.settings));
+  assert.deepEqual(settings, {
+    version: 8,
+    admin: v8.accounts.admin,
+    treasury: v8.accounts.treasury,
+    prices: [
+      [2_000_000n, 20_000_000n, 80_000_000n, 400_000_000n],
+      [500_000n, 5_000_000n, 20_000_000n, 100_000_000n],
+      [100_000n, 1_000_000n, 4_000_000n, 20_000_000n],
+    ],
+    mode: 0,
+    deposits: [0n, 0n],
+    claimsRoot: "00".repeat(32),
+    claimsUntil: 0,
+    claimsProgram: id(0x38),
+    premiumStart: 4_000_000_000n,
+    nftProgram: v8.nft.program,
+  });
+
+  const permanent = decodeSubnameRecord(fromHex(v8.states.permanentSubname));
+  assert.deepEqual(permanent, { version: 8, ownerTag: v8.subname.ownerTag, kind: { type: "permanent" }, sealed: Uint8Array.of(0xee) });
+  const revocable = decodeSubnameRecord(fromHex(v8.states.revocableSubname));
+  assert.deepEqual(revocable.kind, { type: "revocable", parentGeneration: v8.registerGeneration });
+
+  const market = decodeMarketBucket(fromHex(v8.states.marketBucket));
+  assert.equal(market.version, 8);
+  assert.deepEqual(market.entries, [
+    {
+      id: v8.slot, price: 3_000_017n, payTo: payout, expiresAt: null, nameExpires: NOW + 365 * DAY, priceTier: 2, nonce: 4,
+      nftTokenId: v8.nft.tokenId, displayName: "alice-lns",
+    },
+    {
+      id: "a0".repeat(32), price: 40n, payTo: vectors.addresses.bob,
+      expiresAt: NOW + 5, nameExpires: market.entries[1].nameExpires, priceTier: 0, nonce: 1, nftTokenId: "a1".repeat(32), displayName: null,
+    },
+  ]);
+  assert.ok(market.entries[1].nameExpires >= Number.MAX_SAFE_INTEGER);
+
+  const sites = decodeSiteBucket(fromHex(v8.states.siteBucket));
+  assert.deepEqual(sites, {
+    version: 8,
+    entries: [{ id: v8.slot, name: "alice-lns", title: "Alice's site", updatedAt: NOW, nameExpires: NOW + 365 * DAY }],
+  });
+  const header = decodeSiteDirHeader(fromHex(v8.states.siteHeader));
+  const pages = new Array(16).fill(0);
+  pages[v8.market.bucket] = 2;
+  pages[15] = 513;
+  assert.deepEqual(header, { version: 8, activePage: pages, totalListed: 70_000 });
 });

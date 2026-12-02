@@ -13,7 +13,7 @@ use lee_core::{account::AccountId, program::PdaSeed};
 use wallet::{
     AccountIdentity, AccountMention, WalletCore, WalletSequencerClient as _,
     config::WalletConfigOverrides,
-    utils::{fetch_config_path, fetch_persistent_storage_path, read_password},
+    utils::{fetch_config_path, fetch_persistent_storage_path},
 };
 
 use crate::{
@@ -161,8 +161,11 @@ struct Mention {
     account: String,
     /// Whose state on `account` it is.
     program: String,
-    /// A registry account's seed, the evidence that lets the transaction create it.
+    /// A PDA's seed, the evidence that lets the transaction create it.
     seed: Option<String>,
+    /// The program that owns the PDA when `seed` is set; defaults to the registry program.
+    #[serde(default)]
+    pda_program: Option<String>,
     signs: bool,
 }
 
@@ -286,8 +289,8 @@ impl Client {
             let balance = self.wallet.get_account_balance(id).await.ok();
             let key = self
                 .wallet
-                .get_account_public_signing_key(id)
-                .map(|key| hex::encode(lee::PublicKey::new_from_private_key(key).value()));
+                .get_account_initial_key(id)
+                .map(|key| key.to_string());
             (balance, defaults.public.as_deref() == Some(&id.to_string()), key)
         };
         serde_json::json!({
@@ -361,17 +364,17 @@ impl Client {
             key.iter_mut().for_each(|b| *b = 0);
             bail!("that isn't a signing key: a public account's key is 64 hex digits");
         }
-        let private_key = lee::PrivateKey::try_new(key).map_err(|_| anyhow!("that isn't a usable signing key"));
+        // LEZ v0.4.1: a public account is named by its secret's initial key state.
+        let private_key = lee::signature::PublicAccountSecret::new(key);
         key.iter_mut().for_each(|b| *b = 0);
-        let private_key = private_key?;
-        let id = lee::AccountId::from(&lee::PublicKey::new_from_private_key(&private_key));
+        let id = lee::signature::public_account_id(&private_key);
         if let Some(asked) = request["account"].as_str().filter(|a| !a.trim().is_empty()) {
             let asked = parse_account(asked.trim()).map_err(|_| anyhow!("the account given isn't an account ID"))?;
             if asked != id {
                 bail!("that key is for another account than the one given; nothing was imported");
             }
         }
-        if self.wallet.get_account_public_signing_key(id).is_some() {
+        if self.wallet.get_account_initial_key(id).is_some() {
             bail!("this wallet has that account already; nothing was imported");
         }
         // A key this wallet's own recovery phrase makes (an account a smaller restore didn't make
@@ -430,8 +433,8 @@ impl Client {
         let keys: serde_json::Map<String, serde_json::Value> = key_chain
             .public_account_ids()
             .filter_map(|(id, _)| {
-                let key = self.wallet.get_account_public_signing_key(id)?;
-                Some((id.to_string(), serde_json::Value::from(hex::encode(lee::PublicKey::new_from_private_key(key).value()))))
+                let key = self.wallet.get_account_initial_key(id)?;
+                Some((id.to_string(), serde_json::Value::from(key.to_string())))
             })
             .collect();
         let private: Vec<serde_json::Value> = key_chain
@@ -484,23 +487,33 @@ impl Client {
         let mentions = change.mentions.iter().map(|mention| self.mention(mention)).collect::<Result<Vec<_>>>()?;
         let message = hex::decode(&change.message).context("the message is not hex")?;
         let spent = change.spent.parse().context("the amount spent is not a number")?;
-        let program = self.program().await?;
+        let programs = self.programs_for(&mentions).await?;
+        let decoded = borsh::from_slice::<names_core::Message>(&message).ok();
+        let is_public = !mentions.iter().any(|mention| mention.identity.is_private());
+        if is_public {
+            if let Some(names_core::Message::Instruction(
+                names_core::Instruction::CommitPublic { now, .. }
+                | names_core::Instruction::Register { now, .. },
+            )) = &decoded
+            {
+                let chain_now = self.chain_now().await?;
+                if chain_now >= now.saturating_add(names_core::PUBLIC_TIME_WINDOW_MS) {
+                    bail!("the change's 1-minute public validity window already passed before submission; nothing was sent");
+                }
+            }
+        }
         // The module's change is any registry call: priced as a profile change's cycles.
-        let cycles = borsh::from_slice::<names_core::Message>(&message)
-            .ok()
+        let cycles = decoded
             .and_then(|message| match message {
                 names_core::Message::Instruction(instruction) => Some(crate::call_cycles(&instruction)),
                 _ => None,
             })
             .unwrap_or(65_590);
-        // A change to a deeded name (a transfer moves its deed, a release burns it) reaches the
-        // NFT program's actors too: the transaction runs that program as well (SPEC.md §8.6).
-        let nft = names_core::deed::NFT_PROGRAM.to_string();
-        let deeds = change.mentions.iter().any(|mention| mention.program == nft);
-        let mut programs = vec![(self.program, program)];
-        if deeds {
-            programs.push((names_core::deed::NFT_PROGRAM, self.nft_program().await?));
-        }
+        // A v8 change to a name reaches its tied NFT (Register/Claim mint it, a transfer moves
+        // it, a release burns it): `programs_for` adds the NFT program the mentions name, and an
+        // unchecked send (no r0vm here) is priced for its run too.
+        let nft = programs.len() > 1;
+        let mut programs = programs;
         // A program call may read the network clock (Names 0.18, PROVIDER-SDK.md "Program
         // calls"): another program's account, never signed. The chain refuses any user
         // transaction that writes it, so the call only reads it. Trying the call first runs the
@@ -510,7 +523,7 @@ impl Client {
             let clock = clock_core::clock_account_id();
             programs.push((clock, self.program_at(clock, "LOGOS_NAMES_CLOCK_ELF", "lez-clock", "the network clock").await?));
         }
-        let cycles = cycles + if deeds { crate::DEED_CYCLES } else { 0 };
+        let cycles = cycles + if nft { crate::NFT_CYCLES } else { 0 };
         self.transact(mentions, message, programs, spent, cycles).await
     }
 
@@ -520,7 +533,11 @@ impl Client {
         let identity = match &mention.seed {
             Some(seed) => {
                 let seed = parse_hex32(seed).ok_or_else(|| anyhow!("a seed is 32 bytes of hex"))?;
-                AccountIdentity::PublicPda { program: self.program, seed: PdaSeed::new(seed) }
+                let pda_program = match &mention.pda_program {
+                    Some(p) => parse_account(p).map_err(|error| anyhow!(error))?,
+                    None => self.program,
+                };
+                AccountIdentity::PublicPda { program: pda_program, seed: PdaSeed::new(seed) }
             }
             None if mention.signs => self.signer(account),
             None => AccountIdentity::PublicNoSign(account),
@@ -582,10 +599,17 @@ pub async fn restore(accounts: u32, overrides: Option<WalletConfigOverrides>) ->
     let config_path = fetch_config_path()?;
     let storage_path = fetch_persistent_storage_path()?;
     if storage_path.exists() {
-        let password = read_password(&storage_path)?;
+        let password = crate::wallet_password(&storage_path)?;
         let rpc = crate::rpc::Rpc::for_wallet(&config_path, overrides.as_ref())?;
-        if WalletCore::new_update_chain_with_client(config_path.clone(), storage_path.clone(), overrides.clone(), &password, rpc).is_ok() {
-            bail!("this wallet opens, so there is nothing to restore");
+        match WalletCore::new_update_chain_with_client(config_path.clone(), storage_path.clone(), overrides.clone(), &password, rpc) {
+            Ok(_) => bail!("this wallet opens, so there is nothing to restore"),
+            Err(error) if error.chain().any(|cause| cause.is::<wallet::storage::WrongPassword>()) => {
+                return Err(error);
+            }
+            Err(_) if wallet::storage::Storage::is_encrypted(&storage_path).unwrap_or(false) => {
+                bail!("this wallet is encrypted and could not be unlocked; it was not moved aside");
+            }
+            Err(_) => {}
         }
     }
     let mnemonic = wallet::cli::read_mnemonic_from_stdin()?;

@@ -29,9 +29,9 @@
     <label for=name>Name</label>
     <input id=name name=name placeholder=jef autocomplete=off>
     <label for=rpc>Sequencer RPC</label>
-    <input id=rpc name=rpc value="https://lez.nameswallet.app/" spellcheck=false>
+    <input id=rpc name=rpc value="https://testnet.lez.logos.co" spellcheck=false>
     <label for=program>Registry account</label>
-    <input id=program name=program value="6Yxj5k8AiuBSuMAYVQFGrYKjJGUSSaWWgoB9D9XXN3gA" spellcheck=false>
+    <input id=program name=program value="7UDc3BkLYFtZnzrztiui4zZidXAcGYg1LVGbk3xqTB3U" spellcheck=false>
     <button type=submit>Look up</button>
   </form>
   <p id=status role=status aria-live=polite></p>
@@ -39,7 +39,7 @@
   <div id=card></div>
 </main>
 <script type=module>
-import { normalizeName, isValidName, resolveName, readDeed } from "./names.js";
+import { normalizeName, isValidName, resolveName } from "./names.js";
 import { nameCard } from "./card.js";
 
 const $ = (id) => document.getElementById(id);
@@ -68,12 +68,10 @@ $("lookup").addEventListener("submit", async (event) => {
       ? "This name does not expire."
       : `Expires ${new Date(record.expires).toISOString().slice(0, 10)}` +
         (record.lapsed ? " (grace period)." : ".");
-    let nftLine = "No NFT claimed.";
-    if (record.deed !== null) {
-      const state = await readDeed(rpc, record.deed);
-      nftLine = `NFT held by the name's holder: ${state.held ? "yes" : "no"}.`;
-      card.innerHTML = nameCard(name);
-    }
+    // Registry v8: every top-level name is tied to its own 1-of-1 NFT (lez_nft v3), minted
+    // when it is registered and moved with it.
+    const nftLine = name.includes(".") ? "" : "Its NFT moves with the name.";
+    if (!name.includes(".")) card.innerHTML = nameCard(name);
     details.textContent = `${expiry} ${nftLine}`;
     details.hidden = false;
   } catch (error) {

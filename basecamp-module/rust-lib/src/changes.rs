@@ -14,9 +14,13 @@
 //! (`cli/src/main.rs`) makes. This module signs only with public accounts.
 
 use crate::registry::{
-    account_text, commitment, commitment_seed, deposit_seed, is_valid_name, name_seed, owner_tag, page_seed,
-    pda, seal_page, settings_seed, AccountId, Derived, NameId, OwnerTag, Profile, Registry, Resolved, Settings,
-    Writer, MAX_SEALED_PAGE_LEN, MAX_SEALED_RECORD_LEN, NAME_SUFFIX, NATIVE_TOKEN, VPK_LEN,
+    account_text, bucket_of, commitment, commitment_seed, deposit_seed, is_valid_name,
+    market_bucket_seed, name_seed, nft_config_seed, nft_token_id, nft_token_seed, owner_tag, page_address, page_seed, pda,
+    price_tier_for_len, register_generation, rerelease_premium, seal_page,
+    discover_is_off, settings_seed, site_bucket_seed, site_dir_header_seed, site_title_for, slot_id, split_subname,
+    AccountId, Derived, NameId,
+    OwnerTag, Profile, Registry, Resolved, Settings, SiteDirOp, SubnameSale, Writer,
+    MAX_SEALED_PAGE_LEN, MAX_SEALED_RECORD_LEN, NAME_SUFFIX, NATIVE_TOKEN, VPK_LEN,
 };
 use crate::shortlist::{length_proof, LengthProof, TIER_LOCKED, TIER_THREE};
 use serde_json::{json, Value};
@@ -35,10 +39,12 @@ pub const REGISTER_TERM: u8 = 1;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mention {
     pub account: AccountId,
-    /// Whose state on `account` it is: the registry's, or the native balance.
+    /// Whose state on `account` it is: the registry's, the NFT program's, or the native balance.
     pub program: AccountId,
-    /// The account's seed, when it is one of the registry's.
+    /// The account's seed, when it is a PDA.
     pub seed: Option<[u8; 32]>,
+    /// Program whose PDA `seed` belongs to when it differs from the registry (e.g. `nft_program`).
+    pub pda_program: Option<AccountId>,
     /// Whether the signer's key signs for it.
     pub signs: bool,
 }
@@ -61,7 +67,7 @@ pub struct Change {
 impl Change {
     /// A change from `signer`'s own actor of `program` to the actors in `reached`.
     fn new(program: &AccountId, message: Vec<u8>, signer: AccountId, reached: Vec<Mention>) -> Self {
-        let mut mentions = vec![Mention { account: signer, program: *program, seed: None, signs: true }];
+        let mut mentions = vec![Mention { account: signer, program: *program, seed: None, pda_program: None, signs: true }];
         mentions.extend(reached);
         Self { message, mentions, signer, needs: 0, extra: Value::Null }
     }
@@ -69,36 +75,33 @@ impl Change {
 
 /// The registry's account behind `seed`.
 fn registry_actor(program: &AccountId, seed: [u8; 32]) -> Mention {
-    Mention { account: pda(program, &seed), program: *program, seed: Some(seed), signs: false }
+    Mention { account: pda(program, &seed), program: *program, seed: Some(seed), pda_program: None, signs: false }
+}
+
+/// An account behind `seed` under `other_program` (e.g. `lez_nft` v3 token PDA).
+fn foreign_pda_actor(other_program: &AccountId, seed: [u8; 32]) -> Mention {
+    Mention {
+        account: pda(other_program, &seed),
+        program: *other_program,
+        seed: Some(seed),
+        pda_program: Some(*other_program),
+        signs: false,
+    }
 }
 
 /// The native balance of the registry's account behind `seed`.
 fn registry_balance(program: &AccountId, seed: [u8; 32]) -> Mention {
-    Mention { account: pda(program, &seed), program: NATIVE_TOKEN, seed: Some(seed), signs: false }
-}
-
-/// What a change to a name's deed reaches (SPEC.md §8.6), as the CLI's `deed_mentions` lists it:
-/// the deed's definition and the deed accounts of `holders`, each the NFT program's actor on a
-/// registry account, with its seed as evidence. A transfer lists the holder and the new holder,
-/// a release the holder; the transaction then runs the NFT program too (the CLI adds it).
-pub fn deed_mentions(program: &AccountId, id: &NameId, deed: &crate::registry::Deed, holders: &[OwnerTag]) -> Vec<Mention> {
-    let nft = crate::registry::deed_nft_program();
-    let on = |seed: [u8; 32]| Mention { account: pda(program, &seed), program: nft, seed: Some(seed), signs: false };
-    let mut mentions = vec![on(crate::registry::deed_definition_seed(id, &deed.nonce))];
-    for holder in holders {
-        mentions.push(on(crate::registry::deed_holding_seed(&deed.definition, holder)));
-    }
-    mentions
+    Mention { account: pda(program, &seed), program: NATIVE_TOKEN, seed: Some(seed), pda_program: None, signs: false }
 }
 
 /// The native balance of the account that signs.
 fn signer_balance(signer: AccountId) -> Mention {
-    Mention { account: signer, program: NATIVE_TOKEN, seed: None, signs: true }
+    Mention { account: signer, program: NATIVE_TOKEN, seed: None, pda_program: None, signs: true }
 }
 
 /// The native balance of a plain account.
 fn plain_balance(account: AccountId) -> Mention {
-    Mention { account, program: NATIVE_TOKEN, seed: None, signs: false }
+    Mention { account, program: NATIVE_TOKEN, seed: None, pda_program: None, signs: false }
 }
 
 /// An instruction, opening with `Message::Instruction`'s tag and its own.
@@ -113,7 +116,7 @@ fn on_name(variant: u8, id: &NameId) -> Writer {
     writer
 }
 
-/// `Register { id, sealed, term, fee, treasury, now, secret, deposit, length }`.
+/// v8 `Register { id, sealed, term, fee, treasury, now, secret, deposit, length, price_tier }`.
 #[allow(clippy::too_many_arguments)]
 pub fn encode_register(
     id: &NameId,
@@ -125,6 +128,7 @@ pub fn encode_register(
     secret: &[u8; 32],
     deposit: bool,
     length: &LengthProof,
+    price_tier: u8,
 ) -> Vec<u8> {
     let mut writer = on_name(0, id);
     writer.bytes(sealed);
@@ -135,29 +139,57 @@ pub fn encode_register(
     writer.0.extend(secret);
     writer.bool(deposit);
     length.encode(&mut writer);
+    writer.u8(price_tier);
     writer.0
 }
 
-pub fn encode_set_record(id: &NameId, sealed: &[u8]) -> Vec<u8> {
+/// v8 `Renew { id, term, fee, treasury, now }` (`0x01`).
+pub fn encode_renew(id: &NameId, term: u8, fee: u128, treasury: Option<&AccountId>, now: u64) -> Vec<u8> {
+    let mut writer = on_name(1, id);
+    writer.u8(term);
+    writer.u128(fee);
+    writer.optional(treasury);
+    writer.u64(now);
+    writer.0
+}
+
+/// Whether the profile points the name at a Logos Storage site (a non-empty `cid` entry).
+pub fn has_cid_site(profile: &Profile) -> bool {
+    profile.texts.iter().any(|(k, v)| k == "cid" && !v.trim().is_empty())
+}
+
+/// The sites-directory step for a top-level name: `Some(true)` lists it, `Some(false)` unlists
+/// it, `None` leaves the directory alone. Listed while it has a site and no `discover=off`.
+fn site_dir_step(listed: bool, has_site: bool, discover_off: bool) -> Option<bool> {
+    let want = has_site && !discover_off;
+    (want != listed).then_some(want)
+}
+
+/// v8 `SetRecord { id, sealed, site_dir }` (`0x02`).
+pub fn encode_set_record(id: &NameId, sealed: &[u8], site_dir: &SiteDirOp) -> Vec<u8> {
     let mut writer = on_name(2, id);
     writer.bytes(sealed);
+    site_dir.encode(&mut writer);
     writer.0
 }
 
-pub fn encode_set_page(id: &NameId, sealed: &[u8]) -> Vec<u8> {
+/// v8 `SetPage { id, sealed, site_dir }` (`0x03`).
+pub fn encode_set_page(id: &NameId, sealed: &[u8], site_dir: &SiteDirOp) -> Vec<u8> {
     let mut writer = on_name(3, id);
     writer.bytes(sealed);
+    site_dir.encode(&mut writer);
     writer.0
 }
 
-/// `Transfer { id, new_owner }`, where `new_owner` is the new holder's owner tag.
-pub fn encode_transfer(id: &NameId, new_owner: &OwnerTag) -> Vec<u8> {
+/// v8 `Transfer { id, new_owner, now }` (`0x04`), where `new_owner` is the new holder's owner tag.
+pub fn encode_transfer(id: &NameId, new_owner: &OwnerTag, now: u64) -> Vec<u8> {
     let mut writer = on_name(4, id);
     writer.0.extend(new_owner);
+    writer.u64(now);
     writer.0
 }
 
-/// `Release { id, refund }`.
+/// `Release { id, refund }` (`0x05`).
 pub fn encode_release(id: &NameId, refund: u128) -> Vec<u8> {
     let mut writer = on_name(5, id);
     writer.u128(refund);
@@ -170,11 +202,141 @@ pub fn encode_set_primary(name: &str) -> Vec<u8> {
     writer.0
 }
 
-/// `Commit { commitment, now }`.
+/// `Commit { commitment, now }` (`0x08`, private, 15-minute wait).
 pub fn encode_commit(commitment: &[u8; 32], now: u64) -> Vec<u8> {
     let mut writer = instruction(8);
     writer.0.extend(commitment);
     writer.u64(now);
+    writer.0
+}
+
+/// `CommitPublic { commitment, now }` (`0x0a`, public, 5-minute wait, 1-minute validity window).
+pub fn encode_commit_public(commitment: &[u8; 32], now: u64) -> Vec<u8> {
+    let mut writer = instruction(10);
+    writer.0.extend(commitment);
+    writer.u64(now);
+    writer.0
+}
+
+/// v8 `SetSubnameSale { id, sale }` (`0x0c`).
+pub fn encode_set_subname_sale(id: &NameId, sale: Option<SubnameSale>) -> Vec<u8> {
+    let mut writer = on_name(12, id);
+    match sale {
+        None => writer.u8(0),
+        Some(s) => {
+            writer.u8(1);
+            writer.u128(s.price);
+            writer.0.extend(s.payout);
+        }
+    }
+    writer.0
+}
+
+/// v8 `CreateSubname { parent_id, sub_id, owner, revocable, sealed, now }` (`0x0d`).
+pub fn encode_create_subname(
+    parent_id: &NameId,
+    sub_id: &NameId,
+    owner: &OwnerTag,
+    revocable: bool,
+    sealed: &[u8],
+    now: u64,
+) -> Vec<u8> {
+    let mut writer = instruction(13);
+    writer.0.extend(parent_id);
+    writer.0.extend(sub_id);
+    writer.0.extend(owner);
+    writer.bool(revocable);
+    writer.bytes(sealed);
+    writer.u64(now);
+    writer.0
+}
+
+/// v8 `RevokeSubname { parent_id, sub_id, now }` (`0x0e`).
+pub fn encode_revoke_subname(parent_id: &NameId, sub_id: &NameId, now: u64) -> Vec<u8> {
+    let mut writer = instruction(14);
+    writer.0.extend(parent_id);
+    writer.0.extend(sub_id);
+    writer.u64(now);
+    writer.0
+}
+
+/// v8 `BuySubname { parent_id, sub_id, sealed, price, payout, now, secret }` (`0x0f`).
+#[allow(clippy::too_many_arguments)]
+pub fn encode_buy_subname(
+    parent_id: &NameId,
+    sub_id: &NameId,
+    sealed: &[u8],
+    price: u128,
+    payout: Option<&AccountId>,
+    now: u64,
+    secret: &[u8; 32],
+) -> Vec<u8> {
+    let mut writer = instruction(15);
+    writer.0.extend(parent_id);
+    writer.0.extend(sub_id);
+    writer.bytes(sealed);
+    writer.u128(price);
+    writer.optional(payout);
+    writer.u64(now);
+    writer.0.extend(secret);
+    writer.0
+}
+
+/// v8 `List { id, price, pay_to, expires_at, now, display_name }` (`0x15`).
+pub fn encode_list(
+    id: &NameId,
+    price: u128,
+    pay_to: &AccountId,
+    expires_at: Option<u64>,
+    now: u64,
+    display_name: Option<&str>,
+) -> Vec<u8> {
+    let mut writer = on_name(21, id);
+    writer.u128(price);
+    writer.0.extend(pay_to);
+    writer.optional_u64(expires_at);
+    writer.u64(now);
+    writer.optional_string(display_name);
+    writer.0
+}
+
+/// v8 `Cancel { id }` (`0x16`).
+pub fn encode_cancel(id: &NameId) -> Vec<u8> {
+    on_name(22, id).0
+}
+
+/// v8 `Buy { id, price, pay_to, treasury, expected_nonce, now }` (`0x17`).
+pub fn encode_buy(
+    id: &NameId,
+    price: u128,
+    pay_to: &AccountId,
+    treasury: &AccountId,
+    expected_nonce: u64,
+    now: u64,
+) -> Vec<u8> {
+    let mut writer = on_name(23, id);
+    writer.u128(price);
+    writer.0.extend(pay_to);
+    writer.0.extend(treasury);
+    writer.u64(expected_nonce);
+    writer.u64(now);
+    writer.0
+}
+
+/// `lez_nft` v3 `Message::Instruction(Instruction::Transfer { token_id, new_owner,
+/// sealed: None, now: Some(now), linked_target: Some(slot) })` (lez-nft v3-lez04:
+/// `Message::Instruction` = 0, `Instruction::Transfer` = 3). Pinned to lez_nft's
+/// Borsh output in the tests.
+#[allow(dead_code)]
+pub fn encode_lez_nft_transfer(token_id: &[u8; 32], new_owner: &OwnerTag, now: u64, slot: &NameId) -> Vec<u8> {
+    let mut writer = Writer(vec![0, 3]);
+    writer.0.extend(token_id);
+    writer.0.extend(new_owner);
+    writer.0.push(0); // sealed: None
+    writer.0.push(1); // now: Some
+    writer.u64(now);
+    writer.0.push(1); // linked_target: Some(slot)
+    writer.0.extend(slot);
     writer.0
 }
 
@@ -232,11 +394,14 @@ pub struct Charge {
 pub fn registration_charge(
     settings: Option<&Settings>,
     tier: u8,
+    price_tier: u8,
+    term: u8,
+    premium: u128,
     payer: &AccountId,
 ) -> Result<Charge, String> {
     let admin = settings.map(|settings| settings.admin);
     if tier == TIER_LOCKED && admin != Some(*payer) {
-        return Err("one- and two-character names are locked: they are released by the registry's admin".to_owned());
+        return Err("one- to four-character and reserved names are locked: they are released by the registry's admin".to_owned());
     }
     Ok(match settings {
         Some(settings) if settings.deposit_mode() => {
@@ -244,7 +409,8 @@ pub fn registration_charge(
             Charge { amount, deposit: true, treasury: None }
         }
         Some(settings) if settings.treasury != *payer => {
-            let amount = settings.prices[usize::from(REGISTER_TERM)];
+            let base = settings.price_for(price_tier, term);
+            let amount = base.saturating_add(premium);
             Charge { amount, deposit: false, treasury: (amount != 0).then_some(settings.treasury) }
         }
         _ => Charge { amount: 0, deposit: false, treasury: None },
@@ -291,7 +457,7 @@ impl Registry {
         let record = self.held_record(name, derived)?;
         let holder = held
             .iter()
-            .find(|account| record.is_held_by(&derived.id, account))
+            .find(|account| record.is_held_by_name(name, derived, account))
             .copied()
             .ok_or_else(|| {
                 format!(
@@ -302,10 +468,26 @@ impl Registry {
         Ok((record, holder))
     }
 
+    fn push_cleanup_mentions(&self, record: &Resolved, slot: &NameId, settings: Option<&Settings>, reached: &mut Vec<Mention>) {
+        if record.listing.is_some_and(|l| l.in_market) {
+            reached.push(registry_actor(&self.program, market_bucket_seed(bucket_of(slot))));
+        }
+        if let Some(page) = record.site_listed {
+            reached.push(registry_actor(&self.program, site_bucket_seed(bucket_of(slot), page)));
+            reached.push(registry_actor(&self.program, site_dir_header_seed()));
+        }
+        if let Some(s) = settings.filter(|s| s.nft_program != [0; 32]) {
+            if record.nft_token_id != [0; 32] {
+                reached.push(foreign_pda_actor(&s.nft_program, nft_token_seed(&record.nft_token_id)));
+            }
+        }
+    }
+
     /// Replaces the name's profile with what `edit` makes of the current one.
     fn edit_profile(&self, name: &str, derived: &Derived, held: &[AccountId], edit: Edit<'_>) -> Result<Change, String> {
         let (record, holder) = self.holder(name, derived, held)?;
-        let mut profile = record.profile;
+        let slot = slot_id(name, &derived.id);
+        let mut profile = record.profile.clone();
         edit(&mut profile)?;
         // A name is an address: whatever the edit, the profile sealed points at its holder
         // and carries this installation's chat address (SPEC.md §5). A name left without them
@@ -320,73 +502,139 @@ impl Registry {
                 profile.sealed_len()
             ));
         }
+        let has_page = !self.state(&page_address(&self.program, &slot))?.is_empty();
+        let (site_dir, site_mentions) = self.site_dir_for(name, &slot, &record, &profile, has_page)?;
+        let mut mentions = vec![registry_actor(&self.program, name_seed(&slot))];
+        mentions.extend(site_mentions);
         Ok(Change::new(
             &self.program,
-            encode_set_record(&derived.id, &profile.seal(&derived.key)?),
+            encode_set_record(&slot, &profile.seal(&derived.key)?, &site_dir),
             holder,
-            vec![registry_actor(&self.program, name_seed(&derived.id))],
+            mentions,
         ))
     }
 
+    /// The sites-directory step for a top-level name after a profile or page change, and the
+    /// directory actors it reaches. A name is listed while it has a site (an on-chain page or a
+    /// `cid` site, as `lns publish` writes) unless its profile sets `discover=off`; it leaves the
+    /// directory when its last site goes or `discover=off` is set. Same rule as the CLI.
+    fn site_dir_for(
+        &self,
+        name: &str,
+        slot: &NameId,
+        record: &Resolved,
+        profile: &Profile,
+        has_page: bool,
+    ) -> Result<(SiteDirOp, Vec<Mention>), String> {
+        if split_subname(name).is_some() {
+            return Ok((SiteDirOp::Keep, Vec::new()));
+        }
+        let actors = |page: u16| {
+            vec![
+                registry_actor(&self.program, site_bucket_seed(bucket_of(slot), page)),
+                registry_actor(&self.program, site_dir_header_seed()),
+            ]
+        };
+        let has_site = has_page || has_cid_site(profile);
+        match (site_dir_step(record.site_listed.is_some(), has_site, discover_is_off(profile)), record.site_listed) {
+            (None, _) => return Ok((SiteDirOp::Keep, Vec::new())),
+            (Some(false), Some(page)) => return Ok((SiteDirOp::Remove, actors(page))),
+            (Some(false), None) => return Ok((SiteDirOp::Keep, Vec::new())),
+            (Some(true), _) => {}
+        }
+        let now = self.now()?;
+        if now >= record.expires {
+            // The registry refuses to list a lapsed name (in grace): it stays unlisted until renewed.
+            return Ok((SiteDirOp::Keep, Vec::new()));
+        }
+        let page = self.site_dir_header()?.active_page[usize::from(bucket_of(slot))];
+        let title = match site_title_for(profile) {
+            t if t.is_empty() => name.to_owned(),
+            t => t,
+        };
+        let op = SiteDirOp::Upsert { name: name.to_owned(), title, page, now };
+        Ok((op, actors(page)))
+    }
+
     /// A change that reaches the name's record and page.
-    fn on_record_and_page(&self, derived: &Derived, holder: AccountId, message: Vec<u8>) -> Change {
+    fn on_record_and_page(&self, slot: &NameId, holder: AccountId, message: Vec<u8>) -> Change {
         let reached = vec![
-            registry_actor(&self.program, name_seed(&derived.id)),
-            registry_actor(&self.program, page_seed(&derived.id)),
+            registry_actor(&self.program, name_seed(slot)),
+            registry_actor(&self.program, page_seed(slot)),
         ];
         Change::new(&self.program, message, holder, reached)
     }
 
     /// Refuses a name that is registered (a fee-mode name past its grace
-    /// period is not), and works out what registering it costs `owner`.
-    fn claimable(&self, name: &str, derived: &Derived, owner: &AccountId) -> Result<(LengthProof, u8, Charge), String> {
-        if self.resolve(name, derived)?.is_some() {
+    /// period is not), and works out what registering it costs `owner` for `term`.
+    fn claimable(
+        &self,
+        name: &str,
+        derived: &Derived,
+        owner: &AccountId,
+        term: u8,
+        now: u64,
+    ) -> Result<(LengthProof, u8, Charge, Option<Resolved>, Option<Settings>), String> {
+        let existing = self.record(name, derived)?;
+        if existing.as_ref().is_some_and(|r| !r.gone(now)) {
             return Err(format!("{} is already registered", display(name)));
         }
+        let settings = self.settings()?;
         let (length, tier) = length_proof(&derived.id)?;
-        let charge = registration_charge(self.settings()?.as_ref(), tier, owner)
+        let p_tier = price_tier_for_len(name.len());
+        let premium = match (&existing, &settings) {
+            (Some(old), Some(s)) if !s.deposit_mode() => {
+                old.rerelease_elapsed(now).map_or(0, |el| rerelease_premium(s.premium_start, el))
+            }
+            _ => 0,
+        };
+        let charge = registration_charge(settings.as_ref(), tier, p_tier, term, premium, owner)
             .map_err(|reason| format!("{} is not available: {reason}", display(name)))?;
-        Ok((length, tier, charge))
+        Ok((length, tier, charge, existing, settings))
     }
 
     /// Step 1 of registering: commits `owner` to claiming `name` with `secret`,
     /// without revealing the name, its identifier or `owner`. Returns the
     /// change and the time it claims; the reveal ([`Self::reveal`]) is valid
-    /// from [`MIN_COMMIT_AGE_MS`](crate::registry::MIN_COMMIT_AGE_MS) after it.
-    pub fn commit(&self, name: &str, derived: &Derived, owner: &AccountId, secret: &[u8; 32]) -> Result<(Change, u64), String> {
-        let (_, tier, charge) = self.claimable(name, derived, owner)?;
-        let promised = commitment(&derived.id, &owner_tag(&derived.id, owner), secret);
+    /// from [`PUBLIC_MIN_COMMIT_AGE_MS`](crate::registry::PUBLIC_MIN_COMMIT_AGE_MS) after it.
+    pub fn commit(&self, name: &str, derived: &Derived, owner: &AccountId, secret: &[u8; 32], term: u8) -> Result<(Change, u64), String> {
         let now = self.now()?;
+        let (_, tier, charge, _, settings) = self.claimable(name, derived, owner, term, now)?;
+        let slot = slot_id(name, &derived.id);
+        let promised = commitment(&slot, &owner_tag(&slot, owner), secret);
         let mut change = Change::new(
             &self.program,
-            encode_commit(&promised, now),
+            encode_commit_public(&promised, now),
             *owner,
             vec![registry_actor(&self.program, commitment_seed(&promised))],
         );
-        // The deposit is checked now, so a commitment isn't made that can't be revealed.
+        // The deposit/fee is checked now, so a commitment isn't made that can't be revealed.
         change.needs = charge.amount;
         change.extra = charge.to_json();
         change.extra["tier"] = Value::from(tier_text(tier));
-        if let Some(settings) = self.settings()?.filter(|settings| settings.claims_open(now)) {
+        if let Some(settings) = settings.filter(|settings| settings.claims_open(now)) {
             change.extra["claims_until"] = Value::from(settings.claims_until);
         }
         Ok((change, now))
     }
 
     /// Step 2 of registering: reveals the commitment made with `secret` and
-    /// claims `name` for `owner`, with a first profile that holds the name, `owner`
+    /// claims `name` for `owner` for `term`, with a first profile that holds the name, `owner`
     /// as the account it is paid at, this installation's chat address when known, and,
-    /// when `private_keys` are given, where it can be paid privately. The
-    /// deposit or fee is paid from `owner`.
+    /// when `private_keys` are given, where it can be paid privately.
     pub fn reveal(
         &self,
         name: &str,
         derived: &Derived,
         owner: &AccountId,
         secret: &[u8; 32],
+        term: u8,
         private_keys: Option<([u8; 32], Vec<u8>)>,
     ) -> Result<Change, String> {
-        let (length, tier, charge) = self.claimable(name, derived, owner)?;
+        let now = self.now()?;
+        let (length, tier, charge, existing, settings) = self.claimable(name, derived, owner, term, now)?;
+        let slot = slot_id(name, &derived.id);
+        let p_tier = price_tier_for_len(name.len());
         let mut profile = Profile::bare(name);
         if let Some((npk, vpk)) = private_keys {
             profile.npk = Some(npk);
@@ -395,29 +643,36 @@ impl Registry {
         // The first profile already makes the name an address: its holder's account, and this
         // installation's chat address when known. There is no step after this to publish them.
         profile.complete(owner, self.chat.as_deref());
-        let promised = commitment(&derived.id, &owner_tag(&derived.id, owner), secret);
+        let owner_t = owner_tag(&slot, owner);
+        let promised = commitment(&slot, &owner_t, secret);
         let mut reached = vec![
-            registry_actor(&self.program, name_seed(&derived.id)),
-            registry_actor(&self.program, page_seed(&derived.id)),
+            registry_actor(&self.program, name_seed(&slot)),
+            registry_actor(&self.program, page_seed(&slot)),
             registry_actor(&self.program, settings_seed()),
             registry_actor(&self.program, commitment_seed(&promised)),
         ];
-        reached.extend(charge.paying(&self.program, &derived.id, *owner));
-        // A lapsed record's deed is burned by this registration (the program's Register): its
-        // definition and the old holder's deed account are declared, as the CLI does (deep review B2).
-        if let Some(deed_of_old) = self.record(name, derived)?.and_then(|old| old.deed.map(|deed| (deed, old.owner))) {
-            reached.extend(deed_mentions(&self.program, &derived.id, &deed_of_old.0, &[deed_of_old.1]));
+        if let Some(s) = settings.as_ref().filter(|s| s.nft_program != [0; 32]) {
+            let gen = register_generation(&slot, &owner_t, now, secret);
+            let token_id = nft_token_id(&slot, &gen);
+            reached.push(foreign_pda_actor(&s.nft_program, nft_token_seed(&token_id)));
+            // lez_nft checks on every linked Mint that the registry is authorised in its Config.
+            reached.push(foreign_pda_actor(&s.nft_program, nft_config_seed()));
         }
+        if let Some(old) = existing.as_ref() {
+            self.push_cleanup_mentions(old, &slot, settings.as_ref(), &mut reached);
+        }
+        reached.extend(charge.paying(&self.program, &slot, *owner));
         let message = encode_register(
             &derived.id,
             &profile.seal(&derived.key)?,
-            REGISTER_TERM,
+            term,
             charge.amount,
             charge.treasury.as_ref(),
-            self.now()?,
+            now,
             secret,
             charge.deposit,
             &length,
+            p_tier,
         );
         let mut change = Change::new(&self.program, message, *owner, reached);
         change.needs = charge.amount;
@@ -526,9 +781,13 @@ impl Registry {
         if body.len() > MAX_SEALED_PAGE_LEN - PAGE_OVERHEAD {
             return Err(format!("a page is at most {} bytes", MAX_SEALED_PAGE_LEN - PAGE_OVERHEAD));
         }
-        let (_, holder) = self.holder(name, derived, held)?;
+        let (record, holder) = self.holder(name, derived, held)?;
+        let slot = slot_id(name, &derived.id);
         let sealed = if body.is_empty() { Vec::new() } else { seal_page(&derived.key, content_type, body)? };
-        Ok(self.on_record_and_page(derived, holder, encode_set_page(&derived.id, &sealed)))
+        let (site_dir, site_mentions) = self.site_dir_for(name, &slot, &record, &record.profile, !body.is_empty())?;
+        let mut change = self.on_record_and_page(&slot, holder, encode_set_page(&slot, &sealed, &site_dir));
+        change.mentions.extend(site_mentions);
+        Ok(change)
     }
 
     /// The one change that makes a name this wallet holds an address again, when it is not
@@ -556,21 +815,21 @@ impl Registry {
 
     /// Hands the name to `new_owner`; only its tag reaches the chain. The
     /// program empties everything the current holder sealed, profile and page,
-    /// so until the new holder's wallet writes its account back ([`Self::repair`], which
-    /// Names does by itself) the name resolves to no account. The registry program would
-    /// have to take the new profile with the transfer to close that gap (SPEC.md §5).
-    /// The deposit stays with the name, for whoever releases it.
+    /// clears listings/site entries, and mirrors ownership to the tied NFT. Until the new
+    /// holder's wallet writes its account back ([`Self::repair`], which Names does by itself)
+    /// the name resolves to no account (SPEC.md §5).
     pub fn transfer(&self, name: &str, derived: &Derived, held: &[AccountId], new_owner: &AccountId) -> Result<Change, String> {
         let (record, holder) = self.holder(name, derived, held)?;
-        if record.is_held_by(&derived.id, new_owner) {
+        let slot = slot_id(name, &derived.id);
+        if record.is_held_by_name(name, derived, new_owner) {
             return Err(format!("{} already belongs to that account", display(name)));
         }
-        let new_tag = owner_tag(&derived.id, new_owner);
-        let mut change = self.on_record_and_page(derived, holder, encode_transfer(&derived.id, &new_tag));
-        // A deeded name's deed moves with it, in the same transaction.
-        if let Some(deed) = &record.deed {
-            change.mentions.extend(deed_mentions(&self.program, &derived.id, deed, &[record.owner, new_tag]));
-        }
+        let now = self.now()?;
+        let new_tag = owner_tag(&slot, new_owner);
+        let settings = self.settings()?;
+        let mut change = self.on_record_and_page(&slot, holder, encode_transfer(&slot, &new_tag, now));
+        change.mentions.push(registry_actor(&self.program, settings_seed()));
+        self.push_cleanup_mentions(&record, &slot, settings.as_ref(), &mut change.mentions);
         Ok(change)
     }
 
@@ -578,14 +837,14 @@ impl Registry {
     /// account's whole balance, read from the chain.
     pub fn release(&self, name: &str, derived: &Derived, held: &[AccountId]) -> Result<Change, String> {
         let (record, holder) = self.holder(name, derived, held)?;
-        let refund = self.deposit(&derived.id)?;
-        let mut change = self.on_record_and_page(derived, holder, encode_release(&derived.id, refund));
-        // Its deed is burned with it.
-        if let Some(deed) = &record.deed {
-            change.mentions.extend(deed_mentions(&self.program, &derived.id, deed, &[record.owner]));
-        }
+        let slot = slot_id(name, &derived.id);
+        let refund = self.deposit(&slot)?;
+        let settings = self.settings()?;
+        let mut change = self.on_record_and_page(&slot, holder, encode_release(&slot, refund));
+        change.mentions.push(registry_actor(&self.program, settings_seed()));
+        self.push_cleanup_mentions(&record, &slot, settings.as_ref(), &mut change.mentions);
         if refund != 0 {
-            change.mentions.push(registry_balance(&self.program, deposit_seed(&derived.id)));
+            change.mentions.push(registry_balance(&self.program, deposit_seed(&slot)));
             change.mentions.push(signer_balance(holder));
         }
         change.extra = json!({ "refund": refund.to_string() });
@@ -603,7 +862,7 @@ impl Registry {
             let resolved = self
                 .resolve(name, derived)?
                 .ok_or_else(|| format!("{} is not registered", display(name)))?;
-            if !resolved.is_held_by(&derived.id, account) && resolved.profile.account != Some(*account) {
+            if !resolved.is_held_by_name(name, derived, account) && resolved.profile.account != Some(*account) {
                 return Err(format!("{} does not point at {}", display(name), account_text(account)));
             }
         }
@@ -632,7 +891,7 @@ fn apply_entries(profile: &mut Profile, entries: Vec<(String, String)>, replace:
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::registry::{derive, hex, unhex, MODE_DEPOSIT, MODE_FEE};
+    use crate::registry::{derive, hex, sale_split, unhex, MIN_SALE_PRICE, MODE_DEPOSIT, MODE_FEE};
     use crate::shortlist::{Leaf, Membership, NonMembership, TIER_NORMAL};
 
     fn id() -> NameId {
@@ -644,50 +903,34 @@ mod tests {
         hex(&Sha256::digest(bytes))
     }
 
-    /// SPEC.md §8.6: a transfer of a deeded name declares the deed's definition and both deed
-    /// accounts under the NFT program, with their seeds; a name without a deed transfers as before.
-    /// The addresses are the live chain's for `lns-deed-check` (docs/wallet/deploy-our04-deeds.log).
+    /// Bytes from the compiled v8 borsh vectors in `vectors-0.4.0.json` (written by
+    /// gateway/app-src/vectors from names_core; same inputs as lez-tx.test.mjs).
     #[test]
-    fn a_deeded_name_declares_its_deed_on_transfer() {
-        let program = crate::registry::parse_account("6Yxj5k8AiuBSuMAYVQFGrYKjJGUSSaWWgoB9D9XXN3gA").unwrap();
-        let derived = derive("lns-deed-check");
-        let deed = crate::registry::Deed {
-            definition: crate::registry::parse_account("9fPKWRnv8LVnMsJmHjLeN22bkf2Q4irjPcTra7c3y6ro").unwrap(),
-            nonce: unhex("227820f30ec501b9f7151601e763f5fe9b684ba54a45144823773c0c7c0ede75").unwrap().try_into().unwrap(),
-        };
-        let (holder, other) = ([0x11; 32], [0x22; 32]);
-        let (old_tag, new_tag) = (owner_tag(&derived.id, &holder), owner_tag(&derived.id, &other));
-        let nft = crate::registry::deed_nft_program();
-        let mentions = deed_mentions(&program, &derived.id, &deed, &[old_tag, new_tag]);
-        assert_eq!(mentions.len(), 3);
-        assert_eq!(account_text(&mentions[0].account), "9fPKWRnv8LVnMsJmHjLeN22bkf2Q4irjPcTra7c3y6ro", "the definition");
-        assert!(mentions.iter().all(|m| m.program == nft && m.seed.is_some() && !m.signs && pda(&program, m.seed.as_ref().unwrap()) == m.account));
-        assert_eq!(mentions[1].account, pda(&program, &crate::registry::deed_holding_seed(&deed.definition, &old_tag)));
-        assert_eq!(mentions[2].account, pda(&program, &crate::registry::deed_holding_seed(&deed.definition, &new_tag)));
-
-        let registry = Registry::new("http://127.0.0.1:9", program);
-        let record = |deed| Resolved { owner: old_tag, expires: crate::registry::NEVER, profile: Profile::default(), claimed: false, deed, sealed: crate::registry::Sealed::Opened };
-        crate::registry::RECORDS.with(|records| records.borrow_mut().push((derived.id, record(Some(deed)))));
-        let change = registry.transfer("lns-deed-check", &derived, &[holder], &other).expect("a transfer");
-        assert_eq!(change.mentions[change.mentions.len() - 3..].to_vec(), mentions, "the deed moves with the name");
-        crate::registry::RECORDS.with(|records| records.borrow_mut().clear());
-        crate::registry::RECORDS.with(|records| records.borrow_mut().push((derived.id, record(None))));
-        let plain = registry.transfer("lns-deed-check", &derived, &[holder], &other).expect("a transfer");
-        assert!(plain.mentions.iter().all(|m| m.program != nft), "no deed, nothing of the NFT program's");
-        crate::registry::RECORDS.with(|records| records.borrow_mut().clear());
+    fn cid_sites_are_listed_like_pages() {
+        let mut profile = Profile::default();
+        assert!(!has_cid_site(&profile));
+        profile.texts.push(("cid".into(), "  ".into()));
+        assert!(!has_cid_site(&profile), "an empty cid is no site");
+        profile.texts[0].1 = "zDvZRwzm1234".into();
+        assert!(has_cid_site(&profile));
+        // (listed, has_site, discover_off) -> step
+        assert_eq!(site_dir_step(false, true, false), Some(true), "a new site (page or cid) is listed");
+        assert_eq!(site_dir_step(true, true, false), None, "a listed site is left alone");
+        assert_eq!(site_dir_step(true, true, true), Some(false), "discover=off unlists");
+        assert_eq!(site_dir_step(false, true, true), None);
+        assert_eq!(site_dir_step(true, false, false), Some(false), "the last site removed unlists");
+        assert_eq!(site_dir_step(false, false, false), None);
     }
 
-    /// Bytes from `names_core`'s own borsh encoding of each instruction, from
-    /// `gateway/app-src/vectors/vectors.json`, which the Rust types made.
     #[test]
     fn instructions_encode_as_core_does() {
-        let vectors: Value = serde_json::from_str(include_str!("../../../gateway/app-src/vectors/vectors.json")).expect("JSON");
+        let vectors: Value = serde_json::from_str(include_str!("../../../gateway/app-src/vectors/vectors-0.4.0.json")).expect("JSON");
         let expected = |name: &str| vectors["instructions"][name].as_str().expect("a vector").to_owned();
         let id = id();
         const NOW: u64 = 1_700_000_000_000;
         let member = LengthProof::Membership(Membership { index: 7, tier: TIER_THREE, path: vec![[9; 32]] });
         assert_eq!(
-            hex(&encode_register(&id, &[0xEE, 0xFF], 1, 100_000, Some(&[2; 32]), NOW, &[0x5A; 32], false, &member)),
+            hex(&encode_register(&id, &[0xEE, 0xFF], 1, 100_000, Some(&[2; 32]), NOW, &[0x5A; 32], false, &member, 2)),
             expected("register")
         );
         let non_member = LengthProof::NonMembership(NonMembership {
@@ -698,22 +941,131 @@ mod tests {
             left_index: 6,
         });
         assert_eq!(
-            hex(&encode_register(&id, &[0xEE], 0, 1_000_000, None, NOW, &[0x5A; 32], true, &non_member)),
+            hex(&encode_register(&id, &[0xEE], 0, 1_000_000, None, NOW, &[0x5A; 32], true, &non_member, 2)),
             expected("registerDeposit")
         );
         assert_eq!(hex(&encode_commit(&[0xC0; 32], NOW)), expected("commit"));
-        assert_eq!(hex(&encode_set_record(&id, &[0xEE])), expected("setRecord"));
-        assert_eq!(hex(&encode_set_page(&id, &[])), expected("setPage"));
-        assert_eq!(hex(&encode_transfer(&id, &[2; 32])), expected("transfer"));
+        // `CommitPublic` is variant 10 (0x0a) with the same `{ commitment, now }` payload as `Commit` (0x08).
+        assert_eq!(hex(&encode_commit_public(&[0xC0; 32], NOW)), expected("commit").replacen("0008", "000a", 1));
+        assert_eq!(hex(&encode_set_record(&id, &[0xEE], &SiteDirOp::Keep)), expected("setRecord"));
+        assert_eq!(hex(&encode_set_page(&id, &[], &SiteDirOp::Keep)), expected("setPage"));
+        assert_eq!(hex(&encode_transfer(&id, &[2; 32], NOW)), expected("transfer"));
         assert_eq!(hex(&encode_release(&id, 1_000_000)), expected("release"));
         assert_eq!(hex(&encode_set_primary("jef")), expected("setPrimary"));
+
+        // New v8 instructions: verify variant tags and exact payloads.
+        let renew = encode_renew(&id, 3, 20_000_000, Some(&[2; 32]), NOW);
+        assert_eq!(&renew[..2], &[0, 1]);
+        assert_eq!(renew[34], 3);
+        let list = encode_list(&id, 1_000, &[4; 32], Some(NOW + 1000), NOW, Some("alice"));
+        assert_eq!(&list[..2], &[0, 21]);
+        let cancel = encode_cancel(&id);
+        assert_eq!(&cancel[..2], &[0, 22]);
+        assert_eq!(cancel.len(), 34);
+        let buy = encode_buy(&id, 1_000, &[4; 32], &[2; 32], 7, NOW);
+        assert_eq!(&buy[..2], &[0, 23]);
+        let sale = encode_set_subname_sale(&id, Some(SubnameSale { price: 500, payout: [5; 32] }));
+        assert_eq!(&sale[..2], &[0, 12]);
+        let create_sub = encode_create_subname(&id, &[6; 32], &[7; 32], true, &[1, 2], NOW);
+        assert_eq!(&create_sub[..2], &[0, 13]);
+        let revoke_sub = encode_revoke_subname(&id, &[6; 32], NOW);
+        assert_eq!(&revoke_sub[..2], &[0, 14]);
+        let buy_sub = encode_buy_subname(&id, &[6; 32], &[], 500, Some(&[5; 32]), NOW, &[9; 32]);
+        assert_eq!(&buy_sub[..2], &[0, 15]);
+        let upsert_page = encode_set_page(&id, &[1], &SiteDirOp::Upsert { name: "alice".into(), title: "Hi".into(), page: 0, now: NOW });
+        assert_eq!(&upsert_page[..2], &[0, 3]);
+        assert_eq!(sale_split(MIN_SALE_PRICE), (39, 1));
+    }
+
+    /// Everything here against `testdata/v8-core-vectors.json`, which is written by
+    /// compiled `names_core` (b63ec93 + the deed constant) and `lez_nft_core`
+    /// (3562907): instructions, account layouts, derivations, the sale split and
+    /// the premium curve. Regenerate it with testdata/core-vectors (cargo run), never by hand.
+    #[test]
+    fn v8_core_vectors() {
+        use crate::registry::{
+            bucket_of, market_bucket_address, nft_config_seed, nft_token_address, nft_token_id, pda,
+            register_generation, rerelease_premium, site_bucket_address, site_dir_header_address,
+            subname_commitment, subname_page_address, subname_record_address, tiered_id, Listing,
+            MarketBucket, Resolved, SiteBucket, SiteDirHeader, SubnameKind, SubnameRecord, SubnameSale,
+        };
+        let v: Value = serde_json::from_str(include_str!("../testdata/v8-core-vectors.json")).expect("JSON");
+        let x = |k: &str| v[k].as_str().unwrap_or_else(|| panic!("vector {k}")).to_owned();
+        let (id, sub, tag, secret, gen, tok) = ([0x31u8; 32], [0x32u8; 32], [0x41u8; 32], [0x51u8; 32], [0x61u8; 32], [0x71u8; 32]);
+        let length = LengthProof::Membership(Membership { index: 7, tier: TIER_NORMAL, path: vec![[0x81; 32], [0x82; 32]] });
+        assert_eq!(hex(&encode_register(&id, &[1, 2, 3], 3, 20_000_000, Some(&[0x91; 32]), 1_700_000_000_000, &secret, false, &length, 1)), x("register"));
+        assert_eq!(hex(&encode_renew(&id, 1, 5_000_000, Some(&[0x91; 32]), 1_700_000_000_001)), x("renew"));
+        assert_eq!(hex(&encode_set_record(&id, &[9], &SiteDirOp::Keep)), x("set_record_keep"));
+        assert_eq!(hex(&encode_set_page(&id, &[8, 7], &SiteDirOp::Upsert { name: "alice".into(), title: "Alice's site".into(), page: 2, now: 5 })), x("set_page_upsert"));
+        assert_eq!(hex(&encode_set_record(&id, &[], &SiteDirOp::Remove)), x("set_record_remove"));
+        assert_eq!(hex(&encode_transfer(&id, &tag, 77)), x("transfer"));
+        assert_eq!(hex(&encode_release(&id, 1_000_000)), x("release"));
+        assert_eq!(hex(&encode_commit(&[0xC1; 32], 11)), x("commit"));
+        assert_eq!(hex(&encode_commit_public(&[0xC2; 32], 12)), x("commit_public"));
+        assert_eq!(hex(&encode_set_subname_sale(&id, Some(SubnameSale { price: 500, payout: [0x92; 32] }))), x("set_subname_sale_on"));
+        assert_eq!(hex(&encode_set_subname_sale(&id, None)), x("set_subname_sale_off"));
+        assert_eq!(hex(&encode_create_subname(&id, &sub, &tag, true, &[4], 13)), x("create_subname"));
+        assert_eq!(hex(&encode_revoke_subname(&id, &sub, 14)), x("revoke_subname"));
+        assert_eq!(hex(&encode_buy_subname(&id, &sub, &[5, 6], 500, Some(&[0x92; 32]), 15, &secret)), x("buy_subname"));
+        assert_eq!(hex(&encode_list(&id, 1000, &[0x93; 32], Some(99), 16, Some("alice"))), x("list"));
+        assert_eq!(hex(&encode_list(&id, 40, &[0x93; 32], None, 17, None)), x("list_unlisted"));
+        assert_eq!(hex(&encode_cancel(&id)), x("cancel"));
+        assert_eq!(hex(&encode_buy(&id, 1000, &[0x93; 32], &[0x91; 32], 3, 18)), x("buy"));
+        assert_eq!(hex(&encode_lez_nft_transfer(&tok, &tag, 42, &id)), x("nft_transfer"));
+
+        // Accounts decode as core encodes them.
+        let record = unhex(&x("name_record")).unwrap();
+        let r = Resolved::decode(&record, &[0; 32], "alice").expect("a v8 record");
+        assert_eq!((r.version, r.owner, r.expires, r.claimed, r.price_tier, r.generation), (8, tag, 123, false, 1, gen));
+        assert_eq!(r.subname_sale, Some(SubnameSale { price: 500, payout: [0x92; 32] }));
+        assert_eq!((r.nft_token_id, r.nft_shielded, r.listing_nonce, r.site_listed), (tok, true, 3, Some(2)));
+        assert_eq!(r.listing, Some(Listing { price: 1000, pay_to: [0x93; 32], expires_at: Some(99), nonce: 3, in_market: true }));
+        let plain = Resolved::decode(&unhex(&x("name_record_plain")).unwrap(), &[0; 32], "alice").expect("a plain record");
+        assert_eq!((plain.expires, plain.claimed, plain.listing, plain.site_listed, plain.subname_sale), (u64::MAX, true, None, None, None));
+        let s = Settings::decode(&unhex(&x("settings")).unwrap()).expect("v8 settings");
+        assert_eq!((s.admin, s.treasury, s.mode, s.deposits, s.claims_root, s.claims_until, s.claims_program), ([0xA1; 32], [0x91; 32], MODE_FEE, [7, 8], [0xB1; 32], 19, [0xB2; 32]));
+        assert_eq!((s.premium_start, s.nft_program), (4_000_000_000, [0x11; 32]));
+        assert_eq!(s.prices[0][3], 400_000_000);
+        assert_eq!(s.prices[2][0], 100_000);
+        let sr = SubnameRecord::decode(&unhex(&x("subname_record")).unwrap()).expect("a subname record");
+        assert_eq!((sr.owner, sr.kind, sr.sealed), (tag, SubnameKind::Revocable { parent_generation: gen }, vec![3]));
+        let mb = MarketBucket::decode(&unhex(&x("market_bucket")).unwrap()).expect("a market bucket");
+        assert_eq!((mb.entries.len(), mb.entries[0].price, mb.entries[0].display_name.as_deref(), mb.entries[0].nonce), (1, 1000, Some("alice"), 3));
+        let sb = SiteBucket::decode(&unhex(&x("site_bucket")).unwrap()).expect("a site bucket");
+        assert_eq!((sb.entries[0].name.as_str(), sb.entries[0].title.as_str(), sb.entries[0].name_expires), ("alice", "Alice", 123));
+        let h = SiteDirHeader::decode(&unhex(&x("site_dir_header")).unwrap()).expect("a header");
+        assert_eq!((h.active_page[3], h.total_listed), (2, 9));
+
+        // Derivations.
+        let (reg, nft) = ([0x22u8; 32], [0x11u8; 32]);
+        assert_eq!(x("reg"), hex(&reg));
+        assert_eq!(hex(&register_generation(&id, &tag, 1_700_000_000_000, &secret)), x("register_generation"));
+        assert_eq!(hex(&nft_token_id(&id, &gen)), x("nft_token_id"));
+        assert_eq!(hex(&nft_token_address(&nft, &tok)), x("nft_token_address"));
+        assert_eq!(hex(&pda(&nft, &nft_config_seed())), x("nft_config_address"));
+        assert_eq!(hex(&tiered_id(&id, 1)), x("tiered_id_1"));
+        assert_eq!(hex(&market_bucket_address(&reg, 3)), x("market_bucket_address_3"));
+        assert_eq!(hex(&site_dir_header_address(&reg)), x("site_dir_header_address"));
+        assert_eq!(hex(&site_bucket_address(&reg, 3, 7)), x("site_bucket_address_3_7"));
+        assert_eq!(hex(&subname_record_address(&reg, &id, &sub)), x("subname_record_address"));
+        assert_eq!(hex(&subname_page_address(&reg, &id, &sub)), x("subname_page_address"));
+        assert_eq!(hex(&subname_commitment(&id, &sub, &tag, &secret)), x("subname_commitment"));
+        assert_eq!(bucket_of(&[0xA7; 32]).to_string(), x("bucket_of"));
+        for item in x("sale_split").split(',') {
+            let parts: Vec<u128> = item.split(':').map(|n| n.parse().unwrap()).collect();
+            assert_eq!(sale_split(parts[0]), (parts[1], parts[2]), "sale_split({})", parts[0]);
+        }
+        for item in x("premium").split(',') {
+            let (elapsed, want) = item.split_once(':').unwrap();
+            assert_eq!(rerelease_premium(4_000_000_000, elapsed.parse().unwrap()).to_string(), want, "premium at {elapsed}");
+        }
     }
 
     /// The seeds a change lists as evidence, and the addresses they give, as core
     /// derives them.
     #[test]
     fn seeds_match_core() {
-        let vectors: Value = serde_json::from_str(include_str!("../../../gateway/app-src/vectors/vectors.json")).expect("JSON");
+        let vectors: Value = serde_json::from_str(include_str!("../../../gateway/app-src/vectors/vectors-0.4.0.json")).expect("JSON");
         let id = id();
         let hexed = |key: &str| vectors["seeds"][key].as_str().expect("a seed").to_owned();
         assert_eq!(hex(&name_seed(&id)), hexed("name"));
@@ -732,24 +1084,22 @@ mod tests {
         let owner = [9; 32];
         let charge = Charge { amount: 100, deposit: true, treasury: None };
         let paying = charge.paying(&program, &id, owner);
-        assert_eq!(paying[0], Mention { account: owner, program: NATIVE_TOKEN, seed: None, signs: true });
+        assert_eq!(paying[0], Mention { account: owner, program: NATIVE_TOKEN, seed: None, pda_program: None, signs: true });
         let seed = deposit_seed(&id);
-        assert_eq!(paying[1], Mention { account: pda(&program, &seed), program: NATIVE_TOKEN, seed: Some(seed), signs: false });
+        assert_eq!(paying[1], Mention { account: pda(&program, &seed), program: NATIVE_TOKEN, seed: Some(seed), pda_program: None, signs: false });
         let fee = Charge { amount: 100, deposit: false, treasury: Some([2; 32]) };
-        assert_eq!(fee.paying(&program, &id, owner)[1], Mention { account: [2; 32], program: NATIVE_TOKEN, seed: None, signs: false });
+        assert_eq!(fee.paying(&program, &id, owner)[1], Mention { account: [2; 32], program: NATIVE_TOKEN, seed: None, pda_program: None, signs: false });
         assert!(Charge { amount: 0, deposit: true, treasury: None }.paying(&program, &id, owner).is_empty());
 
         let change = Change::new(&program, vec![0, 6], owner, vec![registry_actor(&program, name_seed(&id))]);
-        assert_eq!(change.mentions[0], Mention { account: owner, program, seed: None, signs: true }, "the root is the signer's own actor");
+        assert_eq!(change.mentions[0], Mention { account: owner, program, seed: None, pda_program: None, signs: true }, "the root is the signer's own actor");
         assert_eq!(change.mentions[1].program, program);
         assert_eq!(change.mentions[1].seed, Some(name_seed(&id)));
         assert_eq!(change.mentions[1].account, crate::registry::record_address(&program, &id));
     }
 
-    /// Whole registrations with the real list's proofs, against the sha256 of
-    /// core's encoding of `Register { id, sealed: [ee, ff], term: 1, fee:
-    /// 100_000_000, treasury: None, now: 1_700_000_000_000, secret: 32 × 0x5a,
-    /// deposit: true, length }`, as `Message::Instruction`.
+    /// Whole registrations with the real list's proofs: v8 appends `price_tier: u8`
+    /// to the v5/v6 `Register` bytes (so prefix matches the v5/v6 sha256 digests).
     #[test]
     fn real_registrations_encode_as_core_does() {
         for (name, length, digest) in [
@@ -758,9 +1108,11 @@ mod tests {
         ] {
             let id = derive(name).id;
             let (proof, _) = length_proof(&id).expect("a proof");
-            let bytes = encode_register(&id, &[0xEE, 0xFF], 1, 100_000_000, None, 1_700_000_000_000, &[0x5A; 32], true, &proof);
-            assert_eq!(bytes.len(), length, "{name}");
-            assert_eq!(sha(&bytes), digest, "{name}");
+            let p_tier = price_tier_for_len(name.len());
+            let bytes = encode_register(&id, &[0xEE, 0xFF], 1, 100_000_000, None, 1_700_000_000_000, &[0x5A; 32], true, &proof, p_tier);
+            assert_eq!(bytes.len(), length + 1, "{name}");
+            assert_eq!(sha(&bytes[..length]), digest, "{name}");
+            assert_eq!(bytes[length], p_tier, "{name}");
         }
     }
 
@@ -768,12 +1120,18 @@ mod tests {
         Settings {
             admin: [1; 32],
             treasury: [2; 32],
-            prices: [10, 20, 30],
+            prices: [
+                [100, 200, 300, 4_000],
+                [50, 100, 150, 2_000],
+                [10, 20, 30, 400],
+            ],
             mode,
             deposits: [100, 2_000],
             claims_root: [0; 32],
             claims_until: 0,
             claims_program: [0; 32],
+            premium_start: 0,
+            nft_program: [0; 32],
         }
     }
 
@@ -782,49 +1140,53 @@ mod tests {
         let payer = [9; 32];
         let deposits = settings(MODE_DEPOSIT);
         assert_eq!(
-            registration_charge(Some(&deposits), TIER_NORMAL, &payer),
+            registration_charge(Some(&deposits), TIER_NORMAL, 2, 1, 0, &payer),
             Ok(Charge { amount: 100, deposit: true, treasury: None })
         );
         assert_eq!(
-            registration_charge(Some(&deposits), TIER_THREE, &payer),
+            registration_charge(Some(&deposits), TIER_THREE, 0, 1, 0, &payer),
             Ok(Charge { amount: 2_000, deposit: true, treasury: None })
         );
-        assert!(registration_charge(Some(&deposits), TIER_LOCKED, &payer).is_err());
+        assert!(registration_charge(Some(&deposits), TIER_LOCKED, 0, 1, 0, &payer).is_err());
         // The admin places names, a locked one included, without a deposit.
         for tier in [TIER_NORMAL, TIER_THREE, TIER_LOCKED] {
             assert_eq!(
-                registration_charge(Some(&deposits), tier, &[1; 32]),
+                registration_charge(Some(&deposits), tier, 0, 1, 0, &[1; 32]),
                 Ok(Charge { amount: 0, deposit: true, treasury: None })
             );
         }
         // A deposit of 0 takes no balances.
         let free = Settings { deposits: [0, 0], ..settings(MODE_DEPOSIT) };
         assert_eq!(
-            registration_charge(Some(&free), TIER_THREE, &payer),
+            registration_charge(Some(&free), TIER_THREE, 0, 1, 0, &payer),
             Ok(Charge { amount: 0, deposit: true, treasury: None })
         );
     }
 
     #[test]
-    fn fee_mode_charges_a_years_price_to_the_treasury() {
+    fn fee_mode_charges_tier_and_term_price_plus_premium_to_treasury() {
         let payer = [9; 32];
         let fees = settings(MODE_FEE);
         assert_eq!(
-            registration_charge(Some(&fees), TIER_THREE, &payer),
+            registration_charge(Some(&fees), TIER_NORMAL, 2, 1, 0, &payer),
             Ok(Charge { amount: 20, deposit: false, treasury: Some([2; 32]) })
         );
         assert_eq!(
-            registration_charge(Some(&fees), TIER_NORMAL, &[2; 32]),
+            registration_charge(Some(&fees), TIER_NORMAL, 0, 3, 500, &payer),
+            Ok(Charge { amount: 4_500, deposit: false, treasury: Some([2; 32]) })
+        );
+        assert_eq!(
+            registration_charge(Some(&fees), TIER_NORMAL, 2, 1, 0, &[2; 32]),
             Ok(Charge { amount: 0, deposit: false, treasury: None }),
             "the treasury pays nothing"
         );
-        assert!(registration_charge(Some(&fees), TIER_LOCKED, &payer).is_err());
+        assert!(registration_charge(Some(&fees), TIER_LOCKED, 0, 1, 0, &payer).is_err());
         assert_eq!(
-            registration_charge(None, TIER_NORMAL, &payer),
+            registration_charge(None, TIER_NORMAL, 2, 1, 0, &payer),
             Ok(Charge { amount: 0, deposit: false, treasury: None }),
             "an unconfigured registry is free"
         );
-        assert!(registration_charge(None, TIER_LOCKED, &payer).is_err(), "and locks short names");
+        assert!(registration_charge(None, TIER_LOCKED, 0, 1, 0, &payer).is_err(), "and locks short names");
     }
 
     #[test]
@@ -879,14 +1241,7 @@ mod tests {
     fn held_record(name: &str, holder: &AccountId, profile: Option<Profile>) -> Resolved {
         let derived = derive(name);
         let sealed = if profile.is_some() { crate::registry::Sealed::Opened } else { crate::registry::Sealed::Empty };
-        Resolved {
-            owner: owner_tag(&derived.id, holder),
-            expires: crate::registry::NEVER,
-            profile: profile.unwrap_or_else(|| Profile::bare(name)),
-            claimed: false,
-            deed: None,
-            sealed,
-        }
+        Resolved { sealed, ..Resolved::simple(owner_tag(&slot_id(name, &derived.id), holder), crate::registry::NEVER, profile.unwrap_or_else(|| Profile::bare(name)), false) }
     }
 
     fn put_record(name: &str, record: Resolved) {
@@ -895,30 +1250,6 @@ mod tests {
             records.borrow_mut().retain(|(held, _)| *held != id);
             records.borrow_mut().push((id, record));
         });
-    }
-
-    /// Deep review B2: registering a name that lapsed with a deed burns that deed (the program's
-    /// Register), so the reveal declares the deed's definition and the old holder's deed account,
-    /// as the CLI does; a lapsed name without a deed declares none.
-    #[test]
-    fn a_reveal_of_a_lapsed_deeded_name_declares_its_old_deed() {
-        let (owner, old_holder) = ([0x31; 32], [0x32; 32]);
-        let deadline = crate::registry::Deadline::after(std::time::Duration::from_secs(600));
-        let registry = Registry::by(&crate::registry::stub_chain_at(1_800_000_000_000), [7; 32], deadline);
-        let name = "lapseddeed";
-        let derived = derive(name);
-        let deed = crate::registry::Deed { definition: [0x55; 32], nonce: [0x66; 32] };
-        let old_tag = owner_tag(&derived.id, &old_holder);
-        let lapsed = |deed| Resolved { owner: old_tag, expires: 1, profile: Profile::bare(name), claimed: false, deed, sealed: crate::registry::Sealed::Opened };
-        put_record(name, lapsed(Some(deed)));
-        let change = registry.reveal(name, &derived, &owner, &[0x5A; 32], None).expect("a reveal");
-        let expected = deed_mentions(&registry.program, &derived.id, &deed, &[old_tag]);
-        assert!(expected.iter().all(|m| change.mentions.contains(m)), "the old deed is declared: {:?}", change.mentions);
-        put_record(name, lapsed(None));
-        let plain = registry.reveal(name, &derived, &owner, &[0x5A; 32], None).expect("a reveal");
-        let nft = crate::registry::deed_nft_program();
-        assert!(plain.mentions.iter().all(|m| m.program != nft), "no deed, nothing of the NFT program");
-        crate::registry::RECORDS.with(|records| records.borrow_mut().clear());
     }
 
     /// Jef's rule (2026-11-21): a registered name is an address, with no step to publish it.
