@@ -18669,7 +18669,7 @@ mod tests {
         assert_eq!((again.net, again.cli.clone()), (Net::Lez04, Some(cli04.to_string_lossy().into_owned())));
 
         let back = parsed(&names.set_names_network("lez-0.3".into()));
-        assert_eq!(back["value"]["registry"], DEFAULT_REGISTRY, "{back}");
+        assert_eq!(back["value"]["registry"], lez04_registry(), "38jEf… is retired since 0.19: {back}");
         assert_eq!(names.cli, Some(cli03.to_string_lossy().into_owned()));
         assert_eq!(names.zones.current_id(), zones::HOME);
         let file = saved_file();
