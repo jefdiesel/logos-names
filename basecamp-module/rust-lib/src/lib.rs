@@ -2203,6 +2203,17 @@ fn start_refused(why: &str) -> String {
 /// and LEZ has never seen it: the wallet's send to such an account lands, keeps its fee
 /// and credits nothing (pay_account-to-unseen, F2X). One of this wallet's own accounts
 /// is paid either way. Read by the job start's deadline; a read that fails refuses.
+/// The one place a LEZ payment's recipient (a bare account ID) is checked before anything is
+/// simulated or sent (0.19.3; the payment-address work replaces it): today an account the chain
+/// has seen, or one of this wallet's own. On LEZ v0.4.1 a new account is credited only with its
+/// initial key, which a bare ID doesn't carry.
+fn resolve_recipient(setup: Option<&cli::Setup>, to: &str, start: &mut Start) -> Result<(), String> {
+    match setup {
+        Some(setup) => payable_account(setup, to, start),
+        None => Ok(()),
+    }
+}
+
 fn payable_account(setup: &cli::Setup, to: &str, start: &mut Start) -> Result<(), String> {
     let id = registry::parse_account(to)?;
     start.not_down()?;
@@ -2212,9 +2223,8 @@ fn payable_account(setup: &cli::Setup, to: &str, start: &mut Start) -> Result<()
     if seen || cli::balances_by(setup, start.deadline).is_ok_and(|rows| rows.iter().any(|(account, _)| *account == format!("Public/{to}"))) {
         return Ok(());
     }
-    Err(format!(
-        "Public/{to} has never been used on LEZ, so it can't be paid by its ID: the payment would cost its fee and credit nothing. Check the ID, or pay its holder's name instead."
-    ))
+    let _ = to;
+    Err("This account is new on LEZ. Ask for its payment address.".to_owned())
 }
 
 /// An account any wallet job may read to see that the sequencer reads accounts: the wallet's
@@ -7432,9 +7442,7 @@ impl NamesModule for Names {
             self.not_a_sink(&registry::parse_account(&to)?, "take a payment")?;
             // Every check shares one deadline, inside the host's 20 s.
             let mut start = Start::new(&self.sequencer);
-            if let Ok(setup) = self.cli_setup() {
-                payable_account(&setup, &to, &mut start)?;
-            }
+            resolve_recipient(self.cli_setup().ok().as_ref(), &to, &mut start)?;
             self.wallet_job_by("pay_account", &mut start, |setup| cli::pay_account_args(setup, &account, &amount, from_private))
         })());
         let from = self.cli_setup().ok().and_then(|setup| {
