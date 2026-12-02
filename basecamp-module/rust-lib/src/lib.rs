@@ -112,6 +112,10 @@ fn lez04_channel() -> &'static str {
 const OLD_LEZ04_SEQUENCERS: [&str; 2] = ["https://lez.nameswallet.app/", "https://lez.nameswallet.app"];
 const OLD_LEZ04_REGISTRY: &str = "6Yxj5k8AiuBSuMAYVQFGrYKjJGUSSaWWgoB9D9XXN3gA";
 const OLD_LEZ04_CHANNEL: &str = "2da7f7dfb6e51a28c942ea80391aa518253ec515e98d28cb4d83cc9e16ff5374";
+/// Said in Settings when the names tool saved for LEZ 0.4 speaks another LEZ than the profile's
+/// (0.19.1: a 0.18 user-chosen rc3 CLI): it is set aside and the tool Names ships is used instead.
+static CLI_SET_ASIDE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
 /// The text key the handover watcher reads on an rc3 name: its owner's account on the official chain.
 const HANDOVER_KEY: &str = "handover";
 
@@ -1916,7 +1920,7 @@ const WALLET_SDK_VERSION: &str = "1.0";
 /// `get_config` reports it so the Names app can refuse a module from another
 /// release (the app's own metadata asks for at least this at install, but an
 /// older module can still be the one loaded).
-const MODULE_VERSION: &str = "0.19.0";
+const MODULE_VERSION: &str = "0.19.1";
 
 /// How far this computer's clock may run ahead of the chain's before a registration's commitment
 /// is dropped as expired by it (`Commitment::expired_by_local_clock`).
@@ -2740,6 +2744,17 @@ fn saved_bridges(block: &Value) -> Vec<AccountId> {
 fn without_old_lez04_defaults(block: &Value, old_build: bool) -> Value {
     let mut block = block.clone();
     let Some(map) = block.as_object_mut() else { return block };
+    // Saved by a build before 0.19 and not a custom network: its sequencer and registry were
+    // another chain's (0.19.1: only the profile's are used, and set_sequencer/set_registry check).
+    if old_build && map.get("custom").and_then(|custom| custom.get("chain_id")).is_none() {
+        let profile_rpc = profile::sequencer().trim_end_matches('/').to_owned();
+        if map.get("sequencer").and_then(Value::as_str).is_some_and(|rpc| rpc.trim().trim_end_matches('/') != profile_rpc) {
+            map.remove("sequencer");
+        }
+        if map.get("registry").and_then(Value::as_str).is_some_and(|program| program != profile::registry()) {
+            map.remove("registry");
+        }
+    }
     if old_build && map.get("cli").and_then(Value::as_str).is_some_and(|cli| std::path::Path::new(cli).file_name().and_then(|f| f.to_str()) == Some(LEZ04_TOOL_FILE)) {
         map.remove("cli");
     }
@@ -2807,6 +2822,10 @@ impl Names {
                 if block["registry"].as_str().is_none() {
                     self.program = registry::parse_account(lez04_registry()).ok();
                 }
+                // A names tool for another LEZ (0.18's rc3 one, chosen by hand) is set aside: the
+                // one in the module's folder is used when it speaks this LEZ, else none, and Names
+                // installs the one it ships (the app's "no tool" path).
+                self.set_aside_other_lez_cli();
                 // Zones are LEZ 0.3's: LEZ 0.4 has its home only, known by its own id.
                 let home = self.zones.home().clone();
                 self.zones = zones::Zones::new(home).with_home_id(LEZ04_HOME_ID);
@@ -3213,6 +3232,7 @@ impl Names {
             "wallet_config": self.wallet_files.as_ref().map(|(config, _)| config),
             "wallet_storage": self.wallet_files.as_ref().map(|(_, storage)| storage),
             "cli": self.cli,
+            "cli_set_aside": CLI_SET_ASIDE.lock().ok().and_then(|aside| aside.clone()),
             "cli_wallet": home.wallet,
             "follows": self.follows,
             "main_name": self.main_name,
@@ -4417,6 +4437,29 @@ impl Names {
     }
 
     /// `cli_job`, as part of a job start (`start`) whose checks began before it.
+    /// See `apply_network`: a saved LEZ 0.4 CLI whose `--version` names another LEZ than the
+    /// profile's is not used, and Settings says so ([`CLI_SET_ASIDE`]).
+    fn set_aside_other_lez_cli(&mut self) {
+        let Some(set) = self.cli.clone() else { return };
+        let Ok(line) = cli::version(std::path::Path::new(&set)) else { return };
+        let mark = lez04_cli_mark();
+        if line.contains(&mark) {
+            return;
+        }
+        let ours = self.install_dirs().ok().map(|(bin, _)| bin.join(LEZ04_TOOL_FILE)).filter(|ours| {
+            ours.to_string_lossy() != set && cli::version(ours).is_ok_and(|line| line.contains(&mark))
+        });
+        let said = line.rsplit_once('(').map_or(line.as_str(), |(_, lez)| lez.trim_end_matches(')'));
+        let note = format!(
+            "the names tool at {set} is for {said}; using the built-in one for LEZ v{}",
+            profile::lez_version()
+        );
+        self.cli = ours.map(|ours| ours.to_string_lossy().into_owned());
+        if let Ok(mut aside) = CLI_SET_ASIDE.lock() {
+            *aside = Some(note);
+        }
+    }
+
     /// How the rc3 names tool runs for the move to the official testnet: the tool the app ships
     /// (`tool`, which must say it is a LEZ v0.4.0-rc3 one), the rc3 wallet 0.17-0.18 kept, our
     /// rc3 chain and its registry.
@@ -20766,6 +20809,21 @@ mod tests {
         assert_eq!(lez, Some(crate::deposit::Lez::V04));
     }
 
+    /// 0.19.1: a saved LEZ 0.4 CLI that speaks another LEZ (0.18's rc3 one) is set aside and said.
+    #[test]
+    fn a_cli_for_another_lez_is_set_aside_and_said() {
+        let (mut names, dir) = with_fake_cli("aside", "exit 0");
+        let old = dir.join("old-names");
+        std::fs::write(&old, "#!/bin/sh\necho 'names 0.18.0 (LEZ v0.4.0-rc3)'\n").unwrap();
+        std::fs::set_permissions(&old, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        names.cli = Some(old.to_string_lossy().into_owned());
+        names.set_aside_other_lez_cli();
+        assert_ne!(names.cli.as_deref(), Some(old.to_string_lossy().as_ref()));
+        let said = parsed(&names.get_config())["cli_set_aside"].as_str().unwrap_or_default().to_owned();
+        assert!(said.contains("is for LEZ v0.4.0-rc3; using the built-in one for LEZ v0.4.1"), "{said}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// The move to the LEZ testnet runs only the rc3 tool, and reads statuses only for names.
     #[test]
     fn the_move_runs_only_the_rc3_tool_and_checks_its_input() {
@@ -20797,7 +20855,14 @@ mod tests {
         }
         assert_eq!(kept["main_name"], "jef");
         let chosen = json!({ "sequencer": "http://127.0.0.1:3940", "registry": "7UDc3BkLYFtZnzrztiui4zZidXAcGYg1LVGbk3xqTB3U", "cli": "/opt/names" });
-        assert_eq!(without_old_lez04_defaults(&chosen, true), chosen);
+        assert_eq!(without_old_lez04_defaults(&chosen, false), chosen, "saved by 0.19: as chosen");
+        // Saved before 0.19: another chain's sequencer is dropped, the profile's registry and the CLI stay.
+        let kept = without_old_lez04_defaults(&chosen, true);
+        assert!(kept.get("sequencer").is_none(), "{kept}");
+        assert_eq!((kept["registry"].as_str(), kept["cli"].as_str()), (Some(profile::registry()), Some("/opt/names")));
+        // A custom network keeps its own.
+        let custom = json!({ "sequencer": "http://127.0.0.1:3940", "custom": { "chain_id": "ab".repeat(32) } });
+        assert_eq!(without_old_lez04_defaults(&custom, true)["sequencer"], "http://127.0.0.1:3940");
         // Saved by 0.19 already: its own bundled tool stays.
         let now = json!({ "cli": "/x/modules/names/bin/names-lez04" });
         assert_eq!(without_old_lez04_defaults(&now, false), now);

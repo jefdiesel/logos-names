@@ -1967,7 +1967,7 @@ export function claimAccountProblem(account, accounts) {
     var held = (Array.isArray(accounts) ? accounts : []).map(function(a) { return typeof a === "string" ? a : String(a && a.account || "") })
     if (held.indexOf(want) >= 0) return ""
     return "This claim file pays " + want + ", which isn't in your LEZ 0.4 wallet, so the wallet can't sign its claim. "
-        + "An account from your LEZ 0.3 wallet gets into the LEZ 0.4 one when you restore its recovery phrase there, or by importing that one account (import-account-04.sh); then check the file again."
+        + "Add that account to this wallet, then check the file again."
 }
 
 /// Which bridge a claim is for (its bridge program) and whether this wallet reads it: `{label,

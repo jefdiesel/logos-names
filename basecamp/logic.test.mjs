@@ -200,7 +200,7 @@ check("cli status same network", mergeCliStatus(onNet({ wallet: true, public: "P
   // The account must be in this LEZ 0.4 wallet; the sentence says how a LEZ 0.3 one gets there.
   check("account in wallet", claimAccountProblem("Public/A", [{ account: "Public/A" }]), "");
   const away = claimAccountProblem("Public/B", [{ account: "Public/A" }]);
-  check("account elsewhere", away.startsWith("This claim file pays Public/B, which isn't in your LEZ 0.4 wallet") && away.includes("LEZ 0.3 wallet") && away.includes("import-account-04.sh"), true);
+  check("account elsewhere", away.startsWith("This claim file pays Public/B, which isn't in your LEZ 0.4 wallet") && away.includes("Add that account to this wallet"), true);
   // Which bridge, and whether this wallet reads it.
   check("bridge v3 read", claimBridge(V3, [V2, V3], labels), { label: "bridge v3", problem: "" });
   check("bridge not read", claimBridge(V2, [V3], labels).problem.startsWith("This claim file is for bridge v2"), true);

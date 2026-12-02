@@ -147,9 +147,9 @@ Item {
     property bool configKnown: false   // the names module has answered once
     // The names module this app needs: the same release (metadata.json asks for it
     // at install, but an older module can still be the one Basecamp loaded).
-    readonly property string neededModule: "0.19.0"
+    readonly property string neededModule: "0.19.1"
     // This app's own version, as in basecamp/metadata.json (a module test keeps them equal).
-    readonly property string appVersion: "0.19.0"
+    readonly property string appVersion: "0.19.1"
     property string buildCommit: ""   // the module's build commit (get_config build_commit), "" for a dev build
     property var moduleFeatures: []    // get_config features: what this build of the names module can do
     property real machineMemory: 0     // get_config memory_bytes: this computer's memory (0: unknown)
@@ -568,6 +568,7 @@ Item {
             walletConfig = config.wallet_config ? config.wallet_config : ""
             walletStorage = config.wallet_storage ? config.wallet_storage : ""
             cliPath = config.cli ? config.cli : ""
+            cliSetAside = config.cli_set_aside ? String(config.cli_set_aside) : ""
             bridgePrograms = Array.isArray(config.bridge_programs) ? config.bridge_programs : []
             addBundledBridge()
             cliWallet = config.cli_wallet ? config.cli_wallet : ""
@@ -4648,7 +4649,7 @@ Item {
         // On LEZ 0.4 a name is paid from the public account: paying privately isn't offered there.
         payFromPublic = (!sendFromPrivate && !sendToName()) || (namesNet === "0.4" && sendToName())
         if (namesNet === "0.4" && !sendToName()) {
-            say("Sending on LEZ 0.4 isn't in the wallet yet: only paying a name is. Switch to LEZ 0.3 in Settings → Network to send.", true)
+            say("Sending on LEZ 0.4 isn't in the wallet yet: only paying a name is.", true)
             return
         }
         payName()
@@ -5049,7 +5050,11 @@ Item {
     property bool faucetSent: false      // the faucet sent them; waiting for them to arrive
     property double faucetAt: 0
     /// The names CLI's wallet exists and has its accounts.
+    property string cliSetAside: ""     // get_config's cli_set_aside: a saved names tool for another LEZ, not used
     readonly property bool hasCliWallet: cliStatus !== null && !!cliStatus.wallet && !!cliStatus["public"]
+    /// The main name the sidebar shows: only one this network's wallet holds (0.19.1: a name kept
+    /// from the rc3 wallet isn't shown before the LEZ v0.4.1 wallet has it).
+    readonly property string shownMainName: mainName !== "" && (namesNet !== "0.4" || (hasCliWallet && (allMine || []).some(function(n) { return n && n.name === mainName }))) ? mainName : ""
     /// Your public account's ID, as far as it is known.
     readonly property string myPublic: cliPublic !== null ? cliPublic.account : hasCliWallet ? cliStatus["public"] : ""
     readonly property bool canShield: cliPublic !== null && Logic.atLeast(cliPublic.balance, shieldMinimum)
@@ -7136,7 +7141,7 @@ Item {
         // On LEZ 0.4 only a name's public account is paid: a payment to its private keys
         // is proven on this computer, which isn't offered there yet.
         if (namesNet === "0.4" && recipient && !recipient["public"]) {
-            say((target !== "" ? target : to) + " takes only private payments, which stay off on LEZ 0.4 until real proofs have been run there. Switch to LEZ 0.3 in Settings → Network to pay it privately.", true)
+            say((target !== "" ? target : to) + " takes only private payments, which stay off on LEZ 0.4 until real proofs have been run there.", true)
             return
         }
         if (target !== "" && payForwardSeen !== to + "→" + target) {
@@ -11967,6 +11972,18 @@ Item {
                 anchors.margins: 18
                 spacing: 8
 
+                Text {
+                    Layout.fillWidth: true
+                    Layout.bottomMargin: 6
+                    text: "Names Wallet"
+                    textFormat: Text.PlainText
+                    color: root.ink
+                    font.family: root.sans
+                    font.pixelSize: root.px(22)
+                    font.weight: Font.Bold
+                    horizontalAlignment: Text.AlignLeft
+                    Accessible.role: Accessible.Heading
+                }
                 RowLayout {
                     Layout.fillWidth: true
                     Layout.bottomMargin: 14
@@ -11974,19 +11991,19 @@ Item {
                     Avatar {
                         Layout.preferredWidth: 48
                         Layout.preferredHeight: 48
-                        visible: root.mainName !== ""
-                        pixels: root.boardPeople[root.mainName] ? root.boardPeople[root.mainName].pixels : null
-                        owner: root.mainName
-                        letter: root.mainName.charAt(0)
-                        ring: root.boardPeople[root.mainName] && root.boardPeople[root.mainName].color !== "" ? root.boardPeople[root.mainName].color : root.brass
-                        Component.onCompleted: if (root.mainName !== "") root.boardLookUp(root.mainName)
+                        visible: root.shownMainName !== ""
+                        pixels: root.boardPeople[root.shownMainName] ? root.boardPeople[root.shownMainName].pixels : null
+                        owner: root.shownMainName
+                        letter: root.shownMainName.charAt(0)
+                        ring: root.boardPeople[root.shownMainName] && root.boardPeople[root.shownMainName].color !== "" ? root.boardPeople[root.shownMainName].color : root.brass
+                        Component.onCompleted: if (root.shownMainName !== "") root.boardLookUp(root.shownMainName)
                     }
                     ColumnLayout {
                         Layout.fillWidth: true
                         spacing: 0
                         Text {
                             Layout.fillWidth: true
-                            text: root.mainName !== "" ? root.mainName : root.needsWelcome ? "Welcome" : "No name yet"
+                            text: root.shownMainName !== "" ? root.shownMainName : root.needsWelcome ? "Welcome" : "No name yet"
                             textFormat: Text.PlainText
                             color: root.ink
                             font.family: root.sans
@@ -11996,7 +12013,7 @@ Item {
                         }
                         Text {
                             textFormat: Text.PlainText
-                            visible: root.mainName !== ""
+                            visible: root.shownMainName !== ""
                             text: "main name"
                             color: root.faint
                             font.family: root.sans
@@ -12086,6 +12103,7 @@ Item {
                         }
                     }
                     StatusLine { visible: root.installProblem !== ""; kind: Logic.noticeKind(root.installProblem, true); text: root.installProblem }
+                    StatusLine { visible: root.cliSetAside !== ""; kind: "problem"; text: root.sentence(root.cliSetAside) }
                     Hint {
                         visible: root.cliPath !== ""
                         text: "Installed." + (root.cliStatus !== null && root.cliStatus.cli ? " " + root.cliStatus.cli : "")
@@ -12147,10 +12165,10 @@ Item {
                         text: "Your " + (root.namesNet === "0.4" ? "LEZ 0.4" : "LEZ 0.3") + " wallet was made for an earlier version of that network and no longer opens. Enter its recovery phrase to bring its accounts back. The old files are kept. Tokens don't carry over."
                     }
                     // No wallet here yet: making a new one, or the same accounts as a wallet you have
-                    // (one recovery phrase gives the same public accounts on LEZ 0.3 and LEZ 0.4).
+                    // (on LEZ v0.4.1 one recovery phrase gives NEW public accounts: account IDs are derived differently).
                     Hint {
                         visible: !root.hasCliWallet && !root.oldWallet && root.cliPath !== ""
-                        text: "Restore if you already have a wallet on LEZ 0.3 and want the same accounts here. Create a new one if you don't."
+                        text: root.namesNet === "0.4" ? "Create a new wallet, or restore one from its recovery phrase. On LEZ v0.4.1 a phrase gives NEW account IDs (not your old ones); your old names come over with Names → Move my names to the LEZ testnet." : "Restore if you already have a wallet on LEZ 0.3 and want the same accounts here. Create a new one if you don't."
                     }
                     Link {
                         visible: !root.hasCliWallet && !root.oldWallet && root.cliPath !== "" && !root.restoreOpen
@@ -12182,7 +12200,7 @@ Item {
                     Hint { visible: root.restoreDone !== ""; text: root.restoreDone }
                     Hint {
                         visible: !root.hasCliWallet
-                        text: "Your wallet lives on this computer. It has a public account, for getting tokens, and a private one, for your names."
+                        text: root.namesNet === "0.4" ? "Your wallet lives on this computer. Names on LEZ v0.4.1 are public: they are held by your public account, which also gets your tokens." : "Your wallet lives on this computer. It has a public account, for getting tokens, and a private one, for your names."
                     }
                     Action {
                         visible: !root.hasCliWallet && !root.oldWallet
@@ -17723,6 +17741,7 @@ Item {
                     }
                     Part { text: "names CLI" }
                     Hint { text: "The bundled names tool is used by default, with no path to type. Leave these blank unless you want to use another tool or wallet folder." }
+                    StatusLine { visible: root.cliSetAside !== ""; kind: "problem"; text: root.sentence(root.cliSetAside) }
                     StatusLine { visible: root.proofWarning !== ""; kind: Logic.noticeKind(root.proofWarning, true); text: root.proofWarning }
                     Field {
                         id: cliPathField
@@ -18071,7 +18090,7 @@ Item {
                     Hint {
                         visible: root.namesNet === "0.4"
                         color: root.ink
-                        text: "Registering privately stays off on LEZ 0.4 until real proofs have been run there. Register from a public account below, or switch to LEZ 0.3 in Settings → Network."
+                        text: "Registering privately stays off on LEZ 0.4 until real proofs have been run there. Register from a public account below."
                     }
                     Card {
                         id: registerPrivCard
