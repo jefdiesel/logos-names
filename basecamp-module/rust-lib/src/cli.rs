@@ -3032,7 +3032,7 @@ mod tests {
         Setup {
             program: fake_cli(dir, tail),
             wallet,
-            registry: Some("38jEfVV1RCyMzu1FGbYcCn5FqxCxKyY58VgzjruAh2gq".into()),
+            registry: Some("7UDc3BkLYFtZnzrztiui4zZidXAcGYg1LVGbk3xqTB3U".into()),
             sequencer: "https://testnet.lez.logos.co".into(),
         }
     }
@@ -3149,7 +3149,7 @@ mod tests {
         let setup = setup(&dir, "exit 0");
         assert_eq!(
             setup.argv(mine_args()),
-            strings(&["--program=38jEfVV1RCyMzu1FGbYcCn5FqxCxKyY58VgzjruAh2gq", "--rpc=https://testnet.lez.logos.co", "mine"])
+            strings(&["--program=7UDc3BkLYFtZnzrztiui4zZidXAcGYg1LVGbk3xqTB3U", "--rpc=https://testnet.lez.logos.co", "mine"])
         );
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -3917,7 +3917,7 @@ mod tests {
         let setup = Setup {
             program: var("LOGOS_NAMES_REAL_CLI"),
             wallet: var("LOGOS_NAMES_REAL_WALLET_DIR"),
-            registry: Some("38jEfVV1RCyMzu1FGbYcCn5FqxCxKyY58VgzjruAh2gq".into()),
+            registry: Some("7UDc3BkLYFtZnzrztiui4zZidXAcGYg1LVGbk3xqTB3U".into()),
             sequencer: "https://testnet.lez.logos.co".into(),
         };
         let made = run_create_wallet(&setup).unwrap();

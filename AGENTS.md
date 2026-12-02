@@ -19,9 +19,14 @@ build and pins). The official testnet (`https://testnet.lez.logos.co`) runs v0.4
 `getZoneId`.
 
 Profiles today: `lez-testnet` (default; the official chain: LEZ 0.4.1, channel `0404…04` and
-zone `52a0e231…1bcb` read from it on 2026-12-01; the new registry and NFT ids come from the
-deploy, and until then `registry`/`board` hold the old 0.3-era ids, which some Rust tests
-read), `names-test`, `local` (rehearsal chain, 127.0.0.1:3940).
+zone `52a0e231…1bcb` read from it on 2026-12-01; registry v8 `7UDc3BkL…TB3U` and lez_nft v3
+`7vU4ESwY…x3po`, deployed 2026-12-02; no board there yet; the 0.3-era registry `38jEf…h2gq` is
+in `retired_registries`), `names-test`, `local` (rehearsal chain, 127.0.0.1:3940).
+Module and app 0.16.0 are the first release on this registry.
+
+Old names reach a new registry for free through `Claim` (snapshot root in settings); only
+new registrations pay. Every name is ported from version to version until launch; a name not
+ported into one version is not ported into the next.
 
 ### Who reads them
 
