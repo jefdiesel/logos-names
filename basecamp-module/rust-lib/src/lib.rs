@@ -18479,7 +18479,8 @@ mod tests {
         std::fs::write(config.join("config.json"), earlier.to_string()).unwrap();
         let mut names = Names::default();
         assert_eq!(names.net, Net::Lez04, "an earlier build's lez-0.3 was its default, not a choice");
-        assert_eq!(names.sequencer, "http://127.0.0.1:3290", "LEZ 0.4's own settings are used");
+        // 0.19.1: an earlier build's LEZ 0.4 sequencer was another chain's; the profile's is used.
+        assert_eq!(names.sequencer, lez04_sequencer(), "the profile's sequencer");
         let file = saved_file();
         assert_eq!((file["names_network"].as_str(), file[NET_DEFAULT_MARK].as_str()), (Some("lez-0.4"), Some(NET_DEFAULT_SEEN)), "saved at once: {file}");
         assert_eq!((file["registry"].as_str(), file["cli"].clone(), file["main_name"].as_str()), (Some(DEFAULT_REGISTRY), json!(cli03), Some("jefdiesel")), "LEZ 0.3's settings kept: {file}");
