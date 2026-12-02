@@ -1977,7 +1977,12 @@ impl Client {
     /// a private owner, whose proof is made after the time is claimed, later by `proving_lead`.
     async fn claim_time(&self, owner: AccountId) -> Result<u64> {
         if !self.is_private(owner) {
-            return self.chain_now().await;
+            // The clock account holds the LAST block's time. The program takes a public call
+            // only in a block dated in [claimed, claimed + 1 minute), and the official testnet
+            // makes a block every 60 s, so claiming the last block's time puts the next block
+            // exactly on the window's open end and every public call reverts. Claim half a
+            // window later: the next block (about 60 s after the last) falls inside.
+            return Ok(self.chain_now().await? + PUBLIC_TIME_WINDOW_MS / 2);
         }
         let now = self.now().await;
         let lead = proving_lead(load_defaults().proof_ms);
@@ -5606,7 +5611,7 @@ mod balance_tests {
 
 #[cfg(test)]
 mod lez03_tests {
-    use super::{lez03_actor_state, lez03_settings};
+    use super::{lez03_actor_state, lez03_record, lez03_settings};
     use names_core::{NameRecord, Settings};
     use serde_json::json;
 
@@ -5971,14 +5976,14 @@ mod wallet_storage_tests {
         let mut stale = wallet_at(&dir);
         // Another imports a key and saves.
         let mut importer = wallet_at(&dir);
-        let key = lee::PrivateKey::try_new([0x5e; 32]).unwrap();
-        let id = AccountId::from(&lee::PublicKey::new_from_private_key(&key));
+        let key = lee::signature::PublicAccountSecret::new([0x5e; 32]);
+        let id = lee::signature::public_account_id(&key);
         importer.storage_mut().key_chain_mut().add_imported_public_account(key);
         save_wallet(&mut importer).unwrap();
         // The stale one saves its older copy: the imported key is kept, with its key.
         save_wallet(&mut stale).unwrap();
         let after = wallet_at(&dir);
-        assert!(after.get_account_public_signing_key(id).is_some(), "the imported key is still in the wallet");
+        assert!(after.get_account_initial_key(id).is_some(), "the imported key is still in the wallet");
         assert!(after.storage().key_chain().public_account_ids().any(|(found, at)| found == id && at.is_none()), "still as imported");
         let _ = std::fs::remove_dir_all(dir);
     }

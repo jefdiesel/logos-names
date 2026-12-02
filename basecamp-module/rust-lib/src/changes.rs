@@ -598,7 +598,7 @@ impl Registry {
     /// change and the time it claims; the reveal ([`Self::reveal`]) is valid
     /// from [`PUBLIC_MIN_COMMIT_AGE_MS`](crate::registry::PUBLIC_MIN_COMMIT_AGE_MS) after it.
     pub fn commit(&self, name: &str, derived: &Derived, owner: &AccountId, secret: &[u8; 32], term: u8) -> Result<(Change, u64), String> {
-        let now = self.now()?;
+        let now = self.public_claim_time()?;
         let (_, tier, charge, _, settings) = self.claimable(name, derived, owner, term, now)?;
         let slot = slot_id(name, &derived.id);
         let promised = commitment(&slot, &owner_tag(&slot, owner), secret);
@@ -631,7 +631,8 @@ impl Registry {
         term: u8,
         private_keys: Option<([u8; 32], Vec<u8>)>,
     ) -> Result<Change, String> {
-        let now = self.now()?;
+        // A public Register is valid only in the commit's 1-minute window: claimed as the commit is.
+        let now = self.public_claim_time()?;
         let (length, tier, charge, existing, settings) = self.claimable(name, derived, owner, term, now)?;
         let slot = slot_id(name, &derived.id);
         let p_tier = price_tier_for_len(name.len());
@@ -1262,13 +1263,13 @@ mod tests {
         let mut registry = Registry::by(&crate::registry::stub_chain_at(1_800_000_000_000), [7; 32], deadline);
         registry.chat = Some(CHAT.to_owned());
         let name = "addressnow";
-        let change = registry.reveal(name, &derive(name), &owner, &[0x5A; 32], None).expect("a reveal");
+        let change = registry.reveal(name, &derive(name), &owner, &[0x5A; 32], crate::changes::REGISTER_TERM, None).expect("a reveal");
         let profile = written(&change, name);
         assert_eq!(profile.account, Some(owner), "the holder's account, in the Register itself");
         assert_eq!(profile.texts, vec![(crate::registry::CHAT_KEY.to_owned(), CHAT.to_owned())]);
         // Without a chat address known, still the account.
         registry.chat = None;
-        let change = registry.reveal(name, &derive(name), &owner, &[0x5A; 32], Some(([3; 32], vec![4; VPK_LEN]))).expect("a reveal");
+        let change = registry.reveal(name, &derive(name), &owner, &[0x5A; 32], crate::changes::REGISTER_TERM, Some(([3; 32], vec![4; VPK_LEN]))).expect("a reveal");
         let profile = written(&change, name);
         assert_eq!((profile.account, profile.npk, profile.texts.len()), (Some(owner), Some([3; 32]), 0));
     }
@@ -1385,17 +1386,17 @@ mod tests {
         let name = std::env::var("LIVE_NEW_NAME").unwrap();
         let derived = derive(&name);
         let secret: [u8; 32] = crate::registry::fresh_bytes().unwrap();
-        let (commit, made) = registry.commit(&name, &derived, &holder, &secret).expect("a commit");
+        let (commit, made) = registry.commit(&name, &derived, &holder, &secret, crate::changes::REGISTER_TERM).expect("a commit");
         println!("commit tx {}", crate::wallet::send(&setup, &commit).expect("commit sent"));
         loop {
             let now = Registry::new(&registry.sequencer, registry.program).now().unwrap();
-            if now >= made + crate::registry::MIN_COMMIT_AGE_MS {
+            if now >= made + crate::registry::PUBLIC_MIN_COMMIT_AGE_MS {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_secs(30));
         }
         let fresh = Registry { deadline: crate::registry::Deadline::after(std::time::Duration::from_secs(600)), ..registry.clone() };
-        let reveal = fresh.reveal(&name, &derived, &holder, &secret, None).expect("a reveal");
+        let reveal = fresh.reveal(&name, &derived, &holder, &secret, crate::changes::REGISTER_TERM, None).expect("a reveal");
         println!("reveal tx {}", crate::wallet::send(&setup, &reveal).expect("reveal sent"));
         let record = fresh.record(&name, &derived).unwrap().expect("registered");
         println!("after: account {:?} texts {:?}", record.profile.account.map(|a| account_text(&a)), record.profile.texts);

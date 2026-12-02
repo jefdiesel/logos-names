@@ -5624,7 +5624,7 @@ dependencies = [
 
 [[package]]
 name = "names_cli"
-version = "0.1.0"
+version = "0.19.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -5640,6 +5640,8 @@ dependencies = [
  "futures",
  "getrandom 0.3.4",
  "hex",
+ "http",
+ "jsonrpsee",
  "lee",
  "lee_core",
  "libc",
@@ -5656,6 +5658,7 @@ dependencies = [
  "sha2 0.10.9",
  "system_accounts",
  "tokio",
+ "tower",
  "ureq",
  "wallet",
  "wallet_tokens_core",

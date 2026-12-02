@@ -647,7 +647,7 @@ mod tests {
     use super::*;
 
     fn mention(account: AccountId, program: AccountId, seed: Option<&str>, signs: bool) -> Mention {
-        Mention { account: account.to_string(), program: program.to_string(), seed: seed.map(str::to_owned), signs }
+        Mention { account: account.to_string(), program: program.to_string(), seed: seed.map(str::to_owned), pda_program: None, signs }
     }
 
     /// Only the clock's own actor, unsigned and without a seed, is a read of the clock; anything

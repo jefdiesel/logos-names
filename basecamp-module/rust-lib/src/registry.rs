@@ -2196,7 +2196,7 @@ impl Registry {
                 version: sub.version,
                 owner: sub.owner,
                 expires: NEVER,
-                profile: Profile::open(&derived.key, &sub.sealed, name),
+                profile: Profile::try_open(&derived.key, &sub.sealed, name).unwrap_or_else(|| Profile::bare(name)),
                 claimed: false,
                 price_tier: PRICE_TIER_8_PLUS,
                 generation: [0; 32],
@@ -2207,6 +2207,13 @@ impl Registry {
                 listing_nonce: 0,
                 site_listed: None,
                 subname_kind: Some(kind_label),
+                sealed: if Profile::try_open(&derived.key, &sub.sealed, name).is_some() {
+                    Sealed::Opened
+                } else if sub.sealed.is_empty() {
+                    Sealed::Empty
+                } else {
+                    Sealed::Unreadable
+                },
             }));
         }
         let bytes = self.state(&record_address(&self.program, &slot))?;
@@ -2352,6 +2359,15 @@ impl Registry {
     /// next block can never be behind. This machine's clock is not a
     /// substitute: a transaction that claims a time ahead of the chain's is
     /// rejected and still charged the whole fee ceiling.
+    /// The time a public `CommitPublic` or `Register` claims: the clock holds the LAST block's
+    /// time, and such a call is taken only in a block dated in `[claimed, claimed + 1 minute)`.
+    /// The official testnet makes a block every 60 s, so claiming the last block's time puts the
+    /// next block on the window's open end and the call reverts; half a window later, the next
+    /// block falls inside (the names CLI's `claim_time` does the same).
+    pub fn public_claim_time(&self) -> Result<u64, String> {
+        Ok(self.now()?.saturating_add(PUBLIC_TIME_WINDOW_MS / 2))
+    }
+
     pub fn now(&self) -> Result<u64, String> {
         self.actor_state(CLOCK_ACCOUNT, &clock_program())?
             .get(8..16)

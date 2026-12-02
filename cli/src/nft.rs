@@ -370,7 +370,7 @@ impl Client {
                     match (new, fee_payer) {
                         (Some(Kind::Private), Some(payer)) => drop(self.nft_check_payer(payer).await?),
                         (Some(Kind::Private), None) => bail!("a new private account is made ready in a private transaction: give --fee-payer, one of this wallet's private accounts that holds the fee reserve"),
-                        (Some(Kind::Public), Some(payer)) if self.is_private(payer) || self.wallet.get_account_public_signing_key(payer).is_none() => {
+                        (Some(Kind::Public), Some(payer)) if self.is_private(payer) || self.wallet.get_account_initial_key(payer).is_none() => {
                             bail!("a public transaction's fee is paid by a public account of this wallet")
                         }
                         (Some(Kind::Public), None) => bail!("a new public account holds nothing to pay its fee with: give --fee-payer, a public account of this wallet with funds"),
@@ -488,7 +488,7 @@ impl Client {
         if let Some(private) = self.wallet.resolve_private_account(account) {
             return Ok(private);
         }
-        if self.wallet.get_account_public_signing_key(account).is_some() {
+        if self.wallet.get_account_initial_key(account).is_some() {
             return Ok(AccountIdentity::Public(account));
         }
         bail!("this wallet does not hold the key of {account}")
@@ -506,7 +506,7 @@ impl Client {
                 (identity, shown, Reach::Public)
             }
             To::Public(account) => {
-                let identity = if self.wallet.get_account_public_signing_key(*account).is_some() { AccountIdentity::Public(*account) } else { AccountIdentity::PublicNoSign(*account) };
+                let identity = if self.wallet.get_account_initial_key(*account).is_some() { AccountIdentity::Public(*account) } else { AccountIdentity::PublicNoSign(*account) };
                 (identity, format!("Public/{account}"), Reach::Public)
             }
             To::Private(account) => {
@@ -599,7 +599,12 @@ impl Client {
         let mut mentions = vec![sender.clone().select_program_actor_state(program)];
         match reach {
             // Declared, so the credit runs in this transaction and a wrong recipient rolls it back.
-            Reach::Public | Reach::OwnPrivate => mentions.push(recipient.select_program_actor_state(program).receiving()),
+            // rc1's `AccountMention::receiving`, gone in v0.4.0: a private account that only
+            // receives takes part without spending authority (as tokens.rs does).
+            Reach::Public | Reach::OwnPrivate => {
+                let mention = recipient.select_program_actor_state(program);
+                mentions.push(if mention.identity.is_private() { mention.without_authorization() } else { mention });
+            }
             // Not declared: sealed to it (private sender) or bound to a recovery note (public
             // sender), as the LEZ wallet does for native credits (`credit_destination`).
             Reach::TheirPrivate => {
@@ -650,7 +655,7 @@ impl Client {
         self.nft_check_payer(fee_payer).await?;
         let catalog = self.nft_catalog(program).await?;
         let mut fee = wallet::FeeParams::default();
-        fee.payer = Some(fee_payer);
+        fee.payer = Some(wallet::account::AccountIdWithPrivacy::Private(fee_payer));
         self.wallet.set_fee_params(fee);
         let mut received = Vec::new();
         for message in pending {

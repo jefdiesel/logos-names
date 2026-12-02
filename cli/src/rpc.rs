@@ -16,12 +16,11 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
-use common::block::Block;
+use common::block::{Block, TransactionReceipt};
 use common::transaction::LeeTransaction;
 use common::{HashType, PageLimit};
 use lee::{Account, AccountId, EncryptedNote, ProgramId};
 use lee_core::account::{Actor, Nonce};
-use lee_core::program::Publication;
 use lee_core::{BlockId, Commitment, CommitmentPosition, CommitmentSetDigest, MembershipProof};
 use jsonrpsee::core::client::{BatchResponse, ClientT, Error as ClientError};
 use jsonrpsee::core::params::BatchRequestBuilder;
@@ -387,8 +386,16 @@ impl wallet::WalletSequencerClient for Rpc {
         &self,
         from_position: CommitmentPosition,
         limit: PageLimit,
-    ) -> Result<Vec<(CommitmentPosition, Publication)>, Self::Error> {
+    ) -> Result<lee::PublicationsPage, Self::Error> {
         RpcClient::get_publications(self, from_position, limit).await
+    }
+
+    async fn get_zone_id(&self) -> Result<[u8; 32], Self::Error> {
+        RpcClient::get_zone_id(self).await.map(|id| id.0)
+    }
+
+    async fn get_transaction_receipt(&self, tx_hash: HashType) -> Result<Option<TransactionReceipt>, Self::Error> {
+        RpcClient::get_transaction_receipt(self, tx_hash).await
     }
 
     async fn get_recovery_binding(&self, address: AccountId) -> Result<Option<EncryptedNote>, Self::Error> {

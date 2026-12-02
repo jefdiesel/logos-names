@@ -334,6 +334,16 @@ impl Client {
     }
 
     /// See the module docs.
+    /// LEZ v0.4.1: refused for now. The replay that explains a call is written against LEE's
+    /// rc3 state builder and publications; v0.4.1 changed both (GenesisBuilder, actors with their
+    /// authority, publications by tuple). Names 0.19 follow-up.
+    #[cfg(lez_signs_zone)]
+    pub async fn plan_private_call(&mut self, input: &CallInput) -> Result<Plan> {
+        let _ = input;
+        bail!("a mini-app's private call isn't available on LEZ v0.4.1 yet; nothing was sent")
+    }
+
+    #[cfg(not(lez_signs_zone))]
     pub async fn plan_private_call(&mut self, input: &CallInput) -> Result<Plan> {
         println!("phase: plan");
         // A private call is proved: a build that can't prove says so before anything else.
@@ -853,6 +863,7 @@ mod tests {
     /// rebuilt from the phrase, `keys_public.rs`/`keys_private.rs` derive each child with
     /// HMAC-SHA512 from its parent): accounts made again in the same order are the same
     /// accounts, so their app secrets come back. Another wallet's don't match.
+    #[cfg(not(lez_signs_zone))] // rc3 key scheme (PrivateKey-derived ids); v0.4.1 vectors to follow
     #[test]
     fn a_wallet_restored_from_its_phrase_derives_the_same_values() {
         use sequencer_service_rpc::SequencerClient;
@@ -935,6 +946,7 @@ mod tests {
     /// membership. A key of this phrase imported into a restored wallet whose tree doesn't reach it
     /// yet is a phrase account (values from its own key, as in the wallet it came from), public and
     /// private; a pinned scheme holds whatever the tree does later.
+    #[cfg(not(lez_signs_zone))] // rc3 key scheme (PrivateKey-derived ids); v0.4.1 vectors to follow
     #[test]
     fn a_same_phrase_key_stays_a_phrase_account_and_a_pinned_scheme_holds() {
         use sequencer_service_rpc::SequencerClient;
@@ -993,6 +1005,7 @@ mod tests {
     /// the shared vectors `basecamp-module/rust-lib/testdata/scheme-classify-v1.json` (copied to the
     /// bridge as `lez-bridge/client/tests/vectors/scheme-classify-v1.json`). With
     /// `NAMES_WRITE_CLASSIFY_VECTORS=1` the test writes the file instead (the ids LEZ gives).
+    #[cfg(not(lez_signs_zone))] // rc3 key scheme (PrivateKey-derived ids); v0.4.1 vectors to follow
     #[test]
     fn the_shared_classification_matches_its_vectors() {
         use sequencer_service_rpc::SequencerClient;

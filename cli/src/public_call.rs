@@ -171,6 +171,7 @@ impl CallInput {
     }
 }
 
+#[cfg(not(lez_signs_zone))]
 impl Built {
     /// The message with these nonces (the account's and the payer's).
     pub fn message(&self, account_nonce: lee_core::account::Nonce, payer_nonce: lee_core::account::Nonce) -> Message {
@@ -218,6 +219,28 @@ pub fn cosigned(tx: PublicTransaction, key: &lee::PrivateKey) -> PublicTransacti
 }
 
 impl Client {
+    /// LEZ v0.4.1: a relayed call is refused before anything is read ([`RELAYED_041`]).
+    #[cfg(lez_signs_zone)]
+    pub async fn public_call_plan(&self, input: &CallInput) -> Result<()> {
+        let _ = input.build()?;
+        bail!("{RELAYED_041}; nothing was signed")
+    }
+
+    #[cfg(lez_signs_zone)]
+    pub async fn public_call_sign(&self, input: &CallInput) -> Result<()> {
+        let _ = input.build()?;
+        bail!("{RELAYED_041}; nothing was signed")
+    }
+
+    #[cfg(lez_signs_zone)]
+    pub async fn public_call_cosign(&mut self, tx_hex: &str) -> Result<()> {
+        let _ = tx_hex;
+        bail!("{RELAYED_041}; nothing was sent")
+    }
+}
+
+#[cfg(not(lez_signs_zone))]
+impl Client {
     /// Builds the call with the chain's nonces; refuses an account the wallet can't sign for and
     /// a payer it can (`plan` and `sign` both).
     async fn public_call_message(&self, input: &CallInput) -> Result<(Built, Message)> {
@@ -253,7 +276,7 @@ impl Client {
         }
         #[cfg(not(lez_signs_zone))]
         {
-            let key = self.wallet.get_account_public_signing_key(built.account).ok_or_else(|| anyhow!("the account's key is gone"))?;
+            let key = self.wallet.get_account_initial_key(built.account).ok_or_else(|| anyhow!("the account's key is gone"))?;
             let tx = half_signed(message.clone(), key);
             let mut report = built.report(&message);
             report["transaction"] = json!(hex::encode(borsh::to_vec(&tx)?));
@@ -277,7 +300,7 @@ impl Client {
         }
         let tx: PublicTransaction = borsh::from_slice(&bytes).context("not a public transaction")?;
         let payer = tx.message().execution.fee.map(|fee| fee.payer).ok_or_else(|| anyhow!("the transaction names no fee payer"))?;
-        let key = self.wallet.get_account_public_signing_key(payer).ok_or_else(|| anyhow!("this wallet doesn't hold the fee payer's key"))?;
+        let key = self.wallet.get_account_initial_key(payer).ok_or_else(|| anyhow!("this wallet doesn't hold the fee payer's key"))?;
         let full = cosigned(tx, key);
         full.check_stateless().map_err(|error| anyhow!("the co-signed transaction is not valid: {error}"))?;
         let hash = sequencer_service_rpc::RpcClient::send_transaction(self.wallet.client(), common::transaction::LeeTransaction::Public(full))

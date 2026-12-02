@@ -194,18 +194,18 @@ mod tests {
 
     const CHAIN: &str = "2da7f7dfb6e51a28c942ea80391aa518253ec515e98d28cb4d83cc9e16ff5374";
 
-    /// Our LEZ 0.4's file as the built-in constants make it.
+    /// Our rc3 LEZ 0.4 (the 0.17-0.18 built-in chain)'s file, as those constants made it.
     fn ours() -> String {
         json!({
             "format": FORMAT,
             "name": "Bridge test network",
             "lez": "0.4",
-            "chain_id": crate::LEZ04_CHANNEL,
-            "rpc": crate::LEZ04_SEQUENCER,
-            "registry": crate::LEZ04_REGISTRY,
+            "chain_id": crate::OLD_LEZ04_CHANNEL,
+            "rpc": crate::OLD_LEZ04_SEQUENCERS[0],
+            "registry": crate::OLD_LEZ04_REGISTRY,
             "bridge_programs": crate::bridge_net::DEFAULT_BRIDGE_PROGRAMS,
             "nft_programs": [{ "program": crate::registry::DEED_NFT_PROGRAM, "label": "Logos NFT program (LNS name cards)" }],
-            "faucet": crate::LEZ04_SEQUENCER,
+            "faucet": crate::OLD_LEZ04_SEQUENCERS[0],
         })
         .to_string()
     }
@@ -213,9 +213,9 @@ mod tests {
     #[test]
     fn our_network_file_is_the_built_in_network() {
         let file = parse(&ours(), CHAIN).expect("our file checks");
-        assert_eq!(file.chain_id, crate::LEZ04_CHANNEL);
+        assert_eq!(file.chain_id, crate::OLD_LEZ04_CHANNEL);
         assert_eq!(file.rpc.as_deref(), Some(crate::bridge_net::RPC));
-        assert_eq!(registry::account_text(&file.registry), crate::LEZ04_REGISTRY);
+        assert_eq!(registry::account_text(&file.registry), crate::OLD_LEZ04_REGISTRY);
         // Logos's NFT program, which LNS name deeds are minted on (deployed 2026-11-19).
         assert_eq!(file.nft_programs.iter().map(|(program, _)| registry::account_text(program)).collect::<Vec<_>>(), vec![crate::registry::DEED_NFT_PROGRAM]);
         // The published copy (docs/wallet/networks/), only in the repository: a build from

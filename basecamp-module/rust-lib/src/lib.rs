@@ -1892,7 +1892,8 @@ const LOCAL_CLOCK_SLACK_MS: u64 = 24 * 60 * 60 * 1000;
 /// get_config's `features`: what an app may need beyond the version (`reveal_name`;
 /// `request_access_with` and its `account_hint`; `grant_add_account`: a hint for an account
 /// the app wasn't given is a request to add it to the app's grant, not "approved").
-/// `relayed_bridge_burn`: `propose_relayed_call` signs a burn of one denomination to a bridge whose
+/// `registry_v8` (0.19): the LNS v8 registry on LEZ v0.4.1 (terms, subnames, market, sites, name NFTs).
+/// `relayed_bridge_burn` (0.17-0.18, not said since 0.19: relayed calls aren't signed on LEZ v0.4.1 yet): `propose_relayed_call` signs a burn of one denomination to a bridge whose
 /// vault releases by proof (`provider_public::burn_check`, privacy `bridge_public_burn`).
 /// `call_reads_clock` (0.18): `propose_call` takes the network clock as a read-only account,
 /// `{"account": <clock account>, "program": <clock program>}`.
@@ -1901,7 +1902,7 @@ const LOCAL_CLOCK_SLACK_MS: u64 = 24 * 60 * 60 * 1000;
 /// `app_name_reads`: other apps' `resolve`/`reverse` run on their own thread, per app.
 /// `show_name`: the Names app opens a name or an account for another app (the `names.open`
 /// intent, the SDK's `show`), and `reverse` falls back to a held name that publishes the account.
-const MODULE_FEATURES: [&str; 17] = ["reveal_name", "request_access_with", "file_sha256", "grant_add_account", "app_note", "app_settings", "bundled_tool", "relayed_bridge_burn", "test_lez_faucet", "bridge_token_send", "burn_opening", "account_import", "network_custom", "call_reads_clock", "address_repair", "app_name_reads", "show_name"];
+const MODULE_FEATURES: [&str; 17] = ["reveal_name", "request_access_with", "file_sha256", "grant_add_account", "app_note", "app_settings", "bundled_tool", "registry_v8", "test_lez_faucet", "bridge_token_send", "burn_opening", "account_import", "network_custom", "call_reads_clock", "address_repair", "app_name_reads", "show_name"];
 
 /// What a call that says it is a burn answers when it isn't one to a bridge a burn may go to.
 const NOT_A_BURN_BRIDGE: &str = "the wallet signs a burn only to a bridge whose vault releases by proof (bridge v4 or v5), and this call isn't one to its token program";
@@ -3879,7 +3880,14 @@ impl Names {
         if !(cfg!(target_os = "macos") && cfg!(target_arch = "aarch64")) {
             return Err("the LEZ 0.4 names tool is built for Apple silicon Macs only, so it can't be installed on this computer".to_owned());
         }
+        // The published download is the 0.17 rc3 tool, which doesn't speak this network's LEZ: only
+        // the tool shipped inside Names is installed (`cli_install_bundled`). Tests still use a
+        // download of their own.
+        #[cfg(not(test))]
+        return Err(format!("the names tool for {} ships inside the Names package: install Names again to put it in place", lez04_cli_mark().trim_matches(|c| c == '(' || c == ')')));
+        #[cfg(test)]
         let job = jobs.start_install04(&bin, &lez04_tool_url(), &lez04_tool_sha())?;
+        #[cfg(test)]
         Ok(json!({ "installed": false, "path": ours, "version": null, "prover": false, "job": job }))
     }
 
@@ -12455,7 +12463,7 @@ mod tests {
         assert!(!config.join("pending.json").exists() && pending().unwrap().all(&[7; 32]).is_empty(), "no commitment kept");
         // The commitment of the OTHER network (another registry) doesn't make it revealable here.
         let mut other = pending().unwrap();
-        other.put(&[8; 32], "alice", &Commitment { owner: registry::parse_account("CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk").unwrap(), secret: [1; 32], made: 1, private_account: String::new(), auto_account: None, accounts_made: 0, revealed: None, revealed_at: None });
+        other.put(&[8; 32], "alice", &Commitment { owner: registry::parse_account("CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk").unwrap(), secret: [1; 32], made: 1, public: true, term: changes::REGISTER_TERM, private_account: String::new(), auto_account: None, accounts_made: 0, revealed: None, revealed_at: None });
         other.save();
         let refused = parsed(&names.reveal_name("alice".into(), "CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk".into(), "auto".into()));
         assert!(refused["error"].as_str().unwrap_or_default().contains("is waiting to be revealed"), "{refused}");
@@ -12472,7 +12480,7 @@ mod tests {
         let owner = registry::parse_account(PUBLIC).unwrap();
         let keep = |made: u64| {
             let mut kept = pending().unwrap();
-            kept.put(&[7; 32], "alice", &Commitment { owner, secret: [1; 32], made, private_account: String::new(), auto_account: None, accounts_made: 0, revealed: None, revealed_at: None });
+            kept.put(&[7; 32], "alice", &Commitment { owner, secret: [1; 32], made, public: true, term: changes::REGISTER_TERM, private_account: String::new(), auto_account: None, accounts_made: 0, revealed: None, revealed_at: None });
             kept.save();
         };
         // Too old to reveal.
@@ -12566,6 +12574,8 @@ mod tests {
             owner: [1; 32],
             secret: [5; 32],
             made: 1_000_000,
+            public: true,
+            term: changes::REGISTER_TERM,
             private_account: "auto".into(),
             auto_account: Some(registry::account_text(&made)),
             accounts_made: 2,
@@ -13980,7 +13990,7 @@ mod tests {
         // Complete: nothing to send.
         let whole = registry::Profile { account: Some(holder), texts: vec![("chat".into(), chat.into())], ..registry::Profile::bare("whole") };
         let derived_whole = registry::derive("whole");
-        registry::RECORDS.with(|records| records.borrow_mut().push((derived_whole.id, registry::Resolved { sealed: registry::Sealed::Opened, ..registry::Resolved::simple(registry::owner_tag(&derived_whole.id, &holder), profile: whole, sealed: registry::Sealed::Opened, ..emptied.clone() })));
+        registry::RECORDS.with(|records| records.borrow_mut().push((derived_whole.id, registry::Resolved { owner: registry::owner_tag(&derived_whole.id, &holder), profile: whole, sealed: registry::Sealed::Opened, ..emptied.clone() })));
         assert_eq!(parsed(&names.repair_name("whole".into()))["value"]["why"], "complete");
 
         // Someone else's name: refused, nothing signed.
@@ -15703,8 +15713,7 @@ mod tests {
     fn reverse_falls_back_to_a_held_name_that_publishes_the_account() {
         let account = registry::parse_account("BawxwquWtPEVcrwSFftD6jS3XFxZNv4qYrV8pkyo9mu7").unwrap();
         let other = registry::parse_account(PUBLIC).unwrap();
-        let record = |name: &str, publishes: Option<AccountId>, holder: &AccountId, id: &registry::NameId| registry::Resolved {
-            owner: registry::owner_tag(id, holder), registry::NEVER, registry::Profile { account: publishes, ..registry::Profile::bare(name) }, false) };
+        let record = |name: &str, publishes: Option<AccountId>, holder: &AccountId, id: &registry::NameId| registry::Resolved::simple(registry::owner_tag(id, holder), registry::NEVER, registry::Profile { account: publishes, ..registry::Profile::bare(name) }, false);
         let (jef04, jefdiesel, quiet) = ([4_u8; 32], [7_u8; 32], [9_u8; 32]);
         let held = vec![
             ("jef04".to_owned(), jef04, Some(record("jef04", Some(other), &other, &jef04))),
@@ -16607,7 +16616,7 @@ mod tests {
         std::fs::write(dir.join("plan-out.json"), report(&message, "41", &hash).to_string()).unwrap();
         std::fs::write(dir.join("sign-out.json"), json!({ "hash": hash, "transaction": "b0b0" }).to_string()).unwrap();
         names.net = Net::Lez04;
-        assert!(parsed(&names.get_config())["features"].as_array().unwrap().contains(&json!("relayed_bridge_burn")));
+        assert!(!parsed(&names.get_config())["features"].as_array().unwrap().contains(&json!("relayed_bridge_burn")), "relayed calls are off on LEZ v0.4.1");
         connect(&mut names, "lez_bridge", &account);
         as_caller(app("lez_bridge"));
         let declared = parsed(&names.declare_programs(json!([tokens, v4]).to_string(), "to send tokens back".into()))["value"]["request"].as_str().unwrap().to_owned();

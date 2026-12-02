@@ -170,6 +170,17 @@ export async function chainNow(rpc = defaultRpc()) {
   return Number(timestamp);
 }
 
+/**
+ * The time a public CommitPublic / Register / BuySubname claims. The clock account holds the LAST
+ * block's time, and such a call is taken only in a block dated in [claimed, claimed + 1 minute):
+ * the official testnet makes a block every 60 s, so claiming the last block's time puts the next
+ * block on the window's open end and the call reverts. Half a window later, the next block falls
+ * inside (same rule as the names CLI's `claim_time`).
+ */
+export async function publicClaimNow(rpc = defaultRpc()) {
+  return (await chainNow(rpc)) + PUBLIC_TIME_WINDOW_MS / 2;
+}
+
 const reverted = (what, tx) => Object.assign(
   new Error(`${what} was included in a block but failed, so nothing changed. Its fee was charged. (${tx})`),
   { code: "reverted" },
@@ -271,7 +282,7 @@ export async function buildCommit({ privateKey, program, name, secret, now = nul
   const commitment = commitmentHash(slotId, holder, secret);
   const [nonces, claimedNow] = await Promise.all([
     getAccountsNonces(rpc, [signer]),
-    now !== null && now !== undefined ? Promise.resolve(now) : chainNow(rpc),
+    now !== null && now !== undefined ? Promise.resolve(now) : publicCommit ? publicClaimNow(rpc) : chainNow(rpc),
   ]);
   const [nonce] = nonces;
   const build = publicCommit ? commitPublicMessage : commitMessage;
@@ -300,7 +311,7 @@ export async function buildRegister({
     readRegistrySettings(program, rpc),
     readActorState(rpc, program, formatAccountId(recordAddress(prog, slotId))),
     getAccountsNonces(rpc, [signer]),
-    now !== null && now !== undefined ? Promise.resolve(now) : chainNow(rpc),
+    now !== null && now !== undefined ? Promise.resolve(now) : publicClaimNow(rpc),
   ]);
   const [nonce] = nonces;
   const prevRecord = prevBytes.length > 0 ? decodeNameRecord(prevBytes) : null;
@@ -734,7 +745,7 @@ export async function buySubname({
     secret = crypto.getRandomValues(new Uint8Array(32));
     onStep("commit", "committing to the subname");
     const promised = subnameCommitmentHash(parentSlotId, subId, holder, secret);
-    const [[nonce], committedAt] = await Promise.all([getAccountsNonces(rpc, [signer]), clock()]);
+    const [[nonce], committedAt] = await Promise.all([getAccountsNonces(rpc, [signer]), now ?? publicClaimNow(rpc)]);
     const commitSigned = await signFor(rpc,
       commitPublicMessage({ program: prog, signer, nonce, gasLimit: COMMIT_GAS, now: committedAt, commitment: promised }),
       [privateKey],
@@ -756,7 +767,7 @@ export async function buySubname({
   onStep("buy", "buying the subname");
   const profile = encodeProfile({ name: fullName, account: formatAccountId(signer), npk: null, vpk: null, texts: {} });
   const sealed = await seal(subKey, profile, "record");
-  const [[nonce], boughtAt] = await Promise.all([getAccountsNonces(rpc, [signer]), clock()]);
+  const [[nonce], boughtAt] = await Promise.all([getAccountsNonces(rpc, [signer]), now ?? publicClaimNow(rpc)]);
   if (boughtAt >= made + MAX_COMMIT_AGE_MS) {
     throw Object.assign(new Error("The commitment expired (older than 24 hours). Start again."), { code: "expired" });
   }
