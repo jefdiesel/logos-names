@@ -1619,7 +1619,8 @@ import { inscribeTitle, inscribeChoice, inscribeFirstChoice, inscribeFee, inscri
   // menu count's every 5 min only while Names is in front (vesting.test.mjs).
   // +2 on wallet-019: the move to the LEZ testnet's job check (3 s, only while its one job runs) and
   // status read (30 s, only while a moved name is still waiting).
-  check("wallet-next: no new timer", (qml.match(/^\s*Timer \{/gm) || []).length, 53);
+  // +1 on 0.19.9: ChunkTech upload progress (2 s, only while a store_file request runs).
+  check("wallet-next: no new timer", (qml.match(/^\s*Timer \{/gm) || []).length, 54);
   check("address step: the box is always shown, nothing pre-filled", [/Field \{ id: sbCodeField; Layout\.fillWidth: true; size: 15; code: true;/.test(qml), /Send to " \+ root\.sbSaved/.test(qml), /\(used before\)/.test(qml)], [true, false, false]);
   check("address step: the button is the tick's", /Action \{ label: root\.sbAsking \? "Getting it ready…" : Logic\.ADDRESS_CONTINUE; strong: true; enabledNow: sbAddressStep\.a\.canContinue; onPressed: root\.sbContinue\(\) \}/.test(qml), true);
   check("address step: the plan refuses an unticked or other value, and says so", /if \(!sbTicked \|\| sbCheck\.key !== Logic\.addressBoxKey\(sbCodeInput\)\) \{\s*\n\s*sbError = /.test(qml), true);
@@ -2767,7 +2768,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   ]);
 
   const now = 1792000000000;
-  check("activityLine store_file", L.activityLine({ kind: "store_file", chain: "lez", filename: "cat.png", pieces: 16, app: "chunktech", state: "done", at: now }, now).title, "Stored cat.png on LEZ");
+  check("activityLine store_file", L.activityLine({ kind: "store_file", chain: "lez", zone: "lez-0.4.1", filename: "cat.png", pieces: 16, app: "chunktech", state: "done", at: now }, now).title, "Stored cat.png on LEZ 0.4");
   check("activityLine point_name", L.activityLine({ kind: "point_name", chain: "lez", name: "mycat", action: "register_and_set", app: "chunktech", state: "done", at: now }, now).title, "Pointed mycat at a file");
 
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
