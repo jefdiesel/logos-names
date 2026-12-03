@@ -367,7 +367,7 @@ async fn simulate(
         actors[0],
         message.to_vec(),
         public_actors,
-        signers.into_iter().zip(nonces).collect(),
+        signers.iter().copied().zip(nonces).collect(),
         None,
         Vec::new(),
     );
