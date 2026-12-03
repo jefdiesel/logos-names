@@ -5,7 +5,111 @@ export const MAX_FILE_BYTES = 8 * 1024 * 1024
 export const PIECE_SIZE = 65536
 export const FEE_PER_PIECE = 2800000
 export const ADDRESS_PREFIX = "lezchunk:"
-export const NEEDED_MODULE = "0.19.9"
+export const NEEDED_MODULE = "0.19.10"
+export const LEZ_CHUNK_CODEC = 0x300c01
+
+var B58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+// CIDv1 (0x01) + uvarint(0x300c01) (0x81,0x98,0xc0,0x01) + sha2-256 multihash (0x12, 0x20)
+var CID_PREFIX = [0x01, 0x81, 0x98, 0xc0, 0x01, 0x12, 0x20]
+
+function b58Encode(bytes) {
+    var zeros = 0
+    while (zeros < bytes.length && bytes[zeros] === 0) zeros++
+    var digits = []
+    for (var i = 0; i < bytes.length; i++) {
+        var carry = bytes[i] & 0xff
+        for (var j = 0; j < digits.length; j++) {
+            carry += digits[j] * 256
+            digits[j] = carry % 58
+            carry = Math.floor(carry / 58)
+        }
+        while (carry > 0) {
+            digits.push(carry % 58)
+            carry = Math.floor(carry / 58)
+        }
+    }
+    var out = ""
+    for (var z = 0; z < zeros; z++) out += "1"
+    for (var k = digits.length - 1; k >= 0; k--) out += B58_ALPHABET.charAt(digits[k])
+    return out
+}
+
+function b58Decode(str) {
+    if (typeof str !== "string" || str.length === 0)
+        return null
+    var zeros = 0
+    while (zeros < str.length && str.charAt(zeros) === "1") zeros++
+    var bytes = []
+    for (var i = 0; i < str.length; i++) {
+        var val = B58_ALPHABET.indexOf(str.charAt(i))
+        if (val < 0)
+            return null
+        var carry = val
+        for (var j = 0; j < bytes.length; j++) {
+            carry += bytes[j] * 58
+            bytes[j] = carry & 0xff
+            carry = Math.floor(carry / 256)
+        }
+        while (carry > 0) {
+            bytes.push(carry & 0xff)
+            carry = Math.floor(carry / 256)
+        }
+    }
+    var out = []
+    for (var z = 0; z < zeros; z++) out.push(0)
+    for (var k = bytes.length - 1; k >= 0; k--) out.push(bytes[k])
+    return out
+}
+
+function hexToBytes32(hex) {
+    var s = String(hex === null || hex === undefined ? "" : hex).trim()
+    if (s.toLowerCase().indexOf("0x") === 0)
+        s = s.substr(2)
+    if (!/^[0-9a-fA-F]{64}$/.test(s))
+        return null
+    var out = new Array(32)
+    for (var i = 0; i < 32; i++)
+        out[i] = parseInt(s.substr(i * 2, 2), 16)
+    return out
+}
+
+function bytesToHex(bytes, start) {
+    var hexChars = "0123456789abcdef"
+    var out = ""
+    for (var i = start; i < bytes.length; i++) {
+        var b = bytes[i] & 0xff
+        out += hexChars.charAt((b >>> 4) & 0x0f) + hexChars.charAt(b & 0x0f)
+    }
+    return out
+}
+
+/// Encodes a 64-char hex manifest transaction hash as a `lez-chunk` CID (`z…`).
+/// Returns `""` if `hex` is not 32 bytes of hex.
+export function lezChunkCidFromHash(hex) {
+    var hashBytes = hexToBytes32(hex)
+    if (!hashBytes)
+        return ""
+    var raw = CID_PREFIX.concat(hashBytes)
+    return "z" + b58Encode(raw)
+}
+
+/// Extracts the 64-char lowercase hex manifest transaction hash from a `lez-chunk` CID,
+/// or returns `null` for any other string or CID.
+export function lezChunkHashFromCid(cid) {
+    if (typeof cid !== "string")
+        return null
+    var trimmed = cid.trim()
+    if (trimmed.indexOf("z") !== 0 || trimmed.length > 80)
+        return null
+    var raw = b58Decode(trimmed.substr(1))
+    if (!raw || raw.length !== CID_PREFIX.length + 32)
+        return null
+    for (var i = 0; i < CID_PREFIX.length; i++) {
+        if (raw[i] !== CID_PREFIX[i])
+            return null
+    }
+    return bytesToHex(raw, CID_PREFIX.length)
+}
 
 /// Untrusted text cleaned for one plain line: removes control, bidi, zero-width and markup chars.
 export function clean(s) {
@@ -33,14 +137,43 @@ export function formatBytes(bytes) {
     return (n / (1024 * 1024)).toFixed(n < 10 * 1024 * 1024 ? 2 : 1) + " MiB"
 }
 
-/// Estimates piece count and approximate LEZ fee for a file of `bytes` bytes.
+/// Formats seconds as `m:ss` (e.g. `40` -> `"0:40"`, `125` -> `"2:05"`).
+export function formatDuration(seconds) {
+    var s = Math.max(0, Math.floor(Number(seconds) || 0))
+    var mins = Math.floor(s / 60)
+    var rem = s % 60
+    return mins + ":" + (rem < 10 ? "0" + rem : String(rem))
+}
+
+/// Sheet summary for piece count and rough duration (60 s per piece, rounded up):
+/// `"N pieces, about M min"` (or `"1 piece, about 1 min"`).
+export function sheetPiecesNote(pieces) {
+    var n = Math.max(0, Math.floor(Number(pieces) || 0))
+    var mins = Math.max(1, Math.ceil((n * 60) / 60))
+    return n + (n === 1 ? " piece" : " pieces") + ", about " + mins + " min"
+}
+
+/// Estimated remaining seconds: remaining pieces × average seconds per finished piece
+/// (60 s per remaining piece before the first finishes).
+export function estimateRemainingSeconds(inBlock, total, elapsedSec) {
+    var rem = Math.max(0, Math.floor(Number(total) || 0) - Math.floor(Number(inBlock) || 0))
+    if (rem === 0)
+        return 0
+    var done = Math.max(0, Math.floor(Number(inBlock) || 0))
+    if (done === 0)
+        return rem * 60
+    var elapsed = Math.max(0, Math.floor(Number(elapsedSec) || 0))
+    return Math.round((rem * elapsed) / done)
+}
+
+/// Estimates piece count, duration note, and approximate LEZ fee for a file of `bytes` bytes.
 export function estimateForSize(bytes) {
     var n = Number(bytes)
     if (!isFinite(n) || n <= 0)
-        return { pieces: 0, fee: "0", feeNote: "" }
+        return { pieces: 0, fee: "0", feeNote: "", timeNote: "" }
     var pieces = Math.ceil(n / PIECE_SIZE)
     var fee = String(pieces * FEE_PER_PIECE)
-    return { pieces: pieces, fee: fee, feeNote: "about " + grouped(fee) + " LEZ" }
+    return { pieces: pieces, fee: fee, feeNote: "about " + grouped(fee) + " LEZ", timeNote: sheetPiecesNote(pieces) }
 }
 
 /// Decodes a `file://` URL from a QML FileDialog into a local path; plain paths pass through.
@@ -70,26 +203,37 @@ export function filePathProblem(path) {
     return ""
 }
 
-/// Parses and normalizes a `lezchunk:<64 hex>`, `0x<64 hex>`, or bare 64-hex address.
-/// Returns `{ ok, address, hex, error }`.
+/// Parses and normalizes a `lez-chunk` CID (`z…`), `lezchunk:<64 hex>`, `0x<64 hex>`, or bare 64-hex.
+/// Returns `{ ok, cid, address, hex, error }`, with canonical `cid` (also in `address`).
 export function parseChunkAddress(raw) {
     var text = String(raw === null || raw === undefined ? "" : raw).trim()
+    if (text.indexOf("z") === 0) {
+        var decodedHex = lezChunkHashFromCid(text)
+        if (!decodedHex)
+            return { ok: false, cid: "", address: "", hex: "", error: "Enter a file CID (z…), lezchunk:<64 hex>, or 64 hex characters." }
+        var canonical = lezChunkCidFromHash(decodedHex)
+        return { ok: true, cid: canonical, address: canonical, hex: decodedHex, error: "" }
+    }
     if (text.toLowerCase().indexOf(ADDRESS_PREFIX) === 0)
         text = text.substr(ADDRESS_PREFIX.length)
     if (text.toLowerCase().indexOf("0x") === 0)
         text = text.substr(2)
     if (!/^[0-9a-fA-F]{64}$/.test(text))
-        return { ok: false, address: "", hex: "", error: "Enter a file address: lezchunk: followed by 64 hex characters." }
+        return { ok: false, cid: "", address: "", hex: "", error: "Enter a file CID (z…), lezchunk:<64 hex>, or 64 hex characters." }
     var hex = text.toLowerCase()
-    return { ok: true, address: ADDRESS_PREFIX + hex, hex: hex, error: "" }
+    var cid = lezChunkCidFromHash(hex)
+    return { ok: true, cid: cid, address: cid, hex: hex, error: "" }
 }
 
-/// Shortens a `lezchunk:<64 hex>` address for compact lines (`lezchunk:01234567…abcdef`).
+/// Shortens a file CID for compact lines (`zz3MgqSM51…VEAxNp`).
 export function chunkAddressShort(addr) {
     var parsed = parseChunkAddress(addr)
     if (!parsed.ok)
         return clean(addr)
-    return ADDRESS_PREFIX + parsed.hex.substr(0, 8) + "…" + parsed.hex.substr(parsed.hex.length - 6)
+    var cid = parsed.cid
+    if (cid.length <= 20)
+        return cid
+    return cid.substr(0, 10) + "…" + cid.substr(cid.length - 6)
 }
 
 /// Normalizes a typed LNS name (`"@MyCat.LEZ"`, `"lns://mycat"`, `"mycat"` -> `"mycat"`).
@@ -199,30 +343,62 @@ export function hostOf(url) {
 }
 
 /// Human-readable status line for a `store_file` request (`request_status` value).
-export function storeProgressLine(status) {
+/// Shows pieces in flight & in blocks with live elapsed time and remaining estimate.
+export function storeProgressLine(status, nowMs) {
     if (!status || typeof status !== "object")
         return ""
     var state = String(status.state || "")
+    var total = Math.max(0, Math.floor(Number(status.total || status.pieces || 0)))
+    var sent = Math.max(0, Math.floor(Number(status.sent || 0)))
+    var inBlock = Math.max(0, Math.floor(Number(status.in_block !== undefined ? status.in_block : (status.piece || 0))))
+    var phase = String(status.phase || "")
+    var started = Number(status.started || status.decided || 0)
+    var finished = Number(status.finished || 0)
+    var clock = nowMs !== undefined ? Number(nowMs) : Date.now()
+    var elapsedSec = started > 0
+        ? Math.max(0, Math.floor(((state === "done" && finished > 0 ? finished : clock) - started) / 1000))
+        : 0
+    var soFar = formatDuration(elapsedSec)
+
     if (state === "pending") {
-        var pieces = Number(status.pieces || 0)
+        var piecesNote = clean(status.time_note || "") || (total > 0 ? sheetPiecesNote(total) : "")
         var fee = clean(status.fee_note || "")
-        var detail = pieces > 0 ? " (" + pieces + (pieces === 1 ? " piece" : " pieces") + (fee !== "" ? ", " + fee : "") + ")" : ""
+        var detail = piecesNote !== "" ? " (" + piecesNote + (fee !== "" ? ", " + fee : "") + ")" : ""
         return "Approve in Names Wallet to store " + clean(status.filename || "your file") + detail + "."
     }
     if (state === "running") {
+        if (phase === "manifest") {
+            if (total > 0)
+                return total + " of " + total + " sent · " + total + " in a block · writing manifest · " + soFar + " so far"
+            return "Writing manifest · " + soFar + " so far"
+        }
+        if (total > 0) {
+            var leftSec = estimateRemainingSeconds(inBlock, total, elapsedSec)
+            if (sent > 0) {
+                if (inBlock < total && leftSec > 0)
+                    return sent + " of " + total + " sent · " + inBlock + " in a block · " + soFar + " so far · about " + formatDuration(leftSec) + " left"
+                return sent + " of " + total + " sent · " + inBlock + " in a block · " + soFar + " so far"
+            }
+            if (started > 0 || inBlock > 0) {
+                var current = Math.min(inBlock + 1, total)
+                if (leftSec > 0)
+                    return "Piece " + current + " of " + total + " · " + soFar + " so far · about " + formatDuration(leftSec) + " left"
+                return "Piece " + current + " of " + total + " · " + soFar + " so far"
+            }
+        }
         var progress = clean(status.progress || "")
         if (progress !== "")
             return progress
-        var total = Number(status.total || status.pieces || 0)
-        var piece = Number(status.piece || 0)
-        if (piece > 0 && total > 0)
-            return "Piece " + piece + " of " + total + " stored…"
-        if (total > 0)
-            return "Storing piece 1 of " + total + "…"
         return "Storing on LEZ…"
     }
-    if (state === "done")
+    if (state === "done") {
+        var doneProgress = clean(status.progress || "")
+        if (doneProgress.indexOf("Stored in ") === 0)
+            return doneProgress
+        if (total > 0)
+            return "Stored in " + total + (total === 1 ? " piece" : " pieces") + " · " + soFar
         return "Stored on LEZ."
+    }
     if (state === "rejected")
         return "Rejected in Names Wallet. Nothing was stored."
     if (state === "cancelled")
@@ -250,6 +426,8 @@ export function pointProgressLine(status) {
         var progress = clean(status.progress || "")
         if (progress !== "")
             return progress
+        if (String(status.phase || "") === "waiting_upload")
+            return "Waiting for file upload to finish before pointing " + display + "…"
         var step = Number(status.step || 1)
         var total = Number(status.steps_total || 1)
         if (total >= 2 && step === 1)

@@ -7,9 +7,15 @@ import {
   PIECE_SIZE,
   FEE_PER_PIECE,
   NEEDED_MODULE,
+  LEZ_CHUNK_CODEC,
+  lezChunkCidFromHash,
+  lezChunkHashFromCid,
   clean,
   grouped,
   formatBytes,
+  formatDuration,
+  sheetPiecesNote,
+  estimateRemainingSeconds,
   estimateForSize,
   dialogPath,
   fileNameOf,
@@ -35,7 +41,13 @@ const check = (label, got, want) => {
 };
 
 // Constants
-check("constants", [MAX_FILE_BYTES, PIECE_SIZE, FEE_PER_PIECE, NEEDED_MODULE], [8 * 1024 * 1024, 65536, 2800000, "0.19.9"]);
+check("constants", [MAX_FILE_BYTES, PIECE_SIZE, FEE_PER_PIECE, NEEDED_MODULE, LEZ_CHUNK_CODEC], [
+  8 * 1024 * 1024,
+  65536,
+  2800000,
+  "0.19.10",
+  0x300c01,
+]);
 
 // Formatting & cleaning
 check("clean strips control/bidi/markup", clean("cat\u202E<b>.png\n"), "catb.png");
@@ -48,10 +60,21 @@ check("formatBytes", [formatBytes(0), formatBytes(512), formatBytes(1536), forma
   "1.00 MiB",
   "1.50 MiB",
 ]);
+check("formatDuration & sheetPiecesNote", [
+  formatDuration(0),
+  formatDuration(40),
+  formatDuration(125),
+  sheetPiecesNote(1),
+  sheetPiecesNote(16),
+  estimateRemainingSeconds(0, 3, 15),
+  estimateRemainingSeconds(1, 3, 40),
+  estimateRemainingSeconds(3, 3, 120),
+], ["0:00", "0:40", "2:05", "1 piece, about 1 min", "16 pieces, about 16 min", 180, 80, 0]);
+
 check("estimateForSize", [estimateForSize(0), estimateForSize(65537), estimateForSize(1048576)], [
-  { pieces: 0, fee: "0", feeNote: "" },
-  { pieces: 2, fee: "5600000", feeNote: "about 5,600,000 LEZ" },
-  { pieces: 16, fee: "44800000", feeNote: "about 44,800,000 LEZ" },
+  { pieces: 0, fee: "0", feeNote: "", timeNote: "" },
+  { pieces: 2, fee: "5600000", feeNote: "about 5,600,000 LEZ", timeNote: "2 pieces, about 2 min" },
+  { pieces: 16, fee: "44800000", feeNote: "about 44,800,000 LEZ", timeNote: "16 pieces, about 16 min" },
 ]);
 
 // Paths & file names
@@ -76,25 +99,36 @@ check("filePathProblem", [
   filePathProblem("relative/cat.png"),
 ].map((p) => p === ""), [true, true, false, false]);
 
-// Chunk addresses
-const HEX = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-check("parseChunkAddress valid forms", [
-  parseChunkAddress("lezchunk:" + HEX),
-  parseChunkAddress("LEZCHUNK:" + HEX.toUpperCase()),
-  parseChunkAddress("0x" + HEX),
-  parseChunkAddress(HEX),
-].map((r) => [r.ok, r.address, r.hex]), [
-  [true, "lezchunk:" + HEX, HEX],
-  [true, "lezchunk:" + HEX, HEX],
-  [true, "lezchunk:" + HEX, HEX],
-  [true, "lezchunk:" + HEX, HEX],
+// lez-chunk CID pinned test vector & all three accepted address forms
+const VECTOR_HEX = "582c077edf5fa6cef0ae8fcb53d6784d45f26560fff9a1d2003dfb6b802509e5";
+const VECTOR_CID = "zz3MgqSM51NLftJAXR78DJxXHjVKvugoDyb1fcqPqWemgNZVEAxNp";
+check("lez-chunk CID test vector", [
+  lezChunkCidFromHash(VECTOR_HEX),
+  lezChunkHashFromCid(VECTOR_CID),
+  lezChunkHashFromCid("bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi"),
+  lezChunkHashFromCid("z1234"),
+], [VECTOR_CID, VECTOR_HEX, null, null]);
+
+check("parseChunkAddress accepts CID, lezchunk:<hex>, 0x<hex>, and bare hex", [
+  parseChunkAddress(VECTOR_CID),
+  parseChunkAddress("lezchunk:" + VECTOR_HEX),
+  parseChunkAddress("LEZCHUNK:" + VECTOR_HEX.toUpperCase()),
+  parseChunkAddress("0x" + VECTOR_HEX),
+  parseChunkAddress(VECTOR_HEX),
+].map((r) => [r.ok, r.cid, r.address, r.hex]), [
+  [true, VECTOR_CID, VECTOR_CID, VECTOR_HEX],
+  [true, VECTOR_CID, VECTOR_CID, VECTOR_HEX],
+  [true, VECTOR_CID, VECTOR_CID, VECTOR_HEX],
+  [true, VECTOR_CID, VECTOR_CID, VECTOR_HEX],
+  [true, VECTOR_CID, VECTOR_CID, VECTOR_HEX],
 ]);
 check("parseChunkAddress invalid forms", [
   parseChunkAddress("lezchunk:1234").ok,
+  parseChunkAddress("z0OIl").ok,
   parseChunkAddress("not-hex").ok,
   parseChunkAddress("").ok,
-], [false, false, false]);
-check("chunkAddressShort", chunkAddressShort("lezchunk:" + HEX), "lezchunk:01234567…abcdef");
+], [false, false, false, false]);
+check("chunkAddressShort", chunkAddressShort(VECTOR_CID), "zz3MgqSM51…VEAxNp");
 
 // LNS names
 check("normalizeName", [
@@ -127,7 +161,7 @@ check("replyKind", [
 ].map((r) => r.kind), ["ok", "ok", "error", "busy", "missing", "busy"]);
 
 check("walletCapabilities ready on 0.4", walletCapabilities({
-  module_version: "0.19.9",
+  module_version: "0.19.10",
   features: ["store_file", "point_name"],
   names_network: { id: "lez-0.4" },
   sequencer: "https://testnet.lez.logos.co",
@@ -142,7 +176,7 @@ check("walletCapabilities ready on 0.4", walletCapabilities({
 });
 check("walletCapabilities outdated", walletCapabilities({ module_version: "0.19.8", features: [] }).outdated, true);
 check("walletCapabilities on LEZ 0.3", walletCapabilities({
-  module_version: "0.19.9",
+  module_version: "0.19.10",
   features: ["store_file", "point_name"],
   names_network: { id: "lez-0.3" },
 }).on04, false);
@@ -152,19 +186,22 @@ check("hostOf", [hostOf("https://testnet.lez.logos.co/rpc"), hostOf("http://127.
   "",
 ]);
 
-// Progress lines
+// Progress lines (with elapsed time, ETA, in-flight & in-block counts)
+const T0 = 1792000000000;
 check("storeProgressLine", [
-  storeProgressLine({ state: "pending", filename: "cat.png", pieces: 16, fee_note: "about 44,800,000 LEZ" }),
-  storeProgressLine({ state: "running", progress: "Piece 3 of 16 stored…" }),
-  storeProgressLine({ state: "running", piece: 4, total: 16 }),
-  storeProgressLine({ state: "done" }),
-  storeProgressLine({ state: "rejected" }),
-  storeProgressLine({ state: "failed", error: "not enough LEZ" }),
+  storeProgressLine({ state: "pending", filename: "cat.png", pieces: 16, time_note: "16 pieces, about 16 min", fee_note: "about 44,800,000 LEZ" }, T0),
+  storeProgressLine({ state: "running", total: 2, sent: 0, in_block: 0, started: T0 }, T0 + 10000),
+  storeProgressLine({ state: "running", total: 2, sent: 2, in_block: 1, started: T0 }, T0 + 40000),
+  storeProgressLine({ state: "running", total: 2, sent: 2, in_block: 2, phase: "manifest", started: T0 }, T0 + 55000),
+  storeProgressLine({ state: "done", total: 2, started: T0, finished: T0 + 75000 }, T0 + 80000),
+  storeProgressLine({ state: "rejected" }, T0),
+  storeProgressLine({ state: "failed", error: "not enough LEZ" }, T0),
 ], [
-  "Approve in Names Wallet to store cat.png (16 pieces, about 44,800,000 LEZ).",
-  "Piece 3 of 16 stored…",
-  "Piece 4 of 16 stored…",
-  "Stored on LEZ.",
+  "Approve in Names Wallet to store cat.png (16 pieces, about 16 min, about 44,800,000 LEZ).",
+  "Piece 1 of 2 · 0:10 so far · about 2:00 left",
+  "2 of 2 sent · 1 in a block · 0:40 so far · about 0:40 left",
+  "2 of 2 sent · 2 in a block · writing manifest · 0:55 so far",
+  "Stored in 2 pieces · 1:15",
   "Rejected in Names Wallet. Nothing was stored.",
   "not enough LEZ",
 ]);
@@ -172,12 +209,14 @@ check("storeProgressLine", [
 check("pointProgressLine", [
   pointProgressLine({ state: "pending", display: "mycat.lez", action: "set_text" }),
   pointProgressLine({ state: "pending", display: "mycat.lez", action: "register_and_set" }),
+  pointProgressLine({ state: "running", phase: "waiting_upload", display: "mycat.lez" }),
   pointProgressLine({ state: "running", progress: "Step 1 of 2: Registering mycat.lez…" }),
   pointProgressLine({ state: "done", name: "mycat" }),
   pointProgressLine({ state: "rejected", display: "mycat.lez" }),
 ], [
   "Approve in Names Wallet to point mycat.lez at this file.",
   "Approve in Names Wallet to register mycat.lez (1 year) and point it at this file.",
+  "Waiting for file upload to finish before pointing mycat.lez…",
   "Step 1 of 2: Registering mycat.lez…",
   "Done: lns://mycat shows your file in the LNS Browser",
   "Rejected in Names Wallet. Nothing was changed.",
@@ -193,7 +232,7 @@ check("metadata.json shape", [
   meta.view,
   meta.dependencies[0].name,
   meta.dependencies[0].version,
-], ["chunktech", "ChunkTech", "0.1.0", "ui_qml", "qml/Main.qml", "names", ">=0.19.9"]);
+], ["chunktech", "ChunkTech", "0.2.0", "ui_qml", "qml/Main.qml", "names", ">=0.19.10"]);
 
 const reserved = /\.(public|private|protected|package|interface|implements|static|let|yield|enum|class|const|export|import|extends|super)\b/;
 const stripStrings = (src) => src.replace(/\/\/[^\n]*/g, "").replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, '""');
@@ -211,10 +250,13 @@ check("Main.qml required flows and strings", [
   mainQml.includes('"Register a name for it?"'),
   mainQml.includes('"propose_store_file"'),
   mainQml.includes('"propose_point_name"'),
+  mainQml.includes('"pending:"'),
   mainQml.includes('"request_status"'),
-  mainQml.includes('"Copy address"'),
+  mainQml.includes('"Copy CID"'),
+  mainQml.includes('"Have an address already?"'),
+  mainQml.includes('value: "cid"'),
   mainQml.includes("FileDialog"),
-], [true, true, true, true, true, true, true]);
+], [true, true, true, true, true, true, true, true, true, true]);
 
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
 process.exit(failures ? 1 : 0);

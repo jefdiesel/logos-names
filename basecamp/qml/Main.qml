@@ -149,9 +149,9 @@ Item {
     property bool configKnown: false   // the names module has answered once
     // The names module this app needs: the same release (metadata.json asks for it
     // at install, but an older module can still be the one Basecamp loaded).
-    readonly property string neededModule: "0.19.9"
+    readonly property string neededModule: "0.19.10"
     // This app's own version, as in basecamp/metadata.json (a module test keeps them equal).
-    readonly property string appVersion: "0.19.9"
+    readonly property string appVersion: "0.19.10"
     property string buildCommit: ""   // the module's build commit (get_config build_commit), "" for a dev build
     property var moduleFeatures: []    // get_config features: what this build of the names module can do
     property real machineMemory: 0     // get_config memory_bytes: this computer's memory (0: unknown)
@@ -5409,8 +5409,9 @@ Item {
                 console.log("names_ui: the module says there is no wallet now:", JSON.stringify(value))
             if (value && value.installing && installJob === null)
                 installJob = { id: value.installing.id, started: value.installing.started || Date.now(), line: installLine(value.installing.log_tail) }
-            // LEZ 0.4 with no tool at all: the one shipped inside Names goes in by itself.
-            if (net === "0.4" && value && !value.cli && cliPath === "" && !toolAutoTried && installJob === null) {
+            // LEZ 0.4: install the shipped tool when none is set, or upgrade an older
+            // wallet-installed bin/names-lez04 automatically (never touches a custom path).
+            if (net === "0.4" && value && !toolAutoTried && installJob === null) {
                 toolAutoTried = true
                 if (installedList === null)
                     loadInstalled(function() { installBundledTool(true) })
@@ -5440,7 +5441,8 @@ Item {
     }
 
     /// LEZ 0.4: the tool shipped inside Names, put in place by the module (checksum, then its
-    /// version). `auto`: on opening, with no tool set (nothing said when it can't).
+    /// version). `auto`: on opening, installs when none is set or upgrades an older wallet-installed
+    /// bin/names-lez04 silently (never touches a custom path; nothing said when kept).
     function installBundledTool(auto) {
         var path = bundledFile(Logic.BUNDLED_TOOL.file)
         if (installJob !== null || path === "" || moduleFeatures.indexOf("bundled_tool") < 0) {
@@ -5448,18 +5450,25 @@ Item {
                 installProblem = "This Names package has no LEZ 0.4 names tool inside. Install the Names package again."
             return
         }
-        installProblem = ""
-        installJob = { id: "", started: Date.now(), line: "Installing the LEZ 0.4 names tool…" }
+        var quietUpgradeCheck = auto && cliPath !== ""
+        if (!quietUpgradeCheck) {
+            installProblem = ""
+            installJob = { id: "", started: Date.now(), line: "Installing the LEZ 0.4 names tool…" }
+        }
         askLater("cli_install_bundled", [path, Logic.BUNDLED_TOOL.sha256], function(value) {
-            installJob = null
-            loadConfig()
-            loadCliStatus()
+            if (!quietUpgradeCheck)
+                installJob = null
+            if (!quietUpgradeCheck || (value && value.installed === true)) {
+                loadConfig()
+                loadCliStatus()
+            }
         }, function(message) {
-            installJob = null
-            // Opening Names with no tool: a module that didn't answer is asked again next time.
+            if (!quietUpgradeCheck)
+                installJob = null
+            // Opening Names: a module that didn't answer is asked again next time.
             if (auto && (message === moduleNoAnswer || message === moduleBusy))
                 toolAutoTried = false
-            else
+            else if (!quietUpgradeCheck)
                 installProblem = sentence(message)
         }, 60000)
     }
@@ -9850,7 +9859,8 @@ Item {
             else if (approve && request.kind === "programs")
                 say(root.appShown(request.app) + " may now ask you to sign calls to these programs; you approve each call.", false)
             else if (approve && request.kind === "store_file") {
-                say("Storing " + Logic.clean(request.filename || "file") + " on LEZ for " + root.appShown(request.app) + " (" + (request.pieces || 1) + ((request.pieces || 1) === 1 ? " piece" : " pieces") + ")…", "waiting")
+                var piecesNote = Logic.clean(request.time_note || "") || Logic.chunkSheetPiecesNote(request.pieces || 1)
+                say("Storing " + Logic.clean(request.filename || "file") + " on LEZ for " + root.appShown(request.app) + " (" + piecesNote + ")…", "waiting")
                 chunkActiveRequest = { id: request.id, kind: "store_file", app: root.appShown(request.app) }
                 chunkProgressTimer.restart()
             } else if (approve && request.kind === "point_name") {
@@ -9931,7 +9941,7 @@ Item {
                     return
                 if (!outcome)
                     return
-                var line = Logic.chunkProgressLine(outcome)
+                var line = Logic.chunkProgressLine(outcome, Date.now())
                 if (outcome.state === "running") {
                     if (line !== "")
                         root.say(line, "waiting")
@@ -11208,19 +11218,20 @@ Item {
             Layout.fillWidth: true
             spacing: 6
             Fact { label: "File"; value: sheetBody.kind === "store_file" ? Logic.clean(sheetBody.request.filename || "") : "" }
-            Fact { label: "Size"; value: sheetBody.kind === "store_file" ? Logic.formatBytes(sheetBody.request.size) + " · " + String(sheetBody.request.pieces || 0) + (Number(sheetBody.request.pieces || 0) === 1 ? " piece" : " pieces") : "" }
+            Fact { label: "Size"; value: sheetBody.kind === "store_file" ? Logic.formatBytes(sheetBody.request.size) + " · " + (Logic.clean(sheetBody.request.time_note || "") || Logic.chunkSheetPiecesNote(sheetBody.request.pieces || 0)) : "" }
             Fact { label: "Type"; value: sheetBody.kind === "store_file" ? Logic.clean(sheetBody.request.mime || "") : "" }
             Fact { label: "Estimated fee"; value: sheetBody.kind === "store_file" ? Logic.clean(sheetBody.request.fee_note || "") : "" }
-            Hint { visible: sheetBody.kind === "store_file"; textFormat: Text.PlainText; color: root.ink; text: "Stores the file permanently in public LEZ transactions (one transaction per piece, then a manifest). Anyone with the address can read it." }
+            Hint { visible: sheetBody.kind === "store_file"; textFormat: Text.PlainText; color: root.ink; text: "Stores the file permanently in public LEZ transactions (up to 8 pieces sent together, then a manifest) and returns its CID. Anyone with the CID can read it." }
         }
 
-        // ChunkTech: point an LNS name's `chunk` text record (registering it for 1 year first if free).
+        // ChunkTech: point an LNS name's `cid` text record (registering it for 1 year first if free).
         ColumnLayout {
             visible: sheetBody.kind === "point_name"
             Layout.fillWidth: true
             spacing: 6
             Fact { label: "Name"; value: sheetBody.kind === "point_name" ? Logic.clean(sheetBody.request.display || sheetBody.request.name || "") : "" }
-            Fact { label: "File address"; code: true; value: sheetBody.kind === "point_name" ? root.shorten(sheetBody.request.address || "") : ""; full: sheetBody.kind === "point_name" ? String(sheetBody.request.address || "") : "" }
+            Fact { visible: sheetBody.kind === "point_name" && String(sheetBody.request.cid || sheetBody.request.address || "") !== ""; label: "File CID"; code: true; value: sheetBody.kind === "point_name" ? root.shorten(sheetBody.request.cid || sheetBody.request.address || "") : ""; full: sheetBody.kind === "point_name" ? String(sheetBody.request.cid || sheetBody.request.address || "") : "" }
+            Fact { visible: sheetBody.kind === "point_name" && String(sheetBody.request.cid || sheetBody.request.address || "") === ""; label: "File CID"; value: "Will be set once the upload finishes" }
             Repeater {
                 model: sheetBody.kind === "point_name" ? Logic.chunkPointSteps(sheetBody.request) : []
                 ColumnLayout {

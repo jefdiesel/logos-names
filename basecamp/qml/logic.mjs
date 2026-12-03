@@ -5257,7 +5257,7 @@ export function receiveAddressInfo(walletAddress, cliAccounts, cliStatus) {
     return { shortAddress: shortAddress, paymentAddress: paymentAddress, publicKey: publicKey }
 }
 
-// ── ChunkTech (`store_file` and `point_name`, Names 0.19.9) ───────────────
+// ── ChunkTech (`store_file` and `point_name`, Names 0.19.10) ──────────────
 
 /// Human-readable byte size (`"512 B"`, `"142 KiB"`, `"1.2 MiB"`).
 export function formatBytes(bytes) {
@@ -5269,6 +5269,35 @@ export function formatBytes(bytes) {
     if (n < 1024 * 1024)
         return (n / 1024 < 10 ? (n / 1024).toFixed(1) : Math.round(n / 1024)) + " KiB"
     return (n / (1024 * 1024)).toFixed(n < 10 * 1024 * 1024 ? 2 : 1) + " MiB"
+}
+
+/// Formats seconds as `m:ss` (e.g. `40` -> `"0:40"`, `125` -> `"2:05"`).
+export function formatDuration(seconds) {
+    var s = Math.max(0, Math.floor(Number(seconds) || 0))
+    var mins = Math.floor(s / 60)
+    var rem = s % 60
+    return mins + ":" + (rem < 10 ? "0" + rem : String(rem))
+}
+
+/// Sheet summary for piece count and rough duration (60 s per piece, rounded up):
+/// `"N pieces, about M min"` (or `"1 piece, about 1 min"`).
+export function chunkSheetPiecesNote(pieces) {
+    var n = Math.max(0, Math.floor(Number(pieces) || 0))
+    var mins = Math.max(1, Math.ceil((n * 60) / 60))
+    return n + (n === 1 ? " piece" : " pieces") + ", about " + mins + " min"
+}
+
+/// Estimated remaining seconds: remaining pieces × average seconds per finished piece
+/// (60 s per remaining piece before the first finishes).
+export function chunkEstimateRemaining(inBlock, total, elapsedSec) {
+    var rem = Math.max(0, Math.floor(Number(total) || 0) - Math.floor(Number(inBlock) || 0))
+    if (rem === 0)
+        return 0
+    var done = Math.max(0, Math.floor(Number(inBlock) || 0))
+    if (done === 0)
+        return rem * 60
+    var elapsed = Math.max(0, Math.floor(Number(elapsedSec) || 0))
+    return Math.round((rem * elapsed) / done)
 }
 
 /// Cleaned numbered steps for a `point_name` approval sheet (`[{ step, title, detail, feeNote }]`).
@@ -5287,23 +5316,55 @@ export function chunkPointSteps(request) {
 }
 
 /// Plain progress line for a running or finished `store_file` / `point_name` request outcome.
-export function chunkProgressLine(outcome) {
+/// Counts pieces in flight and in blocks with live elapsed time and remaining estimate.
+export function chunkProgressLine(outcome, nowMs) {
     if (!outcome || typeof outcome !== "object")
         return ""
     var progress = clean(outcome.progress || "")
-    if (progress !== "")
-        return progress
     if (outcome.kind === "store_file") {
-        var total = Number(outcome.total || 0)
-        var piece = Number(outcome.piece || 0)
-        if (outcome.state === "done")
-            return "Stored."
-        if (piece > 0 && total > 0)
-            return "Piece " + piece + " of " + total + " stored…"
-        if (total > 0)
-            return "Storing piece 1 of " + total + "…"
+        var total = Math.max(0, Math.floor(Number(outcome.total || outcome.pieces || 0)))
+        var sent = Math.max(0, Math.floor(Number(outcome.sent || 0)))
+        var inBlock = Math.max(0, Math.floor(Number(outcome.in_block !== undefined ? outcome.in_block : (outcome.piece || 0))))
+        var phase = String(outcome.phase || "")
+        var started = Number(outcome.started || outcome.decided || 0)
+        var finished = Number(outcome.finished || 0)
+        var clock = nowMs !== undefined ? Number(nowMs) : Date.now()
+        var elapsedSec = started > 0
+            ? Math.max(0, Math.floor(((outcome.state === "done" && finished > 0 ? finished : clock) - started) / 1000))
+            : 0
+        var soFar = formatDuration(elapsedSec)
+        if (outcome.state === "done") {
+            if (progress.indexOf("Stored in ") === 0)
+                return progress
+            if (total > 0)
+                return "Stored in " + total + (total === 1 ? " piece" : " pieces") + " · " + soFar
+            return progress !== "" ? progress : "Stored."
+        }
+        if (phase === "manifest") {
+            if (total > 0)
+                return total + " of " + total + " sent · " + total + " in a block · writing manifest · " + soFar + " so far"
+            return "Writing manifest · " + soFar + " so far"
+        }
+        if (total > 0) {
+            var leftSec = chunkEstimateRemaining(inBlock, total, elapsedSec)
+            if (sent > 0) {
+                if (inBlock < total && leftSec > 0)
+                    return sent + " of " + total + " sent · " + inBlock + " in a block · " + soFar + " so far · about " + formatDuration(leftSec) + " left"
+                return sent + " of " + total + " sent · " + inBlock + " in a block · " + soFar + " so far"
+            }
+            if (started > 0 || inBlock > 0) {
+                var current = Math.min(inBlock + 1, total)
+                if (leftSec > 0)
+                    return "Piece " + current + " of " + total + " · " + soFar + " so far · about " + formatDuration(leftSec) + " left"
+                return "Piece " + current + " of " + total + " · " + soFar + " so far"
+            }
+        }
+        if (progress !== "")
+            return progress
         return "Storing file on LEZ…"
     }
+    if (progress !== "")
+        return progress
     if (outcome.kind === "point_name") {
         var name = clean(outcome.name || "name")
         if (outcome.state === "done")

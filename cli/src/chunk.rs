@@ -1,10 +1,12 @@
 //! `names chunk`: store a file permanently in LEZ transactions (`lez-chunk`), and read it back.
 //!
-//! `put` cuts the file into raw pieces (`lez_chunk_core`, 64 KiB by default), sends one public
-//! transaction per piece to the `lez-chunk` program, then a manifest transaction listing the piece
-//! transactions. The manifest's transaction hash is the file's address (`lezchunk:<64 hex>`).
-//! `get` and `verify` read the manifest and every piece back via `getTransaction` (no wallet
-//! needed) and verify every leaf hash, the Merkle root, and the whole file's SHA-256.
+//! `put` cuts the file into raw pieces (`lez_chunk_core`, 64 KiB by default), sends up to 8 piece
+//! transactions concurrently to the `lez-chunk` program (advancing the account nonce locally and
+//! waiting for each batch together), then sends a manifest transaction listing the piece
+//! transactions. The file's address is a `lez-chunk` CID (CIDv1, multicodec `0x300c01`, sha2-256
+//! of the manifest transaction hash, base58btc with prefix `z`). `get` and `verify` accept a CID,
+//! `lezchunk:<hex>`, or bare hex, read the manifest and every piece back via `getTransaction` (no
+//! wallet needed), and verify every leaf hash, the Merkle root, and the whole file's SHA-256.
 
 use std::ffi::OsString;
 use std::io::Write as _;
@@ -12,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use clap::Subcommand;
-use common::{HashType, transaction::LeeTransaction};
+use common::{HashType, block::Block, transaction::LeeTransaction};
 use lee::{
     PublicTransaction, Simulation,
     privacy_preserving_transaction::circuit::ProgramCatalog,
@@ -21,12 +23,12 @@ use lee::{
     simulate_public_transaction,
 };
 use lee_core::{
-    account::{AccountId, Actor},
+    account::{AccountId, Actor, Nonce},
     execution_state::Authority,
 };
 use lez_chunk_core::{
     DEFAULT_PIECE_SIZE, FORMAT_VERSION, Instruction, Manifest, PieceData, build_bundle,
-    hex_decode_32, hex_encode, validate_manifest, verify_and_reassemble,
+    decode_cid, encode_cid, hex_decode_32, hex_encode, validate_manifest, verify_and_reassemble,
 };
 use sequencer_service_rpc::RpcClient;
 use wallet::{
@@ -40,21 +42,30 @@ use crate::network::Network;
 use crate::prover;
 use crate::rpc::Rpc;
 
-/// Address prefix for stored files (`lezchunk:<64 lowercase hex>`).
+/// Legacy address prefix for stored files (`lezchunk:<64 lowercase hex>`), still accepted on read.
 pub const ADDRESS_PREFIX: &str = "lezchunk:";
 
 /// Environment variable overriding the `lez-chunk` program ID from the network profile.
 pub const PROGRAM_ENV: &str = "LEZ_CHUNK_PROGRAM";
 
 /// Measured cycles for a full 64 KiB `Piece` transaction on LEZ v0.4.1 (~284k cycles),
-/// used only when running on a bare build without `r0vm` (`!prover::can_run()`).
+/// used when running without a compatible local `r0vm`.
 const PIECE_UNCHECKED_CYCLES: u64 = 300_000;
 
-/// Measured cycles for a `Manifest` transaction on LEZ v0.4.1, used only on a bare build.
+/// Measured cycles for a `Manifest` transaction on LEZ v0.4.1, used without a compatible `r0vm`.
 const MANIFEST_UNCHECKED_CYCLES: u64 = 200_000;
 
-/// Sends of one transaction before giving up.
+/// Sends of one transaction (or stalled batch rounds) before giving up.
 const SEND_TRIES: usize = 3;
+
+/// Maximum piece transactions sent concurrently before waiting for block inclusion.
+pub const MAX_IN_FLIGHT: usize = 8;
+
+/// Interval in seconds between batch inclusion polls.
+const BATCH_POLL_INTERVAL_S: u64 = 3;
+
+/// Minimum seconds to wait for a batch of pieces to land in blocks before retrying unconfirmed ones.
+const BATCH_WAIT_S: u64 = 240;
 
 #[derive(Subcommand, Debug, Clone)]
 pub enum ChunkCommand {
@@ -81,24 +92,28 @@ pub enum ChunkCommand {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Read a file back by its `lezchunk:<hex>` address, verify it, and write it to `-o`.
+    /// Read a file back by its CID, `lezchunk:<hex>`, or bare hex address, verify it, and write it to `-o`.
     Get {
-        /// File address (`lezchunk:<64 hex>` or `<64 hex>`).
+        /// File address (CID `z...`, `lezchunk:<64 hex>`, or `<64 hex>`).
         address: String,
         /// Output file path.
         #[arg(short, long)]
         out: PathBuf,
     },
-    /// Read a file back by its `lezchunk:<hex>` address and verify it without writing a file.
+    /// Read a file back by its CID, `lezchunk:<hex>`, or bare hex address and verify it without writing a file.
     Verify {
-        /// File address (`lezchunk:<64 hex>` or `<64 hex>`).
+        /// File address (CID `z...`, `lezchunk:<64 hex>`, or `<64 hex>`).
         address: String,
     },
 }
 
-/// Parses a `lezchunk:<64 hex>`, `0x<64 hex>`, or bare `<64 hex>` manifest address.
+/// Parses a `lez-chunk` CID (`z...`), `lezchunk:<64 hex>`, `0x<64 hex>`, or bare `<64 hex>` address.
 pub fn parse_address(input: &str) -> Result<HashType> {
     let trimmed = input.trim();
+    if trimmed.starts_with('z') {
+        let bytes = decode_cid(trimmed).map_err(|e| anyhow!("{input}: {e}"))?;
+        return Ok(HashType(bytes));
+    }
     let stripped = if trimmed.len() >= ADDRESS_PREFIX.len()
         && trimmed[..ADDRESS_PREFIX.len()].eq_ignore_ascii_case(ADDRESS_PREFIX)
     {
@@ -110,9 +125,48 @@ pub fn parse_address(input: &str) -> Result<HashType> {
     Ok(HashType(bytes))
 }
 
-/// Formats a manifest transaction hash as `lezchunk:<64 lowercase hex>`.
+/// Formats a manifest transaction hash as a `lez-chunk` CID (`z...`).
 pub fn format_address(hash: &HashType) -> String {
-    format!("{ADDRESS_PREFIX}{}", hex_encode(&hash.0))
+    encode_cid(&hash.0)
+}
+
+/// Whether a simulation failure message indicates a local `r0vm` / `risc0-zkvm` problem
+/// (missing binary, version mismatch, failed server start) rather than a program refusal.
+pub fn is_r0vm_message(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    lower.contains("r0vm") || lower.contains("risc0-zkvm")
+}
+
+/// Whether `error` (anywhere in its chain) came from the local `r0vm` / `risc0-zkvm` setup.
+pub fn is_r0vm_error(error: &anyhow::Error) -> bool {
+    is_r0vm_message(&format!("{error:#}"))
+}
+
+/// Returns up to `max_in_flight` piece indices in `0..total` that are not yet confirmed on chain.
+pub fn next_piece_batch(
+    total: u32,
+    confirmed: &std::collections::BTreeMap<u32, String>,
+    max_in_flight: usize,
+) -> Vec<u32> {
+    let cap = max_in_flight.max(1);
+    (0..total)
+        .filter(|i| !confirmed.contains_key(i))
+        .take(cap)
+        .collect()
+}
+
+/// Returns `base + offset` for consecutive transactions signed from the same account.
+pub fn advance_nonce(base: Nonce, offset: usize) -> Nonce {
+    Nonce(base.0.saturating_add(offset as u128))
+}
+
+/// Clears any local nonce override on `Rpc` when dropped.
+struct NonceGuard(Rpc);
+
+impl Drop for NonceGuard {
+    fn drop(&mut self) {
+        self.0.set_nonce_override(None);
+    }
 }
 
 /// Parses a public account ID, accepting either `Public/<id>` or a bare `<id>`.
@@ -414,8 +468,33 @@ async fn finish(wallet: &WalletCore<Rpc>, hash: HashType) -> Result<(u64, Option
     Ok((block_id, crate::landed_in(&block, &hash).and_then(|landed| landed.fee)))
 }
 
-/// Simulates (when `prover::can_run()`), sends, and waits for one transaction carrying `instruction`.
-/// Returns `(hash, block, cycles, block_fee)`.
+/// Measures execution cycles via local simulation when `prover::can_run()`, falling back to
+/// `unchecked_cycles` if the local `r0vm` / `risc0-zkvm` installation is missing or incompatible.
+/// A refusal by the program itself still returns `Err`.
+async fn measure_cycles(
+    wallet: &WalletCore<Rpc>,
+    mentions: &[AccountMention],
+    message: &[u8],
+    program: (AccountId, Program),
+    unchecked_cycles: u64,
+) -> Result<(u64, u64)> {
+    if prover::can_run() {
+        match simulate(wallet, mentions, message, program).await {
+            Ok(cycles) => return Ok((cycles, crate::gas_limit_for(cycles))),
+            Err(error) if is_r0vm_error(&error) => {
+                eprintln!(
+                    "local r0vm simulation unavailable ({error:#}); using measured cycles ({unchecked_cycles})"
+                );
+                return Ok((unchecked_cycles, crate::unchecked_limit(unchecked_cycles)));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok((unchecked_cycles, crate::unchecked_limit(unchecked_cycles)))
+}
+
+/// Simulates (when `prover::can_run()`, with r0vm fallback), sends, and waits for one
+/// transaction carrying `instruction`. Returns `(hash, block, cycles, block_fee)`.
 async fn send_one(
     wallet: &mut WalletCore<Rpc>,
     from: AccountId,
@@ -430,12 +509,9 @@ async fn send_one(
     };
     let mut last = anyhow!("not sent");
     for attempt in 1..=SEND_TRIES {
-        let (cycles, limit) = if prover::can_run() {
-            let cycles = simulate(wallet, &mentions, &message, program.clone()).await?;
-            (cycles, crate::gas_limit_for(cycles))
-        } else {
-            (unchecked_cycles, crate::unchecked_limit(unchecked_cycles))
-        };
+        wallet.client().set_nonce_override(None);
+        let (cycles, limit) =
+            measure_cycles(wallet, &mentions, &message, program.clone(), unchecked_cycles).await?;
         wallet.set_fee_params(FeeParams {
             gas_limit: Some(limit),
             max_fee: Some(max_fee_for(limit)),
@@ -499,11 +575,9 @@ async fn put(
         };
         let message = borsh::to_vec(&first)?;
         let mentions = vec![AccountIdentity::Public(from).select_program_actor_state(program.0)];
-        let cycles = if prover::can_run() {
-            simulate(&wallet, &mentions, &message, program.clone()).await?
-        } else {
-            PIECE_UNCHECKED_CYCLES
-        };
+        let (cycles, _) =
+            measure_cycles(&wallet, &mentions, &message, program.clone(), PIECE_UNCHECKED_CYCLES)
+                .await?;
         let quote = RpcClient::get_fee_state(wallet.client()).await?;
         let stor_fee = message.len() as u128 * u128::from(quote.base_fee_stor);
         let exec_fee = u128::from(cycles) * u128::from(quote.base_fee_exec);
@@ -556,16 +630,20 @@ async fn put(
     let balance_before = wallet.get_account_balance(from).await.ok();
     let mut summed_fees: u128 = 0;
 
+    // Emit resumed progress for pieces already confirmed in blocks from a previous run.
+    let resumed_count = u32::try_from(state.sent.len()).unwrap_or(bundle.total);
     for (i, piece) in bundle.pieces.iter().enumerate() {
         let index = u32::try_from(i)?;
-        let piece_num = index + 1;
         if let Some(existing) = state.sent.get(&index) {
+            let piece_num = index + 1;
             if json_out {
                 emit_json(&serde_json::json!({
                     "event": "piece",
                     "index": index,
                     "piece": piece_num,
                     "total": bundle.total,
+                    "sent": resumed_count,
+                    "in_block": resumed_count,
                     "bytes": piece.len(),
                     "tx": existing,
                     "resumed": true,
@@ -573,41 +651,242 @@ async fn put(
             } else {
                 println!("piece {piece_num}/{}: already in {existing}", bundle.total);
             }
-            continue;
         }
-        let instruction = Instruction::Piece {
+    }
+
+    // Measure piece cycles once using the first unsent piece (largest remaining piece);
+    // local r0vm failures fall back to PIECE_UNCHECKED_CYCLES while program refusals still stop.
+    let first_unsent = next_piece_batch(bundle.total, &state.sent, 1).into_iter().next();
+    if let Some(sample_idx) = first_unsent {
+        let mentions = vec![AccountIdentity::Public(from).select_program_actor_state(program.0)];
+        let sample_ix = Instruction::Piece {
             root: bundle.root,
-            index,
+            index: sample_idx,
             total: bundle.total,
-            data: piece.clone(),
+            data: bundle.pieces[sample_idx as usize].clone(),
         };
-        let (hash, block, cycles, fee) = send_one(&mut wallet, from, program.clone(), &instruction)
-            .await
-            .with_context(|| format!("piece {piece_num}/{}", bundle.total))?;
-        if let Some(paid) = fee {
-            summed_fees = summed_fees.saturating_add(paid);
-        }
-        let hash_hex = hex_encode(&hash.0);
-        state.sent.insert(index, hash_hex.clone());
-        save_state(state_path, &state)?;
-        if json_out {
-            emit_json(&serde_json::json!({
-                "event": "piece",
-                "index": index,
-                "piece": piece_num,
-                "total": bundle.total,
-                "bytes": piece.len(),
-                "tx": hash_hex,
-                "block": block,
-                "cycles": cycles,
-                "resumed": false,
-            }));
-        } else {
-            println!(
-                "piece {piece_num}/{}: {} bytes in block {block} ({cycles} cycles), tx {hash_hex}",
-                bundle.total,
-                piece.len()
-            );
+        let sample_msg = borsh::to_vec(&sample_ix)?;
+        let (piece_cycles, piece_limit) = measure_cycles(
+            &wallet,
+            &mentions,
+            &sample_msg,
+            program.clone(),
+            PIECE_UNCHECKED_CYCLES,
+        )
+        .await?;
+
+        // Send pieces in concurrent batches of up to MAX_IN_FLIGHT, incrementing the local
+        // account nonce without waiting between pieces, then polling all in-flight pieces
+        // together. On any refusal or timeout, re-read the on-chain nonce and resend only
+        // pieces not yet confirmed in a block.
+        let mut stalled_rounds: usize = 0;
+        let mut last_error: Option<anyhow::Error> = None;
+
+        loop {
+            let batch = next_piece_batch(bundle.total, &state.sent, MAX_IN_FLIGHT);
+            if batch.is_empty() {
+                break;
+            }
+
+            wallet.client().set_nonce_override(None);
+            let nonces = wallet
+                .get_accounts_nonces(&[from])
+                .await
+                .context("reading account nonce before sending pieces")?;
+            let base_nonce = *nonces
+                .first()
+                .ok_or_else(|| anyhow!("missing nonce for Public/{from}"))?;
+
+            let mut in_flight: Vec<(u32, HashType)> = Vec::with_capacity(batch.len());
+            let mut send_refused: Option<anyhow::Error> = None;
+
+            {
+                let rpc_handle = wallet.client().clone();
+                let _guard = NonceGuard(rpc_handle.clone());
+                wallet.set_fee_params(FeeParams {
+                    gas_limit: Some(piece_limit),
+                    max_fee: Some(max_fee_for(piece_limit)),
+                    ..Default::default()
+                });
+                for (offset, &index) in batch.iter().enumerate() {
+                    let instruction = Instruction::Piece {
+                        root: bundle.root,
+                        index,
+                        total: bundle.total,
+                        data: bundle.pieces[index as usize].clone(),
+                    };
+                    let message = borsh::to_vec(&instruction)?;
+                    let nonce = advance_nonce(base_nonce, offset);
+                    rpc_handle.set_nonce_override(Some((from, nonce)));
+                    match wallet.send_pub_tx(mentions.clone(), 0, message).await {
+                        Ok(hash) => {
+                            in_flight.push((index, hash));
+                            let confirmed_now = u32::try_from(state.sent.len()).unwrap_or(bundle.total);
+                            let sent_now = confirmed_now.saturating_add(u32::try_from(in_flight.len()).unwrap_or(0));
+                            let piece_num = index + 1;
+                            let hash_hex = hex_encode(&hash.0);
+                            if json_out {
+                                emit_json(&serde_json::json!({
+                                    "event": "sent",
+                                    "index": index,
+                                    "piece": piece_num,
+                                    "total": bundle.total,
+                                    "sent": sent_now,
+                                    "in_block": confirmed_now,
+                                    "tx": hash_hex,
+                                }));
+                            } else {
+                                println!(
+                                    "piece {piece_num}/{}: submitted {hash_hex} ({sent_now} of {} sent, {confirmed_now} in a block)",
+                                    bundle.total,
+                                    bundle.total
+                                );
+                            }
+                        }
+                        Err(error) => {
+                            let err = anyhow!(
+                                "piece {}/{}: the sequencer refused it: {error:?}",
+                                index + 1,
+                                bundle.total
+                            );
+                            eprintln!("  {err}");
+                            send_refused = Some(err);
+                            break;
+                        }
+                    }
+                }
+                wallet.set_fee_params(FeeParams::default());
+            }
+
+            if in_flight.is_empty() {
+                stalled_rounds += 1;
+                let err = send_refused
+                    .unwrap_or_else(|| anyhow!("no pieces were accepted by the sequencer"));
+                last_error = Some(err);
+                if stalled_rounds >= SEND_TRIES {
+                    return Err(last_error.unwrap());
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(BATCH_POLL_INTERVAL_S)).await;
+                continue;
+            }
+
+            let confirmed_before = state.sent.len();
+            let wait_secs = crate::INCLUSION_WAIT_S.max(BATCH_WAIT_S);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(wait_secs);
+            let mut pending = in_flight;
+            let mut revert_error: Option<anyhow::Error> = None;
+
+            while !pending.is_empty() {
+                let mut blocks: std::collections::BTreeMap<u64, Block> =
+                    std::collections::BTreeMap::new();
+                let mut still_pending: Vec<(u32, HashType)> = Vec::with_capacity(pending.len());
+                let mut remaining_in_flight = u32::try_from(pending.len()).unwrap_or(0);
+
+                for (index, hash) in pending {
+                    let found = match RpcClient::get_transaction(wallet.client(), hash).await {
+                        Ok(found) => found,
+                        Err(error) => {
+                            eprintln!("  poll error for piece {}/{}: {error}", index + 1, bundle.total);
+                            still_pending.push((index, hash));
+                            continue;
+                        }
+                    };
+                    let Some((_tx, block_id)) = found else {
+                        still_pending.push((index, hash));
+                        continue;
+                    };
+                    if !blocks.contains_key(&block_id) {
+                        match wallet.get_block(block_id).await {
+                            Ok(Some(b)) => {
+                                blocks.insert(block_id, b);
+                            }
+                            Ok(None) | Err(_) => {
+                                still_pending.push((index, hash));
+                                continue;
+                            }
+                        }
+                    }
+                    let block = blocks.get(&block_id).expect("just inserted");
+                    remaining_in_flight = remaining_in_flight.saturating_sub(1);
+                    let reverted = block
+                        .body
+                        .transactions
+                        .iter()
+                        .position(|t| t.hash() == hash)
+                        .is_some_and(|p| block.body.is_reverted(p));
+                    let hash_hex = hex_encode(&hash.0);
+                    let piece_num = index + 1;
+                    if reverted {
+                        let err = anyhow!(
+                            "piece {piece_num}/{} ({hash_hex}) was included in block {block_id} but reverted; its fee was charged",
+                            bundle.total
+                        );
+                        eprintln!("  {err}");
+                        revert_error = Some(err);
+                        continue;
+                    }
+                    if let Some(paid) = crate::landed_in(block, &hash).and_then(|landed| landed.fee) {
+                        summed_fees = summed_fees.saturating_add(paid);
+                    }
+                    state.sent.insert(index, hash_hex.clone());
+                    save_state(state_path, &state)?;
+                    let confirmed_now = u32::try_from(state.sent.len()).unwrap_or(bundle.total);
+                    let sent_now = confirmed_now.saturating_add(remaining_in_flight);
+                    let piece_len = bundle.pieces[index as usize].len();
+                    if json_out {
+                        emit_json(&serde_json::json!({
+                            "event": "piece",
+                            "index": index,
+                            "piece": piece_num,
+                            "total": bundle.total,
+                            "sent": sent_now,
+                            "in_block": confirmed_now,
+                            "bytes": piece_len,
+                            "tx": hash_hex,
+                            "block": block_id,
+                            "cycles": piece_cycles,
+                            "resumed": false,
+                        }));
+                    } else {
+                        println!(
+                            "piece {piece_num}/{}: {} bytes in block {block_id} ({piece_cycles} cycles), tx {hash_hex}",
+                            bundle.total,
+                            piece_len
+                        );
+                    }
+                }
+
+                pending = still_pending;
+                if pending.is_empty() {
+                    break;
+                }
+                if std::time::Instant::now() >= deadline {
+                    let missing: Vec<String> =
+                        pending.iter().map(|(i, _)| (i + 1).to_string()).collect();
+                    let err = anyhow!(
+                        "pieces [{}] were not included within {wait_secs}s; re-reading nonce to retry",
+                        missing.join(", ")
+                    );
+                    eprintln!("  {err}");
+                    last_error = Some(err);
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(BATCH_POLL_INTERVAL_S)).await;
+            }
+
+            if state.sent.len() > confirmed_before {
+                stalled_rounds = 0;
+            } else {
+                stalled_rounds += 1;
+                if let Some(err) = revert_error.or(send_refused) {
+                    last_error = Some(err);
+                }
+                if stalled_rounds >= SEND_TRIES {
+                    return Err(last_error.unwrap_or_else(|| {
+                        anyhow!("pieces did not land in a block after {SEND_TRIES} attempts")
+                    }));
+                }
+            }
         }
     }
 
@@ -669,12 +948,15 @@ async fn put(
         (Some(before), Some(after)) if before >= after => before - after,
         _ => summed_fees,
     };
-    let address = format_address(&manifest_hash);
+    let manifest_hex = hex_encode(&manifest_hash.0);
+    let cid = format_address(&manifest_hash);
     if json_out {
         emit_json(&serde_json::json!({
             "event": "done",
-            "address": address,
-            "manifest": hex_encode(&manifest_hash.0),
+            "cid": cid,
+            "hash": manifest_hex,
+            "address": cid,
+            "manifest": manifest_hex,
             "filename": filename,
             "mime": mime,
             "total": bundle.total,
@@ -685,8 +967,8 @@ async fn put(
         }));
     } else {
         println!("spent {fee_spent} LEZ in fees");
-        println!("address: {address}");
-        println!("read it back: names chunk get {address} -o <file>");
+        println!("cid: {cid}");
+        println!("read it back: names chunk get {cid} -o <file>");
     }
     Ok(())
 }
@@ -697,19 +979,60 @@ mod tests {
     use clap::Parser as _;
 
     const SAMPLE_HEX: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const VECTOR_HEX: &str = "582c077edf5fa6cef0ae8fcb53d6784d45f26560fff9a1d2003dfb6b802509e5";
+    const VECTOR_CID: &str = "zz3MgqSM51NLftJAXR78DJxXHjVKvugoDyb1fcqPqWemgNZVEAxNp";
 
     #[test]
-    fn address_parsing_accepts_prefixed_0x_and_bare_hex() {
-        let a = parse_address(&format!("lezchunk:{SAMPLE_HEX}")).unwrap();
-        let b = parse_address(&format!("LEZCHUNK:{}", SAMPLE_HEX.to_ascii_uppercase())).unwrap();
-        let c = parse_address(&format!("0x{SAMPLE_HEX}")).unwrap();
-        let d = parse_address(SAMPLE_HEX).unwrap();
-        assert_eq!(a, b);
-        assert_eq!(b, c);
-        assert_eq!(c, d);
-        assert_eq!(format_address(&a), format!("lezchunk:{SAMPLE_HEX}"));
+    fn address_parsing_accepts_cid_prefixed_0x_and_bare_hex() {
+        let from_cid = parse_address(VECTOR_CID).unwrap();
+        let from_prefixed = parse_address(&format!("lezchunk:{VECTOR_HEX}")).unwrap();
+        let from_upper = parse_address(&format!("LEZCHUNK:{}", VECTOR_HEX.to_ascii_uppercase())).unwrap();
+        let from_0x = parse_address(&format!("0x{VECTOR_HEX}")).unwrap();
+        let from_bare = parse_address(VECTOR_HEX).unwrap();
+        assert_eq!(from_cid, from_prefixed);
+        assert_eq!(from_prefixed, from_upper);
+        assert_eq!(from_upper, from_0x);
+        assert_eq!(from_0x, from_bare);
+        assert_eq!(format_address(&from_bare), VECTOR_CID);
         assert!(parse_address("lezchunk:abcd").is_err());
+        assert!(parse_address("z1234").is_err());
         assert!(parse_address("not-hex").is_err());
+    }
+
+    #[test]
+    fn r0vm_error_classifier_distinguishes_local_r0vm_from_program_refusal() {
+        assert!(is_r0vm_message(
+            "Your installation of the r0vm server is not compatible with this version of risc0-zkvm. r0vm server version: 3.0.5"
+        ));
+        assert!(is_r0vm_message("cannot run r0vm binary"));
+        assert!(is_r0vm_message("RISC0-ZKVM prover mismatch"));
+        assert!(is_r0vm_error(&anyhow!("local R0VM failed").context("simulation failed")));
+
+        assert!(!is_r0vm_message("refused: Guest panicked: piece data must not be empty"));
+        assert!(!is_r0vm_message("refused: empty file is refused"));
+        assert!(!is_r0vm_message("the sequencer refused it: insufficient balance"));
+        assert!(!is_r0vm_error(&anyhow!("refused: invalid manifest").context("piece 1/2")));
+    }
+
+    #[test]
+    fn concurrent_piece_batches_cap_at_max_in_flight_and_skip_confirmed() {
+        let mut confirmed = std::collections::BTreeMap::new();
+        assert_eq!(next_piece_batch(12, &confirmed, MAX_IN_FLIGHT), vec![0, 1, 2, 3, 4, 5, 6, 7]);
+
+        // Pieces 0, 1, 3 confirmed on chain; 2 and 4..7 were not included and must be resent first.
+        confirmed.insert(0, SAMPLE_HEX.to_owned());
+        confirmed.insert(1, SAMPLE_HEX.to_owned());
+        confirmed.insert(3, SAMPLE_HEX.to_owned());
+        assert_eq!(next_piece_batch(12, &confirmed, MAX_IN_FLIGHT), vec![2, 4, 5, 6, 7, 8, 9, 10]);
+
+        for i in 0..12 {
+            confirmed.insert(i, SAMPLE_HEX.to_owned());
+        }
+        assert!(next_piece_batch(12, &confirmed, MAX_IN_FLIGHT).is_empty());
+
+        let base = Nonce(41);
+        assert_eq!(advance_nonce(base, 0), Nonce(41));
+        assert_eq!(advance_nonce(base, 7), Nonce(48));
     }
 
     #[test]
@@ -805,7 +1128,10 @@ mod tests {
         .unwrap();
         assert!(matches!(get.command, crate::Command::Chunk(ChunkCommand::Get { .. })));
 
-        let verify = crate::Cli::try_parse_from(["names", "chunk", "verify", SAMPLE_HEX]).unwrap();
+        let get_cid = crate::Cli::try_parse_from(["names", "chunk", "get", VECTOR_CID, "-o", "/tmp/out.bin"]).unwrap();
+        assert!(matches!(get_cid.command, crate::Command::Chunk(ChunkCommand::Get { .. })));
+
+        let verify = crate::Cli::try_parse_from(["names", "chunk", "verify", VECTOR_CID]).unwrap();
         assert!(matches!(verify.command, crate::Command::Chunk(ChunkCommand::Verify { .. })));
     }
 }

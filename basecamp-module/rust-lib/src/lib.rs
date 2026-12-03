@@ -1763,16 +1763,19 @@ pub trait NamesModule: Send + 'static {
 
     /// Asks the wallet to store the local file at `path` (absolute path or `file://` URL;
     /// non-empty, up to 8 MiB) on LEZ via `lez-chunk`. `mime` is optional (guessed from the
-    /// file extension when empty). The wallet inspects the file itself, computes piece count
-    /// and approximate fee, and shows an approval sheet in Names Wallet. Once approved,
-    /// `request_status` reports per-piece `progress`, `piece`, `total`, and when `done`,
-    /// `address` (`lezchunk:<64 hex>`), `manifest`, and `fee_spent`.
+    /// file extension when empty). The wallet inspects the file itself, computes piece count,
+    /// estimated duration and approximate fee, and shows an approval sheet in Names Wallet.
+    /// Once approved, `request_status` reports `progress`, `sent`, `in_block`, `piece`,
+    /// `total`, `started`, and when `done`, `cid` (also `address`), `hash` (`manifest`), and
+    /// `fee_spent`.
     fn propose_store_file(&mut self, path: String, mime: String) -> String;
 
-    /// Asks the wallet to point LNS `name` at `address` (`lezchunk:<64 hex>`) by setting its
-    /// `chunk` text record. If this wallet holds `name`, one step sets `chunk`; if `name` is
-    /// free, two steps register it for 1 year (showing the registry price) and then set
-    /// `chunk`; if someone else holds it, refuses immediately with a plain reason.
+    /// Asks the wallet to point LNS `name` at `address` (a `lez-chunk` CID, `lezchunk:<hex>`,
+    /// bare hex, or `pending:<store_request_id>` to run in parallel with an upload) by setting
+    /// its `cid` text record (clearing an old `chunk` record in the same transaction if present).
+    /// If this wallet holds `name`, one step sets `cid`; if `name` is free, two steps register
+    /// it for 1 year (showing the registry price) and then set `cid`; if someone else holds it,
+    /// refuses immediately with a plain reason.
     fn propose_point_name(&mut self, name: String, address: String) -> String;
 
     /// Called once the module is wired to the host.
@@ -2161,7 +2164,7 @@ const WALLET_SDK_VERSION: &str = "1.0";
 /// `get_config` reports it so the Names app can refuse a module from another
 /// release (the app's own metadata asks for at least this at install, but an
 /// older module can still be the one loaded).
-const MODULE_VERSION: &str = "0.19.9";
+const MODULE_VERSION: &str = "0.19.10";
 
 /// How far this computer's clock may run ahead of the chain's before a registration's commitment
 /// is dropped as expired by it (`Commitment::expired_by_local_clock`).
@@ -2218,6 +2221,26 @@ fn cli_reads_clock(line: &str) -> bool {
         (Some(major), Some(minor)) => (major, minor) >= (0, 18),
         _ => true,
     }
+}
+
+/// Parses a `names --version` line such as `"names 0.19.0 (LEZ v0.4.1)"` into
+/// `((major, minor, patch), safe_version_token)` so bundled tool upgrades can compare versions
+/// and name the backup `<path>.<old version>-bak`.
+fn parse_cli_semver(line: &str) -> Option<((u64, u64, u64), String)> {
+    let token = line.trim().strip_prefix("names ")?.split_whitespace().next()?;
+    let core = token.split(['-', '+']).next()?;
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next()?.parse::<u64>().ok()?;
+    let patch = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+    let safe: String = token
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '-' || *c == '_')
+        .collect();
+    if safe.is_empty() {
+        return None;
+    }
+    Some(((major, minor, patch), safe))
 }
 
 fn build_commit() -> &'static str {
@@ -4246,14 +4269,22 @@ impl Names {
 
     /// `cli_install_bundled`: the shipped tool at `from` (checked against `sha256`) copied into
     /// `bin/names-lez04` (a new file, then renamed over), checked again there, and used.
+    /// If the wallet already uses its own `bin/names-lez04` and its version is older than the
+    /// bundled tool, backs up the old binary to `<path>.<old version>-bak` and replaces it.
+    /// Never replaces a tool the person configured at another path.
     fn install_bundled_tool(&mut self, from: &std::path::Path, sha256: &str) -> Result<Value, String> {
         use sha2::{Digest, Sha256};
         use std::os::unix::fs::PermissionsExt;
         if self.net != Net::Lez04 {
             return Err("the shipped names tool is for LEZ 0.4; switch to LEZ 0.4 first".to_owned());
         }
-        if let Some(set) = self.cli.clone().filter(|set| std::path::Path::new(set).is_file()) {
-            return Ok(json!({ "installed": false, "kept": set }));
+        let (bin, _) = self.install_dirs()?;
+        let ours = bin.join(LEZ04_TOOL_FILE);
+        let configured = self.cli.clone().filter(|set| std::path::Path::new(set).is_file());
+        if let Some(set) = configured.as_deref() {
+            if !same_dir(std::path::Path::new(set), &ours) {
+                return Ok(json!({ "installed": false, "kept": set }));
+            }
         }
         if from.file_name().and_then(|name| name.to_str()) != Some(LEZ04_TOOL_FILE) || !from.is_file() {
             return Err(format!("{} isn't the names tool Names ships", from.display()));
@@ -4268,9 +4299,7 @@ impl Names {
         if digest(from)? != sha256.to_ascii_lowercase() {
             return Err("the names tool shipped with Names doesn't match its checksum, so nothing was installed; install the Names package again".to_owned());
         }
-        let (bin, _) = self.install_dirs()?;
         std::fs::create_dir_all(&bin).map_err(|error| format!("couldn't make {}: {error}", bin.display()))?;
-        let ours = bin.join(LEZ04_TOOL_FILE);
         let part = bin.join(format!(".{LEZ04_TOOL_FILE}.part"));
         let copied = std::fs::copy(from, &part)
             .and_then(|_| std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o755)))
@@ -4283,17 +4312,75 @@ impl Names {
             let _ = std::fs::remove_file(&part);
             return Err("the copied names tool doesn't match its checksum, so nothing was installed".to_owned());
         }
-        std::fs::rename(&part, &ours).map_err(|error| format!("couldn't put the names tool in place: {error}"))?;
-        let line = match cli::version(&ours) {
+        let line = match cli::version(&part) {
             Ok(line) if line.contains(&lez04_cli_mark()) => line,
-            Ok(line) => return Err(format!("the shipped tool says \"{line}\", not a LEZ 0.4 names tool")),
-            Err(error) => return Err(error),
+            Ok(line) => {
+                let _ = std::fs::remove_file(&part);
+                return Err(format!("the shipped tool says \"{line}\", not a LEZ 0.4 names tool"));
+            }
+            Err(error) => {
+                let _ = std::fs::remove_file(&part);
+                return Err(error);
+            }
         };
+        let mut upgraded = false;
+        let mut previous: Option<String> = None;
+        let mut backup_tag: Option<String> = None;
+        if let Some(set) = configured.as_deref() {
+            let installed_line = cli::version(&ours).ok();
+            let installed_ok = installed_line.as_deref().is_some_and(|l| l.contains(&lez04_cli_mark()));
+            let installed_ver = installed_line.as_deref().and_then(parse_cli_semver);
+            let bundled_ver = parse_cli_semver(&line);
+            match (installed_ok, installed_ver, bundled_ver) {
+                (true, Some((inst, _)), Some((bun, _))) if bun <= inst => {
+                    let _ = std::fs::remove_file(&part);
+                    return Ok(json!({ "installed": false, "kept": set }));
+                }
+                (true, Some((_, old_tok)), Some(_)) => {
+                    upgraded = true;
+                    previous = installed_line;
+                    backup_tag = Some(old_tok);
+                }
+                (true, None, _) | (true, _, None) => {
+                    let _ = std::fs::remove_file(&part);
+                    return Ok(json!({ "installed": false, "kept": set }));
+                }
+                (false, inst_opt, _) => {
+                    upgraded = true;
+                    previous = installed_line;
+                    backup_tag = Some(inst_opt.map_or_else(|| "old".to_owned(), |(_, tok)| tok));
+                }
+            }
+        }
+        let mut backup_path: Option<String> = None;
+        if let Some(old_tag) = backup_tag {
+            if ours.is_file() {
+                let bak = bin.join(format!("{LEZ04_TOOL_FILE}.{old_tag}-bak"));
+                if std::fs::copy(&ours, &bak).is_ok() {
+                    let _ = std::fs::set_permissions(&bak, std::fs::Permissions::from_mode(0o755));
+                    backup_path = Some(bak.to_string_lossy().into_owned());
+                }
+            }
+        }
+        std::fs::rename(&part, &ours).map_err(|error| format!("couldn't put the names tool in place: {error}"))?;
+        if let Ok(mut lines) = self.cli_lines.lock() {
+            lines.remove(&ours);
+        }
+        if let Ok(mut seen) = self.tool_status.lock() {
+            seen.remove(&ours);
+        }
         self.cli = Some(ours.to_string_lossy().into_owned());
         self.rejected.remove("cli");
         self.save();
         self.forget_mine();
-        Ok(json!({ "installed": true, "path": ours, "version": line }))
+        Ok(json!({
+            "installed": true,
+            "upgraded": upgraded,
+            "path": ours,
+            "version": line,
+            "previous": previous,
+            "backup": backup_path,
+        }))
     }
 
     /// What `cli_status` asks the CLI itself (`module --help`, `--version`, `prover-status` on
@@ -9321,7 +9408,29 @@ impl NamesModule for Names {
             let now = provider::now_ms();
             self.names_here()?;
             let name = registry::parse_name(&name)?;
-            let (address, hex) = provider_chunk::parse_chunk_address(&address)?;
+            let (cid, hex, store_request) = if let Some(store_id) = provider_chunk::parse_pending_store_ref(&address) {
+                self.provider_refresh();
+                let store = self.store();
+                let linked = store
+                    .get(store_id)
+                    .filter(|r| r["app"] == app && r["kind"] == provider_chunk::STORE_FILE)
+                    .ok_or_else(|| "that file upload request wasn't found".to_owned())?;
+                match linked["state"].as_str() {
+                    Some("done") => {
+                        let done_addr = linked["cid"]
+                            .as_str()
+                            .or_else(|| linked["address"].as_str())
+                            .unwrap_or_default();
+                        let (c, h) = provider_chunk::parse_chunk_address(done_addr)?;
+                        (c, h, None)
+                    }
+                    Some("pending" | "running") => (String::new(), String::new(), Some(store_id.to_owned())),
+                    _ => return Err("that file upload didn't finish; store the file again first".to_owned()),
+                }
+            } else {
+                let (c, h) = provider_chunk::parse_chunk_address(&address)?;
+                (c, h, None)
+            };
             self.store().room_for(&app, now)?;
             if !self.home_has_wallet() {
                 let net = self.net.shown();
@@ -9340,7 +9449,7 @@ impl NamesModule for Names {
             let resolved = registry.resolve(&name, &derived)?;
             let chain_now = registry.now().unwrap_or_else(|_| registry::local_now());
 
-            let (action, reg_price, reg_mode) = if let Some(rec) = resolved.as_ref().filter(|r| !r.gone(chain_now)) {
+            let (action, reg_price, reg_mode, clear_old_chunk) = if let Some(rec) = resolved.as_ref().filter(|r| !r.gone(chain_now)) {
                 let mut wallet_ids = vec![main_pub_id];
                 if let Ok(held) = self.held() {
                     for id in held.public {
@@ -9361,7 +9470,12 @@ impl NamesModule for Names {
                 if rec.in_grace(chain_now) {
                     return Err(format!("{name}{} has lapsed and is in its grace period; renew it in Names Wallet first", registry::NAME_SUFFIX));
                 }
-                (provider_chunk::ACTION_SET_TEXT, 0_u128, "fee")
+                let has_old_chunk = rec
+                    .profile
+                    .texts
+                    .iter()
+                    .any(|(k, v)| k == provider_chunk::OLD_CHUNK_TEXT_KEY && !v.is_empty());
+                (provider_chunk::ACTION_SET_TEXT, 0_u128, "fee", has_old_chunk)
             } else {
                 if name.contains('.') {
                     return Err("only top-level names (no dots) can be registered here; choose a name like mycat".to_owned());
@@ -9377,10 +9491,22 @@ impl NamesModule for Names {
                     Some(s) => (s.price_for(price_tier, registry::TERM_1Y), "fee"),
                     None => (0, "unconfigured"),
                 };
-                (provider_chunk::ACTION_REGISTER_AND_SET, price, mode)
+                (provider_chunk::ACTION_REGISTER_AND_SET, price, mode, false)
             };
 
-            let mut request = provider_chunk::point_name_request(&app, &name, &address, &hex, &paying, action, reg_price, reg_mode, now)?;
+            let mut request = provider_chunk::point_name_request(
+                &app,
+                &name,
+                &cid,
+                &hex,
+                &paying,
+                action,
+                reg_price,
+                reg_mode,
+                clear_old_chunk,
+                store_request.as_deref(),
+                now,
+            )?;
             let zones = self.zones_now();
             request["zone"] = json!(zones.current_id());
             request["zone_name"] = json!(zones.zone().name);
@@ -11100,25 +11226,55 @@ impl Names {
         let store = self.store();
         let mut changed = private_changed;
         let mut tokens_moved = false;
-        let mut advance_point: Vec<(String, String, String)> = Vec::new();
+        // (req_id, name, cid, clear_old_chunk, store_request, step_num, registered_first)
+        let mut advance_point: Vec<(String, String, String, bool, Option<String>, u64, bool)> = Vec::new();
         let mut names_changed: Vec<String> = Vec::new();
         for request in store.requests.iter_mut().filter(|request| request["state"] == "running") {
             let kind = request["kind"].as_str().unwrap_or_default().to_owned();
+
+            // `point_name` waiting for a linked `store_file` upload to finish has no CLI job yet.
+            if kind == provider_chunk::POINT_NAME && request["phase"] == "waiting_upload" {
+                let req_id = request["id"].as_str().unwrap_or_default().to_owned();
+                let name = request["name"].as_str().unwrap_or_default().to_owned();
+                let cid = request["cid"]
+                    .as_str()
+                    .or_else(|| request["address"].as_str())
+                    .unwrap_or_default()
+                    .to_owned();
+                let clear_old_chunk = request["clear_old_chunk"] == true;
+                let store_req = request["store_request"].as_str().map(str::to_owned);
+                let step_num = request["step"].as_u64().unwrap_or(1);
+                let registered_first = request["action"] == provider_chunk::ACTION_REGISTER_AND_SET;
+                advance_point.push((req_id, name, cid, clear_old_chunk, store_req, step_num, registered_first));
+                continue;
+            }
+
             let job_id = request["job"].as_str().map(str::to_owned);
             let state = job_id.as_deref().and_then(|job| jobs.as_ref()?.state(job).ok());
 
-            // Live progress for running `store_file` jobs (piece N of M stored…).
+            // Live progress for running `store_file` jobs (sent / in a block + elapsed/ETA).
             if kind == provider_chunk::STORE_FILE {
                 if let (Some(jobs), Some(job)) = (&jobs, job_id.as_deref()) {
                     let whole = jobs.whole_log(job);
                     let expected = request["pieces"].as_u64().unwrap_or(0);
-                    let prog = provider_chunk::parse_store_progress(&whole, expected);
-                    if request["piece"].as_u64() != Some(prog.piece)
+                    let started = request["started"]
+                        .as_u64()
+                        .or_else(|| request["decided"].as_u64())
+                        .unwrap_or(now);
+                    let elapsed_s = now.saturating_sub(started) / 1000;
+                    let prog = provider_chunk::parse_store_progress(&whole, expected, elapsed_s);
+                    if request["sent"].as_u64() != Some(prog.sent)
+                        || request["in_block"].as_u64() != Some(prog.in_block)
+                        || request["piece"].as_u64() != Some(prog.piece)
                         || request["total"].as_u64() != Some(prog.total)
+                        || request["phase"].as_str() != Some(prog.phase.as_str())
                         || request["progress"].as_str() != Some(prog.text.as_str())
                     {
+                        request["sent"] = json!(prog.sent);
+                        request["in_block"] = json!(prog.in_block);
                         request["piece"] = json!(prog.piece);
                         request["total"] = json!(prog.total);
+                        request["phase"] = json!(prog.phase);
                         request["progress"] = json!(prog.text);
                         changed = true;
                     }
@@ -11143,26 +11299,43 @@ impl Names {
             if let Some((done, problem)) = ended {
                 if kind == provider_chunk::STORE_FILE {
                     let expected = request["pieces"].as_u64().unwrap_or(0);
+                    let started = request["started"]
+                        .as_u64()
+                        .or_else(|| request["decided"].as_u64())
+                        .unwrap_or(now);
+                    let elapsed_s = now.saturating_sub(started) / 1000;
                     let whole = job_id
                         .as_deref()
                         .and_then(|job| jobs.as_ref().map(|j| j.whole_log(job)))
                         .unwrap_or_default();
-                    let prog = provider_chunk::parse_store_progress(&whole, expected);
+                    let prog = provider_chunk::parse_store_progress(&whole, expected, elapsed_s);
                     request["finished"] = json!(now);
                     if done {
-                        if let Some(addr) = prog.address {
+                        if let Some(cid) = prog.cid {
+                            let done_total = prog.total.max(expected);
                             request["state"] = json!("done");
-                            request["address"] = json!(addr);
+                            request["cid"] = json!(cid);
+                            request["address"] = json!(cid);
+                            request["hash"] = json!(prog.hash);
                             request["manifest"] = json!(prog.manifest);
                             request["tx"] = json!(prog.tx);
                             request["fee_spent"] = json!(prog.fee_spent);
-                            request["piece"] = json!(prog.total);
-                            request["total"] = json!(prog.total);
-                            request["progress"] = json!("Stored.");
+                            request["sent"] = json!(done_total);
+                            request["in_block"] = json!(done_total);
+                            request["piece"] = json!(done_total);
+                            request["total"] = json!(done_total);
+                            request["phase"] = json!("done");
+                            request["progress"] = json!(provider_chunk::format_store_progress(
+                                done_total,
+                                done_total,
+                                done_total,
+                                "done",
+                                elapsed_s
+                            ));
                         } else {
                             request["state"] = json!("failed");
-                            request["error"] = json!("storing the file didn't return an address");
-                            request["problem"] = json!("names chunk put finished without printing a lezchunk: address");
+                            request["error"] = json!("storing the file didn't return a CID");
+                            request["problem"] = json!("names chunk put finished without printing a file CID");
                         }
                     } else {
                         request["state"] = json!("failed");
@@ -11179,8 +11352,14 @@ impl Names {
                     if done && request["phase"] == "register" {
                         let req_id = request["id"].as_str().unwrap_or_default().to_owned();
                         let name = request["name"].as_str().unwrap_or_default().to_owned();
-                        let hex = request["hex"].as_str().unwrap_or_default().to_owned();
-                        advance_point.push((req_id, name, hex));
+                        let cid = request["cid"]
+                            .as_str()
+                            .or_else(|| request["address"].as_str())
+                            .unwrap_or_default()
+                            .to_owned();
+                        let clear_old_chunk = request["clear_old_chunk"] == true;
+                        let store_req = request["store_request"].as_str().map(str::to_owned);
+                        advance_point.push((req_id, name, cid, clear_old_chunk, store_req, 2, true));
                         continue;
                     }
                     request["finished"] = json!(now);
@@ -11225,36 +11404,129 @@ impl Names {
                 changed = true;
             }
         }
-        // Advance 2-step `point_name` requests from step 1 (`register`) to step 2 (`set-text chunk`).
-        for (req_id, name, hex) in advance_point {
-            if let Some(program) = self.program {
-                self.remember(&program, &name);
-            }
-            let step2 = (|| -> Result<Value, String> {
-                let setup = self.names_setup()?;
-                let jobs = self.jobs()?;
-                let job_id = jobs.prepare(&name)?;
-                let args = provider_chunk::set_chunk_text_args(&name, &hex);
-                jobs.start(&setup, &job_id, &name, "point_name_set", args, None)
-            })();
-            let store = self.store();
-            if let Some(request) = store.get_mut(&req_id) {
-                match step2 {
-                    Ok(started) => {
-                        request["job"] = started["id"].clone();
-                        request["phase"] = json!("set_text");
-                        request["step"] = json!(2);
-                        request["progress"] = json!(format!("Step 2 of 2: Pointing {name}{} at your file…", registry::NAME_SUFFIX));
-                    }
-                    Err(why) => {
-                        request["state"] = json!("failed");
-                        request["finished"] = json!(now);
-                        request["error"] = json!("registered the name, but couldn't start pointing it at your file");
-                        request["problem"] = json!(why);
-                    }
+        // Advance `point_name` requests (step 1 `register` -> step 2 `set_text`, or `waiting_upload` -> `set_text`).
+        for (req_id, name, existing_cid, clear_old_chunk, store_req, step_num, registered_first) in advance_point {
+            if registered_first {
+                if let Some(program) = self.program {
+                    self.remember(&program, &name);
                 }
             }
-            changed = true;
+            // Resolve CID from the request itself or its linked `store_file` request.
+            enum LinkedCid {
+                Ready(String, String),
+                Waiting,
+                Failed(String),
+            }
+            let linked = if !existing_cid.is_empty() {
+                let hex = self
+                    .store()
+                    .get(&req_id)
+                    .and_then(|r| r["hex"].as_str())
+                    .unwrap_or_default()
+                    .to_owned();
+                LinkedCid::Ready(existing_cid, hex)
+            } else if let Some(store_id) = store_req.as_deref() {
+                match self.store().get(store_id) {
+                    Some(sf) if sf["state"] == "done" => {
+                        let done_addr = sf["cid"]
+                            .as_str()
+                            .or_else(|| sf["address"].as_str())
+                            .unwrap_or_default();
+                        match provider_chunk::parse_chunk_address(done_addr) {
+                            Ok((c, h)) => LinkedCid::Ready(c, h),
+                            Err(why) => LinkedCid::Failed(why),
+                        }
+                    }
+                    Some(sf) if matches!(sf["state"].as_str(), Some("pending" | "running")) => LinkedCid::Waiting,
+                    Some(sf) => {
+                        let why = sf["error"]
+                            .as_str()
+                            .unwrap_or("the file upload didn't finish")
+                            .to_owned();
+                        LinkedCid::Failed(why)
+                    }
+                    None => LinkedCid::Failed("the linked file upload request wasn't found".to_owned()),
+                }
+            } else {
+                LinkedCid::Failed("this request has no file CID".to_owned())
+            };
+
+            match linked {
+                LinkedCid::Waiting => {
+                    let store = self.store();
+                    if let Some(request) = store.get_mut(&req_id) {
+                        let wait_msg = if registered_first {
+                            format!("Registered {name}{}; waiting for file upload to finish…", registry::NAME_SUFFIX)
+                        } else {
+                            format!("Waiting for file upload to finish before pointing {name}{}…", registry::NAME_SUFFIX)
+                        };
+                        if request["phase"] != "waiting_upload"
+                            || request["progress"].as_str() != Some(wait_msg.as_str())
+                        {
+                            request["job"] = Value::Null;
+                            request["phase"] = json!("waiting_upload");
+                            request["step"] = json!(step_num);
+                            request["progress"] = json!(wait_msg);
+                            changed = true;
+                        }
+                    }
+                }
+                LinkedCid::Failed(why) => {
+                    let store = self.store();
+                    if let Some(request) = store.get_mut(&req_id) {
+                        request["job"] = Value::Null;
+                        request["state"] = json!("failed");
+                        request["finished"] = json!(now);
+                        request["error"] = json!(if registered_first {
+                            format!("registered {name}{}, but the file upload didn't finish", registry::NAME_SUFFIX)
+                        } else {
+                            "the file upload didn't finish".to_owned()
+                        });
+                        request["problem"] = json!(why);
+                        changed = true;
+                    }
+                }
+                LinkedCid::Ready(cid, hex) => {
+                    let step_start = (|| -> Result<Value, String> {
+                        let setup = self.names_setup()?;
+                        let jobs = self.jobs()?;
+                        let job_id = jobs.prepare_chunk_concurrent(&name)?;
+                        let args = provider_chunk::set_cid_text_args(&name, &cid, clear_old_chunk);
+                        jobs.start(&setup, &job_id, &name, "point_name_set", args, None)
+                    })();
+                    let store = self.store();
+                    if let Some(request) = store.get_mut(&req_id) {
+                        match step_start {
+                            Ok(started) => {
+                                request["job"] = started["id"].clone();
+                                request["cid"] = json!(cid);
+                                request["address"] = json!(cid);
+                                if !hex.is_empty() {
+                                    request["hex"] = json!(hex);
+                                }
+                                request["phase"] = json!("set_text");
+                                request["step"] = json!(step_num);
+                                request["progress"] = json!(if registered_first {
+                                    format!("Step 2 of 2: Pointing {name}{} at your file…", registry::NAME_SUFFIX)
+                                } else {
+                                    format!("Pointing {name}{} at your file…", registry::NAME_SUFFIX)
+                                });
+                            }
+                            Err(why) => {
+                                request["state"] = json!("failed");
+                                request["finished"] = json!(now);
+                                request["error"] = json!(if registered_first {
+                                    "registered the name, but couldn't start pointing it at your file"
+                                } else {
+                                    "couldn't start pointing the name at your file"
+                                });
+                                request["problem"] = json!(why);
+                            }
+                        }
+                    }
+                    changed = true;
+                }
+            }
         }
         if changed {
             self.store().save();
@@ -11283,7 +11555,7 @@ impl Names {
         }
         let bare_account = registry::account_text(&chosen);
         self.no_background_job()?;
-        let mut outcome = json!({ "decided": now, "account": written });
+        let mut outcome = json!({ "decided": now, "started": now, "account": written });
 
         match kind.as_str() {
             provider_chunk::STORE_FILE => {
@@ -11301,10 +11573,10 @@ impl Names {
                 let setup = self.cli_setup()?;
                 setup.wallet_ready()?;
                 let jobs = self.jobs()?;
-                let job_id = jobs.prepare(cli::WALLET_JOB)?;
+                let job_id = jobs.prepare_chunk_concurrent(cli::CHUNK_JOB)?;
                 let state_path = jobs.scratch(&job_id, "chunk-state.json");
                 let args = provider_chunk::chunk_put_args(&bare_account, &info.mime, &state_path, &info.path);
-                let started = jobs.start(&setup, &job_id, cli::WALLET_JOB, "store_file", args, Some(state_path))?;
+                let started = jobs.start(&setup, &job_id, cli::CHUNK_JOB, "store_file", args, Some(state_path))?;
                 self.log_started(
                     &reply(Ok(started.clone())),
                     json!({
@@ -11319,53 +11591,120 @@ impl Names {
                 );
                 outcome["state"] = json!("running");
                 outcome["job"] = started["id"].clone();
+                outcome["sent"] = json!(0);
+                outcome["in_block"] = json!(0);
                 outcome["piece"] = json!(0);
                 outcome["total"] = json!(info.pieces);
-                outcome["progress"] = json!(format!("Storing piece 1 of {}…", info.pieces));
+                outcome["phase"] = json!("pieces");
+                outcome["progress"] = json!(provider_chunk::format_store_progress(0, 0, info.pieces, "pieces", 0));
             }
             provider_chunk::POINT_NAME => {
                 self.names_here()?;
                 let name = request["name"].as_str().ok_or("this request has no name")?.to_owned();
-                let hex = request["hex"].as_str().ok_or("this request has no file address")?.to_owned();
+                let mut cid = request["cid"]
+                    .as_str()
+                    .or_else(|| request["address"].as_str())
+                    .unwrap_or_default()
+                    .to_owned();
+                let mut hex = request["hex"].as_str().unwrap_or_default().to_owned();
+                let clear_old_chunk = request["clear_old_chunk"] == true;
+                let store_req = request["store_request"].as_str().map(str::to_owned);
+                if cid.is_empty() {
+                    if let Some(store_id) = store_req.as_deref() {
+                        let linked_state = self
+                            .store()
+                            .get(store_id)
+                            .map(|sf| {
+                                (
+                                    sf["state"].as_str().unwrap_or_default().to_owned(),
+                                    sf["cid"]
+                                        .as_str()
+                                        .or_else(|| sf["address"].as_str())
+                                        .unwrap_or_default()
+                                        .to_owned(),
+                                )
+                            });
+                        match linked_state.as_ref().map(|(s, a)| (s.as_str(), a.as_str())) {
+                            Some(("done", done_addr)) => {
+                                let (c, h) = provider_chunk::parse_chunk_address(done_addr)?;
+                                cid = c;
+                                hex = h;
+                            }
+                            Some(("pending" | "running", _)) => {}
+                            _ => {
+                                return Err("the linked file upload didn't finish; store the file again first".to_owned());
+                            }
+                        }
+                    } else {
+                        return Err("this request has no file CID".to_owned());
+                    }
+                }
                 let action = request["action"].as_str().unwrap_or(provider_chunk::ACTION_SET_TEXT);
                 let setup = self.names_setup()?;
                 setup.wallet_ready()?;
                 let jobs = self.jobs()?;
-                let job_id = jobs.prepare(&name)?;
-                let (started, phase, progress) = if action == provider_chunk::ACTION_REGISTER_AND_SET {
+                if action == provider_chunk::ACTION_REGISTER_AND_SET {
+                    let job_id = jobs.prepare_chunk_concurrent(&name)?;
                     let args = provider_chunk::register_public_args(&bare_account, &name);
                     let started = jobs.start(&setup, &job_id, &name, "point_name_register", args, None)?;
-                    (
-                        started,
-                        "register",
-                        format!("Step 1 of 2: Registering {name}{} (commit + ~5 min wait + reveal)…", registry::NAME_SUFFIX),
-                    )
-                } else {
-                    let args = provider_chunk::set_chunk_text_args(&name, &hex);
+                    self.log_started(
+                        &reply(Ok(started.clone())),
+                        json!({
+                            "kind": "point_name",
+                            "chain": "lez",
+                            "app": app,
+                            "from": written,
+                            "name": name,
+                            "address": cid,
+                            "action": action,
+                        }),
+                    );
+                    outcome["state"] = json!("running");
+                    outcome["job"] = started["id"].clone();
+                    outcome["phase"] = json!("register");
+                    outcome["step"] = json!(1);
+                    outcome["progress"] = json!(format!(
+                        "Step 1 of 2: Registering {name}{} (commit + ~5 min wait + reveal)…",
+                        registry::NAME_SUFFIX
+                    ));
+                } else if !cid.is_empty() {
+                    let job_id = jobs.prepare_chunk_concurrent(&name)?;
+                    let args = provider_chunk::set_cid_text_args(&name, &cid, clear_old_chunk);
                     let started = jobs.start(&setup, &job_id, &name, "point_name_set", args, None)?;
-                    (
-                        started,
-                        "set_text",
-                        format!("Pointing {name}{} at your file…", registry::NAME_SUFFIX),
-                    )
-                };
-                self.log_started(
-                    &reply(Ok(started.clone())),
-                    json!({
-                        "kind": "point_name",
-                        "chain": "lez",
-                        "app": app,
-                        "from": written,
-                        "name": name,
-                        "address": request["address"],
-                        "action": action,
-                    }),
-                );
-                outcome["state"] = json!("running");
-                outcome["job"] = started["id"].clone();
-                outcome["phase"] = json!(phase);
-                outcome["step"] = json!(1);
-                outcome["progress"] = json!(progress);
+                    self.log_started(
+                        &reply(Ok(started.clone())),
+                        json!({
+                            "kind": "point_name",
+                            "chain": "lez",
+                            "app": app,
+                            "from": written,
+                            "name": name,
+                            "address": cid,
+                            "action": action,
+                        }),
+                    );
+                    outcome["state"] = json!("running");
+                    outcome["job"] = started["id"].clone();
+                    outcome["cid"] = json!(cid);
+                    outcome["address"] = json!(cid);
+                    if !hex.is_empty() {
+                        outcome["hex"] = json!(hex);
+                    }
+                    outcome["phase"] = json!("set_text");
+                    outcome["step"] = json!(1);
+                    outcome["progress"] = json!(format!("Pointing {name}{} at your file…", registry::NAME_SUFFIX));
+                } else {
+                    // Wallet already holds the name, and the linked file is still uploading:
+                    // wait for `store_file` to finish, then `provider_refresh` launches `set_text`.
+                    outcome["state"] = json!("running");
+                    outcome["job"] = Value::Null;
+                    outcome["phase"] = json!("waiting_upload");
+                    outcome["step"] = json!(1);
+                    outcome["progress"] = json!(format!(
+                        "Waiting for file upload to finish before pointing {name}{}…",
+                        registry::NAME_SUFFIX
+                    ));
+                }
             }
             _ => return Err("this request can't be approved".to_owned()),
         }
@@ -16073,6 +16412,70 @@ mod tests {
         as_caller(logos_rust_sdk::LogosCaller::Module { name: "evil_ui".into(), instance: None });
         assert_eq!(parsed(&names.cli_install_bundled("x".into(), "y".into()))["success"], false);
         as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 0.19.10: when the configured tool is the wallet's own `bin/names-lez04` and its version is
+    /// older than the bundled one, `cli_install_bundled` backs up `<path>.<old version>-bak` and
+    /// replaces it; equal/newer bundled tools are kept; a custom path set by the person is never touched.
+    #[test]
+    fn the_shipped_lez04_tool_upgrades_older_wallet_installed_tool_with_backup_and_leaves_custom_path() {
+        use sha2::{Digest, Sha256};
+        use std::os::unix::fs::PermissionsExt;
+        let (mut names, dir) = with_fake_cli("bundled04-upgrade", "true");
+        let bin = dir.join("bin");
+        let shipped = dir.join("app").join("qml").join("bundled");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&shipped).unwrap();
+        names.bin_dir = Some(bin.clone());
+        names.net = Net::Lez04;
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+
+        let write_tool = |path: &std::path::Path, ver: &str| -> String {
+            let body = format!("#!/bin/sh\necho 'names {ver} (LEZ v0.4.1)'\n");
+            std::fs::write(path, body).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            Sha256::digest(std::fs::read(path).unwrap()).iter().map(|b| format!("{b:02x}")).collect()
+        };
+
+        // Older wallet-installed binary at bin/names-lez04 (0.19.0)
+        let ours = bin.join("names-lez04");
+        let _ = write_tool(&ours, "0.19.0");
+        names.cli = Some(ours.to_string_lossy().into_owned());
+
+        // Newer bundled binary (0.19.10) replaces it and keeps bin/names-lez04.0.19.0-bak
+        let bundled = shipped.join("names-lez04");
+        let sha_new = write_tool(&bundled, "0.19.10");
+        let upgraded = parsed(&names.cli_install_bundled(bundled.to_string_lossy().into_owned(), sha_new.clone()));
+        assert_eq!(upgraded["value"]["installed"], true, "{upgraded}");
+        assert_eq!(upgraded["value"]["upgraded"], true, "{upgraded}");
+        assert_eq!(upgraded["value"]["version"], "names 0.19.10 (LEZ v0.4.1)");
+        let bak = bin.join("names-lez04.0.19.0-bak");
+        assert!(bak.is_file(), "old binary must be backed up at {}", bak.display());
+        assert_eq!(cli::version(&bak).unwrap(), "names 0.19.0 (LEZ v0.4.1)");
+        assert_eq!(cli::version(&ours).unwrap(), "names 0.19.10 (LEZ v0.4.1)");
+
+        // Same version (0.19.10) is kept as-is
+        let same = parsed(&names.cli_install_bundled(bundled.to_string_lossy().into_owned(), sha_new));
+        assert_eq!(same["value"]["installed"], false, "{same}");
+        assert_eq!(same["value"]["kept"], ours.to_string_lossy().as_ref());
+
+        // Older bundled version (0.19.9) never downgrades
+        let sha_old = write_tool(&bundled, "0.19.9");
+        let older = parsed(&names.cli_install_bundled(bundled.to_string_lossy().into_owned(), sha_old));
+        assert_eq!(older["value"]["installed"], false, "{older}");
+        assert_eq!(cli::version(&ours).unwrap(), "names 0.19.10 (LEZ v0.4.1)");
+
+        // User-chosen custom path at 0.19.0 is NEVER replaced
+        let custom = dir.join("custom-names");
+        let _ = write_tool(&custom, "0.19.0");
+        names.cli = Some(custom.to_string_lossy().into_owned());
+        let sha_latest = write_tool(&bundled, "0.19.10");
+        let kept_custom = parsed(&names.cli_install_bundled(bundled.to_string_lossy().into_owned(), sha_latest));
+        assert_eq!(kept_custom["value"]["installed"], false, "{kept_custom}");
+        assert_eq!(kept_custom["value"]["kept"], custom.to_string_lossy().as_ref());
+        assert_eq!(cli::version(&custom).unwrap(), "names 0.19.0 (LEZ v0.4.1)");
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -22659,23 +23062,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// 0.19.9: `propose_store_file` inspects the file, creates an approval request, runs
-    /// `names chunk put --json` on approval, parses progress and returns `lezchunk:<64 hex>`.
+    /// 0.19.10: `propose_store_file` inspects the file, creates an approval request with piece/time
+    /// estimate, runs `names chunk put --json` on approval, parses in-flight/in-block progress,
+    /// and returns a `lez-chunk` CID.
     #[test]
     fn chunktech_store_file_proposes_approves_tracks_progress_and_returns_address() {
-        let hex64 = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
+        let hex64 = "582c077edf5fa6cef0ae8fcb53d6784d45f26560fff9a1d2003dfb6b802509e5";
+        let expected_cid = "zz3MgqSM51NLftJAXR78DJxXHjVKvugoDyb1fcqPqWemgNZVEAxNp";
         let (mut names, dir) = with_fake_cli("chunk-store", "exit 0");
         let setup = names.cli_setup().unwrap();
         let script = format!(
             "#!/bin/sh\n\
-             if [ \"$1\" = \"--version\" ]; then echo \"names 0.19.9 (LEZ v0.4.1)\"; exit 0; fi\n\
+             if [ \"$1\" = \"--version\" ]; then echo \"names 0.19.10 (LEZ v0.4.1)\"; exit 0; fi\n\
              case \"$*\" in\n\
              *\"chunk put\"*)\n\
                echo '{{\"event\":\"start\",\"total\":2}}'\n\
-               echo '{{\"event\":\"piece\",\"piece\":1,\"total\":2,\"tx\":\"1111\"}}'\n\
-               echo '{{\"event\":\"piece\",\"piece\":2,\"total\":2,\"tx\":\"2222\"}}'\n\
+               echo '{{\"event\":\"sent\",\"piece\":1,\"total\":2,\"sent\":1,\"in_block\":0,\"tx\":\"1111\"}}'\n\
+               echo '{{\"event\":\"sent\",\"piece\":2,\"total\":2,\"sent\":2,\"in_block\":0,\"tx\":\"2222\"}}'\n\
+               echo '{{\"event\":\"piece\",\"piece\":1,\"total\":2,\"sent\":2,\"in_block\":1,\"tx\":\"1111\"}}'\n\
+               echo '{{\"event\":\"piece\",\"piece\":2,\"total\":2,\"sent\":2,\"in_block\":2,\"tx\":\"2222\"}}'\n\
                echo '{{\"event\":\"manifest\",\"tx\":\"{hex64}\"}}'\n\
-               echo '{{\"event\":\"done\",\"address\":\"lezchunk:{hex64}\",\"total\":2,\"fee\":\"5600000\"}}'\n\
+               echo '{{\"event\":\"done\",\"cid\":\"{expected_cid}\",\"hash\":\"{hex64}\",\"address\":\"{expected_cid}\",\"manifest\":\"{hex64}\",\"total\":2,\"fee\":\"5600000\"}}'\n\
                exit 0 ;;\n\
              *) exit 0 ;;\n\
              esac\n"
@@ -22707,6 +23114,7 @@ mod tests {
         assert_eq!(view["state"], "pending");
         assert_eq!(view["filename"], "cat.png");
         assert_eq!(view["pieces"], 2);
+        assert_eq!(view["time_note"], "2 pieces, about 2 min");
         assert_eq!(view["mime"], "image/png");
         assert_eq!(view["fee_estimate"], "5600000");
         assert!(view.get("path").is_none(), "local path must not leak to app_view");
@@ -22717,6 +23125,7 @@ mod tests {
         let pending = parsed(&names.pending_requests())["value"].clone();
         let sheet = pending.as_array().unwrap().iter().find(|r| r["id"] == req_id.as_str()).cloned().expect("pending");
         assert_eq!(sheet["choices"][0]["account"], format!("Public/{PUBLIC}"));
+        assert_eq!(sheet["time_note"], "2 pieces, about 2 min");
         assert!(sheet.get("path").is_none(), "local path must not leak to pending_requests");
 
         // Approve
@@ -22736,22 +23145,35 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         assert_eq!(final_status["state"], "done", "{final_status}");
-        assert_eq!(final_status["address"], format!("lezchunk:{hex64}"));
+        assert_eq!(final_status["cid"], expected_cid);
+        assert_eq!(final_status["address"], expected_cid);
+        assert_eq!(final_status["hash"], hex64);
         assert_eq!(final_status["fee_spent"], "5600000");
-        assert_eq!(final_status["progress"], "Stored.");
+        assert!(
+            final_status["progress"].as_str().unwrap_or_default().starts_with("Stored in 2 pieces · "),
+            "{final_status}"
+        );
 
         as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// 0.19.9: `propose_point_name` builds a 2-step request for a free name (register + set-text),
-    /// refuses reserved 1-2 char names and invalid addresses, and runs step 1 then step 2 on approve.
+    /// 0.19.10: `propose_point_name` builds a 2-step request for a free name (register + set-text `cid`),
+    /// accepts CID, `lezchunk:<hex>`, or bare hex, refuses reserved names, and writes `cid = <CID>`.
     #[test]
-    fn chunktech_point_name_registers_free_name_then_sets_chunk_text() {
-        let hex64 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    fn chunktech_point_name_registers_free_name_then_sets_cid_text() {
+        let hex64 = "582c077edf5fa6cef0ae8fcb53d6784d45f26560fff9a1d2003dfb6b802509e5";
+        let expected_cid = "zz3MgqSM51NLftJAXR78DJxXHjVKvugoDyb1fcqPqWemgNZVEAxNp";
         let (mut names, dir) = with_fake_cli("chunk-point", "exit 0");
         let setup = names.cli_setup().unwrap();
-        let script = "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"names 0.19.9 (LEZ v0.4.1)\"; exit 0; fi\nexit 0\n";
+        let argv_log = dir.join("argv.log");
+        let script = format!(
+            "#!/bin/sh\n\
+             if [ \"$1\" = \"--version\" ]; then echo \"names 0.19.10 (LEZ v0.4.1)\"; exit 0; fi\n\
+             echo \"$*\" >> \"{}\"\n\
+             exit 0\n",
+            argv_log.display()
+        );
         std::fs::write(&setup.program, script).unwrap();
         std::fs::write(setup.wallet.join("names.json"), format!("{{\"public\":\"{PUBLIC}\",\"private\":\"{PRIVATE}\"}}")).unwrap();
         names.net = Net::Lez04;
@@ -22763,16 +23185,18 @@ mod tests {
         assert_eq!(bad_addr["success"], false, "{bad_addr}");
 
         // Reserved 2-char name refused
-        let locked = parsed(&names.propose_point_name("ab".into(), format!("lezchunk:{hex64}")));
+        let locked = parsed(&names.propose_point_name("ab".into(), expected_cid.to_owned()));
         assert_eq!(locked["success"], false, "{locked}");
         assert!(locked["error"].as_str().unwrap_or_default().contains("reserved"), "{locked}");
 
-        // Free name -> 2-step register_and_set
+        // Free name with legacy `lezchunk:<hex>` normalizes to CID -> 2-step register_and_set
         let proposed = parsed(&names.propose_point_name("mycat.lez".into(), format!("lezchunk:{hex64}")));
         assert_eq!(proposed["success"], true, "{proposed}");
         let view = &proposed["value"];
         assert_eq!(view["kind"], provider_chunk::POINT_NAME);
         assert_eq!(view["name"], "mycat");
+        assert_eq!(view["cid"], expected_cid);
+        assert_eq!(view["address"], expected_cid);
         assert_eq!(view["action"], provider_chunk::ACTION_REGISTER_AND_SET);
         assert_eq!(view["steps_total"], 2);
         let req_id = view["request"].as_str().unwrap().to_owned();
@@ -22784,7 +23208,7 @@ mod tests {
         assert_eq!(approved["value"]["state"], "running");
         assert_eq!(approved["value"]["step"], 1);
 
-        // Poll until both step 1 (register) and step 2 (set-text chunk) finish
+        // Poll until both step 1 (register) and step 2 (set-text cid <CID>) finish
         as_caller(app("chunktech"));
         let mut final_status = Value::Null;
         for _ in 0..200 {
@@ -22798,6 +23222,86 @@ mod tests {
         assert_eq!(final_status["state"], "done", "{final_status}");
         assert_eq!(final_status["step"], 2);
         assert_eq!(final_status["progress"], "Done: lns://mycat shows your file in the LNS Browser");
+        let calls = std::fs::read_to_string(&argv_log).unwrap_or_default();
+        assert!(calls.contains(&format!("set-text -- mycat cid {expected_cid}")), "CLI calls: {calls}");
+
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 0.19.10: `propose_point_name` with `pending:<store_id>` runs name registration in parallel
+    /// with `store_file`, then sets `cid = <CID>` once the upload finishes.
+    #[test]
+    fn chunktech_parallel_store_file_and_point_name_register_together_then_set_cid() {
+        let hex64 = "582c077edf5fa6cef0ae8fcb53d6784d45f26560fff9a1d2003dfb6b802509e5";
+        let expected_cid = "zz3MgqSM51NLftJAXR78DJxXHjVKvugoDyb1fcqPqWemgNZVEAxNp";
+        let (mut names, dir) = with_fake_cli("chunk-parallel", "exit 0");
+        let setup = names.cli_setup().unwrap();
+        let argv_log = dir.join("argv.log");
+        let script = format!(
+            "#!/bin/sh\n\
+             if [ \"$1\" = \"--version\" ]; then echo \"names 0.19.10 (LEZ v0.4.1)\"; exit 0; fi\n\
+             echo \"$*\" >> \"{}\"\n\
+             case \"$*\" in\n\
+             *\"chunk put\"*)\n\
+               sleep 0.2\n\
+               echo '{{\"event\":\"start\",\"total\":1}}'\n\
+               echo '{{\"event\":\"sent\",\"piece\":1,\"total\":1,\"sent\":1,\"in_block\":0,\"tx\":\"1111\"}}'\n\
+               echo '{{\"event\":\"piece\",\"piece\":1,\"total\":1,\"sent\":1,\"in_block\":1,\"tx\":\"1111\"}}'\n\
+               echo '{{\"event\":\"done\",\"cid\":\"{expected_cid}\",\"hash\":\"{hex64}\",\"total\":1,\"fee\":\"2800000\"}}'\n\
+               exit 0 ;;\n\
+             *\"register\"*)\n\
+               sleep 0.1\n\
+               exit 0 ;;\n\
+             *) exit 0 ;;\n\
+             esac\n",
+            argv_log.display()
+        );
+        std::fs::write(&setup.program, script).unwrap();
+        std::fs::write(setup.wallet.join("names.json"), format!("{{\"public\":\"{PUBLIC}\",\"private\":\"{PRIVATE}\"}}")).unwrap();
+        names.net = Net::Lez04;
+        names.sequencer = registry::stub_chain_at(1_800_000_000_000);
+
+        let sample = dir.join("pic.png");
+        std::fs::write(&sample, vec![7u8; 2_048]).unwrap();
+
+        as_caller(app("chunktech"));
+        let sf = parsed(&names.propose_store_file(sample.to_string_lossy().into_owned(), String::new()));
+        assert_eq!(sf["success"], true, "{sf}");
+        let sf_id = sf["value"]["request"].as_str().unwrap().to_owned();
+
+        let pn = parsed(&names.propose_point_name("parallelcat".into(), format!("pending:{sf_id}")));
+        assert_eq!(pn["success"], true, "{pn}");
+        assert_eq!(pn["value"]["store_request"], sf_id);
+        assert_eq!(pn["value"]["steps_total"], 2);
+        let pn_id = pn["value"]["request"].as_str().unwrap().to_owned();
+
+        // Approve BOTH back-to-back: `store_file` and `point_name` must both start concurrently!
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let a_sf = parsed(&names.approve_request(sf_id.clone(), format!("Public/{PUBLIC}")));
+        assert_eq!(a_sf["success"], true, "{a_sf}");
+        let a_pn = parsed(&names.approve_request(pn_id.clone(), format!("Public/{PUBLIC}")));
+        assert_eq!(a_pn["success"], true, "{a_pn}");
+        assert_eq!(a_pn["value"]["state"], "running");
+        assert_eq!(a_pn["value"]["phase"], "register");
+
+        // Poll until both complete
+        as_caller(app("chunktech"));
+        let mut final_pn = Value::Null;
+        for _ in 0..200 {
+            let _ = parsed(&names.request_status(sf_id.clone()));
+            let st = parsed(&names.request_status(pn_id.clone()))["value"].clone();
+            if st["state"] != "running" {
+                final_pn = st;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert_eq!(final_pn["state"], "done", "{final_pn}");
+        assert_eq!(final_pn["cid"], expected_cid);
+        assert_eq!(final_pn["step"], 2);
+        let calls = std::fs::read_to_string(&argv_log).unwrap_or_default();
+        assert!(calls.contains(&format!("set-text -- parallelcat cid {expected_cid}")), "CLI calls: {calls}");
 
         as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
         let _ = std::fs::remove_dir_all(dir);

@@ -2695,7 +2695,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   const logicSrc = readFileSync(new URL("./qml/logic.mjs", import.meta.url), "utf8");
   const meta = JSON.parse(readFileSync(new URL("./metadata.json", import.meta.url), "utf8"));
-  check("metadata.json version 0.19.9", [meta.version, meta.dependencies[0].version], ["0.19.9", ">=0.19.9"]);
+  check("metadata.json version 0.19.10", [meta.version, meta.dependencies[0].version], ["0.19.10", ">=0.19.10"]);
   check("Main.qml stops calling it payment address (lezpay:...)", [
     qml.includes("payment address (lezpay:"),
     qml.includes("Your payment address"),
@@ -2709,7 +2709,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   ], [false, false]);
 }
 
-// 0.19.9: ChunkTech approval sheets (`store_file` and `point_name`), progress lines, and activity.
+// 0.19.10: ChunkTech approval sheets (`store_file` and `point_name`), timed & concurrent progress, and bundled tool auto-upgrade.
 {
   const L = await import("./qml/logic.mjs");
   check("formatBytes", [
@@ -2720,6 +2720,14 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     L.formatBytes(1572864),
   ], ["0 B", "512 B", "1.5 KiB", "64 KiB", "1.50 MiB"]);
 
+  check("formatDuration & chunkSheetPiecesNote", [
+    L.formatDuration(0),
+    L.formatDuration(40),
+    L.formatDuration(125),
+    L.chunkSheetPiecesNote(1),
+    L.chunkSheetPiecesNote(16),
+  ], ["0:00", "0:40", "2:05", "1 piece, about 1 min", "16 pieces, about 16 min"]);
+
   const storeReq = {
     id: "r-chunk-1",
     kind: "store_file",
@@ -2727,6 +2735,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     filename: "cat.png",
     size: 1048576,
     pieces: 16,
+    time_note: "16 pieces, about 16 min",
     mime: "image/png",
     fee_note: "about 44,800,000 LEZ",
     account: "Public/G6P3usoP91WiTi8ZnvtMLfPgayK5z8wCtoXqC4uJmCHE",
@@ -2746,7 +2755,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     choices: storeReq.choices,
     steps: [
       { step: 1, title: "Register mycat.lez (1 year)", detail: "Registry price: 10,000,000 LEZ (1 year)", fee_note: "about 1,500,000 LEZ network fees" },
-      { step: 2, title: "Point mycat.lez at the file", detail: "Set text record chunk = lezchunk:01234567…abcdef", fee_note: "about 600,000 LEZ network fee" },
+      { step: 2, title: "Point mycat.lez at the file", detail: "Set text record cid = zz3MgqSM51…VEAxNp", fee_note: "about 600,000 LEZ network fee" },
     ],
   };
   check("chunkPointSteps formats both steps", L.chunkPointSteps(pointReq).map((s) => s.step + ":" + s.title), [
@@ -2755,15 +2764,16 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   ]);
   check("preTicked pre-ticks paying account for point_name", L.preTicked(pointReq, false), [pointReq.account]);
 
-  check("chunkProgressLine", [
-    L.chunkProgressLine({ kind: "store_file", state: "running", progress: "Piece 3 of 16 stored…" }),
-    L.chunkProgressLine({ kind: "store_file", state: "running", piece: 5, total: 16 }),
-    L.chunkProgressLine({ kind: "store_file", state: "done" }),
-    L.chunkProgressLine({ kind: "point_name", state: "done", name: "mycat" }),
+  const t0 = 1792000000000;
+  check("chunkProgressLine timed & concurrent", [
+    L.chunkProgressLine({ kind: "store_file", state: "running", total: 2, sent: 0, in_block: 0, started: t0 }, t0 + 10000),
+    L.chunkProgressLine({ kind: "store_file", state: "running", total: 2, sent: 2, in_block: 1, started: t0 }, t0 + 40000),
+    L.chunkProgressLine({ kind: "store_file", state: "done", total: 2, started: t0, finished: t0 + 75000 }, t0 + 80000),
+    L.chunkProgressLine({ kind: "point_name", state: "done", name: "mycat" }, t0),
   ], [
-    "Piece 3 of 16 stored…",
-    "Piece 5 of 16 stored…",
-    "Stored.",
+    "Piece 1 of 2 · 0:10 so far · about 2:00 left",
+    "2 of 2 sent · 1 in a block · 0:40 so far · about 0:40 left",
+    "Stored in 2 pieces · 1:15",
     "Done: lns://mycat shows your file in the LNS Browser",
   ]);
 
@@ -2772,15 +2782,19 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   check("activityLine point_name", L.activityLine({ kind: "point_name", chain: "lez", name: "mycat", action: "register_and_set", app: "chunktech", state: "done", at: now }, now).title, "Pointed mycat at a file");
 
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
-  check("Main.qml 0.19.9 ChunkTech approval sheets and progress", [
+  check("Main.qml 0.19.10 ChunkTech approval sheets, progress, and bundled tool upgrade", [
     qml.includes('sheetBody.kind === "store_file"'),
     qml.includes('sheetBody.kind === "point_name"'),
     qml.includes('"Approve and store"'),
     qml.includes('"Register and point"'),
     qml.includes("Logic.chunkPointSteps("),
     qml.includes("Logic.chunkProgressLine("),
+    qml.includes("Logic.chunkSheetPiecesNote("),
     qml.includes("chunkProgressTimer"),
-  ], [true, true, true, true, true, true, true]);
+    qml.includes('readonly property string neededModule: "0.19.10"'),
+    qml.includes('readonly property string appVersion: "0.19.10"'),
+    !qml.includes("!value.cli && cliPath === \"\" && !toolAutoTried"),
+  ], [true, true, true, true, true, true, true, true, true, true, true]);
 }
 
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");

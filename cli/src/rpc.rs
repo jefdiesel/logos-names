@@ -197,6 +197,9 @@ pub struct Rpc {
     retry_after: RetryAfter,
     paced: bool,
     backoff: Backoff,
+    /// Optional local nonce override for one account (used by concurrent `names chunk put`
+    /// batches so `WalletCore::send_pub_tx` signs consecutive nonces without waiting for blocks).
+    nonce_override: Arc<Mutex<Option<(AccountId, Nonce)>>>,
 }
 
 impl Rpc {
@@ -214,7 +217,24 @@ impl Rpc {
             .set_http_middleware(tower::ServiceBuilder::new().layer(NoteRetryAfterLayer(retry_after.clone())))
             .build(url)
             .context("Failed to create sequencer client")?;
-        Ok(Self { inner, retry_after, paced: paced(url), backoff: Backoff::DEFAULT })
+        Ok(Self {
+            inner,
+            retry_after,
+            paced: paced(url),
+            backoff: Backoff::DEFAULT,
+            nonce_override: Arc::new(Mutex::new(None)),
+        })
+    }
+
+    /// Sets or clears a local nonce override returned by `WalletSequencerClient::get_accounts_nonces`
+    /// when queried for `account` alone.
+    pub fn set_nonce_override(&self, value: Option<(AccountId, Nonce)>) {
+        *self.nonce_override.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = value;
+    }
+
+    /// Returns the currently active local nonce override, if any.
+    pub fn nonce_override(&self) -> Option<(AccountId, Nonce)> {
+        *self.nonce_override.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// The client for the wallet whose config is at `config_path`, with `overrides` applied:
@@ -355,6 +375,11 @@ impl wallet::WalletSequencerClient for Rpc {
     }
 
     async fn get_accounts_nonces(&self, account_ids: Vec<AccountId>) -> Result<Vec<Nonce>, Self::Error> {
+        if let Some((account, nonce)) = self.nonce_override() {
+            if account_ids.len() == 1 && account_ids[0] == account {
+                return Ok(vec![nonce]);
+            }
+        }
         RpcClient::get_accounts_nonces(self, account_ids).await
     }
 
@@ -610,5 +635,22 @@ mod tests {
         assert!(!paced("http://[::1]:3040"));
         assert!(paced("https://lez.nameswallet.app/"));
         assert!(paced("https://127.0.0.1.example.com/"));
+    }
+
+    #[tokio::test]
+    async fn nonce_override_answers_locally_for_its_account() {
+        use wallet::WalletSequencerClient as _;
+        // Unreachable port: if get_accounts_nonces hit the network it would fail.
+        let rpc = Rpc::new("http://127.0.0.1:9", None).unwrap();
+        let cloned = rpc.clone();
+        let account = AccountId::new([0x42; 32]);
+        rpc.set_nonce_override(Some((account, Nonce(7))));
+        let got = cloned.get_accounts_nonces(vec![account]).await.unwrap();
+        assert_eq!(got, vec![Nonce(7)]);
+        rpc.set_nonce_override(Some((account, Nonce(8))));
+        let got = cloned.get_accounts_nonces(vec![account]).await.unwrap();
+        assert_eq!(got, vec![Nonce(8)]);
+        rpc.set_nonce_override(None);
+        assert_eq!(cloned.nonce_override(), None);
     }
 }

@@ -3005,6 +3005,9 @@ pub struct Jobs {
     pub dir: PathBuf,
 }
 
+/// Job name for concurrent `lez-chunk` file uploads (cannot collide with any LNS name).
+pub const CHUNK_JOB: &str = "-chunk";
+
 impl Jobs {
     fn path(&self, id: &str, extension: &str) -> PathBuf {
         self.dir.join(format!("{id}.{extension}"))
@@ -3022,19 +3025,47 @@ impl Jobs {
     /// Checks that no job runs for `name`, clears out old jobs, and returns a
     /// fresh job id, with the directory made.
     pub fn prepare(&self, name: &str) -> Result<String, String> {
+        self.prepare_with(name, false)
+    }
+
+    /// Like [`Self::prepare`], but allows a `store_file` upload (`CHUNK_JOB`, which never
+    /// writes wallet storage) to run concurrently with a `point_name` registration/update.
+    pub fn prepare_chunk_concurrent(&self, name: &str) -> Result<String, String> {
+        self.prepare_with(name, true)
+    }
+
+    fn prepare_with(&self, name: &str, allow_chunk_parallel: bool) -> Result<String, String> {
         private_dir(&self.dir).map_err(|error| format!("cannot make {}: {error}", self.dir.display()))?;
         if let Some(running) = self.running_for(name) {
             return Err(match name {
                 INSTALL_JOB => format!("the names program is still being installed (job {running}); wait for it to finish"),
                 WALLET_JOB => format!("your wallet is still busy with something else (job {running}); wait for it to finish"),
+                CHUNK_JOB => format!("a file upload is already running (job {running}); wait for it to finish"),
                 _ => format!("a change to {name}{} is still being saved (job {running}); wait for it to finish", registry::NAME_SUFFIX),
             });
         }
         // Every other job runs the CLI on the one wallet, and each saves the wallet when it
         // ends from the copy it read at the start: two at once would undo one another's
         // changes (a new account, a spent private note). So one wallet job at a time (A-1).
+        // Exception: `store_file` (`CHUNK_JOB`) never writes wallet storage, so it may run
+        // alongside a `point_name` registration/set-text job when `allow_chunk_parallel` is true.
         if name != INSTALL_JOB {
-            if let Some(job) = self.running().into_iter().find(|job| job["name"] != INSTALL_JOB) {
+            if let Some(job) = self.running().into_iter().find(|job| {
+                if job["name"] == INSTALL_JOB {
+                    return false;
+                }
+                if allow_chunk_parallel {
+                    if name == CHUNK_JOB
+                        && matches!(job["kind"].as_str(), Some("point_name_register" | "point_name_set"))
+                    {
+                        return false;
+                    }
+                    if name != CHUNK_JOB && job["name"] == CHUNK_JOB {
+                        return false;
+                    }
+                }
+                true
+            }) {
                 return Err(format!(
                     "your wallet is busy with \"{}\" (job {}); wait for it to finish",
                     job["kind"].as_str().unwrap_or("a change"),

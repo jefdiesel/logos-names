@@ -51,6 +51,19 @@ pub const NODE_DOMAIN: &[u8] = b"lez-chunk/node/v1";
 /// Current LEZ storage gas floor (LEZ base units per transaction byte).
 pub const STORAGE_FEE_FLOOR_PER_BYTE: u128 = 8;
 
+/// CID version for `lez-chunk` manifest addresses (CIDv1).
+pub const CID_VERSION: u64 = 1;
+
+/// Multicodec for a `lez-chunk` manifest (private-use range `0x300000..=0x3fffff`).
+pub const LEZ_CHUNK_CODEC: u64 = 0x300c01;
+
+/// Multihash code for SHA2-256 (`0x12`).
+pub const SHA2_256_CODE: u64 = 0x12;
+
+/// Binary CIDv1 prefix before the 32-byte manifest transaction hash:
+/// `uvarint(1) ‖ uvarint(0x300c01) ‖ uvarint(0x12) ‖ uvarint(32)`.
+pub const CID_PREFIX: [u8; 7] = [0x01, 0x81, 0x98, 0xc0, 0x01, 0x12, 0x20];
+
 /// On-chain instruction payload (Borsh-serialized as the root message of a LEZ public tx).
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub enum Instruction {
@@ -489,6 +502,140 @@ fn hex_nibble(b: u8) -> Result<u8, String> {
         b'A'..=b'F' => Ok(b - b'A' + 10),
         _ => Err(format!("invalid hex character {:?}", b as char)),
     }
+}
+
+// --- lez-chunk CID (CIDv1, multicodec 0x300c01, sha2-256, base58btc) ------------------------
+
+const B58_ALPHABET: &[u8; 58] = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+
+fn b58_value(b: u8) -> Result<u8, String> {
+    match b {
+        b'1'..=b'9' => Ok(b - b'1'),
+        b'A'..=b'H' => Ok(b - b'A' + 9),
+        b'J'..=b'N' => Ok(b - b'J' + 17),
+        b'P'..=b'Z' => Ok(b - b'P' + 22),
+        b'a'..=b'k' => Ok(b - b'a' + 33),
+        b'm'..=b'z' => Ok(b - b'm' + 44),
+        _ => Err(format!("invalid base58btc character {:?}", b as char)),
+    }
+}
+
+fn base58_encode(bytes: &[u8]) -> String {
+    let zeros = bytes.iter().take_while(|&&b| b == 0).count();
+    let mut digits: Vec<u8> = Vec::new();
+    for &b in bytes {
+        let mut carry = u32::from(b);
+        for d in &mut digits {
+            carry += u32::from(*d) << 8;
+            *d = (carry % 58) as u8;
+            carry /= 58;
+        }
+        while carry > 0 {
+            digits.push((carry % 58) as u8);
+            carry /= 58;
+        }
+    }
+    let mut out = String::with_capacity(zeros + digits.len());
+    for _ in 0..zeros {
+        out.push('1');
+    }
+    for &d in digits.iter().rev() {
+        out.push(B58_ALPHABET[usize::from(d)] as char);
+    }
+    out
+}
+
+fn base58_decode(s: &str) -> Result<Vec<u8>, String> {
+    if s.is_empty() {
+        return Err("empty base58btc payload".into());
+    }
+    let zeros = s.bytes().take_while(|&b| b == b'1').count();
+    let mut bytes: Vec<u8> = Vec::new();
+    for ch in s.bytes() {
+        let val = b58_value(ch)?;
+        let mut carry = u32::from(val);
+        for b in &mut bytes {
+            carry += u32::from(*b) * 58;
+            *b = (carry & 0xff) as u8;
+            carry >>= 8;
+        }
+        while carry > 0 {
+            bytes.push((carry & 0xff) as u8);
+            carry >>= 8;
+        }
+    }
+    let mut out = Vec::with_capacity(zeros + bytes.len());
+    out.resize(zeros, 0);
+    out.extend(bytes.iter().rev());
+    Ok(out)
+}
+
+fn uvarint_decode(bytes: &[u8], offset: usize) -> Result<(u64, usize), String> {
+    let mut value: u64 = 0;
+    let mut shift: u32 = 0;
+    let mut pos = offset;
+    while pos < bytes.len() {
+        let b = bytes[pos];
+        pos += 1;
+        if shift >= 63 {
+            return Err("uvarint overflow".into());
+        }
+        // Reject non-minimal trailing zero byte.
+        if shift > 0 && b == 0 {
+            return Err("non-minimal uvarint".into());
+        }
+        value |= u64::from(b & 0x7f) << shift;
+        if (b & 0x80) == 0 {
+            return Ok((value, pos));
+        }
+        shift += 7;
+    }
+    Err("truncated uvarint".into())
+}
+
+/// Encodes a 32-byte manifest transaction hash as a `lez-chunk` CID:
+/// CIDv1, multicodec `0x300c01`, multihash sha2-256 (`0x12`, 32 bytes), multibase base58btc (`z`).
+#[must_use]
+pub fn encode_cid(manifest_tx_hash: &[u8; 32]) -> String {
+    let mut raw = [0u8; 39];
+    raw[..CID_PREFIX.len()].copy_from_slice(&CID_PREFIX);
+    raw[CID_PREFIX.len()..].copy_from_slice(manifest_tx_hash);
+    format!("z{}", base58_encode(&raw))
+}
+
+/// Decodes a `lez-chunk` CID (`z...`, CIDv1, multicodec `0x300c01`, sha2-256) into its
+/// 32-byte manifest transaction hash.
+pub fn decode_cid(cid: &str) -> Result<[u8; 32], String> {
+    let trimmed = cid.trim();
+    let Some(body) = trimmed.strip_prefix('z') else {
+        return Err("expected a base58btc CID starting with 'z'".into());
+    };
+    let raw = base58_decode(body)?;
+    let (version, pos) = uvarint_decode(&raw, 0)?;
+    if version != CID_VERSION {
+        return Err(format!("expected CIDv1, got version {version}"));
+    }
+    let (codec, pos) = uvarint_decode(&raw, pos)?;
+    if codec != LEZ_CHUNK_CODEC {
+        return Err(format!("expected lez-chunk multicodec 0x{LEZ_CHUNK_CODEC:x}, got 0x{codec:x}"));
+    }
+    let (hash_code, pos) = uvarint_decode(&raw, pos)?;
+    if hash_code != SHA2_256_CODE {
+        return Err(format!("expected sha2-256 multihash (0x12), got 0x{hash_code:x}"));
+    }
+    let (hash_len, pos) = uvarint_decode(&raw, pos)?;
+    if hash_len != 32 {
+        return Err(format!("expected 32-byte sha2-256 digest, got {hash_len}"));
+    }
+    if raw.len().saturating_sub(pos) != 32 {
+        return Err(format!(
+            "expected 32 digest bytes in CID, got {}",
+            raw.len().saturating_sub(pos)
+        ));
+    }
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&raw[pos..pos + 32]);
+    Ok(out)
 }
 
 /// Generates deterministic test bytes of length `size`: `byte[i] = (i % 251) as u8`.
@@ -1157,5 +1304,58 @@ mod tests {
             relayed.from = Some(Actor::new(ALICE, AccountId::new([9; 32])));
             assert_handle_and_raw_agree(&relayed, false, &format!("relayed {label}"));
         }
+    }
+
+    #[test]
+    fn cid_matches_pinned_test_vector() {
+        let hash = hex_decode_32("582c077edf5fa6cef0ae8fcb53d6784d45f26560fff9a1d2003dfb6b802509e5").unwrap();
+        let expected_cid = "zz3MgqSM51NLftJAXR78DJxXHjVKvugoDyb1fcqPqWemgNZVEAxNp";
+        assert_eq!(encode_cid(&hash), expected_cid);
+        assert_eq!(decode_cid(expected_cid).unwrap(), hash);
+        assert_eq!(decode_cid(&format!("  {expected_cid}\n")).unwrap(), hash);
+    }
+
+    #[test]
+    fn cid_round_trips_edge_hashes() {
+        for hash in [[0u8; 32], [0xffu8; 32], sha256(b"lez-chunk-cid-roundtrip")] {
+            let cid = encode_cid(&hash);
+            assert!(cid.starts_with('z'), "{cid}");
+            assert_eq!(decode_cid(&cid).unwrap(), hash);
+        }
+    }
+
+    #[test]
+    fn cid_rejects_malformed_and_wrong_codec() {
+        assert!(decode_cid("").is_err());
+        assert!(decode_cid("z").is_err());
+        // Not base58btc multibase ('b' is base32)
+        assert!(decode_cid("bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi").is_err());
+        // Invalid base58 character ('0', 'O', 'I', 'l')
+        assert!(decode_cid("z0OIl").is_err());
+        // Wrong CID version (0 instead of 1)
+        let mut wrong_ver = [0u8; 39];
+        wrong_ver[..7].copy_from_slice(&CID_PREFIX);
+        wrong_ver[0] = 0x02;
+        assert!(decode_cid(&format!("z{}", base58_encode(&wrong_ver))).unwrap_err().contains("CIDv1"));
+        // Wrong multicodec (raw 0x55 instead of 0x300c01)
+        let mut wrong_codec = Vec::new();
+        wrong_codec.extend_from_slice(&[0x01, 0x55, 0x12, 0x20]);
+        wrong_codec.extend_from_slice(&[7u8; 32]);
+        assert!(decode_cid(&format!("z{}", base58_encode(&wrong_codec))).unwrap_err().contains("multicodec"));
+        // Wrong multihash code (0x11 instead of 0x12)
+        let mut wrong_mh = [0u8; 39];
+        wrong_mh[..7].copy_from_slice(&CID_PREFIX);
+        wrong_mh[5] = 0x11;
+        assert!(decode_cid(&format!("z{}", base58_encode(&wrong_mh))).unwrap_err().contains("sha2-256"));
+        // Truncated digest (31 bytes instead of 32)
+        let mut short = Vec::new();
+        short.extend_from_slice(&CID_PREFIX);
+        short.extend_from_slice(&[1u8; 31]);
+        assert!(decode_cid(&format!("z{}", base58_encode(&short))).unwrap_err().contains("32 digest bytes"));
+        // Trailing garbage byte
+        let mut long = Vec::new();
+        long.extend_from_slice(&CID_PREFIX);
+        long.extend_from_slice(&[1u8; 33]);
+        assert!(decode_cid(&format!("z{}", base58_encode(&long))).unwrap_err().contains("32 digest bytes"));
     }
 }
