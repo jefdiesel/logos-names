@@ -2651,9 +2651,9 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   ], [true, true, true, true, false]);
 
   // Version 0.19.9 in Main.qml and metadata.json.
-  check("Main.qml version 0.19.10", [
-    qml.includes('readonly property string neededModule: "0.19.10"'),
-    qml.includes('readonly property string appVersion: "0.19.10"'),
+  check("Main.qml version 0.19.11", [
+    qml.includes('readonly property string neededModule: "0.19.11"'),
+    qml.includes('readonly property string appVersion: "0.19.11"'),
   ], [true, true]);
 }
 
