@@ -83,6 +83,8 @@ Item {
     property string bridgeHash: ""         // the deposit last sent, "" if its hash wasn't readable
     property bool bridgeSent: false        // a deposit was sent from this screen
     property var bridgeSentLines: []       // what the CLI printed for it
+    property string bridgeAmountText: ""   // amount typed on the Bridge tab or full Bridge screen
+    property bool bridgeDepositing: false  // true while Deposit (send=true) is running
     property string registerTaken: ""      // the name last checked there that someone holds
     property var cliBalance: undefined   // the names CLI's private account {account, balance}; undefined while asking, null if none // the public-account way to register is shown
     property bool entriesOpen: false     // the Entries part of a name's settings is shown
@@ -4547,7 +4549,7 @@ Item {
         sendKind = asset.kind
         sendDefinition = asset.definition || ""
         sendTitle = asset.title
-        sendFromPrivate = asset.kind === "chain" ? false : asset.fromPrivate
+        sendFromPrivate = asset.kind === "chain" || namesNet === "0.4" ? false : asset.fromPrivate
         if (asset.kind === "chain" && asset.key)
             chainFrom = asset.key
         sendTitle = asset.kind === "chain" ? "Logos Blockchain" : asset.kind === "lez" ? "LEZ" : asset.title
@@ -4569,8 +4571,9 @@ Item {
 
     /// Send's first LEZ row: for a name's Pay button.
     function payTo(name) {
-        var rows = walletRows.filter(function(row) { return row.id === "lez-private" })
-        openSend(rows.length > 0 ? rows[0] : { kind: "lez", title: "LEZ", definition: "", fromPrivate: true }, name)
+        var wantId = namesNet === "0.4" ? "lez-public" : "lez-private"
+        var rows = walletRows.filter(function(row) { return row.id === wantId })
+        openSend(rows.length > 0 ? rows[0] : { kind: "lez", title: "LEZ", definition: "", fromPrivate: namesNet !== "0.4" }, name)
     }
 
     function openReceive(asset) {
@@ -4679,7 +4682,7 @@ Item {
             return
         }
         if (sendKind === "token") {
-            tokenFromPrivate = sendFromPrivate || sendToName()
+            tokenFromPrivate = !sendUsesPublic()
             tokenSend()
             return
         }
@@ -4716,7 +4719,7 @@ Item {
     function sendFee() {
         if (sendKind === "chain")
             return Logic.chainFeeLine(chainPlan)
-        var estimate = Logic.feeEstimate(feeQuote, sendKind === "token" ? (sendFromPrivate || sendToName()) : !sendUsesPublic())
+        var estimate = Logic.feeEstimate(feeQuote, !sendUsesPublic())
         return estimate === "" ? "" : estimate
     }
 
@@ -4799,12 +4802,18 @@ Item {
     /// The CLI's default public account, which bridging credits: {account, balance}, or null.
     readonly property var cliPublic: cliBalance !== undefined && cliBalance !== null && cliBalance["public"] ? cliBalance["public"] : null
 
-    /// Opens the "Get tokens" screen.
+    /// Opens the "Bridge from Logos" / "Get tokens" screen.
     function openGetTokens(fromKey) {
         go("wallet")
-        walletView = "bridge"
+        if (walletNet === "0.4" && !ethBridgeHere) {
+            walletView = "home"
+            walletTab = "bridge"
+        } else {
+            walletView = "bridge"
+        }
         loadChain()
         loadAccounts()
+        loadActivity()
         bridgePlan = null
         bridgePlanFor = ""
         bridgeConfirm = false
@@ -4813,6 +4822,7 @@ Item {
         bridgeSplitTries = 0
         bridgeSent = false
         bridgeHash = ""
+        bridgeDepositing = false
         // The key it was opened from, else the one used last, else the node's first.
         bridgeFromKey = fromKey ? fromKey : bridgeKey !== "" ? bridgeKey : chainUsable !== null && chainUsable.length > 0 ? chainUsable[0].key : ""
         bridgeFromLez = ""
@@ -4823,11 +4833,14 @@ Item {
         bridgeOtherNode = bridgeNode !== ""
         bridgeNodeField.text = bridgeNode
         loadCliBalance()
+        if (walletNet === "0.4" && !ethBridgeHere)
+            bridgeTabAmountField.forceActiveFocus()
     }
 
     /// The Bridge screen opened from a LEZ account: LEZ to the Logos Blockchain.
     function openBridgeFromLez(account) {
         openGetTokens("")
+        walletView = "bridge"
         bridgeFromLez = account
     }
 
@@ -4914,13 +4927,13 @@ Item {
     }
 
     function bridgeAsked() {
-        return [Logic.amountDigits(bridgeAmountField.text, Logic.CHAIN_AMOUNT_MAX), bridgeFrom, bridgeNodeField.text.trim(), bridgeToPrivate ? "" : bridgeTo]
+        return [Logic.amountDigits(bridgeAmountText, Logic.CHAIN_AMOUNT_MAX), bridgeFrom, bridgeNodeField.text.trim(), bridgeToPrivate ? "" : bridgeTo]
     }
 
     /// Checks the fields before the module sees them; "" if they look right.
     function bridgeInputProblem(asked) {
         if (asked[0] === "")
-            return Logic.amountProblem(bridgeAmountField.text, Logic.CHAIN_AMOUNT_MAX)
+            return Logic.amountProblem(bridgeAmountText, Logic.CHAIN_AMOUNT_MAX)
         if (bridgeSplitHash !== "")
             return "Wait for the note to be made first."
         if (!/^[0-9a-f]{64}$/.test(asked[1]))
@@ -4930,7 +4943,7 @@ Item {
         return ""
     }
 
-    /// Runs `names bridge`: the plan, or with `send` the deposit itself.
+    /// Runs `chain_bridge`: the plan, or with `send` the deposit itself.
     function bridgeRun(send) {
         var asked = bridgeAsked()
         var problem = bridgeInputProblem(asked)
@@ -4944,6 +4957,7 @@ Item {
             return
         }
         bridgeBusy = true
+        bridgeDepositing = !!send
         if (!send) {
             bridgePlan = null
             bridgeHash = ""
@@ -4953,6 +4967,7 @@ Item {
         askLater("chain_bridge", [asked[1], asked[3], asked[0], send], function(value) {
             busyDone("bridgePlan")
             bridgeBusy = false
+            bridgeDepositing = false
             bridgeConfirm = false
             bridgeKey = asked[1]
             bridgeNode = asked[2] === defaultBridgeNode ? "" : asked[2].replace(/\/$/, "")
@@ -4962,7 +4977,11 @@ Item {
                 bridgeHash = value && value.hash ? value.hash : ""
                 bridgeSent = true
                 bridgeSentLines = value && value.lines ? value.lines : []
+                bridgeAmountText = ""
                 bridgeAmountField.text = ""
+                bridgeTabAmountField.text = ""
+                loadActivity()
+                loadChain()
             } else {
                 bridgePlan = value
                 bridgePlanFor = asked.join("|")
@@ -4976,6 +4995,7 @@ Item {
                 return
             busyDone("bridgePlan")
             bridgeBusy = false
+            bridgeDepositing = false
             bridgeConfirm = false
             bridgeError = sentence(message)
         }, 150000)
@@ -4995,10 +5015,13 @@ Item {
         var asked = bridgeAsked()
         bridgeError = ""
         bridgeBusy = true
+        bridgeDepositing = false
         askLater("chain_split", [asked[1], asked[0], true], function(value) {
             bridgeBusy = false
             bridgeSplitTries = 0
             bridgeSplitHash = value && value.hash ? value.hash : ""
+            loadActivity()
+            loadChain()
             if (bridgeSplitHash === "")
                 bridgeRun(false)
         }, function(message) {
@@ -10557,7 +10580,7 @@ Item {
         property bool small: false
         // The account whose page shows the row, if any: its own direction and amount.
         property string account: ""
-        readonly property var line: Logic.activityLine(act.entry, Math.max(root.clockTick, Date.now()), act.account, root.appShown)
+        readonly property var line: Logic.activityLine(act.entry, Math.max(root.clockTick, Date.now()), act.account, root.appShown, false, root.finalityHours)
         Layout.fillWidth: true
         Layout.leftMargin: act.small ? 0 : root.px(6)
         Layout.rightMargin: act.small ? 0 : root.px(6)
@@ -13624,7 +13647,7 @@ Item {
                         Layout.fillWidth: true
                         spacing: 8
                         Tab { label: "Assets"; current: root.walletTab === "assets"; onPressed: root.walletTab = "assets" }
-                        Tab { label: "Bridge"; current: root.walletTab === "bridge"; onPressed: { root.walletTab = "bridge"; root.loadChain() } }
+                        Tab { label: "Bridge"; current: root.walletTab === "bridge"; onPressed: { root.walletTab = "bridge"; root.loadChain(); root.loadAccounts(); root.loadActivity(); root.loadCliBalance() } }
                         Tab { label: "Watch"; current: root.walletTab === "watch"; onPressed: root.walletTab = "watch" }
                         Tab { label: "Accounts"; current: root.walletTab === "accounts"; onPressed: root.walletTab = "accounts" }
                     }
@@ -13633,27 +13656,168 @@ Item {
                         visible: root.walletNet === "0.4"
                         Layout.fillWidth: true
                         // ── Bridge tab header & actions ──
-                        // ── Bridge from Logos (the LEZ testnet): the node's keys, then the Get LEZ screen ──
+                        // ── Bridge from Logos (LEZ v0.4.1): node keys, amount, Show the plan, Deposit, and tracked arrivals ──
                         ColumnLayout {
                             visible: root.walletTab === "bridge" && !root.ethBridgeHere
                             Layout.fillWidth: true
                             spacing: 10
-                            Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: "Bridge from Logos"; color: root.ink; font.family: root.sans; font.pixelSize: root.px(20); font.weight: Font.DemiBold }
-                            Hint { font.pixelSize: root.px(15); text: "Moves LEZ from your Logos Blockchain node's keys into your public account here. One way for now; it arrives once the Logos block is final." }
-                            Hint { visible: root.chainAccounts === null; font.pixelSize: root.px(14); text: "Reading your node's keys…" }
-                            Hint { visible: Array.isArray(root.chainAccounts) && root.chainAccounts.length === 0; font.pixelSize: root.px(14); text: "Your Logos Blockchain node has no keys with LEZ (is the node running in Basecamp?)." }
-                            Repeater {
-                                model: Array.isArray(root.chainAccounts) ? root.chainAccounts : []
-                                RowLayout {
-                                    required property var modelData
-                                    Layout.fillWidth: true
-                                    spacing: 10
-                                    Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: "Key " + root.shorten(String(modelData.key || "")); color: root.ink; font.family: root.mono; font.pixelSize: root.px(15); elide: Text.ElideRight }
-                                    Text { textFormat: Text.PlainText; text: root.walletHidden ? "•••" : root.grouped(String(modelData.balance || "0")) + " LEZ"; color: root.ink; font.family: root.sans; font.pixelSize: root.px(15) }
-                                    Link { text: "Bridge from this key"; font.pixelSize: root.px(14); onPressed: root.openGetTokens(String(modelData.key || "")) }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 10
+                                Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: "Bridge from Logos"; color: root.ink; font.family: root.sans; font.pixelSize: root.px(20); font.weight: Font.DemiBold }
+                                Link {
+                                    text: root.chainReading ? "Refreshing…" : "Refresh"
+                                    font.pixelSize: root.px(14)
+                                    onPressed: { root.loadChain(); root.loadAccounts(); root.loadActivity(); root.loadCliBalance() }
                                 }
                             }
-                            Action { label: "Get LEZ"; strong: true; onPressed: root.openGetTokens() }
+                            Hint { font.pixelSize: root.px(15); text: "Moves LEZ from your Logos Blockchain node's keys into your public account here. One way for now; LEZ credits it once the Logos block is final (about " + root.finalityHours + " h)." }
+                            StatusLine {
+                                visible: root.chainReading && root.chainAccounts === null
+                                kind: "working"
+                                text: "Reading your Logos Blockchain node's keys…"
+                            }
+                            StatusLine {
+                                visible: !root.chainReading && root.chainError !== ""
+                                kind: "problem"
+                                text: root.chainError
+                            }
+                            Hint {
+                                visible: !root.chainReading && root.chainError === "" && Array.isArray(root.chainAccounts) && root.chainAccounts.length === 0
+                                font.pixelSize: root.px(14)
+                                text: "Your Logos Blockchain node has no keys with LEZ (is the node running in Basecamp?)."
+                            }
+                            Part { visible: Array.isArray(root.chainUsable) && root.chainUsable.length > 0; Layout.topMargin: 2; text: "From your Logos Blockchain node" }
+                            ColumnLayout {
+                                visible: Array.isArray(root.chainUsable) && root.chainUsable.length > 0
+                                Layout.fillWidth: true
+                                spacing: 4
+                                Repeater {
+                                    model: root.chainUsable || []
+                                    PickRow {
+                                        required property var modelData
+                                        compact: true
+                                        title: "Key " + root.shorten(String(modelData.key || ""))
+                                        sub: "Logos Blockchain node key"
+                                        amount: root.walletHidden ? "•••" : root.grouped(String(modelData.balance || "0")) + " LEZ"
+                                        enabledNow: modelData.balance !== "0"
+                                        current: modelData.key === root.bridgeFrom
+                                        onPressed: {
+                                            root.bridgeFromKey = String(modelData.key || "")
+                                            root.bridgeError = ""
+                                            root.bridgeConfirm = false
+                                        }
+                                    }
+                                }
+                            }
+                            Fact {
+                                visible: root.cliPublic !== null
+                                label: "To"
+                                value: "LEZ · " + root.bridgeToTitle() + (root.walletAddress !== "" ? " (" + root.shorten(root.walletAddress) + ")" : "")
+                            }
+                            ColumnLayout {
+                                visible: root.cliPublic === null
+                                Layout.fillWidth: true
+                                spacing: 8
+                                Hint {
+                                    font.pixelSize: root.px(14)
+                                    text: root.cliPath === "" ? "Install the names program first."
+                                        : root.cliBalance === undefined ? "Checking your LEZ wallet…"
+                                        : root.hasCliWallet ? "Couldn't read your LEZ wallet just now."
+                                        : "Create your LEZ wallet first: it's where bridged LEZ lands."
+                                    color: root.cliBalance === undefined ? root.dim : root.ink
+                                }
+                                Action {
+                                    visible: root.cliPath !== "" && root.cliBalance !== undefined && !root.hasCliWallet
+                                    label: root.walletBusy ? "Creating…" : "Create my wallet"
+                                    strong: true
+                                    enabledNow: !root.walletBusy
+                                    onPressed: root.createWallet()
+                                }
+                                Link {
+                                    visible: root.cliPath !== "" && root.cliBalance !== undefined && root.hasCliWallet
+                                    text: "Check again"
+                                    font.pixelSize: root.px(14)
+                                    onPressed: root.loadCliBalance()
+                                }
+                                StatusLine { visible: root.walletError !== ""; kind: Logic.noticeKind(root.walletError, true); text: root.walletError }
+                            }
+                            Part { Layout.topMargin: 2; text: "Amount" }
+                            Field {
+                                id: bridgeTabAmountField
+                                Layout.fillWidth: true
+                                Layout.maximumWidth: 320
+                                size: 17
+                                numbersOnly: true
+                                hint: "Such as 5000000"
+                                onTextChanged: { if (root.bridgeAmountText !== text) root.bridgeAmountText = text }
+                                onAccepted: { root.bridgeReview = false; root.bridgeRun(false) }
+                            }
+                            StatusLine {
+                                visible: bridgeTabAmountField.text.trim() !== "" && root.bridgeAsked()[0] === "" && root.bridgeError !== text
+                                kind: "problem"
+                                text: Logic.amountProblem(bridgeTabAmountField.text, Logic.CHAIN_AMOUNT_MAX)
+                            }
+                            RowLayout {
+                                Layout.topMargin: 2
+                                spacing: 8
+                                Action {
+                                    label: root.bridgeBusy && !root.bridgeDepositing ? "Checking…" : "Show the plan"
+                                    strong: !(root.bridgePlanReady() && root.bridgePlanFor === root.bridgeAsked().join("|"))
+                                    enabledNow: !root.bridgeBusy && root.bridgeSplitHash === "" && root.cliPublic !== null && root.bridgeFrom !== "" && /^[0-9]+$/.test(root.bridgeAsked()[0])
+                                    onPressed: { root.bridgeReview = false; root.bridgeRun(false) }
+                                }
+                                Action {
+                                    visible: root.bridgePlanReady() && root.bridgePlanFor === root.bridgeAsked().join("|") && root.bridgeSplitHash === ""
+                                    label: root.bridgeBusy && root.bridgeDepositing ? "Depositing…" : "Deposit"
+                                    strong: true
+                                    enabledNow: !root.bridgeBusy
+                                    onPressed: root.bridgeRun(true)
+                                }
+                            }
+                            StatusLine {
+                                visible: root.bridgeBusy
+                                kind: "working"
+                                text: root.bridgeDepositing ? "Sending deposit through your Logos Blockchain node (proving takes up to a minute)…" : "Checking your node's notes and fee…"
+                            }
+                            Hint {
+                                visible: root.bridgePlan !== null
+                                font.pixelSize: root.px(15)
+                                color: root.bridgePlanFor === root.bridgeAsked().join("|") ? root.ink : root.faint
+                                text: root.bridgePlanFor === root.bridgeAsked().join("|") ? root.bridgePlanText() : "You changed something. Press Show the plan again before depositing."
+                            }
+                            Action {
+                                visible: root.bridgePlan !== null && root.bridgePlan.needs_split && root.bridgePlanFor === root.bridgeAsked().join("|") && root.bridgeSplitHash === ""
+                                label: root.bridgeBusy ? "Making it…" : "Make a note of exactly " + root.grouped(root.bridgeAsked()[0])
+                                strong: true
+                                tint: root.orange
+                                enabledNow: !root.bridgeBusy
+                                onPressed: root.bridgeSplit()
+                            }
+                            StatusLine {
+                                visible: root.bridgeSplitHash !== ""
+                                kind: "waiting"
+                                text: "Making the note: waiting for your node's next blocks. The plan will refresh as soon as it lands."
+                            }
+                            StatusLine { visible: root.bridgeError !== ""; kind: Logic.noticeKind(root.bridgeError, true); text: root.bridgeError }
+                            ColumnLayout {
+                                visible: root.bridgeSent
+                                Layout.fillWidth: true
+                                spacing: 4
+                                Hint { color: root.good; font.weight: Font.DemiBold; text: "On its way — LEZ credits it once the Logos block is final (about " + root.finalityHours + " h)." }
+                                Fact { visible: root.bridgeHash !== ""; label: "Deposit"; code: true; value: root.bridgeHash; full: root.bridgeHash }
+                            }
+                            ColumnLayout {
+                                readonly property var bridges: root.activityRows.filter(function(e) { return !e.earlier && (e.kind === "bridge" || e.kind === "split") })
+                                visible: bridges.length > 0
+                                Layout.fillWidth: true
+                                spacing: 0
+                                Part { text: "Your bridges" }
+                                Repeater {
+                                    model: parent.bridges.slice(0, 5)
+                                    ActivityRow { required property var modelData; entry: modelData; small: true }
+                                }
+                            }
                         }
                         ColumnLayout {
                             visible: root.walletTab === "bridge" && root.ethBridgeHere
@@ -14364,7 +14528,7 @@ Item {
                         Layout.leftMargin: root.px(14)
                         spacing: 4
                         Repeater {
-                            model: root.walletRows.filter(function(row) { return row.balance !== null && row.balance !== "0" })
+                            model: root.walletRows.filter(function(row) { return row.balance !== null && row.balance !== "0" && !(root.namesNet === "0.4" && row.fromPrivate) })
                             PickRow {
                                 required property var modelData
                                 compact: true
@@ -14401,7 +14565,7 @@ Item {
                         onTextChanged: root.sendReviewing = false
                     }
                     Hint {
-                        visible: root.sendKind !== "chain" && root.sendToName() && !root.sendFromPrivate
+                        visible: root.sendKind !== "chain" && root.namesNet !== "0.4" && root.sendToName() && !root.sendFromPrivate
                         font.pixelSize: root.px(15)
                         text: "A name is always paid from your private account."
                     }
@@ -16447,7 +16611,7 @@ Item {
                                 }
                             }
                             PickRow {
-                                visible: root.cliBalance !== undefined && root.cliBalance !== null && root.cliPublic !== null
+                                visible: root.namesNet !== "0.4" && root.cliBalance !== undefined && root.cliBalance !== null && root.cliPublic !== null
                                 title: "LEZ · Private"
                                 sub: "Lands in your main public account, then you move it to private"
                                 amount: root.cliBalance ? root.amountShown(root.cliBalance.balance) : ""
@@ -16474,6 +16638,7 @@ Item {
                             size: 17
                             numbersOnly: true
                             hint: root.bridgeToPrivate ? "Such as " + root.shieldMinimum : "Such as 5000000"
+                            onTextChanged: { if (root.bridgeAmountText !== text) root.bridgeAmountText = text }
                             onAccepted: root.bridgeRun(false)
                         }
                         // Why Review stays off: "1,5" is no amount, never 15.
@@ -16551,7 +16716,7 @@ Item {
                         Card {
                             visible: root.bridgeSent
                             Layout.fillWidth: true
-                            Hint { color: root.good; font.weight: Font.DemiBold; text: "On its way. LEZ credits your public account once the Logos block is final (about " + root.finalityHours + " h)." + (root.bridgeToPrivate ? " Then move it to private below." : "") }
+                            Hint { color: root.good; font.weight: Font.DemiBold; text: "On its way — LEZ credits it once the Logos block is final (about " + root.finalityHours + " h)." + (root.bridgeToPrivate ? " Then move it to private below." : "") }
                             Fact { visible: root.bridgeHash !== ""; label: "Deposit"; code: true; value: root.bridgeHash; full: root.bridgeHash }
                             Text {
                                 visible: root.bridgeHash === ""

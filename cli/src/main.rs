@@ -4163,6 +4163,30 @@ fn pick_notes(mut notes: Vec<(String, u128)>, amount: u128, most: usize) -> (Vec
     (picked, total)
 }
 
+/// Reads a key's notes from the Logos Blockchain node's `/wallet/<key>/balance` reply.
+/// Accepts note values encoded either as JSON numbers or as decimal strings (0.19.5, #6).
+fn bridge_notes(wallet: &serde_json::Value) -> Option<Vec<(String, u128)>> {
+    Some(
+        wallet["notes"]
+            .as_object()?
+            .iter()
+            .filter_map(|(id, value)| Some((id.clone(), value.as_u64().map(u128::from).or_else(|| value.as_str()?.parse().ok())?)))
+            .collect(),
+    )
+}
+
+/// Refuses a bridge deposit whose remaining notes outside `total` cannot cover `max_fee`,
+/// before `--yes` submits anything (0.19.5, #6).
+fn bridge_fee_shortfall(from_key: &str, held: u128, total: u128, max_fee: u64) -> Option<String> {
+    let left = held.saturating_sub(total);
+    (left < u128::from(max_fee)).then(|| {
+        format!(
+            "{from_key} keeps {left} outside this deposit, less than the fee of up to {max_fee}; bridge less (at most {}), or add a note to this key first. Nothing was sent.",
+            held.saturating_sub(u128::from(max_fee))
+        )
+    })
+}
+
 /// Deposits whole notes of `from_key` into the LEZ channel through the user's own node,
 /// crediting `to` (`bridge_destination`): the deposit's metadata is what the sequencer's
 /// LEZ decodes (`bridge_metadata`), and it credits the account once the deposit is final.
@@ -4204,13 +4228,7 @@ async fn bridge(
             .read_to_string()?,
     )
     .context("the node's wallet reply is not JSON")?;
-    let notes: Vec<(String, u128)> = wallet["notes"]
-        .as_object()
-        .ok_or_else(|| anyhow!("the node lists no notes for {from_key}"))?
-        .iter()
-        // A node may send a value as a number or as decimal text: both count.
-        .filter_map(|(id, value)| Some((id.clone(), value.as_u64().map(u128::from).or_else(|| value.as_str()?.parse().ok())?)))
-        .collect();
+    let notes = bridge_notes(&wallet).ok_or_else(|| anyhow!("the node lists no notes for {from_key}"))?;
     let held: u128 = notes.iter().map(|(_, value)| value).sum();
     let (picked, total) = pick_notes(notes, amount, MAX_DEPOSIT_NOTES);
     if total < amount {
@@ -4220,12 +4238,8 @@ async fn bridge(
         );
     }
     // The fee comes from the key's other notes: said now, not after --yes (0.19.5).
-    let left = held - total;
-    if left < u128::from(max_fee) {
-        bail!(
-            "{from_key} keeps {left} outside this deposit, less than the fee of up to {max_fee}; bridge less (at most {}), or add a note to this key first",
-            held.saturating_sub(u128::from(max_fee))
-        );
+    if let Some(short) = bridge_fee_shortfall(&from_key, held, total, max_fee) {
+        bail!(short);
     }
     println!("deposit {total} from {} note(s) of {from_key}", picked.len());
     println!("  into LEZ channel {channel}, credited to Public/{to}");
@@ -4234,6 +4248,8 @@ async fn bridge(
         println!("nothing sent; run again with --yes to deposit (it cannot be undone)");
         return Ok(());
     }
+    let note_list = picked.join(",");
+    let meta_hex = hex::encode(&metadata);
     let body = serde_json::json!({
         "tip": null,
         "deposit": { "channel_id": channel, "inputs": picked, "metadata": metadata },
@@ -4255,6 +4271,8 @@ async fn bridge(
     }
     let reply: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
     println!("submitted deposit {}", reply["hash"].as_str().unwrap_or(&text));
+    println!("  notes {note_list}");
+    println!("  metadata {meta_hex}");
     println!(
         "LEZ credits Public/{to} once the Logos Blockchain block holding it is final, which can take hours; check with `names wallet account get --account-id Public/{to}`"
     );
@@ -4298,7 +4316,8 @@ fn wallet_amounts(mut args: Vec<String>) -> Result<Vec<String>, String> {
 }
 
 /// Rewrites `names wallet auth-transfer send --to lezpay:<id>+<key>` to
-/// `--to=Public/<id>` and `--to-initial-key=<key>` (refusing any mismatch).
+/// `--to-initial-key=<key>` alone (never also `--to`, which LEZ v0.4.1 refuses),
+/// rejecting any key/account mismatch.
 /// When `--to` is a bare `Public/<id>` without `--to-initial-key` or `--to-pk`,
 /// returns `Some(id)` so the caller can refuse unseen accounts before simulation.
 fn prepare_wallet_transfer_args(mut args: Vec<String>) -> Result<(Vec<String>, Option<String>), String> {
@@ -4764,7 +4783,7 @@ async fn run() -> Result<()> {
         Command::Wallet { args } => {
             // Every --amount is read as every other amount, before anything is sent.
             let args = wallet_amounts(args).map_err(|problem| anyhow!(problem))?;
-            // Rewrite lezpay:<id>+<key> to --to=Public/<id> --to-initial-key=<key>, and
+            // Rewrite lezpay:<id>+<key> to --to-initial-key=<key> alone, and
             // refuse bare unseen Public/<id> before simulation with the plain message.
             let (args, bare_public_to) = prepare_wallet_transfer_args(args).map_err(|problem| anyhow!(problem))?;
             if let Some(to_id) = bare_public_to {
@@ -6669,10 +6688,54 @@ mod transfer_args_tests {
         );
         // `names wallet auth-transfer send --to lezpay:…` becomes the key alone, both flag forms.
         let address = format!("lezpay:7tMze4k9NfRgHEqoUhDrPKX8p2Lw7HYhZPYCZuCwQXTo+{key}");
-        let (inline, _) = super::prepare_wallet_transfer_args(s(&["auth-transfer", "send", "--from=Public/Payer", &format!("--to={address}"), "--amount=5"])).unwrap();
+        let (inline, bare_inline) = super::prepare_wallet_transfer_args(s(&["auth-transfer", "send", "--from=Public/Payer", &format!("--to={address}"), "--amount=5"])).unwrap();
+        assert_eq!(bare_inline, None);
         assert_eq!(inline, s(&["auth-transfer", "send", "--from=Public/Payer", &format!("--to-initial-key={key}"), "--amount=5"]));
-        let (spaced, _) = super::prepare_wallet_transfer_args(s(&["auth-transfer", "send", "--from", "Public/Payer", "--to", &address, "--amount", "5"])).unwrap();
+        assert!(!inline.iter().any(|a| a == "--to" || a.starts_with("--to=")), "{inline:?}");
+        let (spaced, bare_spaced) = super::prepare_wallet_transfer_args(s(&["auth-transfer", "send", "--from", "Public/Payer", "--to", &address, "--amount", "5"])).unwrap();
+        assert_eq!(bare_spaced, None);
         assert_eq!(spaced, s(&["auth-transfer", "send", "--from", "Public/Payer", "--to-initial-key", key, "--amount", "5"]));
+        assert!(!spaced.iter().any(|a| a == "--to" || a.starts_with("--to=")), "{spaced:?}");
+        // A bare Public/<id> keeps --to alone (never --to-initial-key) and reports the ID for seen-check.
+        let (seen_args, bare_id) = super::prepare_wallet_transfer_args(s(&[
+            "auth-transfer",
+            "send",
+            "--from=Public/Payer",
+            "--to=Public/7tMze4k9NfRgHEqoUhDrPKX8p2Lw7HYhZPYCZuCwQXTo",
+            "--amount=5",
+        ]))
+        .unwrap();
+        assert_eq!(bare_id.as_deref(), Some("7tMze4k9NfRgHEqoUhDrPKX8p2Lw7HYhZPYCZuCwQXTo"));
+        assert_eq!(
+            seen_args,
+            s(&["auth-transfer", "send", "--from=Public/Payer", "--to=Public/7tMze4k9NfRgHEqoUhDrPKX8p2Lw7HYhZPYCZuCwQXTo", "--amount=5"])
+        );
+    }
+}
+
+#[cfg(test)]
+mod bridge_plan_tests {
+    /// 0.19.5 (#6): `names bridge` reads both integer and decimal-string note values and refuses
+    /// deposits whose remaining notes cannot cover `max_fee` before `--yes`.
+    #[test]
+    fn bridge_notes_accept_string_and_number_values_and_check_fee_reserve() {
+        let key = "ab".repeat(32);
+        let wallet = serde_json::json!({
+            "notes": {
+                "11".repeat(32): 500_000,
+                "22".repeat(32): "1000000",
+                "33".repeat(32): "not-a-number"
+            }
+        });
+        let notes = super::bridge_notes(&wallet).expect("notes object");
+        assert_eq!(notes.len(), 2);
+        let held: u128 = notes.iter().map(|(_, v)| *v).sum();
+        assert_eq!(held, 1_500_000);
+        // Depositing 1,500,000 leaves 0 < 100,000: refused with "Nothing was sent."
+        let short = super::bridge_fee_shortfall(&key, held, 1_500_000, 100_000).expect("fee shortfall");
+        assert!(short.contains("keeps 0 outside this deposit") && short.ends_with("Nothing was sent."), "{short}");
+        // Depositing 1,000,000 leaves 500,000 >= 100,000: allowed.
+        assert_eq!(super::bridge_fee_shortfall(&key, held, 1_000_000, 100_000), None);
     }
 }
 

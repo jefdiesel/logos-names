@@ -474,11 +474,27 @@ pub fn pay_args(name: &str, amount: &str) -> Result<Vec<String>, String> {
     Ok(vec!["pay".to_owned(), "--".to_owned(), name, amount])
 }
 
+/// `names pay --public` from the given public account (`from_public`, bare base58 ID):
+/// the name's public account is paid in the open, with no proof.
+pub fn pay_public_args_from(from_public: &str, name: &str, amount: &str) -> Result<Vec<String>, String> {
+    let mut args = pay_from_public_args_from(from_public, name, amount)?;
+    args.insert(1, "--public".to_owned());
+    Ok(args)
+}
+
 /// `names pay --public` from the wallet's default public account: the name's public
 /// account is paid in the open, with no proof.
 pub fn pay_public_args(setup: &Setup, name: &str, amount: &str) -> Result<Vec<String>, String> {
     let mut args = pay_from_public_args(setup, name, amount)?;
     args.insert(1, "--public".to_owned());
+    Ok(args)
+}
+
+/// `names pay` from the given public account (`from_public`, bare base58 ID) rather than
+/// the private one: the chain then shows that account paying.
+pub fn pay_from_public_args_from(from_public: &str, name: &str, amount: &str) -> Result<Vec<String>, String> {
+    let mut args = pay_args(name, amount)?;
+    args.insert(1, format!("--from=Public/{from_public}"));
     Ok(args)
 }
 
@@ -635,14 +651,20 @@ pub fn request_faucet(url: &str, account: &str) -> Result<Value, String> {
     Ok(body)
 }
 
-/// What `names bridge` printed: `{sent, lines, hash, total, notes, fee, to}`.
+/// What `names bridge` printed: `{sent, lines, hash, total, notes, fee, to, channel, note_ids, metadata}`.
 /// `total`, `notes` and `fee` come from its plan line (`deposit <total> from
 /// <notes> note(s) of <key>` and `..., fee at most <fee>`), `hash` from
-/// `submitted deposit <hash>` (null unless it is hex).
+/// `submitted deposit <hash>` (null unless it is hex), `channel` from `into LEZ channel <hex>`,
+/// and `note_ids` / `metadata` from the deposit's `notes <hex,...>` and `metadata <hex>` lines.
 pub fn parse_bridge(output: &str, sent: bool) -> Value {
     let lines: Vec<&str> = output.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
     let digits = |word: Option<&str>| word.filter(|w| !w.is_empty() && w.bytes().all(|b| b.is_ascii_digit())).map(str::to_owned);
-    let (mut total, mut notes, mut fee, mut hash, mut to) = (None, None, None, None, None);
+    let hex64 = |word: &str| {
+        let word = word.trim().trim_end_matches(',');
+        (word.len() == 64 && word.bytes().all(|b| b.is_ascii_hexdigit())).then(|| word.to_ascii_lowercase())
+    };
+    let (mut total, mut notes, mut fee, mut hash, mut to, mut channel, mut metadata) = (None, None, None, None, None, None, None);
+    let mut note_ids: Vec<String> = Vec::new();
     for line in &lines {
         if let Some(rest) = line.strip_prefix("deposit ") {
             let mut words = rest.split_whitespace();
@@ -652,8 +674,25 @@ pub fn parse_bridge(output: &str, sent: bool) -> Value {
         if let Some((_, rest)) = line.split_once("fee at most ") {
             fee = digits(rest.split_whitespace().next());
         }
+        if let Some((_, rest)) = line.split_once("into LEZ channel ") {
+            if let Some(ch) = rest.split_whitespace().next().and_then(hex64) {
+                channel = Some(ch);
+            }
+        }
         if let Some((_, rest)) = line.split_once("credited to Public/") {
             to = rest.split_whitespace().next().and_then(|id| registry::parse_account(id).ok()).map(|id| registry::account_text(&id));
+        }
+        if let Some(rest) = line.strip_prefix("notes ") {
+            let parsed: Vec<String> = rest.split(',').filter_map(hex64).collect();
+            if !parsed.is_empty() {
+                note_ids = parsed;
+            }
+        }
+        if let Some(rest) = line.strip_prefix("metadata ") {
+            let rest = rest.trim();
+            if !rest.is_empty() && rest.len() % 2 == 0 && rest.bytes().all(|b| b.is_ascii_hexdigit()) {
+                metadata = Some(rest.to_ascii_lowercase());
+            }
         }
         if let Some(rest) = line.strip_prefix("submitted deposit ") {
             let rest = rest.trim();
@@ -663,7 +702,18 @@ pub fn parse_bridge(output: &str, sent: bool) -> Value {
             }
         }
     }
-    json!({ "sent": sent, "lines": lines, "hash": hash, "total": total, "notes": notes, "fee": fee, "to": to })
+    json!({
+        "sent": sent,
+        "lines": lines,
+        "hash": hash,
+        "total": total,
+        "notes": notes,
+        "fee": fee,
+        "to": to,
+        "channel": channel,
+        "note_ids": note_ids,
+        "metadata": metadata,
+    })
 }
 
 /// Why `names bridge` failed, in plain words, from what it wrote. What it wrote carries the node's
@@ -998,6 +1048,31 @@ pub fn pay_to(to: &str) -> Result<PayTo, String> {
     }
 }
 
+/// `names wallet auth-transfer send` from the explicit account `from_account` (bare base58 ID)
+/// to the public account `to` (`Public/<id>` or `lezpay:<id>+<66-hex>`).
+/// `seen`: whether the chain has seen the account (then it is named by `--to`, even when a
+/// payment address was given; LEZ v0.4.1 refuses `--to` with `--to-initial-key`).
+pub fn pay_account_args_from(from_account: &str, to: &str, amount: &str, from_private: bool, seen: bool) -> Result<Vec<String>, String> {
+    let (to, initial_key) = match pay_to(to)? {
+        PayTo::Account(to) => (to, None),
+        PayTo::PayAddress { account, key } => (account, Some(key)),
+        PayTo::Name(_) => return Err("that is a name; pay it as a name".to_owned()),
+    };
+    let amount = amount_text(amount)?;
+    let from = if from_private {
+        format!("Private/{from_account}")
+    } else {
+        if from_account == to {
+            return Err("that's your own public account".to_owned());
+        }
+        format!("Public/{from_account}")
+    };
+    let mut args = vec!["wallet".to_owned(), "auth-transfer".to_owned(), "send".to_owned(), format!("--from={from}")];
+    args.extend(crate::pay_address::transfer_recipient_args(&to, initial_key.as_deref().filter(|_| !seen)));
+    args.push(format!("--amount={amount}"));
+    Ok(args)
+}
+
 /// `names wallet auth-transfer send` to the public account `to` (written
 /// `Public/<id>` or `lezpay:<id>+<66-hex>`) from the wallet's default public
 /// account, or with `from_private` its private one. When a payment address is
@@ -1006,25 +1081,10 @@ pub fn pay_to(to: &str) -> Result<PayTo, String> {
 /// `seen`: whether the chain has seen the account (then it is named by `--to`, even when a
 /// payment address was given; LEZ v0.4.1 refuses `--to` with `--to-initial-key`).
 pub fn pay_account_args(setup: &Setup, to: &str, amount: &str, from_private: bool, seen: bool) -> Result<Vec<String>, String> {
-    let (to, initial_key) = match pay_to(to)? {
-        PayTo::Account(to) => (to, None),
-        PayTo::PayAddress { account, key } => (account, Some(key)),
-        PayTo::Name(_) => return Err("that is a name; pay it as a name".to_owned()),
-    };
-    let amount = amount_text(amount)?;
-    let from = if from_private {
-        format!("Private/{}", default_private(setup)?)
-    } else {
-        let public = default_public(setup)?;
-        if public == to {
-            return Err("that's your own public account".to_owned());
-        }
-        format!("Public/{public}")
-    };
-    let mut args = vec!["wallet".to_owned(), "auth-transfer".to_owned(), "send".to_owned(), format!("--from={from}")];
-    args.extend(crate::pay_address::transfer_recipient_args(&to, initial_key.as_deref().filter(|_| !seen)));
-    args.push(format!("--amount={amount}"));
-    Ok(args)
+    pay_to(to)?;
+    amount_text(amount)?;
+    let from = if from_private { default_private(setup)? } else { default_public(setup)? };
+    pay_account_args_from(&from, to, amount, from_private, seen)
 }
 
 // ── Tokens (`names token`, docs/wallet/TOKENS.md) ───────────────────────
@@ -3746,10 +3806,15 @@ mod tests {
         assert_eq!(read["sent"], false);
         assert_eq!((read["total"].clone(), read["notes"].clone(), read["fee"].clone()), (json!("1200"), json!("3"), json!("100000")));
         assert_eq!(read["to"], PUBLIC);
+        assert_eq!(read["channel"], "ab".repeat(32));
         assert_eq!(read["hash"], Value::Null);
         assert_eq!(read["lines"].as_array().unwrap().len(), 4);
-        let sent = parse_bridge(&format!("{plan}submitted deposit 9F3A00\nLEZ credits Public/{PUBLIC} once ...\n"), true);
+        let note_a = "11".repeat(32);
+        let note_b = "22".repeat(32);
+        let sent = parse_bridge(&format!("{plan}submitted deposit 9F3A00\n  notes {note_a},{note_b}\n  metadata 0100aa\nLEZ credits Public/{PUBLIC} once ...\n"), true);
         assert_eq!(sent["hash"], "9f3a00");
+        assert_eq!(sent["note_ids"], json!([note_a, note_b]));
+        assert_eq!(sent["metadata"], "0100aa");
         assert_eq!(parse_bridge("submitted deposit 0xAB12\n", true)["hash"], "ab12");
         // A reply that is not a hash is not shown as one.
         assert_eq!(parse_bridge("submitted deposit {\"error\":1}\n", true)["hash"], Value::Null);

@@ -606,7 +606,7 @@ pub fn dedupe_home_bridge_arrivals(entries: Vec<Value>) -> Vec<Value> {
             && e["chain"] == "lez"
             && e["token"].is_null()
             && e["to"].is_string()
-            && (zone_of(e) == crate::zones::HOME || zone_of(e) == "bridge-0.4")
+            && (zone_of(e) == crate::zones::HOME || zone_of(e) == "bridge-0.4" || zone_of(e) == crate::LEZ04_HOME_ID)
     };
     let same_credit = |a: &Value, b: &Value| -> bool {
         let same_to = a["to"].as_str().is_some_and(|t| !t.is_empty() && b["to"].as_str() == Some(t));
@@ -1149,11 +1149,13 @@ mod tests {
         let entries = vec![
             json!({ "id": "b1", "at": 1005, "kind": "arrived", "chain": "lez-0.4", "network": "bridge-0.4", "to": "Public/A", "amount": "5000000", "state": "arrived" }),
             json!({ "id": "h1", "at": 1000, "kind": "arrived", "chain": "lez", "to": "Public/A", "amount": "5000000", "state": "arrived" }),
+            json!({ "id": "b2", "at": 1505, "kind": "arrived", "chain": "lez-0.4", "network": "bridge-0.4", "to": "Public/A", "amount": "7000000", "state": "arrived" }),
+            json!({ "id": "h4", "at": 1500, "kind": "arrived", "chain": "lez", "zone": crate::LEZ04_HOME_ID, "to": "Public/A", "amount": "7000000", "state": "arrived" }),
             json!({ "id": "t1", "at": 1005, "kind": "arrived", "chain": "lez-0.4", "network": "bridge-0.4", "token": "DbPG", "to": "Public/A", "amount": "5000000", "state": "arrived" }),
             json!({ "id": "h2", "at": 2000, "kind": "arrived", "chain": "lez", "to": "Public/A", "amount": "5000000", "state": "arrived" }),
         ];
         let deduped = dedupe_home_bridge_arrivals(entries);
         let ids: Vec<&str> = deduped.iter().filter_map(|e| e["id"].as_str()).collect();
-        assert_eq!(ids, vec!["b1", "t1", "h2"]);
+        assert_eq!(ids, vec!["b1", "b2", "t1", "h2"]);
     }
 }

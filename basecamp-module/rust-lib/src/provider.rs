@@ -966,7 +966,7 @@ mod tests {
         let read = format!("{{\"account\": \"{clock}\", \"program\": \"{clock_prog}\"}}");
         let accounts = format!("[{{\"seed\": \"{}\"}}, {{\"account\": \"signer\", \"balance\": true}}, {read}]", registry::hex(&seed));
         let made = call_request("app", ONE, &accounts, "01", "Create a schedule", None, None, 9).unwrap();
-        assert_eq!(made["accounts"][2], json!({ "account": clock, "seed": null, "balance": false, "program": clock_program }));
+        assert_eq!(made["accounts"][2], json!({ "account": clock, "seed": null, "balance": false, "program": clock_prog }));
         let effects: Vec<&str> = made["effects"].as_array().unwrap().iter().map(|e| e.as_str().unwrap()).collect();
         assert_eq!(effects.last().copied(), Some("Reads the network clock (the time of the last block). It can't change the clock."), "{effects:?}");
         assert!(!made["effects"].to_string().contains(&format!("data on Public/{clock}")), "never as the program's own data");

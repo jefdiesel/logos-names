@@ -376,7 +376,7 @@ check("subDigits", [subDigits("1000", "1"), subDigits("210939029", "210939029"),
   const now = 1792000000000;
   const KEY = "7a6223abde07c0c278d203973fd233ab3e47b2bfa53c8ed3d74d5f453a552a2a";
   const bridge = { kind: "bridge", chain: "logos", from: KEY, to: "Public/9W9huNeAds11pdGpMijrdhTkSQ8upNudRnrZJbNNWfoW", amount: "1000000", state: "in_block", at: now - 2 * 3600 * 1000 };
-  check("activityLine bridge", activityLine(bridge, now), { title: "Bridge to LEZ 0.3", sub: "from key 7a6223ab…2a2a into Public 9W9huNeA…WfoW", amount: "1,000,000", sign: "-", state: "On its way · LEZ credits it once the Logos block is final (about 12 h)", tone: "warn", ago: "2 h ago" });
+  check("activityLine bridge", activityLine(bridge, now), { title: "Bridge to LEZ 0.3", sub: "from key 7a6223ab…2a2a into Public 9W9huNeA…WfoW", amount: "1,000,000", sign: "-", state: "On its way — LEZ credits it once the Logos block is final (about 12 h)", tone: "warn", ago: "2 h ago" });
   check("activityLine arrived", activityLine({ kind: "arrived", chain: "lez", to: "Public/CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk", amount: "5", state: "arrived", at: now }, now).sign, "+");
   check("activityLine split", activityLine({ kind: "split", chain: "logos", from: KEY, amount: "1000000", fee: "2018", state: "in_block", at: now }, now).title, "Made a note of exactly 1,000,000");
   check("activityLine failed pay", activityLine({ kind: "pay", chain: "lez", name: "ada", amount: "7", state: "failed", at: now }, now).tone, "bad");
@@ -416,7 +416,7 @@ check("subDigits", [subDigits("1000", "1"), subDigits("210939029", "210939029"),
   const flying = (fields) => activityLine(Object.assign({ chain: "lez", state: "sending", to: "Public/CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk", amount: "1000", at: Math.floor(now / 1000) }, fields), now).state;
   check("activityLine public sends are sending", [flying({ kind: "pay_account", private: false }), flying({ kind: "token_send", from: "Public/CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk" }), flying({ kind: "pay_account", private: true }), flying({ kind: "shield" }), flying({ kind: "receive" }), flying({ kind: "pay", from: "Private/yGrPEbP3Go89i1Cy5EDMqtXxUFjKbe6FuA5VNiRfe4Z" }), activityLine({ kind: "send", chain: "logos", state: "sending", at: now }, now).state], ["Sending…", "Sending…", "Proving…", "Proving…", "Proving…", "Proving…", "Sending…"]);
   // activity-bridge-row-wording: 2 h, 3 d and 1090 d old all said "arrives in about 12 h".
-  check("activityLine bridge overdue", [activityLine(bridge, now).state, activityLine(Object.assign({}, bridge, { at: Math.floor(now / 1000) - 259200 }), now).state, activityLine(Object.assign({}, bridge, { at: 1700000000 }), now).state], ["On its way · LEZ credits it once the Logos block is final (about 12 h)", "In a block · should have arrived by now; check the balance", "In a block · should have arrived by now; check the balance"]);
+  check("activityLine bridge overdue", [activityLine(bridge, now).state, activityLine(Object.assign({}, bridge, { at: Math.floor(now / 1000) - 259200 }), now).state, activityLine(Object.assign({}, bridge, { at: 1700000000 }), now).state], ["On its way — LEZ credits it once the Logos block is final (about 12 h)", "In a block · should have arrived by now; check the balance", "In a block · should have arrived by now; check the balance"]);
   // single-bridge-false-arrival-on-foreign-credit-at-least-amount: bridges matched together
   // by one credit are hedged, one matched by its own credit is not.
   check("activityLine bridge arrived hedged", [activityLine(Object.assign({}, bridge, { state: "arrived" }), now).state, activityLine(Object.assign({}, bridge, { state: "arrived", maybe: true }), now).state], ["Arrived on LEZ 0.3", "A credit of the same total as your bridges reached LEZ"]);
@@ -2562,11 +2562,39 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   check("payment address: encodes", L.encodePaymentAddress("7tMze4k9NfRgHEqoUhDrPKX8p2Lw7HYhZPYCZuCwQXTo", key), "lezpay:7tMze4k9NfRgHEqoUhDrPKX8p2Lw7HYhZPYCZuCwQXTo+" + key);
 }
 
-// 0.19.5: the bridge's wait is the node's finality (slot − lib_slot, 1 s slots).
+// 0.19.5: the bridge's wait is the node's finality (slot − lib_slot, 1 s slots),
+// bridge rows flip to Arrived on LEZ 0.4, lez-0.4.1 deduplicates with bridge-0.4,
+// and Main.qml exposes Bridge from Logos inline on 0.4.1.
 {
   const L = await import("./qml/logic.mjs");
   check("finality from the node", [L.setFinality({ slot: 2286493, lib_slot: 2247925 }), L.setFinality({}), L.setFinality({ slot: 100, lib_slot: 99 })], [11, 11, 1]);
   L.setFinality({ slot: 43200, lib_slot: 1 });
+
+  const now = 1792000000000;
+  const KEY = "7a6223abde07c0c278d203973fd233ab3e47b2bfa53c8ed3d74d5f453a552a2a";
+  const base04 = { kind: "bridge", chain: "logos", zone: "lez-0.4.1", from: KEY, to: "Public/7tMze4k9NfRgHEqoUhDrPKX8p2Lw7HYhZPYCZuCwQXTo", amount: "5000000", hash: "ab".repeat(32), at: now - 60000 };
+  check("bridge sending with hash uses finality hours", L.activityLine(Object.assign({}, base04, { state: "sending" }), now, "", undefined, false, 7).state, "On its way — LEZ credits it once the Logos block is final (about 7 h)");
+  check("bridge in_block uses finality hours", L.activityLine(Object.assign({}, base04, { state: "in_block" }), now, "", undefined, false, 7).state, "On its way — LEZ credits it once the Logos block is final (about 7 h)");
+  check("bridge flips to Arrived on LEZ 0.4", L.activityLine(Object.assign({}, base04, { state: "arrived" }), now, "", undefined, false, 7).state, "Arrived on LEZ 0.4");
+
+  // #11: lez-0.4.1 zone arrivals deduplicate against bridge-0.4 arrivals.
+  const deduped04 = L.activityDeduped([
+    { id: "z1", kind: "arrived", chain: "lez", zone: "lez-0.4.1", to: "Public/A", amount: "5000000", at: 1000 },
+    { id: "b1", kind: "arrived", chain: "lez-0.4", network: "bridge-0.4", to: "Public/A", amount: "5000000", at: 1005 },
+  ]);
+  check("activityDeduped matches lez-0.4.1 with bridge-0.4", deduped04.map((e) => e.id), ["z1"]);
+
+  // Main.qml static checks for 0.19.5 Bridge from Logos & LEZ 0.4 Send fixes.
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  check("Main.qml 0.19.5 Bridge from Logos & Send checks", [
+    qml.includes('text: "Bridge from Logos"'),
+    qml.includes('"Show the plan"'),
+    qml.includes('"Deposit"'),
+    qml.includes('label: "Get LEZ"'),
+    qml.includes('visible: root.walletTab === "bridge" && !root.ethBridgeHere'),
+    qml.includes('Logic.activityLine(act.entry, Math.max(root.clockTick, Date.now()), act.account, root.appShown, false, root.finalityHours)'),
+    qml.includes('visible: root.sendKind !== "chain" && root.namesNet !== "0.4" && root.sendToName() && !root.sendFromPrivate'),
+  ], [true, true, true, true, true, true, true]);
 }
 
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");

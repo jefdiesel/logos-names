@@ -198,7 +198,7 @@ const NET_DEFAULT_SEEN: &str = "lez-0.4.1";
 /// nothing done there is ever counted or approved as LEZ 0.3's (`bridge_net::ZONE`).
 /// 0.19.2: the LEZ testnet (LEZ v0.4.1) is a zone id of its own, so history written on our rc3
 /// chain (`bridge_net::ZONE`) is never counted, followed or shown as this network's.
-const LEZ04_HOME_ID: &str = "lez-0.4.1";
+pub(crate) const LEZ04_HOME_ID: &str = "lez-0.4.1";
 /// The settings in config.json that belong to one names network.
 const NET_KEYS: [&str; 9] = ["sequencer", "registry", "cli", "cli_wallet", "wallet_config", "wallet_storage", "token_program", "zones", "zone"];
 /// What a LEZ 0.4 names CLI says after its version (`names --version`): the module runs
@@ -4889,6 +4889,57 @@ impl Names {
         }
     }
 
+    /// Records a deposit sent via `names bridge --yes` (`cli_bridge` / `cli_bridge_to`) in the
+    /// Activity history so LEZ arrival is followed by its deposit receipt (`activity::bridges_followed`),
+    /// just like `chain_bridge` (0.19.5, #6).
+    fn record_cli_bridge(&self, from_key: &str, requested_amount: &str, result: &mut Value) {
+        let hash = result["hash"].as_str().map(str::to_owned);
+        let to = result["to"].as_str().map(str::to_owned);
+        let amount = result["total"]
+            .as_str()
+            .map(str::to_owned)
+            .or_else(|| cli::amount_text(requested_amount).ok());
+        let channel = result["channel"].as_str().map(str::to_owned);
+        let note_ids: Vec<String> = result["note_ids"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect();
+        let metadata_hex = result["metadata"].as_str().map(str::to_owned);
+        let op_id = channel
+            .as_deref()
+            .and_then(|c| <[u8; 32]>::try_from(registry::unhex(c).ok()?).ok())
+            .zip(metadata_hex.as_deref().and_then(|m| registry::unhex(m).ok()))
+            .and_then(|(ch, meta)| (!note_ids.is_empty()).then(|| chain::deposit_op_id(&ch, &note_ids, &meta)).flatten());
+        let receipt = op_id.map(|op| registry::account_text(&registry::deposit_receipt(&op)));
+        if let Some(op) = op_id {
+            result["op_id"] = json!(registry::hex(&op));
+        }
+        if let Some(rcpt) = &receipt {
+            result["receipt"] = json!(rcpt);
+        }
+        let mut entry = json!({
+            "kind": "bridge",
+            "chain": "logos",
+            "from": from_key,
+            "to": to.as_deref().map(|id| format!("Public/{id}")),
+            "amount": amount,
+            "hash": hash,
+            "note": note_ids.first(),
+            "channel": channel,
+            "op_id": op_id.map(|op| registry::hex(&op)),
+            "metadata": metadata_hex,
+            "receipt": receipt,
+            "followed": receipt.is_some(),
+            "state": "in_block",
+        });
+        if !note_ids.is_empty() {
+            entry["notes"] = json!(note_ids);
+        }
+        self.log_activity(entry);
+    }
+
     /// Has the wallet sign and send the change `build` makes from the open
     /// wallet's public accounts. The signer must be one of them; it also pays.
     fn change(&self, name: &str, build: impl FnOnce(&Registry, &[AccountId]) -> Result<Change, String>) -> String {
@@ -7181,7 +7232,11 @@ impl NamesModule for Names {
                 self.bridge_node = Some(node.clone());
                 self.save();
             }
-            cli::run_bridge(&setup, &amount, &key, &node, send)
+            let mut result = cli::run_bridge(&setup, &amount, &key, &node, send)?;
+            if send {
+                self.record_cli_bridge(&key, &amount, &mut result);
+            }
+            Ok(result)
         })())
     }
 
@@ -7204,7 +7259,11 @@ impl NamesModule for Names {
                 self.bridge_node = Some(node.clone());
                 self.save();
             }
-            cli::run_bridge_to(&setup, &amount, &key, &to, &node, send)
+            let mut result = cli::run_bridge_to(&setup, &amount, &key, &to, &node, send)?;
+            if send {
+                self.record_cli_bridge(&key, &amount, &mut result);
+            }
+            Ok(result)
         })())
     }
 
@@ -8692,13 +8751,7 @@ impl NamesModule for Names {
             // chain the node follows (CR-1).
             // A read still under way is busy (asked again), not "the node doesn't know it" (0.19.5:
             // the first plan on a cold cache said the channel was unknown).
-            let channel_read = node::call("get_channel_state", json!([channel]), node::QUICK);
-            if let Err(why) = &channel_read {
-                if is_busy(why) {
-                    return Err(why.clone());
-                }
-            }
-            let channel_known = channel_read.is_ok();
+            let channel_known = channel_read_known(node::call("get_channel_state", json!([channel]), node::QUICK))?;
             let mut plan = json!({
                 "sent": false, "hash": null, "to": to, "amount": amount.to_string(),
                 "total": note.as_ref().map(|_| amount.to_string()), "notes": note.as_ref().map(|_| "1"),
@@ -8953,9 +9006,17 @@ impl NamesModule for Names {
             let app = asking_app()?;
             let now = provider::now_ms();
             let mut request = provider::transfer_request(&app, &asset, &amount, &destination, now)?;
-            // A name is paid on home, where names are kept.
-            if !self.on_home() && matches!(cli::pay_to(request["destination"].as_str().unwrap_or_default()), Ok(cli::PayTo::Name(_))) {
-                return Err("the wallet is using a zone where a name can't be paid; ask to pay an account ID".to_owned());
+            // A name is paid on home, where names are kept; sinks (empty or program accounts) are refused early.
+            match cli::pay_to(request["destination"].as_str().unwrap_or_default()) {
+                Ok(cli::PayTo::Name(_)) if !self.on_home() => {
+                    return Err("the wallet is using a zone where a name can't be paid; ask to pay an account ID".to_owned());
+                }
+                Ok(cli::PayTo::Account(to)) | Ok(cli::PayTo::PayAddress { account: to, .. }) => {
+                    if let Ok(id) = registry::parse_account(&to) {
+                        self.not_a_sink(&id, "be paid")?;
+                    }
+                }
+                _ => {}
             }
             if let Some(definition) = provider::token_of(&request) {
                 // Reading the token costs a run of the CLI, so only an app that
@@ -10432,6 +10493,18 @@ impl Names {
             provider::TRANSFER => {
                 // A payment that didn't start sent nothing: the request stays pending.
                 let job = self.provider_transfer(&request, &chosen[0])?;
+                let dest = request["destination"].as_str().unwrap_or_default();
+                let amount = cli::amount_text(request["amount"].as_str().unwrap_or_default()).ok();
+                let entry = if let Some(definition) = provider::token_of(&request) {
+                    json!({ "kind": "token_send", "chain": "lez", "app": app, "from": chosen[0], "to": dest.trim(), "amount": amount, "token": registry::account_text(&definition) })
+                } else {
+                    match cli::pay_to(dest) {
+                        Ok(cli::PayTo::Name(name)) => json!({ "kind": "pay", "chain": "lez", "app": app, "from": chosen[0], "name": name, "amount": amount }),
+                        Ok(cli::PayTo::PayAddress { account, .. }) => json!({ "kind": "pay_account", "chain": "lez", "app": app, "from": chosen[0], "to": format!("Public/{account}"), "amount": amount, "private": kind_of(&chosen[0]) == "private" }),
+                        _ => json!({ "kind": "pay_account", "chain": "lez", "app": app, "from": chosen[0], "to": dest.trim(), "amount": amount, "private": kind_of(&chosen[0]) == "private" }),
+                    }
+                };
+                self.log_started(&reply(Ok(job.clone())), entry);
                 outcome["state"] = json!("running");
                 outcome["job"] = job["id"].clone();
                 None
@@ -10509,6 +10582,7 @@ impl Names {
                 return Err(format!("this can only be paid from your main {} account ({}); nothing was sent", if private { "private" } else { "public" }, provider::short(&main)));
             }
         }
+        let chosen_id = registry::account_text(&chosen);
         let amount = request["amount"].as_str().unwrap_or_default().to_owned();
         let destination = request["destination"].as_str().unwrap_or_default().to_owned();
         if let Some(definition) = provider::token_of(request) {
@@ -10522,15 +10596,48 @@ impl Names {
         }
         match cli::pay_to(&destination)? {
             cli::PayTo::Name(name) => {
-                let command = if private {
-                    cli::pay_args(&name, &amount)?
-                } else if self.net == Net::Lez04 {
-                    // Publicly, as the app's own Send does (`names pay --public`).
-                    cli::pay_public_args(&self.cli_setup()?, &name, &amount)?
-                } else {
-                    cli::pay_from_public_args(&self.cli_setup()?, &name, &amount)?
+                let mut start = Start::new(&self.home_sequencer());
+                let mut command_override: Option<Vec<String>> = None;
+                if !private && self.net == Net::Lez04 {
+                    if let (Some(program), Ok(setup)) = (self.program, self.cli_setup()) {
+                        let reg = Registry::by(&self.home_sequencer(), program, start.deadline);
+                        let derived = registry::derive(&name);
+                        if let Ok(Some(resolved)) = reg.resolve(&name, &derived) {
+                            start.record_read = Some(name.clone());
+                            let resolved = match resolved.forward_target() {
+                                Some(target) => {
+                                    let target_derived = registry::derive(&target);
+                                    match reg.resolve(&target, &target_derived) {
+                                        Ok(Some(forwarded)) => forwarded,
+                                        Ok(None) => return Err(format!("{name} points to {target}, which isn't registered")),
+                                        Err(why) => return Err(start_refused(&why)),
+                                    }
+                                }
+                                None => resolved,
+                            };
+                            if let Some(to) = resolved.profile.account {
+                                let seen = registry::account_seen(&setup.sequencer, &to, start.deadline).map_err(|why| start_refused(&why))?;
+                                start.account_read = true;
+                                if !seen && !cli::balances_by(&setup, start.deadline).is_ok_and(|rows| rows.iter().any(|(acct, _)| *acct == format!("Public/{}", registry::account_text(&to)))) {
+                                    let Some(pay_addr) = resolved.payment_address() else {
+                                        return Err(pay_address::UNSEEN_ACCOUNT_MSG.to_owned());
+                                    };
+                                    command_override = Some(cli::pay_account_args_from(&chosen_id, &pay_addr.encode(), &amount, false, false)?);
+                                }
+                            }
+                        }
+                    }
+                }
+                let command = match command_override {
+                    Some(args) => args,
+                    None if private => cli::pay_args(&name, &amount)?,
+                    None if self.net == Net::Lez04 => {
+                        // Publicly, as the app's own Send does (`names pay --public`).
+                        cli::pay_public_args_from(&chosen_id, &name, &amount)?
+                    }
+                    None => cli::pay_from_public_args_from(&chosen_id, &name, &amount)?,
                 };
-                let started = parsed_reply(&self.cli_job(&name, "pay", |_, _, _| Ok((command, None, Value::Null))))?;
+                let started = parsed_reply(&self.cli_job_by(&name, "pay", &mut start, |_, _, _| Ok((command, None, Value::Null))))?;
                 Ok(started)
             }
             cli::PayTo::Account(to) => {
@@ -10541,13 +10648,16 @@ impl Names {
                 if let Ok(setup) = self.cli_setup() {
                     payable_account(&setup, &to, &mut start)?;
                 }
-                self.wallet_job_by("pay_account", &mut start, |setup| cli::pay_account_args(setup, &destination, &amount, private, true))
+                self.wallet_job_by("pay_account", &mut start, |_| cli::pay_account_args_from(&chosen_id, &destination, &amount, private, true))
             }
             cli::PayTo::PayAddress { account, .. } => {
+                if let Ok(id) = registry::parse_account(&account) {
+                    self.not_a_sink(&id, "be paid")?;
+                }
                 // Seen: --to; not yet: the initial key alone (LEZ v0.4.1 refuses both together).
                 let mut start = Start::new(&self.sequencer);
                 let seen = resolve_recipient(self.cli_setup().ok().as_ref(), &account, true, &mut start)?;
-                self.wallet_job_by("pay_account", &mut start, |setup| cli::pay_account_args(setup, &destination, &amount, private, seen))
+                self.wallet_job_by("pay_account", &mut start, |_| cli::pay_account_args_from(&chosen_id, &destination, &amount, private, seen))
             }
         }
     }
@@ -12180,6 +12290,16 @@ mod program_registry {
 
 /// The most a bridge deposit's fee may be, as `names bridge` caps it by default.
 const BRIDGE_MAX_FEE: u64 = 100_000;
+
+/// Whether `get_channel_state` found the deposit channel: a read still on its way (`is_busy`)
+/// stays busy so the app asks again, rather than reporting `channel_known: false` (0.19.5, #7).
+fn channel_read_known(read: Result<Value, String>) -> Result<bool, String> {
+    match read {
+        Ok(_) => Ok(true),
+        Err(why) if is_busy(&why) => Err(why),
+        Err(_) => Ok(false),
+    }
+}
 /// What a bridge plan that needs a split sets aside for the split's own fee, which the
 /// node tells only once the split is made (866, 2,018 and 2,054 seen for one-input transfers).
 const SPLIT_FEE_ALLOWANCE: u64 = 10_000;
@@ -21441,6 +21561,138 @@ mod tests {
         assert!(jobs.state("alice-2").is_err(), "no second set-text job when pay text already matches");
 
         registry::RECORDS.with(|records| records.borrow_mut().clear());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 0.19.5 (#7): a cold/in-flight `get_channel_state` read returns `busy: true` instead of
+    /// falsely reporting `channel_known: false`.
+    #[test]
+    fn chain_bridge_busy_channel_state_propagates_busy_not_unknown() {
+        let busy = still_reading("what the Logos Blockchain node says");
+        assert_eq!(channel_read_known(Err(busy.clone())), Err(busy.clone()));
+        assert_eq!(channel_read_known(Err("channel not found".to_owned())), Ok(false));
+        assert_eq!(channel_read_known(Ok(json!({ "channel": "ok" }))), Ok(true));
+        let reply = parsed(&busy_or_reply(channel_read_known(Err(busy)).map(|known| json!({ "channel_known": known }))));
+        assert_eq!(reply["success"], false, "{reply}");
+        assert_eq!(reply["busy"], true, "{reply}");
+    }
+
+    /// 0.19.5 (#6): `cli_bridge_to(..., send=true)` records the sent deposit in `activity.json`
+    /// with its deposit receipt so LEZ arrival is followed just like `chain_bridge`.
+    #[test]
+    fn cli_bridge_send_logs_activity_with_receipt_for_arrival_tracking() {
+        let from_key = "ab".repeat(32);
+        let channel = "cd".repeat(32);
+        let note = "ef".repeat(32);
+        let meta = "0100".to_owned() + &"12".repeat(32);
+        let tx_hash = "99".repeat(32);
+        let script = format!(
+            "echo 'deposit 5000000 from 1 note(s) of {from_key}'\n\
+             echo '  into LEZ channel {channel}, credited to Public/{PUBLIC}'\n\
+             echo '  through http://127.0.0.1:8080, fee at most 100000'\n\
+             echo 'submitted deposit {tx_hash}'\n\
+             echo '  notes {note}'\n\
+             echo '  metadata {meta}'\n"
+        );
+        let (mut names, dir) = with_fake_cli("cli-bridge-track", &script);
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let setup = names.cli_setup().unwrap();
+        std::fs::write(setup.wallet.join("names.json"), format!("{{\"public\":\"{PUBLIC}\",\"private\":\"{PRIVATE}\"}}")).unwrap();
+        let cfg = config_dir().unwrap();
+        let _ = std::fs::remove_file(cfg.join("activity.json"));
+
+        // Plan only (`send = false`) records no activity entry.
+        let plan = parsed(&names.cli_bridge_to("5,000,000".into(), from_key.clone(), String::new(), String::new(), false));
+        assert_eq!(plan["success"], true, "{plan}");
+        assert!(activity::all(&cfg).iter().all(|e| e["hash"] != tx_hash.as_str()));
+
+        // Deposit (`send = true`) computes op_id + receipt and logs a followed bridge entry.
+        let sent = parsed(&names.cli_bridge_to("5,000,000".into(), from_key.clone(), String::new(), String::new(), true));
+        assert_eq!(sent["success"], true, "{sent}");
+        let expected_op = chain::deposit_op_id(&[0xcd; 32], &[note.clone()], &registry::unhex(&meta).unwrap()).unwrap();
+        let expected_receipt = registry::account_text(&registry::deposit_receipt(&expected_op));
+        assert_eq!(sent["value"]["op_id"], registry::hex(&expected_op), "{sent}");
+        assert_eq!(sent["value"]["receipt"], expected_receipt, "{sent}");
+
+        let rows = activity::all(&cfg);
+        let logged = rows.iter().find(|e| e["kind"] == "bridge" && e["hash"] == tx_hash.as_str()).expect("bridge logged");
+        assert_eq!(logged["followed"], true, "{logged}");
+        assert_eq!(logged["receipt"], expected_receipt, "{logged}");
+        assert_eq!(logged["state"], "in_block", "{logged}");
+        assert_eq!(logged["to"], format!("Public/{PUBLIC}"), "{logged}");
+        assert_eq!(logged["amount"], "5000000", "{logged}");
+        assert_eq!(activity::bridge_receipt(logged), Some(registry::deposit_receipt(&expected_op)));
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 0.19.5 (#1): provider `TRANSFER` refuses sinks early, enforces LEZ 0.4 public-only
+    /// (passing `--public` and approved `--from`), and logs started transfers in Activity.
+    #[test]
+    fn provider_transfer_enforces_sinks_public_04_and_logs_activity() {
+        let (mut names, dir) = with_fake_cli("provider-xfer-0195", "exit 0");
+        let setup = names.cli_setup().unwrap();
+        // Make the fake CLI report LEZ v0.4.1 on `--version` while echoing args for all other calls.
+        let v04_cli = "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"names 0.19.5 (LEZ v0.4.1)\"; exit 0; fi\nfor arg in \"$@\"; do echo \"[$arg]\"; done\n";
+        std::fs::write(&setup.program, v04_cli).unwrap();
+        std::fs::write(setup.wallet.join("names.json"), format!("{{\"public\":\"{PUBLIC}\",\"private\":\"{PRIVATE}\"}}")).unwrap();
+        names.provider_path = Some(dir.join("provider.json"));
+        names.net = Net::Lez04;
+        names.program = Some(registry::parse_account(profile::registry()).unwrap());
+
+        // Grant app access to both accounts.
+        let now = provider::now_ms();
+        names.store().grant("demo_app", &[format!("Public/{PUBLIC}"), format!("Private/{PRIVATE}")], now).unwrap();
+        names.store().save();
+
+        // 1. Proposing a transfer to the empty sink (all 1s) or the registry program is refused before queueing.
+        as_caller(app("demo_app"));
+        let sink_empty = parsed(&names.propose_transfer("LEZ".into(), "100".into(), "Public/11111111111111111111111111111111".into()));
+        assert_eq!(sink_empty["success"], false, "{sink_empty}");
+        assert!(sink_empty["error"].as_str().unwrap_or_default().contains("empty account"), "{sink_empty}");
+        let sink_prog = parsed(&names.propose_transfer("LEZ".into(), "100".into(), format!("Public/{}", profile::registry())));
+        assert_eq!(sink_prog["success"], false, "{sink_prog}");
+        assert!(sink_prog["error"].as_str().unwrap_or_default().contains("program's account"), "{sink_prog}");
+
+        // 2. Propose a name transfer on LEZ 0.4; approving from Private is refused with PRIVATE_OFF_04.
+        let req = parsed(&names.propose_transfer("LEZ".into(), "250".into(), "alice".into()));
+        assert_eq!(req["success"], true, "{req}");
+        let req_id = req["value"]["request"].as_str().unwrap().to_owned();
+
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        // Wait for the background `--version` probe of the LEZ 0.4 fake CLI to settle.
+        names.cli_lines.lock().unwrap().clear();
+        for _ in 0..100 {
+            if names.cli_line(&setup.program).is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let refused_priv = parsed(&names.approve_request(req_id.clone(), format!("Private/{PRIVATE}")));
+        assert_eq!(refused_priv["success"], false, "{refused_priv}");
+        assert_eq!(refused_priv["error"].as_str(), Some(PRIVATE_OFF_04), "{refused_priv}");
+
+        // 3. Approving from Public passes `--public` and `--from=Public/<PUBLIC>` and logs in Activity.
+        let cfg = config_dir().unwrap();
+        let approved = parsed(&names.approve_request(req_id, format!("Public/{PUBLIC}")));
+        assert_eq!(approved["success"], true, "{approved}");
+        let job_id = approved["value"]["job"].as_str().expect("job id");
+        let done = job_end(&mut names, job_id);
+        let log = done["log_tail"].as_str().unwrap_or_default();
+        assert!(log.contains("[pay]\n[--public]\n[--from=Public/"), "{log}");
+        assert!(log.contains(&format!("[--from=Public/{PUBLIC}]")), "{log}");
+
+        let logged = activity::all(&cfg)
+            .into_iter()
+            .find(|e| e["job"].as_str() == Some(job_id))
+            .expect("approved provider transfer logged in activity");
+        assert_eq!(logged["kind"], "pay", "{logged}");
+        assert_eq!(logged["app"], "demo_app", "{logged}");
+        assert_eq!(logged["from"], format!("Public/{PUBLIC}"), "{logged}");
+        assert_eq!(logged["name"], "alice", "{logged}");
+        assert_eq!(logged["amount"], "250", "{logged}");
+
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

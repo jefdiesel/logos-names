@@ -800,14 +800,15 @@ export function setFinality(status) {
     return FINALITY_HOURS
 }
 
-export function activityLine(entry, now, account, labelOf, asItWas) {
+export function activityLine(entry, now, account, labelOf, asItWas, finalityHours) {
     var e = entry || {}
     var page = String(account || "")
     var kind = String(e.kind || "")
+    var hours = Number(finalityHours) > 0 && isFinite(Number(finalityHours)) ? Math.max(1, Math.round(Number(finalityHours))) : FINALITY_HOURS
     if (page !== "") {
         var own = accountSide(e, kind, page)
         if (own)
-            return lezNamed(own(activityLine(e, now, "", undefined, true)), e)
+            return lezNamed(own(activityLine(e, now, "", undefined, true, finalityHours)), e)
     }
     var amount = e.amount ? grouped(e.amount) : ""
     var title = "", sub = "", sign = "-"
@@ -892,14 +893,18 @@ export function activityLine(entry, now, account, labelOf, asItWas) {
     var stateText = "", tone = "plain"
     switch (String(e.state || "")) {
     // Only a private change is proven; a public one on LEZ is only sent (activity-public-send-says-proving).
-    case "sending": stateText = proven(e) ? "Proving…" : "Sending…"; tone = "warn"; break
+    case "sending":
+        stateText = kind === "bridge" && e.hash
+            ? "On its way — LEZ credits it once the Logos block is final (about " + hours + " h)"
+            : proven(e) ? "Proving…" : "Sending…"
+        tone = "warn"; break
     case "in_block":
         // Past its window a bridge is overdue, not still "about 12 h" away (activity-bridge-row-wording).
         var sent = Number(e.at) < 1e12 ? Number(e.at) * 1000 : Number(e.at)
         stateText = kind !== "bridge" ? "In a block"
             : e.followed === false ? "In a block · its arrival on LEZ can't be followed here"
-            : Number(now) - sent > Math.max(BRIDGE_ARRIVES_MS, FINALITY_HOURS * 5400000) ? "In a block · should have arrived by now; check the balance"
-            : "On its way · LEZ credits it once the Logos block is final (about " + FINALITY_HOURS + " h)"
+            : Number(now) - sent > Math.max(BRIDGE_ARRIVES_MS, hours * 5400000) ? "In a block · should have arrived by now; check the balance"
+            : "On its way — LEZ credits it once the Logos block is final (about " + hours + " h)"
         tone = kind === "bridge" ? "warn" : "good"; break
     // Several bridges matched by one credit can't be told from one payment of their total
     // (single-bridge-false-arrival-on-foreign-credit-at-least-amount): said so.
@@ -1227,7 +1232,8 @@ export function activityDeduped(rows) {
         if (!e || e.kind !== "arrived" || e.chain !== "lez-0.4" || !e.amount) return true
         return !list.some(function(o) {
             return o !== e && o && o.kind === "arrived" && o.chain === "lez" && o.to === e.to
-                && String(o.amount) === String(e.amount) && (!o.zone || !e.network || o.zone === e.network)
+                && String(o.amount) === String(e.amount)
+                && (!o.zone || !e.network || o.zone === e.network || (o.zone === "lez-0.4.1" && e.network === "bridge-0.4"))
                 && Math.abs(secs(o.at) - secs(e.at)) <= 600
         })
     })
