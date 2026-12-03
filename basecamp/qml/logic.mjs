@@ -558,7 +558,7 @@ export function stakeLines(stake) {
     var keys = stake.keys || []
     var lines = []
     if (keys.length === 0)
-        lines.push("Nothing staked yet: tokens on your node's keys join at an epoch boundary.")
+        lines.push("Nothing staked yet: LOGOS on your node's keys join at an epoch boundary.")
     else if (keys.length === 1)
         lines.push(grouped(stake.staked) + " staked in " + stake.notes + (stake.notes === 1 ? " note" : " notes") + " on " + keyShown(keys[0]) + ".")
     else
@@ -566,7 +566,7 @@ export function stakeLines(stake) {
     var epoch = "Epoch " + stake.epoch
     if (stake.next_epoch_in_s !== null && stake.next_epoch_in_s !== undefined)
         epoch += "; the next starts in about " + durationWords(stake.next_epoch_in_s)
-    lines.push(epoch + ". New tokens join the stake at an epoch boundary, up to two epochs after they arrive.")
+    lines.push(epoch + ". New LOGOS join the stake at an epoch boundary, up to two epochs after they arrive.")
     return lines
 }
 
@@ -855,7 +855,7 @@ export function activityLine(entry, now, account, labelOf, asItWas, finalityHour
     case "name_reveal":
         if (e.state === "failed") {
             title = "Reveal refused for " + (e.name || "a name")
-            sub = (e.problem ? bridgeText(callProblemShown(e.problem).plain, 200) + " · " : "") + "Deposit not taken; only the commitment fee was spent"
+            sub = (e.problem ? bridgeText(callProblemShown(e.problem).plain, 200) + " · " : "") + (e.charge === "fee" ? "Registration fee not taken; only the commitment fee was spent" : "Deposit not taken; only the commitment fee was spent")
             amount = ""
             sign = ""
         } else if (e.state === "expired") {
@@ -863,7 +863,7 @@ export function activityLine(entry, now, account, labelOf, asItWas, finalityHour
             var why = e.problem ? String(e.problem).trim() : ""
             if (why !== "")
                 why = why.charAt(0).toUpperCase() + why.slice(1).replace(/\.$/, "") + "."
-            sub = (why !== "" ? why + " · " : "") + "Deposit not taken; only the commitment fee was spent"
+            sub = (why !== "" ? why + " · " : "") + (e.charge === "fee" ? "Registration fee not taken; only the commitment fee was spent" : "Deposit not taken; only the commitment fee was spent")
             amount = ""
             sign = ""
         } else {
@@ -1064,7 +1064,7 @@ export function registerProgressLine(item, clock, result) {
 }
 
 /// Plain note shown beside a never-used public account's address when receiving on it.
-export const FIRST_RECEIVE_KEY_NOTE = "This public account hasn't been used on the chain yet. A first payment needs its receiving key as well as its address."
+export const FIRST_RECEIVE_KEY_NOTE = "This public account hasn't been used on the chain yet. A first payment needs its payment address (lezpay:…), or its receiving key as well as its address."
 
 /// The receiving key (`public_key`) of `account` when it is a never-used public account in
 /// `cliAccounts`, or "" otherwise.
@@ -1131,7 +1131,7 @@ export function registerShortfall(balance, deposit, tool, feeQuote) {
                 short: short,
                 deposit: dep,
                 revealMax: revealMax,
-                line: "Not enough to finish: needs " + grouped(short) + " more (holds " + grouped(bal) + ", needs " + grouped(dep) + " for the deposit plus up to " + grouped(revealMax) + " held for the reveal fee). Add funds first."
+                line: "Not enough to finish: needs " + grouped(short) + " more (holds " + grouped(bal) + ", needs " + grouped(dep) + " for the " + (deposit && deposit.mode === "fee" ? "registration fee" : "deposit") + " plus up to " + grouped(revealMax) + " held for the reveal fee). Add funds first."
             }
         }
         return { enough: true, needed: needed, short: "0", deposit: dep, revealMax: revealMax, line: "" }
@@ -1326,14 +1326,14 @@ export function inscribeCanApprove(state) {
 // ── The bridge test network (LEZ 0.4), read only ─────────────────────────
 
 /// What the two networks are called, everywhere in the app.
-export var NET_03 = { id: "0.3", version: "LEZ 0.3", name: "public Logos testnet" }
+export var NET_03 = { id: "0.3", version: "LEZ 0.3", name: "old testnet" }
 export var NET_04 = { id: "0.4", version: "LEZ 0.4.1", name: "LEZ testnet" }
 
 // ── Settings, Network (wallet-1121): the one network switch, and a custom network ───────────
 
 /// The three choices in Settings, Network: `id` is get_config's `network_choice`.
 export const NETWORK_CHOICES = [
-    { id: "lez-0.4", version: "LEZ 0.4.1 · LEZ testnet", note: "Logos's official testnet, the default: names (registry v8) and Get tokens from Logos." },
+    { id: "lez-0.4", version: "LEZ 0.4.1 · LEZ testnet", note: "Logos's LEZ testnet (testnet.lez.logos.co, 60 s blocks), the default: public names and Get LEZ from Logos." },
     { id: "lez-0.3", version: "LEZ 0.3 · old testnet", note: "The LEZ 0.3 testnet, retired: the public testnet now runs LEZ 0.4.1." },
     { id: "custom", version: "Custom network", note: "A LEZ 0.4 chain by its RPC URL and chain id: one that isn't built in, or ours after a reset." }
 ]

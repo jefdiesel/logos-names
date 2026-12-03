@@ -69,7 +69,7 @@ check("approveWhy burn", approveWhy({ action: "burn", proven: false, warnings: [
 check("approveWhy refused shows the refusal instead", approveWhy({ refusal: "That account already holds an NFT of this collection." }, {}), "");
 check("defaultPayer", [defaultPayer(sheet, "Private/A"), defaultPayer(sheet, "Private/B"), defaultPayer({ payers: [] }, "")], ["Private/B", "Private/B", ""]);
 
-check("jobLine public", jobLine({ label: "Sending Art", proves: false, started: 0 }, 12000), "Sending Art: sending it publicly, one block (about 30 seconds), 12s so far.");
+check("jobLine public", jobLine({ label: "Sending Art", proves: false, started: 0 }, 12000), "Sending Art: sending it publicly, one block (about 60 seconds), 12s so far.");
 check("jobLine proven", jobLine({ label: "Sending Art", proves: true, started: 0 }, 180000).includes("7-12 minutes"), true);
 check("jobEnded done", jobEnded({ label: "Sending Art", kind: "nft_send" }, { state: "done", block: 7 }), { kind: "done", text: "Sending Art: done, in block 7." });
 check("jobEnded refused", jobEnded({ label: "Sending Art", kind: "nft_send" }, { state: "failed", refusal: "That account isn't ready for this collection: it has to receive a holding first." }).kind, "problem");

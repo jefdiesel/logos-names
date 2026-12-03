@@ -17,7 +17,7 @@
 use serde_json::{json, Value};
 
 /// What the app says after an import, once, beside the account (rfp-022 IMPORTED-ACCOUNTS-DESIGN.md).
-pub const IMPORTED_NOTICE: &str = "Your recovery phrase does not bring this account back: keep its key (or a backup of this wallet) safe. Bridged ETH claimed into it can be moved to an account of your recovery phrase with Move.";
+pub const IMPORTED_NOTICE: &str = "Your recovery phrase does not bring this account back: keep its key (or a backup of this wallet) safe.";
 /// The warning before the paste.
 pub const WARNING: &str = "Paste a key only from a wallet you own, on this computer. Anyone who sees it can spend from that account. Names keeps it in this wallet's store, like its own keys.";
 

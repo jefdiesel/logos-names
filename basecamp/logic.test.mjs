@@ -54,9 +54,9 @@ check("chainTo short key", chainToProblem(KEY.substr(0, 60)), "A Logos Blockchai
 check("chainTo empty", chainToProblem("  "), "Enter a key or a name.");
 check("stakeLines one key", stakeLines({ staked: "34002373886", notes: 4538, keys: [KEY], epoch: 7, next_epoch_in_s: 113980 }), [
   "34,002,373,886 staked in 4538 notes on 66ecf4bc…a81b.",
-  "Epoch 7; the next starts in about 31.7 h. New tokens join the stake at an epoch boundary, up to two epochs after they arrive.",
+  "Epoch 7; the next starts in about 31.7 h. New LOGOS join the stake at an epoch boundary, up to two epochs after they arrive.",
 ]);
-check("stakeLines no epoch length", stakeLines({ staked: "0", notes: 0, keys: [], epoch: 7, next_epoch_in_s: null })[1], "Epoch 7. New tokens join the stake at an epoch boundary, up to two epochs after they arrive.");
+check("stakeLines no epoch length", stakeLines({ staked: "0", notes: 0, keys: [], epoch: 7, next_epoch_in_s: null })[1], "Epoch 7. New LOGOS join the stake at an epoch boundary, up to two epochs after they arrive.");
 check("rewardsLine", [rewardsLine({ vouchers: 0 }), rewardsLine({ vouchers: 2, claimable: "26280" }), rewardsLine({ vouchers: 1722, claimable: "65436", reward_per_voucher: "38" })], ["Nothing to claim. Each block your node leads earns a reward to claim here.", "26,280 to claim from 2 blocks your node led.", "65,436 to claim from 1722 blocks your node led. Each claim cashes one block's reward (38) and pays its own fee, which can be more than that."]);
 
 // Every amount field reads amounts as the names CLI and the module do, from the same
@@ -518,7 +518,7 @@ import { inscribeTitle, inscribeChoice, inscribeFirstChoice, inscribeFee, inscri
 {
   const OWNER = "CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk";
   const OTHER = "BVDcg8SbSdCTKzx4mJbSpVgEuaoPEMhxmmRwvVCGyBnD";
-  check("net names", [NET_03.version + " " + NET_03.name, NET_04.version + " " + NET_04.name], ["LEZ 0.3 public Logos testnet", "LEZ 0.4.1 LEZ testnet"]);
+  check("net names", [NET_03.version + " " + NET_03.name, NET_04.version + " " + NET_04.name], ["LEZ 0.3 old testnet", "LEZ 0.4.1 LEZ testnet"]);
   check("publicAccounts from both reads, once, no private",
     publicAccounts({ public: { account: OWNER, balance: "0" }, accounts: [{ account: "Public/" + OTHER, kind: "public" }, { account: "Private/" + OTHER, kind: "private" }] },
                    [{ account: "Public/" + OWNER, kind: "public" }]),
@@ -1744,7 +1744,7 @@ import { inscribeTitle, inscribeChoice, inscribeFirstChoice, inscribeFee, inscri
   check("move: Approve says Moving… at once", /label: moveScreen\.sending \? "Moving…"/.test(qml), true);
   check("move: the result line is the shared status line", /StatusLine \{ visible: moveScreen\.result\.text !== ""; kind: moveScreen\.result\.kind; text: moveScreen\.result\.text \}/.test(qml), true);
   check("move: offered only with the module's feature", /readonly property bool moveCan: namesNet === "0\.4" && moduleFeatures\.indexOf\("bridge_token_send"\) >= 0/.test(qml), true);
-  check("move: the old 'isn't in the wallet yet' line only without the feature", /text: root\.moveCan \? "Move beside a wrapped token/.test(qml), true);
+  check("move: the old 'isn't in the wallet yet' line only without the feature", /text: root\.moveCan && root\.ethBridgeHere \? "Move beside a wrapped token/.test(qml), true);
 }
 
 // Review 2026-11-19 (1, 2, 3): no second send from a late answer; a name's account pinned at the check; a sent move never said failed plainly.
@@ -2647,10 +2647,10 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes('selectedFile: currentFolder + "/names-wallet-recovery-phrase.txt"'),
   ], [true, true, true, true, false]);
 
-  // Version 0.19.6 in Main.qml.
-  check("Main.qml version 0.19.6", [
-    qml.includes('readonly property string neededModule: "0.19.6"'),
-    qml.includes('readonly property string appVersion: "0.19.6"'),
+  // Version 0.19.7 in Main.qml.
+  check("Main.qml version 0.19.7", [
+    qml.includes('readonly property string neededModule: "0.19.7"'),
+    qml.includes('readonly property string appVersion: "0.19.7"'),
   ], [true, true]);
 }
 

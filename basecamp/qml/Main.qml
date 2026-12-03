@@ -149,9 +149,9 @@ Item {
     property bool configKnown: false   // the names module has answered once
     // The names module this app needs: the same release (metadata.json asks for it
     // at install, but an older module can still be the one Basecamp loaded).
-    readonly property string neededModule: "0.19.6"
+    readonly property string neededModule: "0.19.7"
     // This app's own version, as in basecamp/metadata.json (a module test keeps them equal).
-    readonly property string appVersion: "0.19.6"
+    readonly property string appVersion: "0.19.7"
     property string buildCommit: ""   // the module's build commit (get_config build_commit), "" for a dev build
     property var moduleFeatures: []    // get_config features: what this build of the names module can do
     property real machineMemory: 0     // get_config memory_bytes: this computer's memory (0: unknown)
@@ -4718,7 +4718,7 @@ Item {
             return "Your node proves it, up to a minute, then it's in the next blocks."
         var proves = !sendUsesPublic()
         if (!proves)
-            return "One block, about 30 seconds."
+            return namesNet === "0.4" ? "One block, about 60 seconds." : "One block, about 30 seconds."
         return sendKind === "token" ? "Proved on this computer first: 7-12 minutes." : "Proved on this computer first: usually 5–12 minutes."
     }
 
@@ -4734,7 +4734,7 @@ Item {
     function sendingLine() {
         if (boardJob !== null && /^cli_pay/.test(boardJob.kind))
             return (boardJob.kind === "cli_pay_public" || (boardJob.kind === "cli_pay_account" && payingPublicly))
-                ? boardJob.label + ": sending it publicly, one block (about 30 seconds)."
+                ? boardJob.label + ": sending it publicly, one block (" + (namesNet === "0.4" ? "about 60 seconds" : "about 30 seconds") + ")."
                 : boardJob.label + ": proving it on this computer. Usually 5–12 min, " + Math.max(0, Math.floor((Math.max(clockTick, Date.now()) - boardJob.started) / 60000)) + " so far."
         if (tokenJob !== null)
             return tokenJobLine(tokenJob)
@@ -5556,7 +5556,9 @@ Item {
         askLater("cli_restore_wallet", [phrase], function(value) {
             restoreBusy = false
             restoreOpen = false
-            restoreDone = oldWallet ? "Your wallet is back. The old files were kept beside it." : "Your wallet is restored: the same public accounts as the wallet this phrase made."
+            restoreDone = oldWallet
+                ? (namesNet === "0.4" ? "Your new LEZ 0.4.1 wallet is ready. The old files were kept beside it; your recovery phrase gives new account IDs here, and old names come over via Move my names." : "Your wallet is back. The old files were kept beside it.")
+                : (namesNet === "0.4" ? "Your wallet is restored on LEZ 0.4.1. An old rc3 recovery phrase gives new account IDs here; old names come over via Move my names." : "Your wallet is restored: the same public accounts as the wallet this phrase made.")
             loadCliStatus()
             loadCliBalance()
             loadCliMine()
@@ -6344,7 +6346,7 @@ Item {
         if (to === "")
             return ""
         if (!/^((Public|Private)\/)?[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(to))
-            return "That isn't an account. It's Public/ or Private/ and the account ID, or a pasted account address."
+            return namesNet === "0.4" ? "That isn't an account. It's Public/ and the account ID, or a pasted account address." : "That isn't an account. It's Public/ or Private/ and the account ID, or a pasted account address."
         var mine = [cliPublic ? cliPublic.account : "", cliBalance ? cliBalance.account : ""]
         if (mine.indexOf(to.replace(/^(Public|Private)\//, "")) >= 0)
             return "That's one of your own main accounts: the name is already yours."
@@ -6359,7 +6361,7 @@ Item {
         var method = viaNft ? "transfer_via_nft" : "cli_transfer"
         var label = (viaNft ? "Transferring " + name + " via linked NFT" : "Transferring " + name)
         boardStart(method, [String(name), String(to)], label, function() {
-            say(name + " now belongs to " + Logic.keyShown(to.replace(/^(Public|Private)\//, "")) + (addressRepair ? ". Once they add it in their Names, it points at their account by itself." : ". They set it up under Names, in Got a name from someone, or with names receive-privately."), false)
+            say(name + " now belongs to " + Logic.keyShown(to.replace(/^(Public|Private)\//, "")) + (addressRepair || namesNet === "0.4" ? ". Once they add it in their Names, it points at their account by itself." : ". They set it up under Names, in Got a name from someone, or with names receive-privately."), false)
             transferTarget = ""
             loadCliMine()
             loadActivity()
@@ -6534,6 +6536,8 @@ Item {
             return "Step 1 of 3: proving the commitment on this computer. Usually 5–12 min" + sofar + "."
         if (job.kind === "add_name")
             return "Checking on chain that this wallet holds " + job.name + "…"
+        if (heldPublicly(job.name) || namesNet === "0.4")
+            return "Sending the change publicly, one block (" + (namesNet === "0.4" ? "about 60 seconds" : "about 30 seconds") + ")."
         return "Proving the change on this computer, so the chain never learns your account. Usually 5–12 min" + sofar + "."
     }
 
@@ -7138,7 +7142,7 @@ Item {
             for (var i = 0; i < cliNames.length; i++)
                 if (cliNames[i].name === record.name && cliNames[i].not_public)
                     return "Yours · held privately · not public yet: " + cliNames[i].not_public
-            return "Yours · held privately"
+            return heldPublicly(record.name) ? "Yours · public" : "Yours · held privately"
         }
         if (mine)
             return "Yours · public"
@@ -7337,7 +7341,7 @@ Item {
         // On LEZ 0.4 only a name's public account is paid: a payment to its private keys
         // is proven on this computer, which isn't offered there yet.
         if (namesNet === "0.4" && recipient && !recipient["public"]) {
-            say((target !== "" ? target : to) + " takes only private payments, which stay off on LEZ 0.4 until real proofs have been run there.", true)
+            say((target !== "" ? target : to) + " takes only private payments, which are off on LEZ 0.4.1.", true)
             return
         }
         if (target !== "" && payForwardSeen !== to + "→" + target) {
@@ -7369,9 +7373,9 @@ Item {
     function boardJobLine(job) {
         var seconds = Math.max(0, Math.floor((Math.max(clockTick, Date.now()) - job.started) / 1000))
         if (job.kind === "cli_pay_public" || (job.kind === "cli_pay_account" && payingPublicly))
-            return job.label + ": sending it publicly, one block (about 30 seconds), " + seconds + "s so far."
+            return job.label + ": sending it publicly, one block (" + (namesNet === "0.4" ? "about 60 seconds" : "about 30 seconds") + "), " + seconds + "s so far."
         if (heldPublicly(job.name) && (job.kind === "board_post" || job.kind === "board_toggle_like" || job.kind === "board_hide"))
-            return job.label + ": sending it publicly, one block (about 30 seconds), " + seconds + "s so far."
+            return job.label + ": sending it publicly, one block (" + (namesNet === "0.4" ? "about 60 seconds" : "about 30 seconds") + "), " + seconds + "s so far."
         return job.label + ": proving it on this computer, so the chain never learns your account. Usually 5–12 min, " + Math.floor(seconds / 60) + " so far."
     }
 
@@ -8101,7 +8105,7 @@ Item {
     function tokenJobLine(job) {
         var seconds = Math.max(0, Math.floor((Math.max(clockTick, Date.now()) - job.started) / 1000))
         if (!job.proves)
-            return job.label + ": sending it publicly, one block (about 30 seconds), " + seconds + "s so far."
+            return job.label + ": sending it publicly, one block (" + (namesNet === "0.4" ? "about 60 seconds" : "about 30 seconds") + "), " + seconds + "s so far."
         var each = job.kind === "token_receive" && job.count > 1 ? " each" : ""
         return job.label + ": proving it on this computer, so the chain never learns the private side. This takes 7-12 minutes" + each
             + " on a fast computer; " + Math.floor(seconds / 60) + " min so far. You can keep using Names meanwhile."
@@ -8918,7 +8922,7 @@ Item {
                 visible: nftSheetBody.model !== null
                 text: nftSheetBody.model === null ? "" : nftSheetBody.model.proven
                     ? "Fee: about " + root.grouped(nftSheetBody.model.fee.about || "0") + ", up to " + root.grouped(nftSheetBody.model.fee.at_most || "0") + " held while it runs, paid inside the proof by the private account you choose (in our test runs it was not named on the chain). Proving takes 7-12 minutes on this computer."
-                    : "Fee: about " + root.grouped(nftSheetBody.model.fee.about || "0") + ", at most " + root.grouped(nftSheetBody.model.fee.at_most || "0") + ", paid by the public account you choose. One block (about 30 seconds)."
+                    : "Fee: about " + root.grouped(nftSheetBody.model.fee.about || "0") + ", at most " + root.grouped(nftSheetBody.model.fee.at_most || "0") + ", paid by the public account you choose. " + (root.namesNet === "0.4" ? "One block (about 60 seconds)." : "One block (about 30 seconds).")
             }
             Part { visible: nftSheetBody.model !== null && nftSheetBody.model.payers.length > 0; text: nftSheetBody.model !== null && nftSheetBody.model.proven ? "Which private account pays" : "Which account pays" }
             Flow {
@@ -9821,7 +9825,7 @@ Item {
             }
             if (approve && appIsToken(request))
                 say("Sending " + appSends(request) + " to " + request.destination + " for " + root.appShown(request.app) + ". "
-                    + (Logic.tokenSendProves(/^Private\//.test(chosen[0] || ""), request.destination) ? "It's proven on this computer first: 7-12 minutes." : "One block, about 30 seconds."), "waiting")
+                    + (Logic.tokenSendProves(/^Private\//.test(chosen[0] || ""), request.destination) ? "It's proven on this computer first: 7-12 minutes." : (namesNet === "0.4" ? "One block, about 60 seconds." : "One block, about 30 seconds.")), "waiting")
             else if (approve && request.kind === "transfer")
                 say("Sending " + grouped(request.amount) + " " + request.asset + " to " + request.destination + " for " + root.appShown(request.app) + ". It takes a few minutes.", "waiting")
             else if (approve && request.kind === "call")
@@ -10916,7 +10920,7 @@ Item {
                 value: !root.appIsToken(sheetBody.request) ? ""
                     : Logic.tokenSendProves(/^Private\//.test(root.appChosen[0] || ""), sheetBody.request.destination)
                     ? "Proven on this computer first: 7-12 minutes"
-                    : "One block, about 30 seconds; public: everyone sees who sent it"
+                    : (root.namesNet === "0.4" ? "One block, about 60 seconds; public: everyone sees who sent it" : "One block, about 30 seconds; public: everyone sees who sent it")
             }
             Hint { visible: root.appIsToken(sheetBody.request) && Logic.tokenSendProves(/^Private\//.test(root.appChosen[0] || ""), sheetBody.request.destination) && root.proofWarning !== ""; color: root.ink; text: root.proofWarning }
             Repeater {
@@ -11573,10 +11577,10 @@ Item {
         font.pixelSize: root.px(14)
         text: prefix + " " + (net === "0.4" ? Logic.net04Html(root.networkChoice, root.customNetwork)
             : net === "chain" ? "<b>the Logos Blockchain</b>"
-            : net === "both" ? "<b>the Logos Blockchain</b> and " + (root.namesNet === "0.4" ? Logic.net04Html(root.networkChoice, root.customNetwork) : "<b>LEZ 0.3</b> · public Logos testnet")
-            : net === "0.3+chain" ? "<b>LEZ 0.3</b> · public Logos testnet, and on <b>the Logos Blockchain</b>"
-            : net === "messages" ? "<b>Logos Messaging</b>; LNS names are checked on " + (root.namesNet === "0.4" ? Logic.net04Html(root.networkChoice, root.customNetwork) : "<b>LEZ 0.3</b> · public Logos testnet")
-            : "<b>LEZ 0.3</b> · public Logos testnet")
+            : net === "both" ? "<b>the Logos Blockchain</b> and " + (root.namesNet === "0.4" ? Logic.net04Html(root.networkChoice, root.customNetwork) : "<b>LEZ 0.3</b> · old testnet")
+            : net === "0.3+chain" ? "<b>LEZ 0.3</b> · old testnet, and on <b>the Logos Blockchain</b>"
+            : net === "messages" ? "<b>Logos Messaging</b>; LNS names are checked on " + (root.namesNet === "0.4" ? Logic.net04Html(root.networkChoice, root.customNetwork) : "<b>LEZ 0.3</b> · old testnet")
+            : "<b>LEZ 0.3</b> · old testnet")
     }
 
 
@@ -12270,7 +12274,7 @@ Item {
                 width: Math.min(parent.width - 112, 640)
                 spacing: 18
                 Text { textFormat: Text.PlainText; text: "Welcome"; color: root.ink; font.family: root.sans; font.pixelSize: root.px(36); font.weight: Font.DemiBold }
-                Hint { font.pixelSize: root.px(18); text: "Get a name, then post, pay and be paid as it. " + (root.namesNet === "0.4" ? "Three" : "Four") + " steps, all here." }
+                Hint { font.pixelSize: root.px(18); text: root.namesNet === "0.4" ? "Get a name, then pay and be paid as it. Three steps, all here." : "Get a name, then post, pay and be paid as it. Four steps, all here." }
                 // Which network these steps are for, and where it is changed (Settings, Network).
                 RunsOn { prefix: "These steps are for" }
                 Link { text: "Change the network in Settings"; font.pixelSize: root.px(15); onPressed: root.go("settings") }
@@ -12364,7 +12368,9 @@ Item {
                     StatusLine {
                         visible: root.oldWallet
                         kind: "problem"
-                        text: "Your " + (root.namesNet === "0.4" ? "LEZ 0.4" : "LEZ 0.3") + " wallet was made for an earlier version of that network and no longer opens. Enter its recovery phrase to bring its accounts back. The old files are kept. Tokens don't carry over."
+                        text: root.namesNet === "0.4"
+                            ? "Your earlier LEZ 0.4 wallet no longer opens on LEZ 0.4.1. Entering its recovery phrase makes new account IDs here (old rc3 wallets don't open). The old files are kept, tokens don't carry over, and old names come over via Move my names."
+                            : "Your LEZ 0.3 wallet was made for an earlier version of that network and no longer opens. Enter its recovery phrase to bring its accounts back. The old files are kept. Tokens don't carry over."
                     }
                     // No wallet here yet: making a new one, or the same accounts as a wallet you have
                     // (on LEZ v0.4.1 one recovery phrase gives NEW public accounts: account IDs are derived differently).
@@ -12434,7 +12440,9 @@ Item {
                     Hint {
                         visible: root.namesNet === "0.4" && root.hasCliWallet
                         font.pixelSize: root.px(16)
-                        text: "Test LEZ comes from the network's faucet: “Get " + (root.faucetInfo !== null && root.faucetInfo.amount ? root.grouped(root.faucetInfo.amount) : "10,000,000") + " test LEZ” beside each public account in your wallet. Bridged Sepolia tokens arrive with Receive from Ethereum."
+                        text: root.ethBridgeHere
+                            ? ("Test LEZ comes from the network's faucet: “Get " + (root.faucetInfo !== null && root.faucetInfo.amount ? root.grouped(root.faucetInfo.amount) : "10,000,000") + " test LEZ” beside each public account in your wallet. Bridged Sepolia tokens arrive with Receive from Ethereum.")
+                            : "Get test LEZ from the faucet at nameswallet.app/lns, or bridge LOGOS from your Logos Blockchain node in Wallet → Get LEZ."
                     }
                     Action {
                         visible: root.namesNet === "0.3" && root.hasCliWallet && !root.canShield && !root.hasPrivateFunds && !root.faucetSent
@@ -12498,7 +12506,7 @@ Item {
                     StepHead { number: root.namesNet === "0.4" ? 3 : 4; done: false; title: "Pick your name" }
                     Hint {
                         text: root.namesNet === "0.4"
-                            ? "On LEZ v0.4.1 a name is registered from your public account, in the open, for a fee by length and term (8+ letters: 1,000,000 a year; shorter names cost more). It takes about 5 minutes, and the name comes with its own NFT."
+                            ? "On LEZ v0.4.1 a name is registered publicly (commit, 5-minute wait, reveal) for a fee by length and term: 5 or fewer chars 20M/1y, 6–7 chars 5M/1y, 8+ chars 1M/1y (30 days, 1 year, 5 years, or permanent). Each name comes with its own NFT."
                             : "Held privately: nobody can find which account holds it. It takes a deposit (1,000,000 for most names, more for 3–4 characters), returned when you release it; if you transfer it, the deposit goes with it, and about 20 minutes to register."
                     }
                     Action {
@@ -13720,7 +13728,7 @@ Item {
                                     onPressed: { root.loadChain(); root.loadAccounts(); root.loadActivity(); root.loadCliBalance() }
                                 }
                             }
-                            Hint { font.pixelSize: root.px(15); text: "Moves LOGOS from your Logos Blockchain node's keys into your public account here, where it arrives as LEZ. One way for now; LEZ credits it once the Logos block is final (about " + root.finalityHours + " h)." }
+                            Hint { font.pixelSize: root.px(15); text: "Moves LOGOS from your Logos Blockchain node's keys into your public account here, where it arrives as LEZ. LEZ → Logos withdrawals are disabled by LEZ; LEZ credits deposits once the Logos block is final (about " + root.finalityHours + " h)." }
                             StatusLine {
                                 visible: root.chainReading && root.chainAccounts === null
                                 kind: "working"
@@ -13734,7 +13742,7 @@ Item {
                             Hint {
                                 visible: !root.chainReading && root.chainError === "" && Array.isArray(root.chainAccounts) && root.chainAccounts.length === 0
                                 font.pixelSize: root.px(14)
-                                text: "Your Logos Blockchain node has no keys with LEZ (is the node running in Basecamp?)."
+                                text: "Your Logos Blockchain node has no keys with LOGOS (is the node running in Basecamp?)."
                             }
                             Part { visible: Array.isArray(root.chainUsable) && root.chainUsable.length > 0; Layout.topMargin: 2; text: "From your Logos Blockchain node" }
                             ColumnLayout {
@@ -14225,8 +14233,8 @@ Item {
                             }
                             Link { text: "Manage accounts in Settings ›"; color: root.dim; font.pixelSize: root.px(15); onPressed: { root.go("settings"); root.loadAccounts() } }
                         }
-                        Hint { visible: root.walletTab === "assets" || root.walletTab === "accounts"; font.pixelSize: root.px(14); text: "Private balances on the LEZ testnet are not shown yet." }
-                        Hint { visible: root.walletTab === "assets"; font.pixelSize: root.px(14); text: root.moveCan ? "Move beside a wrapped token sends it to another account here. Send pays LEZ from your public account to an account ID or a name." : "Send pays LEZ from your public account to an account ID or a name, in the open." }
+                        Hint { visible: root.walletTab === "assets" || root.walletTab === "accounts"; font.pixelSize: root.px(14); text: root.ethBridgeHere ? "Private balances on the bridge test network are not shown yet." : "Private names and private payments are off on LEZ 0.4.1." }
+                        Hint { visible: root.walletTab === "assets"; font.pixelSize: root.px(14); text: root.moveCan && root.ethBridgeHere ? "Move beside a wrapped token sends it to another account here. Send pays LEZ from your public account to a payment address (lezpay:…), an account ID, or a name." : "Send pays LEZ from your public account to a payment address (lezpay:…), an account ID, or a name, in the open." }
                     }
                     // What runs on LEZ 0.3 only, unavailable while LEZ 0.4 is shown.
 
@@ -14558,7 +14566,7 @@ Item {
                     Hint {
                         visible: root.sendKind !== "chain" && root.namesNet === "0.4"
                         color: root.ink
-                        text: "On LEZ 0.4 payments go from your public account to a payment address (lezpay:…), a public account, or a name's public account. Private payments stay off until real proofs have been run there."
+                        text: "On LEZ 0.4.1 payments go from your public account to a payment address (lezpay:…), a public account, or a name's public account. Paying a brand-new account needs its payment address (lezpay:…). Private payments are off."
                     }
 
                     Part { text: "From" }
@@ -14805,7 +14813,7 @@ Item {
                     Layout.fillWidth: true
                     Layout.maximumWidth: root.pageWidth
                     spacing: 14
-                    PageHeader { title: root.receiveKind === "chain" ? "Receive on the Logos Blockchain" : "Receive LEZ and tokens"; net: root.receiveKind === "chain" ? "chain" : "0.3"; onBack: root.walletView = "home" }
+                    PageHeader { title: root.receiveKind === "chain" ? "Receive on the Logos Blockchain" : "Receive LEZ and tokens"; net: root.receiveKind === "chain" ? "chain" : root.namesNet; onBack: root.walletView = "home" }
 
                     Card {
                         visible: root.receiveKind !== "chain"
@@ -14822,8 +14830,11 @@ Item {
                             }
                         }
                         Hint {
-                            text: root.cliNames.length > 0 ? "Anyone can pay any of these from Names. It arrives privately, in that name's own private account. Paid from a private account, the chain doesn't show who paid you or how much; paid from a public account, it shows both."
-                                : "You don't have a name yet. With one, people pay you by name, privately."
+                            text: root.namesNet === "0.4"
+                                ? (root.cliNames.length > 0 ? "Anyone can pay any of these from Names. On LEZ 0.4.1 payments are public and go to the name's public account."
+                                   : "You don't have a name yet. With one, people can pay you by name publicly on LEZ 0.4.1.")
+                                : (root.cliNames.length > 0 ? "Anyone can pay any of these from Names. It arrives privately, in that name's own private account. Paid from a private account, the chain doesn't show who paid you or how much; paid from a public account, it shows both."
+                                   : "You don't have a name yet. With one, people pay you by name, privately.")
                         }
                     }
                     Card {
@@ -14906,7 +14917,7 @@ Item {
                                     onPressed: root.keyOnName(keyCard.modelData.key)
                                 }
                             }
-                            Hint { font.pixelSize: root.px(15); text: "Tokens sent to this key are staked: they join the leader lottery at the next epoch." }
+                            Hint { font.pixelSize: root.px(15); text: "LOGOS sent to this key are staked: they join the leader lottery at the next epoch." }
                         }
                     }
                     StatusLine {
@@ -15029,9 +15040,9 @@ Item {
                         visible: root.chainStake !== null
                         Layout.fillWidth: true
                         Part { Layout.topMargin: 0; text: "How it works" }
-                        Hint { font.pixelSize: root.px(16); text: "• There's no stake button: tokens on your node's key are staked by holding them there." }
-                        Hint { font.pixelSize: root.px(16); text: "• New tokens start counting within two epochs of arriving." }
-                        Hint { font.pixelSize: root.px(16); text: "• Staked tokens stay yours and spendable; spending them takes them out of the stake." }
+                        Hint { font.pixelSize: root.px(16); text: "• There's no stake button: LOGOS on your node's key are staked by holding them there." }
+                        Hint { font.pixelSize: root.px(16); text: "• New LOGOS start counting within two epochs of arriving." }
+                        Hint { font.pixelSize: root.px(16); text: "• Staked LOGOS stay yours and spendable; spending them takes them out of the stake." }
                         Hint { font.pixelSize: root.px(16); text: "• Each block your node leads earns one reward. Each claim cashes one reward and pays its own fee, which can be more than the reward." }
                     }
 
@@ -15039,7 +15050,7 @@ Item {
                         visible: root.chainStake !== null
                         Layout.fillWidth: true
                         Part { Layout.topMargin: 0; text: "Unstake" }
-                        Hint { text: "Move tokens off your node's key. They leave the stake at a coming epoch boundary." }
+                        Hint { text: "Move LOGOS off your node's key. They leave the stake at a coming epoch boundary." }
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: 12
@@ -15084,7 +15095,7 @@ Item {
                                     width: parent.width - root.px(32)
                                     spacing: 10
                                     Text { textFormat: Text.PlainText; text: "Bridge to LEZ"; color: root.ink; font.family: root.sans; font.pixelSize: root.px(16); font.weight: Font.DemiBold }
-                                    Hint { font.pixelSize: root.px(14); color: root.ink; text: "One way for now: LEZ can't send back to the Logos Blockchain yet. Arrives in about " + root.finalityHours + " hours." }
+                                    Hint { font.pixelSize: root.px(14); color: root.ink; text: "LEZ → Logos withdrawals are disabled by LEZ. LOGOS bridged here credit as LEZ once the Logos block is final (about " + root.finalityHours + " hours)." }
                                     Action { label: "Bridge…"; onPressed: root.openGetTokens() }
                                 }
                             }
@@ -15102,7 +15113,11 @@ Item {
                     spacing: 14
                     PageHeader { title: "Names"; onBack: root.walletView = "home" }
                     RunsOn {}
-                    Hint { text: "Your wallet can hold many names. Names held privately can't be linked to each other on chain; a name held publicly shows its holder. Each name is paid into its own private account unless it publishes a public one." }
+                    Hint {
+                        text: root.namesNet === "0.4"
+                            ? "Your wallet can hold many names. On LEZ 0.4.1 names are public (private names are off), and payments to a name go to its public account."
+                            : "Your wallet can hold many names. Names held privately can't be linked to each other on chain; a name held publicly shows its holder. Each name is paid into its own private account unless it publishes a public one."
+                    }
                     // On another zone the names are still listed, and changed only on Home.
                     Card {
                         visible: !root.zoneHome
@@ -15370,7 +15385,7 @@ Item {
                             Layout.fillWidth: true
                             Hint {
                                 color: root.ink
-                                text: (root.transferViaNft ? "Transfer " + root.transferTarget + " via its linked NFT to " : "Give " + root.transferTarget + " to ") + Logic.keyShown(transferToField.text.trim().replace(/^(Public|Private)\//, "")) + "? It's proven on this computer, usually 5–12 minutes, and then it's theirs."
+                                text: (root.transferViaNft ? "Transfer " + root.transferTarget + " via its linked NFT to " : "Give " + root.transferTarget + " to ") + Logic.keyShown(transferToField.text.trim().replace(/^(Public|Private)\//, "")) + (root.namesNet === "0.4" ? "? Public transfer: one block (about 60 seconds), and then it's theirs." : "? It's proven on this computer, usually 5–12 minutes, and then it's theirs.")
                                     + " Its linked NFT goes with it, in the same step."
                                     + " " + Logic.actionFeeNote(root.feeQuote, root.toolNow, "transfer", root.namesNet !== "0.4")
                             }
@@ -15408,7 +15423,10 @@ Item {
                         visible: root.boardJob !== null && /^(cli_(transfer|receive_privately)|transfer_via_nft)$/.test(root.boardJob.kind)
                         color: root.waitTone
                         font.pixelSize: root.px(15)
-                        text: root.boardJob === null ? "" : root.boardJob.label + ": proving it on this computer. Usually 5–12 min, " + Math.max(0, Math.floor((Math.max(root.clockTick, Date.now()) - root.boardJob.started) / 60000)) + " so far."
+                        text: root.boardJob === null ? ""
+                            : root.namesNet === "0.4"
+                              ? root.boardJob.label + ": sending it publicly, one block (about 60 seconds)."
+                              : root.boardJob.label + ": proving it on this computer. Usually 5–12 min, " + Math.max(0, Math.floor((Math.max(root.clockTick, Date.now()) - root.boardJob.started) / 60000)) + " so far."
                     }
                     StatusLine { visible: root.notice !== "" && root.noticeAt === "" && root.walletView === "names"; kind: root.noticeKind; text: root.notice }
                 }
@@ -16426,7 +16444,7 @@ Item {
                     Layout.maximumWidth: root.pageWidth
                     spacing: 12
                     BackButton { onPressed: root.walletView = "home" }
-                    RunsOn { net: accountPage.row !== null && accountPage.row.kind === "chain" ? "chain" : "0.3" }
+                    RunsOn { net: accountPage.row !== null && accountPage.row.kind === "chain" ? "chain" : root.namesNet }
                     RowLayout {
                         Layout.fillWidth: true
                         spacing: root.px(14)
@@ -16560,7 +16578,7 @@ Item {
                     Layout.maximumWidth: root.pageWidth
                     spacing: 10
                     PageHeader { title: "Bridge"; net: "both"; onBack: root.walletView = "home" }
-                    Hint { font.pixelSize: root.px(15); text: "Moves the native coin between the Logos Blockchain and LEZ. Tokens made on LEZ stay on LEZ: only the native coin crosses." }
+                    Hint { font.pixelSize: root.px(15); text: "Moves LOGOS from the Logos Blockchain into LEZ (where it arrives as LEZ). LEZ → Logos withdrawals are disabled by LEZ. Tokens made on LEZ stay on LEZ." }
                     ColumnLayout {
                         readonly property var bridges: root.activityRows.filter(function(e) { return e.kind === "bridge" || e.kind === "split" })
                         visible: bridges.length > 0
@@ -16576,7 +16594,7 @@ Item {
                     Part { text: "From" }
                     PickRow {
                         title: root.bridgeFromLez !== "" ? (root.bridgeFromLez !== "LEZ" ? "LEZ · " + root.bridgeLezTitle() : "LEZ") : "Logos Blockchain"
-                        sub: root.bridgeFromLez !== "" ? "Back to the Logos Blockchain: comes with a later LEZ version" : root.bridgeFrom !== "" ? "Node key · " + Logic.keyShown(root.bridgeFrom) : "No node key yet"
+                        sub: root.bridgeFromLez !== "" ? "LEZ → Logos withdrawals are disabled by LEZ" : root.bridgeFrom !== "" ? "Node key · " + Logic.keyShown(root.bridgeFrom) : "No node key yet"
                         amount: root.bridgeFromLez !== "" ? (root.bridgeFromLez !== "LEZ" ? root.bridgeLezAmount() : "") : root.bridgeFromAmount()
                         dropdown: true
                         open: root.bridgeFromOpen
@@ -16604,7 +16622,7 @@ Item {
                         PickRow {
                             visible: root.cliPublic !== null
                             title: root.bridgeFromLez !== "" && root.bridgeFromLez !== "LEZ" ? "LEZ · " + root.bridgeLezTitle() : "LEZ"
-                            sub: "Back to the Logos Blockchain: comes with a later LEZ version"
+                            sub: "LEZ → Logos withdrawals are disabled by LEZ"
                             amount: root.bridgeFromLez !== "" && root.bridgeFromLez !== "LEZ" ? root.bridgeLezAmount() : ""
                             compact: true
                             current: root.bridgeFromLez !== ""
@@ -16621,10 +16639,10 @@ Item {
                     Card {
                         visible: root.bridgeFromLez !== ""
                         Layout.fillWidth: true
-                        Part { Layout.topMargin: 0; text: "LEZ → Logos Blockchain: not yet" }
+                        Part { Layout.topMargin: 0; text: "LEZ → Logos withdrawals are disabled" }
                         Hint {
                             font.pixelSize: root.px(15)
-                            text: "LEZ's bridge already has withdrawals, but this LEZ version switches them off, so nothing can leave LEZ yet. This screen will send it once a LEZ update turns them on. To bridge into LEZ, pick a Logos Blockchain key above."
+                            text: "LEZ → Logos withdrawals are disabled by LEZ itself, so nothing can leave LEZ back to the Logos Blockchain. To bridge LOGOS into LEZ, pick a Logos Blockchain key above."
                         }
                     }
 
@@ -16742,7 +16760,7 @@ Item {
                             Layout.fillWidth: true
                             Hint {
                                 color: root.ink
-                                text: root.bridgePlan === null ? "" : "This moves exactly " + root.grouped(root.bridgeAsked()[0]) + " from your Logos Blockchain key into " + (root.zonesMany && root.bridgePlan.zone_name ? "the zone " + root.bridgePlan.zone_name : "LEZ")
+                                text: root.bridgePlan === null ? "" : "This moves exactly " + root.grouped(root.bridgeAsked()[0]) + " LOGOS from your Logos Blockchain key into " + (root.zonesMany && root.bridgePlan.zone_name ? "the zone " + root.bridgePlan.zone_name : "LEZ")
                                     + (root.bridgeToPrivate ? " (your main public account, then you move it to private)" : "")
                                     + ", through its deposit channel " + Logic.keyShown(root.bridgePlan.channel || "") + " (your node knows it). It can't be undone. It arrives in about " + root.finalityHours + " hours, once the Logos block is final."
                             }
@@ -16951,7 +16969,7 @@ Item {
                         textFormat: Text.PlainText
                         visible: root.boardAs !== "" && !(root.anonOn && !root.anonReady) && !root.boardAsMoving
                         Layout.fillWidth: true
-                        text: root.heldPublicly(root.boardAs) ? "Public · about 30 seconds per post, a little gas"
+                        text: root.heldPublicly(root.boardAs) ? (root.namesNet === "0.4" ? "Public · about 60 seconds per post, a little gas" : "Public · about 30 seconds per post, a little gas")
                             : "Private · usually 5–12 minutes per post, free; the chain never learns your account"
                         color: root.heldPublicly(root.boardAs) ? root.faint : root.dim
                         font.family: root.sans
@@ -16967,15 +16985,17 @@ Item {
                             font.pixelSize: root.px(15)
                             text: root.anonName !== "" && root.cliPendingFor(root.anonName) !== null
                                 ? root.anonName + " is being set up: " + root.pendingLine(root.cliPendingFor(root.anonName)) + "."
-                                : "Anon posts come from a separate name, like anon-quiet-otter, held by its own private account. Nothing on chain links it to "
-                                  + (root.mainName !== "" ? root.mainName : "your name") + "; only your wallet knows both. Setting it up takes about 25 minutes, once, and a 1,000,000 deposit you get back if you release it."
+                                : root.namesNet === "0.4"
+                                  ? "Anon posts come from a separate public name, like anon-quiet-otter, held by its own public account. Setting it up registers a new name publicly (commit, 5-minute wait, reveal) for the standard registration fee."
+                                  : "Anon posts come from a separate name, like anon-quiet-otter, held by its own private account. Nothing on chain links it to "
+                                    + (root.mainName !== "" ? root.mainName : "your name") + "; only your wallet knows both. Setting it up takes about 25 minutes, once, and a 1,000,000 deposit you get back if you release it."
                         }
                         RowLayout {
                             visible: root.anonName === "" || root.cliPendingFor(root.anonName) === null
                             spacing: 6
                             // LEZ 0.4 is public only: no private anon there (the module refuses it too).
                             Tab { visible: root.namesNet !== "0.4"; label: "Private anon (4 min posts)"; current: !root.anonPublic; onPressed: root.anonPublic = false }
-                            Tab { label: "Public anon (30 s posts)"; current: root.anonPublic || root.namesNet === "0.4"; onPressed: root.anonPublic = true }
+                            Tab { label: root.namesNet === "0.4" ? "Public anon (60 s posts)" : "Public anon (30 s posts)"; current: root.anonPublic || root.namesNet === "0.4"; onPressed: root.anonPublic = true }
                         }
                         Action {
                             visible: root.anonName === "" || root.cliPendingFor(root.anonName) === null
@@ -17446,7 +17466,12 @@ Item {
                     }
                     Hint { visible: root.anonName !== ""; text: "Anon name: " + root.anonName + (root.anonReady ? "" : " (being set up)") + ". Only your wallet links it to your main name." }
                     Part { text: "Your names" }
-                    Hint { font.pixelSize: root.px(14); text: "Private: the holder stays hidden, and each change is proved on this computer (usually 5–12 min). Public: about 30 s and a little gas, the holder visible. Payments to the name stay private either way." }
+                    Hint {
+                        font.pixelSize: root.px(14)
+                        text: root.namesNet === "0.4"
+                            ? "On LEZ 0.4.1 names are public (private names are off): each change takes one block (about 60 s) and a little gas, and payments to a name are public."
+                            : "Private: the holder stays hidden, and each change is proved on this computer (usually 5–12 min). Public: about 30 s and a little gas, the holder visible. Payments to the name stay private either way."
+                    }
                     Repeater {
                         model: root.cliPending
                         RowLayout {
@@ -17534,7 +17559,12 @@ Item {
                     Part { text: "Accounts" }
                     // Which network this list is: never one network's accounts read as the other's.
                     Hint { color: root.ink; font.pixelSize: root.px(15); text: "On " + (root.namesNet === "0.4" ? "LEZ 0.4.1 (the LEZ testnet)" : "LEZ 0.3 (the old testnet)") + ": the accounts of that network's wallet. Switch networks under Network, above." }
-                    Hint { visible: !root.cliOld || root.cliAccounts !== null; text: "Your wallet's accounts. The one marked Pays is where payments and new names come from, one private and one public. Names you hold stay with the accounts holding them, and payments to a name still go where the name points." }
+                    Hint {
+                        visible: !root.cliOld || root.cliAccounts !== null
+                        text: root.namesNet === "0.4"
+                            ? "Your wallet's accounts. On LEZ 0.4.1 the public account marked Pays is where payments and new names come from (private names and private payments are off). Names you hold stay with the accounts holding them, and payments to a name go where the name points."
+                            : "Your wallet's accounts. The one marked Pays is where payments and new names come from, one private and one public. Names you hold stay with the accounts holding them, and payments to a name still go where the name points."
+                    }
                     Hint { visible: root.cliPath === ""; text: "Install Names on this computer first to see your accounts." }
                     Hint { visible: root.cliPath !== "" && root.cliAccounts === null && root.accountsError === ""; text: "Reading your accounts…" }
                     Repeater {
@@ -17602,15 +17632,18 @@ Item {
                                 visible: !accountRow.isPrivate && accountRow.empty && !!accountRow.modelData.public_key
                                 Layout.fillWidth: true
                                 spacing: 8
-                                Hint { Layout.fillWidth: true; font.pixelSize: root.px(14); text: "Not used on the chain yet: to pay it, a sender needs its key as well as its address." }
+                                Hint { Layout.fillWidth: true; font.pixelSize: root.px(14); text: "Not used on the chain yet: to pay it, a sender needs its payment address (lezpay:…), or its key as well as its address." }
                                 Link { text: "Copy key"; font.pixelSize: root.px(14); onPressed: root.copy(accountRow.modelData.public_key || "", "Key") }
                             }
                             Hint {
                                 visible: accountRow.chosen && accountRow.empty
                                 color: root.ink
                                 font.pixelSize: root.px(14)
-                                text: accountRow.isPrivate ? "This account is empty, so payments and new names can't come from it until tokens are moved in. Pay into it from another account, or choose a funded one."
-                                    : "This account is empty, so it can't pay fees. Get tokens into it, or choose a funded one."
+                                text: root.namesNet === "0.4"
+                                    ? (accountRow.isPrivate ? "Private names and private payments are off on LEZ 0.4.1."
+                                       : "This account is empty, so it can't pay fees. Get test LEZ at nameswallet.app/lns, bridge LOGOS in Wallet → Get LEZ, or choose a funded account.")
+                                    : (accountRow.isPrivate ? "This account is empty, so payments and new names can't come from it until tokens are moved in. Pay into it from another account, or choose a funded one."
+                                       : "This account is empty, so it can't pay fees. Get tokens into it, or choose a funded one.")
                             }
                         }
                     }
@@ -17678,7 +17711,9 @@ Item {
                         Hint {
                             font.pixelSize: root.px(15)
                             text: root.accountNewKind === "private"
-                                ? "A new private account: only your wallet sees it or what it holds. It starts empty. Nothing is sent and nothing is paid."
+                                ? (root.namesNet === "0.4"
+                                   ? "A new private account. Private names and private payments are off on LEZ 0.4.1; nothing is sent and nothing is paid."
+                                   : "A new private account: only your wallet sees it or what it holds. It starts empty. Nothing is sent and nothing is paid.")
                                 : "A new public account: everyone can see what it holds and sends. The chain learns of it when it's first paid or used. Nothing is sent and nothing is paid."
                         }
                         RowLayout {
@@ -17691,8 +17726,8 @@ Item {
                     }
                     Part { text: "Bridge" }
                     StatusLine { visible: root.bridgeListAsking && root.bridgeList === null; kind: "working"; text: "Reading the bridges…" }
-                    Hint { visible: !root.bridgeListAsking && root.bridgeConfig !== null && !root.bridgeChoosable; text: "Update the LEZ Bridge to choose the bridge here (Wallet → Receive from Ethereum offers the update)." }
-                    Hint { visible: !root.bridgeListAsking && root.bridgeConfig === null && root.bridgeListError === ""; text: "The LEZ Bridge isn't running. It comes with Names: Wallet → Receive from Ethereum sets it up." }
+                    Hint { visible: !root.bridgeListAsking && root.bridgeConfig !== null && !root.bridgeChoosable; text: root.ethBridgeHere ? "Update the LEZ Bridge to choose the bridge here (Wallet → Receive from Ethereum offers the update)." : "The Ethereum bridge is for a custom bridge network. On LEZ 0.4.1, Logos → LEZ bridging is in Wallet → Get LEZ." }
+                    Hint { visible: !root.bridgeListAsking && root.bridgeConfig === null && root.bridgeListError === ""; text: root.ethBridgeHere ? "The LEZ Bridge isn't running. It comes with Names: Wallet → Receive from Ethereum sets it up." : "The Ethereum bridge is for a custom bridge network. On LEZ 0.4.1, Logos → LEZ bridging is in Wallet → Get LEZ." }
                     StatusLine { visible: root.bridgeListError !== ""; kind: Logic.noticeKind(root.bridgeListError, true); text: root.bridgeListError; actionLabel: "Try again"; onAct: root.loadBridges() }
                     ColumnLayout {
                         visible: root.bridgeChoosable && root.bridgeList !== null
@@ -17935,14 +17970,14 @@ Item {
                     StatusLine { visible: root.backupError !== ""; kind: Logic.noticeKind(root.backupError, true); text: root.backupError }
 
                     Part { text: "Logos Blockchain bridge" }
-                    Hint { text: "Moving tokens from your Logos Blockchain node into LEZ is in the Wallet (Get LEZ). One way for now; about " + root.finalityHours + " hours to arrive." }
+                    Hint { text: "Moving LOGOS from your Logos Blockchain node into LEZ is in the Wallet (Get LEZ). LEZ → Logos withdrawals are disabled by LEZ; deposits credit once the Logos block is final (about " + root.finalityHours + " hours)." }
                     Action {
                         label: "Open the bridge"
                         enabledNow: root.cliPath !== ""
                         onPressed: root.openGetTokens()
                     }
                     Part { text: "Connected apps" }
-                    Hint { text: root.appGrants.length === 0 ? "Other apps can't see your accounts unless you share them here: when one asks, you choose which accounts it sees, and approve each payment it asks for. (An app installed under the Names app's own package name could, so install apps only from sources you trust.)" : "These apps can see the accounts listed and ask you to approve payments. They can't send anything without you." }
+                    Hint { text: root.appGrants.length === 0 ? "Other apps can't see your accounts unless you share them here: when one asks, you choose which accounts it sees, and approve each payment it asks for." + (root.namesNet === "0.4" && !root.ethBridgeHere ? " On LEZ 0.4.1, relayed calls and mini-app private calls are off." : "") + " (An app installed under the Names app's own package name could, so install apps only from sources you trust.)" : "These apps can see the accounts listed and ask you to approve payments. They can't send anything without you." + (root.namesNet === "0.4" && !root.ethBridgeHere ? " On LEZ 0.4.1, relayed calls and mini-app private calls are off." : "") }
                     Repeater {
                         model: root.appGrants
                         RowLayout {
@@ -18512,11 +18547,11 @@ Item {
                         visible: root.cliPath === ""
                         Layout.fillWidth: true
                         spacing: 10
-                        Part { text: "Deposit" }
+                        Part { text: root.namesNet === "0.4" ? "Price" : "Deposit" }
                         Hint {
                             font.pixelSize: root.px(20)
                             color: root.ink
-                            text: root.deposit === null ? "Checking the deposit." : root.deposit.tier === "locked" ? "One- and two-character names are reserved." : root.deposit.deposit === null || root.deposit.deposit === undefined ? (root.deposit.fee ? root.grouped(root.deposit.fee) + " to register" : "The registry is not set up for registering yet.") : root.grouped(root.deposit.deposit)
+                            text: root.deposit === null ? (root.namesNet === "0.4" ? "Checking the price." : "Checking the deposit.") : root.deposit.tier === "locked" ? (root.namesNet === "0.4" ? "Short and reserved names can't be registered here." : "One- and two-character names are reserved.") : root.deposit.deposit === null || root.deposit.deposit === undefined ? (root.deposit.fee ? root.grouped(root.deposit.fee) + " to register" : "The registry is not set up for registering yet.") : root.grouped(root.deposit.deposit)
                         }
                         Hint {
                             visible: root.deposit !== null && root.deposit.tier !== "locked" && root.deposit.mode === "deposit"
@@ -18538,7 +18573,7 @@ Item {
                     Hint {
                         visible: root.namesNet === "0.4"
                         color: root.ink
-                        text: "Registering privately stays off on LEZ 0.4 until real proofs have been run there. Register from a public account below."
+                        text: "Private names are off on LEZ 0.4.1. Register from a public account below."
                     }
                     Card {
                         id: registerPrivCard
@@ -19128,7 +19163,7 @@ Item {
                         Hint {
                             visible: root.cliHeld && !root.busy
                             color: root.ink
-                            text: root.record !== null && root.heldPublicly(root.record.name) ? "Saving takes about 30 seconds." : "Saving takes 5–12 minutes (private name); keep Basecamp open until it's done."
+                            text: root.record !== null && root.heldPublicly(root.record.name) ? (root.namesNet === "0.4" ? "Saving takes about 60 seconds." : "Saving takes about 30 seconds.") : "Saving takes 5–12 minutes (private name); keep Basecamp open until it's done."
                         }
                         RowLayout {
                         visible: root.editTab === "profile"
@@ -19581,7 +19616,7 @@ Item {
                                     Layout.fillWidth: true
                                     size: 17
                                     code: true
-                                    hint: "Owner account (optional: leave blank to hold it yourself, or Public/… / Private/…)"
+                                    hint: root.namesNet === "0.4" ? "Owner account (optional: leave blank to hold it yourself, or Public/…)" : "Owner account (optional: leave blank to hold it yourself, or Public/… / Private/…)"
                                 }
                                 Action {
                                     label: root.boardJob !== null && root.boardJob.kind === "subname_create" ? "Creating…" : "Create subname"
@@ -19734,7 +19769,7 @@ Item {
                                     id: cliNftOwnerField
                                     Layout.fillWidth: true
                                     code: true
-                                    hint: "Recipient account (Public/… or Private/…)"
+                                    hint: root.namesNet === "0.4" ? "Recipient account (Public/…)" : "Recipient account (Public/… or Private/…)"
                                 }
                                 Action {
                                     label: root.boardJob !== null && root.boardJob.kind === "transfer_via_nft" ? "Transferring…" : "Transfer via linked NFT"

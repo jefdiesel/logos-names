@@ -208,7 +208,7 @@ export function jobLine(job, now) {
   const seconds = Math.max(0, Math.floor(((now || Date.now()) - job.started) / 1000))
   // A job picked up after the app opened again: whether it proves isn't known.
   if (job.proves === undefined) return job.label + ": under way, " + Math.floor(seconds / 60) + " min so far. You can keep using Names meanwhile."
-  if (!job.proves) return job.label + ": sending it publicly, one block (about 30 seconds), " + seconds + "s so far."
+  if (!job.proves) return job.label + ": sending it publicly, one block (about 60 seconds), " + seconds + "s so far."
   return job.label + ": proving it on this computer, so the chain never learns the private side. This takes 7-12 minutes on a fast computer; " + Math.floor(seconds / 60) + " min so far. You can keep using Names meanwhile."
 }
 

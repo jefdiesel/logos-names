@@ -2144,7 +2144,7 @@ const WALLET_SDK_VERSION: &str = "1.0";
 /// `get_config` reports it so the Names app can refuse a module from another
 /// release (the app's own metadata asks for at least this at install, but an
 /// older module can still be the one loaded).
-const MODULE_VERSION: &str = "0.19.6";
+const MODULE_VERSION: &str = "0.19.7";
 
 /// How far this computer's clock may run ahead of the chain's before a registration's commitment
 /// is dropped as expired by it (`Commitment::expired_by_local_clock`).
@@ -4138,7 +4138,7 @@ impl Names {
             // LEZ 0.4 never falls back to a CLI found on the computer: that one is LEZ 0.3's.
             Net::Lez04 => {
                 let program = self.cli.as_deref().map(std::path::PathBuf::from).ok_or(
-                    "no names CLI for LEZ 0.4 is set: give the path of a LEZ 0.4 names CLI in App settings (none is published yet)",
+                    "no names CLI for LEZ 0.4 is set: install the bundled tool from Welcome or Settings, or give its path in App settings",
                 )?;
                 let line = self.cli_line(&program)?;
                 if !line.contains(&lez04_cli_mark()) {
@@ -6066,7 +6066,7 @@ fn check_enough_to_finish(balance: u128, deposit: u128, reveal_fee_max: u128) ->
         if balance < needed {
             let short = needed - balance;
             return Err(format!(
-                "Not enough to finish: needs {} more (holds {}, needs {} for the deposit plus up to {} held for the reveal fee). Add funds and try again; nothing was sent.",
+                "Not enough to finish: needs {} more (holds {}, needs {} for the registration plus up to {} held for the reveal fee). Add funds and try again; nothing was sent.",
                 grouped_u128(short),
                 grouped_u128(balance),
                 grouped_u128(deposit),
@@ -6078,7 +6078,7 @@ fn check_enough_to_finish(balance: u128, deposit: u128, reveal_fee_max: u128) ->
     if balance <= deposit {
         let short = deposit.saturating_sub(balance).saturating_add(1);
         return Err(format!(
-            "Not enough to finish: needs at least {} more (holds {}, needs {} for the deposit plus the reveal fee). Add funds and try again; nothing was sent.",
+            "Not enough to finish: needs at least {} more (holds {}, needs {} for the registration plus the reveal fee). Add funds and try again; nothing was sent.",
             grouped_u128(short),
             grouped_u128(balance),
             grouped_u128(deposit),
@@ -6937,7 +6937,7 @@ impl NamesModule for Names {
             return reply(Err(refused));
         }
         if self.net != Net::Lez04 {
-            return reply(Err("the test-LEZ faucet is on LEZ 0.4 (the bridge test network); the wallet is on LEZ 0.3 now".to_owned()));
+            return reply(Err("the test-LEZ faucet is on nameswallet.app/lns (or on a custom LEZ 0.4 bridge network); the wallet is on LEZ 0.3 now".to_owned()));
         }
         // Read on a thread of its own (at most every minute): the call answers with the last. A
         // faucet that says it is rate limited keeps the last answer shown.
@@ -6958,7 +6958,7 @@ impl NamesModule for Names {
         }
         reply((|| {
             if self.net != Net::Lez04 {
-                return Err("the test-LEZ faucet is on LEZ 0.4 (the bridge test network); the wallet is on LEZ 0.3 now".to_owned());
+                return Err("the test-LEZ faucet is on nameswallet.app/lns (or on a custom LEZ 0.4 bridge network); the wallet is on LEZ 0.3 now".to_owned());
             }
             let id = bridge_net::public_account(&account)?;
             let written = format!("Public/{}", registry::account_text(&id));
@@ -7451,7 +7451,7 @@ impl NamesModule for Names {
         }
         reply((|| {
             if self.net == Net::Lez04 {
-                return Err("the faucet pays on LEZ 0.3 only; LEZ 0.4 has no faucet in the app".to_owned());
+                return Err("the in-app faucet pays on LEZ 0.3 only; for LEZ 0.4.1 test LEZ, use the faucet at nameswallet.app/lns".to_owned());
             }
             if !self.on_home() {
                 let home = &self.zones.home().name;
