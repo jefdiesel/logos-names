@@ -1028,12 +1028,13 @@ pub fn saved_account(wallet: &Path, which: &str) -> Option<String> {
 // ── Paying an account ───────────────────────────────────────────────────
 
 /// Who a payment goes to: a name, a public account written `Public/<account id>`,
-/// or a self-checking payment address (`lezpay:<id>+<66-hex>`). Delegates to the
+/// a bare 66-hex initial key, or a legacy `lezpay:<id>+<66-hex>` address. Delegates to the
 /// shared [`crate::pay_address::parse_recipient`] parser.
 #[derive(Debug, PartialEq, Eq)]
 pub enum PayTo {
     Name(String),
     Account(String),
+    InitialKey { account: String, key: String },
     PayAddress { account: String, key: String },
 }
 
@@ -1041,6 +1042,10 @@ pub fn pay_to(to: &str) -> Result<PayTo, String> {
     match crate::pay_address::parse_recipient(to)? {
         crate::pay_address::Recipient::Name(name) => Ok(PayTo::Name(name)),
         crate::pay_address::Recipient::PublicAccount(id) => Ok(PayTo::Account(registry::account_text(&id))),
+        crate::pay_address::Recipient::InitialKey(addr) => Ok(PayTo::InitialKey {
+            account: addr.account_id_text(),
+            key: addr.initial_key_hex(),
+        }),
         crate::pay_address::Recipient::PayAddress(addr) => Ok(PayTo::PayAddress {
             account: addr.account_id_text(),
             key: addr.initial_key_hex(),
@@ -1049,13 +1054,14 @@ pub fn pay_to(to: &str) -> Result<PayTo, String> {
 }
 
 /// `names wallet auth-transfer send` from the explicit account `from_account` (bare base58 ID)
-/// to the public account `to` (`Public/<id>` or `lezpay:<id>+<66-hex>`).
-/// `seen`: whether the chain has seen the account (then it is named by `--to`, even when a
-/// payment address was given; LEZ v0.4.1 refuses `--to` with `--to-initial-key`).
+/// to the public account `to` (`Public/<id>`, a bare 66-hex initial key, or legacy `lezpay:<id>+<66-hex>`).
+/// A bare initial key always pays by `--to-initial-key` alone (LEZ v0.4.1 refuses `--to` with `--to-initial-key`).
+/// `seen`: whether the chain has seen the account (for legacy `lezpay:`, a seen account is named by `--to`).
 pub fn pay_account_args_from(from_account: &str, to: &str, amount: &str, from_private: bool, seen: bool) -> Result<Vec<String>, String> {
-    let (to, initial_key) = match pay_to(to)? {
-        PayTo::Account(to) => (to, None),
-        PayTo::PayAddress { account, key } => (account, Some(key)),
+    let (to, initial_key, always_key) = match pay_to(to)? {
+        PayTo::Account(to) => (to, None, false),
+        PayTo::InitialKey { account, key } => (account, Some(key), true),
+        PayTo::PayAddress { account, key } => (account, Some(key), false),
         PayTo::Name(_) => return Err("that is a name; pay it as a name".to_owned()),
     };
     let amount = amount_text(amount)?;
@@ -1068,7 +1074,7 @@ pub fn pay_account_args_from(from_account: &str, to: &str, amount: &str, from_pr
         format!("Public/{from_account}")
     };
     let mut args = vec!["wallet".to_owned(), "auth-transfer".to_owned(), "send".to_owned(), format!("--from={from}")];
-    args.extend(crate::pay_address::transfer_recipient_args(&to, initial_key.as_deref().filter(|_| !seen)));
+    args.extend(crate::pay_address::transfer_recipient_args(&to, initial_key.as_deref().filter(|_| always_key || !seen)));
     args.push(format!("--amount={amount}"));
     Ok(args)
 }
@@ -1131,8 +1137,8 @@ pub fn token_to(to: &str) -> Result<String, String> {
     match pay_to(to)? {
         PayTo::Name(name) => Ok(name),
         PayTo::Account(id) => Ok(format!("Public/{id}")),
-        // A token goes to the payment address's account (its key is native LEZ's concern).
-        PayTo::PayAddress { account, .. } => Ok(format!("Public/{account}")),
+        // A token goes to the derived account (its initial key is native LEZ's concern).
+        PayTo::InitialKey { account, .. } | PayTo::PayAddress { account, .. } => Ok(format!("Public/{account}")),
     }
 }
 
@@ -4165,9 +4171,16 @@ mod tests {
     fn a_payment_goes_to_a_name_or_a_public_account_strictly() {
         assert_eq!(pay_to("Jef").unwrap(), PayTo::Name("jef".into()));
         assert_eq!(pay_to(&format!(" Public/{PUBLIC} ")).unwrap(), PayTo::Account(PUBLIC.into()));
+        let init_key = "0076aff540f4779a07f12786512bdab028d484115a002317a4aab8638cae6b5cd2";
+        let init_id = "Gs7xQVtzpgkbGRAxFatQKH8AHJX9uqLJJX3jDMTwzkNA";
+        assert_eq!(
+            pay_to(init_key).unwrap(),
+            PayTo::InitialKey { account: init_id.into(), key: init_key.into() }
+        );
+        assert_eq!(token_to(init_key).unwrap(), format!("Public/{init_id}"));
         assert!(pay_to(PUBLIC).unwrap_err().contains("Public/"));
         assert!(pay_to(&format!("Private/{PRIVATE}")).unwrap_err().contains("pay its name"));
-        for bad in ["Public/", "Public/nope", &format!("Public/{PUBLIC}x"), &format!("public/{PUBLIC}"), &format!("Public/{PUBLIC}/x"), &format!("Public/ {PUBLIC}"), "Public/--yes", "", "a b"] {
+        for bad in ["Public/", "Public/nope", &format!("Public/{PUBLIC}x"), &format!("public/{PUBLIC}"), &format!("Public/{PUBLIC}/x"), &format!("Public/ {PUBLIC}"), "Public/--yes", "", "a b", &format!("01{}", "07".repeat(32))] {
             assert!(pay_to(bad).is_err(), "{bad:?}");
         }
     }
@@ -4184,6 +4197,14 @@ mod tests {
             pay_account_args(&setup, &to, "1,000", false, true).unwrap(),
             strings(&["wallet", "auth-transfer", "send", &format!("--from=Public/{PUBLIC}"), &format!("--to={to}"), "--amount=1000"])
         );
+        // Bare initial key always pays with --to-initial-key alone (whether seen is false or true).
+        let init_key = "0076aff540f4779a07f12786512bdab028d484115a002317a4aab8638cae6b5cd2";
+        for seen in [false, true] {
+            assert_eq!(
+                pay_account_args(&setup, init_key, "1,000", false, seen).unwrap(),
+                strings(&["wallet", "auth-transfer", "send", &format!("--from=Public/{PUBLIC}"), &format!("--to-initial-key={init_key}"), "--amount=1000"])
+            );
+        }
         assert_eq!(pay_account_args(&setup, &to, "5", true, true).unwrap()[3], format!("--from=Private/{PRIVATE}"));
         assert!(pay_account_args(&setup, &format!("Public/{PUBLIC}"), "5", false, true).unwrap_err().contains("your own"));
         assert!(pay_account_args(&setup, "jef", "5", false, true).is_err());

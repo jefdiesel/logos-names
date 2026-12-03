@@ -24,12 +24,12 @@ use sha2::{Digest, Sha256};
 /// Prefix of a self-checking LEZ payment address.
 pub const PREFIX: &str = "lezpay:";
 
-/// Standard LNS profile text key storing a name's payment address.
+/// Standard LNS profile text key storing a name's initial key (legacy `lezpay:` values still read).
 pub const PAY_TEXT_KEY: &str = "pay";
 
 /// Plain refusal shown before simulating a transfer to a bare unseen public account.
 pub const UNSEEN_ACCOUNT_MSG: &str =
-    "This account is new on LEZ. Ask for its payment address (it starts lezpay:), which lets you pay it.";
+    "This account is new on LEZ: ask for its initial key (66 characters starting 00) and paste that instead.";
 
 /// LEZ v0.4.1 `AccountId::for_initial_key` domain separators (`lee_core`).
 const PUBLIC_KEY_PREFIX: &[u8; 32] = b"/LEE/v0.3/AccountId/Public/\x00\x00\x00\x00\x00";
@@ -167,7 +167,7 @@ impl PayAddress {
     /// Builds a payment address from a 33-byte initial key, deriving its account ID.
     pub fn from_initial_key(initial_key: [u8; 33]) -> Result<Self, String> {
         if !valid_initial_key(&initial_key) {
-            return Err("invalid payment address: initial key type isn't supported by LEZ (expected 0x00)".to_owned());
+            return Err("invalid initial key: key type isn't supported by LEZ (expected 0x00)".to_owned());
         }
         Ok(Self { account: key_account(&initial_key), initial_key })
     }
@@ -251,26 +251,37 @@ pub fn parse(input: &str) -> Result<PayAddress, String> {
     PayAddress::new(account, initial_key)
 }
 
-/// Reads a profile's `pay` text entry and returns the parsed payment address only if it
+/// Parses a bare 66-hex LEZ initial key (33 bytes, first byte `0x00`) and derives its account ID.
+pub fn parse_initial_key(input: &str) -> Result<PayAddress, String> {
+    let text = input.trim();
+    let initial_key = decode_hex_33(text)
+        .ok_or_else(|| "invalid initial key: expected 66 hex characters (33 bytes)".to_owned())?;
+    PayAddress::from_initial_key(initial_key)
+}
+
+/// Reads a profile's `pay` text entry and returns the parsed key/account only if it
 /// validates and matches `expected` (the name's public account).
+/// Accepts both a bare 66-hex initial key and a legacy `lezpay:<id>+<key>` value.
 pub fn pay_address_for_account(text: &str, expected: &[u8; 32]) -> Option<PayAddress> {
-    let parsed = parse(text).ok()?;
+    let parsed = parse_initial_key(text).or_else(|_| parse(text)).ok()?;
     (&parsed.account == expected).then_some(parsed)
 }
 
-/// A parsed payment recipient: a self-checking payment address, a bare public account, or an LNS name.
+/// A parsed payment recipient: a bare initial key, a legacy `lezpay:` address, a bare public
+/// account, or an LNS name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Recipient {
+    InitialKey(PayAddress),
     PayAddress(PayAddress),
     PublicAccount([u8; 32]),
     Name(String),
 }
 
 impl Recipient {
-    /// Returns the base58 ID if this recipient is a public account or payment address.
+    /// Returns the base58 ID if this recipient is an initial key, legacy payment address, or public account.
     pub fn public_account_id(&self) -> Option<String> {
         match self {
-            Self::PayAddress(addr) => Some(addr.account_id_text()),
+            Self::InitialKey(addr) | Self::PayAddress(addr) => Some(addr.account_id_text()),
             Self::PublicAccount(id) => Some(encode_base58_32(id)),
             Self::Name(_) => None,
         }
@@ -280,7 +291,8 @@ impl Recipient {
 /// Shared recipient parser used by the CLI, Basecamp module, and send screens.
 ///
 /// Accepts:
-/// - `lezpay:<id>+<66-hex>` (self-checked; refuses mismatch or invalid key type),
+/// - a bare 66-hex initial key (first byte `00`; derives its account ID via `for_initial_key`),
+/// - legacy `lezpay:<id>+<66-hex>` (self-checked; refuses mismatch or invalid key type),
 /// - `Public/<id>` (bare public account ID),
 /// - an LNS name (`alice`, `@alice`, `alice.lez`, `lns:alice`, `blog.alice`).
 ///
@@ -299,8 +311,11 @@ pub fn parse_recipient(input: &str) -> Result<Recipient, String> {
     if text.starts_with("Private/") {
         return Err(format!("{text} is a private account, which can't be paid by its ID; pay its name instead, or ask for a public account."));
     }
+    if let Some(key) = decode_hex_33(text) {
+        return PayAddress::from_initial_key(key).map(Recipient::InitialKey);
+    }
     if decode_base58_32(text).is_some() {
-        return Err(format!("to pay an account, write it as Public/ and then its ID, or use its {PREFIX} payment address"));
+        return Err("to pay an account, write it as Public/ and then its ID, or paste its initial key (66 characters starting 00)".to_owned());
     }
     parse_name(text).map(Recipient::Name)
 }
@@ -441,25 +456,58 @@ mod tests {
     }
 
     #[test]
-    fn parse_recipient_handles_pay_address_public_account_and_name() {
+    fn parse_recipient_handles_initial_key_pay_address_public_account_and_name() {
         let key7 = sample_key(7);
         let acc7 = key_account(&key7);
         let id7 = encode_base58_32(&acc7);
+        let key7_hex = encode_hex(&key7);
         let pay_addr = encode(&acc7, &key7).unwrap();
 
+        assert_eq!(parse_recipient(&key7_hex).unwrap(), Recipient::InitialKey(PayAddress { account: acc7, initial_key: key7 }));
+        assert_eq!(parse_recipient(&format!("  {}  ", key7_hex.to_ascii_uppercase())).unwrap(), Recipient::InitialKey(PayAddress { account: acc7, initial_key: key7 }));
         assert_eq!(parse_recipient(&pay_addr).unwrap(), Recipient::PayAddress(PayAddress { account: acc7, initial_key: key7 }));
         assert_eq!(parse_recipient(&format!("Public/{id7}")).unwrap(), Recipient::PublicAccount(acc7));
         assert_eq!(parse_recipient("Alice.LEZ").unwrap(), Recipient::Name("alice".to_owned()));
         assert_eq!(parse_recipient("lns://Blog.Alice").unwrap(), Recipient::Name("blog.alice".to_owned()));
         assert_eq!(parse_recipient("@jef").unwrap(), Recipient::Name("jef".to_owned()));
 
+        // Bare 66-hex key with non-0x00 tag is refused as an invalid initial key.
+        let bad_tag_hex = format!("01{}", "07".repeat(32));
+        let bad_tag_err = parse_recipient(&bad_tag_hex).unwrap_err();
+        assert!(bad_tag_err.contains("initial key"), "{bad_tag_err}");
+
         let priv_err = parse_recipient(&format!("Private/{id7}")).unwrap_err();
         assert!(priv_err.contains("is a private account") && !priv_err.contains("auth-transfer"), "{priv_err}");
         let bare_err = parse_recipient(&id7).unwrap_err();
-        assert!(bare_err.contains("Public/") && bare_err.contains(PREFIX), "{bare_err}");
+        assert!(bare_err.contains("Public/") && bare_err.contains("initial key"), "{bare_err}");
         assert!(parse_recipient("Public/not-an-id").is_err());
         assert!(parse_recipient("bad--name").is_err());
         assert!(parse_recipient("a.b.c").is_err());
+    }
+
+    #[test]
+    fn bare_initial_key_test_vectors_derive_expected_accounts() {
+        let vectors = [
+            (
+                "00c3b6b9fdc006ef7f069b42b876fdea0dd30acfbc5d004097bf8606bc05c25392",
+                "7tMze4k9NfRgHEqoUhDrPKX8p2Lw7HYhZPYCZuCwQXTo",
+            ),
+            (
+                "0076aff540f4779a07f12786512bdab028d484115a002317a4aab8638cae6b5cd2",
+                "Gs7xQVtzpgkbGRAxFatQKH8AHJX9uqLJJX3jDMTwzkNA",
+            ),
+        ];
+        for (key_hex, want_id) in vectors {
+            let parsed = parse_initial_key(key_hex).expect("valid initial key");
+            assert_eq!(parsed.account_id_text(), want_id);
+            assert_eq!(parsed.initial_key_hex(), key_hex);
+            let recipient = parse_recipient(key_hex).expect("recipient parses bare key");
+            assert_eq!(recipient, Recipient::InitialKey(parsed.clone()));
+            assert_eq!(recipient.public_account_id().as_deref(), Some(want_id));
+            // Uppercase also parses and normalizes to lowercase.
+            let upper = parse_recipient(&key_hex.to_ascii_uppercase()).expect("uppercase key");
+            assert_eq!(upper, Recipient::InitialKey(parsed));
+        }
     }
 
     #[test]
@@ -468,8 +516,12 @@ mod tests {
         let key8 = sample_key(8);
         let acc7 = key_account(&key7);
         let acc8 = key_account(&key8);
+        let key7_hex = encode_hex(&key7);
         let addr7 = encode(&acc7, &key7).unwrap();
 
+        // Bare 66-hex key (0.19.8+) and legacy lezpay: both accepted when account matches.
+        assert_eq!(pay_address_for_account(&key7_hex, &acc7).map(|a| a.initial_key), Some(key7));
+        assert_eq!(pay_address_for_account(&key7_hex, &acc8), None);
         assert_eq!(pay_address_for_account(&addr7, &acc7).map(|a| a.initial_key), Some(key7));
         assert_eq!(pay_address_for_account(&addr7, &acc8), None);
         assert_eq!(pay_address_for_account("garbage", &acc7), None);

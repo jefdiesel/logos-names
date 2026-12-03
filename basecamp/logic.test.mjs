@@ -2305,7 +2305,7 @@ check("nameNftOf: a v8 resolve answer's nft, in the card's shape", [
   const KEY = "a".repeat(64);
   const accts = [{ account: ACC, kind: "public", balance: "0", public_key: KEY }];
   check("publicReceivingKey: never-used public account returns key; used or private returns empty",
-    [publicReceivingKey(accts, ACC, "0"), publicReceivingKey(accts, ACC, "500"), publicReceivingKey(accts, ACC, "0", true), publicReceivingKey(accts, "Private/xyz", "0"), FIRST_RECEIVE_KEY_NOTE.includes("receiving key")],
+    [publicReceivingKey(accts, ACC, "0"), publicReceivingKey(accts, ACC, "500"), publicReceivingKey(accts, ACC, "0", true), publicReceivingKey(accts, "Private/xyz", "0"), FIRST_RECEIVE_KEY_NOTE.includes("initial key")],
     [KEY, "", "", "", true]);
 
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
@@ -2525,7 +2525,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     { kind: "name", name: "blog.alice" },
   ]);
   check("UNSEEN_ACCOUNT_MSG starts with expected guidance", L.UNSEEN_ACCOUNT_MSG,
-    "This account is new on LEZ. Ask for its payment address (it starts lezpay:), which lets you pay it.");
+    "This account is new on LEZ: ask for its initial key (66 characters starting 00) and paste that instead.");
 
   // Receive card helper: uses cliAccounts or cliStatus, self-checks key, never exposes private keys.
   const fromAccounts = L.receiveAddressInfo("Public/" + id7, [{ account: "Public/" + id7, kind: "public", public_key: key7 }], null);
@@ -2546,12 +2546,14 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
 
   // Main.qml integration checks: Wallet home card, Receive screen, and Send box use shared helpers.
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
-  check("Main.qml uses receiveAddressInfo and parseRecipient", [
+  check("Main.qml uses receiveAddressInfo, parseRecipient, and 0.19.8 initial-key wording", [
     qml.includes("Logic.receiveAddressInfo("),
     qml.includes("Logic.parseRecipient("),
-    qml.includes("Your payment address"),
-    qml.includes("Copy payment address"),
-  ], [true, true, true, true]);
+    qml.includes("Logic.recipientReviewLabel("),
+    qml.includes('"Your account"'),
+    qml.includes('"Initial key (needed for the first payment to a new account)"'),
+    qml.includes('"Paste an initial key"'),
+  ], [true, true, true, true, true, true]);
 }
 
 // 0.19.4: the payment address's account check against a real LEZ v0.4.1 account (Jef's).
@@ -2647,11 +2649,63 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes('selectedFile: currentFolder + "/names-wallet-recovery-phrase.txt"'),
   ], [true, true, true, true, false]);
 
-  // Version 0.19.7 in Main.qml.
-  check("Main.qml version 0.19.7", [
-    qml.includes('readonly property string neededModule: "0.19.7"'),
-    qml.includes('readonly property string appVersion: "0.19.7"'),
+  // Version 0.19.8 in Main.qml and metadata.json.
+  check("Main.qml version 0.19.8", [
+    qml.includes('readonly property string neededModule: "0.19.8"'),
+    qml.includes('readonly property string appVersion: "0.19.8"'),
   ], [true, true]);
+}
+
+// 0.19.8: bare 66-hex initial keys (both LEZ v0.4.1 test vectors), review label, and wording.
+{
+  const L = await import("./qml/logic.mjs");
+  const vectors = [
+    ["00c3b6b9fdc006ef7f069b42b876fdea0dd30acfbc5d004097bf8606bc05c25392", "7tMze4k9NfRgHEqoUhDrPKX8p2Lw7HYhZPYCZuCwQXTo", "Account 7tMz\u2026QXTo (from its initial key)"],
+    ["0076aff540f4779a07f12786512bdab028d484115a002317a4aab8638cae6b5cd2", "Gs7xQVtzpgkbGRAxFatQKH8AHJX9uqLJJX3jDMTwzkNA", "Account Gs7x\u2026zkNA (from its initial key)"],
+  ];
+  for (const [keyHex, wantId, wantReview] of vectors) {
+    check("keyAccountId vector " + wantId.slice(0, 4), L.keyAccountId(keyHex), wantId);
+    check("parseInitialKey vector " + wantId.slice(0, 4), L.parseInitialKey("  " + keyHex.toUpperCase() + "  "), {
+      ok: true,
+      account: wantId,
+      publicAccount: "Public/" + wantId,
+      key: keyHex,
+    });
+    check("parseRecipient bare initial key " + wantId.slice(0, 4), L.parseRecipient(keyHex), {
+      kind: "initial_key",
+      account: wantId,
+      publicAccount: "Public/" + wantId,
+      key: keyHex,
+    });
+    check("recipientReviewLabel bare initial key " + wantId.slice(0, 4), L.recipientReviewLabel(keyHex), wantReview);
+    const legacy = L.encodePaymentAddress(wantId, keyHex);
+    check("parseRecipient legacy lezpay still works " + wantId.slice(0, 4), L.parseRecipient(legacy).kind, "pay_address");
+    check("recipientReviewLabel legacy lezpay " + wantId.slice(0, 4), L.recipientReviewLabel(legacy), wantReview);
+  }
+  check("parseInitialKey refuses non-00 tag", L.parseInitialKey("01" + "07".repeat(32)).ok, false);
+  check("parseRecipient refuses non-00 bare 66-hex", L.parseRecipient("01" + "07".repeat(32)).kind, "invalid");
+  check("recipientReviewLabel Public/<id>", L.recipientReviewLabel("Public/Gs7xQVtzpgkbGRAxFatQKH8AHJX9uqLJJX3jDMTwzkNA"), "Public/Gs7xQVtzpgkbGRAxFatQKH8AHJX9uqLJJX3jDMTwzkNA");
+  check("recipientReviewLabel name", L.recipientReviewLabel("jef"), "jef");
+  check("FIRST_RECEIVE_KEY_NOTE uses initial key wording", [
+    L.FIRST_RECEIVE_KEY_NOTE.includes("initial key"),
+    L.FIRST_RECEIVE_KEY_NOTE.includes("lezpay:"),
+  ], [true, false]);
+
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  const logicSrc = readFileSync(new URL("./qml/logic.mjs", import.meta.url), "utf8");
+  const meta = JSON.parse(readFileSync(new URL("./metadata.json", import.meta.url), "utf8"));
+  check("metadata.json version 0.19.8", [meta.version, meta.dependencies[0].version], ["0.19.8", ">=0.19.8"]);
+  check("Main.qml stops calling it payment address (lezpay:...)", [
+    qml.includes("payment address (lezpay:"),
+    qml.includes("Your payment address"),
+    qml.includes("Copy payment address"),
+    qml.includes("sendTo.focusInput()"),
+    qml.includes('root.copy(root.walletReceive.publicKey, "Initial key")'),
+  ], [false, false, false, true, true]);
+  check("No BigInt in logic.mjs or Main.qml", [
+    /\bBigInt\b/.test(logicSrc),
+    /\bBigInt\b/.test(qml),
+  ], [false, false]);
 }
 
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");

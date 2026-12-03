@@ -1064,7 +1064,7 @@ export function registerProgressLine(item, clock, result) {
 }
 
 /// Plain note shown beside a never-used public account's address when receiving on it.
-export const FIRST_RECEIVE_KEY_NOTE = "This public account hasn't been used on the chain yet. A first payment needs its payment address (lezpay:…), or its receiving key as well as its address."
+export const FIRST_RECEIVE_KEY_NOTE = "This public account hasn't been used on the chain yet. A first payment needs its initial key (66 characters starting 00)."
 
 /// The receiving key (`public_key`) of `account` when it is a never-used public account in
 /// `cliAccounts`, or "" otherwise.
@@ -4884,7 +4884,7 @@ export function listingPriceProblem(text) {
 export const PAY_ADDRESS_PREFIX = "lezpay:"
 export const PAY_TEXT_KEY = "pay"
 export const UNSEEN_ACCOUNT_MSG =
-    "This account is new on LEZ. Ask for its payment address (it starts lezpay:), which lets you pay it."
+    "This account is new on LEZ: ask for its initial key (66 characters starting 00) and paste that instead."
 
 var SHA256_K = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -5090,9 +5090,51 @@ export function parsePaymentAddress(text) {
     }
 }
 
+/// Parses a bare 66-hex LEZ initial key (33 bytes, first byte 0x00) and derives its account ID.
+/// Returns `{ ok: true, account, publicAccount, key }` or `{ ok: false, error }`.
+export function parseInitialKey(text) {
+    var raw = String(text === null || text === undefined ? "" : text).trim()
+    var keyBytes = decodeHex33(raw)
+    if (!keyBytes)
+        return { ok: false, error: "Invalid initial key: expected 66 hex characters (33 bytes)." }
+    if (keyBytes[0] !== 0)
+        return { ok: false, error: "Invalid initial key: key type isn't supported by LEZ (expected 0x00)." }
+    var derived = keyAccountId(raw)
+    if (derived === "")
+        return { ok: false, error: "Invalid initial key." }
+    var cleanKey = raw.toLowerCase()
+    return {
+        ok: true,
+        account: derived,
+        publicAccount: "Public/" + derived,
+        key: cleanKey
+    }
+}
+
+/// Shortens an account ID as first 4 + "…" + last 4 characters (e.g. `Gs7x…zkNA`).
+export function shortAccountId(account) {
+    var bare = String(account === null || account === undefined ? "" : account).trim().replace(/^(Public|Private)\//, "")
+    return bare.length > 10 ? bare.substr(0, 4) + "\u2026" + bare.substr(bare.length - 4) : bare
+}
+
+/// Review label for the Send "To" row. For a bare initial key (or legacy `lezpay:` address),
+/// shows `"Account Gs7x…zkNA (from its initial key)"`.
+export function recipientReviewLabel(text, opts) {
+    var raw = String(text === null || text === undefined ? "" : text).trim()
+    if (raw === "")
+        return ""
+    var parsed = parseRecipient(raw, opts)
+    if (parsed.kind === "initial_key" || parsed.kind === "pay_address")
+        return "Account " + shortAccountId(parsed.account) + " (from its initial key)"
+    if (parsed.kind === "public")
+        return parsed.publicAccount
+    return raw
+}
+
 /// Shared recipient parser for Send screens (and 0.19.3 Send LEZ).
-/// Accepts a `lezpay:<id>+<key>` payment address, `Public/<id>` (or bare mixed-case ID when
-/// `opts.acceptBarePublic` is true), or an LNS name (`alice`, `@alice`, `alice.lez`, `lns:alice`, `blog.alice`).
+/// Accepts a bare 66-hex initial key (first byte 00), legacy `lezpay:<id>+<key>`, `Public/<id>`
+/// (or bare mixed-case ID when `opts.acceptBarePublic` is true), or an LNS name
+/// (`alice`, `@alice`, `alice.lez`, `lns:alice`, `blog.alice`).
 export function parseRecipient(text, opts) {
     var raw = String(text === null || text === undefined ? "" : text).trim()
     if (raw === "")
@@ -5112,10 +5154,16 @@ export function parseRecipient(text, opts) {
     if (raw.indexOf("Private/") === 0) {
         return { kind: "private", error: "A private account can't be paid by its address: nobody but its holder knows its keys. Pay its name, or ask for a public account." }
     }
+    if (decodeHex33(raw)) {
+        var init = parseInitialKey(raw)
+        if (!init.ok)
+            return { kind: "invalid", error: init.error }
+        return { kind: "initial_key", account: init.account, publicAccount: init.publicAccount, key: init.key }
+    }
     if (decodeBase58_32(raw)) {
         if (opts && opts.acceptBarePublic && /[A-Z]/.test(raw))
             return { kind: "public", account: raw, publicAccount: "Public/" + raw, bare: true }
-        return { kind: "invalid", error: "To pay an account, write it as Public/ and then its ID, or use its " + PAY_ADDRESS_PREFIX + " payment address." }
+        return { kind: "invalid", error: "To pay an account, write it as Public/ and then its ID, or paste its initial key (66 characters starting 00)." }
     }
     var name = raw.toLowerCase()
     if (name.indexOf("lns://") === 0) name = name.substr(6)

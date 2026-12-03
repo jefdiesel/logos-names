@@ -2144,7 +2144,7 @@ const WALLET_SDK_VERSION: &str = "1.0";
 /// `get_config` reports it so the Names app can refuse a module from another
 /// release (the app's own metadata asks for at least this at install, but an
 /// older module can still be the one loaded).
-const MODULE_VERSION: &str = "0.19.7";
+const MODULE_VERSION: &str = "0.19.8";
 
 /// How far this computer's clock may run ahead of the chain's before a registration's commitment
 /// is dropped as expired by it (`Commitment::expired_by_local_clock`).
@@ -2407,11 +2407,15 @@ fn start_refused(why: &str) -> String {
 /// Returns whether the chain has seen the account (a seen one is named by `--to`, an unseen one
 /// paid by its payment address by its initial key alone).
 fn resolve_recipient(setup: Option<&cli::Setup>, to: &str, has_key: bool, start: &mut Start) -> Result<bool, String> {
-    // A payment address (`lezpay:<id>+<initial key>`, pay_address.rs) carries the key LEZ v0.4.1
-    // needs to credit a new account, checked against the ID when it was parsed.
-    if has_key {
+    // A bare initial key (66 hex, first byte 00) or legacy `lezpay:<id>+<key>` carries the key
+    // LEZ v0.4.1 needs to credit a new account.
+    let parsed_key = pay_address::parse_initial_key(to).ok();
+    if has_key || parsed_key.is_some() {
         let Some(setup) = setup else { return Ok(false) };
-        let id = registry::parse_account(to)?;
+        let id = match parsed_key {
+            Some(addr) => addr.account,
+            None => registry::parse_account(to)?,
+        };
         start.not_down()?;
         let seen = registry::account_seen(&setup.sequencer, &id, start.deadline).map_err(|why| start_refused(&why))?;
         start.account_read = true;
@@ -5452,9 +5456,9 @@ impl Names {
         unlisted
     }
 
-    /// Writes the wallet's public payment address into `name`'s `pay` text automatically
-    /// when `name` is set as the main name, if the wallet exposes the public account's
-    /// initial key and `pay` does not already hold that payment address.
+    /// Writes the wallet's public initial key (bare 66-hex) into `name`'s `pay` text
+    /// automatically when `name` is set as the main name, if the wallet exposes the public
+    /// account's initial key and `pay` does not already hold that bare key.
     fn sync_main_name_pay_address(&mut self, name: &str) {
         let Ok(setup) = self.names_setup() else { return };
         if setup.wallet_ready().is_err() {
@@ -5463,7 +5467,8 @@ impl Names {
         let Some(public_text) = cli::saved_account(&setup.wallet, "public") else { return };
         let Ok(public_id) = registry::parse_account(&public_text) else { return };
         let Ok(Some(key)) = wallet::public_key(&setup, &public_id) else { return };
-        let Ok(payment_address) = pay_address::encode(&public_id, &key) else { return };
+        let Ok(addr) = pay_address::PayAddress::new(public_id, key) else { return };
+        let initial_key = addr.initial_key_hex();
         if let Some(program) = self.program {
             let derived = self.derived(name);
             if let Ok(Some(resolved)) = Registry::new(&self.home_sequencer(), program).resolve(name, &derived) {
@@ -5471,7 +5476,7 @@ impl Names {
                     .profile
                     .texts
                     .iter()
-                    .any(|(k, v)| k == pay_address::PAY_TEXT_KEY && v == &payment_address)
+                    .any(|(k, v)| k == pay_address::PAY_TEXT_KEY && v == &initial_key)
                 {
                     return;
                 }
@@ -5480,7 +5485,7 @@ impl Names {
         if self.no_background_job().is_err() {
             return;
         }
-        let Ok(command) = cli::set_text_args(name, pay_address::PAY_TEXT_KEY, &payment_address) else { return };
+        let Ok(command) = cli::set_text_args(name, pay_address::PAY_TEXT_KEY, &initial_key) else { return };
         let Ok(jobs) = self.jobs() else { return };
         let Ok(id) = jobs.prepare(name) else { return };
         let _ = jobs.start(&setup, &id, name, "set_text", command, None);
@@ -7809,9 +7814,10 @@ impl NamesModule for Names {
         let mut logged_to = account.trim().to_owned();
         let out = reply((|| {
             // Checked before the CLI is looked for, so bad input fails the same way every time.
-            let (to, has_key) = match cli::pay_to(&account)? {
-                cli::PayTo::Account(to) => (to, false),
-                cli::PayTo::PayAddress { account, .. } => (account, true),
+            let (to, has_key, always_key) = match cli::pay_to(&account)? {
+                cli::PayTo::Account(to) => (to, false, false),
+                cli::PayTo::InitialKey { account, .. } => (account, true, true),
+                cli::PayTo::PayAddress { account, .. } => (account, true, false),
                 cli::PayTo::Name(_) => return Err("that is a name; pay it as a name".to_owned()),
             };
             logged_to = format!("Public/{to}");
@@ -7822,7 +7828,7 @@ impl NamesModule for Names {
             // Every check shares one deadline, inside the host's 20 s.
             let mut start = Start::new(&self.sequencer);
             let seen = resolve_recipient(self.cli_setup().ok().as_ref(), &to, has_key, &mut start)?;
-            self.wallet_job_by("pay_account", &mut start, |setup| cli::pay_account_args(setup, &account, &amount, from_private, seen))
+            self.wallet_job_by("pay_account", &mut start, |setup| cli::pay_account_args(setup, &account, &amount, from_private, !always_key && seen))
         })());
         let from = self.cli_setup().ok().and_then(|setup| {
             if from_private { cli::default_private(&setup).ok().map(|id| format!("Private/{id}")) } else { cli::default_public(&setup).ok().map(|id| format!("Public/{id}")) }
@@ -8137,7 +8143,7 @@ impl NamesModule for Names {
                         let Some(pay_addr) = resolved.payment_address() else {
                             return reply(Err(pay_address::UNSEEN_ACCOUNT_MSG.to_owned()));
                         };
-                        match cli::pay_account_args(&setup, &pay_addr.encode(), &amount, false, false) {
+                        match cli::pay_account_args(&setup, &pay_addr.initial_key_hex(), &amount, false, false) {
                             Ok(args) => command_override = Some(args),
                             Err(error) => return reply(Err(error)),
                         }
@@ -9194,7 +9200,9 @@ impl NamesModule for Names {
                 Ok(cli::PayTo::Name(_)) if !self.on_home() => {
                     return Err("the wallet is using a zone where a name can't be paid; ask to pay an account ID".to_owned());
                 }
-                Ok(cli::PayTo::Account(to)) | Ok(cli::PayTo::PayAddress { account: to, .. }) => {
+                Ok(cli::PayTo::Account(to))
+                | Ok(cli::PayTo::InitialKey { account: to, .. })
+                | Ok(cli::PayTo::PayAddress { account: to, .. }) => {
                     if let Ok(id) = registry::parse_account(&to) {
                         self.not_a_sink(&id, "be paid")?;
                     }
@@ -10689,7 +10697,7 @@ impl Names {
                 } else {
                     match cli::pay_to(dest) {
                         Ok(cli::PayTo::Name(name)) => json!({ "kind": "pay", "chain": "lez", "app": app, "from": chosen[0], "name": name, "amount": amount }),
-                        Ok(cli::PayTo::PayAddress { account, .. }) => json!({ "kind": "pay_account", "chain": "lez", "app": app, "from": chosen[0], "to": format!("Public/{account}"), "amount": amount, "private": kind_of(&chosen[0]) == "private" }),
+                        Ok(cli::PayTo::InitialKey { account, .. }) | Ok(cli::PayTo::PayAddress { account, .. }) => json!({ "kind": "pay_account", "chain": "lez", "app": app, "from": chosen[0], "to": format!("Public/{account}"), "amount": amount, "private": kind_of(&chosen[0]) == "private" }),
                         _ => json!({ "kind": "pay_account", "chain": "lez", "app": app, "from": chosen[0], "to": dest.trim(), "amount": amount, "private": kind_of(&chosen[0]) == "private" }),
                     }
                 };
@@ -10811,7 +10819,7 @@ impl Names {
                                     let Some(pay_addr) = resolved.payment_address() else {
                                         return Err(pay_address::UNSEEN_ACCOUNT_MSG.to_owned());
                                     };
-                                    command_override = Some(cli::pay_account_args_from(&chosen_id, &pay_addr.encode(), &amount, false, false)?);
+                                    command_override = Some(cli::pay_account_args_from(&chosen_id, &pay_addr.initial_key_hex(), &amount, false, false)?);
                                 }
                             }
                         }
@@ -10838,6 +10846,15 @@ impl Names {
                     payable_account(&setup, &to, &mut start)?;
                 }
                 self.wallet_job_by("pay_account", &mut start, |_| cli::pay_account_args_from(&chosen_id, &destination, &amount, private, true))
+            }
+            cli::PayTo::InitialKey { account, .. } => {
+                if let Ok(id) = registry::parse_account(&account) {
+                    self.not_a_sink(&id, "be paid")?;
+                }
+                // A bare initial key always pays by --to-initial-key alone (LEZ v0.4.1 refuses --to with it).
+                let mut start = Start::new(&self.sequencer);
+                let _ = resolve_recipient(self.cli_setup().ok().as_ref(), &account, true, &mut start)?;
+                self.wallet_job_by("pay_account", &mut start, |_| cli::pay_account_args_from(&chosen_id, &destination, &amount, private, false))
             }
             cli::PayTo::PayAddress { account, .. } => {
                 if let Ok(id) = registry::parse_account(&account) {
@@ -21608,15 +21625,15 @@ mod tests {
         assert!(bad["error"].as_str().unwrap_or_default().contains("mismatch"), "{bad}");
         assert!(no_jobs(&dir));
 
-        // 3. Valid payment address for unseen acc7 succeeds and passes its key ALONE: LEZ v0.4.1's
-        // wallet refuses --to with --to-initial-key (0.19.5, the live pay on the official testnet).
+        // 3. Valid legacy lezpay: payment address for unseen acc7 succeeds and passes its key ALONE:
+        // LEZ v0.4.1's wallet refuses --to with --to-initial-key (0.19.5, live pay on the official testnet).
         let paid = parsed(&names.cli_pay_account(addr7.clone(), "250".into(), false));
         assert_eq!(paid["success"], true, "{paid}");
         let done = job_end(&mut names, paid["value"]["id"].as_str().unwrap());
         let log = done["log_tail"].as_str().unwrap_or_default();
         assert!(!log.contains("[--to="), "{log}");
         assert!(log.contains(&format!("[--to-initial-key={key7_hex}]\n[--amount=250]")), "{log}");
-        // 3b. Once the chain has seen it, the same address pays by --to alone.
+        // 3b. Once the chain has seen it, legacy lezpay: pays by --to alone.
         registry::UNSEEN.with(|unseen| unseen.borrow_mut().retain(|id| *id != acc7));
         let paid = parsed(&names.cli_pay_account(addr7.clone(), "250".into(), false));
         assert_eq!(paid["success"], true, "{paid}");
@@ -21624,15 +21641,48 @@ mod tests {
         let log = done["log_tail"].as_str().unwrap_or_default();
         assert!(!log.contains("--to-initial-key"), "{log}");
         assert!(log.contains(&format!("[--to=Public/{id7}]\n[--amount=250]")), "{log}");
+        // 3c. Bare 66-hex initial key (0.19.8) derives the account and ALWAYS pays with
+        // --to-initial-key alone (both when unseen and when seen).
+        let real_key = "0076aff540f4779a07f12786512bdab028d484115a002317a4aab8638cae6b5cd2";
+        let real_acc = pay_address::parse_initial_key(real_key).unwrap();
+        assert_eq!(real_acc.account_id_text(), "Gs7xQVtzpgkbGRAxFatQKH8AHJX9uqLJJX3jDMTwzkNA");
+        registry::UNSEEN.with(|unseen| unseen.borrow_mut().push(real_acc.account));
+        for is_unseen in [true, false] {
+            if !is_unseen {
+                registry::UNSEEN.with(|unseen| unseen.borrow_mut().retain(|id| *id != real_acc.account));
+            }
+            let mut start = Start::new(&names.sequencer);
+            assert_eq!(resolve_recipient(names.cli_setup().ok().as_ref(), real_key, false, &mut start).unwrap(), !is_unseen);
+            let paid = parsed(&names.cli_pay_account(real_key.into(), "300".into(), false));
+            assert_eq!(paid["success"], true, "{paid}");
+            let done = job_end(&mut names, paid["value"]["id"].as_str().unwrap());
+            let log = done["log_tail"].as_str().unwrap_or_default();
+            assert!(!log.contains("[--to="), "{log}");
+            assert!(log.contains(&format!("[--to-initial-key={real_key}]\n[--amount=300]")), "{log}");
+        }
         registry::UNSEEN.with(|unseen| unseen.borrow_mut().push(acc7));
 
-        // 4. LNS name pointing to unseen acc7 WITH valid `pay` text resolves and pays with key.
+        // 4. LNS name pointing to unseen acc7 WITH valid `pay` text (bare key OR legacy lezpay:)
+        // resolves and pays with --to-initial-key alone.
         let with_pay = registry::derive("withpay");
         let rec_with_pay = registry::Resolved::simple(
             [1; 32],
             registry::NEVER,
             registry::Profile {
                 name: "withpay".into(),
+                account: Some(acc7),
+                npk: None,
+                vpk: Vec::new(),
+                texts: vec![(pay_address::PAY_TEXT_KEY.into(), key7_hex.clone())],
+            },
+            false,
+        );
+        let with_legacy_pay = registry::derive("withlegacypay");
+        let rec_with_legacy_pay = registry::Resolved::simple(
+            [3; 32],
+            registry::NEVER,
+            registry::Profile {
+                name: "withlegacypay".into(),
                 account: Some(acc7),
                 npk: None,
                 vpk: Vec::new(),
@@ -21655,11 +21705,14 @@ mod tests {
         );
         registry::RECORDS.with(|records| {
             records.borrow_mut().push((with_pay.id, rec_with_pay));
+            records.borrow_mut().push((with_legacy_pay.id, rec_with_legacy_pay));
             records.borrow_mut().push((without_pay.id, rec_without_pay));
         });
 
         let r_with = parsed(&names.recipient("withpay".into()));
         assert_eq!(r_with["value"]["payment_address"], addr7, "{r_with}");
+        let r_legacy = parsed(&names.recipient("withlegacypay".into()));
+        assert_eq!(r_legacy["value"]["payment_address"], addr7, "{r_legacy}");
         let r_without = parsed(&names.recipient("nopay".into()));
         assert_eq!(r_without["value"]["payment_address"], Value::Null, "{r_without}");
 
@@ -21667,12 +21720,14 @@ mod tests {
         assert_eq!(name_refused["success"], false, "{name_refused}");
         assert_eq!(name_refused["error"].as_str(), Some(pay_address::UNSEEN_ACCOUNT_MSG), "{name_refused}");
 
-        let name_paid = parsed(&names.cli_pay_public("withpay".into(), "100".into()));
-        assert_eq!(name_paid["success"], true, "{name_paid}");
-        let done = job_end(&mut names, name_paid["value"]["id"].as_str().unwrap());
-        let log = done["log_tail"].as_str().unwrap_or_default();
-        assert!(!log.contains("[--to="), "{log}");
-        assert!(log.contains(&format!("[--to-initial-key={key7_hex}]\n[--amount=")), "{log}");
+        for name in ["withpay", "withlegacypay"] {
+            let name_paid = parsed(&names.cli_pay_public(name.into(), "100".into()));
+            assert_eq!(name_paid["success"], true, "{name_paid}");
+            let done = job_end(&mut names, name_paid["value"]["id"].as_str().unwrap());
+            let log = done["log_tail"].as_str().unwrap_or_default();
+            assert!(!log.contains("[--to="), "{log}");
+            assert!(log.contains(&format!("[--to-initial-key={key7_hex}]\n[--amount=")), "{log}");
+        }
 
         // Cleanup thread-local stubs.
         registry::RECORDS.with(|records| records.borrow_mut().clear());
@@ -21718,7 +21773,7 @@ mod tests {
         assert_eq!(w["value"]["accounts"][0]["payment_address"], addr8, "{w}");
         assert!(w["value"]["private_accounts"][0].get("public_key").is_none(), "{w}");
 
-        // 3. set_main_name automatically starts `set-text -- alice pay <lezpay:...>`.
+        // 3. set_main_name automatically starts `set-text -- alice pay <66-hex-initial-key>`.
         let set = parsed(&names.set_main_name("alice".into()));
         assert_eq!(set["success"], true, "{set}");
         assert_eq!(set["value"], "alice", "{set}");
@@ -21727,9 +21782,10 @@ mod tests {
         let done = job_end(&mut names, &job_id);
         let log = done["log_tail"].as_str().unwrap_or_default();
         assert!(log.contains("[set-text]\n[--]\n[alice]\n[pay]\n"), "{log}");
-        assert!(log.contains(&format!("[{addr8}]")), "{log}");
+        assert!(log.contains(&format!("[{key8_hex}]")), "{log}");
+        assert!(!log.contains("lezpay:"), "{log}");
 
-        // 4. If `pay` already matches on chain, set_main_name does not start a duplicate job.
+        // 4. If `pay` already matches the bare initial key on chain, set_main_name does not start a duplicate job.
         let alice = registry::derive("alice");
         let rec = registry::Resolved::simple(
             [1; 32],
@@ -21739,7 +21795,7 @@ mod tests {
                 account: Some(acc8),
                 npk: None,
                 vpk: Vec::new(),
-                texts: vec![(pay_address::PAY_TEXT_KEY.into(), addr8.clone())],
+                texts: vec![(pay_address::PAY_TEXT_KEY.into(), key8_hex.clone())],
             },
             false,
         );

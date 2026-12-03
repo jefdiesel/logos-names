@@ -776,7 +776,8 @@ enum Command {
     /// payer, the amount and the account paid, which anyone who resolves the name can tie to it.
     /// The keys are fixed per name: anyone who resolves it can tell which names share
     /// them and compute the wallet account they come from. On LEZ 0.4 every payment to
-    /// Pay a payment address (`lezpay:<id>+<key>`), a `Public/<id>`, or an LNS name.
+    /// Pay an initial key (66 hex characters starting `00`), a `Public/<id>`, a legacy
+    /// `lezpay:<id>+<key>` address, or an LNS name.
     /// For a name with private keys it pays privately; with `--public` (or when a name has
     /// only a public account) it pays publicly, using the name's `pay` text if unseen.
     Pay {
@@ -4358,14 +4359,20 @@ fn prepare_wallet_transfer_args(mut args: Vec<String>) -> Result<(Vec<String>, O
         return Ok((args, None));
     };
     let trimmed = raw_to.trim();
-    if trimmed.starts_with(pay_address::PREFIX) {
-        let parsed = pay_address::parse(trimmed)?;
+    let key_recipient = if trimmed.starts_with(pay_address::PREFIX) {
+        Some(pay_address::parse(trimmed)?)
+    } else if trimmed.len() == 66 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(pay_address::parse_initial_key(trimmed)?)
+    } else {
+        None
+    };
+    if let Some(parsed) = key_recipient {
         let key_hex = parsed.initial_key_hex();
         if let Some(given) = existing_initial_key {
             if given.trim().to_ascii_lowercase() != key_hex {
-                return Err("payment address initial key does not match --to-initial-key".to_owned());
+                return Err("initial key in --to does not match --to-initial-key".to_owned());
             }
-            // The --to=lezpay:… goes: LEZ v0.4.1 refuses --to with --to-initial-key.
+            // The --to goes: LEZ v0.4.1 refuses --to with --to-initial-key.
             if inline {
                 args.remove(slot);
             } else {
@@ -4373,8 +4380,8 @@ fn prepare_wallet_transfer_args(mut args: Vec<String>) -> Result<(Vec<String>, O
             }
             return Ok((args, None));
         }
-        // LEZ v0.4.1 refuses --to with --to-initial-key: the payment address becomes the key
-        // alone (the wallet derives the account from it).
+        // LEZ v0.4.1 refuses --to with --to-initial-key: rewrite to --to-initial-key alone
+        // (the wallet derives the account from it).
         if inline {
             args[slot] = format!("--to-initial-key={key_hex}");
         } else {
@@ -4697,7 +4704,9 @@ fn runs_off_home(command: &Command) -> bool {
         | Command::AccountLogEntry { .. }
         | Command::Address { .. } => true,
         Command::Pay {
-            name: pay_address::Recipient::PayAddress(_) | pay_address::Recipient::PublicAccount(_),
+            name: pay_address::Recipient::InitialKey(_)
+                | pay_address::Recipient::PayAddress(_)
+                | pay_address::Recipient::PublicAccount(_),
             ..
         } => true,
         Command::Chain(command) => command.name().is_none(),
@@ -5535,6 +5544,21 @@ async fn run() -> Result<()> {
         }
         Command::ClearPage { name } => client.set_page(&name, None).await,
         Command::Pay { name, amount, from, public, private } => match name {
+            pay_address::Recipient::InitialKey(addr) => {
+                if private {
+                    bail!("an initial key pays a public account; omit --private");
+                }
+                let from = from.map_or_else(default_public_account, Ok)?;
+                let from_arg = if client.is_private(from) {
+                    prover::to_prove()?;
+                    format!("Private/{from}")
+                } else {
+                    format!("Public/{from}")
+                };
+                let to = AccountId::new(addr.account);
+                drop(client);
+                send_public_via_wallet(from_arg, to, Some(addr.initial_key_hex()), amount, pay_overrides).await
+            }
             pay_address::Recipient::PayAddress(addr) => {
                 if private {
                     bail!("a payment address pays a public account; omit --private");
@@ -6648,24 +6672,36 @@ mod commit_public_tests {
 
 #[cfg(test)]
 mod pay_address_against_lez {
-    /// The payment address's account check is LEZ v0.4.1's own `AccountId::for_initial_key`: Jef's
-    /// account (its initial key as `wallet account get --keys` prints it) gives his ID both ways.
+    /// The initial key's account check is LEZ v0.4.1's own `AccountId::for_initial_key`: real
+    /// LEZ initial keys (as `wallet account get --keys` prints them) give their IDs both ways.
     #[test]
     fn the_payment_address_hash_is_lez_s_for_initial_key() {
-        let key_hex = "00c3b6b9fdc006ef7f069b42b876fdea0dd30acfbc5d004097bf8606bc05c25392";
-        let want = "7tMze4k9NfRgHEqoUhDrPKX8p2Lw7HYhZPYCZuCwQXTo";
-        let key: lee_core::signing_key::SigningKeyState = key_hex.parse().expect("an initial key");
-        let lez = lee_core::account::AccountId::for_initial_key(&key).expect("an account");
-        assert_eq!(lez.to_string(), want);
-        let bytes: [u8; 33] = hex::decode(key_hex).unwrap().try_into().unwrap();
-        assert_eq!(crate::pay_address::key_account(&bytes), *lez.value());
-        let address = crate::pay_address::encode_from_key_hex(key_hex, None).expect("an address");
-        assert_eq!(address, format!("lezpay:{want}+{key_hex}"));
-        let parsed = crate::pay_address::parse(&address).expect("parses back");
-        assert_eq!(parsed.account, *lez.value());
-        // One changed key digit no longer names the account: refused.
-        let bad = format!("lezpay:{want}+{}1", &key_hex[..65]);
-        assert!(crate::pay_address::parse(&bad).is_err());
+        for (key_hex, want) in [
+            (
+                "00c3b6b9fdc006ef7f069b42b876fdea0dd30acfbc5d004097bf8606bc05c25392",
+                "7tMze4k9NfRgHEqoUhDrPKX8p2Lw7HYhZPYCZuCwQXTo",
+            ),
+            (
+                "0076aff540f4779a07f12786512bdab028d484115a002317a4aab8638cae6b5cd2",
+                "Gs7xQVtzpgkbGRAxFatQKH8AHJX9uqLJJX3jDMTwzkNA",
+            ),
+        ] {
+            let key: lee_core::signing_key::SigningKeyState = key_hex.parse().expect("an initial key");
+            let lez = lee_core::account::AccountId::for_initial_key(&key).expect("an account");
+            assert_eq!(lez.to_string(), want);
+            let bytes: [u8; 33] = hex::decode(key_hex).unwrap().try_into().unwrap();
+            assert_eq!(crate::pay_address::key_account(&bytes), *lez.value());
+            let bare = crate::pay_address::parse_recipient(key_hex).expect("bare initial key parses");
+            assert_eq!(bare.public_account_id().as_deref(), Some(want));
+            assert!(matches!(bare, crate::pay_address::Recipient::InitialKey(_)));
+            let address = crate::pay_address::encode_from_key_hex(key_hex, None).expect("an address");
+            assert_eq!(address, format!("lezpay:{want}+{key_hex}"));
+            let parsed = crate::pay_address::parse(&address).expect("parses back");
+            assert_eq!(parsed.account, *lez.value());
+            // One changed key digit no longer names the account: refused.
+            let bad = format!("lezpay:{want}+{}1", &key_hex[..65]);
+            assert!(crate::pay_address::parse(&bad).is_err());
+        }
     }
 }
 
@@ -6696,6 +6732,13 @@ mod transfer_args_tests {
         assert_eq!(bare_spaced, None);
         assert_eq!(spaced, s(&["auth-transfer", "send", "--from", "Public/Payer", "--to-initial-key", key, "--amount", "5"]));
         assert!(!spaced.iter().any(|a| a == "--to" || a.starts_with("--to=")), "{spaced:?}");
+        // Bare 66-hex initial key in `--to` also becomes `--to-initial-key` alone, both flag forms.
+        let key2 = "0076aff540f4779a07f12786512bdab028d484115a002317a4aab8638cae6b5cd2";
+        let (bare_k_inline, bare_k_id) = super::prepare_wallet_transfer_args(s(&["auth-transfer", "send", "--from=Public/Payer", &format!("--to={key2}"), "--amount=5"])).unwrap();
+        assert_eq!(bare_k_id, None);
+        assert_eq!(bare_k_inline, s(&["auth-transfer", "send", "--from=Public/Payer", &format!("--to-initial-key={key2}"), "--amount=5"]));
+        let (bare_k_spaced, _) = super::prepare_wallet_transfer_args(s(&["auth-transfer", "send", "--from", "Public/Payer", "--to", &key2.to_ascii_uppercase(), "--amount", "5"])).unwrap();
+        assert_eq!(bare_k_spaced, s(&["auth-transfer", "send", "--from", "Public/Payer", "--to-initial-key", key2, "--amount", "5"]));
         // A bare Public/<id> keeps --to alone (never --to-initial-key) and reports the ID for seen-check.
         let (seen_args, bare_id) = super::prepare_wallet_transfer_args(s(&[
             "auth-transfer",

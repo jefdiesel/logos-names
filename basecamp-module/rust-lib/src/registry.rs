@@ -1401,8 +1401,8 @@ impl Resolved {
         })
     }
 
-    /// The verified `pay` payment address for this name's public account, if its profile
-    /// publishes a valid `lezpay:` entry matching `profile.account`.
+    /// The verified `pay` initial key for this name's public account, if its profile
+    /// publishes a valid bare 66-hex initial key (or legacy `lezpay:` entry) matching `profile.account`.
     pub fn payment_address(&self) -> Option<crate::pay_address::PayAddress> {
         let account = self.profile.account?;
         self.profile

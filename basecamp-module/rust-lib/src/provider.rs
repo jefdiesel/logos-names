@@ -160,6 +160,13 @@ pub fn transfer_request(app: &str, asset_text: &str, amount: &str, destination: 
     let (to, to_kind) = match crate::cli::pay_to(destination)? {
         crate::cli::PayTo::Name(name) => (name, "name"),
         crate::cli::PayTo::Account(id) => (format!("Public/{id}"), "account"),
+        crate::cli::PayTo::InitialKey { account, key } => {
+            let dest = match asset {
+                Asset::Native => key,
+                Asset::Token(_) => format!("Public/{account}"),
+            };
+            (dest, "account")
+        }
         crate::cli::PayTo::PayAddress { account, key } => {
             let dest = match asset {
                 Asset::Native => format!("{}{account}+{key}", crate::pay_address::PREFIX),
@@ -875,6 +882,13 @@ mod tests {
         assert_eq!(made["id"].as_str().unwrap().len(), 32);
         let to_account = transfer_request("app", "", "7", &format!("Public/{ONE}"), 5).unwrap();
         assert_eq!(to_account["destination"], format!("Public/{ONE}"));
+        let init_key = "0076aff540f4779a07f12786512bdab028d484115a002317a4aab8638cae6b5cd2";
+        let init_id = "Gs7xQVtzpgkbGRAxFatQKH8AHJX9uqLJJX3jDMTwzkNA";
+        let to_init = transfer_request("app", "LEZ", "7", init_key, 5).unwrap();
+        assert_eq!(to_init["destination"], init_key);
+        assert_eq!(to_init["destination_kind"], "account");
+        let token_to_init = transfer_request("app", TWO, "7", init_key, 5).unwrap();
+        assert_eq!(token_to_init["destination"], format!("Public/{init_id}"));
         assert_eq!(made["asset_kind"], NATIVE);
         assert!(transfer_request("app", "USDC", "7", "jef", 5).unwrap_err().contains("neither"));
         for (amount, to) in [("0", "jef"), ("-5", "jef"), ("1.5", "jef"), ("7", ONE), ("7", &format!("Private/{ONE}") as &str), ("7", "$(id)")] {
