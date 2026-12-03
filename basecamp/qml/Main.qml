@@ -149,9 +149,9 @@ Item {
     property bool configKnown: false   // the names module has answered once
     // The names module this app needs: the same release (metadata.json asks for it
     // at install, but an older module can still be the one Basecamp loaded).
-    readonly property string neededModule: "0.19.5"
+    readonly property string neededModule: "0.19.6"
     // This app's own version, as in basecamp/metadata.json (a module test keeps them equal).
-    readonly property string appVersion: "0.19.5"
+    readonly property string appVersion: "0.19.6"
     property string buildCommit: ""   // the module's build commit (get_config build_commit), "" for a dev build
     property var moduleFeatures: []    // get_config features: what this build of the names module can do
     property real machineMemory: 0     // get_config memory_bytes: this computer's memory (0: unknown)
@@ -4009,6 +4009,13 @@ Item {
         // An account's name is the network's own (deep review B4).
         accountNames = ({})
         accountNamesAsking = ({})
+        handoverNames = null
+        handoverTo = ""
+        handoverSent = ({})
+        handoverStatus = ({})
+        handoverBusy = ""
+        handoverNote = ""
+        handoverJob = null
         if (walletView === "account")
             walletView = "home"
         namesNet = net
@@ -5303,6 +5310,14 @@ Item {
         }, 120000)
     }
 
+    /// Selects the LEZ testnet account for handover, clearing stale status and polling it (#8).
+    function selectHandoverTo(account) {
+        if (handoverTo === account) return
+        handoverTo = account
+        handoverStatus = ({})
+        handoverPoll()
+    }
+
     /// Sends the next name's handover (one job at a time), then the one after.
     function handoverMove() {
         if (handoverJob !== null) return
@@ -5320,7 +5335,16 @@ Item {
         askLater("handover_send", [handoverTool(), next.name, handoverTo.replace(/^Public\//, "")], function(value) {
             handoverJob = { id: value && value.id ? value.id : "", name: next.name }
         }, function(message) {
-            var s2 = Object.assign({}, handoverSent); s2[next.name] = "failed: " + sentence(message); handoverSent = s2
+            var s2 = Object.assign({}, handoverSent)
+            if (message === moduleBusy) {
+                delete s2[next.name]
+                handoverSent = s2
+                handoverBusy = ""
+                handoverNote = "Still getting ready for " + next.name + "…"
+                againWhenFree("handover_send", handoverMove)
+                return
+            }
+            s2[next.name] = "failed: " + sentence(message); handoverSent = s2
             handoverBusy = ""
             handoverNote = next.name + " didn't go through: " + sentence(message)
         }, 60000)
@@ -5344,12 +5368,26 @@ Item {
 
     function handoverPoll() {
         if (handoverTo === "" || !Array.isArray(handoverNames) || handoverNames.length === 0) return
+        var askedTo = handoverTo
         var names = handoverRows.map(function(r) { return r.name })
-        askLater("handover_status", [JSON.stringify(names), handoverTo.replace(/^Public\//, "")], function(value) {
-            handoverStatus = value || ({})
+        askLater("handover_status", [JSON.stringify(names), askedTo.replace(/^Public\//, "")], function(value) {
+            if (handoverTo !== askedTo) return
+            var prev = handoverStatus || ({})
+            var next = value || ({})
+            var newlyDone = Object.keys(next).some(function(n) { return next[n] === "done" && prev[n] !== "done" })
+            handoverStatus = next
+            if (newlyDone) {
+                loadCliMine()
+                loadMine()
+            }
             if (handoverRows.length > 0 && handoverRows.every(function(r) { return r.state === "done" || r.state === "missing" }))
                 handoverNote = "Done: your names are yours on the LEZ testnet."
-        }, function(message) { if (!waitAgain(message)) console.log("names_ui: handover status:", message) })
+        }, function(message) {
+            if (waitAgain(message))
+                againWhenFree("handover_status", handoverPoll)
+            else
+                console.log("names_ui: handover status:", message)
+        })
     }
     Timer { interval: 3000; repeat: true; running: root.handoverJob !== null; onTriggered: root.handoverCheckJob() }
     Timer { interval: 30000; repeat: true; running: root.handoverRows.some(function(r) { return r.state === "waiting" }); onTriggered: root.handoverPoll() }
@@ -5776,10 +5814,11 @@ Item {
         return Qt.formatTime(new Date(milliseconds), "HH:mm")
     }
 
-    /// Registration is two steps: a commitment, then, 15 minutes to 24 hours
-    /// later, the reveal. Asking `register` again sends the reveal once it is
-    /// due and answers with the stage. This asks for every registration that
-    /// is due, one at a time, until each is registered.
+    /// Registration is two steps: a commitment, then, 5 minutes (public) or
+    /// 15 minutes (private) to 24 hours later, the reveal. Asking `register`
+    /// again sends the reveal once it is due and answers with the stage. This
+    /// asks for every registration that is due, one at a time, until each is
+    /// registered.
     function revealDue() {
         if (bridgeReady === false)
             return
@@ -6828,6 +6867,7 @@ Item {
         phraseClipboardClear.restart()
     }
     function clearPhraseClipboard() {
+        phraseClipboardClear.stop()
         if (phraseOnClipboard === "") return
         clipboard.text = ""
         clipboard.paste()
@@ -6849,7 +6889,10 @@ Item {
         phraseNote = "Choose where to save it…"
         var d
         try {
-            d = Qt.createQmlObject('import QtQuick.Dialogs; import QtCore; FileDialog { title: "Save your recovery phrase"; fileMode: FileDialog.SaveFile; defaultSuffix: "txt"; nameFilters: ["Text files (*.txt)"]; currentFolder: StandardPaths.standardLocations(StandardPaths.DocumentsLocation)[0]; selectedFile: currentFolder + "/names-wallet-recovery-phrase.txt" }', root, "phraseSave")
+            d = Qt.createQmlObject('import QtQuick.Dialogs; import QtCore; FileDialog { title: "Save your recovery phrase"; fileMode: FileDialog.SaveFile; defaultSuffix: "txt"; nameFilters: ["Text files (*.txt)"]; currentFolder: StandardPaths.standardLocations(StandardPaths.DocumentsLocation)[0] }', root, "phraseSave")
+            var defFile = Logic.phraseDefaultFile(d.currentFolder)
+            if (defFile !== "")
+                d.selectedFile = defFile
         } catch (error) {
             phraseSaving = false
             phraseNote = "This Basecamp has no save dialog: copy the phrase or write it down."
@@ -7746,7 +7789,11 @@ Item {
             var split = Nft.splitRunningJobs(all)
             if (nftJob === null && split.nft !== null)
                 nftJob = split.nft
-            var running = split.rest.filter(function(job) { return job.kind !== "install" && job.kind !== "shield" && job.kind !== "token_send" && job.kind !== "token_receive" })
+            // A running handover job tracks in the Move my names card, never as a board job (#8).
+            var handovers = split.rest.filter(function(job) { return job.kind === "handover" })
+            if (handoverJob === null && handovers.length > 0)
+                handoverJob = { id: handovers[0].id, name: handovers[0].name }
+            var running = split.rest.filter(function(job) { return job.kind !== "install" && job.kind !== "shield" && job.kind !== "token_send" && job.kind !== "token_receive" && job.kind !== "handover" })
             if (boardJob !== null || running.length === 0)
                 return
             var job = running[0]
@@ -7846,6 +7893,7 @@ Item {
             return
         loadConfig()
     }
+    Component.onDestruction: clearPhraseClipboard()
 
     // A wallet opened after this screen is noticed without a click. Asking is
     // quick while the wallet module runs; when it does not, each ask waits a
@@ -7997,7 +8045,8 @@ Item {
         // The CLI checks the balance before it proves anything, and says so.
         tokenProblem = ""
         var label = "Sending " + grouped(amount) + " " + Logic.tokenShown(tokenNameOf(definition)) + " to " + to
-        startTokenJob("cli_token_send", [definition, amount, to, tokenFromPrivate, false], label, Logic.tokenSendProves(tokenFromPrivate, to), function() {
+        var toPublic = namesNet === "0.4" && !/^Public\//.test(to) && !/^Private\//.test(to)
+        startTokenJob("cli_token_send", [definition, amount, to, tokenFromPrivate, toPublic], label, Logic.tokenSendProves(tokenFromPrivate, to) && !toPublic, function() {
             sendAmount.text = ""
         })
     }
@@ -15087,7 +15136,7 @@ Item {
                             spacing: 8
                             Repeater {
                                 model: root.handoverAccounts
-                                Choice { required property var modelData; label: modelData; chosen: root.handoverTo === modelData; onPressed: root.handoverTo = modelData }
+                                Choice { required property var modelData; label: modelData; chosen: root.handoverTo === modelData; onPressed: root.selectHandoverTo(modelData) }
                             }
                         }
                         Hint { visible: root.handoverRows.length > 0 && root.handoverAccounts.length === 0; color: root.ink; text: "Make your wallet on the LEZ testnet first (Wallet), then come back: your names go to its public account." }

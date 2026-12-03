@@ -120,15 +120,53 @@ static CLI_SET_ASIDE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(N
 /// The first line of a saved recovery phrase file.
 const PHRASE_FILE_WARNING: &str = "# Names Wallet recovery phrase. Anyone who reads this file can take your wallet: keep it offline and private.";
 
+/// Decodes a `file://` URL (including `%XX` UTF-8 escapes) into a local path; plain paths pass
+/// through trimmed. Refuses malformed escapes, NUL bytes, or non-UTF-8 sequences (#14).
+fn file_url_path(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    let Some(rest) = trimmed.strip_prefix("file://") else {
+        return Ok(trimmed.to_owned());
+    };
+    let rest = rest.strip_prefix("localhost").filter(|after| after.starts_with('/')).unwrap_or(rest);
+    let bytes = rest.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let (Some(&hi), Some(&lo)) = (bytes.get(i + 1), bytes.get(i + 2)) else {
+                return Err("choose a valid file path to save the phrase in, so nothing was saved".to_owned());
+            };
+            let hex = |b: u8| match b {
+                b'0'..=b'9' => Some(b - b'0'),
+                b'a'..=b'f' => Some(b - b'a' + 10),
+                b'A'..=b'F' => Some(b - b'A' + 10),
+                _ => None,
+            };
+            let (Some(h), Some(l)) = (hex(hi), hex(lo)) else {
+                return Err("choose a valid file path to save the phrase in, so nothing was saved".to_owned());
+            };
+            let decoded = (h << 4) | l;
+            if decoded == 0 {
+                return Err("choose a valid file path to save the phrase in, so nothing was saved".to_owned());
+            }
+            out.push(decoded);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).map_err(|_| "choose a valid file path to save the phrase in, so nothing was saved".to_owned())
+}
+
 /// See [`NamesModule::save_recovery_phrase`]: the file written, as a path.
 fn save_phrase_file(path: &str, phrase: &str) -> Result<String, String> {
     let words: Vec<&str> = phrase.split_whitespace().collect();
     if !(12..=24).contains(&words.len()) || !words.iter().all(|word| word.len() <= 16 && word.chars().all(|c| c.is_ascii_lowercase())) {
         return Err("that isn't a recovery phrase, so nothing was saved".to_owned());
     }
-    let path = path.trim();
-    let path = path.strip_prefix("file://").unwrap_or(path);
-    let file = std::path::Path::new(path);
+    let decoded = file_url_path(path)?;
+    let file = std::path::Path::new(&decoded);
     if !file.is_absolute() || file.file_name().is_none() || file.is_dir() {
         return Err("choose a file to save the phrase in, so nothing was saved".to_owned());
     }
@@ -142,25 +180,14 @@ fn save_phrase_file(path: &str, phrase: &str) -> Result<String, String> {
 const PORTED_NAMES: &str = include_str!("../data/ported-names.txt");
 /// How often the names list looks for held names it doesn't list yet (`discover_held`).
 const DISCOVER_EVERY: std::time::Duration = std::time::Duration::from_secs(120);
+/// Consecutive RPC failures before a discovery pass stops early (without caching failure).
+const DISCOVER_MAX_ERRORS: usize = 3;
+/// Wallets currently running a background `discover_held` pass (at most one per wallet).
+static DISCOVER_IN_FLIGHT: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
-/// Names this wallet holds that the CLI's list lacks (0.19.3: a name transferred here, a
-/// handover), from the ported names and the names in this computer's history: each read from the
-/// registry and kept only when one of the wallet's public accounts holds it. At most once per
-/// `DISCOVER_EVERY` per wallet; runs on the names read's own thread.
-fn discover_held(setup: &cli::Setup, sequencer: &str, program: registry::AccountId, listed: &[String], history: Vec<String>) -> Vec<String> {
-    static LAST: std::sync::Mutex<Vec<(String, std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
-    let wallet_key = setup.wallet.display().to_string();
-    if let Ok(mut last) = LAST.lock() {
-        if last.iter().any(|(key, at)| *key == wallet_key && at.elapsed() < DISCOVER_EVERY) {
-            return Vec::new();
-        }
-        last.retain(|(key, _)| *key != wallet_key);
-        last.push((wallet_key, std::time::Instant::now()));
-    }
-    let Ok(held) = wallet::accounts(setup) else { return Vec::new() };
-    if held.public.is_empty() {
-        return Vec::new();
-    }
+/// Deduplicated candidate names for `discover_held` (ported names + local history, excluding already
+/// listed names, capped at 200).
+fn discover_held_candidates(listed: &[String], history: Vec<String>) -> Vec<String> {
     let mut candidates: Vec<String> = Vec::new();
     for name in PORTED_NAMES.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('#')).map(str::to_owned).chain(history) {
         if let Ok(name) = registry::parse_top_level_name(&name) {
@@ -170,14 +197,140 @@ fn discover_held(setup: &cli::Setup, sequencer: &str, program: registry::Account
         }
     }
     candidates
-        .into_iter()
-        .filter(|name| {
-            let derived = registry::derive(name);
-            // Each name its own read budget: one shared 15 s ran out partway down the list (#9).
-            let registry = Registry::new(sequencer, program);
-            matches!(registry.resolve(name, &derived), Ok(Some(record)) if held.public.iter().any(|account| record.is_held_by_name(name, &derived, account)))
-        })
-        .collect()
+}
+
+/// Core of [`discover_held`], parameterized over the resolver and cache so unit tests can verify
+/// per-candidate budgets, failure non-caching, and early abort on consecutive errors (#9).
+fn discover_held_with<F>(
+    wallet_key: &str,
+    held: &[AccountId],
+    candidates: Vec<String>,
+    last_seen: &std::sync::Mutex<Vec<(String, std::time::Instant)>>,
+    mut resolve: F,
+) -> Vec<String>
+where
+    F: FnMut(&str, &Derived) -> Result<Option<registry::Resolved>, String>,
+{
+    if held.is_empty() {
+        return Vec::new();
+    }
+    if let Ok(last) = last_seen.lock() {
+        if last.iter().any(|(key, at)| key == wallet_key && at.elapsed() < DISCOVER_EVERY) {
+            return Vec::new();
+        }
+    }
+    let mut found = Vec::new();
+    let mut all_ok = true;
+    let mut consecutive_errs = 0usize;
+    for name in candidates {
+        let derived = derived_kept(&name);
+        match resolve(&name, &derived) {
+            Ok(Some(record)) => {
+                consecutive_errs = 0;
+                if held.iter().any(|account| record.is_held_by_name(&name, &derived, account)) {
+                    found.push(name);
+                }
+            }
+            Ok(None) => {
+                consecutive_errs = 0;
+            }
+            Err(_) => {
+                all_ok = false;
+                consecutive_errs += 1;
+                if consecutive_errs >= DISCOVER_MAX_ERRORS {
+                    break;
+                }
+            }
+        }
+    }
+    // Cache only a complete, error-free pass so transient outages or rate limits retry next time (#9).
+    if all_ok {
+        if let Ok(mut last) = last_seen.lock() {
+            last.retain(|(key, _)| key != wallet_key);
+            last.push((wallet_key.to_owned(), std::time::Instant::now()));
+        }
+    }
+    found
+}
+
+/// Names this wallet holds that the CLI's list lacks (0.19.3: a name transferred here, a
+/// handover), from the ported names and the names in this computer's history: each read from the
+/// registry with its own budget and kept only when one of the wallet's public accounts holds it.
+/// At most once per `DISCOVER_EVERY` per wallet on a clean pass; failures are never cached (#9).
+fn discover_held(setup: &cli::Setup, sequencer: &str, program: registry::AccountId, listed: &[String], history: Vec<String>) -> Vec<String> {
+    static LAST: std::sync::Mutex<Vec<(String, std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
+    let wallet_key = setup.wallet.display().to_string();
+    if let Ok(last) = LAST.lock() {
+        if last.iter().any(|(key, at)| *key == wallet_key && at.elapsed() < DISCOVER_EVERY) {
+            return Vec::new();
+        }
+    }
+    let Ok(held) = served::in_lane(&served::Lane::Cli, || wallet::accounts(setup)) else { return Vec::new() };
+    if held.public.is_empty() {
+        return Vec::new();
+    }
+    let candidates = discover_held_candidates(listed, history);
+    discover_held_with(&wallet_key, &held.public, candidates, &LAST, |name, derived| {
+        // Each name gets its own read budget after derivation: one shared 15 s ran out partway (#9).
+        Registry::new(sequencer, program).resolve(name, derived)
+    })
+}
+
+/// Runs [`discover_held`] on its own background thread (at most one per wallet at a time)
+/// without blocking `cli_mine` or holding `served::Lane::Cli` during Argon2id + RPCs (#9).
+/// When newly held names are found, adds them to the CLI wallet and refreshes `board_reads[key]`.
+fn spawn_discover_held(
+    board_reads: std::sync::Arc<std::sync::Mutex<HashMap<String, BoardRead>>>,
+    setup: cli::Setup,
+    sequencer: String,
+    program: registry::AccountId,
+    listed: Vec<String>,
+    history: Vec<String>,
+    key: String,
+) {
+    let wallet_key = setup.wallet.display().to_string();
+    if let Ok(mut running) = DISCOVER_IN_FLIGHT.lock() {
+        if running.iter().any(|k| k == &wallet_key) {
+            return;
+        }
+        running.push(wallet_key.clone());
+    } else {
+        return;
+    }
+    served::spawn(move || {
+        struct Guard(String);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                if let Ok(mut running) = DISCOVER_IN_FLIGHT.lock() {
+                    running.retain(|k| k != &self.0);
+                }
+            }
+        }
+        let _guard = Guard(wallet_key);
+        let found = discover_held(&setup, &sequencer, program, &listed, history);
+        if !found.is_empty() {
+            let refreshed = served::in_lane(&served::Lane::Cli, || {
+                cli::add_held(&setup, &found);
+                cli::run_mine(&setup)
+            });
+            if let Ok(mut all) = board_reads.lock() {
+                if let Some(slot) = all.get_mut(&key) {
+                    match refreshed {
+                        Ok(fresh) => {
+                            let now = std::time::Instant::now();
+                            slot.value = Some(Value::from(fresh));
+                            slot.error = None;
+                            slot.fetched = Some(now);
+                            slot.read_at = Some(now);
+                        }
+                        Err(_) => {
+                            slot.fetched = None;
+                        }
+                    }
+                }
+            }
+        }
+    });
 }
 
 /// The text key the handover watcher reads on an rc3 name: its owner's account on the official chain.
@@ -1991,7 +2144,7 @@ const WALLET_SDK_VERSION: &str = "1.0";
 /// `get_config` reports it so the Names app can refuse a module from another
 /// release (the app's own metadata asks for at least this at install, but an
 /// older module can still be the one loaded).
-const MODULE_VERSION: &str = "0.19.5";
+const MODULE_VERSION: &str = "0.19.6";
 
 /// How far this computer's clock may run ahead of the chain's before a registration's commitment
 /// is dropped as expired by it (`Commitment::expired_by_local_clock`).
@@ -2725,6 +2878,27 @@ impl Commitment {
     fn expired_by_local_clock(&self, local: u64) -> bool {
         !self.usable_at(local.saturating_sub(LOCAL_CLOCK_SLACK_MS))
     }
+}
+
+/// Human-readable reveal retry cooldown for a commitment's validity window ("1 minute" for public,
+/// "10 minutes" for private; #12).
+fn reveal_cooldown_words(window_ms: u64) -> String {
+    let mins = (window_ms / 60_000).max(1);
+    if mins == 1 {
+        "1 minute".to_owned()
+    } else {
+        format!("{mins} minutes")
+    }
+}
+
+/// Whether a token send uses a private proof (private source, private account destination,
+/// or a name's private receiving keys when `to_public` is false; #13).
+fn token_send_is_private(to: &str, from_private: bool, to_public: bool) -> bool {
+    if from_private {
+        return true;
+    }
+    let trimmed = to.trim();
+    trimmed.starts_with("Private/") || (!trimmed.starts_with("Public/") && !to_public && registry::parse_name(trimmed).is_ok())
 }
 
 /// The commitments this device has under way, per registry and name.
@@ -5196,7 +5370,7 @@ impl Names {
                             "state": "failed",
                             "problem": why,
                         }));
-                        return Err(format!("{why}; the reveal is not sent again for {} minute(s), in case it went through", saved.window_ms() / 60_000));
+                        return Err(format!("{why}; the reveal is not sent again for {}, in case it went through", reveal_cooldown_words(saved.window_ms())));
                     }
                 };
                 self.log_activity(json!({
@@ -5620,6 +5794,12 @@ impl Names {
                         // (a failed send was shown done once its record was pruned).
                         Err(_) => settled = json!({ "state": "unknown" }),
                     }
+                } else if entry["job"].as_str().is_none()
+                    && now().saturating_sub(entry["at"].as_u64().unwrap_or(0)) >= activity::SENDING_WAIT_S
+                {
+                    // Legacy LEZ entries logged without a job id (e.g. pre-0.19.5 handover rows)
+                    // have no job file to settle from: move to unknown past SENDING_WAIT_S (#10).
+                    settled = json!({ "state": "unknown" });
                 }
             }
             if settled.is_object() {
@@ -7060,14 +7240,16 @@ impl NamesModule for Names {
         // answer with the last list and refresh it on its own thread.
         // Kept per wallet: another wallet holds other names.
         let key = format!("cli_mine:{}", setup.wallet.display());
+        // Run received-name discovery on its own background thread so up to 200 Argon2id + RPC
+        // checks never block `cli_mine` or hold `served::Lane::Cli` (#9).
+        if !self.served.inline {
+            if let Some((sequencer, program, listed, history)) = discover {
+                spawn_discover_held(std::sync::Arc::clone(&self.board_reads), setup.clone(), sequencer, program, listed, history, key.clone());
+            }
+        }
         if self.mine_known(&key) {
-            let discover_cached = discover.clone();
             let cached = self.board_read(key.clone(), move || {
-                let mut names = unlisted.clone();
-                if let Some((sequencer, program, listed, history)) = discover_cached.clone() {
-                    names.extend(discover_held(&setup, &sequencer, program, &listed, history));
-                }
-                cli::add_held(&setup, &names);
+                cli::add_held(&setup, &unlisted);
                 cli::run_mine(&setup).map(Value::from)
             });
             // A refresh that failed leaves the last list, said to be from then.
@@ -7077,10 +7259,6 @@ impl NamesModule for Names {
         // The first read too, on a thread of its own: until it is back the call answers busy (the
         // app asks again), never an empty list taken for "no names".
         let first = self.served.read(&format!("first-{key}"), std::time::Duration::ZERO, served::Lane::Cli, move || {
-            let mut unlisted = unlisted;
-            if let Some((sequencer, program, listed, history)) = discover {
-                unlisted.extend(discover_held(&setup, &sequencer, program, &listed, history));
-            }
             cli::add_held(&setup, &unlisted);
             cli::run_mine(&setup).map(Value::from)
         });
@@ -8354,7 +8532,7 @@ impl NamesModule for Names {
             return reply(Err(refused));
         }
         let out = reply((|| {
-            if from_private && self.net == Net::Lez04 {
+            if self.net == Net::Lez04 && token_send_is_private(&to, from_private, to_public) {
                 return Err(PRIVATE_OFF_04.to_owned());
             }
             // Checked before the CLI is looked for, so bad input fails the same way every time.
@@ -8382,6 +8560,9 @@ impl NamesModule for Names {
             return reply(Err(refused));
         }
         reply((|| {
+            if self.net == Net::Lez04 {
+                return Err(PRIVATE_OFF_04.to_owned());
+            }
             let program = self.token_program_set()?;
             self.wallet_job("token_receive", |setup| {
                 cli::default_private(setup)?;
@@ -10063,7 +10244,9 @@ impl NamesModule for Names {
         if let Err(refused) = only_the_names_app() {
             return reply(Err(refused));
         }
-        reply((|| {
+        // `held()` and `handover_setup()` both run before `jobs.start` and may return BUSY_MARK
+        // while a CLI's `--version` probe is in flight: propagate busy so nothing is marked failed (#8).
+        busy_or_reply((|| {
             let name = registry::parse_name(&name)?;
             let bare = to.trim().trim_start_matches("Public/");
             let account = registry::parse_account(bare).map_err(|_| "choose the account on the official testnet the name goes to".to_owned())?;
@@ -10099,11 +10282,15 @@ impl NamesModule for Names {
             let account = registry::parse_account(to.trim().trim_start_matches("Public/"))?;
             let registry = self.registry()?;
             let (sequencer, program) = (registry.sequencer.clone(), registry.program);
-            let key = format!("handover-status:{}:{}:{}", registry::account_text(&account), sequencer, names.join(","));
-            let snap = self.served.read(&key, std::time::Duration::from_secs(20), served::Lane::Host(sequencer.clone()), move || {
+            let mut key_names = names.clone();
+            key_names.sort();
+            key_names.dedup();
+            let key = format!("handover-status:{}:{}:{}", registry::account_text(&account), sequencer, key_names.join(","));
+            let lane = served::Lane::Own(format!("handover@{}", served::host_of(&sequencer)));
+            let snap = self.served.read(&key, std::time::Duration::from_secs(20), lane, move || {
                 let mut out = Map::new();
                 for name in &names {
-                    let derived = registry::derive(name);
+                    let derived = derived_kept(name);
                     // Each name its own read budget: one shared 15 s ran out partway (0.19.5, #8).
                     let registry = Registry::new(&sequencer, program);
                     let state = match registry.resolve(name, &derived)? {
@@ -21693,6 +21880,296 @@ mod tests {
         assert_eq!(logged["amount"], "250", "{logged}");
 
         as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 0.19.6 (#8, #10): `handover_*` creates missing `bin_dir`, propagates `busy: true` from
+    /// `handover_names` and `handover_send`, reports `done`/`waiting`/`missing` in `handover_status`,
+    /// logs `handover` activity with `"job"` so it settles on completion, and settles legacy
+    /// jobless LEZ `"sending"` rows to `"unknown"`.
+    #[test]
+    fn handover_end_to_end_setup_busy_status_and_activity() {
+        use std::os::unix::fs::PermissionsExt;
+        let main_tail = format!("case \"$*\" in *\"module accounts\"*) echo '{{\"public\":[\"{PUBLIC}\"],\"private\":[]}}' ;; esac");
+        let (mut names, dir) = with_fake_cli("handover-0196", &main_tail);
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        names.bin_dir = Some(dir.join("missing-bin"));
+        names.sequencer = registry::stub_chain_at(1_800_000_000_000);
+
+        // Prepare an old rc3 wallet where `old_lez04_wallet_dir` expects it.
+        let cfg = config_dir().unwrap();
+        let _ = std::fs::remove_file(cfg.join("activity.json"));
+        let old_wallet = old_lez04_wallet_dir(&cfg);
+        std::fs::create_dir_all(&old_wallet).unwrap();
+        std::fs::write(old_wallet.join(cli::STORAGE_FILE), "{}").unwrap();
+        std::fs::write(old_wallet.join("wallet_config.json"), "{}").unwrap();
+
+        // Non-executable (0644) rc3 tool: `handover_setup` must create `missing-bin` and chmod 0755.
+        let rc3_tool = dir.join("names-rc3");
+        let rc3_script = "#!/bin/sh\n\
+            if [ \"$1\" = \"--version\" ]; then echo \"names 0.18.0 (LEZ v0.4.0-rc3)\"; exit 0; fi\n\
+            case \"$*\" in\n\
+              *\"mine --json\"*) echo '[{\"name\":\"alice\",\"private\":false}]' ;;\n\
+              *) for arg in \"$@\"; do echo \"[$arg]\"; done ;;\n\
+            esac\n";
+        std::fs::write(&rc3_tool, rc3_script).unwrap();
+        std::fs::set_permissions(&rc3_tool, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        // 1. `handover_names` copies the tool into the newly created `bin_dir` and reads old names.
+        let listed = parsed(&names.handover_names(rc3_tool.to_string_lossy().into_owned()));
+        assert_eq!(listed["success"], true, "{listed}");
+        assert_eq!(listed["value"]["wallet"], true, "{listed}");
+        assert_eq!(listed["value"]["names"][0]["name"], "alice", "{listed}");
+        assert!(dir.join("missing-bin/names-rc3").is_file());
+
+        // 2. `handover_status` reports "done", "waiting", and "missing".
+        let acc_pub = registry::parse_account(PUBLIC).unwrap();
+        let acc_other = registry::parse_account(OTHER).unwrap();
+        let d_alice = registry::derive("alice");
+        let d_bob = registry::derive("bob");
+        let slot_alice = registry::slot_id("alice", &d_alice.id);
+        let slot_bob = registry::slot_id("bob", &d_bob.id);
+        let rec_alice = registry::Resolved::simple(
+            registry::owner_tag(&slot_alice, &acc_pub),
+            registry::NEVER,
+            registry::Profile { name: "alice".into(), account: None, npk: None, vpk: Vec::new(), texts: Vec::new() },
+            false,
+        );
+        let rec_bob = registry::Resolved::simple(
+            registry::owner_tag(&slot_bob, &acc_other),
+            registry::NEVER,
+            registry::Profile { name: "bob".into(), account: None, npk: None, vpk: Vec::new(), texts: Vec::new() },
+            false,
+        );
+        registry::RECORDS.with(|r| {
+            let mut r = r.borrow_mut();
+            r.clear();
+            r.push((slot_alice, rec_alice));
+            r.push((slot_bob, rec_bob));
+        });
+        let st = parsed(&names.handover_status(r#"["alice","bob","carol"]"#.into(), format!("Public/{PUBLIC}")));
+        registry::RECORDS.with(|r| r.borrow_mut().clear());
+        assert_eq!(st["success"], true, "{st}");
+        assert_eq!(st["value"], json!({ "alice": "done", "bob": "waiting", "carol": "missing" }), "{st}");
+
+        // 3. `handover_send` starts the job, logs activity with `"job"`, and `settle_entries` settles it (#10).
+        let sent = parsed(&names.handover_send(rc3_tool.to_string_lossy().into_owned(), "alice".into(), format!("Public/{PUBLIC}")));
+        assert_eq!(sent["success"], true, "{sent}");
+        let job_id = sent["value"]["id"].as_str().expect("handover job id").to_owned();
+        let ended = job_end(&mut names, &job_id);
+        assert_eq!(ended["state"], "done", "{ended}");
+        let log = ended["log_tail"].as_str().unwrap_or_default();
+        assert!(log.contains(&format!("[set-text]\n[--]\n[alice]\n[handover]\n[{PUBLIC}]")), "{log}");
+
+        let before_settle = activity::all(&cfg)
+            .into_iter()
+            .find(|e| e["kind"] == "handover" && e["job"].as_str() == Some(job_id.as_str()))
+            .expect("handover logged with job id");
+        assert_eq!(before_settle["state"], "sending", "{before_settle}");
+
+        // Also seed a legacy jobless LEZ handover row older than SENDING_WAIT_S (#10).
+        let legacy_id = activity::add(
+            &cfg,
+            now().saturating_sub(activity::SENDING_WAIT_S + 60),
+            json!({ "kind": "handover", "chain": "lez", "name": "oldname", "to": format!("Public/{PUBLIC}"), "state": "sending" }),
+        );
+        names.settle_entries(&cfg);
+        let rows = activity::all(&cfg);
+        let settled_new = rows.iter().find(|e| e["job"].as_str() == Some(job_id.as_str())).unwrap();
+        assert_eq!(settled_new["state"], "done", "{settled_new}");
+        let settled_legacy = rows.iter().find(|e| e["id"].as_str() == Some(legacy_id.as_str())).unwrap();
+        assert_eq!(settled_legacy["state"], "unknown", "{settled_legacy}");
+
+        // 4. Busy propagation: with `Served::threaded()` and a slow `--version`, both `handover_names`
+        //    and `handover_send` return `busy: true` instead of raw BUSY_MARK inside `"error"` (#8).
+        let slow_dir = dir.join("slow-rc3");
+        std::fs::create_dir_all(&slow_dir).unwrap();
+        let slow_tool = slow_dir.join("names-rc3");
+        std::fs::write(&slow_tool, "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then sleep 0.8; echo \"names 0.18.0 (LEZ v0.4.0-rc3)\"; exit 0; fi\n").unwrap();
+        std::fs::set_permissions(&slow_tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        names.served = served::Served::threaded();
+        names.cli_lines.lock().unwrap().clear();
+        let busy_names = parsed(&names.handover_names(slow_tool.to_string_lossy().into_owned()));
+        assert_eq!(busy_names["success"], false, "{busy_names}");
+        assert_eq!(busy_names["busy"], true, "{busy_names}");
+        let busy_send = parsed(&names.handover_send(slow_tool.to_string_lossy().into_owned(), "alice".into(), format!("Public/{PUBLIC}")));
+        assert_eq!(busy_send["success"], false, "{busy_send}");
+        assert_eq!(busy_send["busy"], true, "{busy_send}");
+
+        let _ = std::fs::remove_dir_all(&old_wallet);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 0.19.6 (#9): `discover_held_with` does not cache failed passes, retries immediately after
+    /// transient RPC errors, caches only clean passes, and stops early after consecutive errors.
+    #[test]
+    fn discover_held_retries_after_failure_and_caches_only_clean_pass() {
+        let owner = registry::parse_account(PUBLIC).unwrap();
+        let d_alice = registry::derive("alice");
+        let d_bob = registry::derive("bob");
+        let rec_alice = registry::Resolved::simple(
+            registry::owner_tag(&registry::slot_id("alice", &d_alice.id), &owner),
+            registry::NEVER,
+            registry::Profile { name: "alice".into(), account: None, npk: None, vpk: Vec::new(), texts: Vec::new() },
+            false,
+        );
+        let rec_bob = registry::Resolved::simple(
+            registry::owner_tag(&registry::slot_id("bob", &d_bob.id), &owner),
+            registry::NEVER,
+            registry::Profile { name: "bob".into(), account: None, npk: None, vpk: Vec::new(), texts: Vec::new() },
+            false,
+        );
+        let cache: std::sync::Mutex<Vec<(String, std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
+
+        // Pass 1: "alice" resolves as held, "bob" fails transiently -> returns ["alice"] and does NOT cache.
+        let found1 = discover_held_with("wallet-a", &[owner], vec!["alice".into(), "bob".into()], &cache, |name, _| {
+            if name == "alice" { Ok(Some(rec_alice.clone())) } else { Err("429 too many requests".into()) }
+        });
+        assert_eq!(found1, vec!["alice"]);
+        assert!(cache.lock().unwrap().is_empty(), "a pass with RPC errors must not be cached");
+
+        // Pass 2: immediately retries and finds both; clean pass IS cached.
+        let found2 = discover_held_with("wallet-a", &[owner], vec!["alice".into(), "bob".into()], &cache, |name, _| {
+            if name == "alice" { Ok(Some(rec_alice.clone())) } else { Ok(Some(rec_bob.clone())) }
+        });
+        assert_eq!(found2, vec!["alice", "bob"]);
+        assert_eq!(cache.lock().unwrap().len(), 1, "clean pass is cached");
+
+        // Pass 3: within DISCOVER_EVERY, cached pass skips RPCs.
+        let mut calls = 0usize;
+        let found3 = discover_held_with("wallet-a", &[owner], vec!["alice".into()], &cache, |_, _| {
+            calls += 1;
+            Ok(Some(rec_alice.clone()))
+        });
+        assert!(found3.is_empty());
+        assert_eq!(calls, 0);
+
+        // Consecutive error cap: stops after DISCOVER_MAX_ERRORS instead of hammering 200 times.
+        let err_cache: std::sync::Mutex<Vec<(String, std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
+        let mut err_calls = 0usize;
+        let many: Vec<String> = (0..8).map(|i| format!("name{i}")).collect();
+        let found_err = discover_held_with("wallet-b", &[owner], many, &err_cache, |_, _| {
+            err_calls += 1;
+            Err("sequencer unreachable".into())
+        });
+        assert!(found_err.is_empty());
+        assert_eq!(err_calls, DISCOVER_MAX_ERRORS);
+        assert!(err_cache.lock().unwrap().is_empty());
+    }
+
+    /// 0.19.6 (#12): public registrations use 5-minute commit wait and 1-minute validity window,
+    /// including singular "1 minute" cooldown text vs "10 minutes" for private commitments.
+    #[test]
+    fn public_registration_timing_uses_one_minute_window_and_five_minute_wait() {
+        assert_eq!(reveal_cooldown_words(registry::PUBLIC_TIME_WINDOW_MS), "1 minute");
+        assert_eq!(reveal_cooldown_words(registry::TIME_WINDOW_MS), "10 minutes");
+        let owner = registry::parse_account(PUBLIC).unwrap();
+        let made = 1_800_000_000_000_u64;
+        let pub_c = Commitment {
+            owner,
+            secret: [3; 32],
+            made,
+            public: true,
+            term: changes::REGISTER_TERM,
+            private_account: String::new(),
+            auto_account: None,
+            accounts_made: 0,
+            revealed: None,
+            revealed_at: None,
+        };
+        let priv_c = Commitment { public: false, ..pub_c.clone() };
+        assert_eq!(pub_c.ready_at(), made + 5 * 60 * 1000);
+        assert_eq!(pub_c.window_ms(), 60 * 1000);
+        assert_eq!(priv_c.ready_at(), made + 15 * 60 * 1000);
+        assert_eq!(priv_c.window_ms(), 10 * 60 * 1000);
+    }
+
+    /// 0.19.6 (#13): on `Net::Lez04`, `cli_pay`, `cli_token_receive`, and private `cli_token_send`
+    /// (private source, `Private/...` destination, or name with `to_public = false`) are refused
+    /// with `PRIVATE_OFF_04`, while public-to-public and `to_public = true` token sends proceed.
+    #[test]
+    fn lez04_refuses_private_cli_pay_token_send_and_token_receive() {
+        let (mut names, dir) = with_fake_cli("lez04-priv-guard", "exit 0");
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let setup = names.cli_setup().unwrap();
+        let v04_cli = "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"names 0.19.6 (LEZ v0.4.1)\"; exit 0; fi\nfor arg in \"$@\"; do echo \"[$arg]\"; done\n";
+        std::fs::write(&setup.program, v04_cli).unwrap();
+        std::fs::write(setup.wallet.join("names.json"), format!("{{\"public\":\"{PUBLIC}\",\"private\":\"{PRIVATE}\"}}")).unwrap();
+        names.net = Net::Lez04;
+        names.program = Some(registry::parse_account(profile::registry()).unwrap());
+        names.token_program = Some(registry::parse_account(OTHER).unwrap());
+
+        // 1. `cli_pay` is private-only -> refused.
+        let pay = parsed(&names.cli_pay("alice".into(), "100".into()));
+        assert_eq!(pay["success"], false, "{pay}");
+        assert_eq!(pay["error"].as_str(), Some(PRIVATE_OFF_04), "{pay}");
+
+        // 2. `cli_token_receive` is private-only -> refused.
+        let recv = parsed(&names.cli_token_receive());
+        assert_eq!(recv["success"], false, "{recv}");
+        assert_eq!(recv["error"].as_str(), Some(PRIVATE_OFF_04), "{recv}");
+
+        // 3. `cli_token_send` with private source, private account destination, or private name destination -> refused.
+        for (to, from_priv, to_pub) in [
+            (format!("Public/{OTHER}"), true, false),
+            (format!("Private/{PRIVATE}"), false, false),
+            ("alice".to_owned(), false, false),
+        ] {
+            let refused = parsed(&names.cli_token_send(PUBLIC.into(), "50".into(), to.clone(), from_priv, to_pub));
+            assert_eq!(refused["success"], false, "{to} {from_priv} {to_pub}: {refused}");
+            assert_eq!(refused["error"].as_str(), Some(PRIVATE_OFF_04), "{to} {from_priv} {to_pub}: {refused}");
+        }
+
+        // 4. Public-to-public and public-to-name (`to_public = true`) token sends proceed on LEZ 0.4.
+        let ok_pub = parsed(&names.cli_token_send(PUBLIC.into(), "50".into(), format!("Public/{OTHER}"), false, false));
+        assert_eq!(ok_pub["success"], true, "{ok_pub}");
+        let job1 = job_end(&mut names, ok_pub["value"]["id"].as_str().unwrap());
+        assert_eq!(job1["state"], "done", "{job1}");
+
+        let ok_name = parsed(&names.cli_token_send(PUBLIC.into(), "50".into(), "alice".into(), false, true));
+        assert_eq!(ok_name["success"], true, "{ok_name}");
+        let job2 = job_end(&mut names, ok_name["value"]["id"].as_str().unwrap());
+        assert_eq!(job2["state"], "done", "{job2}");
+        assert!(job2["log_tail"].as_str().unwrap_or_default().contains("[--public]"), "{job2}");
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 0.19.6 (#14): `save_phrase_file` percent-decodes `file://` URLs (including spaces and UTF-8),
+    /// writes mode 0600 to the decoded path, and refuses malformed escapes or `%00`.
+    #[test]
+    fn save_recovery_phrase_decodes_file_urls_and_rejects_malformed() {
+        use std::os::unix::fs::PermissionsExt;
+        let phrase = "abandon ability able about above absent absorb abstract absurd abuse access accident";
+        let dir = std::env::temp_dir().join(format!("names-phrase-url-{}-{}", std::process::id(), now()));
+        let folder = dir.join("My Wallet");
+        std::fs::create_dir_all(&folder).unwrap();
+
+        let url = format!("file://{}/recovery%20phrase.txt", folder.to_string_lossy().replace(' ', "%20"));
+        let saved = save_phrase_file(&url, phrase).expect("decodes file:// URL");
+        let expected = folder.join("recovery phrase.txt");
+        assert_eq!(saved, expected.to_string_lossy());
+        assert!(expected.is_file(), "must write to decoded path, not literal %20 folder");
+        assert!(!dir.join("My%20Wallet").exists(), "must not create literal %20 directory");
+        assert_eq!(std::fs::metadata(&expected).unwrap().permissions().mode() & 0o777, 0o600);
+        let text = std::fs::read_to_string(&expected).unwrap();
+        assert!(text.contains(PHRASE_FILE_WARNING) && text.contains(phrase), "{text}");
+
+        // `file://localhost/...` form also decodes cleanly.
+        let localhost_url = format!("file://localhost{}/second%20copy.txt", folder.to_string_lossy().replace(' ', "%20"));
+        let saved2 = save_phrase_file(&localhost_url, phrase).expect("decodes file://localhost URL");
+        assert_eq!(saved2, folder.join("second copy.txt").to_string_lossy());
+
+        // Malformed escapes, NUL byte, and invalid UTF-8 are refused.
+        for bad in [
+            format!("file://{}/bad%2.txt", dir.display()),
+            format!("file://{}/bad%ZZ.txt", dir.display()),
+            format!("file://{}/bad%00.txt", dir.display()),
+            format!("file://{}/bad%FF.txt", dir.display()),
+        ] {
+            assert!(save_phrase_file(&bad, phrase).is_err(), "{bad} must be refused");
+        }
+
         let _ = std::fs::remove_dir_all(dir);
     }
 }

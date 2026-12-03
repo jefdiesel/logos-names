@@ -2,7 +2,7 @@
   "name": "names",
   "display_name": "Names",
   "author": "lns:names",
-  "version": "0.19.5",
+  "version": "0.19.6",
   "type": "core",
   "interface": "cdylib",
   "category": "wallet",

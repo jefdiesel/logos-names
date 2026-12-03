@@ -3116,6 +3116,12 @@ export function dialogPath(url) {
     try { return decodeURIComponent(text) } catch (e) { return text }
 }
 
+/// Default file URL for saving a new wallet's recovery phrase, without double slashes (#14).
+export function phraseDefaultFile(folder) {
+    var base = String(folder === null || folder === undefined ? "" : folder).trim().replace(/\/+$/, "")
+    return base === "" ? "" : base + "/names-wallet-recovery-phrase.txt"
+}
+
 /// The line that shows only when true: accounts no recovery phrase brings back.
 export function backupUncoveredLine(status) {
     var nets = status && Array.isArray(status.networks) ? status.networks : []

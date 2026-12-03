@@ -2597,5 +2597,62 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   ], [true, true, true, true, true, true, true]);
 }
 
+// 0.19.6: #8 handover end-to-end polling/busy/account-pick/job-adoption, #12 public registration
+// timing text, #13 LEZ 0.4 public token-to-name flag, #14 recovery phrase URL & clipboard cleanup.
+{
+  const L = await import("./qml/logic.mjs");
+  // #14: phraseDefaultFile normalizes trailing slashes and handles empty folders cleanly.
+  check("phraseDefaultFile normalizes trailing slash", [
+    L.phraseDefaultFile("file:///Users/alice/Documents"),
+    L.phraseDefaultFile("file:///Users/alice/Documents/"),
+    L.phraseDefaultFile("file:///Users/alice/Documents///"),
+    L.phraseDefaultFile(""),
+    L.phraseDefaultFile(null),
+  ], [
+    "file:///Users/alice/Documents/names-wallet-recovery-phrase.txt",
+    "file:///Users/alice/Documents/names-wallet-recovery-phrase.txt",
+    "file:///Users/alice/Documents/names-wallet-recovery-phrase.txt",
+    "",
+    "",
+  ]);
+
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  // #8: handover end-to-end checks.
+  check("Main.qml #8 handover polling, busy retry, account pick, and job adoption", [
+    qml.includes('againWhenFree("handover_status", handoverPoll)'),
+    qml.includes('againWhenFree("handover_send", handoverMove)'),
+    qml.includes("function selectHandoverTo(account)"),
+    qml.includes("onPressed: root.selectHandoverTo(modelData)"),
+    qml.includes('job.kind === "handover"'),
+    qml.includes('job.kind !== "handover"'),
+  ], [true, true, true, true, true, true]);
+
+  // #12: public registration timing text (5-min wait, 1-min reveal window).
+  check("Main.qml #12 public registration timing text", [
+    qml.includes("From a public account (5-min commit wait)"),
+    qml.includes("Public commits wait 5 minutes, then reveal within 1 minute."),
+    qml.includes("A public commit waits 5 minutes; the reveal then goes out by itself while Names is open."),
+  ], [true, true, true]);
+
+  // #13: tokenSend passes toPublic on LEZ 0.4 for LNS names.
+  check("Main.qml #13 tokenSend sets toPublic for LEZ 0.4 names",
+    qml.includes('var toPublic = namesNet === "0.4" && !/^Public\\//.test(to) && !/^Private\\//.test(to)'), true);
+
+  // #14: recovery phrase clipboard cleared on early dismiss and destruction, default file via helper.
+  check("Main.qml #14 recovery phrase clipboard and selectedFile", [
+    qml.includes("Component.onDestruction: clearPhraseClipboard()"),
+    qml.includes("phraseClipboardClear.stop()"),
+    qml.includes("root.clearPhraseClipboard(); root.recoveryPhrase = \"\""),
+    qml.includes("Logic.phraseDefaultFile(d.currentFolder)"),
+    qml.includes('selectedFile: currentFolder + "/names-wallet-recovery-phrase.txt"'),
+  ], [true, true, true, true, false]);
+
+  // Version 0.19.6 in Main.qml.
+  check("Main.qml version 0.19.6", [
+    qml.includes('readonly property string neededModule: "0.19.6"'),
+    qml.includes('readonly property string appVersion: "0.19.6"'),
+  ], [true, true]);
+}
+
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
 process.exit(failures ? 1 : 0);
