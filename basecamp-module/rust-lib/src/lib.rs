@@ -16075,7 +16075,7 @@ mod tests {
         // send landed, kept a fee of 12088 and credited nothing, logged done).
         registry::UNSEEN.with(|unseen| unseen.borrow_mut().push(registry::parse_account(other).unwrap()));
         let refused = parsed(&names.cli_pay_account(format!("Public/{other}"), "1000".into(), false));
-        assert!(refused["error"].as_str().unwrap().contains("This account is new on LEZ. Ask for its payment address"), "{refused}");
+        assert!(refused["error"].as_str().unwrap().contains("This account is new on LEZ: ask for its initial key"), "{refused}");
         assert!(parsed(&names.cli_pay_account(format!("Public/{other}"), "1000".into(), true))["error"].as_str().unwrap().contains("This account is new on LEZ"));
         registry::UNSEEN.with(|unseen| unseen.borrow_mut().clear());
         let paid = parsed(&names.cli_pay_account(format!("Public/{other}"), "1000".into(), false));
