@@ -1,0 +1,35 @@
+{
+  "name": "chunktech",
+  "display_name": "ChunkTech",
+  "author": "lns:names",
+  "version": "0.1.0",
+  "type": "ui_qml",
+  "category": "storage",
+  "description": "Store a file permanently on LEZ via lez-chunk and point an LNS name at it",
+  "view": "qml/Main.qml",
+  "dependencies": [
+    {
+      "name": "names",
+      "version": ">=0.19.9"
+    }
+  ],
+  "provides": [],
+  "uses": [
+    {
+      "intent": "basecamp.apps.launch"
+    }
+  ],
+  "nix": {
+    "packages": {
+      "build": [],
+      "runtime": []
+    },
+    "external_libraries": [],
+    "cmake": {
+      "find_packages": [],
+      "extra_sources": [],
+      "extra_include_dirs": [],
+      "extra_link_libraries": []
+    }
+  }
+}

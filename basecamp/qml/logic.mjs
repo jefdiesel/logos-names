@@ -820,6 +820,14 @@ export function activityLine(entry, now, account, labelOf, asItWas, finalityHour
     case "pay": title = "Paid " + (e.name || "a name"); sub = "on LEZ"; break
     case "app_call": title = (e.state === "failed" ? "Couldn't send for " : "Sent for ") + (e.app ? (typeof labelOf === "function" ? labelOf(e.app) : clean(e.app)) : "an app")
         sub = e.state === "failed" ? bridgeText(callProblemShown(e.problem).plain, 240) : "on LEZ, signed by " + whoShown(e.from) + (e.tx ? " · " + idShort(clean(e.tx)) : ""); sign = ""; break
+    case "store_file":
+        title = "Stored " + clean(e.filename || "a file") + " on LEZ"
+        sub = (e.pieces ? String(e.pieces) + (Number(e.pieces) === 1 ? " piece" : " pieces") : "on LEZ") + (e.app ? " · for " + (typeof labelOf === "function" ? labelOf(e.app) : clean(e.app)) : "")
+        sign = ""; break
+    case "point_name":
+        title = "Pointed " + clean(e.name || "a name") + " at a file"
+        sub = (e.action === "register_and_set" ? "registered and set chunk record" : "set chunk record") + (e.app ? " · for " + (typeof labelOf === "function" ? labelOf(e.app) : clean(e.app)) : "")
+        sign = ""; break
     case "resign": title = "Signed again for " + (e.app ? (typeof labelOf === "function" ? labelOf(e.app) : clean(e.app)) : "an app"); sub = "on LEZ 0.4, without asking: only the payer's nonce had moved (payer nonce " + clean(e.payer_nonce) + ", re-sign " + clean(e.resigns) + " of 3)"; sign = ""; break
     case "pay_account": title = "Paid " + whoShown(e.to); sub = e["private"] ? "on LEZ, from your private account" : "on LEZ, from your public account"; break
     case "shield": title = "Moved to private"; sub = "on LEZ, from your public account"; sign = ""; break
@@ -5247,4 +5255,60 @@ export function receiveAddressInfo(walletAddress, cliAccounts, cliStatus) {
         }
     }
     return { shortAddress: shortAddress, paymentAddress: paymentAddress, publicKey: publicKey }
+}
+
+// ── ChunkTech (`store_file` and `point_name`, Names 0.19.9) ───────────────
+
+/// Human-readable byte size (`"512 B"`, `"142 KiB"`, `"1.2 MiB"`).
+export function formatBytes(bytes) {
+    var n = Number(bytes)
+    if (!isFinite(n) || n < 0)
+        return "0 B"
+    if (n < 1024)
+        return Math.round(n) + " B"
+    if (n < 1024 * 1024)
+        return (n / 1024 < 10 ? (n / 1024).toFixed(1) : Math.round(n / 1024)) + " KiB"
+    return (n / (1024 * 1024)).toFixed(n < 10 * 1024 * 1024 ? 2 : 1) + " MiB"
+}
+
+/// Cleaned numbered steps for a `point_name` approval sheet (`[{ step, title, detail, feeNote }]`).
+export function chunkPointSteps(request) {
+    if (!request || !Array.isArray(request.steps))
+        return []
+    return request.steps.map(function(s, i) {
+        var stepNum = s && s.step !== undefined ? Number(s.step) : i + 1
+        return {
+            step: stepNum,
+            title: clean(s && s.title ? s.title : "Step " + stepNum),
+            detail: clean(s && s.detail ? s.detail : ""),
+            feeNote: clean(s && s.fee_note ? s.fee_note : "")
+        }
+    })
+}
+
+/// Plain progress line for a running or finished `store_file` / `point_name` request outcome.
+export function chunkProgressLine(outcome) {
+    if (!outcome || typeof outcome !== "object")
+        return ""
+    var progress = clean(outcome.progress || "")
+    if (progress !== "")
+        return progress
+    if (outcome.kind === "store_file") {
+        var total = Number(outcome.total || 0)
+        var piece = Number(outcome.piece || 0)
+        if (outcome.state === "done")
+            return "Stored."
+        if (piece > 0 && total > 0)
+            return "Piece " + piece + " of " + total + " stored…"
+        if (total > 0)
+            return "Storing piece 1 of " + total + "…"
+        return "Storing file on LEZ…"
+    }
+    if (outcome.kind === "point_name") {
+        var name = clean(outcome.name || "name")
+        if (outcome.state === "done")
+            return "Done: lns://" + name + " shows your file in the LNS Browser"
+        return "Pointing " + name + ".lez at your file…"
+    }
+    return ""
 }

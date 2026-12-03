@@ -63,6 +63,7 @@ pub struct Network {
     pub registry: Option<String>,
     pub nft: Option<String>,
     pub token: Option<String>,
+    pub lez_chunk: Option<String>,
     pub retired_registries: Vec<String>,
 }
 
@@ -111,6 +112,7 @@ impl Network {
             registry: text_of(&programs["registry"]),
             nft: text_of(&programs["nft"]),
             token: text_of(&programs["token"]),
+            lez_chunk: text_of(&programs["lez_chunk"]),
             retired_registries: programs["retired_registries"].as_array().into_iter().flatten().filter_map(text_of).collect(),
         })
     }
@@ -292,6 +294,10 @@ mod tests {
         let index: Value = serde_json::from_str(INDEX).unwrap();
         let listed: Vec<&str> = index["networks"].as_array().unwrap().iter().map(|name| name.as_str().unwrap()).collect();
         assert_eq!(listed, BUILT_IN.map(|(name, _)| name));
+        assert_eq!(
+            Network::built_in("lez-testnet").unwrap().lez_chunk.as_deref(),
+            Some("G6P3usoP91WiTi8ZnvtMLfPgayK5z8wCtoXqC4uJmCHE")
+        );
     }
 
     #[test]

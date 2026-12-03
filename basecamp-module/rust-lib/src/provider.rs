@@ -539,6 +539,7 @@ impl Store {
                         request["kind"].as_str(),
                         Some(CONNECT | TRANSFER | CALL | INSCRIBE | PRIVATE_CALL | SECRET | TOKEN_SOURCE)
                             | Some(crate::provider_public::RELAYED_CALL | crate::provider_public::PROGRAMS)
+                            | Some(crate::provider_chunk::STORE_FILE | crate::provider_chunk::POINT_NAME)
                     )
                     && ok_text(&request["state"], 16)
                     && request["created"].is_u64()
@@ -811,6 +812,45 @@ pub fn app_view(request: &Value) -> Value {
         Some(crate::provider_public::PROGRAMS) => view["programs"] = request["programs"].clone(),
         Some(SECRET) => view["scope"] = request["scope"].clone(),
         Some(TOKEN_SOURCE) => view["token_program"] = request["token_program"].clone(),
+        Some(crate::provider_chunk::STORE_FILE) => {
+            for key in [
+                "filename",
+                "size",
+                "pieces",
+                "mime",
+                "fee_estimate",
+                "fee_note",
+                "piece",
+                "total",
+                "progress",
+                "address",
+                "manifest",
+                "fee_spent",
+            ] {
+                view[key] = request[key].clone();
+            }
+            zone_view(&mut view, request);
+        }
+        Some(crate::provider_chunk::POINT_NAME) => {
+            for key in [
+                "name",
+                "display",
+                "address",
+                "action",
+                "term",
+                "registry_price",
+                "registry_mode",
+                "fee_estimate",
+                "fee_note",
+                "steps",
+                "step",
+                "steps_total",
+                "progress",
+            ] {
+                view[key] = request[key].clone();
+            }
+            zone_view(&mut view, request);
+        }
         _ => {}
     }
     view

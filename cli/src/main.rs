@@ -958,6 +958,9 @@ enum Command {
         #[arg(value_parser = board::parse_post)]
         post: board::PostRef,
     },
+    /// Store, retrieve, and verify files on LEZ (`lez-chunk`, `lezchunk:<hex>`).
+    #[command(subcommand)]
+    Chunk(chunk::ChunkCommand),
     /// What the Basecamp module asks of this wallet: it keeps no keys and has no prover.
     #[command(subcommand, hide = true)]
     Module(module::Request),
@@ -975,6 +978,7 @@ fn write_man_pages(dir: &std::path::Path) -> Result<()> {
 }
 
 mod board;
+mod chunk;
 mod claims;
 mod chain;
 mod chain_fee;
@@ -4697,6 +4701,7 @@ fn runs_off_home(command: &Command) -> bool {
         | Command::Wallet { .. }
         | Command::Bridge { .. }
         | Command::Token(_)
+        | Command::Chunk(_)
         | Command::Module(_)
         | Command::Zone(_)
         | Command::Man { .. }
@@ -4854,6 +4859,10 @@ async fn run() -> Result<()> {
         Command::Bridge { amount, to, from_key, node, max_fee, yes } => {
             let rpc = cli.rpc.as_deref().unwrap_or(&net.rpc);
             return bridge(rpc, overrides, &node, amount, &to, &bridge_sinks(&net, cli.program, cli.token_program), &from_key, max_fee, yes).await;
+        }
+        Command::Chunk(command) => {
+            let rpc = cli.rpc.as_deref().unwrap_or(&net.rpc);
+            return chunk::run(command, rpc, &net, overrides).await;
         }
         // Only a name target needs the registry; everything else is between you and your node.
         Command::Chain(command) if command.name().is_none() => return chain::run(command.clone(), None),
@@ -5683,6 +5692,7 @@ async fn run() -> Result<()> {
         | Command::AccountLogEntry { .. }
         | Command::Wallet { .. }
         | Command::Bridge { .. }
+        | Command::Chunk(_)
         | Command::Zone(_)
         | Command::Man { .. }
         | Command::ProverStatus => {

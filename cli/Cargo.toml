@@ -1,7 +1,7 @@
 [package]
 name = "names_cli"
 # The module runs only a CLI whose version says LEZ 0.4 on LEZ 0.4 (main.rs, `command(version)`).
-version = "0.19.8"
+version = "0.19.9"
 edition.workspace = true
 license.workspace = true
 
@@ -23,6 +23,7 @@ local-prove = ["lee/prove"]
 names_core.workspace = true
 names_seal.workspace = true
 names_accountlog.workspace = true
+lez_chunk_core.workspace = true
 board_core.workspace = true
 lee_core.workspace = true
 program_loader_core.workspace = true

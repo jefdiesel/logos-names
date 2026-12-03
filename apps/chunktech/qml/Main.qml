@@ -1,0 +1,689 @@
+// ChunkTech: store a file permanently on LEZ via lez-chunk and point an LNS name at it.
+//
+// Built only on the Names Wallet Provider SDK (`propose_store_file`, `propose_point_name`,
+// `request_status`, `cancel_request`). This app never sees a key; the person approves every
+// spend and name change in Names Wallet.
+//
+// Left-aligned column using the shared kit (./kit), matching Names Wallet and Testimonial.
+
+import QtQuick
+import QtQuick.Layouts
+import Logos.Theme
+import "logic.mjs" as Logic
+import "kit"
+
+Item {
+    id: root
+    property Look look: Look {}
+
+    // ── Wallet / module state ────────────────────────────────────────────────────────
+    readonly property bool bridgeReady: typeof logos !== "undefined" && !!logos.callModuleAsync
+    property var walletInfo: ({ ready: false, outdated: false, on04: true, host: "", lezChunk: "", warning: "" })
+    property string moduleVersion: ""
+    property string configError: ""
+
+    // ── Step 1: Store a file on LEZ ──────────────────────────────────────────────────
+    property string filePath: ""
+    property string customMime: ""
+    property bool showMimeField: false
+    property bool storeAsking: false
+    property string storeRequestId: ""
+    property var storeRequest: null
+    property string storeError: ""
+    property bool storePollBusy: false
+
+    // Stored file result (or manually pasted lezchunk: address)
+    property string storedAddress: ""
+    property string storedFilename: ""
+    property int storedSize: 0
+    property int storedPieces: 0
+    property string storedFeeSpent: ""
+    property bool pasteMode: false
+    property string pasteInput: ""
+    property string pasteError: ""
+
+    // ── Step 2: Register / point an LNS name at the file ─────────────────────────────
+    property string nameInput: ""
+    property bool pointAsking: false
+    property string pointRequestId: ""
+    property var pointRequest: null
+    property string pointError: ""
+    property bool pointPollBusy: false
+    property string pointedName: ""
+
+    // ── Clipboard feedback ───────────────────────────────────────────────────────────
+    property string copiedTag: ""
+
+    readonly property bool storeWaiting: storeRequestId !== "" && (storeRequest === null || storeRequest.state === "pending" || storeRequest.state === "running")
+    readonly property bool pointWaiting: pointRequestId !== "" && (pointRequest === null || pointRequest.state === "pending" || pointRequest.state === "running")
+    readonly property bool anyWaiting: storeWaiting || pointWaiting
+    readonly property string fileProblem: filePath === "" ? "" : Logic.filePathProblem(filePath)
+    readonly property string nameValidation: nameInput === "" ? "" : Logic.nameProblem(nameInput)
+
+    // ── Names module calls ───────────────────────────────────────────────────────────
+
+    function callNames(method, args, done, failed, timeoutMs) {
+        if (!bridgeReady) {
+            if (failed) failed("ChunkTech needs to run inside Basecamp with Names Wallet installed.")
+            return
+        }
+        logos.callModuleAsync("names", method, args, function(reply) {
+            var res = Logic.replyKind(reply)
+            if (res.kind === "ok") {
+                if (done) done(res.value)
+            } else {
+                if (failed) failed(res.error || "Names Wallet didn't answer.", res.kind === "busy")
+            }
+        }, timeoutMs || 30000)
+    }
+
+    function openNamesWallet() {
+        if (typeof logos !== "undefined" && logos.request)
+            logos.request("basecamp.apps.launch", { app: "names_ui" }, function() {})
+    }
+
+    function copyText(text, tag) {
+        if (!text) return
+        clipHelper.text = String(text)
+        clipHelper.selectAll()
+        clipHelper.copy()
+        copiedTag = tag || "copied"
+        copyClearTimer.restart()
+    }
+
+    function loadConfig() {
+        configError = ""
+        callNames("get_config", [], function(value) {
+            if (value && typeof value === "object") {
+                moduleVersion = Logic.clean(value.module_version || "")
+                walletInfo = Logic.walletCapabilities(value)
+            }
+        }, function(err) {
+            configError = err
+        }, 15000)
+    }
+
+    // ── File chooser ─────────────────────────────────────────────────────────────────
+
+    function openFileDialog() {
+        storeError = ""
+        try {
+            var dlg = Qt.createQmlObject(
+                'import QtQuick.Dialogs; FileDialog { title: "Choose a file to store on LEZ" }',
+                root,
+                "chunkFileOpen"
+            )
+            dlg.accepted.connect(function() {
+                var picked = Logic.dialogPath(dlg.selectedFile)
+                if (picked !== "") {
+                    filePath = picked
+                    storeError = ""
+                }
+                dlg.destroy()
+            })
+            dlg.rejected.connect(function() { dlg.destroy() })
+            dlg.open()
+        } catch (err) {
+            storeError = "The system file picker isn't available here; paste the file's full path below."
+        }
+    }
+
+    // ── Step 1 actions ───────────────────────────────────────────────────────────────
+
+    function startStore() {
+        if (storeAsking || storeWaiting)
+            return
+        var pathProb = Logic.filePathProblem(filePath)
+        if (pathProb !== "") {
+            storeError = pathProb
+            return
+        }
+        storeError = ""
+        storeAsking = true
+        var chosenPath = Logic.dialogPath(filePath)
+        var chosenMime = showMimeField ? customMime.trim() : ""
+        callNames("propose_store_file", [chosenPath, chosenMime], function(value) {
+            storeAsking = false
+            storeRequestId = String(value.request || "")
+            storeRequest = value
+            storedAddress = ""
+            storedFilename = Logic.clean(value.filename || Logic.fileNameOf(chosenPath))
+            storedSize = Number(value.size || 0)
+            storedPieces = Number(value.pieces || 0)
+            storedFeeSpent = ""
+            pointedName = ""
+            pointRequestId = ""
+            pointRequest = null
+            pointError = ""
+            openNamesWallet()
+        }, function(err) {
+            storeAsking = false
+            storeError = err
+        }, 30000)
+    }
+
+    function cancelStore() {
+        if (storeRequestId === "")
+            return
+        var id = storeRequestId
+        callNames("cancel_request", [id], function(value) {
+            storeRequest = value
+            storeRequestId = ""
+        }, function(err) {
+            storeError = err
+        }, 15000)
+    }
+
+    function startOver() {
+        filePath = ""
+        customMime = ""
+        storeRequestId = ""
+        storeRequest = null
+        storeError = ""
+        storedAddress = ""
+        storedFilename = ""
+        storedSize = 0
+        storedPieces = 0
+        storedFeeSpent = ""
+        pasteMode = false
+        pasteInput = ""
+        pasteError = ""
+        nameInput = ""
+        pointRequestId = ""
+        pointRequest = null
+        pointError = ""
+        pointedName = ""
+    }
+
+    function applyPastedAddress() {
+        var parsed = Logic.parseChunkAddress(pasteInput)
+        if (!parsed.ok) {
+            pasteError = parsed.error
+            return
+        }
+        pasteError = ""
+        pasteMode = false
+        storedAddress = parsed.address
+        storedFilename = ""
+        storedSize = 0
+        storedPieces = 0
+        storedFeeSpent = ""
+        pointedName = ""
+        pointRequestId = ""
+        pointRequest = null
+        pointError = ""
+    }
+
+    // ── Step 2 actions ───────────────────────────────────────────────────────────────
+
+    function startPointName() {
+        if (pointAsking || pointWaiting)
+            return
+        var addrCheck = Logic.parseChunkAddress(storedAddress)
+        if (!addrCheck.ok) {
+            pointError = addrCheck.error
+            return
+        }
+        var prob = Logic.nameProblem(nameInput)
+        if (prob !== "") {
+            pointError = prob
+            return
+        }
+        pointError = ""
+        pointAsking = true
+        var cleanName = Logic.normalizeName(nameInput)
+        callNames("propose_point_name", [cleanName, addrCheck.address], function(value) {
+            pointAsking = false
+            pointRequestId = String(value.request || "")
+            pointRequest = value
+            pointedName = ""
+            openNamesWallet()
+        }, function(err) {
+            pointAsking = false
+            pointError = err
+        }, 30000)
+    }
+
+    function cancelPoint() {
+        if (pointRequestId === "")
+            return
+        var id = pointRequestId
+        callNames("cancel_request", [id], function(value) {
+            pointRequest = value
+            pointRequestId = ""
+        }, function(err) {
+            pointError = err
+        }, 15000)
+    }
+
+    // ── Status polling ───────────────────────────────────────────────────────────────
+
+    function pollRequests() {
+        if (storeWaiting && !storePollBusy) {
+            storePollBusy = true
+            var sid = storeRequestId
+            callNames("request_status", [sid], function(value) {
+                storePollBusy = false
+                if (storeRequestId !== sid)
+                    return
+                storeRequest = value
+                if (value.state === "done") {
+                    storedAddress = Logic.clean(value.address || "")
+                    storedFilename = Logic.clean(value.filename || storedFilename)
+                    storedSize = Number(value.size || storedSize)
+                    storedPieces = Number(value.total || value.pieces || storedPieces)
+                    storedFeeSpent = Logic.clean(value.fee_spent || "")
+                }
+            }, function() {
+                storePollBusy = false
+            }, 15000)
+        }
+        if (pointWaiting && !pointPollBusy) {
+            pointPollBusy = true
+            var pid = pointRequestId
+            callNames("request_status", [pid], function(value) {
+                pointPollBusy = false
+                if (pointRequestId !== pid)
+                    return
+                pointRequest = value
+                if (value.state === "done") {
+                    pointedName = Logic.normalizeName(value.name || nameInput)
+                }
+            }, function() {
+                pointPollBusy = false
+            }, 15000)
+        }
+    }
+
+    Component.onCompleted: loadConfig()
+
+    Timer {
+        id: pollTimer
+        interval: 2000
+        repeat: true
+        running: root.anyWaiting
+        onTriggered: root.pollRequests()
+    }
+
+    Timer {
+        id: copyClearTimer
+        interval: 2500
+        onTriggered: root.copiedTag = ""
+    }
+
+    TextEdit {
+        id: clipHelper
+        visible: false
+    }
+
+    // ── Local layout helpers ─────────────────────────────────────────────────────────
+
+    component Card: Rectangle {
+        default property alias content: inner.data
+        Layout.fillWidth: true
+        implicitHeight: inner.implicitHeight + 36
+        radius: 8
+        color: root.look.card
+        border.width: 1
+        border.color: root.look.line
+        ColumnLayout {
+            id: inner
+            anchors { left: parent.left; right: parent.right; top: parent.top; margins: 18 }
+            spacing: 12
+        }
+    }
+
+    component Heading: Text {
+        textFormat: Text.PlainText
+        Layout.fillWidth: true
+        color: root.look.ink
+        font.family: root.look.sans
+        font.pixelSize: root.look.px(19)
+        font.weight: Font.DemiBold
+        wrapMode: Text.WordWrap
+    }
+
+    component Body: Text {
+        textFormat: Text.PlainText
+        Layout.fillWidth: true
+        color: root.look.dim
+        font.family: root.look.sans
+        font.pixelSize: root.look.px(15)
+        lineHeight: 1.3
+        wrapMode: Text.Wrap
+    }
+
+    component StatusBanner: Rectangle {
+        property string tone: "plain"   // "plain" | "waiting" | "good" | "problem"
+        property string text: ""
+        visible: text !== ""
+        Layout.fillWidth: true
+        implicitHeight: bannerText.implicitHeight + 20
+        radius: 6
+        color: root.look.raised
+        border.width: 1
+        border.color: tone === "problem" ? root.look.alarm : tone === "good" ? root.look.good : tone === "waiting" ? root.look.brass : root.look.line
+        Text {
+            id: bannerText
+            textFormat: Text.PlainText
+            anchors { left: parent.left; right: parent.right; top: parent.top; margins: 10 }
+            text: parent.text
+            color: parent.tone === "problem" ? root.look.alarm : parent.tone === "good" ? root.look.good : root.look.ink
+            font.family: root.look.sans
+            font.pixelSize: root.look.px(15)
+            font.weight: parent.tone === "good" || parent.tone === "problem" ? Font.DemiBold : Font.Medium
+            wrapMode: Text.Wrap
+        }
+    }
+
+    // ── Screen ───────────────────────────────────────────────────────────────────────
+
+    Rectangle { anchors.fill: parent; color: look.slate }
+
+    Flickable {
+        id: page
+        anchors.fill: parent
+        contentHeight: column.implicitHeight + 80
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+
+        ColumnLayout {
+            id: column
+            x: root.width >= 600 ? look.edge : 24
+            y: 40
+            width: Math.min(root.width - 2 * x, look.pageWidth)
+            spacing: 16
+
+            PageHeader {
+                look: root.look
+                title: "ChunkTech"
+                sentence: "Store a file permanently on LEZ via lez-chunk, then point an LNS name at it. Names Wallet signs every step."
+                runsOnPrefix: "Runs on"
+                network: "LEZ testnet (0.4)"
+                networkDetail: root.walletInfo.host
+            }
+
+            StatusBanner {
+                tone: "problem"
+                text: root.configError !== "" ? root.configError : root.walletInfo.warning
+            }
+
+            // ── Step 1: Pick a file and store it on LEZ ──────────────────────────────
+            Card {
+                Heading { text: "1. Store a file on LEZ" }
+                Body { text: "Choose any file up to 8 MiB. Names Wallet reads it, shows the piece count and approximate LEZ fee, and stores it once you approve." }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 10
+                    Action {
+                        look: root.look
+                        label: "Choose a file"
+                        enabledNow: !root.storeAsking && !root.storeWaiting
+                        onPressed: root.openFileDialog()
+                    }
+                    Link {
+                        look: root.look
+                        visible: !root.storeWaiting && root.storedAddress === ""
+                        text: root.pasteMode ? "Store a new file instead" : "Have a lezchunk: address already?"
+                        onPressed: {
+                            root.pasteMode = !root.pasteMode
+                            root.pasteError = ""
+                        }
+                    }
+                }
+
+                // Manual path field (also displays the path chosen from the file picker)
+                Field {
+                    visible: !root.pasteMode
+                    Layout.fillWidth: true
+                    look: root.look
+                    code: true
+                    size: root.look.px(15)
+                    hint: "/path/to/your/file.png"
+                    text: root.filePath
+                    onTextChanged: if (text !== root.filePath) { root.filePath = text; root.storeError = "" }
+                    onAccepted: root.startStore()
+                }
+
+                Body {
+                    visible: !root.pasteMode && root.filePath !== "" && root.fileProblem === ""
+                    color: root.look.ink
+                    text: "Selected: " + Logic.fileNameOf(root.filePath)
+                }
+
+                StatusBanner {
+                    visible: !root.pasteMode && root.fileProblem !== ""
+                    tone: "problem"
+                    text: root.fileProblem
+                }
+
+                Link {
+                    visible: !root.pasteMode && !root.storeWaiting
+                    look: root.look
+                    text: root.showMimeField ? "Hide MIME type" : "Override MIME type (optional)"
+                    onPressed: root.showMimeField = !root.showMimeField
+                }
+
+                Field {
+                    visible: !root.pasteMode && root.showMimeField
+                    Layout.fillWidth: true
+                    look: root.look
+                    code: true
+                    size: root.look.px(15)
+                    hint: "auto-detected from filename (e.g. image/png)"
+                    text: root.customMime
+                    onTextChanged: if (text !== root.customMime) root.customMime = text
+                }
+
+                // Paste an existing lezchunk:<hex> address directly
+                ColumnLayout {
+                    visible: root.pasteMode
+                    Layout.fillWidth: true
+                    spacing: 10
+                    Field {
+                        Layout.fillWidth: true
+                        look: root.look
+                        code: true
+                        size: root.look.px(15)
+                        hint: "lezchunk:0123456789abcdef…"
+                        text: root.pasteInput
+                        onTextChanged: if (text !== root.pasteInput) { root.pasteInput = text; root.pasteError = "" }
+                        onAccepted: root.applyPastedAddress()
+                    }
+                    StatusBanner { tone: "problem"; text: root.pasteError }
+                    Action {
+                        look: root.look
+                        strong: true
+                        label: "Use this file address"
+                        enabledNow: root.pasteInput.trim() !== ""
+                        onPressed: root.applyPastedAddress()
+                    }
+                }
+
+                RowLayout {
+                    visible: !root.pasteMode
+                    Layout.fillWidth: true
+                    spacing: 12
+                    Action {
+                        look: root.look
+                        strong: true
+                        label: "Store on LEZ"
+                        busyLabel: "Asking Names Wallet…"
+                        working: root.storeAsking
+                        enabledNow: !root.storeWaiting && !root.walletInfo.outdated && root.filePath.trim() !== "" && root.fileProblem === ""
+                        onPressed: root.startStore()
+                    }
+                    Action {
+                        visible: root.storeRequest !== null && root.storeRequest.state === "pending"
+                        look: root.look
+                        label: "Open Names Wallet"
+                        onPressed: root.openNamesWallet()
+                    }
+                    Link {
+                        visible: root.storeRequest !== null && root.storeRequest.state === "pending"
+                        look: root.look
+                        text: "Cancel"
+                        onPressed: root.cancelStore()
+                    }
+                }
+
+                StatusBanner {
+                    tone: root.storeRequest === null ? "plain"
+                        : root.storeRequest.state === "done" ? "good"
+                        : root.storeRequest.state === "failed" || root.storeRequest.state === "rejected" || root.storeRequest.state === "expired" ? "problem"
+                        : "waiting"
+                    text: root.storeRequest !== null ? Logic.storeProgressLine(root.storeRequest) : ""
+                }
+
+                StatusBanner {
+                    tone: "problem"
+                    text: root.storeError
+                }
+            }
+
+            // ── Stored address card ──────────────────────────────────────────────────
+            Card {
+                visible: root.storedAddress !== ""
+                Heading { text: "Your file on LEZ" }
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    implicitHeight: addrText.implicitHeight + 20
+                    radius: 6
+                    color: root.look.slate
+                    border.width: 1
+                    border.color: root.look.line
+                    Text {
+                        id: addrText
+                        textFormat: Text.PlainText
+                        anchors { left: parent.left; right: parent.right; top: parent.top; margins: 10 }
+                        text: root.storedAddress
+                        color: root.look.ink
+                        font.family: root.look.mono
+                        font.pixelSize: root.look.px(14)
+                        wrapMode: Text.WrapAnywhere
+                    }
+                }
+
+                FactRow {
+                    visible: root.storedFilename !== ""
+                    look: root.look
+                    key: "File"
+                    value: root.storedFilename + (root.storedSize > 0 ? " (" + Logic.formatBytes(root.storedSize) + ", " + root.storedPieces + (root.storedPieces === 1 ? " piece" : " pieces") + ")" : "")
+                }
+
+                FactRow {
+                    visible: root.storedFeeSpent !== ""
+                    look: root.look
+                    key: "Fee spent"
+                    value: Logic.grouped(root.storedFeeSpent) + " LEZ"
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 12
+                    Action {
+                        look: root.look
+                        label: root.copiedTag === "address" ? "Copied" : "Copy address"
+                        onPressed: root.copyText(root.storedAddress, "address")
+                    }
+                    Link {
+                        look: root.look
+                        text: "Store another file"
+                        onPressed: root.startOver()
+                    }
+                }
+            }
+
+            // ── Step 2: Register a name for it? ──────────────────────────────────────
+            Card {
+                visible: root.storedAddress !== ""
+                Heading { text: "Register a name for it?" }
+                Body { text: "Point a .lez name at this file so anyone can open it in the LNS Browser. If your wallet holds the name, one step sets its chunk record. If it is free, Names Wallet registers it for 1 year first." }
+
+                Field {
+                    Layout.fillWidth: true
+                    look: root.look
+                    size: root.look.px(16)
+                    hint: "mycat (without .lez)"
+                    text: root.nameInput
+                    onTextChanged: if (text !== root.nameInput) { root.nameInput = text; root.pointError = "" }
+                    onAccepted: root.startPointName()
+                }
+
+                Body {
+                    visible: root.nameInput.trim() !== "" && root.nameValidation === ""
+                    text: "Will open at " + Logic.lnsUrl(root.nameInput) + " in the LNS Browser."
+                }
+
+                StatusBanner {
+                    visible: root.nameValidation !== ""
+                    tone: "problem"
+                    text: root.nameValidation
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 12
+                    Action {
+                        look: root.look
+                        strong: true
+                        label: "Point name at file"
+                        busyLabel: "Checking name…"
+                        working: root.pointAsking
+                        enabledNow: !root.pointWaiting && !root.walletInfo.outdated && root.nameInput.trim() !== "" && root.nameValidation === ""
+                        onPressed: root.startPointName()
+                    }
+                    Action {
+                        visible: root.pointRequest !== null && root.pointRequest.state === "pending"
+                        look: root.look
+                        label: "Open Names Wallet"
+                        onPressed: root.openNamesWallet()
+                    }
+                    Link {
+                        visible: root.pointRequest !== null && root.pointRequest.state === "pending"
+                        look: root.look
+                        text: "Cancel"
+                        onPressed: root.cancelPoint()
+                    }
+                }
+
+                StatusBanner {
+                    tone: root.pointRequest === null ? "plain"
+                        : root.pointRequest.state === "done" ? "good"
+                        : root.pointRequest.state === "failed" || root.pointRequest.state === "rejected" || root.pointRequest.state === "expired" ? "problem"
+                        : "waiting"
+                    text: root.pointRequest !== null ? Logic.pointProgressLine(root.pointRequest) : ""
+                }
+
+                StatusBanner {
+                    tone: "problem"
+                    text: root.pointError
+                }
+
+                RowLayout {
+                    visible: root.pointedName !== ""
+                    Layout.fillWidth: true
+                    spacing: 12
+                    Action {
+                        look: root.look
+                        label: root.copiedTag === "lns" ? "Copied" : "Copy " + Logic.lnsUrl(root.pointedName)
+                        onPressed: root.copyText(Logic.lnsUrl(root.pointedName), "lns")
+                    }
+                }
+            }
+
+            // ── Technical details (collapsed) ────────────────────────────────────────
+            TechDetails {
+                look: root.look
+                title: "Technical details"
+                summary: root.walletInfo.lezChunk !== "" ? "lez-chunk · Names " + root.moduleVersion : "Names Wallet Provider SDK"
+                FactRow { look: root.look; key: "lez-chunk program"; monospace: true; value: root.walletInfo.lezChunk || "Not configured on this network" }
+                FactRow { look: root.look; key: "Names module"; value: root.moduleVersion !== "" ? root.moduleVersion : "Connecting…" }
+                FactRow { look: root.look; key: "Piece size"; value: "64 KiB (up to 8 MiB per file)" }
+                FactRow { look: root.look; key: "Text record key"; monospace: true; value: "chunk" }
+            }
+        }
+    }
+}

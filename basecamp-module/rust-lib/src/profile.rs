@@ -27,6 +27,8 @@ pub struct Profile {
     pub lez_version: String,
     /// The lez_nft program names are tied to, "" when none.
     pub nft: String,
+    /// The lez-chunk content storage program, "" when none.
+    pub lez_chunk: String,
 }
 
 impl Profile {
@@ -45,6 +47,7 @@ impl Profile {
             channel_id: text_of(&json["channel_id"]).to_ascii_lowercase(),
             lez_version: text_of(&json["lez_version"]),
             nft: text_of(&json["programs"]["nft"]),
+            lez_chunk: text_of(&json["programs"]["lez_chunk"]),
             retired_registries: json["programs"]["retired_registries"].as_array().into_iter().flatten().map(text_of).filter(|id| !id.is_empty()).collect(),
         })
     }
@@ -97,6 +100,11 @@ pub fn nft() -> &'static str {
     &profile().nft
 }
 
+/// The lez-chunk content storage program on the profile's chain ("" when none).
+pub fn lez_chunk() -> &'static str {
+    &profile().lez_chunk
+}
+
 /// Registries a saved configuration may still name whose names use an older derivation
 /// and can't be read by this version. They are ignored, and refused as destinations.
 pub fn retired() -> impl Iterator<Item = &'static str> {
@@ -124,5 +132,6 @@ mod tests {
         assert_eq!((p.registry.as_str(), p.retired_registries), ("", vec!["A".to_owned()]));
         let built = built_in();
         assert_eq!((built.channel_id.len(), built.lez_version.is_empty()), (64, false), "the default profile names its chain");
+        assert_eq!(built.lez_chunk, "G6P3usoP91WiTi8ZnvtMLfPgayK5z8wCtoXqC4uJmCHE");
     }
 }

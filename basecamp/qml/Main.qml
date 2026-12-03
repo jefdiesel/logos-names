@@ -149,9 +149,9 @@ Item {
     property bool configKnown: false   // the names module has answered once
     // The names module this app needs: the same release (metadata.json asks for it
     // at install, but an older module can still be the one Basecamp loaded).
-    readonly property string neededModule: "0.19.8"
+    readonly property string neededModule: "0.19.9"
     // This app's own version, as in basecamp/metadata.json (a module test keeps them equal).
-    readonly property string appVersion: "0.19.8"
+    readonly property string appVersion: "0.19.9"
     property string buildCommit: ""   // the module's build commit (get_config build_commit), "" for a dev build
     property var moduleFeatures: []    // get_config features: what this build of the names module can do
     property real machineMemory: 0     // get_config memory_bytes: this computer's memory (0: unknown)
@@ -7812,7 +7812,11 @@ Item {
                            buy: "Buying " + job.name, transfer_via_nft: "Transferring " + job.name + " via linked NFT",
                            subname_create: "Creating " + job.name, subname_revoke: "Revoking " + job.name,
                            subname_sale: "Updating subname sales for " + job.name, subname_buy: "Buying " + job.name,
-                           set_discover: "Updating site listing for " + job.name }
+                           set_discover: "Updating site listing for " + job.name,
+                           store_file: "Storing file on LEZ",
+                           point_name: "Pointing " + job.name + " at file",
+                           point_name_register: "Registering " + job.name + " (step 1 of 2)",
+                           point_name_set: "Pointing " + job.name + " at file" }
             boardJob = { id: job.id, label: labels[job.kind] || "A change to " + job.name, started: job.started || Date.now(),
                          kind: job.kind, name: job.name, after: function() { loadCliMine() } }
         }, function() {})
@@ -9845,7 +9849,15 @@ Item {
                 say("Signed for " + root.appShown(request.app) + ". Its relay sends it and pays the fee.", false)
             else if (approve && request.kind === "programs")
                 say(root.appShown(request.app) + " may now ask you to sign calls to these programs; you approve each call.", false)
-            else if (approve)
+            else if (approve && request.kind === "store_file") {
+                say("Storing " + Logic.clean(request.filename || "file") + " on LEZ for " + root.appShown(request.app) + " (" + (request.pieces || 1) + ((request.pieces || 1) === 1 ? " piece" : " pieces") + ")…", "waiting")
+                chunkActiveRequest = { id: request.id, kind: "store_file", app: root.appShown(request.app) }
+                chunkProgressTimer.restart()
+            } else if (approve && request.kind === "point_name") {
+                say((request.action === "register_and_set" ? "Registering " : "Pointing ") + Logic.clean(request.display || request.name || "name") + " for " + root.appShown(request.app) + "…", "waiting")
+                chunkActiveRequest = { id: request.id, kind: "point_name", app: root.appShown(request.app) }
+                chunkProgressTimer.restart()
+            } else if (approve)
                 say(root.appShown(request.app) + " can now see the accounts you chose.", false)
             // Back to the app that asked, once a fresh read shows nothing else waiting.
             // (A read that failed, the module busy, is tried once more before staying here.)
@@ -9904,6 +9916,37 @@ Item {
         }, 20000)
     }
     property var appFailure: null   // {request, problem, told}: an app's call that failed, its reason shown (followAnswer)
+    property var chunkActiveRequest: null   // {id, kind, app}: running store_file / point_name request followed for progress
+    Timer {
+        id: chunkProgressTimer
+        interval: 2000
+        repeat: true
+        running: root.chunkActiveRequest !== null
+        onTriggered: {
+            var active = root.chunkActiveRequest
+            if (active === null)
+                return
+            root.askLater("request_outcome", [active.id], function(outcome) {
+                if (root.chunkActiveRequest === null || root.chunkActiveRequest.id !== active.id)
+                    return
+                if (!outcome)
+                    return
+                var line = Logic.chunkProgressLine(outcome)
+                if (outcome.state === "running") {
+                    if (line !== "")
+                        root.say(line, "waiting")
+                } else if (outcome.state === "done") {
+                    root.chunkActiveRequest = null
+                    root.say(line !== "" ? line : "Done for " + active.app + ".", false)
+                } else if (outcome.state === "failed") {
+                    root.chunkActiveRequest = null
+                    root.say(Logic.bridgeText(outcome.problem || outcome.error || "It didn't finish.", 240), true)
+                } else {
+                    root.chunkActiveRequest = null
+                }
+            }, function() {}, 15000)
+        }
+    }
     Timer {
         id: followTimer
         property var follow: null
@@ -9936,6 +9979,12 @@ Item {
             return root.appShown(request.app) + " asks you to sign a call another account pays for"
         if (request.kind === "programs")
             return root.appShown(request.app) + " names the programs it will ask you to sign for"
+        if (request.kind === "store_file")
+            return root.appShown(request.app) + " asks to store " + Logic.clean(request.filename || "a file") + " on LEZ"
+        if (request.kind === "point_name")
+            return request.action === "register_and_set"
+                ? root.appShown(request.app) + " asks to register " + Logic.clean(request.display || request.name || "a name") + " and point it at a file"
+                : root.appShown(request.app) + " asks to point " + Logic.clean(request.display || request.name || "a name") + " at a file"
         return root.appShown(request.app) + " asks you to sign a program call"
     }
 
@@ -11153,6 +11202,39 @@ Item {
             Hint { visible: sheetBody.kind === "token_source"; textFormat: Text.PlainText; color: root.ink; text: "The names and decimals are the app's words. Approving only lists these tokens with your holdings; it moves nothing." }
         }
 
+        // ChunkTech: store a local file permanently on LEZ via lez-chunk.
+        ColumnLayout {
+            visible: sheetBody.kind === "store_file"
+            Layout.fillWidth: true
+            spacing: 6
+            Fact { label: "File"; value: sheetBody.kind === "store_file" ? Logic.clean(sheetBody.request.filename || "") : "" }
+            Fact { label: "Size"; value: sheetBody.kind === "store_file" ? Logic.formatBytes(sheetBody.request.size) + " · " + String(sheetBody.request.pieces || 0) + (Number(sheetBody.request.pieces || 0) === 1 ? " piece" : " pieces") : "" }
+            Fact { label: "Type"; value: sheetBody.kind === "store_file" ? Logic.clean(sheetBody.request.mime || "") : "" }
+            Fact { label: "Estimated fee"; value: sheetBody.kind === "store_file" ? Logic.clean(sheetBody.request.fee_note || "") : "" }
+            Hint { visible: sheetBody.kind === "store_file"; textFormat: Text.PlainText; color: root.ink; text: "Stores the file permanently in public LEZ transactions (one transaction per piece, then a manifest). Anyone with the address can read it." }
+        }
+
+        // ChunkTech: point an LNS name's `chunk` text record (registering it for 1 year first if free).
+        ColumnLayout {
+            visible: sheetBody.kind === "point_name"
+            Layout.fillWidth: true
+            spacing: 6
+            Fact { label: "Name"; value: sheetBody.kind === "point_name" ? Logic.clean(sheetBody.request.display || sheetBody.request.name || "") : "" }
+            Fact { label: "File address"; code: true; value: sheetBody.kind === "point_name" ? root.shorten(sheetBody.request.address || "") : ""; full: sheetBody.kind === "point_name" ? String(sheetBody.request.address || "") : "" }
+            Repeater {
+                model: sheetBody.kind === "point_name" ? Logic.chunkPointSteps(sheetBody.request) : []
+                ColumnLayout {
+                    required property var modelData
+                    Layout.fillWidth: true
+                    spacing: 2
+                    Hint { textFormat: Text.PlainText; color: root.ink; font.weight: Font.DemiBold; text: modelData.step + ". " + modelData.title }
+                    Hint { visible: modelData.detail !== ""; textFormat: Text.PlainText; text: modelData.detail }
+                    Hint { visible: modelData.feeNote !== ""; textFormat: Text.PlainText; text: modelData.feeNote }
+                }
+            }
+            Fact { label: "Estimated total"; value: sheetBody.kind === "point_name" ? Logic.clean(sheetBody.request.fee_note || "") : "" }
+        }
+
         // The account to use.
         Part { text: sheetBody.kind === "connect" ? "Accounts it may see" : sheetBody.kind === "call" || sheetBody.kind === "relayed_call" ? "Sign with" : sheetBody.kind === "private_call" || sheetBody.kind === "secret" ? "Account" : sheetBody.kind === "token_source" || sheetBody.kind === "programs" ? "Confirm" : "Pay from" }
         AccountChoices { request: sheetBody.request; kind: sheetBody.kind }
@@ -11198,7 +11280,7 @@ Item {
             Layout.topMargin: 8
             spacing: 10
             Action {
-                label: sheetBody.request !== null && sheetBody.request.checking === true ? "Waiting for the check…" : sheetBody.kind === "connect" ? "Share" : sheetBody.kind === "call" ? "Approve and sign" : sheetBody.kind === "private_call" ? "Approve, prove and send" : sheetBody.kind === "secret" ? "Allow" : sheetBody.kind === "token_source" ? "Show these tokens" : sheetBody.kind === "relayed_call" ? "Approve" : sheetBody.kind === "programs" ? "Allow these programs" : "Approve and send"
+                label: sheetBody.request !== null && sheetBody.request.checking === true ? "Waiting for the check…" : sheetBody.kind === "connect" ? "Share" : sheetBody.kind === "call" ? "Approve and sign" : sheetBody.kind === "private_call" ? "Approve, prove and send" : sheetBody.kind === "secret" ? "Allow" : sheetBody.kind === "token_source" ? "Show these tokens" : sheetBody.kind === "relayed_call" ? "Approve" : sheetBody.kind === "programs" ? "Allow these programs" : sheetBody.kind === "store_file" ? "Approve and store" : sheetBody.kind === "point_name" ? (sheetBody.request && sheetBody.request.action === "register_and_set" ? "Register and point" : "Approve and point") : "Approve and send"
                 strong: true
                 enabledNow: root.appCanApprove()
                 onPressed: root.answerAppRequest(true)
@@ -11210,7 +11292,7 @@ Item {
             }
         }
         WhyLine { visible: !root.appSheetCompact && text !== "" && !root.appBusy; text: root.appApproveWhy() }
-        StatusLine { visible: !root.appSheetCompact && root.appBusy; kind: sheetBody.kind === "call" ? "waiting" : "working"; text: sheetBody.kind === "call" ? "Trying it, then signing and sending it. This waits for its block, up to two minutes…" : "Answering it…" }
+        StatusLine { visible: !root.appSheetCompact && root.appBusy; kind: sheetBody.kind === "call" ? "waiting" : "working"; text: sheetBody.kind === "call" ? "Trying it, then signing and sending it. This waits for its block, up to two minutes…" : sheetBody.kind === "store_file" ? "Starting file upload on LEZ…" : sheetBody.kind === "point_name" ? "Starting name update…" : "Answering it…" }
         StatusLine { visible: !root.appSheetCompact && root.appError !== ""; kind: root.appErrorKind; text: root.appError }
     }
 

@@ -42,7 +42,7 @@ export function profileProblems(profile, file) {
     if (value !== "" && !HEX32.test(value)) where(`${key} must be empty or 64 lowercase hex characters`);
   }
   const programs = profile.programs ?? {};
-  for (const key of ["registry", "nft", "board", "token"]) {
+  for (const key of ["registry", "nft", "board", "token", "lez_chunk"]) {
     const value = programs[key] ?? "";
     if (value !== "" && !BASE58_ID.test(value)) where(`programs.${key} "${value}" is not a base58 account id`);
   }
