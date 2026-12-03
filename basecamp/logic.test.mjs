@@ -2695,7 +2695,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   const logicSrc = readFileSync(new URL("./qml/logic.mjs", import.meta.url), "utf8");
   const meta = JSON.parse(readFileSync(new URL("./metadata.json", import.meta.url), "utf8"));
-  check("metadata.json version 0.19.10", [meta.version, meta.dependencies[0].version], ["0.19.10", ">=0.19.10"]);
+  check("metadata.json version 0.19.11", [meta.version, meta.dependencies[0].version], ["0.19.11", ">=0.19.11"]);
   check("Main.qml stops calling it payment address (lezpay:...)", [
     qml.includes("payment address (lezpay:"),
     qml.includes("Your payment address"),
@@ -2791,8 +2791,8 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes("Logic.chunkProgressLine("),
     qml.includes("Logic.chunkSheetPiecesNote("),
     qml.includes("chunkProgressTimer"),
-    qml.includes('readonly property string neededModule: "0.19.10"'),
-    qml.includes('readonly property string appVersion: "0.19.10"'),
+    qml.includes('readonly property string neededModule: "0.19.11"'),
+    qml.includes('readonly property string appVersion: "0.19.11"'),
     !qml.includes("!value.cli && cliPath === \"\" && !toolAutoTried"),
   ], [true, true, true, true, true, true, true, true, true, true, true]);
 }
