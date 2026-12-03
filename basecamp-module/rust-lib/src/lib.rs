@@ -4810,7 +4810,7 @@ impl Names {
                     .as_str()
                     .and_then(|id| self.jobs().ok().map(|jobs| jobs.whole_log(id)))
                     .unwrap_or_else(|| log.clone());
-                let prog = provider_chunk::parse_store_progress(&whole, 0);
+                let prog = provider_chunk::parse_store_progress(&whole, 0, 0);
                 state["piece"] = json!(prog.piece);
                 state["total"] = json!(prog.total);
                 state["progress"] = json!(prog.text);

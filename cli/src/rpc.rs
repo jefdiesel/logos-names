@@ -645,10 +645,10 @@ mod tests {
         let cloned = rpc.clone();
         let account = AccountId::new([0x42; 32]);
         rpc.set_nonce_override(Some((account, Nonce(7))));
-        let got = cloned.get_accounts_nonces(vec![account]).await.unwrap();
+        let got = wallet::WalletSequencerClient::get_accounts_nonces(&cloned, vec![account]).await.unwrap();
         assert_eq!(got, vec![Nonce(7)]);
         rpc.set_nonce_override(Some((account, Nonce(8))));
-        let got = cloned.get_accounts_nonces(vec![account]).await.unwrap();
+        let got = wallet::WalletSequencerClient::get_accounts_nonces(&cloned, vec![account]).await.unwrap();
         assert_eq!(got, vec![Nonce(8)]);
         rpc.set_nonce_override(None);
         assert_eq!(cloned.nonce_override(), None);
