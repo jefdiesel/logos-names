@@ -384,7 +384,15 @@ impl wallet::WalletSequencerClient for Rpc {
     }
 
     async fn get_account_view(&self, actor_state_selector: Actor) -> Result<Option<Account>, Self::Error> {
-        RpcClient::get_account_view(self, actor_state_selector).await
+        // LEZ's wallet signs with the nonce it reads here (AccountManager), not get_accounts_nonces: the
+        // concurrent upload's override must apply here too, or every piece gets the chain's current nonce.
+        let mut view = RpcClient::get_account_view(self, actor_state_selector).await?;
+        if let (Some((account, nonce)), Some(found)) = (self.nonce_override(), view.as_mut()) {
+            if actor_state_selector.account_id == account {
+                found.nonce = nonce;
+            }
+        }
+        Ok(view)
     }
 
     async fn get_proofs_and_root(

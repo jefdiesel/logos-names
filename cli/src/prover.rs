@@ -38,7 +38,9 @@ pub struct Places {
 impl Places {
     /// The first of them that is a file.
     fn r0vm(&self) -> Option<PathBuf> {
-        let is_file = |path: &&PathBuf| path.is_file();
+        // Only an r0vm of the same series as this build's risc0-zkvm can run its programs: an older one
+        // (e.g. 3.0.5 beside a 3.1 build) fails every call with "not compatible", so it counts as missing.
+        let is_file = |path: &&PathBuf| path.is_file() && r0vm_matches(path);
         self.server_path
             .iter()
             .chain(&self.beside)
@@ -306,5 +308,45 @@ mod tests {
             settle("prover", Some("bonsai"), false, &places).unwrap_err(),
             "RISC0_PROVER=bonsai isn't one names can use. Unset it, or set it to local or ipc, then try again"
         );
+    }
+}
+
+/// Whether the r0vm at `path` reports the same major.minor version as this build's risc0-zkvm
+/// (`risc0-r0vm 3.0.5` beside 3.1.x: no). Asked once per path.
+fn r0vm_matches(path: &std::path::Path) -> bool {
+    static SEEN: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<PathBuf, bool>>> = std::sync::OnceLock::new();
+    let seen = SEEN.get_or_init(Default::default);
+    if let Some(known) = seen.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(path) {
+        return *known;
+    }
+    let ours = risc0_zkvm::get_version().ok().map(|v| (v.major, v.minor));
+    let theirs = std::process::Command::new(path)
+        .arg("--version")
+        .output()
+        .ok()
+        .and_then(|out| r0vm_series(&String::from_utf8_lossy(&out.stdout)));
+    let ok = match (ours, theirs) {
+        (Some(a), Some(b)) => a == b,
+        (None, _) => true,
+        (Some(_), None) => false,
+    };
+    seen.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(path.to_path_buf(), ok);
+    ok
+}
+
+/// `risc0-r0vm 3.0.5` -> (3, 0).
+fn r0vm_series(text: &str) -> Option<(u64, u64)> {
+    let version = text.split_whitespace().find(|w| w.chars().next().is_some_and(|c| c.is_ascii_digit()))?;
+    let mut parts = version.split('.');
+    Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
+}
+
+#[cfg(test)]
+mod r0vm_version_tests {
+    #[test]
+    fn reads_the_series() {
+        assert_eq!(super::r0vm_series("risc0-r0vm 3.0.5\n"), Some((3, 0)));
+        assert_eq!(super::r0vm_series("risc0-r0vm 3.1.0"), Some((3, 1)));
+        assert_eq!(super::r0vm_series("garbage"), None);
     }
 }

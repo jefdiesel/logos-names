@@ -628,6 +628,15 @@ async fn put(
 
     let mut state = load_state(state_path, &root_hex, piece_size)?;
     let balance_before = wallet.get_account_balance(from).await.ok();
+    // About 2.8M LEZ per full piece today (storage + execution): refuse before sending anything when the
+    // account clearly can't pay for what is still to send, so an upload never stops halfway for money.
+    let to_send = u128::from(bundle.total).saturating_sub(state.sent.len() as u128) + 1;
+    let needed = to_send * 3_000_000;
+    if let Some(balance) = balance_before {
+        if balance < needed {
+            anyhow::bail!("{from} holds {balance} LEZ; storing this file needs about {needed} ({to_send} transactions). Add LEZ and try again; nothing was sent");
+        }
+    }
     let mut summed_fees: u128 = 0;
 
     // Emit resumed progress for pieces already confirmed in blocks from a previous run.
