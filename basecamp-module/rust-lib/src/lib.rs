@@ -4720,7 +4720,9 @@ impl Names {
     /// See `apply_network`: a saved LEZ 0.4 CLI whose `--version` names another LEZ than the
     /// profile's is not used, and Settings says so ([`CLI_SET_ASIDE`]).
     fn set_aside_other_lez_cli(&mut self) {
-        let Some(set) = self.cli.clone() else { return };
+        // Not only a saved path: a tool the lookup finds by itself (~/.local/bin/names, PATH) that
+        // isn't for this LEZ is set aside too — an old `names 0.1.0` there stopped the Welcome.
+        let Some(set) = self.cli.clone().or_else(|| cli::find_program(None).map(|path| path.to_string_lossy().into_owned())) else { return };
         let Ok(line) = cli::version(std::path::Path::new(&set)) else { return };
         let mark = lez04_cli_mark();
         if line.contains(&mark) {
