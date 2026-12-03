@@ -557,7 +557,9 @@ Item {
             customNetwork = config.custom_network && config.custom_network.chain_id ? config.custom_network : null
             customNetworkLast = config.custom_network_last && config.custom_network_last.chain_id ? config.custom_network_last : null
             lez04Chain = config.lez04_chain ? String(config.lez04_chain) : ""
-            networkResetAt = Number(config.network_reset_at) || 0
+            // A reset is told for one hour after it was seen, not for a day: an old one (or one carried
+            // over from the network before) is not news.
+            networkResetAt = (Number(config.network_reset_at) || 0) > Date.now() / 1000 - 3600 ? Number(config.network_reset_at) : 0
             // A reset the module already knew of was read again before this answer.
             if (networkResetAt > resetSeenAt)
                 resetSeenAt = networkResetAt
@@ -1150,7 +1152,7 @@ Item {
             bridgeNet = value
             bridgeNetProblem = ""
             // A reset this read saw first (the module dropped its reads): everything read again.
-            var resetAt = value && value.read && value.read.reset_at ? Number(value.read.reset_at) : 0
+            var resetAt = value && value.read && value.read.reset_at && Number(value.read.reset_at) > Date.now() / 1000 - 3600 ? Number(value.read.reset_at) : 0
             if (resetAt > resetSeenAt) {
                 networkResetAt = resetAt
                 rereadAfterReset(resetAt)
@@ -13665,6 +13667,8 @@ Item {
                             spacing: 10
                             Text { Layout.fillWidth: true; textFormat: Text.PlainText; text: "Balance: " + (root.walletHidden ? "•••" : root.grouped(root.walletAddressBalance) + " LEZ"); color: root.ink; font.family: root.sans; font.pixelSize: root.px(17) }
                             // 0.19.5: LEZ from the Logos Blockchain node, in the app (the Bridge tab's screen).
+                            // Send LEZ from the public account: to an account, a lezpay: payment address or a name.
+                            Action { label: "Send"; strong: true; onPressed: root.openSend({ kind: "lez", title: "LEZ", definition: "", fromPrivate: false }, "") }
                             Action { label: "Get LEZ"; strong: true; onPressed: root.openGetTokens() }
                         }
                     }
