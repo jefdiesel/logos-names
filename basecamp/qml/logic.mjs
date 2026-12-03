@@ -788,6 +788,18 @@ var BRIDGE_ARRIVES_MS = 12 * 3600 * 1000
 /// whose page shows the entry: the direction and amount are then that account's own
 /// (incoming-payment-shown-as-outgoing-on-receiving-accounts-page,
 /// claim-entry-not-on-credited-accounts-page-and-shown-as-credit-on-payer).
+/// How long a Logos Blockchain block takes to be final, in hours, as the node says (`chain_status`:
+/// slot − lib_slot, 1 s slots); 12 until the node has answered. Set by the app (`setFinality`).
+export var FINALITY_HOURS = 12
+/// From `chain_status` ({slot, lib_slot}): the hours a block takes to be final, at least 1; the
+/// last known value when the status has no slots.
+export function setFinality(status) {
+    var slot = Number(status && status.slot), lib = Number(status && status.lib_slot)
+    if (isFinite(slot) && isFinite(lib) && slot >= lib && lib > 0)
+        FINALITY_HOURS = Math.max(1, Math.round((slot - lib) / 3600))
+    return FINALITY_HOURS
+}
+
 export function activityLine(entry, now, account, labelOf, asItWas) {
     var e = entry || {}
     var page = String(account || "")
@@ -886,8 +898,8 @@ export function activityLine(entry, now, account, labelOf, asItWas) {
         var sent = Number(e.at) < 1e12 ? Number(e.at) * 1000 : Number(e.at)
         stateText = kind !== "bridge" ? "In a block"
             : e.followed === false ? "In a block · its arrival on LEZ can't be followed here"
-            : Number(now) - sent > BRIDGE_ARRIVES_MS ? "In a block · should have arrived by now; check the balance"
-            : "In a block · arrives in about 12 h"
+            : Number(now) - sent > Math.max(BRIDGE_ARRIVES_MS, FINALITY_HOURS * 5400000) ? "In a block · should have arrived by now; check the balance"
+            : "On its way · LEZ credits it once the Logos block is final (about " + FINALITY_HOURS + " h)"
         tone = kind === "bridge" ? "warn" : "good"; break
     // Several bridges matched by one credit can't be told from one payment of their total
     // (single-bridge-false-arrival-on-foreign-credit-at-least-amount): said so.
@@ -945,8 +957,10 @@ export function activityLine(entry, now, account, labelOf, asItWas) {
 /// already say LEZ 0.4. Saying it twice changes nothing.
 function lezNamed(line, e) {
     // An entry made while the names network was LEZ 0.4 carries that network's home id.
-    var net = e.zone === "bridge-0.4" ? "LEZ 0.4" : "LEZ 0.3"
-    if (!(e.chain === "lez" || e.kind === "bridge") || (e.zone && e.zone !== "bridge-0.4"))
+    // "lez-0.4.1": the official testnet's home (0.19.5, #11).
+    var on04 = e.zone === "bridge-0.4" || e.zone === "lez-0.4.1"
+    var net = on04 ? "LEZ 0.4" : "LEZ 0.3"
+    if (!(e.chain === "lez" || e.kind === "bridge") || (e.zone && !on04))
         return line
     var named = function(text) { return String(text).replace(/\b(on|to) LEZ\b(?! 0\.)/g, "$1 " + net) }
     line.title = named(line.title)

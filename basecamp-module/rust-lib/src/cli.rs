@@ -1003,7 +1003,9 @@ pub fn pay_to(to: &str) -> Result<PayTo, String> {
 /// account, or with `from_private` its private one. When a payment address is
 /// given, `--to-initial-key=<key>` is included so an unseen LEZ v0.4.1 account
 /// can be credited on its first payment.
-pub fn pay_account_args(setup: &Setup, to: &str, amount: &str, from_private: bool) -> Result<Vec<String>, String> {
+/// `seen`: whether the chain has seen the account (then it is named by `--to`, even when a
+/// payment address was given; LEZ v0.4.1 refuses `--to` with `--to-initial-key`).
+pub fn pay_account_args(setup: &Setup, to: &str, amount: &str, from_private: bool, seen: bool) -> Result<Vec<String>, String> {
     let (to, initial_key) = match pay_to(to)? {
         PayTo::Account(to) => (to, None),
         PayTo::PayAddress { account, key } => (account, Some(key)),
@@ -1019,17 +1021,9 @@ pub fn pay_account_args(setup: &Setup, to: &str, amount: &str, from_private: boo
         }
         format!("Public/{public}")
     };
-    let mut args = vec![
-        "wallet".to_owned(),
-        "auth-transfer".to_owned(),
-        "send".to_owned(),
-        format!("--from={from}"),
-        format!("--to=Public/{to}"),
-        format!("--amount={amount}"),
-    ];
-    if let Some(key) = initial_key {
-        args.push(format!("--to-initial-key={key}"));
-    }
+    let mut args = vec!["wallet".to_owned(), "auth-transfer".to_owned(), "send".to_owned(), format!("--from={from}")];
+    args.extend(crate::pay_address::transfer_recipient_args(&to, initial_key.as_deref().filter(|_| !seen)));
+    args.push(format!("--amount={amount}"));
     Ok(args)
 }
 
@@ -2750,6 +2744,15 @@ pub fn speaks_module(program: &Path) -> bool {
     capture(process, program, VERSION_PATIENCE).is_ok_and(|(code, _, _)| code == Some(0))
 }
 
+/// Whether the tool at `program` plainly lacks the `module` command: it ran and refused it.
+/// A tool that could not be asked (slow first start, killed, busy disk) is not called too old
+/// (0.19.5: Welcome said a good tool was too old after a slow first run).
+pub fn refuses_module(program: &Path) -> bool {
+    let mut process = Command::new(program);
+    process.args(["module", "--help"]).stdin(Stdio::null());
+    capture(process, program, VERSION_PATIENCE).is_ok_and(|(code, _, _)| code.is_some_and(|code| code != 0))
+}
+
 /// The installer's process: `/bin/sh <script>`, putting the CLI and the
 /// prover in `bin` and the man pages in `man`. Nothing typed reaches it: its
 /// environment is cleared and given only these folders, `HOME`, `TMPDIR` and
@@ -4110,17 +4113,17 @@ mod tests {
         let setup = setup(&dir, "exit 0");
         let to = format!("Public/{}", "7wx3U7qMRWopjKXH67t9WpuNiNyB12pXUhB6CNA1LznR");
         // No accounts saved yet.
-        assert!(pay_account_args(&setup, &to, "5", false).unwrap_err().contains("create your wallet"));
+        assert!(pay_account_args(&setup, &to, "5", false, true).unwrap_err().contains("create your wallet"));
         std::fs::write(setup.wallet.join("names.json"), format!("{{\"public\":\"{PUBLIC}\",\"private\":\"{PRIVATE}\"}}")).unwrap();
         assert_eq!(
-            pay_account_args(&setup, &to, "1,000", false).unwrap(),
+            pay_account_args(&setup, &to, "1,000", false, true).unwrap(),
             strings(&["wallet", "auth-transfer", "send", &format!("--from=Public/{PUBLIC}"), &format!("--to={to}"), "--amount=1000"])
         );
-        assert_eq!(pay_account_args(&setup, &to, "5", true).unwrap()[3], format!("--from=Private/{PRIVATE}"));
-        assert!(pay_account_args(&setup, &format!("Public/{PUBLIC}"), "5", false).unwrap_err().contains("your own"));
-        assert!(pay_account_args(&setup, "jef", "5", false).is_err());
+        assert_eq!(pay_account_args(&setup, &to, "5", true, true).unwrap()[3], format!("--from=Private/{PRIVATE}"));
+        assert!(pay_account_args(&setup, &format!("Public/{PUBLIC}"), "5", false, true).unwrap_err().contains("your own"));
+        assert!(pay_account_args(&setup, "jef", "5", false, true).is_err());
         for amount in ["0", "", "-5", "1.5", "--yes", "5 5"] {
-            assert!(pay_account_args(&setup, &to, amount, false).is_err(), "{amount:?}");
+            assert!(pay_account_args(&setup, &to, amount, false, true).is_err(), "{amount:?}");
         }
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -4420,8 +4423,21 @@ mod tests {
         let dir = scratch_dir("payaddr");
         let setup = setup(&dir, "exit 0");
         std::fs::write(setup.wallet.join("names.json"), format!("{{\"public\":\"{PUBLIC}\",\"private\":\"{PRIVATE}\"}}")).unwrap();
+        // An account the chain hasn't seen: its initial key ALONE (LEZ v0.4.1 refuses --to with it).
         assert_eq!(
-            pay_account_args(&setup, &addr7, "1,000", false).unwrap(),
+            pay_account_args(&setup, &addr7, "1,000", false, false).unwrap(),
+            strings(&[
+                "wallet",
+                "auth-transfer",
+                "send",
+                &format!("--from=Public/{PUBLIC}"),
+                &format!("--to-initial-key={key7_hex}"),
+                "--amount=1000",
+            ])
+        );
+        // A seen one: --to alone, the key not passed.
+        assert_eq!(
+            pay_account_args(&setup, &addr7, "1,000", false, true).unwrap(),
             strings(&[
                 "wallet",
                 "auth-transfer",
@@ -4429,10 +4445,9 @@ mod tests {
                 &format!("--from=Public/{PUBLIC}"),
                 &format!("--to=Public/{id7}"),
                 "--amount=1000",
-                &format!("--to-initial-key={key7_hex}"),
             ])
         );
-        assert!(pay_account_args(&setup, &mismatched, "100", false).is_err());
+        assert!(pay_account_args(&setup, &mismatched, "100", false, true).is_err());
 
         // account_entry exposes public_key + payment_address for matching public accounts only.
         let entry = account_entry(&json!({

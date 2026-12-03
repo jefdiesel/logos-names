@@ -359,6 +359,17 @@ fn validate_label(label: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The recipient arguments of LEZ v0.4.1's `wallet auth-transfer send` (`--to` and
+/// `--to-initial-key` conflict there): an account the chain has not seen yet is named by its
+/// initial key ALONE (the wallet derives the ID from it); any other by `--to=Public/<id>`.
+/// `initial_key_hex` is given only for an unseen account paid by its payment address.
+pub fn transfer_recipient_args(account_b58: &str, initial_key_hex: Option<&str>) -> Vec<String> {
+    match initial_key_hex {
+        Some(key) => vec![format!("--to-initial-key={key}")],
+        None => vec![format!("--to=Public/{account_b58}")],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -473,5 +484,13 @@ mod tests {
         let max = [0xffu8; 32];
         let encoded = encode_base58_32(&max);
         assert_eq!(decode_base58_32(&encoded), Some(max));
+    }
+
+    /// 0.19.5: LEZ v0.4.1 refuses `--to` with `--to-initial-key`: exactly one of them.
+    #[test]
+    fn a_transfer_names_its_recipient_one_way_only() {
+        let key = format!("00{}", "07".repeat(32));
+        assert_eq!(transfer_recipient_args("AcC", Some(&key)), vec![format!("--to-initial-key={key}")]);
+        assert_eq!(transfer_recipient_args("AcC", None), vec!["--to=Public/AcC".to_owned()]);
     }
 }

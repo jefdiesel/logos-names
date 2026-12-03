@@ -253,12 +253,12 @@ pub fn label_fields(label: Option<&Value>) -> Value {
 /// account of another program a call may read (Names 0.18). The chain refuses every user
 /// transaction that writes it, so a call can only read it.
 pub const CLOCK_ACCOUNT: AccountId = *b"/LEZ/ClockProgramAccount/0000000";
-/// The clock program (`clock_core::clock_account_id()`, the builtin named `clock`:
-/// SHA-256 of `/LEE-BuiltinProgram/v1/AccountId` and `clock`).
-pub const CLOCK_PROGRAM: AccountId = [
-    0x19, 0x58, 0xa0, 0xfc, 0x62, 0x32, 0xa7, 0xc7, 0xe6, 0xde, 0xae, 0x1a, 0xcd, 0x8d, 0x6c, 0x42, 0xa3, 0x2c, 0xbe, 0x00, 0x13, 0x15, 0xd5,
-    0x1c, 0x18, 0x2f, 0xee, 0x45, 0xe0, 0xb0, 0x32, 0x9c,
-];
+/// The clock program on LEZ v0.4.1: the system program named `clock`
+/// (`AccountId::from_system_program_name("clock")`, 7timEoFD…oki2). 0.19.5: this was rc3's
+/// builtin clock (2hwaRW8s…), so every mini-app call reading the clock was refused.
+pub fn clock_program() -> AccountId {
+    crate::deposit::system_program(b"clock")
+}
 
 /// One account a call reaches besides the signer's own actor: who it is (an
 /// ID, or `signer` for the account the person chooses), the seed when it is
@@ -279,7 +279,7 @@ impl Reached {
     /// the clock's for a read of the clock, else the call's own program.
     pub fn program(&self, call_program: &AccountId) -> AccountId {
         if self.reads {
-            CLOCK_PROGRAM
+            clock_program()
         } else if self.balance {
             registry::NATIVE_TOKEN
         } else {
@@ -303,11 +303,11 @@ fn foreign(fields: &Map<String, Value>, program: &AccountId, call_program: &Acco
     let account = fields.get("account").and_then(Value::as_str).map(str::trim).ok_or("another program's account needs its \"account\"")?;
     let bare = account.strip_prefix("Public/").unwrap_or(account);
     let id = if bare == SIGNER { None } else { registry::parse_account(bare).ok() };
-    if *program != CLOCK_PROGRAM || id != Some(CLOCK_ACCOUNT) {
+    if *program != clock_program() || id != Some(CLOCK_ACCOUNT) {
         return Err(format!(
             "a call reads only one account of another program: the network clock, {{\"account\": \"{}\", \"program\": \"{}\"}}",
             registry::account_text(&CLOCK_ACCOUNT),
-            registry::account_text(&CLOCK_PROGRAM)
+            registry::account_text(&clock_program())
         ));
     }
     Ok(Reached { account: registry::account_text(&CLOCK_ACCOUNT), seed: None, balance: false, reads: true })
@@ -445,7 +445,7 @@ pub fn call_request(
                 .map(|reached| {
                     let mut entry = json!({ "account": reached.account, "seed": reached.seed.map(|seed| registry::hex(&seed)), "balance": reached.balance });
                     if reached.reads {
-                        entry["program"] = json!(registry::account_text(&CLOCK_PROGRAM));
+                        entry["program"] = json!(registry::account_text(&clock_program()));
                     }
                     entry
                 })
@@ -480,7 +480,7 @@ pub fn stored_reached(request: &Value) -> Result<Vec<Reached>, String> {
             // A stored read of another program's account is taken back only as the clock's.
             let reads = match entry["program"].as_str() {
                 None => false,
-                Some(program) if program == registry::account_text(&CLOCK_PROGRAM) && account == registry::account_text(&CLOCK_ACCOUNT) && seed.is_none() && entry["balance"] != true => true,
+                Some(program) if program == registry::account_text(&clock_program()) && account == registry::account_text(&CLOCK_ACCOUNT) && seed.is_none() && entry["balance"] != true => true,
                 Some(_) => return Err("a stored call reads an account it may not".to_owned()),
             };
             Ok(Reached { account, seed, balance: entry["balance"] == true, reads })
@@ -959,11 +959,11 @@ mod tests {
     #[test]
     fn a_call_reads_the_network_clock_and_no_other_program_s_account() {
         let clock = registry::account_text(&CLOCK_ACCOUNT);
-        let clock_program = registry::account_text(&CLOCK_PROGRAM);
-        // The ids the LEZ 0.4 rc3 clock has (`clock_core`), as the chain names them.
-        assert_eq!((clock.as_str(), clock_program.as_str()), ("4BdcjoXkq786TMWcBGGHqcxeLYMZmn17rL4eM9ZyRWNT", "2hwaRW8sMnyKLLRbDRw8k68tiv9bnfq98oxcdtcp157Z"));
+        let clock_prog = registry::account_text(&clock_program());
+        // The ids the LEZ v0.4.1 clock has (`clock_core`), as the chain names them.
+        assert_eq!((clock.as_str(), clock_prog.as_str()), ("4BdcjoXkq786TMWcBGGHqcxeLYMZmn17rL4eM9ZyRWNT", "7timEoFDdtDAjQdKWNB5GFAHBAtZy6j1hfu6UKvjoki2"));
         let seed = [9_u8; 32];
-        let read = format!("{{\"account\": \"{clock}\", \"program\": \"{clock_program}\"}}");
+        let read = format!("{{\"account\": \"{clock}\", \"program\": \"{clock_prog}\"}}");
         let accounts = format!("[{{\"seed\": \"{}\"}}, {{\"account\": \"signer\", \"balance\": true}}, {read}]", registry::hex(&seed));
         let made = call_request("app", ONE, &accounts, "01", "Create a schedule", None, None, 9).unwrap();
         assert_eq!(made["accounts"][2], json!({ "account": clock, "seed": null, "balance": false, "program": clock_program }));
@@ -974,9 +974,9 @@ mod tests {
         let back = stored_reached(&made).unwrap();
         assert!(back[2].reads && !back[2].balance && back[2].seed.is_none());
         let program = registry::parse_account(ONE).unwrap();
-        assert_eq!((back[2].program(&program), back[1].program(&program), back[0].program(&program)), (CLOCK_PROGRAM, registry::NATIVE_TOKEN, program));
+        assert_eq!((back[2].program(&program), back[1].program(&program), back[0].program(&program)), (clock_program(), registry::NATIVE_TOKEN, program));
         let mut forged = made.clone();
-        forged["accounts"][0]["program"] = json!(clock_program);
+        forged["accounts"][0]["program"] = json!(clock_prog);
         assert!(stored_reached(&forged).is_err(), "a stored seed entry can't be turned into a read");
         let mut forged = made.clone();
         forged["accounts"][2]["account"] = json!(TWO);
@@ -984,11 +984,11 @@ mod tests {
         // Anything else of another program is refused, in plain words.
         let native = registry::account_text(&registry::NATIVE_TOKEN);
         for (entry, says) in [
-            (format!("{{\"account\": \"{TWO}\", \"program\": \"{clock_program}\"}}"), "only one account of another program"),
+            (format!("{{\"account\": \"{TWO}\", \"program\": \"{clock_prog}\"}}"), "only one account of another program"),
             (format!("{{\"account\": \"{clock}\", \"program\": \"{TWO}\"}}"), "only one account of another program"),
-            (format!("{{\"account\": \"signer\", \"program\": \"{clock_program}\"}}"), "only one account of another program"),
-            (format!("{{\"account\": \"{clock}\", \"program\": \"{clock_program}\", \"balance\": true}}"), "only read"),
-            (format!("{{\"account\": \"{clock}\", \"program\": \"{clock_program}\", \"seed\": \"{}\"}}", "11".repeat(32)), "only read"),
+            (format!("{{\"account\": \"signer\", \"program\": \"{clock_prog}\"}}"), "only one account of another program"),
+            (format!("{{\"account\": \"{clock}\", \"program\": \"{clock_prog}\", \"balance\": true}}"), "only read"),
+            (format!("{{\"account\": \"{clock}\", \"program\": \"{clock_prog}\", \"seed\": \"{}\"}}", "11".repeat(32)), "only read"),
             (format!("{{\"account\": \"{TWO}\", \"program\": \"{native}\"}}"), "balance\": true"),
             (format!("{{\"account\": \"{TWO}\", \"program\": \"{ONE}\"}}"), "ID alone"),
             (format!("{{\"account\": \"{clock}\", \"program\": 5}}"), "program ID"),

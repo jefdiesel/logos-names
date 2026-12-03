@@ -549,6 +549,11 @@ SCENARIOS = {
     "wallet-net03": 'root.tokenProgram = "Tok3nProgram1111111111111111111111111111111"; root.openWallet("home")',
     "wallet-net03-light": 'root.tokenProgram = "Tok3nProgram1111111111111111111111111111111"; root.openWallet("home")',
     "wallet-net04": 'root.openWallet("home"); Qt.callLater(function() { root.setWalletNet("0.4") })',
+    # 0.19.5: the Bridge tab on the LEZ testnet bridges from Logos (the ETH bridge only on a custom rc3 network).
+    # 0.19.5: Send on LEZ 0.4 checks the public balance, and says it goes publicly.
+    "wallet-net04-send": 'root.openWallet("home"); Qt.callLater(function() { Qt.callLater(function() { root.openSend({ id: "lez-public", kind: "lez", title: "LEZ", definition: "", fromPrivate: true }, "alice"); sendAmount.text = "1000"; Qt.callLater(function() { root.sendReviewing = true }) }) })',
+    "wallet-net04-getlez": 'root.openWallet("home"); Qt.callLater(function() { Qt.callLater(function() { root.openGetTokens() }) })',
+    "wallet-net04-bridgetab": 'root.openWallet("home"); Qt.callLater(function() { root.setWalletNet("0.4"); root.walletTab = "bridge"; root.loadChain() })',
     "wallet-net04-light": 'root.openWallet("home"); Qt.callLater(function() { root.setWalletNet("0.4") })',
     "wallet-net04-down": 'root.openWallet("home"); Qt.callLater(function() { root.setWalletNet("0.4") })',
     "wallet-net04-never": 'root.openWallet("home"); Qt.callLater(function() { root.setWalletNet("0.4") })',
@@ -779,6 +784,8 @@ MOCKS = {
                                "pending": [{"name": "m2-test-111", "display": "m2-test-111.lez", "owner": "CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk",
                                             "stage": "committed", "ready_in": 7, "by_in": 1428, "tx": None}]},
     "welcome-outdated-03": {"status": {"outdated": True, "cli_line": "names 0.1.0", "wallet": False, "public": None, "private": None}, "balance": None},
+    "wallet-net04-send": {"names_network": "lez-0.4", "private": "0"},
+    "wallet-net04-getlez": {"names_network": "lez-0.4"},
     "welcome-net04-nocli": {"noNames": True, "status": {"cli": None, "wallet": False, "public": None, "private": None}, "balance": None},
     "welcome-net04-funding": {"noNames": True, "private": "0", "public": "0"},
     "noname-net04-wallet": {"noNames": True},

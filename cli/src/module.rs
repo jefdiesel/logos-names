@@ -501,6 +501,9 @@ impl Client {
             )) = &decoded
             {
                 let chain_now = self.chain_now().await?;
+                // Known limit (money-path review #5.2): on a 60 s chain one block landing between
+                // the claim and here already makes this late; a sharper check needs the block
+                // interval, which differs on local chains, so only a passed window is refused.
                 if chain_now >= now.saturating_add(names_core::PUBLIC_TIME_WINDOW_MS) {
                     bail!("the change's 1-minute public validity window already passed before submission; nothing was sent");
                 }

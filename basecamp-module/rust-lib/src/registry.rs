@@ -2385,7 +2385,9 @@ impl Registry {
         let last = self.now()?;
         #[cfg(not(test))]
         if local_now().saturating_sub(last) >= LATE_BLOCK_MS && local_now() >= last {
-            return Err(format!("{}waiting for the chain's next block (one a minute) before sending", crate::BUSY_MARK));
+            // A busy envelope (the app asks again): nothing was sent.
+            return Err(crate::BUSY_MARK.to_owned()
+                + &serde_json::json!({ "success": false, "busy": true, "value": null, "error": "waiting for the chain's next block (one a minute) before sending" }).to_string());
         }
         Ok(last.saturating_add(PUBLIC_TIME_WINDOW_MS / 2))
     }

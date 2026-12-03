@@ -2019,6 +2019,11 @@ impl Client {
                     break;
                 }
             }
+            // Still no new block after 3 minutes: a call claiming that old time would revert and
+            // be charged (0.19.5, money-path review #5).
+            if local_now().saturating_sub(last) >= LATE_BLOCK_MS {
+                bail!("the chain made no new block for 3 minutes, so nothing was sent; try again once it is making blocks");
+            }
             return Ok(last + PUBLIC_TIME_WINDOW_MS / 2);
         }
         let now = self.now().await;
@@ -4203,13 +4208,23 @@ async fn bridge(
         .as_object()
         .ok_or_else(|| anyhow!("the node lists no notes for {from_key}"))?
         .iter()
-        .filter_map(|(id, value)| Some((id.clone(), value.as_u64()? as u128)))
+        // A node may send a value as a number or as decimal text: both count.
+        .filter_map(|(id, value)| Some((id.clone(), value.as_u64().map(u128::from).or_else(|| value.as_str()?.parse().ok())?)))
         .collect();
+    let held: u128 = notes.iter().map(|(_, value)| value).sum();
     let (picked, total) = pick_notes(notes, amount, MAX_DEPOSIT_NOTES);
     if total < amount {
         bail!(
             "{} note(s) of {from_key} hold {total}, less than {amount}; one deposit spends at most {MAX_DEPOSIT_NOTES} notes, so bridge in smaller steps",
             picked.len()
+        );
+    }
+    // The fee comes from the key's other notes: said now, not after --yes (0.19.5).
+    let left = held - total;
+    if left < u128::from(max_fee) {
+        bail!(
+            "{from_key} keeps {left} outside this deposit, less than the fee of up to {max_fee}; bridge less (at most {}), or add a note to this key first",
+            held.saturating_sub(u128::from(max_fee))
         );
     }
     println!("deposit {total} from {} note(s) of {from_key}", picked.len());
@@ -4331,16 +4346,22 @@ fn prepare_wallet_transfer_args(mut args: Vec<String>) -> Result<(Vec<String>, O
             if given.trim().to_ascii_lowercase() != key_hex {
                 return Err("payment address initial key does not match --to-initial-key".to_owned());
             }
-        } else if let Some(pos) = args.iter().position(|a| a == "--") {
-            args.insert(pos, format!("--to-initial-key={key_hex}"));
-        } else {
-            args.push(format!("--to-initial-key={key_hex}"));
+            // The --to=lezpay:… goes: LEZ v0.4.1 refuses --to with --to-initial-key.
+            if inline {
+                args.remove(slot);
+            } else {
+                args.drain(slot - 1..=slot);
+            }
+            return Ok((args, None));
         }
-        args[slot] = if inline {
-            format!("--to={}", parsed.public_account())
+        // LEZ v0.4.1 refuses --to with --to-initial-key: the payment address becomes the key
+        // alone (the wallet derives the account from it).
+        if inline {
+            args[slot] = format!("--to-initial-key={key_hex}");
         } else {
-            parsed.public_account()
-        };
+            args[slot - 1] = "--to-initial-key".to_owned();
+            args[slot] = key_hex;
+        }
         return Ok((args, None));
     }
     if existing_initial_key.is_none() && !has_to_pk && trimmed.starts_with("Public/") {
@@ -4378,8 +4399,17 @@ fn wallet_owns_public(target: AccountId) -> bool {
         .is_some_and(|(saved, _)| saved.key_chain().public_account_ids().any(|(id, _)| id == target))
 }
 
+/// `wallet auth-transfer send`'s arguments: the recipient named one way only
+/// (`pay_address::transfer_recipient_args`; `key_hex` only for an account the chain hasn't seen).
+fn transfer_args(from_arg: &str, to: &AccountId, key_hex: Option<&str>, amount: u128) -> Vec<String> {
+    let mut args = vec!["auth-transfer".to_owned(), "send".to_owned(), format!("--from={from_arg}")];
+    args.extend(pay_address::transfer_recipient_args(&to.to_string(), key_hex));
+    args.push(format!("--amount={amount}"));
+    args
+}
+
 /// Sends a native transfer to `Public/<to>` via `wallet auth-transfer send`, passing
-/// `--to-initial-key` when `key_hex` is supplied (required on LEZ v0.4.1 for unseen accounts).
+/// `--to-initial-key` INSTEAD of `--to` when `key_hex` is supplied (an unseen LEZ v0.4.1 account).
 async fn send_public_via_wallet(
     from_arg: String,
     to: AccountId,
@@ -4391,16 +4421,7 @@ async fn send_public_via_wallet(
     if overrides.gas_limit.is_none() {
         overrides.gas_limit = Some(NATIVE_TRANSFER_GAS_LIMIT);
     }
-    let mut args = vec![
-        "auth-transfer".to_owned(),
-        "send".to_owned(),
-        format!("--from={from_arg}"),
-        format!("--to=Public/{to}"),
-        format!("--amount={amount}"),
-    ];
-    if let Some(key) = key_hex {
-        args.push(format!("--to-initial-key={key}"));
-    }
+    let args = transfer_args(&from_arg, &to, key_hex.as_deref(), amount);
     run_wallet(args, Some(overrides)).await?;
     Ok(())
 }
@@ -4760,7 +4781,7 @@ async fn run() -> Result<()> {
             }
             // A public send says what it paid, as the names commands do: the wallet prints
             // no fee, and LEZ 0.4 keeps no receipt of one (jobs-report-no-fee-paid).
-            let paying = cli.rpc.clone().zip(native_send_parts(&args));
+            let paying = Some(pay_rpc.clone()).zip(native_send_parts(&args)); // the network's own when no --rpc (0.19.5, #3)
             // The blocks the send can land in, read around the balance reads: any other
             // transaction there that touches the payer (money coming in) makes the balance
             // difference no measure of the fee (send-fee-measured-from-balance-absorbs-concurrent-credit).
@@ -5507,8 +5528,15 @@ async fn run() -> Result<()> {
                     format!("Public/{from}")
                 };
                 let to = AccountId::new(addr.account);
+                // A seen account is paid by --to; an unseen one by its initial key alone.
+                let own = client.wallet.storage().key_chain().public_account_ids().any(|(id, _)| id == to);
+                let seen = own || {
+                    let before = client.wallet.get_account_balance(to).await.unwrap_or(0);
+                    let nonce = client.wallet.get_accounts_nonces(&[to]).await.ok().and_then(|n| n.first().copied()).unwrap_or_default();
+                    before != 0 || nonce != lee_core::account::Nonce::default() || account_seen_at(&pay_rpc, &to.to_string()) == Some(true)
+                };
                 drop(client);
-                send_public_via_wallet(from_arg, to, Some(addr.initial_key_hex()), amount, pay_overrides).await
+                send_public_via_wallet(from_arg, to, (!seen).then(|| addr.initial_key_hex()), amount, pay_overrides).await
             }
             pay_address::Recipient::PublicAccount(account) => {
                 if private {
@@ -6139,7 +6167,7 @@ mod input_tests {
         let err = Cli::try_parse_from(["names", "pay", &mismatched, "500"]).err().unwrap().to_string();
         assert!(err.contains("mismatch"), "{err}");
 
-        // `names wallet auth-transfer send --to lezpay:...` rewrites to Public/<id> + --to-initial-key.
+        // `names wallet auth-transfer send --to lezpay:...` rewrites to --to-initial-key alone.
         let (rewritten, bare) = prepare_wallet_transfer_args(vec![
             "auth-transfer".into(),
             "send".into(),
@@ -6152,8 +6180,9 @@ mod input_tests {
         ])
         .unwrap();
         assert_eq!(bare, None);
-        assert_eq!(rewritten[5], format!("Public/{expected_id}"));
-        assert!(rewritten.contains(&format!("--to-initial-key={key_hex}")), "{rewritten:?}");
+        // 0.19.5: the key alone (LEZ v0.4.1 refuses --to with --to-initial-key).
+        assert_eq!((rewritten[4].as_str(), rewritten[5].as_str()), ("--to-initial-key", &key_hex[..]), "{rewritten:?}");
+        assert!(!rewritten.iter().any(|arg| arg == "--to" || arg.starts_with("--to=")), "{rewritten:?}");
 
         // Bare Public/<id> without --to-initial-key is flagged for unseen check.
         let (_, bare) = prepare_wallet_transfer_args(vec![
@@ -6618,6 +6647,32 @@ mod pay_address_against_lez {
         // One changed key digit no longer names the account: refused.
         let bad = format!("lezpay:{want}+{}1", &key_hex[..65]);
         assert!(crate::pay_address::parse(&bad).is_err());
+    }
+}
+
+#[cfg(test)]
+mod transfer_args_tests {
+    /// 0.19.5 (live-pay on the official testnet): `wallet auth-transfer send` refuses `--to` with
+    /// `--to-initial-key`. An unseen account by its key alone, a seen one by `--to` alone.
+    #[test]
+    fn the_recipient_is_named_one_way_only() {
+        let to: lee_core::account::AccountId = "7tMze4k9NfRgHEqoUhDrPKX8p2Lw7HYhZPYCZuCwQXTo".parse().unwrap();
+        let key = "00c3b6b9fdc006ef7f069b42b876fdea0dd30acfbc5d004097bf8606bc05c25392";
+        let s = |v: &[&str]| v.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            super::transfer_args("Public/Payer", &to, Some(key), 100_000),
+            s(&["auth-transfer", "send", "--from=Public/Payer", &format!("--to-initial-key={key}"), "--amount=100000"])
+        );
+        assert_eq!(
+            super::transfer_args("Public/Payer", &to, None, 100_000),
+            s(&["auth-transfer", "send", "--from=Public/Payer", "--to=Public/7tMze4k9NfRgHEqoUhDrPKX8p2Lw7HYhZPYCZuCwQXTo", "--amount=100000"])
+        );
+        // `names wallet auth-transfer send --to lezpay:…` becomes the key alone, both flag forms.
+        let address = format!("lezpay:7tMze4k9NfRgHEqoUhDrPKX8p2Lw7HYhZPYCZuCwQXTo+{key}");
+        let (inline, _) = super::prepare_wallet_transfer_args(s(&["auth-transfer", "send", "--from=Public/Payer", &format!("--to={address}"), "--amount=5"])).unwrap();
+        assert_eq!(inline, s(&["auth-transfer", "send", "--from=Public/Payer", &format!("--to-initial-key={key}"), "--amount=5"]));
+        let (spaced, _) = super::prepare_wallet_transfer_args(s(&["auth-transfer", "send", "--from", "Public/Payer", "--to", &address, "--amount", "5"])).unwrap();
+        assert_eq!(spaced, s(&["auth-transfer", "send", "--from", "Public/Payer", "--to-initial-key", key, "--amount", "5"]));
     }
 }
 
