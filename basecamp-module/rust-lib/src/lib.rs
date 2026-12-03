@@ -21905,11 +21905,12 @@ mod tests {
         std::fs::write(old_wallet.join("wallet_config.json"), "{}").unwrap();
 
         // Non-executable (0644) rc3 tool: `handover_setup` must create `missing-bin` and chmod 0755.
+        // `cli::run_mine` invokes `mine` (no `--json`) and parses `cli::parse_mine` text lines.
         let rc3_tool = dir.join("names-rc3");
         let rc3_script = "#!/bin/sh\n\
             if [ \"$1\" = \"--version\" ]; then echo \"names 0.18.0 (LEZ v0.4.0-rc3)\"; exit 0; fi\n\
-            case \"$*\" in\n\
-              *\"mine --json\"*) echo '[{\"name\":\"alice\",\"private\":false}]' ;;\n\
+            case \" $* \" in\n\
+              *\" mine \"*) echo 'alice  held by a deposit (no expiry); held by a public account' ;;\n\
               *) for arg in \"$@\"; do echo \"[$arg]\"; done ;;\n\
             esac\n";
         std::fs::write(&rc3_tool, rc3_script).unwrap();
@@ -21920,6 +21921,7 @@ mod tests {
         assert_eq!(listed["success"], true, "{listed}");
         assert_eq!(listed["value"]["wallet"], true, "{listed}");
         assert_eq!(listed["value"]["names"][0]["name"], "alice", "{listed}");
+        assert_eq!(listed["value"]["names"][0]["private"], false, "{listed}");
         assert!(dir.join("missing-bin/names-rc3").is_file());
 
         // 2. `handover_status` reports "done", "waiting", and "missing".
@@ -21985,7 +21987,7 @@ mod tests {
         let slow_dir = dir.join("slow-rc3");
         std::fs::create_dir_all(&slow_dir).unwrap();
         let slow_tool = slow_dir.join("names-rc3");
-        std::fs::write(&slow_tool, "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then sleep 0.8; echo \"names 0.18.0 (LEZ v0.4.0-rc3)\"; exit 0; fi\n").unwrap();
+        std::fs::write(&slow_tool, "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then sleep 2; echo \"names 0.18.0 (LEZ v0.4.0-rc3)\"; exit 0; fi\n").unwrap();
         std::fs::set_permissions(&slow_tool, std::fs::Permissions::from_mode(0o755)).unwrap();
         names.served = served::Served::threaded();
         names.cli_lines.lock().unwrap().clear();
@@ -21995,6 +21997,27 @@ mod tests {
         let busy_send = parsed(&names.handover_send(slow_tool.to_string_lossy().into_owned(), "alice".into(), format!("Public/{PUBLIC}")));
         assert_eq!(busy_send["success"], false, "{busy_send}");
         assert_eq!(busy_send["busy"], true, "{busy_send}");
+
+        // 5. Cold threaded `cli::run_mine` read: once `--version` is known, a slow first `mine`
+        //    read must answer `busy: true`, never `{"wallet":true,"names":[]}`.
+        let slow_mine_dir = dir.join("slow-mine-rc3");
+        std::fs::create_dir_all(&slow_mine_dir).unwrap();
+        let slow_mine_tool = slow_mine_dir.join("names-rc3");
+        let slow_mine_script = "#!/bin/sh\n\
+            if [ \"$1\" = \"--version\" ]; then echo \"names 0.18.0 (LEZ v0.4.0-rc3)\"; exit 0; fi\n\
+            case \" $* \" in\n\
+              *\" mine \"*) sleep 2; echo 'alice  held by a deposit (no expiry); held by a public account' ;;\n\
+            esac\n";
+        std::fs::write(&slow_mine_tool, slow_mine_script).unwrap();
+        std::fs::set_permissions(&slow_mine_tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Warm `--version` inline so `handover_names` reaches `served.read(..., cli::run_mine)`.
+        names.served = served::Served::default();
+        assert!(names.cli_line(&slow_mine_tool).is_ok());
+        names.served = served::Served::threaded();
+        let busy_mine = parsed(&names.handover_names(slow_mine_tool.to_string_lossy().into_owned()));
+        assert_eq!(busy_mine["success"], false, "{busy_mine}");
+        assert_eq!(busy_mine["busy"], true, "{busy_mine}");
+        assert!(busy_mine["error"].as_str().unwrap_or_default().contains("your names on the old chain"), "{busy_mine}");
 
         let _ = std::fs::remove_dir_all(&old_wallet);
         let _ = std::fs::remove_dir_all(dir);
