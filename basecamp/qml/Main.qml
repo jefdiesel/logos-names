@@ -13671,7 +13671,7 @@ Item {
                                     onPressed: { root.loadChain(); root.loadAccounts(); root.loadActivity(); root.loadCliBalance() }
                                 }
                             }
-                            Hint { font.pixelSize: root.px(15); text: "Moves LEZ from your Logos Blockchain node's keys into your public account here. One way for now; LEZ credits it once the Logos block is final (about " + root.finalityHours + " h)." }
+                            Hint { font.pixelSize: root.px(15); text: "Moves LOGOS from your Logos Blockchain node's keys into your public account here, where it arrives as LEZ. One way for now; LEZ credits it once the Logos block is final (about " + root.finalityHours + " h)." }
                             StatusLine {
                                 visible: root.chainReading && root.chainAccounts === null
                                 kind: "working"
@@ -13699,7 +13699,7 @@ Item {
                                         compact: true
                                         title: "Key " + root.shorten(String(modelData.key || ""))
                                         sub: "Logos Blockchain node key"
-                                        amount: root.walletHidden ? "•••" : root.grouped(String(modelData.balance || "0")) + " LEZ"
+                                        amount: root.walletHidden ? "•••" : root.grouped(String(modelData.balance || "0")) + " LOGOS"
                                         enabledNow: modelData.balance !== "0"
                                         current: modelData.key === root.bridgeFrom
                                         onPressed: {
