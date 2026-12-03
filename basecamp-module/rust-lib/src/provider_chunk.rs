@@ -247,12 +247,12 @@ pub fn store_file_request(
     }
     let account = provider::account_written(false, &id);
     Ok(json!({
-        "id": provider::fresh_id()?,
+        "id": crate::registry::hex(&crate::registry::fresh_bytes::<16>()?),
         "app": app,
         "kind": STORE_FILE,
         "state": "pending",
         "created": now,
-        "expires": now.saturating_add(provider::REQUEST_TTL_MS),
+        "expires": now.saturating_add(provider::PENDING_FOR_MS),
         "path": info.path,
         "filename": info.filename,
         "size": info.size,
@@ -335,12 +335,12 @@ pub fn point_name_request(
     };
     let total_estimate = reg_price.saturating_add(total_network_fee);
     Ok(json!({
-        "id": provider::fresh_id()?,
+        "id": crate::registry::hex(&crate::registry::fresh_bytes::<16>()?),
         "app": app,
         "kind": POINT_NAME,
         "state": "pending",
         "created": now,
-        "expires": now.saturating_add(provider::REQUEST_TTL_MS),
+        "expires": now.saturating_add(provider::PENDING_FOR_MS),
         "name": name,
         "display": format!("{name}{}", registry::NAME_SUFFIX),
         "address": address,

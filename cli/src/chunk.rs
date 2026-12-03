@@ -374,7 +374,7 @@ async fn simulate(
     let tx = PublicTransaction::new(tx, WitnessSet::from_raw_parts(Vec::new()));
     let simulation = Simulation { public_actor_states: states, admitted_accounts: None };
     let catalog: ProgramCatalog = std::iter::once(program).collect();
-    let budget = wallet.client().get_fee_state().await?.max_gas_exec;
+    let budget = RpcClient::get_fee_state(wallet.client()).await?.max_gas_exec;
     let (cycles, result) = tokio::task::spawn_blocking(move || {
         crate::quietly(|| simulate_public_transaction(&tx, &simulation, &catalog, budget))
     })
@@ -504,7 +504,7 @@ async fn put(
         } else {
             PIECE_UNCHECKED_CYCLES
         };
-        let quote = wallet.client().get_fee_state().await?;
+        let quote = RpcClient::get_fee_state(wallet.client()).await?;
         let stor_fee = message.len() as u128 * u128::from(quote.base_fee_stor);
         let exec_fee = u128::from(cycles) * u128::from(quote.base_fee_exec);
         let piece_fee = stor_fee.saturating_add(exec_fee);
