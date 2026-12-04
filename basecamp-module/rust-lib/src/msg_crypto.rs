@@ -31,8 +31,7 @@ use ed25519_dalek::SigningKey;
 use hkdf::Hkdf;
 use hmac::{Hmac, Mac};
 use ml_kem::{
-    kem::{Decapsulate, EncapsulateDeterministic},
-    Ciphertext, Encoded, EncodedSizeUser, KemCore, MlKem768, B32,
+    kem::Decapsulate, Ciphertext, Encoded, EncapsulateDeterministic, EncodedSizeUser, KemCore, MlKem768, B32,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256, Sha512};
