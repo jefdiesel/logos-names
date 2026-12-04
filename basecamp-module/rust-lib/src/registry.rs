@@ -95,7 +95,7 @@ pub const NEVER: u64 = u64::MAX;
 pub const TIME_WINDOW_MS: u64 = 10 * 60 * 1000;
 /// A public commit (`CommitPublic`) or public reveal is valid only in a block whose
 /// timestamp is in `[now, now + PUBLIC_TIME_WINDOW_MS)`.
-pub const PUBLIC_TIME_WINDOW_MS: u64 = 60 * 1000;
+pub const PUBLIC_TIME_WINDOW_MS: u64 = 10 * 60 * 1000;
 /// How long a private commitment must wait before its reveal.
 pub const MIN_COMMIT_AGE_MS: u64 = 15 * 60 * 1000;
 /// How long a public commitment (`CommitPublic`) must wait before its reveal.

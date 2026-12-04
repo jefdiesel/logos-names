@@ -1914,6 +1914,10 @@ impl Client {
 
     /// The time a commit or registration signed by `owner` claims: the chain's (failing closed
     /// for public owners so a 1-minute window is never built from a local clock guess), and for
+/// How far after the last block a public call claims its time: the next block (about 60 s later)
+/// and the following several fall inside `[claim, claim + PUBLIC_TIME_WINDOW_MS)`.
+const PUBLIC_CLAIM_AFTER_LAST_BLOCK_MS: u64 = 30_000;
+
     /// a private owner, whose proof is made after the time is claimed, later by `proving_lead`.
     async fn claim_time(&self, owner: AccountId) -> Result<u64> {
         if !self.is_private(owner) {
@@ -1937,7 +1941,7 @@ impl Client {
                     break;
                 }
             }
-            return Ok(last + PUBLIC_TIME_WINDOW_MS / 2);
+            return Ok(last + PUBLIC_CLAIM_AFTER_LAST_BLOCK_MS);
         }
         let now = self.now().await;
         let lead = proving_lead(load_defaults().proof_ms);
