@@ -14378,6 +14378,9 @@ mod tests {
             sheet_reads: SheetReads::default(),
             served: served::Served::default(),
             lez_applied: HashMap::new(),
+            msg: msg::Messenger::new(),
+            msg_dir: None,
+            msg_turn_on_job: None,
         }
     }
 
@@ -23726,7 +23729,7 @@ mod tests {
 
         // Advertised in get_config.features
         let cfg = parsed(&names.get_config());
-        let feats = cfg["value"]["features"].as_array().unwrap();
+        let feats = cfg["features"].as_array().unwrap();
         assert!(feats.iter().any(|f| f == "names_messages"), "{feats:?}");
 
         // Another app cannot call msg_* methods
