@@ -7582,7 +7582,9 @@ Item {
     function msgTurnOn() {
         if (msgTurningOn)
             return
-        var name = mainName !== "" ? mainName : (msgStatus && msgStatus.main_name ? String(msgStatus.main_name) : "")
+        // The name the switch card shows (the module's main name), never the screen's own copy, which can lag: on
+        // 2026-12-04 the card said jefmacbook and the button turned on e2e1204.
+        var name = msgStatus && msgStatus.main_name ? String(msgStatus.main_name) : mainName
         if (name === "") {
             say("Get an LNS name first, then turn on messages.", true)
             return

@@ -2938,3 +2938,10 @@ check("a conversation without peer_name still has a send target", [
   Logic.msgConvoTarget({ id: "d:android", peer_name: null }),
   Logic.msgConvoTarget({ id: "d:android", peer_name: "android" }),
 ], ["android", "android"]);
+
+{
+  const qmlTurnOn = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  check("Turn on messages uses the name the card shows (msgStatus.main_name) first", [
+    qmlTurnOn.includes('var name = msgStatus && msgStatus.main_name ? String(msgStatus.main_name) : mainName'),
+  ], [true]);
+}
