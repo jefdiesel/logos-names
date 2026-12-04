@@ -71,6 +71,35 @@ pub enum Failure {
 
 pub type Done = Box<dyn FnOnce(Result<Value, Failure>) + Send + 'static>;
 
+/// One event delivered by another module's subscription (`peer::subscribe`).
+#[derive(Debug, Clone)]
+pub struct Event {
+    pub name: String,
+    pub data: Value,
+}
+
+/// Live event subscription to another module. Created on the call thread (`peer::subscribe`);
+/// `Send` so events may be drained from any thread without touching the SDK again.
+pub struct Subscription {
+    #[cfg(not(test))]
+    inner: logos_rust_sdk::EventSubscription,
+    #[cfg(test)]
+    inner: std::sync::mpsc::Receiver<Event>,
+}
+
+impl Subscription {
+    pub fn try_recv(&self) -> Result<Event, std::sync::mpsc::TryRecvError> {
+        #[cfg(not(test))]
+        {
+            self.inner.try_recv().map(|ev| Event { name: ev.event, data: ev.data })
+        }
+        #[cfg(test)]
+        {
+            self.inner.try_recv()
+        }
+    }
+}
+
 /// The host side of a module call: the SDK in a module build, a stand-in in tests.
 pub trait Host: Sync {
     fn presence(&self, module: &str) -> Presence;
@@ -80,6 +109,8 @@ pub trait Host: Sync {
     /// Sends the call and returns at once; `done` is called once, later, with its answer
     /// (or at once, when it couldn't be sent).
     fn ask(&self, module: &str, method: &str, args: &Value, wait: Duration, done: Done);
+    /// Subscribes to `event` on `module` from the call thread.
+    fn subscribe(&self, module: &str, event: &str) -> Result<Subscription, Failure>;
 }
 
 /// How long a probe's answer is kept (a probe costs a connect, so this only spares a burst).
@@ -191,6 +222,12 @@ impl Gate {
             }),
         );
     }
+
+    /// Subscribes to `event` on `module` from the call thread (refused off-thread or when down).
+    pub fn subscribe(&self, host: &dyn Host, module: &str, event: &str) -> Result<Subscription, Failure> {
+        self.admit(host, module)?;
+        host.subscribe(module, event)
+    }
 }
 
 /// `module` is left alone for `HOLD` (an ask whose sending held the call's thread: the host
@@ -219,6 +256,11 @@ pub fn ask_unheld(module: &str, method: &str, args: &Value, wait: Duration, done
 /// Whether `module` is loaded, as far as can be told now (never waits).
 pub fn presence(module: &str) -> Presence {
     with_gate(|gate| gate.presence(host(), module))
+}
+
+/// Subscribes to `event` on `module` from the call thread (see `Gate::subscribe`).
+pub fn subscribe(module: &str, event: &str) -> Result<Subscription, Failure> {
+    with_gate(|gate| gate.subscribe(host(), module, event))
 }
 
 #[cfg(not(test))]
@@ -353,7 +395,7 @@ pub fn main_thread() -> bool {
 /// The SDK, in a module build.
 #[cfg(not(test))]
 mod qt {
-    use super::{classify, Done, Failure, Host, Presence};
+    use super::{classify, Done, Failure, Host, Presence, Subscription};
     use logos_rust_sdk::LogosModuleSDK;
     use serde_json::Value;
     use std::time::Duration;
@@ -380,6 +422,14 @@ mod qt {
 
         fn ask(&self, module: &str, method: &str, args: &Value, wait: Duration, done: Done) {
             client(module).call_json_async_with_timeout(method, args, wait, move |answer| done(answer.map_err(|error| classify(&error))));
+        }
+
+        fn subscribe(&self, module: &str, event: &str) -> Result<Subscription, Failure> {
+            // `PluginProxy::on` takes `&mut self`; a fresh proxy still reuses the SDK's shared
+            // client for `(origin, module)`, and the returned `EventSubscription` owns its share.
+            let mut proxy = LogosModuleSDK::new().plugin(module);
+            let inner = proxy.on(event).map_err(|error| classify(&error))?;
+            Ok(Subscription { inner })
         }
     }
 
@@ -409,7 +459,7 @@ mod qt {
 /// (`set_down`); the node answers what `node::ANSWERS` holds, as before.
 #[cfg(test)]
 pub mod stand_in {
-    use super::{Done, Failure, Host, Presence};
+    use super::{Done, Failure, Host, Presence, Subscription};
     use serde_json::Value;
     use std::cell::RefCell;
     use std::collections::HashSet;
@@ -532,6 +582,7 @@ pub mod stand_in {
             }
             match module {
                 crate::chain::MODULE => crate::node::answer(method, args),
+                crate::msg::DELIVERY_MODULE => crate::msg::test_stand_in::answer(method, args),
                 _ => Err(Failure::NoAnswer(format!("no stand-in for {module}"))),
             }
         }
@@ -549,6 +600,7 @@ pub mod stand_in {
             // host's event loop runs, which here is at once (or once it is slow's `after`).
             let answer = match module {
                 crate::chain::MODULE => crate::node::answer(method, args),
+                crate::msg::DELIVERY_MODULE => crate::msg::test_stand_in::answer(method, args),
                 _ => Err(Failure::NoAnswer(format!("no stand-in for {module}"))),
             };
             if DEFERRED.with(|set| set.borrow().contains(module)) {
@@ -564,6 +616,13 @@ pub mod stand_in {
                     });
                 }
                 None => done(answer),
+            }
+        }
+
+        fn subscribe(&self, module: &str, event: &str) -> Result<Subscription, Failure> {
+            match module {
+                crate::msg::DELIVERY_MODULE => Ok(Subscription { inner: crate::msg::test_stand_in::subscribe(event) }),
+                _ => Err(Failure::NoAnswer(format!("no stand-in for {module}"))),
             }
         }
     }
@@ -676,6 +735,14 @@ mod tests {
             }
             self.calls.fetch_add(1, Ordering::SeqCst);
             lock(&self.queued).push((module.to_owned(), done));
+        }
+
+        fn subscribe(&self, _module: &str, _event: &str) -> Result<Subscription, Failure> {
+            if std::thread::current().id() != self.main {
+                self.wait_for_main_thread();
+            }
+            let (_tx, rx) = std::sync::mpsc::channel();
+            Ok(Subscription { inner: rx })
         }
     }
 

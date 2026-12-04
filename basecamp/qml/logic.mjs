@@ -5373,3 +5373,129 @@ export function chunkProgressLine(outcome, nowMs) {
     }
     return ""
 }
+
+// ── Names Messages v1 ────────────────────────────────────────────────────
+
+/// Delivery network state for the Messages header. Never says "unknown": maps any
+/// non-online/non-offline state to "Connecting…".
+export function msgNetworkState(status) {
+    var raw = status && typeof status === "object" ? String(status.state || "").toLowerCase() : ""
+    if (raw === "online")
+        return { state: "online", label: "Online", kind: "ok" }
+    if (raw === "offline")
+        return { state: "offline", label: "Offline", kind: "problem" }
+    return { state: "connecting", label: "Connecting…", kind: "busy" }
+}
+
+/// Short readable fingerprint for a 64-hex messaging address ("abcd1234…ef567890").
+export function msgShortAddress(addr) {
+    var s = clean(addr || "").replace(/^msg:/i, "").replace(/^k:/i, "").toLowerCase()
+    if (/^[0-9a-f]{64}$/.test(s))
+        return s.substr(0, 8) + "…" + s.substr(s.length - 8)
+    if (s.length > 20)
+        return s.substr(0, 8) + "…" + s.substr(s.length - 8)
+    return s
+}
+
+/// Shareable `msg:<64 hex>` form of a messaging address, or "" if invalid.
+export function msgShareAddress(addr) {
+    var s = clean(addr || "").replace(/^msg:/i, "").replace(/^k:/i, "").toLowerCase()
+    return /^[0-9a-f]{64}$/.test(s) ? "msg:" + s : ""
+}
+
+/// Top switch card summary for Messages: No name yet, Off, Checking…, or On.
+export function msgHeaderSummary(status, mainName) {
+    var st = status && typeof status === "object" ? status : {}
+    var name = clean(st.main_name || mainName || "")
+    if (!name) {
+        return {
+            hasName: false,
+            name: "",
+            turnedOn: false,
+            checking: false,
+            title: "Get an LNS name first",
+            subtitle: "Once you hold a name, turn on messages so people can write to you by name.",
+            buttonLabel: "Go to Names"
+        }
+    }
+    if (st.turned_on === true) {
+        return {
+            hasName: true,
+            name: name,
+            turnedOn: true,
+            checking: false,
+            title: "Messages for " + name + ": On",
+            subtitle: "People can write to " + name + ".",
+            buttonLabel: ""
+        }
+    }
+    if (st.main_checking === true) {
+        return {
+            hasName: true,
+            name: name,
+            turnedOn: false,
+            checking: true,
+            title: "Messages for " + name + ": Checking…",
+            subtitle: "Checking whether " + name + " already publishes your messaging address.",
+            buttonLabel: "Turn on messages"
+        }
+    }
+    return {
+        hasName: true,
+        name: name,
+        turnedOn: false,
+        checking: false,
+        title: "Messages for " + name + ": Off",
+        subtitle: "Turn on messages to publish your messaging address on " + name + ".",
+        buttonLabel: "Turn on messages"
+    }
+}
+
+/// Display title for a conversation row or thread header.
+export function msgConvoTitle(convo) {
+    if (!convo || typeof convo !== "object")
+        return ""
+    var peer = clean(convo.peer_name || "")
+    if (peer)
+        return peer
+    return msgShortAddress(convo.peer_address || convo.id || "")
+}
+
+/// Target string to pass to `msg_send(to, text)` for an open conversation.
+export function msgConvoTarget(convo) {
+    if (!convo || typeof convo !== "object")
+        return ""
+    var peer = clean(convo.peer_name || "")
+    if (peer)
+        return peer
+    return msgShareAddress(convo.peer_address || convo.id || "")
+}
+
+/// Delivery / verification mark for one message bubble.
+export function msgStateInfo(msg) {
+    var m = msg && typeof msg === "object" ? msg : {}
+    if (m.direction === "out") {
+        if (m.state === "sent")
+            return { mark: "✓", label: "Sent", failed: false, waiting: false, unverified: false, reason: "" }
+        if (m.state === "failed")
+            return { mark: "!", label: "Not sent", failed: true, waiting: false, unverified: false, reason: clean(m.error || "") }
+        return { mark: "◷", label: "Sending…", failed: false, waiting: true, unverified: false, reason: "" }
+    }
+    if (m.verified === true)
+        return { mark: "", label: "", failed: false, waiting: false, unverified: false, reason: "" }
+    return { mark: "Not verified", label: "Not verified", failed: false, waiting: false, unverified: true, reason: "" }
+}
+
+/// Warning banner text when a pinned contact's on-chain `msg` address changed.
+export function msgAddressChangedText(convo) {
+    if (!convo || !convo.address_changed)
+        return ""
+    var peer = clean(convo.peer_name || "This contact")
+    var next = msgShortAddress(convo.changed_to || "")
+    return peer + "'s messaging address changed" + (next ? " to " + next : "") + ". Sending is paused until you accept the new address."
+}
+
+/// Keeps line breaks in a message body while removing control characters.
+export function msgBodyText(text) {
+    return String(text || "").replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, "")
+}
