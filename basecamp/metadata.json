@@ -23,11 +23,8 @@
     "vesting"
   ],
   "dependency_overrides": {
-    "lez_bridge": {
-      "file": "lidl/lez_bridge.lidl"
-    },
-    "vesting": {
-      "file": "lidl/vesting.lidl"
+    "delivery_module": {
+      "file": "lidl/delivery_module.lidl"
     }
   },
   "provides": [
