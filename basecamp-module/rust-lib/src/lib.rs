@@ -11229,9 +11229,19 @@ impl Names {
         // (req_id, name, cid, clear_old_chunk, store_request, step_num, registered_first)
         let mut advance_point: Vec<(String, String, String, bool, Option<String>, u64, bool)> = Vec::new();
         let mut names_changed: Vec<String> = Vec::new();
+        // (req_id, name, account): registrations waiting for an upload from the same account.
+        let mut waiting_account: Vec<(String, String, String)> = Vec::new();
         for request in store.requests.iter_mut().filter(|request| request["state"] == "running") {
             let kind = request["kind"].as_str().unwrap_or_default().to_owned();
 
+            if kind == provider_chunk::POINT_NAME && request["phase"] == "waiting_account" {
+                waiting_account.push((
+                    request["id"].as_str().unwrap_or_default().to_owned(),
+                    request["name"].as_str().unwrap_or_default().to_owned(),
+                    request["account"].as_str().unwrap_or_default().to_owned(),
+                ));
+                continue;
+            }
             // `point_name` waiting for a linked `store_file` upload to finish has no CLI job yet.
             if kind == provider_chunk::POINT_NAME && request["phase"] == "waiting_upload" {
                 let req_id = request["id"].as_str().unwrap_or_default().to_owned();
@@ -11528,6 +11538,39 @@ impl Names {
                 }
             }
         }
+        for (req_id, name, account) in waiting_account {
+            if self.account_uploading(&account) {
+                continue;
+            }
+            let bare = account.strip_prefix("Public/").unwrap_or(&account).to_owned();
+            let start = (|| -> Result<Value, String> {
+                let setup = self.names_setup()?;
+                let jobs = self.jobs()?;
+                let job_id = jobs.prepare_chunk_concurrent(&name)?;
+                let args = provider_chunk::register_public_args(&bare, &name);
+                jobs.start(&setup, &job_id, &name, "point_name_register", args, None)
+            })();
+            let store = self.store();
+            if let Some(request) = store.get_mut(&req_id) {
+                match start {
+                    Ok(started) => {
+                        request["job"] = started["id"].clone();
+                        request["phase"] = json!("register");
+                        request["progress"] = json!(format!(
+                            "Step 1 of 2: Registering {name}{} (commit + ~5 min wait + reveal)…",
+                            registry::NAME_SUFFIX
+                        ));
+                    }
+                    Err(why) => {
+                        request["state"] = json!("failed");
+                        request["finished"] = json!(now);
+                        request["error"] = json!("registering the name didn't start");
+                        request["problem"] = json!(why);
+                    }
+                }
+            }
+            changed = true;
+        }
         if changed {
             self.store().save();
         }
@@ -11540,6 +11583,14 @@ impl Names {
         if tokens_moved {
             self.forget_tokens();
         }
+    }
+
+    /// Whether a ChunkTech upload paid by `account` (`Public/<id>`) is still running: its pieces hold the
+    /// account's next nonces, so another transaction from it now would be refused by the mempool.
+    fn account_uploading(&mut self, account: &str) -> bool {
+        self.store().requests.iter().any(|r| {
+            r["kind"] == provider_chunk::STORE_FILE && r["state"] == "running" && r["account"].as_str() == Some(account)
+        })
     }
 
     /// Approves a ChunkTech `store_file` or `point_name` request.
@@ -11643,7 +11694,15 @@ impl Names {
                 let setup = self.names_setup()?;
                 setup.wallet_ready()?;
                 let jobs = self.jobs()?;
-                if action == provider_chunk::ACTION_REGISTER_AND_SET {
+                if action == provider_chunk::ACTION_REGISTER_AND_SET && self.account_uploading(&written) {
+                    outcome["state"] = json!("running");
+                    outcome["phase"] = json!("waiting_account");
+                    outcome["step"] = json!(1);
+                    outcome["progress"] = json!(format!(
+                        "Waiting for your upload to finish, then registering {name}{} (same account)…",
+                        registry::NAME_SUFFIX
+                    ));
+                } else if action == provider_chunk::ACTION_REGISTER_AND_SET {
                     let job_id = jobs.prepare_chunk_concurrent(&name)?;
                     let args = provider_chunk::register_public_args(&bare_account, &name);
                     let started = jobs.start(&setup, &job_id, &name, "point_name_register", args, None)?;

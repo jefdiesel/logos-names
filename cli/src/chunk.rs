@@ -59,7 +59,7 @@ const MANIFEST_UNCHECKED_CYCLES: u64 = 200_000;
 const SEND_TRIES: usize = 3;
 
 /// Maximum piece transactions sent concurrently before waiting for block inclusion.
-pub const MAX_IN_FLIGHT: usize = 8;
+pub const MAX_IN_FLIGHT: usize = 15;
 
 /// Interval in seconds between batch inclusion polls.
 const BATCH_POLL_INTERVAL_S: u64 = 3;
