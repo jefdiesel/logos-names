@@ -69,12 +69,13 @@ check("formatDuration & sheetPiecesNote", [
   estimateRemainingSeconds(0, 3, 15),
   estimateRemainingSeconds(1, 3, 40),
   estimateRemainingSeconds(3, 3, 120),
-], ["0:00", "0:40", "2:05", "1 piece, about 1 min", "16 pieces, about 16 min", 180, 80, 0]);
+  estimateRemainingSeconds(0, 8, 13),
+], ["0:00", "0:40", "2:05", "1 piece, about 2 min", "16 pieces, about 3 min", 105, 80, 0, 107]);
 
 check("estimateForSize", [estimateForSize(0), estimateForSize(65537), estimateForSize(1048576)], [
   { pieces: 0, fee: "0", feeNote: "", timeNote: "" },
   { pieces: 2, fee: "5600000", feeNote: "about 5,600,000 LEZ", timeNote: "2 pieces, about 2 min" },
-  { pieces: 16, fee: "44800000", feeNote: "about 44,800,000 LEZ", timeNote: "16 pieces, about 16 min" },
+  { pieces: 16, fee: "44800000", feeNote: "about 44,800,000 LEZ", timeNote: "16 pieces, about 3 min" },
 ]);
 
 // Paths & file names
@@ -189,7 +190,7 @@ check("hostOf", [hostOf("https://testnet.lez.logos.co/rpc"), hostOf("http://127.
 // Progress lines (with elapsed time, ETA, in-flight & in-block counts)
 const T0 = 1792000000000;
 check("storeProgressLine", [
-  storeProgressLine({ state: "pending", filename: "cat.png", pieces: 16, time_note: "16 pieces, about 16 min", fee_note: "about 44,800,000 LEZ" }, T0),
+  storeProgressLine({ state: "pending", filename: "cat.png", pieces: 16, time_note: "16 pieces, about 3 min", fee_note: "about 44,800,000 LEZ" }, T0),
   storeProgressLine({ state: "running", total: 2, sent: 0, in_block: 0, started: T0 }, T0 + 10000),
   storeProgressLine({ state: "running", total: 2, sent: 2, in_block: 1, started: T0 }, T0 + 40000),
   storeProgressLine({ state: "running", total: 2, sent: 2, in_block: 2, phase: "manifest", started: T0 }, T0 + 55000),
@@ -197,9 +198,9 @@ check("storeProgressLine", [
   storeProgressLine({ state: "rejected" }, T0),
   storeProgressLine({ state: "failed", error: "not enough LEZ" }, T0),
 ], [
-  "Approve in Names Wallet to store cat.png (16 pieces, about 16 min, about 44,800,000 LEZ).",
-  "Piece 1 of 2 · 0:10 so far · about 2:00 left",
-  "2 of 2 sent · 1 in a block · 0:40 so far · about 0:40 left",
+  "Approve in Names Wallet to store cat.png (16 pieces, about 3 min, about 44,800,000 LEZ).",
+  "Piece 1 of 2 · 0:10 so far · about 1:50 left",
+  "2 of 2 sent · 1 in a block · 0:40 so far · about 1:20 left",
   "2 of 2 sent · 2 in a block · writing manifest · 0:55 so far",
   "Stored in 2 pieces · 1:15",
   "Rejected in Names Wallet. Nothing was stored.",

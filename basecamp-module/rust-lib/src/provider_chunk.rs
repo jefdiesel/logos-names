@@ -39,6 +39,14 @@ pub const PIECE_SIZE: u64 = 65_536;
 /// Estimated seconds per piece used before the first piece confirms on chain.
 pub const SECONDS_PER_PIECE_ESTIMATE: u64 = 60;
 
+/// Pieces that land in one block: up to 15 are sent at once (about one block of data, 1 MB).
+pub const PIECES_PER_BLOCK_ESTIMATE: u64 = 15;
+
+/// Blocks a file of `pieces` takes: its pieces 15 to a block, then one for the manifest.
+pub fn estimate_blocks(pieces: u64) -> u64 {
+    pieces.div_ceil(PIECES_PER_BLOCK_ESTIMATE) + 1
+}
+
 /// Approximate LEZ fee per piece on LEZ testnet (storage + execution gas).
 pub const FEE_PER_PIECE: u128 = 2_800_000;
 
@@ -254,7 +262,7 @@ pub fn format_duration(seconds: u64) -> String {
 
 /// Estimated upload minutes for `pieces` at 60 s per piece, rounded up.
 pub fn estimate_minutes(pieces: u64) -> u64 {
-    pieces
+    estimate_blocks(pieces)
         .saturating_mul(SECONDS_PER_PIECE_ESTIMATE)
         .div_ceil(60)
         .max(1)
@@ -267,21 +275,26 @@ pub fn sheet_pieces_note(pieces: u64) -> String {
     format!("{pieces} {noun}, about {mins} min")
 }
 
-/// Estimated remaining seconds: remaining pieces × average seconds per finished piece
-/// (60 s per remaining piece before the first finishes).
+/// Estimated remaining seconds: blocks left (15 pieces a block, then the manifest) × seconds
+/// per block (60 s before the first piece lands, then as measured).
 pub fn estimate_remaining_seconds(in_block: u64, total: u64, elapsed_s: u64) -> u64 {
     let remaining = total.saturating_sub(in_block);
     if remaining == 0 {
         return 0;
     }
+    // Counted in blocks (0.19.14): the pieces in flight land together, about one block (60 s)
+    // per 15, then the manifest takes one more. Counting 60 s per piece said "8:00 left" for 8
+    // pieces that were all about to land in the same block.
+    let blocks_left = estimate_blocks(remaining);
     if in_block == 0 {
-        return remaining.saturating_mul(SECONDS_PER_PIECE_ESTIMATE);
+        return blocks_left
+            .saturating_mul(SECONDS_PER_PIECE_ESTIMATE)
+            .saturating_sub(elapsed_s)
+            .max(30);
     }
-    // Rounded average seconds per finished piece × remaining pieces.
-    remaining
-        .saturating_mul(elapsed_s)
-        .saturating_add(in_block / 2)
-        / in_block
+    // Measured: seconds per block so far × blocks left.
+    let per_block = (elapsed_s / in_block.div_ceil(PIECES_PER_BLOCK_ESTIMATE)).max(1);
+    blocks_left.saturating_mul(per_block)
 }
 
 /// Plain progress line for a running or finished `store_file` request.
@@ -892,14 +905,17 @@ mod tests {
 
     #[test]
     fn progress_lines_report_in_flight_in_block_and_time() {
-        assert_eq!(sheet_pieces_note(1), "1 piece, about 1 min");
-        assert_eq!(sheet_pieces_note(4), "4 pieces, about 4 min");
+        assert_eq!(sheet_pieces_note(1), "1 piece, about 2 min");
+        assert_eq!(sheet_pieces_note(4), "4 pieces, about 2 min");
+        assert_eq!(sheet_pieces_note(70), "70 pieces, about 6 min");
+        // 8 pieces all sent, none in a block yet at 0:13: two blocks left, not 8 minutes.
+        assert_eq!(estimate_remaining_seconds(0, 8, 13), 107);
 
-        // Before first send: 60 s per piece estimate
+        // Before first send: two blocks (pieces, then manifest) of about 60 s
         let p0 = parse_store_progress("", 2, 10);
-        assert_eq!(p0.text, "Piece 1 of 2 · 0:10 so far · about 2:00 left");
+        assert_eq!(p0.text, "Piece 1 of 2 · 0:10 so far · about 1:50 left");
 
-        // Concurrent: 2 of 2 sent, 1 in a block at 0:40 -> avg 40 s/piece -> about 0:40 left
+        // Concurrent: 2 of 2 sent, 1 in a block at 0:40 -> 40 s a block, 2 blocks left -> about 1:20
         let log = "{\"event\":\"start\",\"total\":2}\n\
                    {\"event\":\"sent\",\"piece\":1,\"total\":2,\"sent\":1,\"in_block\":0,\"tx\":\"aa\"}\n\
                    {\"event\":\"sent\",\"piece\":2,\"total\":2,\"sent\":2,\"in_block\":0,\"tx\":\"bb\"}\n\
@@ -907,7 +923,7 @@ mod tests {
         let mid = parse_store_progress(log, 2, 40);
         assert_eq!(mid.sent, 2);
         assert_eq!(mid.in_block, 1);
-        assert_eq!(mid.text, "2 of 2 sent · 1 in a block · 0:40 so far · about 0:40 left");
+        assert_eq!(mid.text, "2 of 2 sent · 1 in a block · 0:40 so far · about 1:20 left");
 
         // Done: CID + hash + elapsed time
         let done_log = format!(

@@ -145,25 +145,37 @@ export function formatDuration(seconds) {
     return mins + ":" + (rem < 10 ? "0" + rem : String(rem))
 }
 
-/// Sheet summary for piece count and rough duration (60 s per piece, rounded up):
-/// `"N pieces, about M min"` (or `"1 piece, about 1 min"`).
+/// Pieces that land in one block: up to 15 are sent at once (about one block of data).
+export const PIECES_PER_BLOCK = 15
+
+/// Blocks a file of `pieces` takes: its pieces 15 to a block, then one for the manifest.
+export function estimateBlocks(pieces) {
+    var n = Math.max(0, Math.floor(Number(pieces) || 0))
+    return Math.ceil(n / PIECES_PER_BLOCK) + 1
+}
+
+/// Sheet summary for piece count and rough duration (about 60 s a block):
+/// `"N pieces, about M min"` (or `"1 piece, about 2 min"`).
 export function sheetPiecesNote(pieces) {
     var n = Math.max(0, Math.floor(Number(pieces) || 0))
-    var mins = Math.max(1, Math.ceil((n * 60) / 60))
+    var mins = Math.max(1, estimateBlocks(n))
     return n + (n === 1 ? " piece" : " pieces") + ", about " + mins + " min"
 }
 
-/// Estimated remaining seconds: remaining pieces × average seconds per finished piece
-/// (60 s per remaining piece before the first finishes).
+/// Estimated remaining seconds: blocks left (15 pieces a block, then the manifest) × seconds per
+/// block (60 s before the first piece lands, then as measured). Not 60 s per piece: the pieces in
+/// flight land together.
 export function estimateRemainingSeconds(inBlock, total, elapsedSec) {
     var rem = Math.max(0, Math.floor(Number(total) || 0) - Math.floor(Number(inBlock) || 0))
     if (rem === 0)
         return 0
     var done = Math.max(0, Math.floor(Number(inBlock) || 0))
-    if (done === 0)
-        return rem * 60
     var elapsed = Math.max(0, Math.floor(Number(elapsedSec) || 0))
-    return Math.round((rem * elapsed) / done)
+    var blocksLeft = estimateBlocks(rem)
+    if (done === 0)
+        return Math.max(30, blocksLeft * 60 - elapsed)
+    var perBlock = Math.max(1, Math.floor(elapsed / Math.ceil(done / PIECES_PER_BLOCK)))
+    return blocksLeft * perBlock
 }
 
 /// Estimates piece count, duration note, and approximate LEZ fee for a file of `bytes` bytes.
