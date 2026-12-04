@@ -55,13 +55,31 @@ const SEND_GAP: Duration = Duration::from_secs(1);
 #[cfg(test)]
 const SEND_GAP: Duration = Duration::ZERO;
 
-/// Result of resolving an LNS name's `msg` text record on chain.
+/// Result of resolving an LNS name's `msg` (and optional `msg.pq.1..4`) text records on chain.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NameLookup {
     NotRegistered,
     NoMsgEntry,
-    /// Valid canonical 64-lowercase-hex on-curve X25519 public key.
-    Address(String),
+    /// Valid canonical 64-lowercase-hex on-curve X25519 public key, plus an optional
+    /// validated 1,184-byte ML-KEM-768 encapsulation key when `msg.pq.1..4` are valid.
+    Address {
+        address: String,
+        pq_ek: Option<[u8; msg_crypto::MLKEM_EK_LEN]>,
+    },
+}
+
+#[cfg(test)]
+impl NameLookup {
+    pub fn v1(address: String) -> Self {
+        Self::Address { address, pq_ek: None }
+    }
+
+    pub fn v2(address: String, pq_ek: [u8; msg_crypto::MLKEM_EK_LEN]) -> Self {
+        Self::Address {
+            address,
+            pq_ek: Some(pq_ek),
+        }
+    }
 }
 
 /// Parsed recipient target from user input (`alice`, `d:alice`, `msg:<64 hex>`, `k:<64 hex>`, or 64-hex).
@@ -112,8 +130,29 @@ fn now_secs() -> u64 {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PinRecord {
     address: String,
+    pq_hash: Option<String>,
     pinned_at: u64,
     changed_to: Option<String>,
+    changed_to_pq_hash: Option<String>,
+    changed: bool,
+}
+
+impl PinRecord {
+    fn matches(&self, address: &str, pq_hash: Option<&str>) -> bool {
+        self.address == address && self.pq_hash.as_deref() == pq_hash
+    }
+
+    fn mark_changed(&mut self, next_addr: String, next_pq_hash: Option<String>) {
+        self.changed = true;
+        self.changed_to = Some(next_addr);
+        self.changed_to_pq_hash = next_pq_hash;
+    }
+
+    fn clear_changed(&mut self) {
+        self.changed = false;
+        self.changed_to = None;
+        self.changed_to_pq_hash = None;
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -124,6 +163,15 @@ struct Conversation {
     created_at: u64,
     last_activity_ms: u64,
     unread: usize,
+    last_in_version: Option<u8>,
+    last_out_version: Option<u8>,
+}
+
+impl Conversation {
+    fn is_pq(&self) -> bool {
+        self.last_in_version == Some(msg_crypto::MSG_VERSION_V2)
+            && self.last_out_version == Some(msg_crypto::MSG_VERSION_V2)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -136,6 +184,7 @@ struct StoredMessage {
     text: String,
     ts: u64,
     received_at: u64,
+    version: u8,
     authentic: bool,
     verified: bool,
     source: Option<String>,
@@ -166,8 +215,11 @@ impl MsgStore {
                 name.clone(),
                 json!({
                     "address": pin.address,
+                    "pq_hash": pin.pq_hash,
                     "pinned_at": pin.pinned_at,
                     "changed_to": pin.changed_to,
+                    "changed_to_pq_hash": pin.changed_to_pq_hash,
+                    "changed": pin.changed,
                 }),
             );
         }
@@ -182,6 +234,8 @@ impl MsgStore {
                     "created_at": c.created_at,
                     "last_activity_ms": c.last_activity_ms,
                     "unread": c.unread,
+                    "last_in_version": c.last_in_version,
+                    "last_out_version": c.last_out_version,
                 }),
             );
         }
@@ -198,6 +252,7 @@ impl MsgStore {
                     "text": m.text,
                     "ts": m.ts,
                     "received_at": m.received_at,
+                    "version": m.version,
                     "authentic": m.authentic,
                     "verified": m.verified,
                     "source": m.source,
@@ -236,12 +291,23 @@ impl MsgStore {
         if let Some(pins) = obj.get("pins").and_then(Value::as_object) {
             for (name, v) in pins {
                 if let Some(addr) = v.get("address").and_then(Value::as_str) {
+                    let changed_to = v.get("changed_to").and_then(Value::as_str).map(str::to_owned);
+                    let changed = v
+                        .get("changed")
+                        .and_then(Value::as_bool)
+                        .unwrap_or_else(|| changed_to.is_some());
                     store.pins.insert(
                         name.clone(),
                         PinRecord {
                             address: addr.to_owned(),
+                            pq_hash: v.get("pq_hash").and_then(Value::as_str).map(str::to_owned),
                             pinned_at: v.get("pinned_at").and_then(Value::as_u64).unwrap_or(0),
-                            changed_to: v.get("changed_to").and_then(Value::as_str).map(str::to_owned),
+                            changed_to,
+                            changed_to_pq_hash: v
+                                .get("changed_to_pq_hash")
+                                .and_then(Value::as_str)
+                                .map(str::to_owned),
+                            changed,
                         },
                     );
                 }
@@ -258,6 +324,14 @@ impl MsgStore {
                         created_at: v.get("created_at").and_then(Value::as_u64).unwrap_or(0),
                         last_activity_ms: v.get("last_activity_ms").and_then(Value::as_u64).unwrap_or(0),
                         unread: usize::try_from(v.get("unread").and_then(Value::as_u64).unwrap_or(0)).unwrap_or(0),
+                        last_in_version: v
+                            .get("last_in_version")
+                            .and_then(Value::as_u64)
+                            .and_then(|n| u8::try_from(n).ok()),
+                        last_out_version: v
+                            .get("last_out_version")
+                            .and_then(Value::as_u64)
+                            .and_then(|n| u8::try_from(n).ok()),
                     },
                 );
             }
@@ -274,6 +348,11 @@ impl MsgStore {
                 };
                 let verified = v.get("verified").and_then(Value::as_bool).unwrap_or(false);
                 let authentic = v.get("authentic").and_then(Value::as_bool).unwrap_or(verified);
+                let version = v
+                    .get("version")
+                    .and_then(Value::as_u64)
+                    .and_then(|n| u8::try_from(n).ok())
+                    .unwrap_or(msg_crypto::MSG_VERSION);
                 store.messages.push(StoredMessage {
                     id: id.to_owned(),
                     conversation_id: conversation_id.to_owned(),
@@ -283,6 +362,7 @@ impl MsgStore {
                     text: text.to_owned(),
                     ts: v.get("ts").and_then(Value::as_u64).unwrap_or(0),
                     received_at: v.get("received_at").and_then(Value::as_u64).unwrap_or(0),
+                    version,
                     authentic,
                     verified,
                     source: v.get("source").and_then(Value::as_str).map(str::to_owned),
@@ -294,6 +374,16 @@ impl MsgStore {
                     payload_b64: v.get("payload_b64").and_then(Value::as_str).map(str::to_owned),
                     sent_dispatched_at: v.get("sent_dispatched_at").and_then(Value::as_u64),
                 });
+            }
+        }
+        // Backfill per-conversation last-direction versions when loading an older v1 store.
+        for m in store.messages.iter().rev() {
+            if let Some(convo) = store.conversations.get_mut(&m.conversation_id) {
+                if m.direction == "in" && m.verified && convo.last_in_version.is_none() {
+                    convo.last_in_version = Some(m.version);
+                } else if m.direction == "out" && convo.last_out_version.is_none() {
+                    convo.last_out_version = Some(m.version);
+                }
             }
         }
         if let Some(hashes) = obj.get("seen_hashes").and_then(Value::as_array) {
@@ -363,6 +453,8 @@ impl MsgStore {
             created_at: ts,
             last_activity_ms: ts,
             unread: 0,
+            last_in_version: None,
+            last_out_version: None,
         });
         if entry.peer_name.is_none() {
             entry.peer_name = peer_name.map(str::to_owned);
@@ -601,7 +693,7 @@ impl SharedState {
             return false;
         };
         let source = ev_str(data, 3, "source").unwrap_or_else(|| "live".to_owned());
-        let Some(opened) = msg_crypto::open_message(identity.secret(), &payload_bytes) else {
+        let Some(opened) = msg_crypto::open(&identity, &payload_bytes) else {
             return false;
         };
         if self.store.seen_eph_ids.iter().any(|e| e == &opened.id) {
@@ -649,6 +741,9 @@ impl SharedState {
             opened.ts.max(now),
         );
         convo.unread = convo.unread.saturating_add(1);
+        if verified {
+            convo.last_in_version = Some(opened.version);
+        }
 
         let msg_id = if !hash.is_empty() {
             format!("in-{hash}")
@@ -668,6 +763,7 @@ impl SharedState {
             text: opened.text,
             ts: opened.ts,
             received_at: now,
+            version: opened.version,
             authentic: opened.authentic,
             verified,
             source: Some(source),
@@ -1118,6 +1214,7 @@ impl Messenger {
         dir: &Path,
         main_name: Option<&str>,
         main_msg: Option<&str>,
+        main_pq_ok: bool,
         main_checking: bool,
     ) -> Result<Value, String> {
         let identity = self.ensure_identity(dir)?;
@@ -1129,7 +1226,9 @@ impl Messenger {
         let main_canon = main_msg
             .and_then(msg_crypto::parse_msg_address)
             .map(|b| registry::hex(&b));
-        let turned_on = main_name.is_some() && main_canon.as_deref() == Some(addr.as_str());
+        let turned_on = main_name.is_some()
+            && main_canon.as_deref() == Some(addr.as_str())
+            && (identity.mlkem_ek().is_none() || main_pq_ok);
         let unread_total: usize = st.store.conversations.values().map(|c| c.unread).sum();
         Ok(json!({
             "state": st.ui_network_state(presence),
@@ -1170,10 +1269,14 @@ impl Messenger {
     }
 
     /// Applies an on-chain lookup result for an unpinned incoming named peer: if its on-chain
-    /// `msg` address matches an authentic incoming message from that name, pins on first contact
-    /// and marks matching authentic messages verified.
+    /// `msg` address matches an authentic incoming message from that name, pins `(msg, sha256(ek))`
+    /// on first contact and marks matching authentic messages verified.
     pub fn apply_peer_lookup(&self, name: &str, lookup: &NameLookup) {
-        let NameLookup::Address(chain_addr) = lookup else {
+        let NameLookup::Address {
+            address: chain_addr,
+            pq_ek,
+        } = lookup
+        else {
             return;
         };
         let mut st = self.lock_state();
@@ -1194,13 +1297,14 @@ impl Messenger {
             name.to_owned(),
             PinRecord {
                 address: chain_addr.clone(),
+                pq_hash: pq_ek.as_ref().map(msg_crypto::ek_sha256_hex),
                 pinned_at: now_ms(),
                 changed_to: None,
+                changed_to_pq_hash: None,
+                changed: false,
             },
         );
-        if let Some(convo) = st.store.conversations.get_mut(&convo_id) {
-            convo.peer_address = Some(chain_addr.clone());
-        }
+        let mut last_verified_in_ver: Option<u8> = None;
         for m in &mut st.store.messages {
             if m.conversation_id == convo_id
                 && m.direction == "in"
@@ -1208,6 +1312,13 @@ impl Messenger {
                 && m.from_key == *chain_addr
             {
                 m.verified = true;
+                last_verified_in_ver = Some(m.version);
+            }
+        }
+        if let Some(convo) = st.store.conversations.get_mut(&convo_id) {
+            convo.peer_address = Some(chain_addr.clone());
+            if let Some(ver) = last_verified_in_ver {
+                convo.last_in_version = Some(ver);
             }
         }
         st.save_store();
@@ -1320,28 +1431,32 @@ impl Messenger {
                 }))
             }
             Target::Name(name) => {
-                let chain_addr = match resolve(&name)? {
+                let (chain_addr, pq_ek) = match resolve(&name)? {
                     NameLookup::NotRegistered => return Err(format!("{name} isn't registered")),
                     NameLookup::NoMsgEntry => return Err(format!("{name} hasn't turned on messages")),
-                    NameLookup::Address(addr) => addr,
+                    NameLookup::Address { address, pq_ek } => (address, pq_ek),
                 };
+                let chain_pq_hash = pq_ek.as_ref().map(msg_crypto::ek_sha256_hex);
                 let cid = format!("d:{name}");
                 let mut st = self.lock_state();
                 let mut address_changed = false;
                 if let Some(pin) = st.store.pins.get_mut(&name) {
-                    if pin.address != chain_addr {
-                        pin.changed_to = Some(chain_addr.clone());
+                    if !pin.matches(&chain_addr, chain_pq_hash.as_deref()) {
+                        pin.mark_changed(chain_addr.clone(), chain_pq_hash);
                         address_changed = true;
                     } else {
-                        pin.changed_to = None;
+                        pin.clear_changed();
                     }
                 } else {
                     st.store.pins.insert(
                         name.clone(),
                         PinRecord {
                             address: chain_addr.clone(),
+                            pq_hash: chain_pq_hash,
                             pinned_at: now,
                             changed_to: None,
+                            changed_to_pq_hash: None,
+                            changed: false,
                         },
                     );
                 }
@@ -1361,8 +1476,9 @@ impl Messenger {
         }
     }
 
-    /// Seals and queues a Names Messages v1 message to `to` (LNS name or messaging address).
-    /// Enforces pinning: stops sending if a pinned name's on-chain `msg` address changed.
+    /// Seals and queues a Names Messages message (v2 when the recipient publishes a valid v2 key,
+    /// else v1) to `to` (LNS name or messaging address).
+    /// Enforces pinning on `(msg, sha256(ek))`: stops sending if either changed.
     pub fn send(
         &self,
         dir: &Path,
@@ -1383,18 +1499,19 @@ impl Messenger {
 
         let target = parse_target(to)?;
         let now = now_ms();
-        let (convo_id, peer_name, target_addr_hex) = match target {
-            Target::Address(addr) => (format!("k:{addr}"), None, addr),
+        let (convo_id, peer_name, target_addr_hex, target_pq_ek) = match target {
+            Target::Address(addr) => (format!("k:{addr}"), None, addr, None),
             Target::Name(name) => {
-                let chain_addr = match resolve(&name)? {
+                let (chain_addr, pq_ek) = match resolve(&name)? {
                     NameLookup::NotRegistered => return Err(format!("{name} isn't registered")),
                     NameLookup::NoMsgEntry => return Err(format!("{name} hasn't turned on messages")),
-                    NameLookup::Address(addr) => addr,
+                    NameLookup::Address { address, pq_ek } => (address, pq_ek),
                 };
+                let chain_pq_hash = pq_ek.as_ref().map(msg_crypto::ek_sha256_hex);
                 let mut st = self.lock_state();
                 if let Some(pin) = st.store.pins.get_mut(&name) {
-                    if pin.address != chain_addr {
-                        pin.changed_to = Some(chain_addr.clone());
+                    if !pin.matches(&chain_addr, chain_pq_hash.as_deref()) {
+                        pin.mark_changed(chain_addr.clone(), chain_pq_hash);
                         let cid = format!("d:{name}");
                         let pinned = pin.address.clone();
                         st.store.ensure_conversation(&cid, Some(&name), Some(&pinned), now);
@@ -1403,18 +1520,21 @@ impl Messenger {
                             "{name}'s messaging address changed. Accept the new address before sending."
                         ));
                     }
-                    pin.changed_to = None;
+                    pin.clear_changed();
                 } else {
                     st.store.pins.insert(
                         name.clone(),
                         PinRecord {
                             address: chain_addr.clone(),
+                            pq_hash: chain_pq_hash,
                             pinned_at: now,
                             changed_to: None,
+                            changed_to_pq_hash: None,
+                            changed: false,
                         },
                     );
                 }
-                (format!("d:{name}"), Some(name), chain_addr)
+                (format!("d:{name}"), Some(name), chain_addr, pq_ek)
             }
         };
 
@@ -1425,14 +1545,25 @@ impl Messenger {
             .map(str::to_owned)
             .unwrap_or_else(|| msg_crypto::nameless_from(identity.public()));
 
-        let wire = msg_crypto::seal_padded(&to_bytes, &from_field, identity.secret(), text, now)?;
+        let (wire, wire_version) = if let Some(ek) = target_pq_ek {
+            (
+                msg_crypto::seal_v2_padded(&to_bytes, &ek, &from_field, identity.secret(), text, now)?,
+                msg_crypto::MSG_VERSION_V2,
+            )
+        } else {
+            (
+                msg_crypto::seal_padded(&to_bytes, &from_field, identity.secret(), text, now)?,
+                msg_crypto::MSG_VERSION,
+            )
+        };
         let to_topic = msg_crypto::inbox_topic(&to_bytes);
         let payload_b64 = BASE64.encode(&wire);
 
         let stored = {
             let mut st = self.lock_state();
-            st.store
+            let convo = st.store
                 .ensure_conversation(&convo_id, peer_name.as_deref(), Some(&target_addr_hex), now);
+            convo.last_out_version = Some(wire_version);
             let msg_id = st.store.next_id();
             let msg = StoredMessage {
                 id: msg_id,
@@ -1443,6 +1574,7 @@ impl Messenger {
                 text: text.to_owned(),
                 ts: now,
                 received_at: now,
+                version: wire_version,
                 authentic: true,
                 verified: true,
                 source: None,
@@ -1495,7 +1627,7 @@ impl Messenger {
                 .map(|m| m.conversation_id.clone())
                 .ok_or_else(|| "Message not found.".to_owned())?;
             if let Some(name) = target_cid.strip_prefix("d:") {
-                if st.store.pins.get(name).is_some_and(|p| p.changed_to.is_some()) {
+                if st.store.pins.get(name).is_some_and(|p| p.changed) {
                     return Err(format!(
                         "{name}'s messaging address changed. Accept the new address before sending."
                     ));
@@ -1533,8 +1665,8 @@ impl Messenger {
         Ok(json!({ "conversation_id": convo_id, "message": latest }))
     }
 
-    /// Accepts a pinned LNS name's changed messaging address, updating the pin and allowing
-    /// sending to resume.
+    /// Accepts a pinned LNS name's changed messaging address (or post-quantum key), updating the
+    /// pin and allowing sending to resume.
     pub fn accept_address(
         &self,
         dir: &Path,
@@ -1543,27 +1675,36 @@ impl Messenger {
     ) -> Result<Value, String> {
         let _ = self.ensure_identity(dir)?;
         let name = registry::parse_name(name)?;
-        let resolved_addr = match resolve(&name) {
-            Ok(NameLookup::Address(addr)) => Some(addr),
+        let resolved = match resolve(&name) {
+            Ok(NameLookup::Address { address, pq_ek }) => {
+                Some((address, pq_ek.as_ref().map(msg_crypto::ek_sha256_hex)))
+            }
             Ok(NameLookup::NotRegistered) => return Err(format!("{name} isn't registered")),
             Ok(NameLookup::NoMsgEntry) => return Err(format!("{name} hasn't turned on messages")),
             Err(why) => {
-                // If the chain is briefly unreachable but we already recorded `changed_to`, accept it.
+                // If the chain is briefly unreachable but we already recorded a change, accept it.
                 let st = self.lock_state();
-                match st.store.pins.get(&name).and_then(|p| p.changed_to.clone()) {
-                    Some(addr) => Some(addr),
+                match st.store.pins.get(&name).filter(|p| p.changed) {
+                    Some(pin) => Some((
+                        pin.changed_to.clone().unwrap_or_else(|| pin.address.clone()),
+                        pin.changed_to_pq_hash.clone(),
+                    )),
                     None => return Err(why),
                 }
             }
         };
-        let new_addr = resolved_addr.ok_or_else(|| format!("{name} hasn't turned on messages"))?;
+        let (new_addr, new_pq_hash) =
+            resolved.ok_or_else(|| format!("{name} hasn't turned on messages"))?;
         let mut st = self.lock_state();
         st.store.pins.insert(
             name.clone(),
             PinRecord {
                 address: new_addr.clone(),
+                pq_hash: new_pq_hash,
                 pinned_at: now_ms(),
                 changed_to: None,
+                changed_to_pq_hash: None,
+                changed: false,
             },
         );
         let cid = format!("d:{name}");
@@ -1589,7 +1730,8 @@ fn conversation_json(
     unverified_count: usize,
 ) -> Value {
     let pin = c.peer_name.as_deref().and_then(|n| pins.get(n));
-    let changed_to = pin.and_then(|p| p.changed_to.clone());
+    let address_changed = pin.is_some_and(|p| p.changed);
+    let changed_to = pin.filter(|p| p.changed).and_then(|p| p.changed_to.clone());
     let addr = pin
         .map(|p| p.address.as_str())
         .or(c.peer_address.as_deref())
@@ -1603,10 +1745,11 @@ fn conversation_json(
         "last_activity_ms": c.last_activity_ms,
         "unread": c.unread,
         "message_count": message_count,
-        "address_changed": changed_to.is_some(),
+        "address_changed": address_changed,
         "changed_to": changed_to,
         "changed_to_short": changed_to.as_deref().map(msg_crypto::short_fp),
         "unverified_count": unverified_count,
+        "pq": c.is_pq(),
     })
 }
 
@@ -1619,6 +1762,7 @@ fn message_json(m: &StoredMessage) -> Value {
         "from_key": m.from_key,
         "text": m.text,
         "ts": m.ts,
+        "version": m.version,
         "verified": m.verified,
         "state": m.state,
         "error": m.error,
@@ -1778,11 +1922,11 @@ fn decode_delivery_payload(val: &Value) -> Option<Vec<u8>> {
     }
     if let Some(s) = val.as_str() {
         if let Ok(b) = BASE64.decode(s.trim()) {
-            if b.first() == Some(&msg_crypto::MSG_VERSION) {
+            if matches!(b.first(), Some(&msg_crypto::MSG_VERSION | &msg_crypto::MSG_VERSION_V2)) {
                 return Some(b);
             }
         }
-        if s.len() >= 146 && s.len() % 2 == 0 && s.starts_with("01") {
+        if s.len() >= 146 && s.len() % 2 == 0 && (s.starts_with("01") || s.starts_with("02")) {
             if let Ok(b) = registry::unhex(s) {
                 return Some(b);
             }
@@ -1952,26 +2096,26 @@ mod tests {
         test_stand_in::reset(true);
         let m1 = Messenger::new();
         for _ in 0..4 {
-            let _ = m1.status(&dir, Some("bob"), None, false).unwrap();
+            let _ = m1.status(&dir, Some("bob"), None, false, false).unwrap();
         }
         let calls1 = test_stand_in::with(|d| d.calls.clone());
         assert!(!calls1.contains(&"createNode".to_owned()), "must reuse existing node: {calls1:?}");
         assert!(!calls1.contains(&"start".to_owned()), "must not restart existing node: {calls1:?}");
         assert!(calls1.contains(&"subscribe".to_owned()));
-        let st1 = m1.status(&dir, Some("bob"), None, false).unwrap();
+        let st1 = m1.status(&dir, Some("bob"), None, false, false).unwrap();
         assert_eq!(st1["state"], "online");
 
         // 2. Delivery node not created yet -> createNode, start, subscribe.
         test_stand_in::reset(false);
         let m2 = Messenger::new();
         for _ in 0..6 {
-            let _ = m2.status(&dir, Some("bob"), None, false).unwrap();
+            let _ = m2.status(&dir, Some("bob"), None, false, false).unwrap();
         }
         let calls2 = test_stand_in::with(|d| d.calls.clone());
         assert!(calls2.contains(&"createNode".to_owned()));
         assert!(calls2.contains(&"start".to_owned()));
         assert!(calls2.contains(&"subscribe".to_owned()));
-        let st2 = m2.status(&dir, Some("bob"), None, false).unwrap();
+        let st2 = m2.status(&dir, Some("bob"), None, false, false).unwrap();
         assert_eq!(st2["state"], "online");
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -1987,14 +2131,14 @@ mod tests {
         let m = Messenger::new();
         // Bring transport to Ready.
         for _ in 0..4 {
-            let _ = m.status(&dir, Some("bob"), None, false).unwrap();
+            let _ = m.status(&dir, Some("bob"), None, false, false).unwrap();
         }
         let bob_id = m.ensure_identity(&dir).unwrap();
 
         // First send pins alice -> alice1.
         let sent = m
             .send(&dir, "alice", "hello", Some("bob"), |_| {
-                Ok(NameLookup::Address(alice1.public_hex()))
+                Ok(NameLookup::v1(alice1.public_hex()))
             })
             .unwrap();
         assert_eq!(sent["conversation_id"], "d:alice");
@@ -2015,24 +2159,25 @@ mod tests {
         assert_eq!(msgs[1]["verified"], true);
         assert_eq!(msgs[2]["text"], "impostor");
         assert_eq!(msgs[2]["verified"], false);
+        assert_eq!(thread["conversation"]["pq"], false);
 
         // Chain `msg` for alice changes to alice2 -> sending is blocked!
         let err = m
             .send(&dir, "alice", "blocked", Some("bob"), |_| {
-                Ok(NameLookup::Address(alice2.public_hex()))
+                Ok(NameLookup::v1(alice2.public_hex()))
             })
             .unwrap_err();
         assert!(err.contains("address changed"), "{err}");
 
         // Accept new address -> sending resumes.
         let accepted = m
-            .accept_address(&dir, "alice", |_| Ok(NameLookup::Address(alice2.public_hex())))
+            .accept_address(&dir, "alice", |_| Ok(NameLookup::v1(alice2.public_hex())))
             .unwrap();
         assert_eq!(accepted["address"], alice2.public_hex());
 
         let resumed = m
             .send(&dir, "alice", "after accept", Some("bob"), |_| {
-                Ok(NameLookup::Address(alice2.public_hex()))
+                Ok(NameLookup::v1(alice2.public_hex()))
             })
             .unwrap();
         assert_eq!(resumed["message"]["state"], "sent");
@@ -2053,7 +2198,7 @@ mod tests {
         test_stand_in::reset(true);
         let m = Messenger::new();
         for _ in 0..4 {
-            let _ = m.status(&dir, None, None, false).unwrap();
+            let _ = m.status(&dir, None, None, false, false).unwrap();
         }
 
         // Plain answers for unregistered name and name without `msg` entry.
@@ -2079,6 +2224,96 @@ mod tests {
         test_stand_in::with(|d| d.send_error = None);
         let retried = m.retry(&dir, &msg_id).unwrap();
         assert_eq!(retried["message"]["state"], "sent");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn v2_send_receive_pq_flag_and_pq_hash_pinning() {
+        let dir = temp_dir("v2-pq");
+        test_stand_in::reset(true);
+
+        let alice = msg_crypto::new_identity().unwrap();
+        let alice_ek = *alice.mlkem_ek().unwrap();
+        let other = msg_crypto::new_identity().unwrap();
+        let other_ek = *other.mlkem_ek().unwrap();
+
+        let m = Messenger::new();
+        for _ in 0..4 {
+            let _ = m.status(&dir, Some("bob"), None, false, false).unwrap();
+        }
+        let bob_id = m.ensure_identity(&dir).unwrap();
+        let bob_ek = *bob_id.mlkem_ek().unwrap();
+
+        // 1. Send to alice who has a valid v2 key -> wire is v2 (0x02) and opens with alice's identity.
+        let sent = m
+            .send(&dir, "alice", "pq hello", Some("bob"), |_| {
+                Ok(NameLookup::v2(alice.public_hex(), alice_ek))
+            })
+            .unwrap();
+        assert_eq!(sent["message"]["state"], "sent");
+        assert_eq!(sent["message"]["version"], 2);
+        let sent_wire = test_stand_in::with(|d| d.sent.last().unwrap().1.clone());
+        assert_eq!(sent_wire[0], msg_crypto::MSG_VERSION_V2);
+        let opened_by_alice = msg_crypto::open(&alice, &sent_wire).expect("alice opens v2");
+        assert_eq!(opened_by_alice.version, msg_crypto::MSG_VERSION_V2);
+        assert_eq!(opened_by_alice.text, "pq hello");
+        assert!(opened_by_alice.authentic);
+
+        // One-way v2 only -> pq flag is false until a v2 message arrives from alice too.
+        assert_eq!(m.read(&dir, "d:alice").unwrap()["conversation"]["pq"], false);
+        assert_eq!(m.conversations(&dir).unwrap()[0]["pq"], false);
+
+        // 2. Receive v2 from alice -> last message each way was v2 -> pq is true!
+        let v2_in = msg_crypto::seal_v2_padded(bob_id.public(), &bob_ek, "alice", alice.secret(), "pq reply", 1_794_489_600_000).unwrap();
+        test_stand_in::emit("messageReceived", json!(["h-v2-1", bob_id.topic(), logos_rust_sdk::bytes::encode(&v2_in), "live", 20]));
+        assert_eq!(m.read(&dir, "d:alice").unwrap()["conversation"]["pq"], true);
+        assert_eq!(m.conversations(&dir).unwrap()[0]["pq"], true);
+
+        // Persistence across reload preserves pq == true.
+        let m_reloaded = Messenger::new();
+        assert_eq!(m_reloaded.read(&dir, "d:alice").unwrap()["conversation"]["pq"], true);
+
+        // 3. Receive v1 from alice -> last incoming is v1 -> pq drops to false.
+        let v1_in = msg_crypto::seal_padded(bob_id.public(), "alice", alice.secret(), "v1 reply", 1_794_489_601_000).unwrap();
+        test_stand_in::emit("messageReceived", json!(["h-v1-1", bob_id.topic(), logos_rust_sdk::bytes::encode(&v1_in), "live", 21]));
+        assert_eq!(m.read(&dir, "d:alice").unwrap()["conversation"]["pq"], false);
+
+        // 4. Alice keeps the same `msg` X25519 address but rotates `msg.pq.*` -> address changed!
+        let err = m
+            .send(&dir, "alice", "blocked on pq change", Some("bob"), |_| {
+                Ok(NameLookup::v2(alice.public_hex(), other_ek))
+            })
+            .unwrap_err();
+        assert!(err.contains("address changed"), "{err}");
+        assert_eq!(m.read(&dir, "d:alice").unwrap()["conversation"]["address_changed"], true);
+
+        // Accept the new pin -> sending resumes with new ek.
+        m.accept_address(&dir, "alice", |_| Ok(NameLookup::v2(alice.public_hex(), other_ek)))
+            .unwrap();
+        assert_eq!(m.read(&dir, "d:alice").unwrap()["conversation"]["address_changed"], false);
+        let resumed = m
+            .send(&dir, "alice", "after pq accept", Some("bob"), |_| {
+                Ok(NameLookup::v2(alice.public_hex(), other_ek))
+            })
+            .unwrap();
+        assert_eq!(resumed["message"]["state"], "sent");
+
+        // 5. Alice drops `msg.pq.*` (downgrade to v1) with same `msg` address -> address changed!
+        let downgrade_err = m
+            .send(&dir, "alice", "blocked on downgrade", Some("bob"), |_| {
+                Ok(NameLookup::v1(alice.public_hex()))
+            })
+            .unwrap_err();
+        assert!(downgrade_err.contains("address changed"), "{downgrade_err}");
+
+        // 6. Nameless address without a name always sends v1 (0x01).
+        let raw_sent = m
+            .send(&dir, &format!("msg:{}", other.public_hex()), "v1 only", Some("bob"), |_| unreachable!())
+            .unwrap();
+        assert_eq!(raw_sent["message"]["version"], 1);
+        let raw_wire = test_stand_in::with(|d| d.sent.last().unwrap().1.clone());
+        assert_eq!(raw_wire[0], msg_crypto::MSG_VERSION);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -5486,12 +5486,13 @@ export function msgStateInfo(msg) {
     return { mark: "Not verified", label: "Not verified", failed: false, waiting: false, unverified: true, reason: "" }
 }
 
-/// Warning banner text when a pinned contact's on-chain `msg` address changed.
+/// Warning banner text when a pinned contact's on-chain `msg` address or post-quantum key changed.
 export function msgAddressChangedText(convo) {
     if (!convo || !convo.address_changed)
         return ""
-    var peer = clean(convo.peer_name || "This contact")
-    var next = msgShortAddress(convo.changed_to || "")
+    var peer = clean(convo.peer_name || convo.name || "This contact")
+    var cur = convo.peer_address || convo.address || ""
+    var next = convo.changed_to && convo.changed_to !== cur ? msgShortAddress(convo.changed_to) : ""
     return peer + "'s messaging address changed" + (next ? " to " + next : "") + ". Sending is paused until you accept the new address."
 }
 

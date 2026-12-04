@@ -10684,7 +10684,7 @@ impl NamesModule for Names {
         reply((|| Ok(Value::from(self.registry()?.market_listings()?)))())
     }
 
-    // ── Names Messages v1 (over delivery_module) ──
+    // ── Names Messages v1 & v2 (over delivery_module) ──
 
     fn msg_status(&mut self) -> String {
         if let Err(refused) = only_the_names_app() {
@@ -10692,9 +10692,11 @@ impl NamesModule for Names {
         }
         reply((|| {
             let dir = self.msg_dir()?;
+            let identity = self.msg.ensure_identity(&dir)?;
             self.invalidate_done_turn_on();
             let main_name = self.main_name.clone();
             let mut main_msg: Option<String> = None;
+            let mut main_pq_ok = false;
             let mut main_checking = false;
             if let Some(ref main) = main_name {
                 if let Ok(reg) = self.registry() {
@@ -10705,23 +10707,25 @@ impl NamesModule for Names {
                     let snap = self.served.read(&key, READ_FRESH, lane, move || {
                         let reg = Registry::new(&sequencer, program);
                         let derived = derived_kept(&main_owned);
-                        match resolve_msg_entry(&reg, &main_owned, &derived)? {
-                            msg::NameLookup::NotRegistered => Ok(json!({ "state": "missing" })),
-                            msg::NameLookup::NoMsgEntry => Ok(json!({ "state": "none" })),
-                            msg::NameLookup::Address(addr) => Ok(json!({ "state": "addr", "address": addr })),
-                        }
+                        resolve_msg_entry_json(&reg, &main_owned, &derived)
                     });
                     if let Some(val) = &snap.value {
                         if val["state"] == "addr" {
                             main_msg = val["address"].as_str().map(str::to_owned);
+                            main_pq_ok = cached_pq_pieces_match(val, &identity);
                         }
                     } else if snap.updating {
                         main_checking = true;
                     }
                 }
             }
-            self.msg
-                .status(&dir, main_name.as_deref(), main_msg.as_deref(), main_checking)
+            self.msg.status(
+                &dir,
+                main_name.as_deref(),
+                main_msg.as_deref(),
+                main_pq_ok,
+                main_checking,
+            )
         })())
     }
 
@@ -10753,11 +10757,11 @@ impl NamesModule for Names {
             .ok()
             .map(|reg| Self::msg_entry_key(&reg.sequencer, &reg.program, &target));
 
-        // If this name already publishes our messaging address on chain, leave it alone.
+        // Already on only when all five entries (`msg` and `msg.pq.1..4`) match this device.
         if let Ok(reg) = self.registry() {
             let derived = derived_kept(&target);
-            if let Ok(msg::NameLookup::Address(existing)) = resolve_msg_entry(&reg, &target, &derived) {
-                if existing == our_addr {
+            if let Ok(Some(texts)) = resolve_msg_texts(&reg, &target, &derived) {
+                if msg_crypto::profile_has_all_msg_entries(&texts, &identity) {
                     if let Some(ref key) = entry_key {
                         self.served.forget(key);
                     }
@@ -10771,13 +10775,14 @@ impl NamesModule for Names {
             }
         }
 
-        let command = match cli::set_text_args(&target, "msg", &our_addr) {
-            Ok(cmd) => cmd,
+        let entries = msg_turn_on_entries(&identity);
+        let command = match cli::profile_args(&target, &entries, false) {
+            Ok(built) => built.args,
             Err(why) => return reply(Err(why)),
         };
         let mut start = Start::new(&self.home_sequencer());
         let extra_addr = our_addr.clone();
-        let out = self.cli_job_by(&target, "set_text", &mut start, |_, _, _| {
+        let out = self.cli_job_by(&target, "profile", &mut start, |_, _, _| {
             Ok((
                 command,
                 None,
@@ -10888,36 +10893,102 @@ impl NamesModule for Names {
     }
 }
 
-/// Resolves an LNS name's `msg` text entry on chain (following at most one forward, ignoring
-/// expired names past grace).
-fn resolve_msg_entry(registry: &Registry, name: &str, derived: &Derived) -> Result<msg::NameLookup, String> {
+/// Builds the profile text entries written by `msg_turn_on`: `msg` plus the four `msg.pq.1..4`
+/// pieces when this device's identity has a seed (v2).
+fn msg_turn_on_entries(identity: &msg_crypto::Identity) -> Vec<(String, String)> {
+    let mut entries = vec![(msg_crypto::MSG_TEXT_KEY.to_owned(), identity.public_hex())];
+    if let Some(pq_entries) = identity.pq_text_entries() {
+        for (k, v) in pq_entries {
+            entries.push((k.to_owned(), v));
+        }
+    }
+    entries
+}
+
+fn cached_pq_pieces_match(val: &Value, identity: &msg_crypto::Identity) -> bool {
+    let Some(expected) = identity.pq_text_entries() else {
+        return true;
+    };
+    let Some(pieces) = val["pq_pieces"].as_array() else {
+        return false;
+    };
+    pieces.len() == expected.len()
+        && pieces
+            .iter()
+            .zip(expected.iter())
+            .all(|(got, (_, want))| got.as_str() == Some(want.as_str()))
+}
+
+/// Resolves an LNS name's profile texts on chain (following at most one forward, ignoring
+/// expired names past grace). Returns `Ok(None)` if not registered or gone.
+fn resolve_msg_texts(
+    registry: &Registry,
+    name: &str,
+    derived: &Derived,
+) -> Result<Option<Vec<(String, String)>>, String> {
     let now = registry::local_now();
     let Some(resolved) = registry.resolve(name, derived)? else {
-        return Ok(msg::NameLookup::NotRegistered);
+        return Ok(None);
     };
     if resolved.gone(now) {
-        return Ok(msg::NameLookup::NotRegistered);
+        return Ok(None);
     }
     let resolved = match resolved.forward_target() {
         Some(target) => {
             let target_derived = derived_kept(&target);
             match registry.resolve(&target, &target_derived)? {
                 Some(fwd) if !fwd.gone(now) => fwd,
-                _ => return Ok(msg::NameLookup::NotRegistered),
+                _ => return Ok(None),
             }
         }
         None => resolved,
     };
-    let addr = resolved
-        .profile
-        .texts
+    Ok(Some(resolved.profile.texts))
+}
+
+/// Resolves an LNS name's `msg` (and optional `msg.pq.1..4`) text entries on chain
+/// (following at most one forward, ignoring expired names past grace).
+fn resolve_msg_entry(registry: &Registry, name: &str, derived: &Derived) -> Result<msg::NameLookup, String> {
+    let Some(texts) = resolve_msg_texts(registry, name, derived)? else {
+        return Ok(msg::NameLookup::NotRegistered);
+    };
+    let addr = texts
         .iter()
-        .find(|(k, _)| k == "msg")
+        .find(|(k, _)| k == msg_crypto::MSG_TEXT_KEY)
         .and_then(|(_, v)| msg_crypto::parse_msg_address(v))
         .map(|b| registry::hex(&b));
     Ok(match addr {
-        Some(hex) => msg::NameLookup::Address(hex),
+        Some(address) => {
+            let pq_ek = msg_crypto::parse_pq_key_from_texts(&texts);
+            msg::NameLookup::Address { address, pq_ek }
+        }
         None => msg::NameLookup::NoMsgEntry,
+    })
+}
+
+/// Cached JSON representation of a name's `msg` + `msg.pq.1..4` resolution for `served`.
+fn resolve_msg_entry_json(registry: &Registry, name: &str, derived: &Derived) -> Result<Value, String> {
+    let Some(texts) = resolve_msg_texts(registry, name, derived)? else {
+        return Ok(json!({ "state": "missing" }));
+    };
+    let addr = texts
+        .iter()
+        .find(|(k, _)| k == msg_crypto::MSG_TEXT_KEY)
+        .and_then(|(_, v)| msg_crypto::parse_msg_address(v))
+        .map(|b| registry::hex(&b));
+    Ok(match addr {
+        Some(address) => {
+            let pq_ek = msg_crypto::parse_pq_key_from_texts(&texts)
+                .map(|ek| msg_crypto::encode_pq_ek(&ek));
+            let pq_pieces = msg_crypto::raw_pq_pieces_from_texts(&texts);
+            json!({
+                "state": "addr",
+                "address": address,
+                "pq_ek": pq_ek,
+                "pq_pieces": pq_pieces,
+            })
+        }
+        None => json!({ "state": "none" }),
     })
 }
 
@@ -10959,17 +11030,19 @@ impl Names {
             let snap = self.served.read(&key, READ_FRESH, lane, move || {
                 let reg = Registry::new(&seq, program);
                 let derived = derived_kept(&peer_name);
-                match resolve_msg_entry(&reg, &peer_name, &derived)? {
-                    msg::NameLookup::NotRegistered => Ok(json!({ "state": "missing" })),
-                    msg::NameLookup::NoMsgEntry => Ok(json!({ "state": "none" })),
-                    msg::NameLookup::Address(addr) => Ok(json!({ "state": "addr", "address": addr })),
-                }
+                resolve_msg_entry_json(&reg, &peer_name, &derived)
             });
             if let Some(val) = &snap.value {
                 if val["state"] == "addr" {
                     if let Some(addr) = val["address"].as_str() {
-                        self.msg
-                            .apply_peer_lookup(&peer, &msg::NameLookup::Address(addr.to_owned()));
+                        let pq_ek = val["pq_ek"].as_str().and_then(msg_crypto::decode_pq_ek_b64url);
+                        self.msg.apply_peer_lookup(
+                            &peer,
+                            &msg::NameLookup::Address {
+                                address: addr.to_owned(),
+                                pq_ek,
+                            },
+                        );
                     }
                 }
             }
@@ -23769,5 +23842,44 @@ mod tests {
         assert_eq!(marked["success"], true, "{marked}");
 
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn msg_turn_on_builds_single_profile_command_for_all_five_entries() {
+        let id = msg_crypto::identity_from_seed([0x77u8; 32]).unwrap();
+        let entries = msg_turn_on_entries(&id);
+        assert_eq!(entries.len(), 5);
+        assert_eq!(entries[0].0, "msg");
+        assert_eq!(entries[0].1, id.public_hex());
+        for (i, key) in msg_crypto::PQ_TEXT_KEYS.iter().enumerate() {
+            assert_eq!(entries[i + 1].0, *key);
+            assert_eq!(entries[i + 1].1.len(), msg_crypto::PQ_PIECE_LENS[i]);
+        }
+
+        let built = cli::profile_args("alice", &entries, false).expect("valid profile args");
+        assert!(built.skipped.is_empty());
+        assert_eq!(built.args[0], "profile");
+        assert_eq!(built.args[1], format!("--set=msg={}", id.public_hex()));
+        for i in 0..4 {
+            assert_eq!(
+                built.args[2 + i],
+                format!("--set={}={}", entries[i + 1].0, entries[i + 1].1)
+            );
+        }
+        assert_eq!(&built.args[6..], ["--", "alice"]);
+
+        // "Already on" holds only when all five entries match.
+        assert!(msg_crypto::profile_has_all_msg_entries(&entries, &id));
+        for drop_idx in 0..5 {
+            let mut partial = entries.clone();
+            partial.remove(drop_idx);
+            assert!(
+                !msg_crypto::profile_has_all_msg_entries(&partial, &id),
+                "dropping entry {drop_idx} must not count as already on"
+            );
+        }
+        let mut wrong_pq = entries.clone();
+        wrong_pq[4].1 = "A".repeat(394);
+        assert!(!msg_crypto::profile_has_all_msg_entries(&wrong_pq, &id));
     }
 }

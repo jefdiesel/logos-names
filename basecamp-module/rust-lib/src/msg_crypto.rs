@@ -1,20 +1,28 @@
-//! Names Messages v1 cryptography: byte-for-byte compatible with the Android Names Wallet
+//! Names Messages v1 & v2 cryptography: byte-for-byte compatible with the Android Names Wallet
 //! (`msg-crypto.js`, `identity.js`, `chat-core.js`).
 //!
-//! Wire format (one Logos Delivery message):
+//! Wire format v1 (one Logos Delivery message):
 //!   `0x01 || ephemeral_x25519_pub (32) || nonce (24) || XChaCha20-Poly1305(plaintext)`
 //! - Encryption key: `HKDF-SHA256(ikm = X25519(eph_secret, to_pub), salt = eph_pub || to_pub, info = "names/msg/v1")` (32 B)
 //! - Associated data: `0x01 || eph_pub` (33 B)
 //! - Sender proof `auth` (64 lowercase hex):
 //!     `HMAC-SHA256(HKDF-SHA256(ikm = X25519(from_secret, to_pub), salt = "", info = "names/msg/v1/auth"),`
-//!     `            header (57) || utf8(from) || 0x00 || from_key (32) || utf8(ts) || 0x00 || utf8(text))`
+//!     `            header || utf8(from) || 0x00 || from_key (32) || utf8(ts) || 0x00 || utf8(text))`
+//!
+//! Wire format v2 (post-quantum hybrid X25519 + ML-KEM-768):
+//!   `0x02 || ephemeral_x25519_pub (32) || kem_ct (1,088) || nonce (24) || XChaCha20-Poly1305(plaintext)`
+//! - Encryption key: `HKDF-SHA256(ikm = ss_x || ss_k, salt = eph_pub || to_pub || SHA-256(to_ek), info = "names/msg/v2")` (32 B)
+//! - Associated data: `0x02 || eph_pub || kem_ct` (1,121 B)
 //! - Plaintext JSON: `{"v":1,"from":"...","fromKey":"<64 hex>","text":"...","ts":<ms>,"auth":"<64 hex>","p":"..."}`
-//!   padded to 512 / 2,048 / 8,192 / 15,872 bytes (wire sizes 585 / 2,121 / 8,265 / 15,945 bytes).
+//!   padded to 512 / 2,048 / 8,192 / 15,872 bytes (v1 wire: +73 B; v2 wire: +1,161 B).
 //! - Inbox content topic: `/names/1/msg-<first 16 hex of SHA-256(messaging address bytes)>/proto`
 //! - Local store encryption: XChaCha20-Poly1305 under `HKDF-SHA256(secret, "", "logos-node/chat/v1/store")`
 //!   with AD `"logos-node/chat/v1/<kind>"`.
 
-use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+use base64::{
+    engine::general_purpose::{STANDARD as BASE64, URL_SAFE_NO_PAD},
+    Engine as _,
+};
 use chacha20poly1305::{
     aead::{Aead, KeyInit, Payload},
     XChaCha20Poly1305, XNonce,
@@ -22,6 +30,9 @@ use chacha20poly1305::{
 use ed25519_dalek::SigningKey;
 use hkdf::Hkdf;
 use hmac::{Hmac, Mac};
+use ml_kem::{
+    kem::Decapsulate, Ciphertext, Encoded, EncapsulateDeterministic, EncodedSizeUser, KemCore, MlKem768, B32,
+};
 use serde_json::Value;
 use sha2::{Digest, Sha256, Sha512};
 use x25519_dalek::{PublicKey, StaticSecret};
@@ -29,27 +40,45 @@ use x25519_dalek::{PublicKey, StaticSecret};
 use crate::registry;
 
 pub const MSG_VERSION: u8 = 1;
+pub const MSG_VERSION_V2: u8 = 2;
 pub const MSG_TEXT_KEY: &str = "msg";
+pub const PQ_TEXT_KEYS: [&str; 4] = ["msg.pq.1", "msg.pq.2", "msg.pq.3", "msg.pq.4"];
+pub const PQ_PIECE_LENS: [usize; 4] = [395, 395, 395, 394];
+pub const MLKEM_EK_LEN: usize = 1184;
+pub const MLKEM_CT_LEN: usize = 1088;
 pub const MAX_TEXT: usize = 2000;
 pub const MAX_PAYLOAD: usize = 16_384;
+pub const MAX_PAYLOAD_V2: usize = MAX_PAYLOAD + MLKEM_CT_LEN;
 pub const HEADER_LEN: usize = 1 + 32 + 24;
 pub const TAG_LEN: usize = 16;
+pub const V2_AD_LEN: usize = 1 + 32 + MLKEM_CT_LEN;
+pub const V2_HEADER_LEN: usize = 1 + 32 + MLKEM_CT_LEN + 24;
+pub const V2_OVERHEAD: usize = V2_HEADER_LEN + TAG_LEN;
 pub const PAD_CLASSES: [usize; 4] = [512, 2048, 8192, 15872];
 const MAX_SAFE_INT: u64 = 9_007_199_254_740_991; // 2^53 - 1
+const MLKEM_Q: u16 = 3329;
+const MLKEM_POLY_BYTES: usize = 384 * 3; // 1,152 bytes (3 polynomials * 256 coeffs * 12 bits)
 
 const V1_INFO: &[u8] = b"names/msg/v1";
 const V1_AUTH_INFO: &[u8] = b"names/msg/v1/auth";
+const V2_MLKEM_INFO: &[u8] = b"names/msg/v2/ml-kem-768";
+const V2_INFO: &[u8] = b"names/msg/v2";
 const STORE_INFO: &[u8] = b"logos-node/chat/v1/store";
 const STORE_AD_PREFIX: &str = "logos-node/chat/v1/";
 
-/// Device messaging identity: a 32-byte Ed25519 seed (version 2) and its derived X25519 pair,
-/// or a legacy version 1 X25519-only pair (no seed). Secrets are never formatted by `Debug`.
+type MlKem768Dk = <MlKem768 as KemCore>::DecapsulationKey;
+type MlKem768Ek = <MlKem768 as KemCore>::EncapsulationKey;
+
+/// Device messaging identity: a 32-byte Ed25519 seed (version 2) and its derived X25519 and
+/// ML-KEM-768 pairs, or a legacy version 1 X25519-only pair (no seed). Secrets are never
+/// formatted by `Debug`.
 #[derive(Clone)]
 pub struct Identity {
     seed: Option<[u8; 32]>,
     secret: [u8; 32],
     public: [u8; 32],
     ed_public: Option<[u8; 32]>,
+    mlkem_ek: Option<[u8; MLKEM_EK_LEN]>,
 }
 
 impl std::fmt::Debug for Identity {
@@ -83,6 +112,22 @@ impl Identity {
         self.ed_public.as_ref()
     }
 
+    /// 1,184-byte ML-KEM-768 encapsulation key derived from the seed, or `None` for legacy v1 identities.
+    pub fn mlkem_ek(&self) -> Option<&[u8; MLKEM_EK_LEN]> {
+        self.mlkem_ek.as_ref()
+    }
+
+    /// Lowercase 64-hex SHA-256 digest of this identity's ML-KEM-768 encapsulation key, if any.
+    #[allow(dead_code)]
+    pub fn mlkem_ek_hash_hex(&self) -> Option<String> {
+        self.mlkem_ek.as_ref().map(ek_sha256_hex)
+    }
+
+    /// The four `msg.pq.1..4` profile text entries for this identity, if it has a seed.
+    pub fn pq_text_entries(&self) -> Option<[(&'static str, String); 4]> {
+        self.mlkem_ek.as_ref().map(pq_text_entries)
+    }
+
     pub fn public_hex(&self) -> String {
         registry::hex(&canon_key(&self.public))
     }
@@ -109,7 +154,8 @@ pub fn public_key_of(secret: &[u8; 32]) -> [u8; 32] {
 }
 
 /// Derives a version-2 messaging identity from a 32-byte Ed25519 seed, checking that the
-/// X25519 public key matches the Montgomery form of the Ed25519 public key.
+/// X25519 public key matches the Montgomery form of the Ed25519 public key and deriving
+/// the deterministic ML-KEM-768 encapsulation key.
 pub fn identity_from_seed(seed: [u8; 32]) -> Result<Identity, String> {
     let signing = SigningKey::from_bytes(&seed);
     let verifying = signing.verifying_key();
@@ -120,11 +166,13 @@ pub fn identity_from_seed(seed: [u8; 32]) -> Result<Identity, String> {
     if x_public != mont_public {
         return Err("derived messaging keys do not match".to_owned());
     }
+    let (_, mlkem_ek) = mlkem_keypair_from_seed(&seed);
     Ok(Identity {
         seed: Some(seed),
         secret,
         public: canon_key(&x_public),
         ed_public: Some(ed_public),
+        mlkem_ek: Some(mlkem_ek),
     })
 }
 
@@ -152,6 +200,159 @@ pub fn identity_from_x25519(secret: [u8; 32], expected_public: &[u8; 32]) -> Res
         secret,
         public: derived,
         ed_public: None,
+        mlkem_ek: None,
+    })
+}
+
+// ── ML-KEM-768 key derivation & `msg.pq.1..4` profile entries ───────────
+
+fn hkdf_sha256_64(ikm: &[u8], salt: &[u8], info: &[u8]) -> [u8; 64] {
+    let hk = Hkdf::<Sha256>::new(Some(salt), ikm);
+    let mut okm = [0u8; 64];
+    hk.expand(info, &mut okm).expect("64-byte HKDF-SHA256 output");
+    okm
+}
+
+/// Deterministically derives an ML-KEM-768 key pair from the 32-byte messaging seed per
+/// Names Messages v2 (`HKDF-SHA256(seed, 32 zero bytes, "names/msg/v2/ml-kem-768", 64)` -> `(d, z)`).
+fn mlkem_keypair_from_seed(seed: &[u8; 32]) -> (MlKem768Dk, [u8; MLKEM_EK_LEN]) {
+    let dz = hkdf_sha256_64(seed, &[0u8; 32], V2_MLKEM_INFO);
+    let mut d = [0u8; 32];
+    let mut z = [0u8; 32];
+    d.copy_from_slice(&dz[..32]);
+    z.copy_from_slice(&dz[32..]);
+    let (dk, ek) = MlKem768::generate_deterministic(&B32::from(d), &B32::from(z));
+    let mut ek_bytes = [0u8; MLKEM_EK_LEN];
+    ek_bytes.copy_from_slice(ek.as_bytes().as_slice());
+    (dk, ek_bytes)
+}
+
+/// Deterministically derives the 1,184-byte ML-KEM-768 encapsulation key from a 32-byte seed.
+#[allow(dead_code)]
+pub fn mlkem_ek_from_seed(seed: &[u8; 32]) -> [u8; MLKEM_EK_LEN] {
+    mlkem_keypair_from_seed(seed).1
+}
+
+/// SHA-256 digest of a 1,184-byte ML-KEM-768 encapsulation key.
+pub fn ek_sha256(ek: &[u8; MLKEM_EK_LEN]) -> [u8; 32] {
+    Sha256::digest(ek).into()
+}
+
+/// Lowercase 64-hex SHA-256 digest of a 1,184-byte ML-KEM-768 encapsulation key (used for TOFU pinning).
+pub fn ek_sha256_hex(ek: &[u8; MLKEM_EK_LEN]) -> String {
+    registry::hex(&ek_sha256(ek))
+}
+
+/// Base64url (no padding) encoding of a 1,184-byte ML-KEM-768 encapsulation key (1,579 chars).
+pub fn encode_pq_ek(ek: &[u8; MLKEM_EK_LEN]) -> String {
+    URL_SAFE_NO_PAD.encode(ek)
+}
+
+/// Splits `encode_pq_ek(ek)` (1,579 chars) into the four `msg.pq.1..4` pieces: 395, 395, 395, 394 chars.
+pub fn split_pq_entries(ek: &[u8; MLKEM_EK_LEN]) -> [String; 4] {
+    let encoded = encode_pq_ek(ek);
+    debug_assert_eq!(encoded.len(), PQ_PIECE_LENS.iter().sum::<usize>());
+    let mut out = [String::new(), String::new(), String::new(), String::new()];
+    let mut pos = 0;
+    for (slot, len) in out.iter_mut().zip(PQ_PIECE_LENS) {
+        *slot = encoded[pos..pos + len].to_owned();
+        pos += len;
+    }
+    out
+}
+
+/// Returns the four `(key, value)` pairs `("msg.pq.1", ...)..("msg.pq.4", ...)` for `ek`.
+pub fn pq_text_entries(ek: &[u8; MLKEM_EK_LEN]) -> [(&'static str, String); 4] {
+    let [p1, p2, p3, p4] = split_pq_entries(ek);
+    [
+        (PQ_TEXT_KEYS[0], p1),
+        (PQ_TEXT_KEYS[1], p2),
+        (PQ_TEXT_KEYS[2], p3),
+        (PQ_TEXT_KEYS[3], p4),
+    ]
+}
+
+/// FIPS 203 Section 7.2 encapsulation key check for ML-KEM-768:
+/// length must be exactly 1,184 bytes and every 12-bit polynomial coefficient in the first
+/// 1,152 bytes (`384 * 3`) must be strictly less than `q = 3329`.
+pub fn check_mlkem_ek_modulus(ek: &[u8]) -> bool {
+    if ek.len() != MLKEM_EK_LEN {
+        return false;
+    }
+    for chunk in ek[..MLKEM_POLY_BYTES].chunks_exact(3) {
+        let c0 = u16::from(chunk[0]) | (u16::from(chunk[1] & 0x0f) << 8);
+        let c1 = u16::from(chunk[1] >> 4) | (u16::from(chunk[2]) << 4);
+        if c0 >= MLKEM_Q || c1 >= MLKEM_Q {
+            return false;
+        }
+    }
+    true
+}
+
+/// Decodes a base64url (no padding) string into a validated 1,184-byte ML-KEM-768 encapsulation key.
+pub fn decode_pq_ek_b64url(encoded: &str) -> Option<[u8; MLKEM_EK_LEN]> {
+    let bytes = URL_SAFE_NO_PAD.decode(encoded).ok()?;
+    if !check_mlkem_ek_modulus(&bytes) {
+        return None;
+    }
+    <[u8; MLKEM_EK_LEN]>::try_from(bytes).ok()
+}
+
+/// Reads a validated ML-KEM-768 encapsulation key from a profile's text entries.
+/// Requires a valid `msg` entry AND all four `msg.pq.1..4` entries, joined, decoded as
+/// base64url (no padding), exactly 1,184 bytes, and passing the FIPS 203 modulus check.
+/// Anything else returns `None` (send v1).
+pub fn parse_pq_key_from_texts(texts: &[(String, String)]) -> Option<[u8; MLKEM_EK_LEN]> {
+    let has_msg = texts
+        .iter()
+        .find(|(k, _)| k == MSG_TEXT_KEY)
+        .and_then(|(_, v)| parse_msg_address(v))
+        .is_some();
+    if !has_msg {
+        return None;
+    }
+    let mut joined = String::with_capacity(1579);
+    for key in PQ_TEXT_KEYS {
+        let piece = texts.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())?;
+        if piece.is_empty() {
+            return None;
+        }
+        joined.push_str(piece);
+    }
+    decode_pq_ek_b64url(&joined)
+}
+
+/// Extracts the raw `msg.pq.1..4` values from a profile's texts if all four are present.
+pub fn raw_pq_pieces_from_texts(texts: &[(String, String)]) -> Option<[String; 4]> {
+    let p1 = texts.iter().find(|(k, _)| k == PQ_TEXT_KEYS[0])?.1.clone();
+    let p2 = texts.iter().find(|(k, _)| k == PQ_TEXT_KEYS[1])?.1.clone();
+    let p3 = texts.iter().find(|(k, _)| k == PQ_TEXT_KEYS[2])?.1.clone();
+    let p4 = texts.iter().find(|(k, _)| k == PQ_TEXT_KEYS[3])?.1.clone();
+    Some([p1, p2, p3, p4])
+}
+
+/// True iff `texts` already publishes this identity's canonical `msg` address and, when this
+/// identity has a seed (v2), all four `msg.pq.1..4` entries with exact expected values.
+pub fn profile_has_all_msg_entries(texts: &[(String, String)], identity: &Identity) -> bool {
+    let our_addr = identity.public_hex();
+    let msg_ok = texts
+        .iter()
+        .find(|(k, _)| k == MSG_TEXT_KEY)
+        .and_then(|(_, v)| parse_msg_address(v))
+        .map(|b| registry::hex(&b))
+        .as_deref()
+        == Some(our_addr.as_str());
+    if !msg_ok {
+        return false;
+    }
+    let Some(expected) = identity.pq_text_entries() else {
+        return true;
+    };
+    expected.iter().all(|(key, val)| {
+        texts
+            .iter()
+            .find(|(k, _)| k == key)
+            .is_some_and(|(_, v)| v == val)
     })
 }
 
@@ -248,9 +449,18 @@ fn hkdf_sha256(ikm: &[u8], salt: &[u8], info: &[u8]) -> [u8; 32] {
     okm
 }
 
+/// The header the v1 sender proof covers: 0x01, the ephemeral public key, the nonce (the whole v1 header).
+fn v1_auth_header(eph_pub: &[u8; 32], nonce: &[u8; 24]) -> [u8; 57] {
+    let mut h = [0u8; 57];
+    h[0] = 0x01;
+    h[1..33].copy_from_slice(eph_pub);
+    h[33..57].copy_from_slice(nonce);
+    h
+}
+
 fn auth_tag(
     static_shared: &[u8; 32],
-    header: &[u8; HEADER_LEN],
+    header: &[u8],
     from: &str,
     from_key: &[u8; 32],
     ts: u64,
@@ -279,20 +489,7 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-/// Core wire-v1 sealing given explicit `(eph_pub, eph_shared, nonce)` so tests can verify
-/// exact byte-for-byte parity against `msg_vectors.json`.
-#[allow(clippy::too_many_arguments)]
-fn seal_with_shared(
-    to_pub: &[u8; 32],
-    from: &str,
-    from_secret: &[u8; 32],
-    text: &str,
-    ts: u64,
-    eph_pub: &[u8; 32],
-    eph_shared: &[u8; 32],
-    nonce: &[u8; 24],
-    padded: bool,
-) -> Result<Vec<u8>, String> {
+fn validate_seal_inputs(from: &str, text: &str, ts: u64) -> Result<(), String> {
     if !is_valid_from(from) {
         return Err("sender name must be 1-32 characters of a-z, 0-9 or '-'".to_owned());
     }
@@ -303,27 +500,24 @@ fn seal_with_shared(
     if ts > MAX_SAFE_INT {
         return Err("timestamp out of safe integer range".to_owned());
     }
-    let from_key = public_key_of(from_secret);
-    let mut header = [0u8; HEADER_LEN];
-    header[0] = MSG_VERSION;
-    header[1..33].copy_from_slice(eph_pub);
-    header[33..HEADER_LEN].copy_from_slice(nonce);
+    Ok(())
+}
 
-    let mut salt = [0u8; 64];
-    salt[..32].copy_from_slice(eph_pub);
-    salt[32..].copy_from_slice(to_pub);
-    let enc_key = hkdf_sha256(eph_shared, &salt, V1_INFO);
-
-    let static_shared = dh(from_secret, to_pub)?;
-    let auth = auth_tag(&static_shared, &header, from, &from_key, ts, text);
-
+fn build_plaintext(
+    from: &str,
+    from_key: &[u8; 32],
+    text: &str,
+    ts: u64,
+    auth: &[u8; 32],
+    padded: bool,
+) -> Result<String, String> {
     let from_json = serde_json::to_string(from).map_err(|_| "could not encode sender".to_owned())?;
     let text_json = serde_json::to_string(text).map_err(|_| "could not encode message".to_owned())?;
-    let from_key_hex = registry::hex(&from_key);
-    let auth_hex = registry::hex(&auth);
+    let from_key_hex = registry::hex(from_key);
+    let auth_hex = registry::hex(auth);
 
     // Exact JSON key order matching `msg-crypto.js` and `chat-core.js`.
-    let plain = if padded {
+    Ok(if padded {
         let prefix = format!(
             r#"{{"v":1,"from":{from_json},"fromKey":"{from_key_hex}","text":{text_json},"ts":{ts},"auth":"{auth_hex}","p":""#
         );
@@ -340,7 +534,38 @@ fn seal_with_shared(
         format!(
             r#"{{"v":1,"from":{from_json},"fromKey":"{from_key_hex}","text":{text_json},"ts":{ts},"auth":"{auth_hex}"}}"#
         )
-    };
+    })
+}
+
+/// Core wire-v1 sealing given explicit `(eph_pub, eph_shared, nonce)` so tests can verify
+/// exact byte-for-byte parity against `msg_vectors.json`.
+#[allow(clippy::too_many_arguments)]
+fn seal_with_shared(
+    to_pub: &[u8; 32],
+    from: &str,
+    from_secret: &[u8; 32],
+    text: &str,
+    ts: u64,
+    eph_pub: &[u8; 32],
+    eph_shared: &[u8; 32],
+    nonce: &[u8; 24],
+    padded: bool,
+) -> Result<Vec<u8>, String> {
+    validate_seal_inputs(from, text, ts)?;
+    let from_key = public_key_of(from_secret);
+    let mut header = [0u8; HEADER_LEN];
+    header[0] = MSG_VERSION;
+    header[1..33].copy_from_slice(eph_pub);
+    header[33..HEADER_LEN].copy_from_slice(nonce);
+
+    let mut salt = [0u8; 64];
+    salt[..32].copy_from_slice(eph_pub);
+    salt[32..].copy_from_slice(to_pub);
+    let enc_key = hkdf_sha256(eph_shared, &salt, V1_INFO);
+
+    let static_shared = dh(from_secret, to_pub)?;
+    let auth = auth_tag(&static_shared, &header, from, &from_key, ts, text);
+    let plain = build_plaintext(from, &from_key, text, ts, &auth, padded)?;
 
     let mut ad = [0u8; 33];
     ad[0] = MSG_VERSION;
@@ -395,9 +620,99 @@ pub fn seal_unpadded(
     seal_with_shared(to_pub, from, from_secret, text, ts, &eph_pub, &eph_shared, &nonce, false)
 }
 
-/// A decrypted Names Messages v1 message.
+/// Core wire-v2 sealing (hybrid X25519 + ML-KEM-768) with injectable randomness
+/// `(eph_secret, kem_m, nonce)` for deterministic test vector verification.
+#[allow(clippy::too_many_arguments)]
+pub fn seal_v2_with_random(
+    to_pub: &[u8; 32],
+    to_ek: &[u8; MLKEM_EK_LEN],
+    from: &str,
+    from_secret: &[u8; 32],
+    text: &str,
+    ts: u64,
+    eph_secret: &[u8; 32],
+    kem_m: &[u8; 32],
+    nonce: &[u8; 24],
+    padded: bool,
+) -> Result<Vec<u8>, String> {
+    validate_seal_inputs(from, text, ts)?;
+    if !check_mlkem_ek_modulus(to_ek) {
+        return Err("bad post-quantum encapsulation key".to_owned());
+    }
+    let encoded_ek = Encoded::<MlKem768Ek>::try_from(to_ek.as_slice())
+        .map_err(|_| "bad post-quantum encapsulation key".to_owned())?;
+    let ek = MlKem768Ek::from_bytes(&encoded_ek);
+    let (kem_ct, ss_k) = ek
+        .encapsulate_deterministic(&B32::from(*kem_m))
+        .map_err(|_| "could not encapsulate post-quantum key".to_owned())?;
+
+    let eph_pub = public_key_of(eph_secret);
+    let ss_x = dh(eph_secret, to_pub)?;
+    let ek_hash = ek_sha256(to_ek);
+
+    let mut ikm = [0u8; 64];
+    ikm[..32].copy_from_slice(&ss_x);
+    ikm[32..].copy_from_slice(ss_k.as_slice());
+
+    let mut salt = [0u8; 96];
+    salt[..32].copy_from_slice(&eph_pub);
+    salt[32..64].copy_from_slice(to_pub);
+    salt[64..].copy_from_slice(&ek_hash);
+    let enc_key = hkdf_sha256(&ikm, &salt, V2_INFO);
+
+    let mut header = [0u8; V2_HEADER_LEN];
+    header[0] = MSG_VERSION_V2;
+    header[1..33].copy_from_slice(&eph_pub);
+    header[33..33 + MLKEM_CT_LEN].copy_from_slice(kem_ct.as_slice());
+    header[33 + MLKEM_CT_LEN..V2_HEADER_LEN].copy_from_slice(nonce);
+
+    let from_key = public_key_of(from_secret);
+    let static_shared = dh(from_secret, to_pub)?;
+    // The sender proof is the v1 one, over the v1 header (0x01, eph_pub, nonce), as MESSAGES-V2.md says and the
+    // Android side (msg-crypto.js) computes it: the AEAD's AD already binds kem_ct.
+    let auth_header = v1_auth_header(&eph_pub, nonce);
+    let auth = auth_tag(&static_shared, &auth_header, from, &from_key, ts, text);
+    let plain = build_plaintext(from, &from_key, text, ts, &auth, padded)?;
+
+    let ad = &header[..V2_AD_LEN];
+    let cipher = <XChaCha20Poly1305 as KeyInit>::new_from_slice(&enc_key)
+        .map_err(|_| "could not initialize cipher".to_owned())?;
+    let ct = cipher
+        .encrypt(
+            XNonce::from_slice(nonce),
+            Payload {
+                msg: plain.as_bytes(),
+                aad: ad,
+            },
+        )
+        .map_err(|_| "could not encrypt message".to_owned())?;
+
+    let mut wire = Vec::with_capacity(V2_HEADER_LEN + ct.len());
+    wire.extend_from_slice(&header);
+    wire.extend_from_slice(&ct);
+    Ok(wire)
+}
+
+/// Seals a padded Names Messages v2 payload (hybrid X25519 + ML-KEM-768) using fresh OS randomness.
+pub fn seal_v2_padded(
+    to_pub: &[u8; 32],
+    to_ek: &[u8; MLKEM_EK_LEN],
+    from: &str,
+    from_secret: &[u8; 32],
+    text: &str,
+    ts: u64,
+) -> Result<Vec<u8>, String> {
+    let eph_secret = fresh_bytes::<32>()?;
+    let kem_m = fresh_bytes::<32>()?;
+    let nonce = fresh_bytes::<24>()?;
+    seal_v2_with_random(to_pub, to_ek, from, from_secret, text, ts, &eph_secret, &kem_m, &nonce, true)
+}
+
+/// A decrypted Names Messages (v1 or v2) message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenedMessage {
+    /// Wire protocol version (`1` for v1 X25519, `2` for v2 hybrid X25519 + ML-KEM-768).
+    pub version: u8,
     /// Ephemeral public key hex (64 lowercase hex), used to deduplicate repeats.
     pub id: String,
     /// Claimed sender LNS name, or `"msg-<16 hex>"` when sent without a name.
@@ -415,32 +730,14 @@ pub struct OpenedMessage {
     pub is_address: bool,
 }
 
-/// Opens a wire payload with `secret`. Returns `None` if it is not for this key or malformed.
-pub fn open_message(secret: &[u8; 32], payload: &[u8]) -> Option<OpenedMessage> {
-    if payload.len() < HEADER_LEN + TAG_LEN || payload.len() > MAX_PAYLOAD || payload[0] != MSG_VERSION {
-        return None;
-    }
-    let header: [u8; HEADER_LEN] = payload[..HEADER_LEN].try_into().ok()?;
-    let eph_pub: [u8; 32] = payload[1..33].try_into().ok()?;
-    let nonce: [u8; 24] = payload[33..HEADER_LEN].try_into().ok()?;
-    let ct = &payload[HEADER_LEN..];
-
-    let me = public_key_of(secret);
-    let eph_shared = dh(secret, &eph_pub).ok()?;
-    let mut salt = [0u8; 64];
-    salt[..32].copy_from_slice(&eph_pub);
-    salt[32..].copy_from_slice(&me);
-    let enc_key = hkdf_sha256(&eph_shared, &salt, V1_INFO);
-
-    let mut ad = [0u8; 33];
-    ad[0] = MSG_VERSION;
-    ad[1..33].copy_from_slice(&eph_pub);
-
-    let cipher = <XChaCha20Poly1305 as KeyInit>::new_from_slice(&enc_key).ok()?;
-    let plain = cipher
-        .decrypt(XNonce::from_slice(&nonce), Payload { msg: ct, aad: &ad })
-        .ok()?;
-    let text_utf8 = std::str::from_utf8(&plain).ok()?;
+fn parse_opened_plaintext(
+    secret: &[u8; 32],
+    header: &[u8],
+    eph_pub: &[u8; 32],
+    plain: &[u8],
+    version: u8,
+) -> Option<OpenedMessage> {
+    let text_utf8 = std::str::from_utf8(plain).ok()?;
     let msg: Value = serde_json::from_str(text_utf8).ok()?;
     let obj = msg.as_object()?;
 
@@ -468,7 +765,7 @@ pub fn open_message(secret: &[u8; 32], payload: &[u8]) -> Option<OpenedMessage> 
     if let Some(auth_str) = obj.get("auth").and_then(Value::as_str) {
         if auth_str.len() == 64 && auth_str.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
             if let (Ok(static_shared), Ok(given)) = (dh(secret, &sender_key), registry::unhex(auth_str)) {
-                let expected = auth_tag(&static_shared, &header, from, &sender_key, ts, text);
+                let expected = auth_tag(&static_shared, header, from, &sender_key, ts, text);
                 authentic = constant_time_eq(&expected, &given);
             }
         }
@@ -480,7 +777,8 @@ pub fn open_message(secret: &[u8; 32], payload: &[u8]) -> Option<OpenedMessage> 
     }
 
     Some(OpenedMessage {
-        id: registry::hex(&eph_pub),
+        version,
+        id: registry::hex(eph_pub),
         from: from.to_owned(),
         from_key: sender_canon_hex,
         text: text.to_owned(),
@@ -488,6 +786,86 @@ pub fn open_message(secret: &[u8; 32], payload: &[u8]) -> Option<OpenedMessage> 
         authentic,
         is_address,
     })
+}
+
+/// Opens a wire-v1 payload with `secret`. Returns `None` if it is not for this key or malformed.
+pub fn open_message(secret: &[u8; 32], payload: &[u8]) -> Option<OpenedMessage> {
+    if payload.len() < HEADER_LEN + TAG_LEN || payload.len() > MAX_PAYLOAD || payload[0] != MSG_VERSION {
+        return None;
+    }
+    let header: [u8; HEADER_LEN] = payload[..HEADER_LEN].try_into().ok()?;
+    let eph_pub: [u8; 32] = payload[1..33].try_into().ok()?;
+    let nonce: [u8; 24] = payload[33..HEADER_LEN].try_into().ok()?;
+    let ct = &payload[HEADER_LEN..];
+
+    let me = public_key_of(secret);
+    let eph_shared = dh(secret, &eph_pub).ok()?;
+    let mut salt = [0u8; 64];
+    salt[..32].copy_from_slice(&eph_pub);
+    salt[32..].copy_from_slice(&me);
+    let enc_key = hkdf_sha256(&eph_shared, &salt, V1_INFO);
+
+    let mut ad = [0u8; 33];
+    ad[0] = MSG_VERSION;
+    ad[1..33].copy_from_slice(&eph_pub);
+
+    let cipher = <XChaCha20Poly1305 as KeyInit>::new_from_slice(&enc_key).ok()?;
+    let plain = cipher
+        .decrypt(XNonce::from_slice(&nonce), Payload { msg: ct, aad: &ad })
+        .ok()?;
+    parse_opened_plaintext(secret, &header, &eph_pub, &plain, MSG_VERSION)
+}
+
+/// Opens a wire-v2 (hybrid X25519 + ML-KEM-768) payload using `identity`.
+fn open_v2(identity: &Identity, payload: &[u8]) -> Option<OpenedMessage> {
+    if payload.len() < V2_OVERHEAD + 2 || payload.len() > MAX_PAYLOAD_V2 || payload[0] != MSG_VERSION_V2 {
+        return None;
+    }
+    let seed = identity.seed()?;
+    let our_ek = identity.mlkem_ek()?;
+    let (dk, _) = mlkem_keypair_from_seed(seed);
+
+    let header = &payload[..V2_HEADER_LEN];
+    let eph_pub: [u8; 32] = payload[1..33].try_into().ok()?;
+    let kem_ct_slice = &payload[33..33 + MLKEM_CT_LEN];
+    let nonce: [u8; 24] = payload[33 + MLKEM_CT_LEN..V2_HEADER_LEN].try_into().ok()?;
+    let ct = &payload[V2_HEADER_LEN..];
+
+    let kem_ct = Ciphertext::<MlKem768>::try_from(kem_ct_slice).ok()?;
+    let ss_k = dk.decapsulate(&kem_ct).ok()?;
+    let ss_x = dh(identity.secret(), &eph_pub).ok()?;
+
+    let me = public_key_of(identity.secret());
+    let our_ek_hash = ek_sha256(our_ek);
+
+    let mut ikm = [0u8; 64];
+    ikm[..32].copy_from_slice(&ss_x);
+    ikm[32..].copy_from_slice(ss_k.as_slice());
+
+    let mut salt = [0u8; 96];
+    salt[..32].copy_from_slice(&eph_pub);
+    salt[32..64].copy_from_slice(&me);
+    salt[64..].copy_from_slice(&our_ek_hash);
+    let enc_key = hkdf_sha256(&ikm, &salt, V2_INFO);
+
+    let ad = &header[..V2_AD_LEN];
+    let cipher = <XChaCha20Poly1305 as KeyInit>::new_from_slice(&enc_key).ok()?;
+    let plain = cipher
+        .decrypt(XNonce::from_slice(&nonce), Payload { msg: ct, aad: ad })
+        .ok()?;
+    let nonce: [u8; 24] = header[33 + MLKEM_CT_LEN..V2_HEADER_LEN].try_into().ok()?;
+    let auth_header = v1_auth_header(&eph_pub, &nonce);
+    parse_opened_plaintext(identity.secret(), &auth_header, &eph_pub, &plain, MSG_VERSION_V2)
+}
+
+/// Opens either a wire-v1 (`0x01`) or wire-v2 (`0x02`) payload with `identity`.
+/// Any other leading version byte, or any malformed / unauthenticated payload, returns `None`.
+pub fn open(identity: &Identity, payload: &[u8]) -> Option<OpenedMessage> {
+    match *payload.first()? {
+        MSG_VERSION => open_message(identity.secret(), payload),
+        MSG_VERSION_V2 => open_v2(identity, payload),
+        _ => None,
+    }
 }
 
 // ── Encrypted local store (`logos-node/chat/v1/store`) ──────────────────
@@ -694,6 +1072,7 @@ mod tests {
             assert_eq!(opened.from_key, from_pub);
             assert_eq!(opened.text, text);
             assert_eq!(opened.ts, ts);
+            assert_eq!(opened.version, MSG_VERSION);
             assert!(opened.authentic, "vector {idx} auth tag must verify");
             assert!(!opened.is_address);
             assert_eq!(opened.id, registry::hex(&payload[1..33]));
@@ -819,5 +1198,293 @@ mod tests {
         assert_eq!(decrypt_blob(&key, "copy", &blob), None);
         let other_key = store_key(new_identity().unwrap().secret());
         assert_eq!(decrypt_blob(&other_key, "store", &blob), None);
+    }
+
+    #[test]
+    fn mlkem_key_derivation_is_deterministic_and_passes_modulus_check() {
+        let seed_a = [0x11u8; 32];
+        let seed_b = [0x22u8; 32];
+        let id_a1 = identity_from_seed(seed_a).expect("seed_a");
+        let id_a2 = identity_from_seed(seed_a).expect("seed_a repeat");
+        let id_b = identity_from_seed(seed_b).expect("seed_b");
+
+        let ek_a1 = id_a1.mlkem_ek().expect("v2 identity has ML-KEM ek");
+        let ek_a2 = id_a2.mlkem_ek().expect("v2 identity has ML-KEM ek");
+        let ek_b = id_b.mlkem_ek().expect("v2 identity has ML-KEM ek");
+
+        assert_eq!(ek_a1, ek_a2, "same seed must derive identical ML-KEM ek");
+        assert_eq!(*ek_a1, mlkem_ek_from_seed(&seed_a));
+        assert_ne!(ek_a1, ek_b, "different seeds must derive different ML-KEM eks");
+        assert_eq!(ek_a1.len(), MLKEM_EK_LEN);
+        assert!(check_mlkem_ek_modulus(ek_a1));
+        assert!(check_mlkem_ek_modulus(ek_b));
+
+        // Legacy X25519-only identity has no ML-KEM key.
+        let legacy = identity_from_x25519(*id_a1.secret(), id_a1.public()).expect("legacy");
+        assert!(legacy.mlkem_ek().is_none());
+        assert!(legacy.pq_text_entries().is_none());
+    }
+
+    #[test]
+    fn pq_entry_splitting_joining_and_invalid_key_cases() {
+        let id = identity_from_seed([0x33u8; 32]).expect("identity");
+        let ek = id.mlkem_ek().unwrap();
+        let b64 = encode_pq_ek(ek);
+        assert_eq!(b64.len(), 1579);
+        assert!(!b64.contains('='));
+        assert!(!b64.contains('+'));
+        assert!(!b64.contains('/'));
+
+        let pieces = split_pq_entries(ek);
+        assert_eq!(pieces.iter().map(String::len).collect::<Vec<_>>(), PQ_PIECE_LENS.to_vec());
+        assert_eq!(pieces.concat(), b64);
+
+        let mut texts: Vec<(String, String)> = vec![(MSG_TEXT_KEY.to_owned(), id.public_hex())];
+        for (k, v) in pq_text_entries(ek) {
+            texts.push((k.to_owned(), v));
+        }
+        assert_eq!(parse_pq_key_from_texts(&texts), Some(*ek));
+        assert!(profile_has_all_msg_entries(&texts, &id));
+
+        // 1. `msg.pq.*` without `msg` -> no v2 key.
+        let no_msg: Vec<(String, String)> = texts
+            .iter()
+            .filter(|(k, _)| k != MSG_TEXT_KEY)
+            .cloned()
+            .collect();
+        assert_eq!(parse_pq_key_from_texts(&no_msg), None);
+        assert!(!profile_has_all_msg_entries(&no_msg, &id));
+
+        // 2. Missing piece (`msg.pq.3`) -> no v2 key.
+        let missing_piece: Vec<(String, String)> = texts
+            .iter()
+            .filter(|(k, _)| k != "msg.pq.3")
+            .cloned()
+            .collect();
+        assert_eq!(parse_pq_key_from_texts(&missing_piece), None);
+        assert!(!profile_has_all_msg_entries(&missing_piece, &id));
+
+        // 3. `ek` of 1,183 bytes -> rejected.
+        let short_b64 = URL_SAFE_NO_PAD.encode(&ek[..MLKEM_EK_LEN - 1]);
+        assert!(!check_mlkem_ek_modulus(&ek[..MLKEM_EK_LEN - 1]));
+        assert_eq!(decode_pq_ek_b64url(&short_b64), None);
+        let short_texts = vec![
+            (MSG_TEXT_KEY.to_owned(), id.public_hex()),
+            ("msg.pq.1".to_owned(), short_b64[..395].to_owned()),
+            ("msg.pq.2".to_owned(), short_b64[395..790].to_owned()),
+            ("msg.pq.3".to_owned(), short_b64[790..1185].to_owned()),
+            ("msg.pq.4".to_owned(), short_b64[1185..].to_owned()),
+        ];
+        assert_eq!(parse_pq_key_from_texts(&short_texts), None);
+
+        // 4. Bad modulus (`c0 = 3329` and `c1 = 3329` in first 1,152 bytes) -> rejected.
+        let mut bad_c0 = *ek;
+        // c0 = 3329 = 0x0d01 -> b0 = 0x01, low nibble of b1 = 0x0d
+        bad_c0[0] = 0x01;
+        bad_c0[1] = (bad_c0[1] & 0xf0) | 0x0d;
+        assert!(!check_mlkem_ek_modulus(&bad_c0));
+        let mut bad_c0_texts = vec![(MSG_TEXT_KEY.to_owned(), id.public_hex())];
+        for (k, v) in pq_text_entries(&bad_c0) {
+            bad_c0_texts.push((k.to_owned(), v));
+        }
+        assert_eq!(parse_pq_key_from_texts(&bad_c0_texts), None);
+
+        let mut bad_c1 = *ek;
+        // c1 = 3329 = 0x0d01 -> high nibble of b1 = 0x1, b2 = 0xd0
+        bad_c1[1] = (bad_c1[1] & 0x0f) | 0x10;
+        bad_c1[2] = 0xd0;
+        assert!(!check_mlkem_ek_modulus(&bad_c1));
+        assert_eq!(decode_pq_ek_b64url(&encode_pq_ek(&bad_c1)), None);
+
+        // 5. Padded base64url (`=`) -> rejected.
+        let mut padded_texts = texts.clone();
+        padded_texts[4].1.push('=');
+        assert_eq!(parse_pq_key_from_texts(&padded_texts), None);
+    }
+
+    #[test]
+    fn seal_v2_padded_hits_all_four_wire_sizes_and_round_trips() {
+        let alice = new_identity().unwrap();
+        let bob = new_identity().unwrap();
+        let bob_ek = bob.mlkem_ek().unwrap();
+
+        let cases = [
+            ("hi".to_owned(), 512 + V2_OVERHEAD),
+            ("a".repeat(600), 2048 + V2_OVERHEAD),
+            ("b".repeat(2000), 8192 + V2_OVERHEAD),
+            ("\u{0001}".repeat(1900), 15872 + V2_OVERHEAD),
+        ];
+        for (text, expected_wire_len) in cases {
+            let wire = seal_v2_padded(bob.public(), bob_ek, "alice", alice.secret(), &text, 1_794_489_600_000).unwrap();
+            assert_eq!(wire[0], MSG_VERSION_V2);
+            assert_eq!(wire.len(), expected_wire_len, "v2 wire len for {} bytes", text.len());
+            let opened = open(&bob, &wire).expect("v2 opens");
+            assert_eq!(opened.version, MSG_VERSION_V2);
+            assert_eq!(opened.from, "alice");
+            assert_eq!(opened.from_key, alice.public_hex());
+            assert_eq!(opened.text, text);
+            assert!(opened.authentic);
+            assert!(!opened.is_address);
+            assert_eq!(opened.id, registry::hex(&wire[1..33]));
+        }
+
+        // `open` also opens v1 payloads and drops unknown version bytes.
+        let v1_wire = seal_padded(bob.public(), "alice", alice.secret(), "legacy hi", 1_794_489_600_001).unwrap();
+        let opened_v1 = open(&bob, &v1_wire).expect("v1 opens via open()");
+        assert_eq!(opened_v1.version, MSG_VERSION);
+        assert_eq!(opened_v1.text, "legacy hi");
+        assert!(opened_v1.authentic);
+
+        let mut bad_ver = v1_wire.clone();
+        bad_ver[0] = 0x03;
+        assert_eq!(open(&bob, &bad_ver), None);
+
+        // Wrong recipient and legacy v1 identity without seed cannot open v2.
+        let v2_wire = seal_v2_padded(bob.public(), bob_ek, "alice", alice.secret(), "secret", 1_794_489_600_002).unwrap();
+        assert_eq!(open(&alice, &v2_wire), None);
+        let bob_legacy = identity_from_x25519(*bob.secret(), bob.public()).unwrap();
+        assert_eq!(open(&bob_legacy, &v2_wire), None);
+    }
+
+    #[test]
+    fn v2_one_byte_change_anywhere_is_refused() {
+        let alice = identity_from_seed([0x41u8; 32]).unwrap();
+        let bob = identity_from_seed([0x42u8; 32]).unwrap();
+        let eph_secret = [0x43u8; 32];
+        let kem_m = [0x44u8; 32];
+        let nonce = [0x45u8; 24];
+
+        let wire = seal_v2_with_random(
+            bob.public(),
+            bob.mlkem_ek().unwrap(),
+            "alice",
+            alice.secret(),
+            "tamper test",
+            1_794_489_600_000,
+            &eph_secret,
+            &kem_m,
+            &nonce,
+            true,
+        )
+        .unwrap();
+        assert!(open(&bob, &wire).is_some());
+
+        // Representative offsets covering every field: version, eph_pub, kem_ct (start/mid/end),
+        // nonce, ciphertext (start/mid), and Poly1305 tag (start/end).
+        let offsets = [
+            0,
+            1,
+            32,
+            33,
+            33 + MLKEM_CT_LEN / 2,
+            33 + MLKEM_CT_LEN - 1,
+            33 + MLKEM_CT_LEN,
+            V2_HEADER_LEN - 1,
+            V2_HEADER_LEN,
+            V2_HEADER_LEN + 100,
+            wire.len() - TAG_LEN,
+            wire.len() - 1,
+        ];
+        for idx in offsets {
+            let mut mutated = wire.clone();
+            mutated[idx] ^= 0x01;
+            assert!(
+                open(&bob, &mutated).is_none(),
+                "flipping byte at offset {idx} must be refused"
+            );
+        }
+
+        // Truncated below minimum v2 wire size (1,161 + 2) is refused.
+        assert!(open(&bob, &wire[..V2_OVERHEAD + 1]).is_none());
+    }
+
+    #[test]
+    fn v2_test_vectors_if_present() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/msg_v2_vectors.json");
+        if !path.exists() {
+            eprintln!("skipping msg_v2_vectors test: {} not present yet", path.display());
+            return;
+        }
+        let raw = std::fs::read_to_string(&path).expect("read msg_v2_vectors.json");
+        let doc: Value = serde_json::from_str(&raw).expect("valid msg_v2_vectors.json");
+        let vectors = doc
+            .as_array()
+            .or_else(|| doc.get("vectors").and_then(Value::as_array))
+            .or_else(|| doc.get("messages").and_then(Value::as_array))
+            .expect("vectors array in msg_v2_vectors.json");
+
+        for (idx, v) in vectors.iter().enumerate() {
+            let seed_from = parse_hex32(v["seed_from"].as_str().expect("seed_from")).expect("seed_from hex");
+            let seed_to = parse_hex32(v["seed_to"].as_str().expect("seed_to")).expect("seed_to hex");
+            let eph_secret = parse_hex32(v["eph_secret"].as_str().expect("eph_secret")).expect("eph_secret hex");
+            let kem_m = parse_hex32(v["kem_m"].as_str().expect("kem_m")).expect("kem_m hex");
+            let nonce_vec = registry::unhex(v["nonce"].as_str().expect("nonce")).expect("nonce hex");
+            let nonce: [u8; 24] = nonce_vec.try_into().expect("24-byte nonce");
+            let from = v["from"].as_str().expect("from");
+            let text = v["text"].as_str().expect("text");
+            let ts = v["ts"].as_u64().expect("ts");
+            let expected_b64 = v["to_ek_b64url"].as_str().expect("to_ek_b64url");
+            let expected_wire = registry::unhex(v["wire"].as_str().expect("wire")).expect("wire hex");
+            let padded = v.get("padded").and_then(Value::as_bool).unwrap_or(true);
+
+            let from_id = identity_from_seed(seed_from).expect("from identity");
+            let to_id = identity_from_seed(seed_to).expect("to identity");
+            let to_ek = to_id.mlkem_ek().expect("to ek");
+
+            assert_eq!(encode_pq_ek(to_ek), expected_b64, "vector {idx} to_ek_b64url mismatch");
+
+            let pieces = split_pq_entries(to_ek);
+            for (i, key) in PQ_TEXT_KEYS.iter().enumerate() {
+                let expected_piece = v
+                    .get(*key)
+                    .or_else(|| v.get("entries").and_then(|e| e.get(*key)))
+                    .or_else(|| v.get("texts").and_then(|e| e.get(*key)))
+                    .and_then(Value::as_str);
+                if let Some(expected_piece) = expected_piece {
+                    assert_eq!(pieces[i], expected_piece, "vector {idx} {key} mismatch");
+                }
+            }
+            if let Some(arr) = v.get("msg_pq").or_else(|| v.get("entries")).and_then(Value::as_array) {
+                assert_eq!(arr.len(), 4);
+                for (i, item) in arr.iter().enumerate() {
+                    if let Some(expected_piece) = item.as_str() {
+                        assert_eq!(pieces[i], expected_piece, "vector {idx} piece {i} mismatch");
+                    }
+                }
+            }
+
+            let sealed = seal_v2_with_random(
+                to_id.public(),
+                to_ek,
+                from,
+                from_id.secret(),
+                text,
+                ts,
+                &eph_secret,
+                &kem_m,
+                &nonce,
+                padded,
+            )
+            .unwrap_or_else(|e| panic!("vector {idx} seal_v2 failed: {e}"));
+            assert_eq!(sealed, expected_wire, "vector {idx} wire bytes differ");
+
+            let opened = open(&to_id, &expected_wire)
+                .unwrap_or_else(|| panic!("vector {idx} failed to open"));
+            assert_eq!(opened.version, MSG_VERSION_V2);
+            assert_eq!(opened.from, from);
+            assert_eq!(opened.from_key, from_id.public_hex());
+            assert_eq!(opened.text, text);
+            assert_eq!(opened.ts, ts);
+            assert!(opened.authentic, "vector {idx} auth tag must verify");
+
+            for offset in [0, 1, 33, V2_HEADER_LEN - 1, V2_HEADER_LEN, expected_wire.len() - 1] {
+                let mut mutated = expected_wire.clone();
+                mutated[offset] ^= 0x80;
+                assert!(
+                    open(&to_id, &mutated).is_none(),
+                    "vector {idx} mutation at {offset} must be refused"
+                );
+            }
+        }
     }
 }
