@@ -2678,11 +2678,33 @@ impl Client {
         // Bounded here: the wallet's own poll waited 11m48s for a change the sequencer had
         // dropped (another from the same account took its nonce) and then said only "not
         // found in preconfigured amount of blocks" (second-concurrent-transfer-hangs).
-        let polled = tokio::time::timeout(std::time::Duration::from_secs(INCLUSION_WAIT_S), self.wallet.poll_transaction(hash)).await;
-        let (tx, block_id) = match polled {
-            Ok(Ok(found)) => found,
-            Ok(Err(error)) => return Err(anyhow!(not_included(hash, None))).context(error.to_string()),
-            Err(_) => bail!(not_included(hash, Some(INCLUSION_WAIT_S))),
+        // 0.19.13: counted in blocks, not only seconds. On the v0.4.1 testnet sequencers take
+        // turns and a change often waits 3-4 minutes for its block; a flat 120 s called it
+        // "not applied" while it was about to land (name registrations failed for no reason).
+        // A change is called dropped once the chain made INCLUSION_BLOCKS new blocks without it
+        // (and INCLUSION_WAIT_S passed), and never waited for longer than INCLUSION_MAX_WAIT_S.
+        let started = std::time::Instant::now();
+        let first_block = self.wallet.get_last_block_id().await.ok();
+        let (tx, block_id) = loop {
+            let polled = tokio::time::timeout(std::time::Duration::from_secs(30), self.wallet.poll_transaction(hash)).await;
+            let error = match polled {
+                Ok(Ok(found)) => break found,
+                Ok(Err(error)) => Some(error.to_string()),
+                Err(_) => None,
+            };
+            let waited = started.elapsed().as_secs();
+            let blocks = match (first_block, self.wallet.get_last_block_id().await.ok()) {
+                (Some(first), Some(now)) => Some(now.saturating_sub(first)),
+                _ => None,
+            };
+            if inclusion_given_up(waited, blocks) {
+                let reason = anyhow!(not_included(hash, Some(waited)));
+                return Err(match error {
+                    Some(error) => reason.context(error),
+                    None => reason,
+                });
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
         };
         let block = self
             .wallet
@@ -3308,7 +3330,14 @@ fn profile_card(name: &str, profile: &Profile, has_page: bool, storage: &str) ->
         let mut value = format!("<code>{}</code>", html_escape(&entry.value));
         // Linked to the viewer's own Storage node only, never a public gateway, and
         // only for a plain CID, so an entry can't make the link point elsewhere.
-        if entry.key == "cid" && !entry.value.is_empty() && entry.value.chars().all(|c| c.is_ascii_alphanumeric()) {
+        // A lez-chunk CID (ChunkTech) is a file in LEZ transactions, not on a Storage node.
+        if entry.key == "cid" && lez_chunk_core::decode_cid(entry.value.trim()).is_ok() {
+            value.push_str(&format!(
+                " <span class=\"note\">a file stored on LEZ: <code>names chunk get {} -o &lt;file&gt;</code>, or open <code>lns://{}</code> in the LNS Browser</span>",
+                html_escape(entry.value.trim()),
+                html_escape(name)
+            ));
+        } else if entry.key == "cid" && !entry.value.is_empty() && entry.value.chars().all(|c| c.is_ascii_alphanumeric()) {
             value.push_str(&format!(
                 " <a href=\"{}/api/storage/v1/data/{}/network/stream\">open from your Storage node</a>",
                 html_escape(storage.trim_end_matches('/')),
@@ -4290,8 +4319,18 @@ async fn bridge(
     Ok(())
 }
 
-/// How long a change sent is waited for before it is said not to be in a block.
+/// How long a change sent is waited for, at least, before it is said not to be in a block.
 const INCLUSION_WAIT_S: u64 = 120;
+/// New blocks made without a change sent after which it is said to have been dropped.
+const INCLUSION_BLOCKS: u64 = 4;
+/// The longest a change sent is waited for, however slowly the chain makes blocks.
+const INCLUSION_MAX_WAIT_S: u64 = 600;
+
+/// Whether to stop waiting for a change sent `waited` seconds ago, while the chain made `blocks`
+/// new blocks (None: the height could not be read, so only the time counts).
+fn inclusion_given_up(waited: u64, blocks: Option<u64>) -> bool {
+    waited >= INCLUSION_MAX_WAIT_S || (waited >= INCLUSION_WAIT_S && blocks.is_none_or(|b| b >= INCLUSION_BLOCKS))
+}
 
 /// Why a change sent as `hash` is not in a block, after `waited` seconds (or when the
 /// wallet gave up): most often another change from the same account went first and
@@ -5895,6 +5934,20 @@ mod inclusion_tests {
         assert!(text.contains("after 120 s") && text.contains("another change from the same account"), "{text}");
         assert!(super::not_included(hash, None).contains("not found in a block"));
         assert!(super::INCLUSION_WAIT_S <= 180);
+    }
+
+    /// 0.19.13: a slow chain (3-4 minutes a block) is waited for; a chain making blocks
+    /// without the change gives up after 4 of them; nothing waits past 10 minutes.
+    #[test]
+    fn inclusion_waits_for_blocks_not_only_seconds() {
+        use super::inclusion_given_up as up;
+        assert!(!up(60, Some(10)));
+        assert!(!up(210, Some(2)));
+        assert!(!up(400, Some(3)));
+        assert!(up(130, Some(4)));
+        assert!(up(130, None));
+        assert!(!up(100, None));
+        assert!(up(600, Some(0)));
     }
 }
 

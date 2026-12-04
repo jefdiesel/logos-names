@@ -232,7 +232,7 @@ check("metadata.json shape", [
   meta.view,
   meta.dependencies[0].name,
   meta.dependencies[0].version,
-], ["chunktech", "ChunkTech", "0.2.0", "ui_qml", "qml/Main.qml", "names", ">=0.19.10"]);
+], ["chunktech", "ChunkTech", "0.2.1", "ui_qml", "qml/Main.qml", "names", ">=0.19.13"]);
 
 const reserved = /\.(public|private|protected|package|interface|implements|static|let|yield|enum|class|const|export|import|extends|super)\b/;
 const stripStrings = (src) => src.replace(/\/\/[^\n]*/g, "").replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, '""');

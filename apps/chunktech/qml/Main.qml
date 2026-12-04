@@ -458,7 +458,7 @@ Item {
             // ── Step 1: Pick a file and store it on LEZ ──────────────────────────────
             Card {
                 Heading { text: "1. Store a file on LEZ" }
-                Body { text: "Choose any file up to 8 MiB. Names Wallet reads it, shows the piece count, time estimate and approximate LEZ fee, and stores up to 8 pieces at a time once you approve." }
+                Body { text: "Choose any file up to 8 MiB. Names Wallet reads it, shows the piece count, time estimate and approximate LEZ fee, and stores up to 15 pieces at a time once you approve." }
 
                 RowLayout {
                     Layout.fillWidth: true
@@ -652,7 +652,7 @@ Item {
             // ── Step 2: Register a name for it? (available before, during, or after upload) ──
             Card {
                 Heading { text: "Register a name for it?" }
-                Body { text: "Optional: type a .lez name before, during, or after the upload so anyone can open your file in the LNS Browser. If the name is free, Names Wallet registers it for 1 year while the file uploads and sets its cid record once done." }
+                Body { text: "Optional: type an LNS name before, during, or after the upload so anyone can open your file in the LNS Browser. If the name is free, Names Wallet registers it for 1 year while the file uploads and sets its cid record once done." }
 
                 Field {
                     Layout.fillWidth: true
