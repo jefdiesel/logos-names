@@ -2,7 +2,7 @@
   "name": "chunktech",
   "display_name": "ChunkTech",
   "author": "lns:names",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "type": "ui_qml",
   "icon": "src/icons/icon.png",
   "category": "storage",

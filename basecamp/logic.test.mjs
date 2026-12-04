@@ -2652,9 +2652,9 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   ], [true, true, true, true, false]);
 
   // Version 0.19.9 in Main.qml and metadata.json.
-  check("Main.qml version 0.19.13", [
-    qml.includes('readonly property string neededModule: "0.19.13"'),
-    qml.includes('readonly property string appVersion: "0.19.13"'),
+  check("Main.qml version 0.19.14", [
+    qml.includes('readonly property string neededModule: "0.19.14"'),
+    qml.includes('readonly property string appVersion: "0.19.14"'),
   ], [true, true]);
 }
 
@@ -2696,7 +2696,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   const logicSrc = readFileSync(new URL("./qml/logic.mjs", import.meta.url), "utf8");
   const meta = JSON.parse(readFileSync(new URL("./metadata.json", import.meta.url), "utf8"));
-  check("metadata.json version 0.19.13", [meta.version, meta.dependencies[0].version], ["0.19.13", ">=0.19.13"]);
+  check("metadata.json version 0.19.14", [meta.version, meta.dependencies[0].version], ["0.19.14", ">=0.19.14"]);
   check("Main.qml stops calling it payment address (lezpay:...)", [
     qml.includes("payment address (lezpay:"),
     qml.includes("Your payment address"),
@@ -2792,8 +2792,8 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes("Logic.chunkProgressLine("),
     qml.includes("Logic.chunkSheetPiecesNote("),
     qml.includes("chunkProgressTimer"),
-    qml.includes('readonly property string neededModule: "0.19.13"'),
-    qml.includes('readonly property string appVersion: "0.19.13"'),
+    qml.includes('readonly property string neededModule: "0.19.14"'),
+    qml.includes('readonly property string appVersion: "0.19.14"'),
     !qml.includes("!value.cli && cliPath === \"\" && !toolAutoTried"),
   ], [true, true, true, true, true, true, true, true, true, true, true]);
 }
@@ -2886,10 +2886,10 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
 
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   const modMeta = JSON.parse(readFileSync(new URL("../basecamp-module/metadata.json", import.meta.url), "utf8"));
-  check("basecamp-module metadata depends on delivery_module and keeps version 0.19.13", [
+  check("basecamp-module metadata depends on delivery_module and keeps version 0.19.14", [
     modMeta.version,
     Array.isArray(modMeta.dependencies) && modMeta.dependencies.includes("delivery_module"),
-  ], ["0.19.13", true]);
+  ], ["0.19.14", true]);
 
   check("Main.qml removes chat_module completely", [
     qml.includes("chat_module"),
