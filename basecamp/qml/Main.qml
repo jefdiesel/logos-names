@@ -13629,6 +13629,14 @@ Item {
                                 font.pixelSize: root.px(13)
                             }
                             Item { Layout.fillWidth: true }
+                            Text {
+                                visible: root.msgOpenConvo !== null && root.msgOpenConvo.pq === true
+                                textFormat: Text.PlainText
+                                text: "Post-quantum: on"
+                                color: root.faint
+                                font.family: root.sans
+                                font.pixelSize: root.px(13)
+                            }
                         }
                         // Pinned name's messaging address changed: stop sending until accepted.
                         Rectangle {
