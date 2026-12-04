@@ -449,6 +449,15 @@ fn hkdf_sha256(ikm: &[u8], salt: &[u8], info: &[u8]) -> [u8; 32] {
     okm
 }
 
+/// The header the v1 sender proof covers: 0x01, the ephemeral public key, the nonce (the whole v1 header).
+fn v1_auth_header(eph_pub: &[u8; 32], nonce: &[u8; 24]) -> [u8; 57] {
+    let mut h = [0u8; 57];
+    h[0] = 0x01;
+    h[1..33].copy_from_slice(eph_pub);
+    h[33..57].copy_from_slice(nonce);
+    h
+}
+
 fn auth_tag(
     static_shared: &[u8; 32],
     header: &[u8],
@@ -659,7 +668,10 @@ pub fn seal_v2_with_random(
 
     let from_key = public_key_of(from_secret);
     let static_shared = dh(from_secret, to_pub)?;
-    let auth = auth_tag(&static_shared, &header, from, &from_key, ts, text);
+    // The sender proof is the v1 one, over the v1 header (0x01, eph_pub, nonce), as MESSAGES-V2.md says and the
+    // Android side (msg-crypto.js) computes it: the AEAD's AD already binds kem_ct.
+    let auth_header = v1_auth_header(&eph_pub, nonce);
+    let auth = auth_tag(&static_shared, &auth_header, from, &from_key, ts, text);
     let plain = build_plaintext(from, &from_key, text, ts, &auth, padded)?;
 
     let ad = &header[..V2_AD_LEN];
@@ -841,7 +853,9 @@ fn open_v2(identity: &Identity, payload: &[u8]) -> Option<OpenedMessage> {
     let plain = cipher
         .decrypt(XNonce::from_slice(&nonce), Payload { msg: ct, aad: ad })
         .ok()?;
-    parse_opened_plaintext(identity.secret(), header, &eph_pub, &plain, MSG_VERSION_V2)
+    let nonce: [u8; 24] = header[33 + MLKEM_CT_LEN..V2_HEADER_LEN].try_into().ok()?;
+    let auth_header = v1_auth_header(&eph_pub, &nonce);
+    parse_opened_plaintext(identity.secret(), &auth_header, &eph_pub, &plain, MSG_VERSION_V2)
 }
 
 /// Opens either a wire-v1 (`0x01`) or wire-v2 (`0x02`) payload with `identity`.
