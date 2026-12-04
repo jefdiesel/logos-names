@@ -3872,6 +3872,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "lez_chunk_core"
+version = "0.1.0"
+dependencies = [
+ "borsh",
+ "lee_core",
+ "risc0-zkvm",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "libc"
 version = "0.2.190"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5644,6 +5655,7 @@ dependencies = [
  "jsonrpsee",
  "lee",
  "lee_core",
+ "lez_chunk_core",
  "libc",
  "names_accountlog",
  "names_core",
