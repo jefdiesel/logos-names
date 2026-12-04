@@ -2703,7 +2703,7 @@ fn a_public_reveal_before_the_public_wait_is_refused() {
 }
 
 #[test]
-fn a_public_commit_and_its_reveal_use_the_short_window() {
+fn a_public_commit_uses_the_short_window_and_its_reveal_the_long_one() {
     let s = slot(&JEF);
     let promised = commitment(&s, &owner_tag(&s, &ALICE), &SECRET);
     let commit_pub = Instruction::CommitPublic {
@@ -2744,7 +2744,7 @@ fn a_public_commit_and_its_reveal_use_the_short_window() {
     let w = reveal_window(true, NOW, pub_reveal);
     assert_eq!(
         (w.start(), w.end()),
-        (Some(pub_reveal), Some(pub_reveal + PUBLIC_TIME_WINDOW_MS))
+        (Some(pub_reveal), Some(pub_reveal + PUBLIC_REVEAL_WINDOW_MS))
     );
 
     let priv_reveal = NOW + MIN_COMMIT_AGE_MS;
