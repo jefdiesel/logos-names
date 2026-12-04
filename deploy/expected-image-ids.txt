@@ -3,7 +3,7 @@
 # GitHub Actions run 46536109505 (branch repro/lns-041-v041: lns-041-v041 0df53ce + jefdiesel/lez-nft lez-041-netcfg 425e68a):
 # two independent builds gave identical ids and ELF digests. Local v0.4.1 rehearsal 31/31 (deploy/rehearsal/results-v0.4.1.txt).
 # The v0.4.0 pins (run 46193549757) stay on branch lns-041-netcfg. deploy.sh refuses to send any other ELF.
-registry_image_id = 645cfb15eed4809ccd2ebadb0e0c00be182e4564d4530eff085c6a48e89b10dc
+registry_image_id = d4738c91cad07e43ea29a996b7339b1096547f5587b34fcbf27b51563bfa30ec
 nft_image_id = a8980e216b6d6a34b42dce50a0026d466aeb681309e596671591c75b3531e8e8
-registry_elf_sha256 = dc6c848f33ee755093b06f3186e62e0c300cf442959c4b7a0278555311a230a0
+registry_elf_sha256 = 446858fe434d539acbe6e5a6e6d5838abf0577805c3c63454c264ee95c0d4ab2
 nft_elf_sha256 = 7a47b7cfd281708035f5f22b1cacf015112d6be1e0c1f213cc97813a85c275dc
