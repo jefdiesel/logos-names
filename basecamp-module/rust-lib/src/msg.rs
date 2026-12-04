@@ -1119,7 +1119,10 @@ impl Messenger {
                 st.save_store();
             }
 
-            if st.phase != TransportPhase::Ready || !st.conn.can_send() || st.in_flight_msg_id.is_some() {
+            // Not gated on the connection status: liblogosdelivery reports "Disconnected" while it has relay peers and
+            // its messages propagate (seen 2026-12-04 on the Mini and the phone), so a reply sat waiting for ever. A send
+            // it can't make ends in messageError, which marks the message "Not sent" with Retry.
+            if st.phase != TransportPhase::Ready || st.in_flight_msg_id.is_some() {
                 return;
             }
             if st.last_send_at.is_some_and(|t| t.elapsed() < SEND_GAP) {
