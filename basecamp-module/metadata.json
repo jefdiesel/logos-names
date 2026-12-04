@@ -8,12 +8,13 @@
   "category": "wallet",
   "description": "Resolve, register and manage private .lez names for any Logos app (registry v8)",
   "main": "names_plugin",
-  "dependencies": ["delivery_module"],
-
+  "dependencies": [],
   "codegen": {
-    "rust": { "crate": "rust-lib", "trait": "NamesModule" }
+    "rust": {
+      "crate": "rust-lib",
+      "trait": "NamesModule"
+    }
   },
-
   "nix": {
     "packages": {
       "build": [],

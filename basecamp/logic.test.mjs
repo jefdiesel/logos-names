@@ -2886,10 +2886,14 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
 
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   const modMeta = JSON.parse(readFileSync(new URL("../basecamp-module/metadata.json", import.meta.url), "utf8"));
-  check("basecamp-module metadata depends on delivery_module and keeps version 0.19.14", [
+  const appMeta = JSON.parse(readFileSync(new URL("./metadata.json", import.meta.url), "utf8"));
+  // The module calls delivery_module by name (the builder refuses a declared dependency with no LIDL contract);
+  // the Names app declares it, so Basecamp starts delivery_module when Names opens.
+  check("the Names app depends on delivery_module; the module declares none", [
     modMeta.version,
-    Array.isArray(modMeta.dependencies) && modMeta.dependencies.includes("delivery_module"),
-  ], ["0.19.14", true]);
+    Array.isArray(modMeta.dependencies) && modMeta.dependencies.length === 0,
+    (appMeta.dependencies || []).some(d => d.name === "delivery_module"),
+  ], ["0.19.14", true, true]);
 
   check("Main.qml removes chat_module completely", [
     qml.includes("chat_module"),

@@ -12,6 +12,10 @@
     {
       "name": "names",
       "version": ">=0.19.14"
+    },
+    {
+      "name": "delivery_module",
+      "version": ">=0.3.0"
     }
   ],
   "optional_dependencies": [
