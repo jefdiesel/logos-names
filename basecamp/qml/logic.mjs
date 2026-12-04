@@ -5474,6 +5474,10 @@ export function msgConvoTarget(convo) {
     var peer = clean(convo.peer_name || "")
     if (peer)
         return peer
+    // a conversation whose name wasn't filled in: its id is "d:<name>"; an address one goes as before
+    var id = String(convo.id || "")
+    if (!convo.peer_address && id.indexOf("d:") === 0 && clean(id.substr(2)))
+        return clean(id.substr(2))
     return msgShareAddress(convo.peer_address || convo.id || "")
 }
 

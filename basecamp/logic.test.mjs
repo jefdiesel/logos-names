@@ -2933,3 +2933,8 @@ check("a conversation's title never shows its internal id", [
   Logic.msgConvoTitle({ id: "d:android", peer_name: null }),
   Logic.msgConvoTitle({ id: "d:android", peer_name: "android" }),
 ], ["android", "android"]);
+
+check("a conversation without peer_name still has a send target", [
+  Logic.msgConvoTarget({ id: "d:android", peer_name: null }),
+  Logic.msgConvoTarget({ id: "d:android", peer_name: "android" }),
+], ["android", "android"]);

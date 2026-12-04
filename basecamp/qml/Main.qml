@@ -7685,15 +7685,21 @@ Item {
 
     function msgSend() {
         var text = dmText.text.trim()
-        if (msgOpenConvo === null || text === "" || msgSending)
+        if (msgOpenConvo === null || text === "")
             return
+        if (msgSending) {
+            say("Still sending the last message…", false)
+            return
+        }
         if (msgOpenConvo.address_changed) {
             say(Logic.msgAddressChangedText(msgOpenConvo), true)
             return
         }
         var target = Logic.msgConvoTarget(msgOpenConvo)
-        if (target === "")
+        if (target === "") {
+            say("This conversation has no name or address to send to. Start a new chat with the name.", true)
             return
+        }
         msgSending = true
         say("Working…", false)
         askLater("msg_send", [target, text], function() {
