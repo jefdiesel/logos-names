@@ -123,10 +123,14 @@ pub const TIME_WINDOW_MS: u64 = 10 * 60 * 1000;
 /// Minimum age of a private commitment ([`Instruction::Commit`]) before reveal (15 minutes).
 pub const MIN_COMMIT_AGE_MS: u64 = 15 * 60 * 1000;
 /// Timestamp validity window for public commits ([`Instruction::CommitPublic`])
-/// and their reveals (`[now, now + PUBLIC_TIME_WINDOW_MS)` = 10 minutes). It was 1 minute until
-/// 2026-12-03: on the LEZ v0.4.1 testnet sequencers take turns, so a transaction often waits more
-/// than a minute for its block and public registrations reverted at random.
-pub const PUBLIC_TIME_WINDOW_MS: u64 = 10 * 60 * 1000;
+/// (`[now, now + PUBLIC_TIME_WINDOW_MS)` = 1 minute). It bounds how far a commitment can be
+/// backdated, so it is what keeps a public commitment's real wait at 4 minutes: keep it short.
+pub const PUBLIC_TIME_WINDOW_MS: u64 = 60 * 1000;
+/// Timestamp validity window for the reveal of a public commitment (10 minutes). A reveal can only
+/// claim a time at or before its block, which makes its commitment look younger, never older, so a
+/// wide window gives an attacker nothing; it lets the reveal land when LEZ testnet blocks are slow
+/// (sequencers take turns; reveals reverted with the 1-minute window until 2026-12-03).
+pub const PUBLIC_REVEAL_WINDOW_MS: u64 = 10 * 60 * 1000;
 /// Minimum age of a public commitment ([`Instruction::CommitPublic`]) before reveal (5 minutes).
 pub const PUBLIC_MIN_COMMIT_AGE_MS: u64 = 5 * 60 * 1000;
 /// Maximum age of any commitment before it expires (24 hours).
@@ -1059,6 +1063,14 @@ pub fn commitment_address(program: &AccountId, commitment: &[u8; 32]) -> Account
     AccountId::for_public_pda(program, &seed(COMMITMENT_SEED_DOMAIN, commitment))
 }
 
+const fn reveal_window_ms(public: bool) -> u64 {
+    if public {
+        PUBLIC_REVEAL_WINDOW_MS
+    } else {
+        TIME_WINDOW_MS
+    }
+}
+
 const fn commit_window_ms(public: bool) -> u64 {
     if public {
         PUBLIC_TIME_WINDOW_MS
@@ -1420,7 +1432,7 @@ pub fn handle(input: &ReceiveInput, message: Message) -> Response {
             );
             let reveal_window = match &effect {
                 Effect::Reveal { now } => load_commitment(&input.pre_state)
-                    .map(|held| (*now, commit_window_ms(held.public))),
+                    .map(|held| (*now, reveal_window_ms(held.public))),
                 _ => None,
             };
             let response = apply(&input.receiver.program_account_id, effect, &input.pre_state);
