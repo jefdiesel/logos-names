@@ -2013,21 +2013,27 @@ impl Client {
             // later, outside the window too, so when the last block is already 40 s old wait for
             // the next one (at most 3 minutes) and claim from that (lns-041-v041 793518c).
             let mut last = self.chain_now().await?;
-            for _ in 0..36 {
-                if local_now().saturating_sub(last) < LATE_BLOCK_MS {
+            // A block seen to arrive here is the freshest the chain has: claiming half a window after
+            // it is right even if it reached this computer late (testnet blocks often do, by more
+            // than LATE_BLOCK_MS, and this computer's clock may differ). Only a chain that makes no
+            // new block at all for 15 minutes stops the call (0.19.12: the 3-minute limit and the
+            // block-age re-check failed name registrations while the chain was making blocks).
+            let mut fresh = local_now().saturating_sub(last) < LATE_BLOCK_MS;
+            for _ in 0..180 {
+                if fresh {
                     break;
                 }
                 tokio::time::sleep(std::time::Duration::from_secs(5)).await;
                 let next = self.chain_now().await?;
                 if next != last {
                     last = next;
-                    break;
+                    fresh = true;
                 }
             }
-            // Still no new block after 3 minutes: a call claiming that old time would revert and
-            // be charged (0.19.5, money-path review #5).
-            if local_now().saturating_sub(last) >= LATE_BLOCK_MS {
-                bail!("the chain made no new block for 3 minutes, so nothing was sent; try again once it is making blocks");
+            // No new block for 15 minutes: a call claiming that old time would revert and be charged
+            // (0.19.5, money-path review #5).
+            if !fresh {
+                bail!("the chain made no new block for 15 minutes, so nothing was sent; try again once it is making blocks");
             }
             return Ok(last + PUBLIC_TIME_WINDOW_MS / 2);
         }
