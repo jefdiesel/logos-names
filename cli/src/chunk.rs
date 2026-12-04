@@ -1026,18 +1026,18 @@ mod tests {
     #[test]
     fn concurrent_piece_batches_cap_at_max_in_flight_and_skip_confirmed() {
         let mut confirmed = std::collections::BTreeMap::new();
-        assert_eq!(next_piece_batch(12, &confirmed, MAX_IN_FLIGHT), vec![0, 1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(next_piece_batch(20, &confirmed, MAX_IN_FLIGHT), (0..15).collect::<Vec<u32>>());
 
         // Pieces 0, 1, 3 confirmed on chain; 2 and 4..7 were not included and must be resent first.
         confirmed.insert(0, SAMPLE_HEX.to_owned());
         confirmed.insert(1, SAMPLE_HEX.to_owned());
         confirmed.insert(3, SAMPLE_HEX.to_owned());
-        assert_eq!(next_piece_batch(12, &confirmed, MAX_IN_FLIGHT), vec![2, 4, 5, 6, 7, 8, 9, 10]);
+        assert_eq!(next_piece_batch(20, &confirmed, MAX_IN_FLIGHT), vec![2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]);
 
-        for i in 0..12 {
+        for i in 0..20 {
             confirmed.insert(i, SAMPLE_HEX.to_owned());
         }
-        assert!(next_piece_batch(12, &confirmed, MAX_IN_FLIGHT).is_empty());
+        assert!(next_piece_batch(20, &confirmed, MAX_IN_FLIGHT).is_empty());
 
         let base = Nonce(41);
         assert_eq!(advance_nonce(base, 0), Nonce(41));

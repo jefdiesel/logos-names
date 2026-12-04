@@ -232,10 +232,27 @@ mod tests {
         dir
     }
 
+    /// A stand-in r0vm that reports this build's own risc0 version (so it counts as usable).
     fn file(dir: &Path, name: &str) -> PathBuf {
+        let v = risc0_zkvm::get_version().unwrap();
+        fake_r0vm(dir, name, &format!("{}.{}.0", v.major, v.minor))
+    }
+
+    fn fake_r0vm(dir: &Path, name: &str, version: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
         let path = dir.join(name);
-        std::fs::write(&path, b"").unwrap();
+        std::fs::write(&path, format!("#!/bin/sh\necho risc0-r0vm {version}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         path
+    }
+
+    #[test]
+    fn an_r0vm_of_another_version_counts_as_missing() {
+        let place = dir("old-r0vm");
+        let old = fake_r0vm(&place, "r0vm", "3.0.5");
+        let good = file(&place, "installed-r0vm");
+        let places = Places { beside: Some(old), installed: vec![good.clone()], ..Places::default() };
+        assert_eq!(settle("executor", None, false, &places), Ok(Engine::External(good)));
     }
 
     #[test]
