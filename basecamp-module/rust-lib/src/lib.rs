@@ -23342,7 +23342,8 @@ mod tests {
         let a_pn = parsed(&names.approve_request(pn_id.clone(), format!("Public/{PUBLIC}")));
         assert_eq!(a_pn["success"], true, "{a_pn}");
         assert_eq!(a_pn["value"]["state"], "running");
-        assert_eq!(a_pn["value"]["phase"], "register");
+        // The same account is uploading: the registration waits for it (its nonces), then starts by itself.
+        assert_eq!(a_pn["value"]["phase"], "waiting_account");
 
         // Poll until both complete
         as_caller(app("chunktech"));
