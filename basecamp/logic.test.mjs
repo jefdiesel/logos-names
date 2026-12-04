@@ -1620,7 +1620,7 @@ import { inscribeTitle, inscribeChoice, inscribeFirstChoice, inscribeFee, inscri
   // +2 on wallet-019: the move to the LEZ testnet's job check (3 s, only while its one job runs) and
   // status read (30 s, only while a moved name is still waiting).
   // +1 on 0.19.9: ChunkTech upload progress (2 s, only while a store_file request runs).
-  // +2 on 0.19.14: Names Messages (the Turn on job check, 2 s while it runs; the unread badge, 15 s, off Messages).
+  // +2 on 0.19.15: Names Messages (the Turn on job check, 2 s while it runs; the unread badge, 15 s, off Messages).
   check("wallet-next: no new timer", (qml.match(/^\s*Timer \{/gm) || []).length, 56);
   check("address step: the box is always shown, nothing pre-filled", [/Field \{ id: sbCodeField; Layout\.fillWidth: true; size: 15; code: true;/.test(qml), /Send to " \+ root\.sbSaved/.test(qml), /\(used before\)/.test(qml)], [true, false, false]);
   check("address step: the button is the tick's", /Action \{ label: root\.sbAsking \? "Getting it ready…" : Logic\.ADDRESS_CONTINUE; strong: true; enabledNow: sbAddressStep\.a\.canContinue; onPressed: root\.sbContinue\(\) \}/.test(qml), true);
@@ -2652,9 +2652,9 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   ], [true, true, true, true, false]);
 
   // Version 0.19.9 in Main.qml and metadata.json.
-  check("Main.qml version 0.19.14", [
-    qml.includes('readonly property string neededModule: "0.19.14"'),
-    qml.includes('readonly property string appVersion: "0.19.14"'),
+  check("Main.qml version 0.19.15", [
+    qml.includes('readonly property string neededModule: "0.19.15"'),
+    qml.includes('readonly property string appVersion: "0.19.15"'),
   ], [true, true]);
 }
 
@@ -2696,7 +2696,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   const logicSrc = readFileSync(new URL("./qml/logic.mjs", import.meta.url), "utf8");
   const meta = JSON.parse(readFileSync(new URL("./metadata.json", import.meta.url), "utf8"));
-  check("metadata.json version 0.19.14", [meta.version, meta.dependencies[0].version], ["0.19.14", ">=0.19.14"]);
+  check("metadata.json version 0.19.15", [meta.version, meta.dependencies[0].version], ["0.19.15", ">=0.19.15"]);
   check("Main.qml stops calling it payment address (lezpay:...)", [
     qml.includes("payment address (lezpay:"),
     qml.includes("Your payment address"),
@@ -2792,8 +2792,8 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes("Logic.chunkProgressLine("),
     qml.includes("Logic.chunkSheetPiecesNote("),
     qml.includes("chunkProgressTimer"),
-    qml.includes('readonly property string neededModule: "0.19.14"'),
-    qml.includes('readonly property string appVersion: "0.19.14"'),
+    qml.includes('readonly property string neededModule: "0.19.15"'),
+    qml.includes('readonly property string appVersion: "0.19.15"'),
     !qml.includes("!value.cli && cliPath === \"\" && !toolAutoTried"),
   ], [true, true, true, true, true, true, true, true, true, true, true]);
 }
@@ -2893,7 +2893,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     modMeta.version,
     Array.isArray(modMeta.dependencies) && modMeta.dependencies.length === 0,
     (appMeta.dependencies || []).some(d => d.name === "delivery_module"),
-  ], ["0.19.14", true, true]);
+  ], ["0.19.15", true, true]);
 
   check("Main.qml removes chat_module completely", [
     qml.includes("chat_module"),
