@@ -123,8 +123,10 @@ pub const TIME_WINDOW_MS: u64 = 10 * 60 * 1000;
 /// Minimum age of a private commitment ([`Instruction::Commit`]) before reveal (15 minutes).
 pub const MIN_COMMIT_AGE_MS: u64 = 15 * 60 * 1000;
 /// Timestamp validity window for public commits ([`Instruction::CommitPublic`])
-/// and their reveals (`[now, now + PUBLIC_TIME_WINDOW_MS)` = 1 minute).
-pub const PUBLIC_TIME_WINDOW_MS: u64 = 60 * 1000;
+/// and their reveals (`[now, now + PUBLIC_TIME_WINDOW_MS)` = 10 minutes). It was 1 minute until
+/// 2026-12-03: on the LEZ v0.4.1 testnet sequencers take turns, so a transaction often waits more
+/// than a minute for its block and public registrations reverted at random.
+pub const PUBLIC_TIME_WINDOW_MS: u64 = 10 * 60 * 1000;
 /// Minimum age of a public commitment ([`Instruction::CommitPublic`]) before reveal (5 minutes).
 pub const PUBLIC_MIN_COMMIT_AGE_MS: u64 = 5 * 60 * 1000;
 /// Maximum age of any commitment before it expires (24 hours).
