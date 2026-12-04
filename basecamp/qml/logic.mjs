@@ -5458,7 +5458,13 @@ export function msgConvoTitle(convo) {
     var peer = clean(convo.peer_name || "")
     if (peer)
         return peer
-    return msgShortAddress(convo.peer_address || convo.id || "")
+    // the internal id is "d:<name>" or "a:<address>": never shown as it is
+    var id = String(convo.id || "")
+    if (id.indexOf("d:") === 0 && clean(id.substr(2)))
+        return clean(id.substr(2))
+    if (id.indexOf("a:") === 0)
+        id = id.substr(2)
+    return msgShortAddress(convo.peer_address || id)
 }
 
 /// Target string to pass to `msg_send(to, text)` for an open conversation.

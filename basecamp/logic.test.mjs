@@ -2928,3 +2928,8 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
 
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
 process.exit(failures ? 1 : 0);
+
+check("a conversation's title never shows its internal id", [
+  Logic.msgConvoTitle({ id: "d:android", peer_name: null }),
+  Logic.msgConvoTitle({ id: "d:android", peer_name: "android" }),
+], ["android", "android"]);
