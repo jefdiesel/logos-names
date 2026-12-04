@@ -3,7 +3,8 @@
 // A front end on the `names` module. The module reads the chain itself, so
 // browsing needs no wallet. Registering a name, changing it, transferring it
 // and deleting it are signed by the person's own `names` CLI wallet, which the
-// module asks on this screen's behalf. Messaging goes through `chat_module`.
+// module asks on this screen's behalf. Messaging uses Names Messages v1 over
+// `delivery_module`, managed by the `names` module.
 //
 // A name held privately by the person's own `names` CLI (its wallet holds the
 // key, and its changes are proven on this machine) is edited through the
@@ -116,18 +117,19 @@ Item {
     property var boardSpelling: []     // [{word, suggestions}] in the post being written
     property string publicAsk: ""      // the name Settings is asking to confirm making public
     property bool registerPublic: false // a new registration then moves to its own public account
-    // Messages: name-to-name DMs through Basecamp's chat module.
-    property string chatState: ""       // the chat module's delivery state, "" until known
-    property string chatError: ""
-    property string chatMine: ""        // this installation's chat address
-    property string mainChat: ""        // the chat address the main name publishes
-    property var chatConvos: []         // [{convo_id, message_count, last_activity_ms, kind}]
-    property var dmNames: ({})          // convo_id → name, as this device knows it
-    property string chatOpenId: ""
-    property var chatMessages: []       // [{from_self, content, timestamp_ms, sender}]
-    property var chatNames: ({})        // chat address → name, as this device learned it
-    property var chatMembers: []        // [{address, pending}] of the open group
-    property bool chatNewGroup: false   // the New group form is open
+    // Messages: Names Messages v1 over delivery_module (managed by the names module).
+    property var msgStatus: null        // {state, address, short_address, share_address, main_name, main_msg, main_checking, turned_on, unread_total, error}
+    property var msgConvos: []          // [{id, peer_name, peer_address, short_address, pinned, address_changed, changed_to, unread, message_count, last_text, last_ts, last_activity_ms, unverified_count}]
+    property string msgOpenId: ""       // open conversation id ("d:<name>" or "k:<64hex>")
+    property var msgOpenConvo: null     // open conversation metadata
+    property var msgMessages: []        // [{id, direction, from, from_key, text, ts, verified, state, error}]
+    property string msgError: ""        // load error, if any
+    property bool msgTurningOn: false   // true while msg_turn_on or its set_text job is running
+    property var msgTurnOnJob: null     // {id, name, started, asking}
+    property bool msgStarting: false    // true while starting a conversation
+    property bool msgSending: false     // true while sending a message
+    property bool msgAccepting: false   // true while accepting a changed address
+    property string msgRetryingId: ""   // message id currently retrying
     property bool boardAttach: false    // the post box shows its file field
     property bool registerHow: false    // the register card shows its three steps
     property var authorPosts: []        // the posts of the name on the plate, newest first
@@ -203,7 +205,6 @@ Item {
                 all.push(cliNames[i])
         return all
     }
-    readonly property string chatAddress: record !== null && record.texts && /^[0-9a-f]{64}$/.test(record.texts.chat || "") ? record.texts.chat : ""
     property bool pageSourceOpen: false  // the page's source is shown under it
     property bool pageAll: false         // a long page is shown in full, not folded
     property string pageLink: ""         // the link last pressed in the page, shown to copy or open
@@ -539,7 +540,7 @@ Item {
             buildCommit = config.build_commit && config.build_commit !== "dev" ? String(config.build_commit) : ""
             moduleFeatures = Array.isArray(config.features) ? config.features : []
             loadAppSettings()
-            noteChatAddress()
+            msgLoadStatus()
             readBridgeNote()
             readWhatsNew()
             machineMemory = Number(config.memory_bytes) || 0
@@ -5880,11 +5881,11 @@ Item {
     }
 
     // ── A name is an address (Jef, 2026-11-21): no step to publish it ──────
-    /// The module seals the holder's account and this installation's chat address into every
-    /// profile it writes, the first one included; `repair_name` mends a name that lacks them
-    /// (one change, once, in the history). Older modules lack it: the publish step below stays.
+    /// The module seals the holder's account into every profile it writes, the first one
+    /// included; `repair_name` mends a name that lacks it (one change, once, in the history).
+    /// Older modules lack it: the publish step below stays.
     readonly property bool addressRepair: moduleFeatures.indexOf("address_repair") >= 0
-    property var repairAsked: ({})      // name|chat known → asked this session
+    property var repairAsked: ({})      // name → asked this session
     property var repairQueue: []
     property bool repairing: false
     property var repairUsed: ({})       // names whose one automatic repair was sent before
@@ -5898,10 +5899,9 @@ Item {
             return
         var asked = repairAsked, queue = repairQueue
         names.forEach(function(name) {
-            var key = name + "|" + (chatMine !== "")
-            if (asked[key] || queue.indexOf(name) >= 0)
+            if (asked[name] || queue.indexOf(name) >= 0)
                 return
-            asked[key] = true
+            asked[name] = true
             queue.push(name)
         })
         repairAsked = asked
@@ -5909,7 +5909,7 @@ Item {
         repairNext()
     }
     function repairNext() {
-        if (repairing || repairQueue.length === 0 || !chatAddressAsked)
+        if (repairing || repairQueue.length === 0)
             return
         var queue = repairQueue.slice()
         var name = queue.shift()
@@ -5935,36 +5935,10 @@ Item {
             console.log("names_ui: repair of " + name + ":", message)
             // Asked again with the next list (busy, unreachable): the module never sends twice.
             var asked = repairAsked
-            delete asked[name + "|true"]
-            delete asked[name + "|false"]
+            delete asked[name]
             repairAsked = asked
             repairNext()
         }, 180000)
-    }
-    /// Tells the module this installation's chat address, so the profiles it writes carry it.
-    /// Its notes live in memory: told again whenever the module's features are read (a module
-    /// restart), and the address is asked of the chat module once, before any repair is sent,
-    /// so a repair carries it rather than using up the name's one repair without it.
-    property bool chatAddressAsked: false
-    onChatMineChanged: noteChatAddress()
-    function noteChatAddress() {
-        if (!addressRepair)
-            return
-        if (chatMine !== "")
-            askLater("app_note", ["chat", chatMine], function() {}, function() {}, 10000)
-        if (!chatAddressAsked && chatMine === "")
-            chatAsk("get_address", [], function(address) {
-                chatMine = chatText(address)
-                chatAddressAsked = true
-                repairNext()
-            }, function() {
-                chatAddressAsked = true
-                repairNext()
-            })
-        else if (!chatAddressAsked) {
-            chatAddressAsked = true
-            repairNext()
-        }
     }
 
     /// LEZ 0.4, a name just registered: its holder account published as its public account, unless
@@ -7569,227 +7543,231 @@ Item {
         }, function() { job.asking = false })
     }
 
-    // ── Messages ────────────────────────────────────────────────────────
+    // ── Messages (Names Messages v1) ────────────────────────────────────
 
-    /// Asks the chat module; `done(value)` or `failed(message)` runs later.
-    function chatAsk(method, args, done, failed) {
-        if (!(bridgeReady && logos.callModuleAsync)) {
-            failed("Messages need Basecamp's chat module.")
-            return
-        }
-        logos.callModuleAsync("chat_module", method, args, function(reply) {
-            var value = parsed(reply)
-            if (value && typeof value === "object" && value.success === false)
-                failed(value.error ? String(value.error) : "the chat module said no")
-            else if (value && typeof value === "object" && "value" in value && "success" in value)
-                done(value.value)
-            else
-                done(value)
-        }, 20000)
-    }
-
-    /// A chat address out of whatever the chat module wrapped it in: the text
-    /// itself, or an object holding it. "" if there is none.
-    function chatText(value) {
-        for (var depth = 0; depth < 3 && value !== null && typeof value === "object"; depth++)
-            value = value.address !== undefined ? value.address : value.value !== undefined ? value.value
-                  : value.result !== undefined ? value.result : null
-        var text = typeof value === "string" ? value.trim() : ""
-        return /^[0-9A-Za-z_:+\/=.-]{16,200}$/.test(text) ? text : ""
-    }
-
-    function chatLoad() {
-        chatAsk("status", [], function(status) {
-            chatState = status && status.delivery_state ? String(status.delivery_state) : "unknown"
-            chatError = ""
-        }, function(message) {
-            chatState = ""
-            chatError = message
-        })
-        chatAsk("get_address", [], function(address) { chatMine = chatText(address) }, function() {})
-        chatAsk("list_conversations", [], function(list) {
-            var all = (list || []).slice()
-            all.sort(function(a, b) { return (b.last_activity_ms || 0) - (a.last_activity_ms || 0) })
-            chatConvos = all
-        }, function() {})
-        askLater("dm_names", [], function(value) { dmNames = value || {} }, function() {})
-        askLater("chat_names", [], function(value) { chatNames = value || {} }, function() {})
-        if (mainName !== "")
-            askLater("resolve", [mainName], function(found) {
-                mainChat = found && found.texts ? chatText(found.texts.chat) : ""
-            }, function() {})
-    }
-
-    function chatConvo(id) {
-        for (var i = 0; i < chatConvos.length; i++)
-            if (chatConvos[i].convo_id === id)
-                return chatConvos[i]
+    function msgConvoById(id) {
+        for (var i = 0; i < msgConvos.length; i++)
+            if (msgConvos[i].id === id)
+                return msgConvos[i]
         return null
     }
 
-    function chatIsGroup(id) {
-        var convo = chatConvo(id)
-        return convo !== null && /group/.test(String(convo.kind))
+    function msgLoadStatus() {
+        if (!bridgeReady)
+            return
+        askLater("msg_status", [], function(value) {
+            msgStatus = value || null
+            msgError = ""
+        }, function(message) {
+            msgError = Logic.clean(message)
+        })
     }
 
-    function chatLabel(id) {
-        var convo = chatConvo(id)
-        if (convo !== null && convo.name)
-            return convo.name
-        if (dmNames[id] !== undefined)
-            return dmNames[id]
-        if (convo !== null && convo.nickname)
-            return convo.nickname
-        return "New conversation"
-    }
-
-    /// Who a chat address is: the name this device knows for it, else short.
-    function chatWho(address) {
-        if (!address)
-            return ""
-        if (address === chatMine)
-            return mainName !== "" ? mainName : "you"
-        return chatNames[address] !== undefined ? chatNames[address] : String(address).substr(0, 8) + "…"
-    }
-
-    /// The chat address a name publishes, or "" (then `failed` has said why).
-    function chatAddressOf(typed, done) {
-        var name = ""
-        try {
-            name = normalized(typed)
-        } catch (error) {
-            say(error.message, true)
-            return
-        }
-        if (name === "") {
-            say("That isn't a name.", true)
-            return
-        }
-        if (cliHolds(name)) {
-            say(name + " is you. Message someone else's name.", true)
-            return
-        }
-        askLater("resolve", [name], function(found) {
-            var address = found && found.texts ? chatText(found.texts.chat) : ""
-            if (found === null)
-                say(name + " isn't registered.", true)
-            else if (address === "")
-                say(name + " hasn't turned on messages yet.", true)
-            else {
-                askLater("set_chat_name", [address, name], function(value) { chatNames = value || {} }, function() {})
-                done(name, address)
+    function msgLoad() {
+        msgLoadStatus()
+        askLater("msg_conversations", [], function(list) {
+            msgConvos = Array.isArray(list) ? list : []
+            if (msgOpenId !== "") {
+                var found = msgConvoById(msgOpenId)
+                if (found !== null)
+                    msgOpenConvo = found
             }
-        }, function(message) { say(message, true) })
-    }
-
-    function chatMakeGroup() {
-        var name = groupName.text.trim()
-        if (name === "")
-            return
-        chatAsk("create_group_conversation", [name, groupDesc.text.trim()], function(created) {
-            var convo = created && typeof created === "object" ? (created.convo_id || created.id || "") : String(created || "")
-            chatNewGroup = false
-            groupName.text = ""
-            groupDesc.text = ""
-            chatLoad()
-            if (convo !== "")
-                chatOpen(convo)
-        }, function(message) { say("Couldn't make the group: " + message, true) })
-    }
-
-    function chatAddMember() {
-        var convo = chatOpenId, typed = memberField.text
-        chatAddressOf(typed, function(name, address) {
-            chatAsk("add_group_member", [convo, address], function() {
-                memberField.text = ""
-                say(name + " added.", false)
-                chatReadMembers()
-            }, function(message) { say("Couldn't add " + name + ": " + message, true) })
+        }, function(message) {
+            msgError = Logic.clean(message)
         })
+        if (msgOpenId !== "")
+            msgRead()
     }
 
-    function chatReadMembers() {
-        if (chatOpenId === "" || !chatIsGroup(chatOpenId)) {
-            chatMembers = []
+    function msgTurnOn() {
+        if (msgTurningOn)
+            return
+        var name = mainName !== "" ? mainName : (msgStatus && msgStatus.main_name ? String(msgStatus.main_name) : "")
+        if (name === "") {
+            say("Get an LNS name first, then turn on messages.", true)
             return
         }
-        var convo = chatOpenId
-        chatAsk("list_group_members", [convo], function(list) {
-            if (chatOpenId === convo)
-                chatMembers = list || []
-        }, function() {})
-    }
-
-    function chatOpen(convo) {
-        chatOpenId = convo
-        chatMessages = []
-        chatMembers = []
-        chatReadMessages()
-        chatReadMembers()
-    }
-
-    function chatReadMessages() {
-        if (chatOpenId === "")
-            return
-        var convo = chatOpenId
-        chatAsk("get_messages", [convo], function(list) {
-            if (chatOpenId === convo)
-                chatMessages = list || []
-        }, function(message) { say(message, true) })
-    }
-
-    /// Starts a DM with `typed`: its name's published chat address, if it has one.
-    function chatStart(typed) {
-        chatAddressOf(typed, function(name, address) {
-            chatAsk("create_conversation", [address], function(created) {
-                var convo = created && typeof created === "object" ? (created.convo_id || created.id || "") : String(created || "")
-                if (convo === "") {
-                    chatLoad()
-                    return
+        msgTurningOn = true
+        say("Working…", false)
+        askLater("msg_turn_on", [name], function(value) {
+            if (value && value.already_on) {
+                msgTurningOn = false
+                say("Messages are already on for " + Logic.clean(value.name || name) + ".", false)
+                msgLoad()
+                return
+            }
+            if (value && value.id) {
+                msgTurnOnJob = {
+                    id: String(value.id),
+                    name: String(value.name || name),
+                    started: value.started || Date.now(),
+                    asking: false
                 }
-                askLater("set_dm_name", [convo, name], function(value) { dmNames = value || {} }, function() {})
-                chatAsk("set_conversation_nickname", [convo, name], function() {}, function() {})
-                chatLoad()
-                chatOpen(convo)
-                dmTo.text = ""
-            }, function(message) { say("Couldn't start the conversation: " + message, true) })
+                say("Turning on messages for " + Logic.clean(value.name || name) + "…", false)
+                return
+            }
+            msgTurningOn = false
+            say("Messages are on for " + Logic.clean(name) + ".", false)
+            msgLoad()
+        }, function(message) {
+            msgTurningOn = false
+            say(Logic.clean(message), true)
+        }, 30000)
+    }
+
+    function msgCheckTurnOnJob() {
+        var job = msgTurnOnJob
+        if (job === null || job.id === "" || job.asking)
+            return
+        job.asking = true
+        askLater("job", [job.id], function(value) {
+            job.asking = false
+            if (msgTurnOnJob !== job || value.state === "running")
+                return
+            msgTurnOnJob = null
+            msgTurningOn = false
+            if (value.state === "done") {
+                var paid = Logic.feePaid(value.fee)
+                say("Messages are on for " + Logic.clean(job.name) + "." + (paid !== "" ? " " + paid : ""), false)
+                msgLoad()
+            } else {
+                say(sentence(Logic.jobProblem(value, "Couldn't turn on messages")), true)
+            }
+        }, function() { job.asking = false })
+    }
+
+    function msgOpen(convoId) {
+        var cid = String(convoId || "")
+        if (cid === "")
+            return
+        msgOpenId = cid
+        msgOpenConvo = msgConvoById(cid)
+        msgMessages = []
+        msgRead()
+        askLater("msg_mark_read", [cid], function() { msgLoadStatus() }, function() {})
+    }
+
+    function msgRead() {
+        if (msgOpenId === "")
+            return
+        var cid = msgOpenId
+        askLater("msg_read", [cid], function(value) {
+            if (msgOpenId !== cid)
+                return
+            if (value && value.conversation)
+                msgOpenConvo = value.conversation
+            msgMessages = value && Array.isArray(value.messages) ? value.messages : []
+            if (msgOpenConvo !== null && msgOpenConvo.unread > 0)
+                askLater("msg_mark_read", [cid], function() { msgLoadStatus() }, function() {})
+        }, function(message) {
+            say(Logic.clean(message), true)
         })
     }
 
-    function chatSend() {
-        var text = dmText.text.trim()
-        if (chatOpenId === "" || text === "")
+    function msgStartChat(typed) {
+        var target = String(typed || "").trim()
+        if (target === "" || msgStarting)
             return
-        chatAsk("send_message", [chatOpenId, text], function() {
-            dmText.text = ""
-            chatReadMessages()
-        }, function(message) { say("Not sent: " + message, true) })
+        msgStarting = true
+        say("Working…", false)
+        askLater("msg_start", [target], function(value) {
+            msgStarting = false
+            dmTo.text = ""
+            say("", false)
+            if (value && value.conversation_id)
+                msgOpen(value.conversation_id)
+            msgLoad()
+        }, function(message) {
+            msgStarting = false
+            say(Logic.clean(message), true)
+        }, 25000)
     }
 
-    /// Publishes this installation's chat address on the main name, so others can DM it.
-    function chatPublish() {
-        if (mainName === "" || chatText(chatMine) === "") {
-            say("Messaging hasn't given this computer an address yet; try again in a moment.", true)
+    function msgSend() {
+        var text = dmText.text.trim()
+        if (msgOpenConvo === null || text === "" || msgSending)
+            return
+        if (msgOpenConvo.address_changed) {
+            say(Logic.msgAddressChangedText(msgOpenConvo), true)
             return
         }
-        var name = mainName, address = chatMine
-        cliChange("set_text", [name, "chat", address], name, function() {
-            var found = ask("resolve", [name])
-            return found !== null && found.texts && found.texts.chat === address
-        }, "People can now message " + name + ".")
+        var target = Logic.msgConvoTarget(msgOpenConvo)
+        if (target === "")
+            return
+        msgSending = true
+        say("Working…", false)
+        askLater("msg_send", [target, text], function() {
+            msgSending = false
+            dmText.text = ""
+            say("", false)
+            msgRead()
+            msgLoad()
+        }, function(message) {
+            msgSending = false
+            say(Logic.clean(message), true)
+            msgRead()
+            msgLoad()
+        }, 25000)
+    }
+
+    function msgRetry(messageId) {
+        var id = String(messageId || "")
+        if (id === "" || msgRetryingId !== "")
+            return
+        msgRetryingId = id
+        say("Working…", false)
+        askLater("msg_retry", [id], function() {
+            msgRetryingId = ""
+            say("", false)
+            msgRead()
+            msgLoad()
+        }, function(message) {
+            msgRetryingId = ""
+            say(Logic.clean(message), true)
+            msgRead()
+        }, 25000)
+    }
+
+    function msgAcceptAddress(name) {
+        var who = String(name || "").trim()
+        if (who === "" || msgAccepting)
+            return
+        msgAccepting = true
+        say("Working…", false)
+        askLater("msg_accept_address", [who], function() {
+            msgAccepting = false
+            say("Accepted " + Logic.clean(who) + "'s new messaging address.", false)
+            msgRead()
+            msgLoad()
+        }, function(message) {
+            msgAccepting = false
+            say(Logic.clean(message), true)
+        }, 25000)
     }
 
     Timer {
-        interval: 10000
+        interval: 5000
         repeat: true
         running: root.section === "messages"
-        onTriggered: root.chatLoad()
+        onTriggered: root.msgLoad()
     }
     Timer {
-        interval: 3000
+        interval: 2000
         repeat: true
-        running: root.section === "messages" && root.chatOpenId !== ""
-        onTriggered: root.chatReadMessages()
+        running: root.section === "messages" && root.msgOpenId !== ""
+        onTriggered: root.msgRead()
+    }
+    Timer {
+        interval: 2000
+        repeat: true
+        running: root.msgTurnOnJob !== null
+        onTriggered: root.msgCheckTurnOnJob()
+    }
+    Timer {
+        interval: 15000
+        repeat: true
+        running: root.section !== "messages" && root.bridgeReady && !root.needsWelcome
+        onTriggered: root.msgLoadStatus()
     }
 
     /// Picks up a change already running (the app was closed mid-way), so it
@@ -12333,7 +12311,7 @@ Item {
                 Tab { visible: root.namesNet === "0.4"; Layout.fillWidth: true; alignLeft: true; label: root.nftAppRequests.length > 0 ? "Collectibles · " + root.nftAppRequests.length + " waiting" : "Collectibles"; current: root.section === "collectibles"; onPressed: root.openCollectibles() }
                 Tab { Layout.fillWidth: true; alignLeft: true; label: "Vesting"; badge: Vesting.badgeText(root.vestCount); current: root.section === "vesting"; onPressed: root.openVesting() }
                 Tab { Layout.fillWidth: true; alignLeft: true; label: "Names"; current: root.section === "wallet" && root.walletView === "names"; onPressed: { root.openWallet("names"); root.loadCliMine() } }
-                Tab { Layout.fillWidth: true; alignLeft: true; label: "Messages"; current: root.section === "messages"; onPressed: { root.go("messages"); root.chatLoad() } }
+                Tab { Layout.fillWidth: true; alignLeft: true; label: "Messages"; badge: root.msgStatus && root.msgStatus.unread_total > 0 ? String(root.msgStatus.unread_total) : ""; current: root.section === "messages"; onPressed: { root.go("messages"); root.msgLoad() } }
                 Tab { Layout.fillWidth: true; alignLeft: true; label: "Profile"; current: root.section === "profile"; onPressed: { root.say("", false); root.openProfile() } }
                 Tab { Layout.fillWidth: true; alignLeft: true; label: "Search"; current: root.section === "search"; onPressed: { root.go("search"); searchField.forceActiveFocus(); if (!root.sitesLoaded) root.loadSites() } }
                 Tab { Layout.fillWidth: true; alignLeft: true; label: "Settings"; current: root.section === "settings"; onPressed: { root.go("settings"); root.registering = false; root.gettingTokens = false; root.record = null; root.missing = ""; root.loadAccounts(); root.loadBridges() } }
@@ -13407,133 +13385,211 @@ Item {
             }
         }
 
-        // Messages: name-to-name DMs.
+        // Messages: Names Messages v1 (end-to-end encrypted over delivery_module).
         Item {
+            id: messagesScreen
             visible: root.section === "messages" && !root.needsWelcome
             Layout.fillWidth: true
             Layout.fillHeight: true
+            readonly property var netInfo: Logic.msgNetworkState(root.msgStatus)
+            readonly property var hdr: Logic.msgHeaderSummary(root.msgStatus, root.mainName)
+            readonly property string shareAddr: root.msgStatus && root.msgStatus.share_address ? String(root.msgStatus.share_address) : ""
+            readonly property string shortAddr: root.msgStatus && root.msgStatus.address ? Logic.msgShortAddress(root.msgStatus.address) : ""
             ColumnLayout {
                 anchors.fill: parent
                 anchors.margins: 32
                 spacing: 14
                 RowLayout {
                     Layout.fillWidth: true
+                    spacing: 10
                     Text { textFormat: Text.PlainText; text: "Messages"; color: root.ink; font.family: root.sans; font.pixelSize: root.px(28); font.weight: Font.DemiBold }
                     Item { Layout.fillWidth: true }
+                    Rectangle {
+                        width: 8
+                        height: 8
+                        radius: 4
+                        color: messagesScreen.netInfo.state === "online" ? root.good
+                             : messagesScreen.netInfo.state === "offline" ? root.dim
+                             : root.brass
+                    }
                     Text {
                         textFormat: Text.PlainText
-                        text: root.chatState === "" ? "" : "Network: " + root.chatState
-                        color: root.faint
+                        text: messagesScreen.netInfo.label
+                        color: messagesScreen.netInfo.state === "online" ? root.good : root.dim
                         font.family: root.sans
                         font.pixelSize: root.px(14)
+                        font.weight: Font.Medium
                     }
                 }
                 RunsOn { net: "messages" }
-                // Not connected: the Chat app starts the chat module.
+                // Top switch card: Turn on messages for the main name, or link to Names if none yet.
                 Rectangle {
-                    visible: root.chatError !== ""
                     Layout.fillWidth: true
-                    implicitHeight: chatDown.implicitHeight + 24
-                    radius: root.px(8)
-                    color: root.noticeFill
-                    RowLayout {
-                        id: chatDown
-                        x: 14; y: 12
-                        width: parent.width - 28
-                        Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: "Messaging isn't running yet. Open the Chat app once, then come back."; color: root.ink; font.family: root.sans; font.pixelSize: root.px(15); wrapMode: Text.Wrap }
-                        Action { label: "Open Chat"; onPressed: if (logos.request) logos.request("basecamp.apps.launch", { app: "chat_ui" }, function() { root.chatLoad() }) }
-                    }
-                }
-                // Let people message your name.
-                Rectangle {
-                    // A main name held by a public account gets the chat address by itself
-                    // (repair_name), unless its one repair was already used.
-                    visible: root.chatError === "" && root.chatMine !== "" && root.mainName !== "" && root.mainChat !== root.chatMine
-                             && !(root.addressRepair && root.walletHoldsPublicly(root.mainName) && !root.repairUsed[root.mainName])
-                    Layout.fillWidth: true
-                    implicitHeight: chatOff.implicitHeight + 24
+                    implicitHeight: msgSwitchCol.implicitHeight + 24
                     radius: 8
                     color: root.card
                     border.width: 1
                     border.color: root.line
-                    RowLayout {
-                        id: chatOff
+                    ColumnLayout {
+                        id: msgSwitchCol
                         x: 14; y: 12
                         width: parent.width - 28
-                        Text {
-                            textFormat: Text.PlainText
+                        spacing: 8
+                        RowLayout {
                             Layout.fillWidth: true
-                            text: "People can't message " + root.mainName + " yet. Turning it on adds this computer's chat address to " + root.mainName + "'s profile, so anyone who looks the name up can start a DM."
-                            color: root.dim
-                            font.family: root.sans
-                            font.pixelSize: root.px(15)
-                            wrapMode: Text.Wrap
+                            spacing: 12
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 2
+                                Text {
+                                    textFormat: Text.PlainText
+                                    Layout.fillWidth: true
+                                    text: messagesScreen.hdr.turnedOn
+                                        ? "Messages for " + messagesScreen.hdr.name + ": On · people can write to " + messagesScreen.hdr.name
+                                        : messagesScreen.hdr.title
+                                    color: root.ink
+                                    font.family: root.sans
+                                    font.pixelSize: root.px(16)
+                                    font.weight: Font.DemiBold
+                                    wrapMode: Text.Wrap
+                                }
+                                Text {
+                                    visible: !messagesScreen.hdr.turnedOn
+                                    textFormat: Text.PlainText
+                                    Layout.fillWidth: true
+                                    text: messagesScreen.hdr.subtitle
+                                    color: root.dim
+                                    font.family: root.sans
+                                    font.pixelSize: root.px(14)
+                                    wrapMode: Text.Wrap
+                                }
+                            }
+                            Action {
+                                visible: !messagesScreen.hdr.hasName
+                                label: "Go to Names"
+                                strong: true
+                                onPressed: { root.openWallet("names"); root.loadCliMine() }
+                            }
+                            Action {
+                                visible: messagesScreen.hdr.hasName && !messagesScreen.hdr.turnedOn
+                                label: root.msgTurningOn ? "Working…" : "Turn on messages"
+                                strong: true
+                                changes: true
+                                enabledNow: !root.msgTurningOn && root.boardJob === null
+                                onPressed: root.msgTurnOn()
+                            }
                         }
-                        Action { label: "Turn on messages"; strong: true; changes: true; onPressed: root.chatPublish() }
+                        RowLayout {
+                            visible: messagesScreen.shareAddr !== ""
+                            Layout.fillWidth: true
+                            spacing: 8
+                            Text {
+                                textFormat: Text.PlainText
+                                text: "Your messaging address:"
+                                color: root.faint
+                                font.family: root.sans
+                                font.pixelSize: root.px(13)
+                            }
+                            Text {
+                                textFormat: Text.PlainText
+                                text: messagesScreen.shortAddr
+                                color: root.dim
+                                font.family: root.mono
+                                font.pixelSize: root.px(13)
+                            }
+                            Link {
+                                text: "Copy"
+                                font.pixelSize: root.px(13)
+                                onPressed: root.copy(messagesScreen.shareAddr, "Messaging address")
+                            }
+                            Item { Layout.fillWidth: true }
+                        }
                     }
                 }
-                Hint {
-                    visible: root.chatError === "" && root.chatMine === "" && root.chatState !== ""
-                    color: root.waitTone
-                    text: "Messaging is starting up (network: " + root.chatState + "). Once it's connected you can turn on messages for " + (root.mainName !== "" ? root.mainName : "your name") + "."
-                }
-                Hint {
-                    visible: root.chatError === "" && root.mainChat !== "" && root.mainChat === root.chatMine
-                    font.pixelSize: root.px(14)
-                    text: "Messages are on: anyone who checks the name " + root.mainName + " can message you here."
-                }
                 StatusLine {
-                    visible: root.notice !== "" && root.section === "messages"
-                    kind: root.noticeKind
-                    text: root.notice
+                    visible: (root.notice !== "" || root.msgError !== "") && root.section === "messages"
+                    kind: root.notice !== "" ? root.noticeKind : "problem"
+                    text: root.notice !== "" ? root.notice : root.msgError
                 }
                 RowLayout {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     spacing: 20
-                    // Conversations.
+                    // Conversations and New chat.
                     ColumnLayout {
-                        Layout.preferredWidth: 280
+                        Layout.preferredWidth: 300
                         Layout.fillHeight: true
                         spacing: 10
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: 6
-                            Field { id: dmTo; Layout.fillWidth: true; size: 16; hint: "Message a name"; onAccepted: root.chatStart(dmTo.text) }
-                            Action { label: "Start"; enabledNow: dmTo.text.trim() !== ""; onPressed: root.chatStart(dmTo.text) }
+                            Field { id: dmTo; Layout.fillWidth: true; size: 15; hint: "LNS name or messaging address"; onAccepted: root.msgStartChat(dmTo.text) }
+                            Action { label: root.msgStarting ? "Working…" : "Start"; enabledNow: !root.msgStarting && dmTo.text.trim() !== ""; onPressed: root.msgStartChat(dmTo.text) }
                         }
-                        Link { text: root.chatNewGroup ? "Cancel new group" : "+ New group"; color: root.brass; font.pixelSize: root.px(15); onPressed: root.chatNewGroup = !root.chatNewGroup }
-                        ColumnLayout {
-                            visible: root.chatNewGroup
-                            Layout.fillWidth: true
-                            spacing: 6
-                            Field { id: groupName; Layout.fillWidth: true; size: 15; hint: "Group name" }
-                            Field { id: groupDesc; Layout.fillWidth: true; size: 15; hint: "What it's about (optional)" }
-                            Action { label: "Make group"; strong: true; enabledNow: groupName.text.trim() !== ""; onPressed: root.chatMakeGroup() }
-                        }
-                        Hint { visible: root.chatConvos.length === 0 && root.chatError === ""; font.pixelSize: root.px(14); text: "No conversations yet." }
+                        Hint { visible: root.msgConvos.length === 0 && root.msgError === ""; textFormat: Text.PlainText; font.pixelSize: root.px(14); text: "No conversations yet." }
                         ListView {
                             Layout.fillWidth: true
                             Layout.fillHeight: true
                             clip: true
                             spacing: 4
-                            model: root.chatConvos
+                            model: root.msgConvos
                             delegate: Rectangle {
                                 id: convoRow
                                 required property var modelData
                                 width: ListView.view.width
-                                height: 54
+                                height: 58
                                 radius: 8
-                                color: root.chatOpenId === modelData.convo_id ? root.raised : convoArea.containsMouse ? root.hover : "transparent"
-                                MouseArea { id: convoArea; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.chatOpen(convoRow.modelData.convo_id) }
+                                color: root.msgOpenId === modelData.id ? root.raised : convoArea.containsMouse ? root.hover : "transparent"
+                                MouseArea { id: convoArea; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.msgOpen(convoRow.modelData.id) }
                                 ColumnLayout {
-                                    x: 12; y: 7
+                                    x: 12; y: 8
                                     width: parent.width - 24
                                     spacing: 2
-                                    Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: (/group/.test(String(convoRow.modelData.kind)) ? "# " : "") + root.chatLabel(convoRow.modelData.convo_id); color: root.ink; font.family: root.sans; font.pixelSize: root.px(16); font.weight: Font.DemiBold; elide: Text.ElideRight }
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 6
+                                        Text {
+                                            textFormat: Text.PlainText
+                                            Layout.fillWidth: true
+                                            text: Logic.msgConvoTitle(convoRow.modelData)
+                                            color: root.ink
+                                            font.family: root.sans
+                                            font.pixelSize: root.px(16)
+                                            font.weight: Font.DemiBold
+                                            elide: Text.ElideRight
+                                        }
+                                        Text {
+                                            visible: !!convoRow.modelData.address_changed
+                                            textFormat: Text.PlainText
+                                            text: "Changed"
+                                            color: root.brass
+                                            font.family: root.sans
+                                            font.pixelSize: root.px(12)
+                                            font.weight: Font.DemiBold
+                                        }
+                                        Rectangle {
+                                            visible: (convoRow.modelData.unread || 0) > 0
+                                            implicitWidth: Math.max(20, unreadTxt.implicitWidth + 10)
+                                            implicitHeight: 18
+                                            radius: 9
+                                            color: root.brass
+                                            Text {
+                                                id: unreadTxt
+                                                anchors.centerIn: parent
+                                                textFormat: Text.PlainText
+                                                text: String(convoRow.modelData.unread || 0)
+                                                color: root.slate
+                                                font.family: root.sans
+                                                font.pixelSize: root.px(11)
+                                                font.weight: Font.DemiBold
+                                            }
+                                        }
+                                    }
                                     Text {
                                         Layout.fillWidth: true
-                                        text: convoRow.modelData.preview ? convoRow.modelData.preview : convoRow.modelData.message_count + " messages" + (convoRow.modelData.last_activity_ms ? " · " + root.boardAgo(convoRow.modelData.last_activity_ms) : "")
+                                        text: convoRow.modelData.last_text
+                                            ? Logic.clean(convoRow.modelData.last_text)
+                                            : (convoRow.modelData.message_count || 0) + " messages" + (convoRow.modelData.last_activity_ms ? " · " + root.boardAgo(convoRow.modelData.last_activity_ms) : "")
                                         textFormat: Text.PlainText
                                         color: root.faint
                                         font.family: root.sans
@@ -13550,96 +13606,158 @@ Item {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         spacing: 10
-                        Hint { visible: root.chatOpenId === ""; text: "Pick a conversation, message a name, or start a group." }
-                        // A group: its members, and adding one.
-                        ColumnLayout {
-                            visible: root.chatOpenId !== "" && root.chatIsGroup(root.chatOpenId)
+                        Hint { visible: root.msgOpenId === ""; textFormat: Text.PlainText; text: "Pick a conversation or enter an LNS name or messaging address." }
+                        RowLayout {
+                            visible: root.msgOpenConvo !== null
                             Layout.fillWidth: true
-                            spacing: 6
+                            spacing: 10
                             Text {
                                 textFormat: Text.PlainText
-                                Layout.fillWidth: true
-                                text: "# " + root.chatLabel(root.chatOpenId) + "  ·  " + root.chatMembers.length + " member" + (root.chatMembers.length === 1 ? "" : "s")
-                                    + (root.chatMembers.length > 0 ? ": " + root.chatMembers.map(function(m) { return root.chatWho(m.address) + (m.pending ? " (invited)" : "") }).join(", ") : "")
-                                color: root.dim
+                                text: Logic.msgConvoTitle(root.msgOpenConvo)
+                                color: root.ink
                                 font.family: root.sans
-                                font.pixelSize: root.px(14)
-                                wrapMode: Text.Wrap
+                                font.pixelSize: root.px(18)
+                                font.weight: Font.DemiBold
+                                elide: Text.ElideRight
                             }
-                            RowLayout {
-                                Layout.fillWidth: true
-                                spacing: 6
-                                Field { id: memberField; Layout.fillWidth: true; size: 15; hint: "Add someone by name"; onAccepted: root.chatAddMember() }
-                                Action { label: "Add"; enabledNow: memberField.text.trim() !== ""; onPressed: root.chatAddMember() }
+                            Text {
+                                visible: root.msgOpenConvo !== null && !!root.msgOpenConvo.peer_address
+                                textFormat: Text.PlainText
+                                text: root.msgOpenConvo !== null ? Logic.msgShortAddress(root.msgOpenConvo.peer_address) : ""
+                                color: root.faint
+                                font.family: root.mono
+                                font.pixelSize: root.px(13)
                             }
+                            Item { Layout.fillWidth: true }
                         }
-                        RowLayout {
-                            visible: root.chatOpenId !== "" && root.dmNames[root.chatOpenId] === undefined && !root.chatIsGroup(root.chatOpenId)
+                        // Pinned name's messaging address changed: stop sending until accepted.
+                        Rectangle {
+                            visible: root.msgOpenConvo !== null && !!root.msgOpenConvo.address_changed
                             Layout.fillWidth: true
-                            spacing: 6
-                            Text { textFormat: Text.PlainText; text: "Who is this?"; color: root.faint; font.family: root.sans; font.pixelSize: root.px(14) }
-                            Field { id: dmLabel; Layout.fillWidth: true; size: 15; hint: "Their name, if you know it" }
-                            Action {
-                                label: "Save"
-                                enabledNow: dmLabel.text.trim() !== ""
-                                onPressed: askLater("set_dm_name", [root.chatOpenId, dmLabel.text], function(value) { root.dmNames = value || {}; dmLabel.text = "" }, function(message) { root.say(message, true) })
+                            implicitHeight: changedRow.implicitHeight + 20
+                            radius: 8
+                            color: root.noticeFill
+                            RowLayout {
+                                id: changedRow
+                                x: 14; y: 10
+                                width: parent.width - 28
+                                spacing: 12
+                                Text {
+                                    textFormat: Text.PlainText
+                                    Layout.fillWidth: true
+                                    text: Logic.msgAddressChangedText(root.msgOpenConvo)
+                                    color: root.ink
+                                    font.family: root.sans
+                                    font.pixelSize: root.px(14)
+                                    wrapMode: Text.Wrap
+                                }
+                                Action {
+                                    label: root.msgAccepting ? "Working…" : "Accept new address"
+                                    strong: true
+                                    enabledNow: !root.msgAccepting
+                                    onPressed: if (root.msgOpenConvo && root.msgOpenConvo.peer_name) root.msgAcceptAddress(root.msgOpenConvo.peer_name)
+                                }
                             }
                         }
                         ListView {
                             id: messageList
-                            visible: root.chatOpenId !== ""
+                            visible: root.msgOpenId !== ""
                             Layout.fillWidth: true
                             Layout.fillHeight: true
                             clip: true
                             spacing: 8
-                            model: root.chatMessages
+                            model: root.msgMessages
                             onCountChanged: positionViewAtEnd()
                             delegate: Item {
                                 id: bubbleRow
                                 required property var modelData
+                                readonly property bool own: modelData.direction === "out"
+                                readonly property var info: Logic.msgStateInfo(modelData)
                                 width: ListView.view.width
                                 height: bubble.height
                                 Rectangle {
                                     id: bubble
-                                    readonly property bool named: !bubbleRow.modelData.from_self && root.chatIsGroup(root.chatOpenId) && !!bubbleRow.modelData.sender
-                                    anchors.right: bubbleRow.modelData.from_self ? parent.right : undefined
-                                    width: Math.min(Math.max(bubbleText.implicitWidth, senderText.implicitWidth) + 28, parent.width * 0.75)
-                                    height: bubbleText.implicitHeight + 20 + (named ? senderText.implicitHeight + 2 : 0)
+                                    anchors.right: bubbleRow.own ? parent.right : undefined
+                                    width: Math.min(Math.max(bubbleText.implicitWidth, bubbleMeta.implicitWidth) + 28, parent.width * 0.78)
+                                    height: bubbleCol.implicitHeight + 18
                                     radius: 12
-                                    color: bubbleRow.modelData.from_self ? root.ownBubble : root.raised
-                                    Text {
-                                        textFormat: Text.PlainText
-                                        id: senderText
-                                        visible: bubble.named
-                                        x: 14; y: 8
-                                        text: root.chatWho(bubbleRow.modelData.sender)
-                                        color: root.brass
-                                        font.family: root.sans
-                                        font.pixelSize: root.px(13)
-                                        font.weight: Font.DemiBold
-                                    }
-                                    Text {
-                                        id: bubbleText
-                                        x: 14; y: bubble.named ? senderText.implicitHeight + 10 : 10
+                                    color: bubbleRow.own ? root.ownBubble : root.raised
+                                    ColumnLayout {
+                                        id: bubbleCol
+                                        x: 14; y: 9
                                         width: parent.width - 28
-                                        text: bubbleRow.modelData.content
-                                        textFormat: Text.PlainText
-                                        color: root.ink
-                                        font.family: root.sans
-                                        font.pixelSize: root.px(16)
-                                        wrapMode: Text.Wrap
+                                        spacing: 4
+                                        Text {
+                                            id: bubbleText
+                                            Layout.fillWidth: true
+                                            text: Logic.msgBodyText(bubbleRow.modelData.text)
+                                            textFormat: Text.PlainText
+                                            color: root.ink
+                                            font.family: root.sans
+                                            font.pixelSize: root.px(16)
+                                            wrapMode: Text.Wrap
+                                        }
+                                        RowLayout {
+                                            id: bubbleMeta
+                                            Layout.fillWidth: true
+                                            spacing: 8
+                                            Text {
+                                                textFormat: Text.PlainText
+                                                text: bubbleRow.modelData.ts ? root.boardAgo(bubbleRow.modelData.ts) : ""
+                                                color: root.faint
+                                                font.family: root.sans
+                                                font.pixelSize: root.px(12)
+                                            }
+                                            Text {
+                                                visible: bubbleRow.own && bubbleRow.info.label !== ""
+                                                textFormat: Text.PlainText
+                                                text: bubbleRow.info.mark + " " + bubbleRow.info.label + (bubbleRow.info.reason !== "" ? " — " + bubbleRow.info.reason : "")
+                                                color: bubbleRow.info.failed ? root.brass : root.faint
+                                                font.family: root.sans
+                                                font.pixelSize: root.px(12)
+                                                elide: Text.ElideRight
+                                                Layout.fillWidth: bubbleRow.info.reason !== ""
+                                            }
+                                            Link {
+                                                visible: bubbleRow.own && bubbleRow.info.failed
+                                                text: root.msgRetryingId === bubbleRow.modelData.id ? "Working…" : "Retry"
+                                                font.pixelSize: root.px(12)
+                                                onPressed: root.msgRetry(bubbleRow.modelData.id)
+                                            }
+                                            Text {
+                                                visible: !bubbleRow.own && bubbleRow.info.unverified
+                                                textFormat: Text.PlainText
+                                                text: "Not verified"
+                                                color: root.brass
+                                                font.family: root.sans
+                                                font.pixelSize: root.px(12)
+                                                font.weight: Font.Medium
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
                         RowLayout {
-                            visible: root.chatOpenId !== ""
+                            visible: root.msgOpenId !== ""
                             Layout.fillWidth: true
                             spacing: 8
-                            Field { id: dmText; Layout.fillWidth: true; size: 16; hint: "Write a message"; onAccepted: root.chatSend() }
-                            Action { label: "Send"; strong: true; enabledNow: dmText.text.trim() !== ""; onPressed: root.chatSend() }
+                            Field {
+                                id: dmText
+                                Layout.fillWidth: true
+                                size: 16
+                                hint: "Write a message"
+                                enabled: root.msgOpenConvo !== null && !root.msgOpenConvo.address_changed
+                                onAccepted: root.msgSend()
+                            }
+                            Action {
+                                label: root.msgSending ? "Working…" : "Send"
+                                strong: true
+                                enabledNow: !root.msgSending && root.msgOpenConvo !== null && !root.msgOpenConvo.address_changed && dmText.text.trim() !== ""
+                                onPressed: root.msgSend()
+                            }
                         }
-                        Hint { visible: root.chatOpenId !== ""; font.pixelSize: root.px(13); text: "End-to-end encrypted over Logos messaging. Sent at once, no proof needed." }
+                        Hint { visible: root.msgOpenId !== ""; textFormat: Text.PlainText; font.pixelSize: root.px(13); text: "End-to-end encrypted with Names Messages." }
                     }
                 }
             }
@@ -19210,7 +19328,7 @@ Item {
                         Action {
                             label: "Message"
                             strong: true
-                            onPressed: { var name = root.record.name; root.go("messages"); root.chatLoad(); root.chatStart(name) }
+                            onPressed: { var name = root.record.name; root.go("messages"); root.msgLoad(); root.msgStartChat(name) }
                         }
                         Action {
                             label: "Pay"
@@ -19495,7 +19613,7 @@ Item {
                                     id: newKeyField
                                     Layout.preferredWidth: 96
                                     size: 17
-                                    hint: "chat"
+                                    hint: "msg"
                                 }
                                 Field {
                                     id: newValueField
@@ -19510,7 +19628,7 @@ Item {
                                     onPressed: root.saveText(newKeyField.text, newValueField.text)
                                 }
                             }
-                            Hint { text: "Read by other apps: chat (Logos Chat address), inbox, agent." }
+                            Hint { text: "Read by other apps: msg (Names Messages address), inbox, agent." }
                         }
 
                         }

@@ -48,6 +48,8 @@ mod changes;
 mod cli;
 mod deposit;
 mod exit_recipient;
+mod msg;
+mod msg_crypto;
 mod network;
 mod nft;
 #[allow(dead_code)] // shared with the names CLI, which uses the rest
@@ -1778,6 +1780,46 @@ pub trait NamesModule: Send + 'static {
     /// refuses immediately with a plain reason.
     fn propose_point_name(&mut self, name: String, address: String) -> String;
 
+    // ── Names Messages v1 (over delivery_module) ──
+
+    /// Returns this device's Names Messages status: delivery network state
+    /// (`"online"`, `"connecting"`, `"offline"`), messaging address, active main name,
+    /// whether messages are turned on for it, and total unread count. Names app only.
+    fn msg_status(&mut self) -> String;
+
+    /// Publishes this device's messaging address as the `msg` text entry of `name`
+    /// (or the wallet's main name when `name` is empty). Returns immediately with
+    /// `already_on: true` when the `msg` entry already matches; otherwise starts a
+    /// `set_text` CLI job. Names app only.
+    fn msg_turn_on(&mut self, name: String) -> String;
+
+    /// Starts or opens a conversation with `to` (an LNS name or messaging address),
+    /// resolving LNS names on chain, pinning on first contact, and flagging changed addresses.
+    /// Names app only.
+    fn msg_start(&mut self, to: String) -> String;
+
+    /// Lists all conversations sorted by latest activity, with unread counts and pinning state.
+    /// Names app only.
+    fn msg_conversations(&mut self) -> String;
+
+    /// Reads the conversation metadata and messages for `conversation_id`. Names app only.
+    fn msg_read(&mut self, conversation_id: String) -> String;
+
+    /// Encrypts and queues a Names Messages v1 message to `to` (an LNS name or messaging
+    /// address). Refuses if a pinned name's on-chain `msg` address changed until accepted.
+    /// Names app only.
+    fn msg_send(&mut self, to: String, text: String) -> String;
+
+    /// Re-queues a failed outgoing message by its `message_id`. Names app only.
+    fn msg_retry(&mut self, message_id: String) -> String;
+
+    /// Accepts a pinned LNS name's changed on-chain `msg` address so sending can resume.
+    /// Names app only.
+    fn msg_accept_address(&mut self, name: String) -> String;
+
+    /// Marks all messages in `conversation_id` as read. Names app only.
+    fn msg_mark_read(&mut self, conversation_id: String) -> String;
+
     /// Called once the module is wired to the host.
     fn on_context_ready(&mut self, _ctx: &RustModuleContext) {}
 }
@@ -1894,6 +1936,14 @@ struct Names {
     /// When LEZ last answered about each followed bridge's receipt (seconds), so each is
     /// asked on its schedule (`activity::receipt_due`), not on every balance read.
     receipt_asks: std::sync::Mutex<std::collections::BTreeMap<AccountId, u64>>,
+    /// Names Messages v1 manager: X25519 identity, encrypted local store, TOFU pins, and
+    /// `delivery_module` transport.
+    msg: msg::Messenger,
+    /// Where Names Messages keeps its key and encrypted store; `config_dir()` if unset.
+    msg_dir: Option<std::path::PathBuf>,
+    /// In-flight `msg_turn_on` job id and its cached `msg-entry:` served key, so the cache is
+    /// invalidated as soon as the `set_text` job finishes.
+    msg_turn_on_job: Option<(String, String)>,
 }
 
 /// How long a cached read about a name is used before it is read again.
@@ -2134,6 +2184,9 @@ impl Default for Names {
             sheet_reads: SheetReads::default(),
             served: served::Served::default(),
             lez_applied: HashMap::new(),
+            msg: msg::Messenger::new(),
+            msg_dir: None,
+            msg_turn_on_job: None,
         };
         // Files saved by versions before 0.10 were readable by every account on the
         // machine; this closes them up once.
@@ -2184,7 +2237,8 @@ const LOCAL_CLOCK_SLACK_MS: u64 = 24 * 60 * 60 * 1000;
 /// intent, the SDK's `show`), and `reverse` falls back to a held name that publishes the account.
 /// `store_file` / `point_name` (0.19.9): ChunkTech file storage (`lez-chunk`) and pointing an LNS
 /// name's `chunk` text record (registering it first for 1 year when free).
-const MODULE_FEATURES: [&str; 19] = ["reveal_name", "request_access_with", "file_sha256", "grant_add_account", "app_note", "app_settings", "bundled_tool", "registry_v8", "test_lez_faucet", "bridge_token_send", "burn_opening", "account_import", "network_custom", "call_reads_clock", "address_repair", "app_name_reads", "show_name", "store_file", "point_name"];
+/// `names_messages`: Names Messages v1 end-to-end encrypted messaging over `delivery_module`.
+const MODULE_FEATURES: [&str; 20] = ["reveal_name", "request_access_with", "file_sha256", "grant_add_account", "app_note", "app_settings", "bundled_tool", "registry_v8", "test_lez_faucet", "bridge_token_send", "burn_opening", "account_import", "network_custom", "call_reads_clock", "address_repair", "app_name_reads", "show_name", "store_file", "point_name", "names_messages"];
 
 /// What a call that says it is a burn answers when it isn't one to a bridge a burn may go to.
 const NOT_A_BURN_BRIDGE: &str = "the wallet signs a burn only to a bridge whose vault releases by proof (bridge v4 or v5), and this call isn't one to its token program";
@@ -3264,11 +3318,15 @@ impl Names {
         let secret_calls = std::mem::take(&mut self.secret_calls);
         let private_checks = self.private_checks.clone();
         let board_reads = self.board_reads.clone();
+        let msg = std::mem::take(&mut self.msg);
+        let msg_dir = self.msg_dir.clone();
         let (jobs_dir, bin_dir, provider_path) = (self.jobs_dir.clone(), self.bin_dir.clone(), self.provider_path.clone());
         *self = Names::default();
         self.secret_calls = secret_calls;
         self.private_checks = private_checks;
         self.board_reads = board_reads;
+        self.msg = msg;
+        self.msg_dir = msg_dir;
         self.jobs_dir = jobs_dir;
         self.bin_dir = bin_dir;
         self.provider_path = provider_path;
@@ -10624,6 +10682,298 @@ impl NamesModule for Names {
 
     fn market_listings(&mut self) -> String {
         reply((|| Ok(Value::from(self.registry()?.market_listings()?)))())
+    }
+
+    // ── Names Messages v1 (over delivery_module) ──
+
+    fn msg_status(&mut self) -> String {
+        if let Err(refused) = only_the_names_app() {
+            return reply(Err(refused));
+        }
+        reply((|| {
+            let dir = self.msg_dir()?;
+            self.invalidate_done_turn_on();
+            let main_name = self.main_name.clone();
+            let mut main_msg: Option<String> = None;
+            let mut main_checking = false;
+            if let Some(ref main) = main_name {
+                if let Ok(reg) = self.registry() {
+                    let (sequencer, program) = (reg.sequencer.clone(), reg.program);
+                    let key = Self::msg_entry_key(&sequencer, &program, main);
+                    let lane = served::Lane::Own(format!("names@{}", served::host_of(&sequencer)));
+                    let main_owned = main.clone();
+                    let snap = self.served.read(&key, READ_FRESH, lane, move || {
+                        let reg = Registry::new(&sequencer, program);
+                        let derived = derived_kept(&main_owned);
+                        match resolve_msg_entry(&reg, &main_owned, &derived)? {
+                            msg::NameLookup::NotRegistered => Ok(json!({ "state": "missing" })),
+                            msg::NameLookup::NoMsgEntry => Ok(json!({ "state": "none" })),
+                            msg::NameLookup::Address(addr) => Ok(json!({ "state": "addr", "address": addr })),
+                        }
+                    });
+                    if let Some(val) = &snap.value {
+                        if val["state"] == "addr" {
+                            main_msg = val["address"].as_str().map(str::to_owned);
+                        }
+                    } else if snap.updating {
+                        main_checking = true;
+                    }
+                }
+            }
+            self.msg
+                .status(&dir, main_name.as_deref(), main_msg.as_deref(), main_checking)
+        })())
+    }
+
+    fn msg_turn_on(&mut self, name: String) -> String {
+        if let Err(refused) = only_the_names_app() {
+            return reply(Err(refused));
+        }
+        let target = match if name.trim().is_empty() {
+            self.main_name
+                .clone()
+                .ok_or_else(|| "Get an LNS name first, then turn on messages.".to_owned())
+        } else {
+            registry::parse_name(&name)
+        } {
+            Ok(n) => n,
+            Err(why) => return reply(Err(why)),
+        };
+        let dir = match self.msg_dir() {
+            Ok(d) => d,
+            Err(why) => return reply(Err(why)),
+        };
+        let identity = match self.msg.ensure_identity(&dir) {
+            Ok(id) => id,
+            Err(why) => return reply(Err(why)),
+        };
+        let our_addr = identity.public_hex();
+        let entry_key = self
+            .registry()
+            .ok()
+            .map(|reg| Self::msg_entry_key(&reg.sequencer, &reg.program, &target));
+
+        // If this name already publishes our messaging address on chain, leave it alone.
+        if let Ok(reg) = self.registry() {
+            let derived = derived_kept(&target);
+            if let Ok(msg::NameLookup::Address(existing)) = resolve_msg_entry(&reg, &target, &derived) {
+                if existing == our_addr {
+                    if let Some(ref key) = entry_key {
+                        self.served.forget(key);
+                    }
+                    return reply(Ok(json!({
+                        "name": target,
+                        "address": our_addr,
+                        "already_on": true,
+                        "job": Value::Null,
+                    })));
+                }
+            }
+        }
+
+        let command = match cli::set_text_args(&target, "msg", &our_addr) {
+            Ok(cmd) => cmd,
+            Err(why) => return reply(Err(why)),
+        };
+        let mut start = Start::new(&self.home_sequencer());
+        let extra_addr = our_addr.clone();
+        let out = self.cli_job_by(&target, "set_text", &mut start, |_, _, _| {
+            Ok((
+                command,
+                None,
+                json!({ "address": extra_addr, "already_on": false }),
+            ))
+        });
+        self.forget_reads(&target);
+        if let Some(key) = entry_key {
+            self.served.forget(&key);
+            if let Ok(parsed) = serde_json::from_str::<Value>(&out) {
+                if parsed["success"] == true {
+                    if let Some(id) = parsed["value"]["id"].as_str() {
+                        self.msg_turn_on_job = Some((id.to_owned(), key));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn msg_start(&mut self, to: String) -> String {
+        if let Err(refused) = only_the_names_app() {
+            return reply(Err(refused));
+        }
+        reply((|| {
+            let dir = self.msg_dir()?;
+            let reg = self.registry();
+            self.msg.start_chat(&dir, &to, |name| {
+                let reg = reg.as_ref().map_err(Clone::clone)?;
+                let derived = derived_kept(name);
+                resolve_msg_entry(reg, name, &derived)
+            })
+        })())
+    }
+
+    fn msg_conversations(&mut self) -> String {
+        if let Err(refused) = only_the_names_app() {
+            return reply(Err(refused));
+        }
+        reply((|| {
+            let dir = self.msg_dir()?;
+            let list = self.msg.conversations(&dir)?;
+            self.check_unpinned_msg_peers(&dir);
+            Ok(list)
+        })())
+    }
+
+    fn msg_read(&mut self, conversation_id: String) -> String {
+        if let Err(refused) = only_the_names_app() {
+            return reply(Err(refused));
+        }
+        reply((|| {
+            let dir = self.msg_dir()?;
+            self.check_unpinned_msg_peers(&dir);
+            self.msg.read(&dir, &conversation_id)
+        })())
+    }
+
+    fn msg_send(&mut self, to: String, text: String) -> String {
+        if let Err(refused) = only_the_names_app() {
+            return reply(Err(refused));
+        }
+        reply((|| {
+            let dir = self.msg_dir()?;
+            let main_name = self.main_name.clone();
+            let reg = self.registry();
+            self.msg.send(&dir, &to, &text, main_name.as_deref(), |name| {
+                let reg = reg.as_ref().map_err(Clone::clone)?;
+                let derived = derived_kept(name);
+                resolve_msg_entry(reg, name, &derived)
+            })
+        })())
+    }
+
+    fn msg_retry(&mut self, message_id: String) -> String {
+        if let Err(refused) = only_the_names_app() {
+            return reply(Err(refused));
+        }
+        reply((|| {
+            let dir = self.msg_dir()?;
+            self.msg.retry(&dir, &message_id)
+        })())
+    }
+
+    fn msg_accept_address(&mut self, name: String) -> String {
+        if let Err(refused) = only_the_names_app() {
+            return reply(Err(refused));
+        }
+        reply((|| {
+            let dir = self.msg_dir()?;
+            let reg = self.registry();
+            self.msg.accept_address(&dir, &name, |n| {
+                let reg = reg.as_ref().map_err(Clone::clone)?;
+                let derived = derived_kept(n);
+                resolve_msg_entry(reg, n, &derived)
+            })
+        })())
+    }
+
+    fn msg_mark_read(&mut self, conversation_id: String) -> String {
+        if let Err(refused) = only_the_names_app() {
+            return reply(Err(refused));
+        }
+        reply((|| {
+            let dir = self.msg_dir()?;
+            self.msg.mark_read(&dir, &conversation_id)
+        })())
+    }
+}
+
+/// Resolves an LNS name's `msg` text entry on chain (following at most one forward, ignoring
+/// expired names past grace).
+fn resolve_msg_entry(registry: &Registry, name: &str, derived: &Derived) -> Result<msg::NameLookup, String> {
+    let now = registry::local_now();
+    let Some(resolved) = registry.resolve(name, derived)? else {
+        return Ok(msg::NameLookup::NotRegistered);
+    };
+    if resolved.gone(now) {
+        return Ok(msg::NameLookup::NotRegistered);
+    }
+    let resolved = match resolved.forward_target() {
+        Some(target) => {
+            let target_derived = derived_kept(&target);
+            match registry.resolve(&target, &target_derived)? {
+                Some(fwd) if !fwd.gone(now) => fwd,
+                _ => return Ok(msg::NameLookup::NotRegistered),
+            }
+        }
+        None => resolved,
+    };
+    let addr = resolved
+        .profile
+        .texts
+        .iter()
+        .find(|(k, _)| k == "msg")
+        .and_then(|(_, v)| msg_crypto::parse_msg_address(v))
+        .map(|b| registry::hex(&b));
+    Ok(match addr {
+        Some(hex) => msg::NameLookup::Address(hex),
+        None => msg::NameLookup::NoMsgEntry,
+    })
+}
+
+impl Names {
+    fn msg_dir(&self) -> Result<std::path::PathBuf, String> {
+        self.msg_dir
+            .clone()
+            .or_else(config_dir)
+            .ok_or_else(|| "this device has nowhere to keep messaging files".to_owned())
+    }
+
+    fn msg_entry_key(sequencer: &str, program: &AccountId, name: &str) -> String {
+        format!("msg-entry:{sequencer}:{}:{name}", registry::account_text(program))
+    }
+
+    fn invalidate_done_turn_on(&mut self) {
+        if let Some((job_id, key)) = self.msg_turn_on_job.clone() {
+            let done = self
+                .jobs()
+                .ok()
+                .and_then(|jobs| jobs.state(&job_id).ok())
+                .is_some_and(|st| st["state"] != "running");
+            if done {
+                self.served.forget(&key);
+                self.msg_turn_on_job = None;
+            }
+        }
+    }
+
+    fn check_unpinned_msg_peers(&mut self, dir: &std::path::Path) {
+        let Ok(reg) = self.registry() else { return };
+        let (sequencer, program) = (reg.sequencer.clone(), reg.program);
+        let peers = self.msg.unpinned_named_peers(dir);
+        for peer in peers {
+            let key = Self::msg_entry_key(&sequencer, &program, &peer);
+            let lane = served::Lane::Own(format!("names@{}", served::host_of(&sequencer)));
+            let seq = sequencer.clone();
+            let peer_name = peer.clone();
+            let snap = self.served.read(&key, READ_FRESH, lane, move || {
+                let reg = Registry::new(&seq, program);
+                let derived = derived_kept(&peer_name);
+                match resolve_msg_entry(&reg, &peer_name, &derived)? {
+                    msg::NameLookup::NotRegistered => Ok(json!({ "state": "missing" })),
+                    msg::NameLookup::NoMsgEntry => Ok(json!({ "state": "none" })),
+                    msg::NameLookup::Address(addr) => Ok(json!({ "state": "addr", "address": addr })),
+                }
+            });
+            if let Some(val) = &snap.value {
+                if val["state"] == "addr" {
+                    if let Some(addr) = val["address"].as_str() {
+                        self.msg
+                            .apply_peer_lookup(&peer, &msg::NameLookup::Address(addr.to_owned()));
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -23364,6 +23714,57 @@ mod tests {
         assert!(calls.contains(&format!("set-text -- parallelcat cid {expected_cid}")), "CLI calls: {calls}");
 
         as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn names_messages_methods_enforce_caller_and_round_trip() {
+        let (mut names, dir) = with_fake_cli("names-msg", "exit 0");
+        names.msg_dir = Some(dir.clone());
+        names.main_name = None;
+        msg::test_stand_in::reset(true);
+
+        // Advertised in get_config.features
+        let cfg = parsed(&names.get_config());
+        let feats = cfg["value"]["features"].as_array().unwrap();
+        assert!(feats.iter().any(|f| f == "names_messages"), "{feats:?}");
+
+        // Another app cannot call msg_* methods
+        as_caller(app("other_app"));
+        assert_eq!(parsed(&names.msg_status())["success"], false);
+        assert_eq!(parsed(&names.msg_conversations())["success"], false);
+        assert_eq!(parsed(&names.msg_send("alice".into(), "hi".into()))["success"], false);
+        assert_eq!(parsed(&names.msg_turn_on("alice".into()))["success"], false);
+
+        // Names app can check status, send to an address, read back, and mark read
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        for _ in 0..4 {
+            let st = parsed(&names.msg_status());
+            assert_eq!(st["success"], true, "{st}");
+        }
+        let st = parsed(&names.msg_status());
+        assert_eq!(st["value"]["state"], "online");
+        assert_eq!(st["value"]["turned_on"], false);
+        assert_eq!(st["value"]["address"].as_str().unwrap().len(), 64);
+
+        let peer = msg_crypto::new_identity().unwrap();
+        let sent = parsed(&names.msg_send(format!("msg:{}", peer.public_hex()), "hello from basecamp".into()));
+        assert_eq!(sent["success"], true, "{sent}");
+        assert_eq!(sent["value"]["message"]["state"], "sent");
+        let cid = sent["value"]["conversation_id"].as_str().unwrap().to_owned();
+
+        let convos = parsed(&names.msg_conversations());
+        assert_eq!(convos["success"], true, "{convos}");
+        assert_eq!(convos["value"].as_array().unwrap().len(), 1);
+
+        let thread = parsed(&names.msg_read(cid.clone()));
+        assert_eq!(thread["success"], true, "{thread}");
+        assert_eq!(thread["value"]["messages"].as_array().unwrap().len(), 1);
+        assert_eq!(thread["value"]["messages"][0]["text"], "hello from basecamp");
+
+        let marked = parsed(&names.msg_mark_read(cid));
+        assert_eq!(marked["success"], true, "{marked}");
+
         let _ = std::fs::remove_dir_all(dir);
     }
 }

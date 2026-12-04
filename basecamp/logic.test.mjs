@@ -2797,5 +2797,129 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   ], [true, true, true, true, true, true, true, true, true, true, true]);
 }
 
+// Names Messages v1: pure helpers + removal of chat_module from Main.qml.
+{
+  const L = await import("./qml/logic.mjs");
+  const addrA = "a1b2c3d4" + "00".repeat(24) + "e5f6a7b8";
+  const addrB = "11223344" + "99".repeat(24) + "55667788";
+
+  check("msgNetworkState maps online/offline/connecting and never unknown", [
+    L.msgNetworkState({ state: "online" }),
+    L.msgNetworkState({ state: "offline" }),
+    L.msgNetworkState({ state: "connecting" }),
+    L.msgNetworkState({ state: "unknown" }),
+    L.msgNetworkState(null),
+  ], [
+    { state: "online", label: "Online", kind: "ok" },
+    { state: "offline", label: "Offline", kind: "problem" },
+    { state: "connecting", label: "Connecting…", kind: "busy" },
+    { state: "connecting", label: "Connecting…", kind: "busy" },
+    { state: "connecting", label: "Connecting…", kind: "busy" },
+  ]);
+
+  check("msgShortAddress & msgShareAddress", [
+    L.msgShortAddress(addrA),
+    L.msgShortAddress("msg:" + addrA.toUpperCase()),
+    L.msgShortAddress("k:" + addrA),
+    L.msgShareAddress(addrA),
+    L.msgShareAddress("MSG:" + addrA.toUpperCase()),
+    L.msgShareAddress("not-a-key"),
+  ], [
+    "a1b2c3d4…e5f6a7b8",
+    "a1b2c3d4…e5f6a7b8",
+    "a1b2c3d4…e5f6a7b8",
+    "msg:" + addrA,
+    "msg:" + addrA,
+    "",
+  ]);
+
+  check("msgHeaderSummary states", [
+    L.msgHeaderSummary(null, "").title,
+    L.msgHeaderSummary({ main_name: "alice", turned_on: false, main_checking: false }, "alice").title,
+    L.msgHeaderSummary({ main_name: "alice", turned_on: false, main_checking: true }, "alice").title,
+    L.msgHeaderSummary({ main_name: "alice", turned_on: true }, "alice").title,
+    L.msgHeaderSummary({ main_name: "alice", turned_on: true }, "alice").turnedOn,
+  ], [
+    "Get an LNS name first",
+    "Messages for alice: Off",
+    "Messages for alice: Checking…",
+    "Messages for alice: On",
+    true,
+  ]);
+
+  check("msgConvoTitle & msgConvoTarget", [
+    L.msgConvoTitle({ id: "d:alice", peer_name: "alice", peer_address: addrA }),
+    L.msgConvoTarget({ id: "d:alice", peer_name: "alice", peer_address: addrA }),
+    L.msgConvoTitle({ id: "k:" + addrB, peer_name: null, peer_address: addrB }),
+    L.msgConvoTarget({ id: "k:" + addrB, peer_name: null, peer_address: addrB }),
+  ], [
+    "alice",
+    "alice",
+    "11223344…55667788",
+    "msg:" + addrB,
+  ]);
+
+  check("msgStateInfo outgoing and incoming", [
+    L.msgStateInfo({ direction: "out", state: "waiting" }),
+    L.msgStateInfo({ direction: "out", state: "sent" }),
+    L.msgStateInfo({ direction: "out", state: "failed", error: "no peers\u202e" }),
+    L.msgStateInfo({ direction: "in", verified: true }),
+    L.msgStateInfo({ direction: "in", verified: false }),
+  ], [
+    { mark: "◷", label: "Sending…", failed: false, waiting: true, unverified: false, reason: "" },
+    { mark: "✓", label: "Sent", failed: false, waiting: false, unverified: false, reason: "" },
+    { mark: "!", label: "Not sent", failed: true, waiting: false, unverified: false, reason: "no peers" },
+    { mark: "", label: "", failed: false, waiting: false, unverified: false, reason: "" },
+    { mark: "Not verified", label: "Not verified", failed: false, waiting: false, unverified: true, reason: "" },
+  ]);
+
+  check("msgAddressChangedText & msgBodyText", [
+    L.msgAddressChangedText({ peer_name: "alice", address_changed: false }),
+    L.msgAddressChangedText({ peer_name: "alice", address_changed: true, changed_to: addrB }),
+    L.msgBodyText("line 1\nline 2\u202e\u0007"),
+  ], [
+    "",
+    "alice's messaging address changed to 11223344…55667788. Sending is paused until you accept the new address.",
+    "line 1\nline 2",
+  ]);
+
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  const modMeta = JSON.parse(readFileSync(new URL("../basecamp-module/metadata.json", import.meta.url), "utf8"));
+  check("basecamp-module metadata depends on delivery_module and keeps version 0.19.13", [
+    modMeta.version,
+    Array.isArray(modMeta.dependencies) && modMeta.dependencies.includes("delivery_module"),
+  ], ["0.19.13", true]);
+
+  check("Main.qml removes chat_module completely", [
+    qml.includes("chat_module"),
+    qml.includes("chatAsk"),
+    qml.includes("chatLoad"),
+    qml.includes("chatPublish"),
+    qml.includes("noteChatAddress"),
+    qml.includes("New group"),
+    qml.includes("Open Chat"),
+    qml.includes("Messaging is starting up"),
+    qml.includes("chatNewGroup"),
+  ], [false, false, false, false, false, false, false, false, false]);
+
+  check("Main.qml wires Names Messages v1 methods and UI", [
+    qml.includes('askLater("msg_status"'),
+    qml.includes('askLater("msg_turn_on"'),
+    qml.includes('askLater("msg_start"'),
+    qml.includes('askLater("msg_conversations"'),
+    qml.includes('askLater("msg_read"'),
+    qml.includes('askLater("msg_send"'),
+    qml.includes('askLater("msg_retry"'),
+    qml.includes('askLater("msg_accept_address"'),
+    qml.includes('askLater("msg_mark_read"'),
+    qml.includes("Turn on messages"),
+    qml.includes("Your messaging address:"),
+    qml.includes("Accept new address"),
+    qml.includes("Not verified"),
+    qml.includes("Logic.msgNetworkState("),
+    qml.includes("Logic.msgHeaderSummary("),
+  ], [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true]);
+}
+
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
 process.exit(failures ? 1 : 0);
