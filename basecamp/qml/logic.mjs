@@ -2303,6 +2303,14 @@ export const BUNDLED_RC3_TOOL = { file: "names-rc3" }
 
 /// The rows the move card shows: each old name the rc3 wallet holds, with where it is now.
 /// `names`: handover_names' list; `status`: handover_status' map; `sent`: {name: "sending"|"sent"|"failed: …"}.
+/// The handover rows still to show: names already on LEZ 0.4.1 (this wallet's, or another wallet's) are left
+/// out and only counted (Jef, 2026-12-05: "it should not show them if they are on the new chain").
+export function handoverShown(rows) {
+    var list = Array.isArray(rows) ? rows : []
+    var shown = list.filter(function(r) { return r.state !== "done" && r.state !== "elsewhere" })
+    return { rows: shown, already: list.length - shown.length }
+}
+
 export function handoverRows(names, status, sent) {
     var out = []
     ;(Array.isArray(names) ? names : []).forEach(function(n) {
@@ -2310,13 +2318,14 @@ export function handoverRows(names, status, sent) {
         if (name === "" || out.some(function(r) { return r.name === name })) return
         var st = status && typeof status === "object" ? status[name] : undefined
         var s = sent && typeof sent === "object" ? String(sent[name] || "") : ""
-        var line = st === "done" ? "Moved: yours on the LEZ testnet"
-            : st === "missing" ? "Not on the LEZ testnet's registry (it wasn't ported)"
-            : s === "sending" ? "Pointing the old name at your account…"
+        var line = st === "done" ? "Moved: yours on LEZ 0.4.1"
+            : st === "elsewhere" ? "On LEZ 0.4.1, held by another wallet"
+            : st === "missing" ? "Not on LEZ 0.4.1 (it wasn't ported)"
+            : s === "sending" ? "Pointing the LEZ 0.4.0-rc3 name at your account…"
             : s.indexOf("failed") === 0 ? "Didn't go through: " + s.slice(7).trim()
             : s === "sent" ? "Waiting for the transfer…"
             : "Not moved yet"
-        out.push({ name: name, state: st === "done" ? "done" : st === "missing" ? "missing" : s.indexOf("failed") === 0 ? "failed" : s !== "" ? "waiting" : "todo", line: line })
+        out.push({ name: name, state: st === "done" ? "done" : st === "elsewhere" ? "elsewhere" : st === "missing" ? "missing" : s.indexOf("failed") === 0 ? "failed" : s !== "" ? "waiting" : "todo", line: line })
     })
     return out
 }

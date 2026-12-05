@@ -2653,8 +2653,8 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
 
   // Version 0.19.19 in Main.qml and metadata.json.
   check("Main.qml version 0.19.19", [
-    qml.includes('readonly property string neededModule: "0.19.19"'),
-    qml.includes('readonly property string appVersion: "0.19.19"'),
+    qml.includes('readonly property string neededModule: "0.19.20"'),
+    qml.includes('readonly property string appVersion: "0.19.20"'),
   ], [true, true]);
 }
 
@@ -2696,7 +2696,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   const logicSrc = readFileSync(new URL("./qml/logic.mjs", import.meta.url), "utf8");
   const meta = JSON.parse(readFileSync(new URL("./metadata.json", import.meta.url), "utf8"));
-  check("metadata.json version 0.19.19", [meta.version, meta.dependencies[0].version], ["0.19.19", ">=0.19.19"]);
+  check("metadata.json version 0.19.20", [meta.version, meta.dependencies[0].version], ["0.19.20", ">=0.19.20"]);
   check("Main.qml stops calling it payment address (lezpay:...)", [
     qml.includes("payment address (lezpay:"),
     qml.includes("Your payment address"),
@@ -2792,8 +2792,8 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes("Logic.chunkProgressLine("),
     qml.includes("Logic.chunkSheetPiecesNote("),
     qml.includes("chunkProgressTimer"),
-    qml.includes('readonly property string neededModule: "0.19.19"'),
-    qml.includes('readonly property string appVersion: "0.19.19"'),
+    qml.includes('readonly property string neededModule: "0.19.20"'),
+    qml.includes('readonly property string appVersion: "0.19.20"'),
     !qml.includes("!value.cli && cliPath === \"\" && !toolAutoTried"),
   ], [true, true, true, true, true, true, true, true, true, true, true]);
 }
@@ -2893,7 +2893,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     modMeta.version,
     Array.isArray(modMeta.dependencies) && modMeta.dependencies.length === 0,
     (appMeta.dependencies || []).some(d => d.name === "delivery_module"),
-  ], ["0.19.19", true, true]);
+  ], ["0.19.20", true, true]);
 
   check("Main.qml removes chat_module completely", [
     qml.includes("chat_module"),
@@ -3153,3 +3153,17 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
 
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
 process.exit(failures ? 1 : 0);
+
+// 0.19.20 (Jef, 2026-12-05): names already on LEZ 0.4.1 are not listed for moving; versions, not "old chain".
+{
+  const rows = Logic.handoverRows(["jefmacbook", "yeag", "nameswallet", "macbookjef"],
+    { jefmacbook: "done", yeag: "elsewhere", nameswallet: "waiting", macbookjef: "missing" }, {})
+  const shown = Logic.handoverShown(rows)
+  check("handover: names on LEZ 0.4.1 (this wallet or another) are left out and counted",
+    [shown.rows.map(r => r.name), shown.already], [["nameswallet", "macbookjef"], 2])
+  check("handover: lines name the version",
+    rows.map(r => r.line), ["Moved: yours on LEZ 0.4.1", "On LEZ 0.4.1, held by another wallet", "Not moved yet", "Not on LEZ 0.4.1 (it wasn't ported)"])
+  const qml = fs.readFileSync(path.join(__dirname, "qml/Main.qml"), "utf8")
+  check("handover card: no \"old chain\" in what the user reads, account boxes from a stable list",
+    [/handoverNote = "[^"]*old chain/.test(qml), /text: "[^"]*old (test )?chain/.test(qml), qml.includes("model: root.handoverAccountsShown")], [false, false, true])
+}

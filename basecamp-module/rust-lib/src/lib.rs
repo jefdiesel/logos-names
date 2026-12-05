@@ -1751,7 +1751,8 @@ pub trait NamesModule: Send + 'static {
     fn handover_send(&mut self, tool: String, name: String, to: String) -> String;
 
     /// For each of `names_json` (a JSON list): `"done"` once the official chain's record shows
-    /// `to` holding it, `"waiting"` while not, `"missing"` when the name isn't on the official
+    /// `to` holding it, `"waiting"` while the registry's admin still keeps it (it can be moved),
+    /// `"elsewhere"` when another account holds it, `"missing"` when the name isn't on the official
     /// registry. Busy until read. Names app only.
     fn handover_status(&mut self, names_json: String, to: String) -> String;
 
@@ -2228,7 +2229,7 @@ const WALLET_SDK_VERSION: &str = "1.0";
 /// `get_config` reports it so the Names app can refuse a module from another
 /// release (the app's own metadata asks for at least this at install, but an
 /// older module can still be the one loaded).
-const MODULE_VERSION: &str = "0.19.19";
+const MODULE_VERSION: &str = "0.19.20";
 
 /// How far this computer's clock may run ahead of the chain's before a registration's commitment
 /// is dropped as expired by it (`Commitment::expired_by_local_clock`).
@@ -10778,6 +10779,9 @@ impl NamesModule for Names {
             let lane = served::Lane::Own(format!("handover@{}", served::host_of(&sequencer)));
             let snap = self.served.read(&key, std::time::Duration::from_secs(20), lane, move || {
                 let mut out = Map::new();
+                // The registry's admin keeps ported names until their holder moves them; any other holder is
+                // another wallet, and the name is not this wallet's to move (0.19.20).
+                let admin = Registry::new(&sequencer, program).settings()?.map(|s| s.admin);
                 for name in &names {
                     let derived = derived_kept(name);
                     // Each name its own read budget: one shared 15 s ran out partway (0.19.5, #8).
@@ -10785,7 +10789,8 @@ impl NamesModule for Names {
                     let state = match registry.resolve(name, &derived)? {
                         None => "missing",
                         Some(record) if record.is_held_by_name(name, &derived, &account) => "done",
-                        Some(_) => "waiting",
+                        Some(record) if admin.as_ref().map_or(true, |a| record.is_held_by_name(name, &derived, a)) => "waiting",
+                        Some(_) => "elsewhere",
                     };
                     out.insert(name.clone(), Value::from(state));
                 }

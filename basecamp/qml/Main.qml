@@ -159,9 +159,9 @@ Item {
     property bool configKnown: false   // the names module has answered once
     // The names module this app needs: the same release (metadata.json asks for it
     // at install, but an older module can still be the one Basecamp loaded).
-    readonly property string neededModule: "0.19.19"
+    readonly property string neededModule: "0.19.20"
     // This app's own version, as in basecamp/metadata.json (a module test keeps them equal).
-    readonly property string appVersion: "0.19.19"
+    readonly property string appVersion: "0.19.20"
     property string buildCommit: ""   // the module's build commit (get_config build_commit), "" for a dev build
     property var moduleFeatures: []    // get_config features: what this build of the names module can do
     property real machineMemory: 0     // get_config memory_bytes: this computer's memory (0: unknown)
@@ -5290,6 +5290,14 @@ Item {
     property var handoverJob: null         // {id, name}
     readonly property var handoverRows: Logic.handoverRows(handoverNames, handoverStatus, handoverSent)
     readonly property var handoverAccounts: Logic.publicAccounts(cliBalance, cliAccounts)
+    // The account choices, replaced only when the list really changes: rebuilding the boxes on every balance
+    // refresh destroyed them between press and release, so a click never selected one (0.19.20).
+    property var handoverAccountsShown: []
+    onHandoverAccountsChanged: {
+        if (JSON.stringify(handoverAccounts) !== JSON.stringify(handoverAccountsShown)) handoverAccountsShown = handoverAccounts
+        if (handoverTo === "" && handoverAccounts.length > 0) selectHandoverTo(handoverAccounts[0])
+    }
+    readonly property var handoverShown: Logic.handoverShown(handoverRows)
 
     function handoverTool() {
         return bundledFile(Logic.BUNDLED_RC3_TOOL.file)
@@ -5299,11 +5307,11 @@ Item {
         if (handoverBusy !== "") return
         var tool = handoverTool()
         if (tool === "") {
-            handoverNote = "This Names package has no tool for the old chain. Install the Names package again."
+            handoverNote = "This Names package has no LEZ 0.4.0-rc3 tool. Install the Names package again."
             return
         }
         handoverBusy = "checking"
-        handoverNote = "Checking your names on the old chain…"
+        handoverNote = "Checking your names on LEZ 0.4.0-rc3…"
         askLater("handover_names", [tool], function(value) {
             handoverBusy = ""
             handoverWallet = value && value.wallet !== false
@@ -5311,16 +5319,16 @@ Item {
             if (!handoverWallet)
                 handoverNote = "There is no wallet from Names 0.18 on this computer, so there are no old names to move."
             else if (handoverNames.length === 0)
-                handoverNote = "Your old wallet holds no names on the old chain."
+                handoverNote = "Your Names 0.18 wallet holds no names on LEZ 0.4.0-rc3."
             else
-                handoverNote = handoverNames.length + (handoverNames.length === 1 ? " name" : " names") + " found on the old chain."
+                handoverNote = handoverNames.length + (handoverNames.length === 1 ? " name" : " names") + " found on LEZ 0.4.0-rc3."
             if (handoverAccounts.length === 1 && handoverTo === "")
                 handoverTo = handoverAccounts[0]
             handoverPoll()
         }, function(message) {
             handoverBusy = ""
             if (waitAgain(message)) {
-                handoverNote = "Still reading the old chain…"
+                handoverNote = "Still reading LEZ 0.4.0-rc3…"
                 againWhenFree("handover_names", handoverCheck)
             } else
                 handoverNote = sentence(message)
@@ -5347,7 +5355,7 @@ Item {
             return
         }
         handoverBusy = "sending"
-        handoverNote = "Pointing " + next.name + " at " + handoverTo + " on the old chain…"
+        handoverNote = "Pointing " + next.name + " at " + handoverTo + " on LEZ 0.4.0-rc3…"
         var sent = Object.assign({}, handoverSent); sent[next.name] = "sending"; handoverSent = sent
         askLater("handover_send", [handoverTool(), next.name, handoverTo.replace(/^Public\//, "")], function(value) {
             handoverJob = { id: value && value.id ? value.id : "", name: next.name }
@@ -15515,11 +15523,12 @@ Item {
                     Card {
                         Layout.fillWidth: true
                         visible: root.namesNet === "0.4"
-                        Part { Layout.topMargin: 0; text: "Move my names to the LEZ testnet" }
-                        Hint { text: "Names you held on our old test chain were carried over to the LEZ testnet and are kept for you. One click points each old name at your account here; the transfer follows within minutes." }
-                        Action { label: root.handoverBusy === "checking" ? "Checking…" : root.handoverNames === null ? "Find my old names" : "Check again"; enabledNow: root.handoverBusy === ""; onPressed: root.handoverCheck() }
+                        Part { Layout.topMargin: 0; text: "Move my names from LEZ 0.4.0-rc3 to LEZ 0.4.1" }
+                        Hint { text: "Names you held on LEZ 0.4.0-rc3 (our test chain) were carried over to LEZ 0.4.1 and are kept for you. One click points each of them at your account here; the transfer follows within minutes. Names already on LEZ 0.4.1 aren't listed." }
+                        Action { label: root.handoverBusy === "checking" ? "Checking…" : root.handoverNames === null ? "Find my LEZ 0.4.0-rc3 names" : "Check again"; enabledNow: root.handoverBusy === ""; onPressed: root.handoverCheck() }
+                        Hint { visible: root.handoverShown.already > 0; color: root.dim; text: root.handoverShown.already + (root.handoverShown.already === 1 ? " name is" : " names are") + " already on LEZ 0.4.1 and not listed." + (root.handoverShown.rows.length === 0 && root.handoverNames !== null ? " Nothing left to move." : "") }
                         Repeater {
-                            model: root.handoverRows
+                            model: root.handoverShown.rows
                             RowLayout {
                                 required property var modelData
                                 Layout.fillWidth: true
@@ -15528,19 +15537,19 @@ Item {
                                 Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: modelData.line; color: modelData.state === "failed" ? root.alarm : root.dim; font.family: root.sans; font.pixelSize: root.px(15); elide: Text.ElideRight }
                             }
                         }
-                        Hint { visible: root.handoverRows.length > 0 && root.handoverAccounts.length > 1; color: root.ink; text: "Your account on the LEZ testnet for them:" }
+                        Hint { visible: root.handoverShown.rows.length > 0 && root.handoverAccounts.length > 1; color: root.ink; text: "Your account on LEZ 0.4.1 for them:" }
                         Flow {
                             Layout.fillWidth: true
-                            visible: root.handoverRows.length > 0 && root.handoverAccounts.length > 1
+                            visible: root.handoverShown.rows.length > 0 && root.handoverAccounts.length > 1
                             spacing: 8
                             Repeater {
-                                model: root.handoverAccounts
+                                model: root.handoverAccountsShown
                                 Choice { required property var modelData; label: modelData; chosen: root.handoverTo === modelData; onPressed: root.selectHandoverTo(modelData) }
                             }
                         }
                         Hint { visible: root.handoverRows.length > 0 && root.handoverAccounts.length === 0; color: root.ink; text: "Make your wallet on the LEZ testnet first (Wallet), then come back: your names go to its public account." }
                         Action {
-                            visible: root.handoverRows.some(function(r) { return r.state === "todo" || r.state === "failed" })
+                            visible: root.handoverShown.rows.some(function(r) { return r.state === "todo" || r.state === "failed" })
                             label: root.handoverBusy === "sending" ? "Sending…" : "Move my names"
                             strong: true
                             enabledNow: root.handoverBusy === "" && root.handoverTo !== ""
