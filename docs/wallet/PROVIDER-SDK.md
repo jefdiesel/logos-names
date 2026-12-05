@@ -424,6 +424,24 @@ names("propose_inscription", [text], function(v) { requestId = v.request; poll.s
   told why; they can still reject it.
 - The queue limits below apply as for any request.
 
+### Files on LEZ (ChunkTech): `store_file`, `store_folder`, `point_name`
+
+Files live in LEZ transactions (the lez-chunk format: 64 KiB pieces, then a manifest; its CID is `z…`,
+multicodec 0x300c01). An app asks; Names Wallet reads the file itself, shows the plan on its approval sheet
+(pieces, time, approximate fee) and runs the upload from its own public account. No `request_access` first.
+Check `get_config().features` for `store_file`, `store_folder` and `point_name` before calling.
+
+| Call | What the wallet does | Result (`request_status(id).value` when `state` is `done`) |
+|---|---|---|
+| `propose_store_file(path, mime)` | One regular file, at most 8 MiB. `mime` may be `""` (guessed from the name). | `address`: the file's lez-chunk CID |
+| `propose_store_folder(path)` | A whole folder as an LNS site: at most 64 files, 32 MiB in all, 8 MiB per file; dotfiles skipped, symbolic links skipped (listed in `skipped_symlinks`). Every file is stored, then one `# lns-links/1` folder list per folder (content type `text/vnd.logos.lns-links`, innermost first), each list naming its entries by lez-chunk CID and SHA-256. If any file fails, the job stops and nothing is pointed. | `address`: the ROOT folder list's CID. Put `index.html` at the top for the site's front page (`has_index`). |
+| `propose_point_name(name, address)` | Points `name` at `address` (a lez-chunk CID, `lezchunk:<hex>` or bare hex) by setting its `cid` record. A free name is registered first (1 year). `address` may be `pending:<store request id>` to run alongside an upload. | the name, pointed |
+
+The `propose_*` reply is the request: `id`, `state` (`pending` until approved), and for a folder also
+`folder_name`, `file_count`, `folder_count`, `size`, `pieces`, `estimated_minutes`, `time_note`, `fee_estimate`
+(LEZ, digits), `fee_note`. Poll `request_status(id)`; cancel with `cancel_request(id)`. Every LNS browser opens a
+ChunkTech CID like any other CID, so a published folder is a full site at `lns://<name>`.
+
 ### Private calls
 
 `propose_private_call(account, call_json, summary)` asks the wallet to build, prove and send a

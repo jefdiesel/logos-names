@@ -539,7 +539,11 @@ impl Store {
                         request["kind"].as_str(),
                         Some(CONNECT | TRANSFER | CALL | INSCRIBE | PRIVATE_CALL | SECRET | TOKEN_SOURCE)
                             | Some(crate::provider_public::RELAYED_CALL | crate::provider_public::PROGRAMS)
-                            | Some(crate::provider_chunk::STORE_FILE | crate::provider_chunk::POINT_NAME)
+                            | Some(
+                                crate::provider_chunk::STORE_FILE
+                                    | crate::provider_chunk::STORE_FOLDER
+                                    | crate::provider_chunk::POINT_NAME,
+                            )
                     )
                     && ok_text(&request["state"], 16)
                     && request["created"].is_u64()
@@ -834,6 +838,43 @@ pub fn app_view(request: &Value) -> Value {
                 "hash",
                 "address",
                 "manifest",
+                "fee_spent",
+            ] {
+                view[key] = request[key].clone();
+            }
+            zone_view(&mut view, request);
+        }
+        Some(crate::provider_chunk::STORE_FOLDER) => {
+            for key in [
+                "folder_name",
+                "filename",
+                "file_count",
+                "folder_count",
+                "size",
+                "pieces",
+                "estimated_minutes",
+                "time_note",
+                "fee_estimate",
+                "fee_note",
+                "has_index",
+                "skipped_symlinks",
+                "files_done",
+                "folders_done",
+                "current_file",
+                "current_kind",
+                "piece",
+                "sent",
+                "in_block",
+                "total",
+                "phase",
+                "started",
+                "finished",
+                "progress",
+                "cid",
+                "hash",
+                "address",
+                "manifest",
+                "root_sha256",
                 "fee_spent",
             ] {
                 view[key] = request[key].clone();

@@ -25,6 +25,8 @@ Item {
 
     // ── Step 1: Store a file on LEZ ──────────────────────────────────────────────────
     property string filePath: ""
+    // 0.3.0: a whole folder (files + `# lns-links/1` lists, one root CID) instead of one file
+    property bool folderMode: false
     property string customMime: ""
     property bool showMimeField: false
     property bool storeAsking: false
@@ -58,7 +60,7 @@ Item {
     readonly property bool storeWaiting: storeRequestId !== "" && (storeRequest === null || storeRequest.state === "pending" || storeRequest.state === "running")
     readonly property bool pointWaiting: pointRequestId !== "" && (pointRequest === null || pointRequest.state === "pending" || pointRequest.state === "running")
     readonly property bool anyWaiting: storeWaiting || pointWaiting
-    readonly property string fileProblem: filePath === "" ? "" : Logic.filePathProblem(filePath)
+    readonly property string fileProblem: filePath === "" ? "" : (folderMode ? Logic.folderPathProblem(filePath) : Logic.filePathProblem(filePath))
     readonly property string nameValidation: nameInput === "" ? "" : Logic.nameProblem(nameInput)
 
     // ── Names module calls ───────────────────────────────────────────────────────────
@@ -117,6 +119,7 @@ Item {
             dlg.accepted.connect(function() {
                 var picked = Logic.dialogPath(dlg.selectedFile)
                 if (picked !== "") {
+                    folderMode = false
                     filePath = picked
                     storeError = ""
                 }
@@ -129,12 +132,37 @@ Item {
         }
     }
 
+    function openFolderDialog() {
+        storeError = ""
+        try {
+            var dlg = Qt.createQmlObject(
+                'import QtQuick.Dialogs; FolderDialog { title: "Choose a folder to publish on LEZ" }',
+                root,
+                "chunkFolderOpen"
+            )
+            dlg.accepted.connect(function() {
+                var picked = Logic.dialogPath(dlg.selectedFolder)
+                if (picked !== "") {
+                    folderMode = true
+                    filePath = picked
+                    storeError = ""
+                }
+                dlg.destroy()
+            })
+            dlg.rejected.connect(function() { dlg.destroy() })
+            dlg.open()
+        } catch (err) {
+            folderMode = true
+            storeError = "The system folder picker isn't available here; paste the folder's full path below."
+        }
+    }
+
     // ── Step 1 actions ───────────────────────────────────────────────────────────────
 
     function startStore() {
         if (storeAsking || storeWaiting)
             return
-        var pathProb = Logic.filePathProblem(filePath)
+        var pathProb = folderMode ? Logic.folderPathProblem(filePath) : Logic.filePathProblem(filePath)
         if (pathProb !== "") {
             storeError = pathProb
             return
@@ -153,14 +181,15 @@ Item {
         var chosenPath = Logic.dialogPath(filePath)
         var chosenMime = showMimeField ? customMime.trim() : ""
         var cleanName = wantName ? Logic.normalizeName(nameInput) : ""
-        callNames("propose_store_file", [chosenPath, chosenMime], function(value) {
+        var asFolder = folderMode
+        callNames(asFolder ? "propose_store_folder" : "propose_store_file", asFolder ? [chosenPath] : [chosenPath, chosenMime], function(value) {
             storeAsking = false
             var reqId = String(value.request || "")
             storeRequestId = reqId
             storeRequest = value
             clockNow = Date.now()
             storedAddress = ""
-            storedFilename = Logic.clean(value.filename || Logic.fileNameOf(chosenPath))
+            storedFilename = Logic.clean(value.folder_name || value.filename || Logic.fileNameOf(chosenPath))
             storedSize = Number(value.size || 0)
             storedPieces = Number(value.pieces || 0)
             storedFeeSpent = ""
@@ -457,8 +486,10 @@ Item {
 
             // ── Step 1: Pick a file and store it on LEZ ──────────────────────────────
             Card {
-                Heading { text: "1. Store a file on LEZ" }
-                Body { text: "Choose any file up to 8 MiB. Names Wallet reads it, shows the piece count, time estimate and approximate LEZ fee, and stores up to 15 pieces at a time once you approve." }
+                Heading { text: root.folderMode ? "1. Publish a folder on LEZ" : "1. Store a file on LEZ" }
+                Body { text: root.folderMode
+                    ? "Choose a folder: a whole site, up to " + Logic.MAX_FOLDER_FILES + " files and " + Logic.formatBytes(Logic.MAX_FOLDER_BYTES) + " in all, each file up to 8 MiB. Names Wallet stores every file, then one folder list per folder, and gives you one address for the whole site. Put an index.html at the top for its front page."
+                    : "Choose any file up to 8 MiB, or a whole folder. Names Wallet reads it, shows the piece count, time estimate and approximate LEZ fee, and stores up to 15 pieces at a time once you approve." }
 
                 RowLayout {
                     Layout.fillWidth: true
@@ -468,6 +499,12 @@ Item {
                         label: "Choose a file"
                         enabledNow: !root.storeAsking && !root.storeWaiting
                         onPressed: root.openFileDialog()
+                    }
+                    Action {
+                        look: root.look
+                        label: "Choose a folder"
+                        enabledNow: !root.storeAsking && !root.storeWaiting
+                        onPressed: root.openFolderDialog()
                     }
                     Link {
                         look: root.look
@@ -487,7 +524,7 @@ Item {
                     look: root.look
                     code: true
                     size: root.look.px(15)
-                    hint: "/path/to/your/file.png"
+                    hint: root.folderMode ? "/path/to/your/site-folder" : "/path/to/your/file.png"
                     text: root.filePath
                     onTextChanged: if (text !== root.filePath) { root.filePath = text; root.storeError = "" }
                     onAccepted: root.startStore()
@@ -496,7 +533,7 @@ Item {
                 Body {
                     visible: !root.pasteMode && root.filePath !== "" && root.fileProblem === ""
                     color: root.look.ink
-                    text: "Selected: " + Logic.fileNameOf(root.filePath)
+                    text: (root.folderMode ? "Folder: " : "Selected: ") + Logic.fileNameOf(root.filePath)
                 }
 
                 StatusBanner {
@@ -506,14 +543,14 @@ Item {
                 }
 
                 Link {
-                    visible: !root.pasteMode && !root.storeWaiting
+                    visible: !root.pasteMode && !root.storeWaiting && !root.folderMode
                     look: root.look
                     text: root.showMimeField ? "Hide MIME type" : "Override MIME type (optional)"
                     onPressed: root.showMimeField = !root.showMimeField
                 }
 
                 Field {
-                    visible: !root.pasteMode && root.showMimeField
+                    visible: !root.pasteMode && root.showMimeField && !root.folderMode
                     Layout.fillWidth: true
                     look: root.look
                     code: true
@@ -561,7 +598,7 @@ Item {
                     Action {
                         look: root.look
                         strong: true
-                        label: "Store on LEZ"
+                        label: root.folderMode ? "Publish folder on LEZ" : "Store on LEZ"
                         busyLabel: "Asking Names Wallet…"
                         working: root.storeAsking
                         enabledNow: !root.storeWaiting && !root.walletInfo.outdated && root.filePath.trim() !== "" && root.fileProblem === "" && (root.nameInput.trim() === "" || root.nameValidation === "")
@@ -579,6 +616,13 @@ Item {
                         text: "Cancel"
                         onPressed: root.cancelStore()
                     }
+                }
+
+                // The folder's plan, as Names Wallet read it (files, size, pieces, time, fee)
+                Body {
+                    visible: root.folderMode && root.storeRequest !== null && root.storeRequest.kind === "store_folder"
+                    color: root.look.ink
+                    text: visible ? Logic.folderPlanLine(root.storeRequest) + " · " + Logic.folderTimeLine(root.storeRequest) + (root.storeRequest.fee_note ? " · " + Logic.clean(root.storeRequest.fee_note) : "") : ""
                 }
 
                 StatusBanner {
@@ -622,8 +666,10 @@ Item {
                 FactRow {
                     visible: root.storedFilename !== ""
                     look: root.look
-                    key: "File"
-                    value: root.storedFilename + (root.storedSize > 0 ? " (" + Logic.formatBytes(root.storedSize) + ", " + root.storedPieces + (root.storedPieces === 1 ? " piece" : " pieces") + ")" : "")
+                    key: root.folderMode ? "Folder" : "File"
+                    value: root.folderMode
+                        ? Logic.folderSummaryLine(root.storedFilename, root.storeRequest ? Number(root.storeRequest.file_count || 0) : 0, root.storedSize, root.storedPieces)
+                        : root.storedFilename + (root.storedSize > 0 ? " (" + Logic.formatBytes(root.storedSize) + ", " + root.storedPieces + (root.storedPieces === 1 ? " piece" : " pieces") + ")" : "")
                 }
 
                 FactRow {
@@ -711,7 +757,7 @@ Item {
                         : root.pointRequest.state === "done" ? "good"
                         : root.pointRequest.state === "failed" || root.pointRequest.state === "rejected" || root.pointRequest.state === "expired" ? "problem"
                         : "waiting"
-                    text: root.pointRequest !== null ? Logic.pointProgressLine(root.pointRequest) : ""
+                    text: root.pointRequest !== null ? Logic.pointProgressLine(root.pointRequest, root.folderMode) : ""
                 }
 
                 StatusBanner {

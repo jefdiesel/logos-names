@@ -2,10 +2,14 @@
 // No BigInt and no JS reserved words after `.` (Qt's QML engine rejects both).
 
 export const MAX_FILE_BYTES = 8 * 1024 * 1024
+export const MAX_FOLDER_FILES = 64
+export const MAX_FOLDER_BYTES = 32 * 1024 * 1024
+export const MAX_FOLDER_DEPTH = 32
 export const PIECE_SIZE = 65536
 export const FEE_PER_PIECE = 2800000
 export const ADDRESS_PREFIX = "lezchunk:"
-export const NEEDED_MODULE = "0.19.10"
+export const LINKS_CONTENT_TYPE = "text/vnd.logos.lns-links"
+export const NEEDED_MODULE = "0.19.21"
 export const LEZ_CHUNK_CODEC = 0x300c01
 
 var B58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
@@ -215,6 +219,63 @@ export function filePathProblem(path) {
     return ""
 }
 
+/// Validates a local folder path entered by the user; returns "" when acceptable.
+export function folderPathProblem(path) {
+    var p = dialogPath(path)
+    if (p === "")
+        return "Choose a folder to publish on LEZ."
+    if (p.charAt(0) !== "/")
+        return "Give the folder's full path (starting with /), or press Choose a folder."
+    return ""
+}
+
+/// Summarizes a `store_folder` request's plan: files, total size, and total pieces.
+export function folderPlanLine(req) {
+    if (!req || typeof req !== "object")
+        return ""
+    var files = Math.max(0, Math.floor(Number(req.file_count || 0)))
+    var size = Math.max(0, Number(req.size || 0))
+    var pieces = Math.max(0, Math.floor(Number(req.total || req.pieces || 0)))
+    if (files === 0 && pieces === 0)
+        return ""
+    var parts = []
+    if (files > 0)
+        parts.push(files + (files === 1 ? " file" : " files"))
+    if (size > 0)
+        parts.push(formatBytes(size))
+    if (pieces > 0)
+        parts.push(pieces + (pieces === 1 ? " piece" : " pieces"))
+    return parts.join(" · ")
+}
+
+/// Estimated duration string for a `store_folder` request (`"about M min"`).
+export function folderTimeLine(req) {
+    if (!req || typeof req !== "object")
+        return ""
+    var mins = Math.max(0, Math.floor(Number(req.estimated_minutes || 0)))
+    if (mins > 0)
+        return "about " + mins + " min"
+    return clean(req.time_note || "")
+}
+
+/// Compact summary line for a stored folder in the Stored CID card.
+export function folderSummaryLine(name, fileCount, size, pieces) {
+    var label = clean(name || "")
+    var details = []
+    var files = Math.max(0, Math.floor(Number(fileCount || 0)))
+    var bytes = Math.max(0, Number(size || 0))
+    var pcs = Math.max(0, Math.floor(Number(pieces || 0)))
+    if (files > 0)
+        details.push(files + (files === 1 ? " file" : " files"))
+    if (bytes > 0)
+        details.push(formatBytes(bytes))
+    if (pcs > 0)
+        details.push(pcs + (pcs === 1 ? " piece" : " pieces"))
+    if (details.length === 0)
+        return label
+    return label !== "" ? label + " (" + details.join(", ") + ")" : details.join(", ")
+}
+
 /// Parses and normalizes a `lez-chunk` CID (`z…`), `lezchunk:<64 hex>`, `0x<64 hex>`, or bare 64-hex.
 /// Returns `{ ok, cid, address, hex, error }`, with canonical `cid` (also in `address`).
 export function parseChunkAddress(raw) {
@@ -300,9 +361,13 @@ export function lnsUrl(typed) {
 }
 
 /// The completion sentence shown once `point_name` succeeds.
-export function doneNameLine(typed) {
+export function doneNameLine(typed, isFolder) {
     var name = normalizeName(typed)
-    return name === "" ? "Done." : "Done: lns://" + name + " shows your file in the LNS Browser"
+    if (name === "")
+        return "Done."
+    return isFolder
+        ? "Done: lns://" + name + " opens your site in the LNS Browser"
+        : "Done: lns://" + name + " shows your file in the LNS Browser"
 }
 
 /// Parses a raw reply from `logos.callModuleAsync("names", ...)`.
@@ -327,13 +392,15 @@ export function replyKind(reply) {
     return { kind: "busy", value: null, error: clean(text || "Names Wallet didn't answer in time.") }
 }
 
-/// Checks `get_config`'s value for `store_file` and `point_name` support and LEZ 0.4 network.
+/// Checks `get_config`'s value for `store_file`, `store_folder`, and `point_name` support and LEZ 0.4 network.
 /// Returns `{ ready, outdated, on04, host, lezChunk, warning }`.
 export function walletCapabilities(config) {
     if (!config || typeof config !== "object")
         return { ready: false, outdated: false, on04: false, host: "", lezChunk: "", warning: "" }
     var features = Array.isArray(config.features) ? config.features : []
-    var hasChunk = features.indexOf("store_file") >= 0 && features.indexOf("point_name") >= 0
+    var hasChunk = features.indexOf("store_file") >= 0
+        && features.indexOf("store_folder") >= 0
+        && features.indexOf("point_name") >= 0
     var netObj = config.names_network && typeof config.names_network === "object" ? config.names_network : null
     var netId = netObj ? String(netObj.id || "") : ""
     var on04 = netId === "lez-0.4"
@@ -354,11 +421,12 @@ export function hostOf(url) {
     return m ? m[1] : ""
 }
 
-/// Human-readable status line for a `store_file` request (`request_status` value).
-/// Shows pieces in flight & in blocks with live elapsed time and remaining estimate.
+/// Human-readable status line for a `store_file` or `store_folder` request (`request_status` value).
+/// Shows pieces in flight & in blocks (or per-file + overall folder progress) with live elapsed time.
 export function storeProgressLine(status, nowMs) {
     if (!status || typeof status !== "object")
         return ""
+    var isFolder = String(status.kind || "") === "store_folder"
     var state = String(status.state || "")
     var total = Math.max(0, Math.floor(Number(status.total || status.pieces || 0)))
     var sent = Math.max(0, Math.floor(Number(status.sent || 0)))
@@ -371,6 +439,42 @@ export function storeProgressLine(status, nowMs) {
         ? Math.max(0, Math.floor(((state === "done" && finished > 0 ? finished : clock) - started) / 1000))
         : 0
     var soFar = formatDuration(elapsedSec)
+
+    if (isFolder) {
+        var folderName = clean(status.folder_name || status.filename || "your folder")
+        var fileCount = Math.max(0, Math.floor(Number(status.file_count || 0)))
+        if (state === "pending") {
+            var folderTime = clean(status.time_note || "")
+            var folderFee = clean(status.fee_note || "")
+            var folderDetail = folderTime !== ""
+                ? " (" + folderTime + (folderFee !== "" ? ", " + folderFee : "") + ")"
+                : (folderFee !== "" ? " (" + folderFee + ")" : "")
+            return "Approve in Names Wallet to publish " + folderName + folderDetail + "."
+        }
+        if (state === "running") {
+            var folderProgress = clean(status.progress || "")
+            if (folderProgress !== "")
+                return folderProgress
+            return "Publishing " + folderName + " · " + soFar + " so far"
+        }
+        if (state === "done") {
+            var folderDone = clean(status.progress || "")
+            if (folderDone.indexOf("Stored ") === 0)
+                return folderDone
+            if (fileCount > 0 && total > 0)
+                return "Stored " + fileCount + (fileCount === 1 ? " file" : " files") + " in " + total + (total === 1 ? " piece" : " pieces") + " · " + soFar
+            return "Published on LEZ."
+        }
+        if (state === "rejected")
+            return "Rejected in Names Wallet. Nothing was stored."
+        if (state === "cancelled")
+            return "Cancelled. Nothing was stored."
+        if (state === "expired")
+            return "The request expired before it was approved. Try again."
+        if (state === "failed")
+            return clean(status.error || "Storing the folder didn't finish.")
+        return ""
+    }
 
     if (state === "pending") {
         var piecesNote = clean(status.time_note || "") || (total > 0 ? sheetPiecesNote(total) : "")
@@ -423,33 +527,34 @@ export function storeProgressLine(status, nowMs) {
 }
 
 /// Human-readable status line for a `point_name` request (`request_status` value).
-export function pointProgressLine(status) {
+export function pointProgressLine(status, isFolder) {
     if (!status || typeof status !== "object")
         return ""
     var state = String(status.state || "")
     var display = clean(status.display || (status.name ? status.name + ".lez" : "your name"))
+    var noun = isFolder ? "folder" : "file"
     if (state === "pending") {
         var two = status.action === "register_and_set"
         return two
-            ? "Approve in Names Wallet to register " + display + " (1 year) and point it at this file."
-            : "Approve in Names Wallet to point " + display + " at this file."
+            ? "Approve in Names Wallet to register " + display + " (1 year) and point it at this " + noun + "."
+            : "Approve in Names Wallet to point " + display + " at this " + noun + "."
     }
     if (state === "running") {
         var progress = clean(status.progress || "")
         if (progress !== "")
             return progress
         if (String(status.phase || "") === "waiting_upload")
-            return "Waiting for file upload to finish before pointing " + display + "…"
+            return "Waiting for " + noun + " upload to finish before pointing " + display + "…"
         var step = Number(status.step || 1)
         var total = Number(status.steps_total || 1)
         if (total >= 2 && step === 1)
             return "Step 1 of 2: Registering " + display + " (commit + ~5 min wait + reveal)…"
         if (total >= 2 && step >= 2)
-            return "Step 2 of 2: Pointing " + display + " at your file…"
-        return "Pointing " + display + " at your file…"
+            return "Step 2 of 2: Pointing " + display + " at your " + noun + "…"
+        return "Pointing " + display + " at your " + noun + "…"
     }
     if (state === "done")
-        return doneNameLine(status.name || display)
+        return doneNameLine(status.name || display, !!isFolder)
     if (state === "rejected")
         return "Rejected in Names Wallet. Nothing was changed."
     if (state === "cancelled")

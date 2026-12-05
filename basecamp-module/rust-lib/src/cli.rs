@@ -40,7 +40,7 @@ const MAX_SNAPSHOT: u64 = 64 * 1024 * 1024;
 /// Most notes one deposit spends (the CLI's MAX_DEPOSIT_NOTES).
 const MAX_DEPOSIT_NOTES: u64 = 30;
 /// A change that takes longer than this is stopped.
-const JOB_PATIENCE: Duration = Duration::from_secs(45 * 60);
+pub(crate) const JOB_PATIENCE: Duration = Duration::from_secs(45 * 60);
 /// How much of a job's log `state` returns.
 const TAIL_BYTES: u64 = 4096;
 const TAIL_LINES: usize = 20;
@@ -182,7 +182,7 @@ impl Setup {
         argv
     }
 
-    fn command(&self, command: Vec<String>) -> Command {
+    pub(crate) fn command(&self, command: Vec<String>) -> Command {
         let mut process = Command::new(&self.program);
         process
             .args(self.argv(command))
@@ -2088,6 +2088,8 @@ pub fn job_problem(kind: &str, log: &str) -> String {
         "make_public" => "Making it public didn't finish",
         "post" => "Posting didn't go through",
         "like" | "hide" => "It didn't go through",
+        "store_file" => "Storing the file didn't finish",
+        "store_folder" => "Storing the folder didn't finish",
         _ => "It didn't go through",
     };
     format!("{what}: {}", failure_cause(log))
@@ -2126,7 +2128,7 @@ pub fn last_line(text: &str) -> &str {
 }
 
 /// Waits for `child`, stopping it after `patience`. The exit code, or why there is none.
-fn wait(child: &mut Child, patience: Duration) -> Result<Option<i32>, String> {
+pub(crate) fn wait(child: &mut Child, patience: Duration) -> Result<Option<i32>, String> {
     wait_or_stop(child, patience, None)
 }
 
@@ -3258,6 +3260,68 @@ impl Jobs {
             if let Some(scratch) = scratch {
                 let _ = std::fs::remove_file(scratch);
             }
+            jobs.write(&job, &record);
+            if let Ok(mut watched) = WATCHED.lock() {
+                watched.remove(&job);
+            }
+        });
+        Ok(json!({ "id": id, "name": name, "kind": kind, "state": "running", "started": started }))
+    }
+
+    /// Runs `work` on a background thread as job `id` for `name` (with its own log file,
+    /// private work folder removed on finish, and `WATCHED` tracking, like [`Self::start`]).
+    pub fn start_thread_job<F>(
+        &self,
+        id: &str,
+        name: &str,
+        kind: &str,
+        work: F,
+    ) -> Result<Value, String>
+    where
+        F: FnOnce(&Path, &Path) -> Result<(), String> + Send + 'static,
+    {
+        if !valid_id(id) {
+            return Err(format!("not a job id: {id}"));
+        }
+        let log_path = self.path(id, "log");
+        create_private(&log_path).map_err(|error| format!("cannot write the job's log: {error}"))?;
+        let work_dir = self.path(id, "work");
+        if let Err(error) = private_dir(&work_dir) {
+            let _ = std::fs::remove_file(&log_path);
+            return Err(format!("cannot make the job's work folder: {error}"));
+        }
+        let started = now_ms();
+        let mut record = json!({
+            "id": id,
+            "name": name,
+            "kind": kind,
+            "started": started,
+            "pid": std::process::id(),
+            "state": "running",
+            "exit": null,
+            "finished": null,
+        });
+        self.write(id, &record);
+        if let Ok(mut watched) = WATCHED.lock() {
+            watched.insert(id.to_owned());
+        }
+        let jobs = Jobs { dir: self.dir.clone() };
+        let job = id.to_owned();
+        std::thread::spawn(move || {
+            let outcome = work(&log_path, &work_dir);
+            record["finished"] = Value::from(now_ms());
+            match outcome {
+                Ok(()) => {
+                    record["exit"] = Value::from(0);
+                    record["state"] = Value::from("done");
+                }
+                Err(why) => {
+                    record["exit"] = Value::from(1);
+                    record["state"] = Value::from("failed");
+                    record["error"] = Value::from(why);
+                }
+            }
+            let _ = std::fs::remove_dir_all(&work_dir);
             jobs.write(&job, &record);
             if let Ok(mut watched) = WATCHED.lock() {
                 watched.remove(&job);

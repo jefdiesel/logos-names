@@ -45,7 +45,7 @@ check("constants", [MAX_FILE_BYTES, PIECE_SIZE, FEE_PER_PIECE, NEEDED_MODULE, LE
   8 * 1024 * 1024,
   65536,
   2800000,
-  "0.19.10",
+  "0.19.21",
   0x300c01,
 ]);
 
@@ -162,8 +162,8 @@ check("replyKind", [
 ].map((r) => r.kind), ["ok", "ok", "error", "busy", "missing", "busy"]);
 
 check("walletCapabilities ready on 0.4", walletCapabilities({
-  module_version: "0.19.10",
-  features: ["store_file", "point_name"],
+  module_version: "0.19.21",
+  features: ["store_file", "store_folder", "point_name"],
   names_network: { id: "lez-0.4" },
   sequencer: "https://testnet.lez.logos.co",
   lez_chunk: "G6P3usoP91WiTi8ZnvtMLfPgayK5z8wCtoXqC4uJmCHE",
@@ -177,8 +177,8 @@ check("walletCapabilities ready on 0.4", walletCapabilities({
 });
 check("walletCapabilities outdated", walletCapabilities({ module_version: "0.19.8", features: [] }).outdated, true);
 check("walletCapabilities on LEZ 0.3", walletCapabilities({
-  module_version: "0.19.10",
-  features: ["store_file", "point_name"],
+  module_version: "0.19.21",
+  features: ["store_file", "store_folder", "point_name"],
   names_network: { id: "lez-0.3" },
 }).on04, false);
 check("hostOf", [hostOf("https://testnet.lez.logos.co/rpc"), hostOf("http://127.0.0.1:3040"), hostOf("")], [
@@ -233,7 +233,7 @@ check("metadata.json shape", [
   meta.view,
   meta.dependencies[0].name,
   meta.dependencies[0].version,
-], ["chunktech", "ChunkTech", "0.2.2", "ui_qml", "qml/Main.qml", "names", ">=0.19.13"]);
+], ["chunktech", "ChunkTech", "0.3.0", "ui_qml", "qml/Main.qml", "names", ">=0.19.21"]);
 
 const reserved = /\.(public|private|protected|package|interface|implements|static|let|yield|enum|class|const|export|import|extends|super)\b/;
 const stripStrings = (src) => src.replace(/\/\/[^\n]*/g, "").replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, '""');
@@ -261,3 +261,17 @@ check("Main.qml required flows and strings", [
 
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
 process.exit(failures ? 1 : 0);
+
+
+// 0.3.0: publish a whole folder (store_folder): one plan line, the folder picker, the folder request.
+{
+  check("folder path: empty refused, a folder path accepted",
+    [Logic.folderPathProblem("") !== "", Logic.folderPathProblem("/Users/me/site")], [true, ""])
+  const req = { kind: "store_folder", file_count: 3, folder_count: 2, size: 150000, pieces: 4, estimated_minutes: 2, fee_note: "about 11,200,000 LEZ" }
+  const plan = Logic.folderPlanLine(req)
+  check("folder plan names files and pieces", [/3 files/.test(plan), /4 pieces/.test(plan)], [true, true])
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8")
+  check("Main.qml: folder picker, folder request, folder plan, folder-aware name progress",
+    [qml.includes("FolderDialog"), qml.includes('"propose_store_folder"'), qml.includes("Logic.folderPlanLine(root.storeRequest)"), qml.includes("Logic.pointProgressLine(root.pointRequest, root.folderMode)")],
+    [true, true, true, true])
+}

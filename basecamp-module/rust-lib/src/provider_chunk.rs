@@ -1,6 +1,6 @@
-//! Wallet Provider SDK requests for ChunkTech (`store_file` and `point_name`).
+//! Wallet Provider SDK requests for ChunkTech (`store_file`, `store_folder`, and `point_name`).
 //!
-//! Both kinds use the same store limits, expiry, publisher verification and approval
+//! All three kinds use the same store limits, expiry, publisher verification and approval
 //! rules as the rest of `provider.rs`, without requiring `request_access` first (the
 //! wallet uses its own main public account and names it on the approval sheet):
 //!
@@ -9,6 +9,12 @@
 //!   (`"N pieces, about M min"`), and approximate fee (`pieces × 2,800,000` LEZ), and on
 //!   approve runs `names chunk put --json` as a job, reporting in-flight/in-block progress
 //!   with elapsed time and returning a `lez-chunk` CID (`z…`).
+//! - `store_folder` (`propose_store_folder(path)`): the wallet walks a local folder itself
+//!   (regular files only, skipping dotfiles and symlinks; capped at 64 files, 8 MiB per file,
+//!   32 MiB total, depth 32), shows one approval sheet with file count, total pieces, estimated
+//!   time and approximate fee, and on approve runs one job that stores every file in order via
+//!   `names chunk put --json`, then writes and stores each folder's `# lns-links/1` list
+//!   (`text/vnd.logos.lns-links`) innermost first, returning the root list's `lez-chunk` CID.
 //! - `point_name` (`propose_point_name(name, address)`): checks `name` against the LNS
 //!   registry. `address` is a `lez-chunk` CID, `lezchunk:<hex>`, bare hex, or
 //!   `pending:<store_request_id>` to start name registration in parallel with an upload.
@@ -17,21 +23,52 @@
 //!   for 1 year (showing the registry's price) then set `cid = <CID>`. If someone else holds
 //!   it, refuses immediately with a plain reason.
 
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
 
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
+use crate::cli;
 use crate::provider;
 use crate::registry;
 
 /// Request kind: store a local file on LEZ via `lez-chunk`.
 pub const STORE_FILE: &str = "store_file";
 
+/// Request kind: store a local folder (files + `# lns-links/1` lists) on LEZ via `lez-chunk`.
+pub const STORE_FOLDER: &str = "store_folder";
+
 /// Request kind: point an LNS name (registering it first if free) at a `lez-chunk` CID.
 pub const POINT_NAME: &str = "point_name";
 
-/// Maximum file size accepted by `store_file` (8 MiB).
+/// Maximum file size accepted by `store_file` and per file in `store_folder` (8 MiB).
 pub const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
+
+/// Maximum regular files accepted by `store_folder`.
+pub const MAX_FOLDER_FILES: usize = 64;
+
+/// Maximum total file bytes accepted by `store_folder` (32 MiB).
+pub const MAX_FOLDER_BYTES: u64 = 32 * 1024 * 1024;
+
+/// Maximum subfolder nesting depth accepted by `store_folder` (matches `lns-links/1`).
+pub const MAX_FOLDER_DEPTH: usize = 32;
+
+/// First line of every per-folder LNS links list (`# lns-links/1`).
+pub const LINKS_HEADER: &str = "# lns-links/1";
+
+/// Content type for `lns-links/1` folder lists (matches LNS Browser's `LINKS_CONTENT_TYPE`).
+pub const LINKS_CONTENT_TYPE: &str = "text/vnd.logos.lns-links";
+
+/// Maximum size of a links list in bytes (matches LNS Browser's `MAX_LINKS_LIST_BYTES`).
+pub const MAX_LINKS_LIST_BYTES: usize = 2 * 1024 * 1024;
+
+/// Default index filename in `lns-links/1`.
+pub const DEFAULT_INDEX: &str = "index.html";
 
 /// Standard `lez-chunk` piece size in bytes (64 KiB).
 pub const PIECE_SIZE: u64 = 65_536;
@@ -134,9 +171,13 @@ pub fn parse_pending_store_ref(raw: &str) -> Option<&str> {
 /// Decodes a `file://` URL (including `%XX` UTF-8 escapes) into a local path; plain paths
 /// pass through trimmed. Refuses malformed escapes, NUL bytes, or non-UTF-8 sequences.
 pub fn decode_file_path(raw: &str) -> Result<String, String> {
+    decode_local_path(raw, "choose a file to store on LEZ")
+}
+
+fn decode_local_path(raw: &str, empty_err: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err("choose a file to store on LEZ".to_owned());
+        return Err(empty_err.to_owned());
     }
     let Some(rest) = trimmed.strip_prefix("file://") else {
         if trimmed.contains('\0') {
@@ -736,6 +777,1140 @@ pub fn parse_store_progress(log: &str, expected_total: u64, elapsed_s: u64) -> S
     }
 }
 
+// ── Folder publishing (`store_folder` + `# lns-links/1`) ────────────────────────────────
+
+/// Whether `c` is a control, BiDi override/isolate, or zero-width character rejected in segment names.
+pub fn is_bidi_or_control(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{061C}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{FEFF}'
+        )
+}
+
+/// Validates a single `lns-links/1` path segment (file or folder name):
+/// 1..=255 bytes, not `.` or `..`, no whitespace, `/`, `\`, `?`, `#`, `<`, `>`, `"`, `'`,
+/// BiDi overrides/isolates, or control characters (mirrors `browser-links.rs`).
+pub fn is_valid_segment_name(name: &str) -> bool {
+    if name.is_empty() || name.len() > 255 || name == "." || name == ".." {
+        return false;
+    }
+    !name.chars().any(|c| {
+        is_bidi_or_control(c)
+            || c.is_whitespace()
+            || matches!(c, '/' | '\\' | '?' | '#' | '<' | '>' | '"' | '\'')
+    })
+}
+
+/// Validates a 64-char ASCII hex SHA-256 digest.
+pub fn is_valid_sha256(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Entry kind inside a per-folder `# lns-links/1` list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkKind {
+    File,
+    Dir,
+}
+
+/// One entry in a per-folder `# lns-links/1` list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkEntry {
+    pub name: String,
+    pub kind: LinkKind,
+    pub cid: String,
+    pub sha256: Option<String>,
+}
+
+/// Formats one folder's `# lns-links/1` list, matching LNS Browser's `format_links_list`
+/// byte-for-byte:
+/// - Line 1: `# lns-links/1`
+/// - Optional `# title <clean>`
+/// - Optional `# index <name>` (when `index` is `Some(s)` and non-empty)
+/// - Entries sorted by `entry.name` (without trailing `/`), each `<name>[/] <cid>[ <sha256>]`
+/// - Trailing `\n`.
+pub fn format_links_list(
+    entries: &[LinkEntry],
+    index: Option<&str>,
+    title: Option<&str>,
+) -> Result<String, String> {
+    let mut out = vec![LINKS_HEADER.to_owned()];
+    if let Some(t) = title {
+        let clean: String = t
+            .replace(['\r', '\n', '\t'], " ")
+            .trim()
+            .chars()
+            .take(200)
+            .collect();
+        if clean.chars().any(char::is_control) {
+            return Err("title contains control characters".to_owned());
+        }
+        if !clean.is_empty() {
+            out.push(format!("# title {clean}"));
+        }
+    }
+    if let Some(idx) = index {
+        if !idx.is_empty() {
+            if !is_valid_segment_name(idx) {
+                return Err(format!("invalid index name '{idx}'"));
+            }
+            out.push(format!("# index {idx}"));
+        }
+    }
+
+    let mut sorted: BTreeMap<String, LinkEntry> = BTreeMap::new();
+    for entry in entries {
+        if !is_valid_segment_name(&entry.name) {
+            return Err(format!("invalid entry name '{}'", entry.name));
+        }
+        decode_cid(&entry.cid).map_err(|why| format!("invalid CID for '{}': {why}", entry.name))?;
+        if let Some(ref sha) = entry.sha256 {
+            if !is_valid_sha256(sha) {
+                return Err(format!("invalid SHA-256 for '{}'", entry.name));
+            }
+        }
+        if sorted.contains_key(&entry.name) {
+            return Err(format!("duplicate entry '{}'", entry.name));
+        }
+        sorted.insert(entry.name.clone(), entry.clone());
+    }
+
+    for entry in sorted.values() {
+        let suffix = if entry.kind == LinkKind::Dir { "/" } else { "" };
+        let mut line = format!("{}{} {}", entry.name, suffix, entry.cid);
+        if let Some(ref sha) = entry.sha256 {
+            if !sha.is_empty() {
+                line.push(' ');
+                line.push_str(&sha.to_ascii_lowercase());
+            }
+        }
+        out.push(line);
+    }
+
+    let text = format!("{}\n", out.join("\n"));
+    if text.len() > MAX_LINKS_LIST_BYTES {
+        return Err("links list exceeds the 2 MiB size limit".to_owned());
+    }
+    Ok(text)
+}
+
+/// One regular file inside a folder scheduled for `store_folder`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderFile {
+    /// Relative path inside the root folder using `/` (e.g. `"index.html"` or `"docs/intro.html"`).
+    pub rel_path: String,
+    /// Relative parent directory inside the root folder (`""` for root, `"docs"` for `"docs/intro.html"`).
+    pub dir_rel: String,
+    /// Single segment filename (e.g. `"intro.html"`).
+    pub name: String,
+    /// Absolute path on disk.
+    pub abs_path: String,
+    /// File size in bytes (1..=MAX_FILE_BYTES).
+    pub size: u64,
+    /// ChunkTech piece count (`size.div_ceil(PIECE_SIZE)`).
+    pub pieces: u64,
+    /// Guessed MIME type.
+    pub mime: String,
+}
+
+/// Metadata checked from disk for `store_folder`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderCheck {
+    pub path: String,
+    pub folder_name: String,
+    /// All regular files to upload, in deterministic relative-path order.
+    pub files: Vec<FolderFile>,
+    /// All directories needing a `# lns-links/1` list, ordered innermost first (root `""` last).
+    pub dirs: Vec<String>,
+    pub total_size: u64,
+    /// Sum of file pieces plus 1 piece per directory links list.
+    pub total_pieces: u64,
+    pub estimated_minutes: u64,
+    pub fee_estimate: u128,
+    pub has_index: bool,
+    pub skipped_symlinks: u64,
+    /// SHA-256 hex digest of the inspected file list (rel_path + size) for change detection at approval.
+    pub plan_digest: String,
+}
+
+/// Sheet summary for a folder upload: `"N files, P pieces, about M min"`.
+pub fn sheet_folder_note(file_count: u64, total_pieces: u64, estimated_minutes: u64) -> String {
+    let f_noun = if file_count == 1 { "file" } else { "files" };
+    let p_noun = if total_pieces == 1 { "piece" } else { "pieces" };
+    format!("{file_count} {f_noun}, {total_pieces} {p_noun}, about {estimated_minutes} min")
+}
+
+fn dir_depth(dir_rel: &str) -> usize {
+    if dir_rel.is_empty() {
+        0
+    } else {
+        dir_rel.bytes().filter(|&b| b == b'/').count() + 1
+    }
+}
+
+fn parent_dir_rel(dir_rel: &str) -> &str {
+    dir_rel.rsplit_once('/').map_or("", |(parent, _)| parent)
+}
+
+fn dir_segment_name(dir_rel: &str) -> &str {
+    dir_rel.rsplit_once('/').map_or(dir_rel, |(_, name)| name)
+}
+
+fn walk_folder(
+    dir: &Path,
+    dir_rel: &str,
+    depth: usize,
+    files: &mut Vec<FolderFile>,
+    total_size: &mut u64,
+    skipped_symlinks: &mut u64,
+) -> Result<(), String> {
+    let read_dir = std::fs::read_dir(dir).map_err(|_| {
+        if dir_rel.is_empty() {
+            "that folder couldn't be read".to_owned()
+        } else {
+            format!("folder '{dir_rel}' couldn't be read")
+        }
+    })?;
+
+    let mut entries: Vec<(String, PathBuf)> = Vec::new();
+    for entry in read_dir {
+        let entry = entry.map_err(|_| "couldn't read an entry in that folder".to_owned())?;
+        let os_name = entry.file_name();
+        let Some(name) = os_name.to_str() else {
+            return Err("a file or subfolder name in that folder isn't valid UTF-8".to_owned());
+        };
+        if name.starts_with('.') {
+            continue;
+        }
+        entries.push((name.to_owned(), entry.path()));
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+
+    for (name, entry_path) in entries {
+        let meta = std::fs::symlink_metadata(&entry_path)
+            .map_err(|_| format!("couldn't read metadata for '{name}'"))?;
+        let ft = meta.file_type();
+        if ft.is_symlink() {
+            *skipped_symlinks = skipped_symlinks.saturating_add(1);
+            continue;
+        }
+        let rel = if dir_rel.is_empty() {
+            name.clone()
+        } else {
+            format!("{dir_rel}/{name}")
+        };
+        if ft.is_dir() {
+            if depth + 1 > MAX_FOLDER_DEPTH {
+                return Err(format!(
+                    "folder '{rel}' is nested deeper than the {MAX_FOLDER_DEPTH}-level limit"
+                ));
+            }
+            if !is_valid_segment_name(&name) {
+                return Err(format!(
+                    "subfolder '{rel}' has a name that can't be used in an LNS site (no spaces, quotes, ?, #, <, > or control characters)"
+                ));
+            }
+            walk_folder(&entry_path, &rel, depth + 1, files, total_size, skipped_symlinks)?;
+        } else if ft.is_file() {
+            if !is_valid_segment_name(&name) {
+                return Err(format!(
+                    "file '{rel}' has a name that can't be used in an LNS site (no spaces, quotes, ?, #, <, > or control characters)"
+                ));
+            }
+            let size = meta.len();
+            if size == 0 {
+                return Err(format!("'{rel}' is empty; empty files can't be stored on LEZ"));
+            }
+            if size > MAX_FILE_BYTES {
+                return Err(format!("'{rel}' is larger than the 8 MiB per-file limit"));
+            }
+            if files.len() >= MAX_FOLDER_FILES {
+                return Err(format!("that folder has more than the {MAX_FOLDER_FILES}-file limit"));
+            }
+            let next_total = total_size.saturating_add(size);
+            if next_total > MAX_FOLDER_BYTES {
+                return Err("that folder is larger than the 32 MiB total limit".to_owned());
+            }
+            *total_size = next_total;
+            let pieces = size.div_ceil(PIECE_SIZE);
+            let abs_path = entry_path.to_string_lossy().into_owned();
+            let mime = guess_mime(&entry_path).to_owned();
+            files.push(FolderFile {
+                rel_path: rel,
+                dir_rel: dir_rel.to_owned(),
+                name,
+                abs_path,
+                size,
+                pieces,
+                mime,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Walks and validates a local folder for `store_folder`: absolute regular directory (not a symlink),
+/// regular non-empty files only, skipping dotfiles and symlinks; capped at 64 files, 8 MiB per file,
+/// 32 MiB total, and depth 32.
+pub fn inspect_folder(raw_path: &str) -> Result<FolderCheck, String> {
+    let decoded = decode_local_path(raw_path, "choose a folder to store on LEZ")?;
+    let trimmed = if decoded.len() > 1 {
+        decoded.trim_end_matches('/').to_owned()
+    } else {
+        decoded
+    };
+    let path = Path::new(&trimmed);
+    if !path.is_absolute() {
+        return Err("give the folder's full path".to_owned());
+    }
+    let meta = std::fs::symlink_metadata(path).map_err(|_| "that folder wasn't found".to_owned())?;
+    if meta.file_type().is_symlink() {
+        return Err("choose a regular folder, not a symlink".to_owned());
+    }
+    if !meta.is_dir() {
+        return Err("choose a folder, not a single file".to_owned());
+    }
+    let folder_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .unwrap_or("site")
+        .to_owned();
+    if folder_name.len() > MAX_FILENAME || folder_name.chars().any(char::is_control) {
+        return Err("the folder's name is too long or contains control characters".to_owned());
+    }
+
+    let mut files = Vec::new();
+    let mut total_size = 0u64;
+    let mut skipped_symlinks = 0u64;
+    walk_folder(path, "", 0, &mut files, &mut total_size, &mut skipped_symlinks)?;
+
+    if files.is_empty() {
+        return Err("that folder has no regular files to store".to_owned());
+    }
+
+    let mut dir_set: BTreeSet<String> = BTreeSet::new();
+    dir_set.insert(String::new());
+    for file in &files {
+        let mut cur = file.dir_rel.as_str();
+        while !cur.is_empty() {
+            dir_set.insert(cur.to_owned());
+            cur = parent_dir_rel(cur);
+        }
+    }
+    let mut dirs: Vec<String> = dir_set.into_iter().collect();
+    // Innermost first: deepest depth descending, then lexicographical; root "" is always last.
+    dirs.sort_by(|a, b| dir_depth(b).cmp(&dir_depth(a)).then_with(|| a.cmp(b)));
+
+    let file_pieces: u64 = files.iter().map(|f| f.pieces).sum();
+    let list_pieces: u64 = dirs.len() as u64;
+    let total_pieces = file_pieces.saturating_add(list_pieces);
+    let total_blocks: u64 = files
+        .iter()
+        .map(|f| estimate_blocks(f.pieces))
+        .sum::<u64>()
+        .saturating_add(list_pieces.saturating_mul(estimate_blocks(1)));
+    let estimated_minutes = total_blocks
+        .saturating_mul(SECONDS_PER_PIECE_ESTIMATE)
+        .div_ceil(60)
+        .max(1);
+    let fee_estimate = u128::from(total_pieces).saturating_mul(FEE_PER_PIECE);
+    let has_index = files.iter().any(|f| f.rel_path == DEFAULT_INDEX);
+
+    let mut hasher = Sha256::new();
+    for f in &files {
+        hasher.update(f.rel_path.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(f.size.to_le_bytes());
+        hasher.update(b"\n");
+    }
+    let plan_digest = registry::hex(&hasher.finalize());
+
+    Ok(FolderCheck {
+        path: trimmed,
+        folder_name,
+        files,
+        dirs,
+        total_size,
+        total_pieces,
+        estimated_minutes,
+        fee_estimate,
+        has_index,
+        skipped_symlinks,
+        plan_digest,
+    })
+}
+
+/// Builds a `store_folder` request after inspecting the folder on disk.
+pub fn store_folder_request(
+    app: &str,
+    raw_path: &str,
+    paying_account: &str,
+    now: u64,
+) -> Result<Value, String> {
+    let app = provider::app_name(app)?;
+    let info = inspect_folder(raw_path)?;
+    let (private, id) = provider::account_ref(paying_account)?;
+    if private {
+        return Err("storing folders on LEZ pays from your main public account".to_owned());
+    }
+    let account = provider::account_written(false, &id);
+    let file_count = info.files.len() as u64;
+    let folder_count = info.dirs.len() as u64;
+    Ok(json!({
+        "id": crate::registry::hex(&crate::registry::fresh_bytes::<16>()?),
+        "app": app,
+        "kind": STORE_FOLDER,
+        "state": "pending",
+        "created": now,
+        "expires": now.saturating_add(provider::PENDING_FOR_MS),
+        "path": info.path,
+        "plan_digest": info.plan_digest,
+        "folder_name": info.folder_name,
+        "filename": info.folder_name,
+        "file_count": file_count,
+        "folder_count": folder_count,
+        "size": info.total_size,
+        "pieces": info.total_pieces,
+        "estimated_minutes": info.estimated_minutes,
+        "time_note": sheet_folder_note(file_count, info.total_pieces, info.estimated_minutes),
+        "fee_estimate": info.fee_estimate.to_string(),
+        "fee_note": format!("about {} LEZ", grouped_u128(info.fee_estimate)),
+        "has_index": info.has_index,
+        "skipped_symlinks": info.skipped_symlinks,
+        "account": account,
+    }))
+}
+
+/// Parsed progress from a `store_folder` job's output log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderProgress {
+    pub files_done: u64,
+    pub files_total: u64,
+    pub folders_done: u64,
+    pub folders_total: u64,
+    pub current_file: Option<String>,
+    pub current_kind: String,
+    pub item_sent: u64,
+    pub item_in_block: u64,
+    pub item_total: u64,
+    pub item_phase: String,
+    pub sent: u64,
+    pub in_block: u64,
+    pub piece: u64,
+    pub total: u64,
+    pub phase: String,
+    pub text: String,
+    pub tx: Option<String>,
+    pub cid: Option<String>,
+    pub hash: Option<String>,
+    pub address: Option<String>,
+    pub manifest: Option<String>,
+    pub root_sha256: Option<String>,
+    pub fee_spent: Option<String>,
+    pub error: Option<String>,
+}
+
+/// Formats a plain progress line for a running or finished `store_folder` job.
+#[allow(clippy::too_many_arguments)]
+pub fn format_folder_progress(
+    files_done: u64,
+    files_total: u64,
+    folders_done: u64,
+    folders_total: u64,
+    current_file: Option<&str>,
+    current_kind: &str,
+    current_index: u64,
+    item_sent: u64,
+    item_in_block: u64,
+    item_total: u64,
+    item_phase: &str,
+    in_block: u64,
+    total: u64,
+    phase: &str,
+    elapsed_s: u64,
+    error: Option<&str>,
+) -> String {
+    let so_far = format_duration(elapsed_s);
+    if phase == "done" {
+        let f_noun = if files_total == 1 { "file" } else { "files" };
+        let p_noun = if total == 1 { "piece" } else { "pieces" };
+        return format!("Stored {files_total} {f_noun} in {total} {p_noun} · {so_far}");
+    }
+    if phase == "failed" {
+        return error.unwrap_or("Storing the folder didn't finish").to_owned();
+    }
+    if let Some(name) = current_file {
+        if current_kind == "folder" {
+            let idx = current_index.max(folders_done.saturating_add(1)).min(folders_total.max(1));
+            let item_part = if item_phase == "manifest" {
+                "writing manifest".to_owned()
+            } else if item_sent > 0 && item_total > 0 {
+                format!("{item_sent} of {item_total} sent · {item_in_block} in a block")
+            } else {
+                "storing list".to_owned()
+            };
+            return format!(
+                "Folder list {idx} of {folders_total} ({name}): {item_part} · {in_block} of {total} pieces overall · {so_far} so far"
+            );
+        }
+        let idx = current_index.max(files_done.saturating_add(1)).min(files_total.max(1));
+        let item_part = if item_phase == "manifest" {
+            "writing manifest".to_owned()
+        } else if item_sent > 0 && item_total > 0 {
+            format!("{item_sent} of {item_total} sent · {item_in_block} in a block")
+        } else if item_total > 0 {
+            let cur = item_in_block.saturating_add(1).min(item_total);
+            format!("piece {cur} of {item_total}")
+        } else {
+            "storing".to_owned()
+        };
+        return format!(
+            "File {idx} of {files_total} ({name}): {item_part} · {in_block} of {total} pieces overall · {so_far} so far"
+        );
+    }
+    let f_noun = if files_total == 1 { "file" } else { "files" };
+    let p_noun = if total == 1 { "piece" } else { "pieces" };
+    format!("Storing folder ({files_total} {f_noun}, {total} {p_noun}) · {so_far} so far")
+}
+
+/// Parses JSON progress lines emitted by a `store_folder` job.
+pub fn parse_folder_progress(
+    log: &str,
+    expected_files: u64,
+    expected_folders: u64,
+    expected_total_pieces: u64,
+    elapsed_s: u64,
+) -> FolderProgress {
+    let mut files_done = 0u64;
+    let mut files_total = expected_files;
+    let mut folders_done = 0u64;
+    let mut folders_total = expected_folders;
+    let mut current_file: Option<String> = None;
+    let mut current_kind = "file".to_owned();
+    let mut current_index = 0u64;
+    let mut completed_pieces = 0u64;
+    let mut item_sent = 0u64;
+    let mut item_in_block = 0u64;
+    let mut item_total = 0u64;
+    let mut item_phase = "pieces".to_owned();
+    let mut total = expected_total_pieces;
+    let mut phase = "files".to_owned();
+    let mut tx: Option<String> = None;
+    let mut cid: Option<String> = None;
+    let mut hash: Option<String> = None;
+    let mut root_sha256: Option<String> = None;
+    let mut fee_spent: Option<String> = None;
+    let mut error: Option<String> = None;
+
+    for line in log.lines().map(str::trim).filter(|l| l.starts_with('{')) {
+        let Ok(value) = serde_json::from_str::<Value>(line) else { continue };
+        match value["event"].as_str() {
+            Some("folder_start") => {
+                if let Some(f) = value["files"].as_u64() {
+                    files_total = f;
+                }
+                if let Some(d) = value["folders"].as_u64() {
+                    folders_total = d;
+                }
+                if let Some(t) = value["total_pieces"].as_u64() {
+                    total = t;
+                }
+            }
+            Some("folder_item") => {
+                item_sent = 0;
+                item_in_block = 0;
+                item_phase = "pieces".to_owned();
+                item_total = value["item_pieces"].as_u64().unwrap_or(0);
+                if let Some(cp) = value["completed_pieces"].as_u64() {
+                    completed_pieces = cp;
+                }
+                if let Some(t) = value["total_pieces"].as_u64() {
+                    total = t;
+                }
+                current_file = value["name"].as_str().map(str::to_owned);
+                current_kind = value["item_kind"].as_str().unwrap_or("file").to_owned();
+                if current_kind == "folder" {
+                    phase = "folders".to_owned();
+                    current_index = value["folder_index"].as_u64().unwrap_or(folders_done + 1);
+                    if let Some(d) = value["folders_total"].as_u64() {
+                        folders_total = d;
+                    }
+                    files_done = files_done.max(files_total);
+                } else {
+                    phase = "files".to_owned();
+                    current_index = value["file_index"].as_u64().unwrap_or(files_done + 1);
+                    if let Some(f) = value["files_total"].as_u64() {
+                        files_total = f;
+                    }
+                }
+            }
+            Some("start") => {
+                if let Some(t) = value["total"].as_u64() {
+                    item_total = t;
+                }
+            }
+            Some("sent") => {
+                if let Some(t) = value["total"].as_u64() {
+                    item_total = t;
+                }
+                if let Some(s) = value["sent"].as_u64() {
+                    item_sent = item_sent.max(s);
+                }
+                if let Some(b) = value["in_block"].as_u64() {
+                    item_in_block = item_in_block.max(b);
+                }
+                if let Some(h) = value["tx"].as_str() {
+                    tx = Some(h.to_owned());
+                }
+            }
+            Some("piece") => {
+                if let Some(t) = value["total"].as_u64() {
+                    item_total = t;
+                }
+                if let Some(b) = value["in_block"].as_u64() {
+                    item_in_block = item_in_block.max(b);
+                } else if let Some(p) = value["piece"].as_u64() {
+                    item_in_block = item_in_block.max(p);
+                }
+                if let Some(s) = value["sent"].as_u64() {
+                    item_sent = item_sent.max(s);
+                }
+                if let Some(h) = value["tx"].as_str() {
+                    tx = Some(h.to_owned());
+                }
+            }
+            Some("manifest") => {
+                item_phase = "manifest".to_owned();
+                if item_total > 0 {
+                    item_in_block = item_in_block.max(item_total);
+                    item_sent = item_sent.max(item_total);
+                }
+                if let Some(h) = value["tx"].as_str() {
+                    tx = Some(h.to_owned());
+                }
+            }
+            Some("done") => {
+                item_phase = "done".to_owned();
+                if let Some(t) = value["total"].as_u64() {
+                    item_total = t;
+                    item_in_block = t;
+                    item_sent = t;
+                }
+            }
+            Some("folder_item_done") => {
+                if let Some(cp) = value["completed_pieces"].as_u64() {
+                    completed_pieces = cp;
+                } else {
+                    completed_pieces = completed_pieces.saturating_add(item_total);
+                }
+                item_sent = 0;
+                item_in_block = 0;
+                item_total = 0;
+                item_phase = "done".to_owned();
+                if value["item_kind"].as_str() == Some("folder") {
+                    folders_done = folders_done.saturating_add(1);
+                } else {
+                    files_done = files_done.saturating_add(1);
+                }
+            }
+            Some("folder_error") => {
+                phase = "failed".to_owned();
+                if let Some(why) = value["error"].as_str() {
+                    error = Some(why.to_owned());
+                }
+            }
+            Some("folder_done") => {
+                phase = "done".to_owned();
+                if let Some(f) = value["files"].as_u64() {
+                    files_total = f;
+                }
+                if let Some(d) = value["folders"].as_u64() {
+                    folders_total = d;
+                }
+                files_done = files_total;
+                folders_done = folders_total;
+                if let Some(t) = value["total"].as_u64() {
+                    total = t;
+                    completed_pieces = t;
+                }
+                item_sent = 0;
+                item_in_block = 0;
+                item_total = 0;
+                let raw_addr = value["cid"]
+                    .as_str()
+                    .or_else(|| value["address"].as_str())
+                    .or_else(|| value["hash"].as_str())
+                    .or_else(|| value["manifest"].as_str());
+                if let Some(addr) = raw_addr {
+                    if let Ok((canonical_cid, hex)) = parse_chunk_address(addr) {
+                        cid = Some(canonical_cid);
+                        hash = Some(hex.clone());
+                        tx = Some(hex);
+                    }
+                }
+                if let Some(sha) = value["root_sha256"].as_str() {
+                    root_sha256 = Some(sha.to_owned());
+                }
+                if let Some(fee) = value["fee"].as_str() {
+                    fee_spent = Some(fee.to_owned());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let (sent, in_block) = if phase == "done" {
+        (total, total)
+    } else {
+        (
+            completed_pieces.saturating_add(item_sent).min(total),
+            completed_pieces.saturating_add(item_in_block).min(total),
+        )
+    };
+    let text = format_folder_progress(
+        files_done,
+        files_total,
+        folders_done,
+        folders_total,
+        current_file.as_deref(),
+        &current_kind,
+        current_index,
+        item_sent,
+        item_in_block,
+        item_total,
+        &item_phase,
+        in_block,
+        total,
+        &phase,
+        elapsed_s,
+        error.as_deref(),
+    );
+
+    FolderProgress {
+        files_done,
+        files_total,
+        folders_done,
+        folders_total,
+        current_file,
+        current_kind,
+        item_sent,
+        item_in_block,
+        item_total,
+        item_phase,
+        sent,
+        in_block,
+        piece: in_block,
+        total,
+        phase,
+        text,
+        tx,
+        address: cid.clone(),
+        manifest: hash.clone(),
+        cid,
+        hash,
+        root_sha256,
+        fee_spent,
+        error,
+    }
+}
+
+/// Outcome of storing one file or links list via `names chunk put`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PutOutcome {
+    pub cid: String,
+    pub hash: String,
+    pub total: u64,
+    pub fee_spent: Option<String>,
+}
+
+fn append_log_line(log_path: &Path, line: &str) {
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(log_path) {
+        let _ = writeln!(file, "{line}");
+        let _ = file.flush();
+    }
+}
+
+fn sha256_file_checked(path: &Path, expected_size: u64) -> Result<String, String> {
+    let meta = std::fs::symlink_metadata(path)
+        .map_err(|_| "the file is no longer on disk".to_owned())?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err("the file is no longer a regular file".to_owned());
+    }
+    let mut file = std::fs::File::open(path)
+        .map_err(|_| "the file could no longer be opened".to_owned())?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 16_384];
+    let mut total = 0u64;
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|_| "couldn't read the file".to_owned())?;
+        if n == 0 {
+            break;
+        }
+        total = total.saturating_add(n as u64);
+        if total > MAX_FILE_BYTES {
+            return Err("the file grew past the 8 MiB limit".to_owned());
+        }
+        hasher.update(&buf[..n]);
+    }
+    if total != expected_size {
+        return Err("the file changed on disk during the upload".to_owned());
+    }
+    Ok(registry::hex(&hasher.finalize()))
+}
+
+/// Runs one `names chunk put --json` step for `file_path` (same code path as `store_file`),
+/// streaming its JSON lines into `log_path` as it runs.
+pub fn run_chunk_put_step(
+    setup: &cli::Setup,
+    bare_account: &str,
+    file_path: &Path,
+    mime: &str,
+    state_path: &Path,
+    expected_pieces: u64,
+    log_path: &Path,
+) -> Result<PutOutcome, String> {
+    let file_str = file_path.to_string_lossy().into_owned();
+    let args = chunk_put_args(bare_account, mime, state_path, &file_str);
+    let mut cmd = setup.command(args);
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
+    let mut tries = 0;
+    let mut child = loop {
+        match cmd.spawn() {
+            Ok(child) => break child,
+            Err(error) if error.raw_os_error() == Some(26) && tries < 5 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(error) => {
+                return Err(format!(
+                    "could not run the names CLI at {}: {error}",
+                    setup.program.display()
+                ));
+            }
+        }
+    };
+    let stderr_handle = {
+        let stderr = child.stderr.take();
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            if let Some(mut s) = stderr {
+                let _ = s.read_to_string(&mut text);
+            }
+            text
+        })
+    };
+    let mut item_log = String::new();
+    if let Some(stdout) = child.stdout.take() {
+        let reader = BufReader::new(stdout);
+        for line in reader.lines().map_while(Result::ok) {
+            append_log_line(log_path, &line);
+            item_log.push_str(&line);
+            item_log.push('\n');
+        }
+    }
+    let code = cli::wait(&mut child, cli::JOB_PATIENCE)?;
+    let stderr = stderr_handle.join().unwrap_or_default();
+    let _ = std::fs::remove_file(state_path);
+    if code != Some(0) {
+        let combined = if !stderr.trim().is_empty() {
+            format!("{stderr}\n{item_log}")
+        } else {
+            item_log
+        };
+        return Err(cli::failure_cause(&combined));
+    }
+    let prog = parse_store_progress(&item_log, expected_pieces, 0);
+    let Some(cid) = prog.cid else {
+        return Err("names chunk put finished without returning a CID".to_owned());
+    };
+    let hash = prog.hash.unwrap_or_default();
+    Ok(PutOutcome {
+        cid,
+        hash,
+        total: prog.total.max(expected_pieces),
+        fee_spent: prog.fee_spent,
+    })
+}
+
+/// Executes a checked folder upload plan: stores every regular file in order, then builds and
+/// stores each folder's `# lns-links/1` list (`text/vnd.logos.lns-links`) innermost first,
+/// returning `(root_cid, root_sha256)`. Stops immediately with a plain reason if any item fails.
+pub fn run_folder_plan<F>(
+    check: &FolderCheck,
+    work_dir: &Path,
+    log_path: &Path,
+    mut put_file: F,
+) -> Result<(String, String), String>
+where
+    F: FnMut(&Path, &str, &Path, u64) -> Result<PutOutcome, String>,
+{
+    let files_total = check.files.len() as u64;
+    let folders_total = check.dirs.len() as u64;
+    let items_total = files_total.saturating_add(folders_total);
+    let total_pieces = check.total_pieces;
+
+    append_log_line(
+        log_path,
+        &json!({
+            "event": "folder_start",
+            "files": files_total,
+            "folders": folders_total,
+            "total_items": items_total,
+            "total_pieces": total_pieces,
+        })
+        .to_string(),
+    );
+
+    let mut completed_pieces = 0u64;
+    let mut total_fee = 0u128;
+    let mut fee_known = true;
+    let mut file_results: HashMap<String, (String, String)> = HashMap::new();
+    let mut dir_results: HashMap<String, (String, String, String)> = HashMap::new();
+
+    // Phase 1: store every regular file in order.
+    for (idx, file) in check.files.iter().enumerate() {
+        let item_num = (idx as u64) + 1;
+        append_log_line(
+            log_path,
+            &json!({
+                "event": "folder_item",
+                "item": item_num,
+                "items_total": items_total,
+                "file_index": item_num,
+                "files_total": files_total,
+                "item_kind": "file",
+                "name": file.rel_path,
+                "item_pieces": file.pieces,
+                "completed_pieces": completed_pieces,
+                "total_pieces": total_pieces,
+            })
+            .to_string(),
+        );
+        let file_path = Path::new(&file.abs_path);
+        let file_sha = match sha256_file_checked(file_path, file.size) {
+            Ok(sha) => sha,
+            Err(why) => {
+                let msg = format!("couldn't store {}: {why}", file.rel_path);
+                append_log_line(
+                    log_path,
+                    &json!({
+                        "event": "folder_error",
+                        "item": item_num,
+                        "item_kind": "file",
+                        "name": file.rel_path,
+                        "error": msg,
+                    })
+                    .to_string(),
+                );
+                return Err(msg);
+            }
+        };
+        let state_path = work_dir.join(format!("file-{idx}.state.json"));
+        let outcome = match put_file(file_path, &file.mime, &state_path, file.pieces) {
+            Ok(out) => out,
+            Err(why) => {
+                let _ = std::fs::remove_file(&state_path);
+                let msg = format!("couldn't store {}: {why}", file.rel_path);
+                append_log_line(
+                    log_path,
+                    &json!({
+                        "event": "folder_error",
+                        "item": item_num,
+                        "item_kind": "file",
+                        "name": file.rel_path,
+                        "error": msg,
+                    })
+                    .to_string(),
+                );
+                return Err(msg);
+            }
+        };
+        let _ = std::fs::remove_file(&state_path);
+        completed_pieces = completed_pieces.saturating_add(outcome.total.max(file.pieces));
+        if let Some(fee) = outcome.fee_spent.as_deref().and_then(|s| s.parse::<u128>().ok()) {
+            total_fee = total_fee.saturating_add(fee);
+        } else {
+            fee_known = false;
+        }
+        file_results.insert(file.rel_path.clone(), (outcome.cid.clone(), file_sha));
+        append_log_line(
+            log_path,
+            &json!({
+                "event": "folder_item_done",
+                "item": item_num,
+                "items_total": items_total,
+                "item_kind": "file",
+                "name": file.rel_path,
+                "cid": outcome.cid,
+                "completed_pieces": completed_pieces,
+                "total_pieces": total_pieces,
+            })
+            .to_string(),
+        );
+    }
+
+    // Phase 2: write and store each folder's `# lns-links/1` list, innermost first.
+    for (d_idx, dir_rel) in check.dirs.iter().enumerate() {
+        let folder_num = (d_idx as u64) + 1;
+        let item_num = files_total.saturating_add(folder_num);
+        let label = if dir_rel.is_empty() {
+            "/".to_owned()
+        } else {
+            format!("{dir_rel}/")
+        };
+
+        let mut entries: Vec<LinkEntry> = Vec::new();
+        for file in check.files.iter().filter(|f| f.dir_rel == *dir_rel) {
+            let (cid, sha) = file_results
+                .get(&file.rel_path)
+                .ok_or_else(|| format!("missing uploaded CID for {}", file.rel_path))?;
+            entries.push(LinkEntry {
+                name: file.name.clone(),
+                kind: LinkKind::File,
+                cid: cid.clone(),
+                sha256: Some(sha.clone()),
+            });
+        }
+        for child_dir in check
+            .dirs
+            .iter()
+            .filter(|d| !d.is_empty() && parent_dir_rel(d) == dir_rel.as_str())
+        {
+            let (cid, _hash, sha) = dir_results
+                .get(child_dir)
+                .ok_or_else(|| format!("missing uploaded CID for subfolder {child_dir}/"))?;
+            entries.push(LinkEntry {
+                name: dir_segment_name(child_dir).to_owned(),
+                kind: LinkKind::Dir,
+                cid: cid.clone(),
+                sha256: Some(sha.clone()),
+            });
+        }
+
+        let list_text = format_links_list(&entries, Some(DEFAULT_INDEX), None).map_err(|why| {
+            let msg = format!("couldn't write folder list for {label}: {why}");
+            append_log_line(
+                log_path,
+                &json!({
+                    "event": "folder_error",
+                    "item": item_num,
+                    "item_kind": "folder",
+                    "name": label,
+                    "error": msg,
+                })
+                .to_string(),
+            );
+            msg
+        })?;
+        let list_bytes = list_text.as_bytes();
+        let list_sha = registry::hex(&Sha256::digest(list_bytes));
+        let list_pieces = (list_bytes.len() as u64).div_ceil(PIECE_SIZE).max(1);
+
+        let list_dir = work_dir.join(format!("list-{d_idx}"));
+        cli::private_dir(&list_dir)
+            .map_err(|e| format!("couldn't prepare folder list for {label}: {e}"))?;
+        let list_path = list_dir.join("lns-links");
+        cli::write_private(&list_path, list_bytes)
+            .map_err(|e| format!("couldn't write folder list for {label}: {e}"))?;
+
+        append_log_line(
+            log_path,
+            &json!({
+                "event": "folder_item",
+                "item": item_num,
+                "items_total": items_total,
+                "folder_index": folder_num,
+                "folders_total": folders_total,
+                "item_kind": "folder",
+                "name": label,
+                "item_pieces": list_pieces,
+                "completed_pieces": completed_pieces,
+                "total_pieces": total_pieces,
+            })
+            .to_string(),
+        );
+
+        let state_path = work_dir.join(format!("dir-{d_idx}.state.json"));
+        let outcome = match put_file(&list_path, LINKS_CONTENT_TYPE, &state_path, list_pieces) {
+            Ok(out) => out,
+            Err(why) => {
+                let _ = std::fs::remove_file(&state_path);
+                let msg = format!("couldn't store folder list for {label}: {why}");
+                append_log_line(
+                    log_path,
+                    &json!({
+                        "event": "folder_error",
+                        "item": item_num,
+                        "item_kind": "folder",
+                        "name": label,
+                        "error": msg,
+                    })
+                    .to_string(),
+                );
+                return Err(msg);
+            }
+        };
+        let _ = std::fs::remove_file(&state_path);
+        completed_pieces = completed_pieces.saturating_add(outcome.total.max(list_pieces));
+        if let Some(fee) = outcome.fee_spent.as_deref().and_then(|s| s.parse::<u128>().ok()) {
+            total_fee = total_fee.saturating_add(fee);
+        } else {
+            fee_known = false;
+        }
+        dir_results.insert(
+            dir_rel.clone(),
+            (outcome.cid.clone(), outcome.hash.clone(), list_sha),
+        );
+        append_log_line(
+            log_path,
+            &json!({
+                "event": "folder_item_done",
+                "item": item_num,
+                "items_total": items_total,
+                "item_kind": "folder",
+                "name": label,
+                "cid": outcome.cid,
+                "hash": outcome.hash,
+                "completed_pieces": completed_pieces,
+                "total_pieces": total_pieces,
+            })
+            .to_string(),
+        );
+    }
+
+    let (root_cid, root_hash, root_sha) = dir_results
+        .get("")
+        .cloned()
+        .ok_or_else(|| "root folder list was not created".to_owned())?;
+    let mut done_ev = json!({
+        "event": "folder_done",
+        "cid": root_cid,
+        "hash": root_hash,
+        "address": root_cid,
+        "manifest": root_hash,
+        "root_sha256": root_sha,
+        "files": files_total,
+        "folders": folders_total,
+        "total": completed_pieces,
+    });
+    if fee_known {
+        done_ev["fee"] = json!(total_fee.to_string());
+    }
+    append_log_line(log_path, &done_ev.to_string());
+    Ok((root_cid, root_sha))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -936,5 +2111,394 @@ mod tests {
         assert_eq!(pd.hash.as_deref(), Some(VECTOR_HEX));
         assert_eq!(pd.fee_spent.as_deref(), Some("5600000"));
         assert_eq!(pd.text, "Stored in 2 pieces · 1:15");
+    }
+
+    // ── Ported `ref/browser-links.rs` parser/formatter test helper ──────────────────────
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct RefLinksList {
+        index: String,
+        title: Option<String>,
+        entries: Vec<LinkEntry>,
+        by_name: BTreeMap<String, LinkEntry>,
+    }
+
+    fn parse_links_list_ref(text: &str) -> Result<RefLinksList, String> {
+        if text.len() > MAX_LINKS_LIST_BYTES {
+            return Err("Links list exceeds maximum size".to_owned());
+        }
+        if text
+            .chars()
+            .any(|c| c.is_control() && c != '\n' && c != '\r' && c != '\t')
+        {
+            return Err("Links list contains invalid control characters".to_owned());
+        }
+        let mut lines = text.split('\n');
+        let first = lines.next().unwrap_or("").trim_end_matches('\r').trim();
+        if first != LINKS_HEADER {
+            return Err(format!("Links list must start with '{LINKS_HEADER}'"));
+        }
+        let mut index_name = DEFAULT_INDEX.to_owned();
+        let mut has_index_directive = false;
+        let mut title: Option<String> = None;
+        let mut by_name: BTreeMap<String, LinkEntry> = BTreeMap::new();
+
+        for (idx, raw_line) in lines.enumerate() {
+            let line_no = idx + 2;
+            let trimmed = raw_line.trim_end_matches('\r').trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Some(comment) = trimmed.strip_prefix('#') {
+                let rest = comment.trim();
+                if rest == "index" || rest.starts_with("index ") || rest.starts_with("index\t") {
+                    let val = rest[5..].trim();
+                    if !is_valid_segment_name(val) {
+                        return Err(format!("Line {line_no}: invalid # index name '{val}'"));
+                    }
+                    if has_index_directive {
+                        return Err(format!("Line {line_no}: duplicate # index directive"));
+                    }
+                    index_name = val.to_owned();
+                    has_index_directive = true;
+                } else if rest.starts_with("title ") || rest.starts_with("title\t") {
+                    let val = rest[5..].trim().to_owned();
+                    if !val.is_empty() {
+                        title = Some(val);
+                    }
+                }
+                continue;
+            }
+            let parts: Vec<&str> = trimmed
+                .split(|c| c == ' ' || c == '\t')
+                .filter(|p| !p.is_empty())
+                .collect();
+            if parts.len() < 2 || parts.len() > 3 {
+                return Err(format!("Line {line_no}: bad field count"));
+            }
+            let raw_name = parts[0];
+            let cid = parts[1];
+            let (kind, name) = if let Some(stripped) = raw_name.strip_suffix('/') {
+                (LinkKind::Dir, stripped)
+            } else {
+                (LinkKind::File, raw_name)
+            };
+            if !is_valid_segment_name(name) {
+                return Err(format!("Line {line_no}: invalid entry name '{raw_name}'"));
+            }
+            decode_cid(cid).map_err(|e| format!("Line {line_no}: invalid CID '{cid}': {e}"))?;
+            let sha256 = if parts.len() == 3 {
+                if !is_valid_sha256(parts[2]) {
+                    return Err(format!("Line {line_no}: invalid SHA-256 '{}'", parts[2]));
+                }
+                Some(parts[2].to_ascii_lowercase())
+            } else {
+                None
+            };
+            if by_name.contains_key(name) {
+                return Err(format!("Line {line_no}: duplicate entry '{name}'"));
+            }
+            by_name.insert(
+                name.to_owned(),
+                LinkEntry {
+                    name: name.to_owned(),
+                    kind,
+                    cid: cid.to_owned(),
+                    sha256,
+                },
+            );
+        }
+        let entries: Vec<LinkEntry> = by_name.values().cloned().collect();
+        Ok(RefLinksList {
+            index: index_name,
+            title,
+            entries,
+            by_name,
+        })
+    }
+
+    fn format_links_list_ref(list: &RefLinksList) -> String {
+        let mut out = vec![LINKS_HEADER.to_owned()];
+        if let Some(ref t) = list.title {
+            if !t.is_empty() {
+                out.push(format!("# title {t}"));
+            }
+        }
+        if !list.index.is_empty() {
+            out.push(format!("# index {}", list.index));
+        }
+        for entry in list.by_name.values() {
+            let suffix = if entry.kind == LinkKind::Dir { "/" } else { "" };
+            let mut line = format!("{}{} {}", entry.name, suffix, entry.cid);
+            if let Some(ref sha) = entry.sha256 {
+                if !sha.is_empty() {
+                    line.push(' ');
+                    line.push_str(&sha.to_ascii_lowercase());
+                }
+            }
+            out.push(line);
+        }
+        format!("{}\n", out.join("\n"))
+    }
+
+    fn temp_folder(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("names-chunk-folder-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn cid_for_byte(tag: u8) -> (String, String) {
+        let raw = [tag; 32];
+        (encode_cid(&raw), registry::hex(&raw))
+    }
+
+    #[test]
+    fn links_list_writer_matches_browser_links_parser_byte_for_byte_including_nested_folders() {
+        let root = temp_folder("nested-site");
+        let work = temp_folder("nested-work");
+        let outside = temp_folder("nested-outside");
+        std::fs::write(outside.join("secret.txt"), b"must not be followed").unwrap();
+
+        std::fs::write(root.join("index.html"), b"<h1>Hello</h1>").unwrap();
+        std::fs::write(root.join("style.css"), b"body{color:#111}").unwrap();
+        std::fs::write(root.join(".DS_Store"), b"skip me").unwrap();
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::write(root.join(".git/config"), b"skip dotdir").unwrap();
+        std::fs::create_dir_all(root.join("docs/img")).unwrap();
+        std::fs::write(root.join("docs/guide.html"), b"<p>Guide</p>").unwrap();
+        std::fs::write(root.join("docs/img/logo.png"), b"\x89PNG\r\n\x1a\nlogo").unwrap();
+        std::os::unix::fs::symlink(outside.join("secret.txt"), root.join("link.txt")).unwrap();
+
+        let check = inspect_folder(root.to_str().unwrap()).unwrap();
+        assert_eq!(check.files.len(), 4);
+        assert_eq!(check.skipped_symlinks, 1);
+        assert!(check.has_index);
+        // Innermost first: docs/img -> docs -> root ""
+        assert_eq!(check.dirs, vec!["docs/img", "docs", ""]);
+        assert_eq!(
+            check.files.iter().map(|f| f.rel_path.as_str()).collect::<Vec<_>>(),
+            vec!["docs/guide.html", "docs/img/logo.png", "index.html", "style.css"]
+        );
+        // 4 file pieces + 3 folder list pieces = 7 pieces
+        assert_eq!(check.total_pieces, 7);
+        assert_eq!(check.fee_estimate, 7 * FEE_PER_PIECE);
+
+        let log_path = work.join("job.log");
+        let mut uploaded: Vec<(String, String, Vec<u8>, String)> = Vec::new();
+        let mut seq = 1u8;
+        let (root_cid, root_sha) = run_folder_plan(&check, &work, &log_path, |path, mime, _state, pieces| {
+            let bytes = std::fs::read(path).unwrap();
+            let (cid, hash) = cid_for_byte(seq);
+            seq += 1;
+            uploaded.push((
+                path.file_name().unwrap().to_string_lossy().into_owned(),
+                mime.to_owned(),
+                bytes,
+                cid.clone(),
+            ));
+            Ok(PutOutcome {
+                cid,
+                hash,
+                total: pieces,
+                fee_spent: Some((pieces * 2_800_000).to_string()),
+            })
+        })
+        .unwrap();
+
+        // 4 files first, then 3 folder lists (innermost first) with LINKS_CONTENT_TYPE
+        assert_eq!(uploaded.len(), 7);
+        assert_eq!(uploaded[0].0, "guide.html");
+        assert_eq!(uploaded[0].1, "text/html; charset=utf-8");
+        assert_eq!(uploaded[1].0, "logo.png");
+        assert_eq!(uploaded[1].1, "image/png");
+        assert_eq!(uploaded[2].0, "index.html");
+        assert_eq!(uploaded[3].0, "style.css");
+        assert_eq!(uploaded[3].1, "text/css; charset=utf-8");
+
+        for list_upload in &uploaded[4..] {
+            assert_eq!(list_upload.0, "lns-links");
+            assert_eq!(list_upload.1, LINKS_CONTENT_TYPE);
+            let raw = std::str::from_utf8(&list_upload.2).unwrap();
+            let parsed = parse_links_list_ref(raw).expect("browser-links parser accepts generated bytes");
+            assert_eq!(
+                format_links_list_ref(&parsed),
+                raw,
+                "generated links list must match browser-links format byte-for-byte"
+            );
+        }
+
+        // Verify exact nested chain: root -> docs/ -> img/ -> logo.png
+        let img_list_raw = std::str::from_utf8(&uploaded[4].2).unwrap();
+        let img_list = parse_links_list_ref(img_list_raw).unwrap();
+        let img_list_sha = registry::hex(&Sha256::digest(&uploaded[4].2));
+        assert_eq!(img_list.entries.len(), 1);
+        assert_eq!(img_list.by_name["logo.png"].kind, LinkKind::File);
+        assert_eq!(img_list.by_name["logo.png"].cid, uploaded[1].3);
+        assert_eq!(
+            img_list.by_name["logo.png"].sha256.as_deref(),
+            Some(registry::hex(&Sha256::digest(b"\x89PNG\r\n\x1a\nlogo")).as_str())
+        );
+
+        let docs_list_raw = std::str::from_utf8(&uploaded[5].2).unwrap();
+        let docs_list = parse_links_list_ref(docs_list_raw).unwrap();
+        let docs_list_sha = registry::hex(&Sha256::digest(&uploaded[5].2));
+        assert_eq!(docs_list.entries.len(), 2);
+        assert_eq!(docs_list.by_name["guide.html"].kind, LinkKind::File);
+        assert_eq!(docs_list.by_name["guide.html"].cid, uploaded[0].3);
+        assert_eq!(docs_list.by_name["img"].kind, LinkKind::Dir);
+        assert_eq!(docs_list.by_name["img"].cid, uploaded[4].3);
+        assert_eq!(docs_list.by_name["img"].sha256.as_deref(), Some(img_list_sha.as_str()));
+
+        let root_list_raw = std::str::from_utf8(&uploaded[6].2).unwrap();
+        let root_list = parse_links_list_ref(root_list_raw).unwrap();
+        assert_eq!(root_cid, uploaded[6].3);
+        assert_eq!(root_sha, registry::hex(&Sha256::digest(&uploaded[6].2)));
+        assert_eq!(root_list.entries.len(), 3);
+        assert_eq!(root_list.by_name["docs"].kind, LinkKind::Dir);
+        assert_eq!(root_list.by_name["docs"].cid, uploaded[5].3);
+        assert_eq!(root_list.by_name["docs"].sha256.as_deref(), Some(docs_list_sha.as_str()));
+        assert_eq!(root_list.by_name["index.html"].cid, uploaded[2].3);
+        assert_eq!(root_list.by_name["style.css"].cid, uploaded[3].3);
+        assert!(!root_list.by_name.contains_key("link.txt"), "symlink must be skipped");
+        assert!(!root_list.by_name.contains_key(".DS_Store"), "dotfile must be skipped");
+
+        // Verify job log parses cleanly to done
+        let log_text = std::fs::read_to_string(&log_path).unwrap();
+        let prog = parse_folder_progress(&log_text, 4, 3, 7, 90);
+        assert_eq!(prog.phase, "done");
+        assert_eq!(prog.cid.as_deref(), Some(root_cid.as_str()));
+        assert_eq!(prog.root_sha256.as_deref(), Some(root_sha.as_str()));
+        assert_eq!(prog.files_done, 4);
+        assert_eq!(prog.folders_done, 3);
+        assert_eq!(prog.fee_spent.as_deref(), Some("19600000"));
+        assert_eq!(prog.text, "Stored 4 files in 7 pieces · 1:30");
+
+        let _ = std::fs::remove_dir_all(root);
+        let _ = std::fs::remove_dir_all(work);
+        let _ = std::fs::remove_dir_all(outside);
+    }
+
+    #[test]
+    fn store_folder_enforces_caps_and_skips_symlinks_with_plain_reasons() {
+        // 1. Too many files (> 64)
+        let many = temp_folder("cap-many");
+        for i in 0..=MAX_FOLDER_FILES {
+            std::fs::write(many.join(format!("f{i:03}.txt")), b"x").unwrap();
+        }
+        let err = store_folder_request("chunktech", many.to_str().unwrap(), VALID_ACCOUNT, 1_000).unwrap_err();
+        assert!(err.contains("64-file limit"), "{err}");
+        let _ = std::fs::remove_dir_all(many);
+
+        // 2. Single file > 8 MiB
+        let big_one = temp_folder("cap-big-file");
+        std::fs::write(big_one.join("huge.bin"), vec![1u8; (MAX_FILE_BYTES as usize) + 1]).unwrap();
+        let err = inspect_folder(big_one.to_str().unwrap()).unwrap_err();
+        assert!(err.contains("8 MiB"), "{err}");
+        let _ = std::fs::remove_dir_all(big_one);
+
+        // 3. Total folder > 32 MiB (5 x 7 MiB = 35 MiB, each under 8 MiB)
+        let big_total = temp_folder("cap-big-total");
+        let chunk7 = vec![2u8; 7 * 1024 * 1024];
+        for i in 0..5 {
+            std::fs::write(big_total.join(format!("part{i}.bin")), &chunk7).unwrap();
+        }
+        let err = inspect_folder(big_total.to_str().unwrap()).unwrap_err();
+        assert!(err.contains("32 MiB"), "{err}");
+        let _ = std::fs::remove_dir_all(big_total);
+
+        // 4. Symlink skipped; folder with only symlink + dotfile has no regular files; adding one regular file succeeds
+        let sym_dir = temp_folder("cap-symlink");
+        let target = temp_file("cap-symlink-target", "real.txt", b"outside");
+        std::os::unix::fs::symlink(&target, sym_dir.join("escape.txt")).unwrap();
+        std::fs::write(sym_dir.join(".hidden"), b"dot").unwrap();
+        let err = inspect_folder(sym_dir.to_str().unwrap()).unwrap_err();
+        assert!(err.contains("no regular files"), "{err}");
+
+        std::fs::write(sym_dir.join("index.html"), b"hi").unwrap();
+        let req = store_folder_request("chunktech", sym_dir.to_str().unwrap(), VALID_ACCOUNT, 1_000).unwrap();
+        assert_eq!(req["kind"], STORE_FOLDER);
+        assert_eq!(req["file_count"], 1);
+        assert_eq!(req["folder_count"], 1);
+        assert_eq!(req["pieces"], 2);
+        assert_eq!(req["skipped_symlinks"], 1);
+        assert_eq!(req["has_index"], true);
+
+        // Root itself being a symlink is refused
+        let root_link = std::env::temp_dir().join(format!("names-chunk-rootlink-{}", std::process::id()));
+        let _ = std::fs::remove_file(&root_link);
+        std::os::unix::fs::symlink(&sym_dir, &root_link).unwrap();
+        let err = inspect_folder(root_link.to_str().unwrap()).unwrap_err();
+        assert!(err.contains("symlink"), "{err}");
+        let _ = std::fs::remove_file(&root_link);
+        let _ = std::fs::remove_dir_all(sym_dir);
+        let _ = std::fs::remove_dir_all(target.parent().unwrap());
+
+        // 5. Nesting depth > 32 refused
+        let deep = temp_folder("cap-depth");
+        let mut cur = deep.clone();
+        for i in 0..=MAX_FOLDER_DEPTH {
+            cur = cur.join(format!("d{i}"));
+        }
+        std::fs::create_dir_all(&cur).unwrap();
+        std::fs::write(cur.join("leaf.txt"), b"deep").unwrap();
+        let err = inspect_folder(deep.to_str().unwrap()).unwrap_err();
+        assert!(err.contains("32-level limit"), "{err}");
+        let _ = std::fs::remove_dir_all(deep);
+
+        // 6. Empty file, invalid segment name (space), relative path refused
+        let bad = temp_folder("cap-bad-entry");
+        std::fs::write(bad.join("empty.txt"), b"").unwrap();
+        assert!(inspect_folder(bad.to_str().unwrap()).unwrap_err().contains("empty"));
+        let _ = std::fs::remove_file(bad.join("empty.txt"));
+        std::fs::write(bad.join("my photo.png"), b"png").unwrap();
+        assert!(inspect_folder(bad.to_str().unwrap()).unwrap_err().contains("no spaces"));
+        let _ = std::fs::remove_dir_all(bad);
+        assert!(inspect_folder("relative/folder").unwrap_err().contains("full path"));
+    }
+
+    #[test]
+    fn store_folder_mid_failure_stops_immediately_without_writing_links_lists() {
+        let root = temp_folder("mid-fail");
+        let work = temp_folder("mid-fail-work");
+        std::fs::write(root.join("a.txt"), b"first").unwrap();
+        std::fs::write(root.join("b.txt"), b"second").unwrap();
+        std::fs::write(root.join("c.txt"), b"third").unwrap();
+
+        let check = inspect_folder(root.to_str().unwrap()).unwrap();
+        let log_path = work.join("job.log");
+        let mut calls: Vec<(String, String)> = Vec::new();
+        let err = run_folder_plan(&check, &work, &log_path, |path, mime, _state, pieces| {
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            calls.push((name.clone(), mime.to_owned()));
+            if name == "b.txt" {
+                return Err("not enough LEZ".to_owned());
+            }
+            let (cid, hash) = cid_for_byte(calls.len() as u8);
+            Ok(PutOutcome {
+                cid,
+                hash,
+                total: pieces,
+                fee_spent: Some("2800000".to_owned()),
+            })
+        })
+        .unwrap_err();
+
+        assert!(err.contains("b.txt") && err.contains("not enough LEZ"), "{err}");
+        // Stopped right after b.txt: c.txt and lns-links were NEVER uploaded
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert_eq!(calls[0].0, "a.txt");
+        assert_eq!(calls[1].0, "b.txt");
+        assert!(!calls.iter().any(|(_, m)| m == LINKS_CONTENT_TYPE));
+
+        let log_text = std::fs::read_to_string(&log_path).unwrap();
+        let prog = parse_folder_progress(&log_text, 3, 1, 4, 25);
+        assert_eq!(prog.phase, "failed");
+        assert_eq!(prog.cid, None);
+        assert_eq!(prog.files_done, 1);
+        assert!(prog.error.as_deref().unwrap_or_default().contains("b.txt"));
+
+        let _ = std::fs::remove_dir_all(root);
+        let _ = std::fs::remove_dir_all(work);
     }
 }
