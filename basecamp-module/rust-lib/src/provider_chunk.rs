@@ -1621,7 +1621,6 @@ pub fn run_chunk_put_step(
     }
     let code = cli::wait(&mut child, cli::JOB_PATIENCE)?;
     let stderr = stderr_handle.join().unwrap_or_default();
-    let _ = std::fs::remove_file(state_path);
     if code != Some(0) {
         let combined = if !stderr.trim().is_empty() {
             format!("{stderr}\n{item_log}")
@@ -1630,6 +1629,7 @@ pub fn run_chunk_put_step(
         };
         return Err(cli::failure_cause(&combined));
     }
+    let _ = std::fs::remove_file(state_path);
     let prog = parse_store_progress(&item_log, expected_pieces, 0);
     let Some(cid) = prog.cid else {
         return Err("names chunk put finished without returning a CID".to_owned());

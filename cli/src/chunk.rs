@@ -511,7 +511,14 @@ async fn send_one(
     for attempt in 1..=SEND_TRIES {
         wallet.client().set_nonce_override(None);
         let (cycles, limit) =
-            measure_cycles(wallet, &mentions, &message, program.clone(), unchecked_cycles).await?;
+            match measure_cycles(wallet, &mentions, &message, program.clone(), unchecked_cycles).await {
+                Ok(measured) => measured,
+                Err(e) => {
+                    last = e.context("measuring the fee");
+                    eprintln!("  attempt {attempt} failed: {last:#}");
+                    continue;
+                }
+            };
         wallet.set_fee_params(FeeParams {
             gas_limit: Some(limit),
             max_fee: Some(max_fee_for(limit)),

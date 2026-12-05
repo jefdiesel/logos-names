@@ -12516,15 +12516,20 @@ impl Names {
                             work_dir,
                             log_path,
                             |file_path, mime, state_path, expected_pieces| {
-                                provider_chunk::run_chunk_put_step(
-                                    &setup_for_job,
-                                    &bare_for_job,
-                                    file_path,
-                                    mime,
-                                    state_path,
-                                    expected_pieces,
-                                    log_path,
-                                )
+                                // A slow block can fail one send; the second run resumes from the
+                                // saved state, so pieces already on chain are not paid twice.
+                                let put = || {
+                                    provider_chunk::run_chunk_put_step(
+                                        &setup_for_job,
+                                        &bare_for_job,
+                                        file_path,
+                                        mime,
+                                        state_path,
+                                        expected_pieces,
+                                        log_path,
+                                    )
+                                };
+                                put().or_else(|_| put())
                             },
                         )
                         .map(|_| ())
@@ -24530,7 +24535,7 @@ mod tests {
                n=$(cat \"{counter}\" 2>/dev/null || echo 0)\n\
                n=$((n + 1))\n\
                echo \"$n\" > \"{counter}\"\n\
-               if [ \"$n\" = \"2\" ]; then\n\
+               if [ \"$n\" = \"2\" ] || [ \"$n\" = \"3\" ]; then\n\
                  echo \"error: insufficient funds for piece\" >&2\n\
                  exit 1\n\
                fi\n\
@@ -24589,9 +24594,10 @@ mod tests {
         let err_text = final_sf["error"].as_str().unwrap_or_default();
         assert!(err_text.contains("b.txt"), "plain error must name failing file: {err_text}");
 
-        // Only 2 `chunk put` calls ran: stopped before `c.txt` and before writing any links list.
+        // 3 `chunk put` calls ran: `a.txt`, then `b.txt` and its one resume; stopped before
+        // `c.txt` and before writing any links list.
         let count_text = std::fs::read_to_string(&counter_file).unwrap_or_default();
-        assert_eq!(count_text.trim(), "2", "must stop on 2nd file, not continue to c.txt or links lists");
+        assert_eq!(count_text.trim(), "3", "must stop on 2nd file after one resume, not continue to c.txt or links lists");
 
         // Linked `point_name` failed without registering or setting `cid`.
         assert_eq!(final_pn["state"], "failed", "{final_pn}");

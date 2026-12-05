@@ -2055,7 +2055,19 @@ pub fn failure_cause(log: &str) -> String {
         return "couldn't reach the sequencer. Check that it is running and reachable, then try again".to_owned();
     }
     // What the CLI printed carries the sequencer's and the chain's words: cleaned once classified.
-    let first = crate::text::clean_remote(told.first().map_or("", |line| line.trim_start_matches("Error:").trim()), 300);
+    let mut head = told.first().map_or("", |line| line.trim_start_matches("Error:").trim()).to_owned();
+    // A bare label ("manifest") says where, not why: add the first cause under it.
+    if !head.is_empty() && !head.contains(' ') {
+        let cause = told
+            .iter()
+            .skip_while(|line| **line != "Caused by:")
+            .nth(1)
+            .map(|line| line.trim_start_matches(|c: char| c.is_ascii_digit()).trim_start_matches(':').trim());
+        if let Some(cause) = cause.filter(|c| !c.is_empty()) {
+            head = format!("{head}: {cause}");
+        }
+    }
+    let first = crate::text::clean_remote(&head, 300);
     if first.is_empty() { "it stopped without saying why".to_owned() } else { first }
 }
 
@@ -4242,6 +4254,10 @@ mod tests {
         // A "connection refused" retried before the run went on is not the failure.
         assert_eq!(failure_cause("retrying: Connection refused\nError: the name is taken\n"), "the name is taken");
         assert_eq!(failure_cause("killed by signal 9\n"), "killed by signal 9");
+        assert_eq!(
+            failure_cause("  attempt 3 failed: x\nError: manifest\n\nCaused by:\n    0: ab12 was not in a block after 120 s\n    1: deeper\n"),
+            "manifest: ab12 was not in a block after 120 s"
+        );
         assert_eq!(failure_cause(""), "it stopped without saying why");
         assert_eq!(job_problem("something_new", "Error: boom\n"), "It didn't go through: boom");
     }
