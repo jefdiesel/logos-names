@@ -1801,6 +1801,36 @@ pub fn listed_names(setup: &Setup) -> Vec<String> {
     saved["names"].as_array().map(|names| names.iter().filter_map(|name| name.as_str().map(str::to_owned)).collect()).unwrap_or_default()
 }
 
+/// Removes `name` from the `"pending"` map in the wallet's `names.json` only, leaving every other
+/// entry in `"pending"`, held `"names"`, accounts, and wallet key files untouched.
+/// Returns `Ok(true)` if an entry was removed, `Ok(false)` if `names.json` does not exist or has
+/// no pending entry for `name`.
+pub fn dismiss_pending(wallet: &Path, name: &str) -> Result<bool, String> {
+    let path = wallet.join("names.json");
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(format!("could not read the wallet's pending list: {error}")),
+    };
+    let mut saved: Value = serde_json::from_str(&text)
+        .map_err(|error| format!("could not read the wallet's pending list: {error}"))?;
+    let Some(root) = saved.as_object_mut() else {
+        return Err("the wallet's pending list has an unexpected format".to_owned());
+    };
+    let removed = root
+        .get_mut("pending")
+        .and_then(Value::as_object_mut)
+        .is_some_and(|pending| pending.remove(name).is_some());
+    if !removed {
+        return Ok(false);
+    }
+    let bytes = serde_json::to_vec_pretty(&saved)
+        .map_err(|error| format!("could not save the wallet's pending list: {error}"))?;
+    write_private(&path, &bytes)
+        .map_err(|error| format!("could not save the wallet's pending list: {error}"))?;
+    Ok(true)
+}
+
 /// `names transfer <name> <new holder>`: the new holder is a LEZ account, `Public/…` or
 /// `Private/…` and its ID, written once. Only a tag of it reaches the chain, and a
 /// hand-over can't be undone, so a bare ID (public or private?), the empty account and
@@ -4597,6 +4627,52 @@ mod tests {
         .unwrap();
         assert_eq!(priv_entry["public_key"], Value::Null);
         assert_eq!(priv_entry["payment_address"], Value::Null);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn dismiss_pending_edits_only_the_pending_entry() {
+        let dir = std::env::temp_dir().join(format!(
+            "logos-names-cli-dismiss-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Missing file: Ok(false), creates nothing.
+        assert_eq!(dismiss_pending(&dir, "roykeane"), Ok(false));
+        assert!(!dir.join("names.json").exists());
+
+        let storage_bytes = br#"{"secret_keys":["untouched"]}"#;
+        std::fs::write(dir.join(STORAGE_FILE), storage_bytes).unwrap();
+        let initial = json!({
+            "public": PUBLIC,
+            "private": PRIVATE,
+            "anon": "anon-quiet-otter",
+            "names": ["jef", "alice"],
+            "pending": {
+                "roykeane": { "made": 123, "failed": "not enough funds" },
+                "othername": { "made": 456 }
+            }
+        });
+        std::fs::write(dir.join("names.json"), initial.to_string()).unwrap();
+
+        // Unknown name returns Ok(false) and leaves everything intact.
+        assert_eq!(dismiss_pending(&dir, "nobody"), Ok(false));
+
+        // Dismissing roykeane removes ONLY roykeane from pending.
+        assert_eq!(dismiss_pending(&dir, "roykeane"), Ok(true));
+        assert_eq!(dismiss_pending(&dir, "roykeane"), Ok(false));
+
+        let after: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("names.json")).unwrap()).unwrap();
+        assert_eq!(after["public"], PUBLIC);
+        assert_eq!(after["private"], PRIVATE);
+        assert_eq!(after["anon"], "anon-quiet-otter");
+        assert_eq!(after["names"], json!(["jef", "alice"]));
+        assert!(after["pending"].get("roykeane").is_none());
+        assert_eq!(after["pending"]["othername"]["made"], 456);
+        assert_eq!(std::fs::read(dir.join(STORAGE_FILE)).unwrap(), storage_bytes);
 
         let _ = std::fs::remove_dir_all(dir);
     }

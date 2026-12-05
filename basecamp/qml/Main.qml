@@ -110,6 +110,14 @@ Item {
     property string boardReplyTo: ""
     property var boardJob: null        // {id, label, started, after}
     property string savedMain: ""      // the main name the module keeps for this device
+    property string moduleClearedMain: "" // main name cleared by the module after on-chain verification
+    property string mainNameSetting: "" // name currently being set via set_main_name ("Working…")
+    property string mainNameNote: ""   // plain result of set_main_name
+    property string mainNameNoteKind: ""
+    property string pendingDismissing: "" // pending name currently being dismissed ("Working…")
+    property string pendingRetrying: ""   // pending name currently being retried ("Working…")
+    property string pendingNote: ""       // plain result of Retry / Dismiss
+    property string pendingNoteKind: ""
     property string anonName: ""       // this wallet's anonymous name, once made
     property bool anonOn: false        // the post box posts as the anon name
     property var boardLiked: []        // posts this device has liked, <name>/<n>
@@ -151,9 +159,9 @@ Item {
     property bool configKnown: false   // the names module has answered once
     // The names module this app needs: the same release (metadata.json asks for it
     // at install, but an older module can still be the one Basecamp loaded).
-    readonly property string neededModule: "0.19.18"
+    readonly property string neededModule: "0.19.19"
     // This app's own version, as in basecamp/metadata.json (a module test keeps them equal).
-    readonly property string appVersion: "0.19.18"
+    readonly property string appVersion: "0.19.19"
     property string buildCommit: ""   // the module's build commit (get_config build_commit), "" for a dev build
     property var moduleFeatures: []    // get_config features: what this build of the names module can do
     property real machineMemory: 0     // get_config memory_bytes: this computer's memory (0: unknown)
@@ -198,13 +206,11 @@ Item {
         if (named.length === 0) return fallback
         return named.indexOf(mainName) >= 0 ? mainName : named.sort()[0]
     }
-    readonly property var allMine: {
-        var all = myNames.map(function(entry) { return Object.assign({ signer: "wallet", "private": false }, entry) })
-        for (var i = 0; i < cliNames.length; i++)
-            if (!remembers(cliNames[i].name))
-                all.push(cliNames[i])
-        return all
-    }
+    readonly property var allMine: Logic.walletOwnNames(myNames, cliNames)
+    /// Currently held (non-lapsed, non-pending, non-failed, non-anon) names owned by THIS wallet.
+    readonly property var heldOwnNames: Logic.heldWalletNames(myNames, cliNames, { excludeAnon: anonName })
+    /// All currently held (non-lapsed) names of THIS wallet (for Receive).
+    readonly property var heldReceiveNames: Logic.heldWalletNames(myNames, cliNames)
     property bool pageSourceOpen: false  // the page's source is shown under it
     property bool pageAll: false         // a long page is shown in full, not folded
     property string pageLink: ""         // the link last pressed in the page, shown to copy or open
@@ -580,6 +586,7 @@ Item {
             configKnown = true
             settingsOpen = registry === ""
             savedMain = config.main_name ? config.main_name : ""
+            moduleClearedMain = config.cleared_main_name ? String(config.cleared_main_name) : ""
             tokenProgram = config.token_program ? config.token_program : ""
             bridgeKey = config.bridge_key ? config.bridge_key : ""
             bridgeNode = config.bridge_node && config.bridge_node !== defaultBridgeNode ? config.bridge_node : ""
@@ -905,16 +912,22 @@ Item {
             value = value || []
             // The last list kept while reading it again fails says so (cli-mine-stale-list-unmarked-during-outage).
             namesNote = Logic.readNote(reply)
-            cliNames = value.filter(function(entry) { return !entry.registering && !entry.failed })
-            cliPending = value.filter(function(entry) { return entry.registering || entry.failed })
+            cliNames = Logic.walletOwnNames([], value)
+            cliPending = value.filter(function(entry) { return entry && (entry.registering || entry.failed) })
             cliKnown = true
             // Each name's profile: its picture, and the npk that says which account it pays into.
             cliNames.forEach(function(entry) { boardLookUp(entry.name) })
             // The module checks each and sends only for one held by a public account that lacks
             // its account or chat address.
             repairNames(cliNames.filter(function(entry) { return entry["private"] === false }).map(function(entry) { return entry.name }))
-            if (savedMain === "" && mainName !== "")
-                setMain(mainName)
+            // If the saved main name is no longer held by this wallet, have the module verify and clear it too.
+            if (savedMain !== "" && !heldOwnNames.some(function(entry) { return entry.name === savedMain })) {
+                moduleClearedMain = savedMain
+                savedMain = ""
+                askLater("main_name", [], function(active) {
+                    savedMain = active ? String(active) : ""
+                }, function() {})
+            }
         }), function(message) {
             console.log("names_ui: CLI names:", message)
             cliRetry.start()
@@ -5127,9 +5140,8 @@ Item {
     /// The names CLI's wallet exists and has its accounts.
     property string cliSetAside: ""     // get_config's cli_set_aside: a saved names tool for another LEZ, not used
     readonly property bool hasCliWallet: cliStatus !== null && !!cliStatus.wallet && !!cliStatus["public"]
-    /// The main name the sidebar shows: only one this network's wallet holds (0.19.1: a name kept
-    /// from the rc3 wallet isn't shown before the LEZ v0.4.1 wallet has it).
-    readonly property string shownMainName: mainName !== "" && (namesNet !== "0.4" || (hasCliWallet && (allMine || []).some(function(n) { return n && n.name === mainName }))) ? mainName : ""
+    /// The main name the sidebar shows: only a name currently held by THIS wallet.
+    readonly property string shownMainName: mainName !== "" && (namesNet !== "0.4" || hasCliWallet) ? mainName : ""
     /// Your public account's ID, as far as it is known.
     readonly property string myPublic: cliPublic !== null ? cliPublic.account : hasCliWallet ? cliStatus["public"] : ""
     readonly property bool canShield: cliPublic !== null && Logic.atLeast(cliPublic.balance, shieldMinimum)
@@ -7171,18 +7183,15 @@ Item {
     /// The names this wallet can post as: those the names CLI holds. A private
     /// holder posts by a proof (~4 min, free), a public one in a block (gas).
     readonly property var boardNames: cliNames
-    /// Your main name: the one set for this device if the wallet still holds it,
-    /// else the first name the CLI holds privately that isn't the anon one.
-    readonly property string mainName: {
-        // The saved main name is known at once; it is shown while the CLI's
-        // list of names is still on its way, and checked against it after.
-        if (!cliKnown && savedMain !== "")
-            return savedMain
-        var own = boardNames.filter(function(entry) { return entry.name !== anonName })
-        if (savedMain !== "" && own.some(function(entry) { return entry.name === savedMain }))
-            return savedMain
-        return own.length > 0 ? own[0].name : ""
-    }
+    /// Your main name: ONLY a name currently held by THIS wallet's accounts (never a fallback name).
+    /// If the saved main name is no longer held, it is cleared and `mainNameClearedNotice` says why.
+    readonly property var mainNameState: Logic.resolveMainName(savedMain, heldOwnNames, {
+        known: cliKnown,
+        clearedMainName: (msgStatus && msgStatus.cleared_main_name) ? String(msgStatus.cleared_main_name) : moduleClearedMain
+    })
+    readonly property string mainName: mainNameState.mainName
+    readonly property string clearedMainName: mainNameState.clearedMainName
+    readonly property string mainNameClearedNotice: mainNameState.notice
     readonly property bool anonReady: anonName !== "" && cliHolds(anonName)
     /// Who the post box posts as.
     readonly property string boardAs: anonOn && anonReady ? anonName : mainName
@@ -7209,7 +7218,110 @@ Item {
     }
 
     function setMain(name) {
-        askLater("set_main_name", [name], function(value) { savedMain = value || "" }, function(message) { say(message, true) })
+        var target = String(name || "").trim()
+        if (target === "" || mainNameSetting !== "")
+            return
+        mainNameSetting = target
+        mainNameNote = "Working…"
+        mainNameNoteKind = "working"
+        askLater("set_main_name", [target], function(value) {
+            mainNameSetting = ""
+            savedMain = value ? String(value) : ""
+            moduleClearedMain = ""
+            mainNameNote = savedMain !== "" ? "Main name set to " + savedMain + "." : "Main name updated."
+            mainNameNoteKind = "done"
+            msgLoadStatus()
+        }, function(message) {
+            mainNameSetting = ""
+            mainNameNote = sentence(message)
+            mainNameNoteKind = "problem"
+            say(message, true)
+        })
+    }
+
+    /// Removes a failed or stuck registration from this wallet's pending list via `pending_dismiss(name)`.
+    function dismissPending(name) {
+        var target = String(name || "").trim()
+        if (target === "" || pendingDismissing !== "")
+            return
+        var inPending = pendingNames.some(function(p) { return p && p.name === target })
+            || cliPending.some(function(p) { return p && p.name === target })
+        pendingDismissing = target
+        pendingNote = "Working…"
+        pendingNoteKind = "working"
+        if (!inPending) {
+            var cleanedLocal = Object.assign({}, registerResults)
+            delete cleanedLocal[target]
+            registerResults = cleanedLocal
+            pendingDismissing = ""
+            pendingNote = "Dismissed " + target + "."
+            pendingNoteKind = "done"
+            return
+        }
+        askLater("pending_dismiss", [target], function() {
+            pendingDismissing = ""
+            pendingNames = pendingNames.filter(function(p) { return !p || p.name !== target })
+            cliPending = cliPending.filter(function(p) { return !p || p.name !== target })
+            var nextRes = Object.assign({}, registerResults)
+            delete nextRes[target]
+            registerResults = nextRes
+            var nextRef = Object.assign({}, revealRefused)
+            delete nextRef[target]
+            revealRefused = nextRef
+            pendingNote = "Dismissed " + target + "."
+            pendingNoteKind = "done"
+            loadMine()
+            loadCliMine()
+        }, function(message) {
+            pendingDismissing = ""
+            pendingNote = sentence(message)
+            pendingNoteKind = "problem"
+        })
+    }
+
+    /// Retries a resumable failed/stopped registration (`pendingNames` reveal or CLI registration).
+    function retryPending(entry) {
+        if (!entry || !entry.name || pendingRetrying !== "")
+            return
+        var target = String(entry.name)
+        pendingRetrying = target
+        pendingNote = "Working…"
+        pendingNoteKind = "working"
+        if (entry.owner) {
+            var nextRef = Object.assign({}, revealRefused)
+            delete nextRef[target]
+            revealRefused = nextRef
+            askLater("reveal_name", [target, String(entry.owner), root.namesNet === "0.4" ? "" : "auto"], function(value) {
+                pendingRetrying = ""
+                if (value && value.stage === "registered") {
+                    setRegisterResult(target, target + " is yours.", "done")
+                    pendingNote = target + " is yours."
+                    pendingNoteKind = "done"
+                } else {
+                    pendingNote = "Retried " + target + ": finishing now."
+                    pendingNoteKind = "waiting"
+                }
+                loadMine()
+            }, function(message) {
+                pendingRetrying = ""
+                pendingNote = sentence(message)
+                pendingNoteKind = "problem"
+                loadMine()
+            }, 180000)
+            return
+        }
+        var asPublic = entry["private"] === false || root.namesNet === "0.4"
+        askLater("cli_register_term", [target, asPublic ? "true" : "false", "1y"], function() {
+            pendingRetrying = ""
+            pendingNote = "Retrying registration for " + target + "…"
+            pendingNoteKind = "waiting"
+            loadCliMine()
+        }, function(message) {
+            pendingRetrying = ""
+            pendingNote = sentence(message)
+            pendingNoteKind = "problem"
+            loadCliMine()
+        }, 60000)
     }
 
     /// Opens Profile: the edit screen for your main name.
@@ -7557,6 +7669,11 @@ Item {
             return
         askLater("msg_status", [], function(value) {
             msgStatus = value || null
+            if (value && value.cleared_main_name) {
+                moduleClearedMain = String(value.cleared_main_name)
+                if (!value.main_name)
+                    savedMain = ""
+            }
             msgError = ""
         }, function(message) {
             msgError = Logic.clean(message)
@@ -7579,19 +7696,20 @@ Item {
             msgRead()
     }
 
-    function msgTurnOn() {
+    /// Turns on messages for the EXACT `cardName` shown on the Messages card (never a fallback name).
+    /// If that name is not held by this wallet, reports why and does nothing.
+    function msgTurnOn(cardName) {
         if (msgTurningOn)
             return
-        // The name the switch card shows (the module's main name), never the screen's own copy, which can lag: on
-        // 2026-12-04 the card said jefmacbook and the button turned on e2e1204.
-        var name = msgStatus && msgStatus.main_name ? String(msgStatus.main_name) : mainName
-        if (name === "") {
-            say("Get an LNS name first, then turn on messages.", true)
+        var check = Logic.msgTurnOnCheck(cardName, heldOwnNames)
+        if (!check.ok) {
+            say(check.reason, true)
             return
         }
+        var name = check.name
         msgTurningOn = true
-        say("Working…", false)
-        askLater("msg_turn_on", [name], function(value) {
+        say("Working…", "working")
+        askLater("msg_turn_on", [String(name)], function(value) {
             if (value && value.already_on) {
                 msgTurningOn = false
                 say("Messages are already on for " + Logic.clean(value.name || name) + ".", false)
@@ -13400,7 +13518,8 @@ Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
             readonly property var netInfo: Logic.msgNetworkState(root.msgStatus)
-            readonly property var hdr: Logic.msgHeaderSummary(root.msgStatus, root.mainName)
+            readonly property var hdr: Logic.msgHeaderSummary(root.msgStatus, root.mainName, root.heldOwnNames)
+            readonly property string clearedNotice: root.mainNameClearedNotice !== "" ? root.mainNameClearedNotice : messagesScreen.hdr.clearedNotice
             readonly property string shareAddr: root.msgStatus && root.msgStatus.share_address ? String(root.msgStatus.share_address) : ""
             readonly property string shortAddr: root.msgStatus && root.msgStatus.address ? Logic.msgShortAddress(root.msgStatus.address) : ""
             ColumnLayout {
@@ -13462,7 +13581,7 @@ Item {
                                     wrapMode: Text.Wrap
                                 }
                                 Text {
-                                    visible: !messagesScreen.hdr.turnedOn
+                                    visible: !messagesScreen.hdr.turnedOn && messagesScreen.hdr.subtitle !== messagesScreen.clearedNotice
                                     textFormat: Text.PlainText
                                     Layout.fillWidth: true
                                     text: messagesScreen.hdr.subtitle
@@ -13473,7 +13592,7 @@ Item {
                                 }
                             }
                             Action {
-                                visible: !messagesScreen.hdr.hasName
+                                visible: !messagesScreen.hdr.hasName && root.heldOwnNames.length === 0
                                 label: "Go to Names"
                                 strong: true
                                 onPressed: { root.openWallet("names"); root.loadCliMine() }
@@ -13483,9 +13602,37 @@ Item {
                                 label: root.msgTurningOn ? "Working…" : "Turn on messages"
                                 strong: true
                                 changes: true
-                                enabledNow: !root.msgTurningOn && root.boardJob === null
-                                onPressed: root.msgTurnOn()
+                                enabledNow: messagesScreen.hdr.canTurnOn && !root.msgTurningOn && root.boardJob === null
+                                onPressed: root.msgTurnOn(messagesScreen.hdr.name)
                             }
+                        }
+                        WhyLine {
+                            visible: messagesScreen.hdr.hasName && !messagesScreen.hdr.turnedOn && !messagesScreen.hdr.canTurnOn && messagesScreen.hdr.whyDisabled !== ""
+                            text: messagesScreen.hdr.whyDisabled
+                        }
+                        StatusLine {
+                            visible: messagesScreen.clearedNotice !== ""
+                            kind: "problem"
+                            text: messagesScreen.clearedNotice
+                        }
+                        Flow {
+                            visible: (messagesScreen.clearedNotice !== "" || !messagesScreen.hdr.hasName) && root.heldOwnNames.length > 0
+                            Layout.fillWidth: true
+                            spacing: 6
+                            Repeater {
+                                model: root.heldOwnNames
+                                Tab {
+                                    required property var modelData
+                                    label: root.mainNameSetting === modelData.name ? "Working…" : modelData.name
+                                    current: root.mainName === modelData.name
+                                    onPressed: root.setMain(modelData.name)
+                                }
+                            }
+                        }
+                        StatusLine {
+                            visible: root.mainNameNote !== "" && root.section === "messages"
+                            kind: root.mainNameNoteKind
+                            text: root.mainNameNote
                         }
                         RowLayout {
                             visible: messagesScreen.shareAddr !== ""
@@ -15070,9 +15217,9 @@ Item {
                     Card {
                         visible: root.receiveKind !== "chain"
                         Layout.fillWidth: true
-                        Part { Layout.topMargin: 0; text: root.cliNames.length > 1 ? "Your names" : "Your name" }
+                        Part { Layout.topMargin: 0; text: root.heldReceiveNames.length > 1 ? "Your names" : "Your name" }
                         Repeater {
-                            model: root.cliNames
+                            model: root.heldReceiveNames
                             RowLayout {
                                 required property var modelData
                                 spacing: 14
@@ -15083,9 +15230,9 @@ Item {
                         }
                         Hint {
                             text: root.namesNet === "0.4"
-                                ? (root.cliNames.length > 0 ? "Anyone can pay any of these from Names. On LEZ 0.4.1 payments are public and go to the name's public account."
+                                ? (root.heldReceiveNames.length > 0 ? "Anyone can pay any of these from Names. On LEZ 0.4.1 payments are public and go to the name's public account."
                                    : "You don't have a name yet. With one, people can pay you by name publicly on LEZ 0.4.1.")
-                                : (root.cliNames.length > 0 ? "Anyone can pay any of these from Names. It arrives privately, in that name's own private account. Paid from a private account, the chain doesn't show who paid you or how much; paid from a public account, it shows both."
+                                : (root.heldReceiveNames.length > 0 ? "Anyone can pay any of these from Names. It arrives privately, in that name's own private account. Paid from a private account, the chain doesn't show who paid you or how much; paid from a public account, it shows both."
                                    : "You don't have a name yet. With one, people pay you by name, privately.")
                         }
                     }
@@ -15413,6 +15560,30 @@ Item {
                         Layout.fillWidth: true
                         Part { Layout.topMargin: 0; text: "My names" }
                         Hint { visible: root.namesNote !== ""; color: root.ink; text: root.namesNote }
+                        StatusLine {
+                            visible: root.mainNameClearedNotice !== ""
+                            kind: "problem"
+                            text: root.mainNameClearedNotice
+                        }
+                        Flow {
+                            visible: root.mainNameClearedNotice !== "" && root.heldOwnNames.length > 0
+                            Layout.fillWidth: true
+                            spacing: 6
+                            Repeater {
+                                model: root.heldOwnNames
+                                Tab {
+                                    required property var modelData
+                                    label: root.mainNameSetting === modelData.name ? "Working…" : modelData.name
+                                    current: root.mainName === modelData.name
+                                    onPressed: root.setMain(modelData.name)
+                                }
+                            }
+                        }
+                        StatusLine {
+                            visible: root.mainNameNote !== "" && root.section === "wallet" && root.walletView === "names"
+                            kind: root.mainNameNoteKind
+                            text: root.mainNameNote
+                        }
                         Hint { visible: root.allMine.length === 0 && root.cliPending.length === 0 && root.pendingNames.length === 0; text: root.cliKnown ? "None yet." : "Reading your names…" }
                         Repeater {
                             model: root.allMine
@@ -15444,7 +15615,7 @@ Item {
                                 }
                                 Link { visible: myName.modelData["private"] !== false && root.namesNet !== "0.4"; text: "Make public…"; font.pixelSize: root.px(15); onPressed: { root.go("settings"); root.loadAccounts() } }
                                 Link { visible: root.namesNet === "0.4" && !root.addressRepair && !myName.modelData.account; text: root.publishAsk === myName.modelData.name ? "Publishing…" : "Let people pay it"; font.pixelSize: root.px(15); onPressed: { if (root.publishAsk === myName.modelData.name) return; root.publishAsk = myName.modelData.name; root.publishAccount(myName.modelData.name, myName.modelData.owner || "") } }
-                                Link { visible: myName.modelData.name !== root.mainName; text: "Make main"; font.pixelSize: root.px(15); onPressed: root.setMain(myName.modelData.name) }
+                                Link { visible: !myName.modelData.lapsed && myName.modelData.name !== root.mainName && myName.modelData.name !== root.anonName; text: root.mainNameSetting === myName.modelData.name ? "Working…" : "Make main"; font.pixelSize: root.px(15); onPressed: root.setMain(myName.modelData.name) }
                                 Link { text: "Open"; font.pixelSize: root.px(15); onPressed: { root.go("search"); root.show(myName.modelData.name) } }
                                 Link { text: "Copy"; font.pixelSize: root.px(15); onPressed: root.copy(myName.modelData.name, "Your name") }
                                 Link { text: "Transfer…"; font.pixelSize: root.px(15); onPressed: root.openTransfer(myName.modelData.name) }
@@ -15467,69 +15638,146 @@ Item {
                                 StatusLine { visible: root.notice !== "" && root.noticeAt === "publish:" + myName.modelData.name; kind: root.noticeKind; text: root.notice }
                             }
                         }
-                        // Public registrations under way: visible right in My names until the reveal lands.
+                        // Public registrations under way (progress line) or failed/stopped (collapsed to one line with Retry + Dismiss).
                         Repeater {
                             model: root.pendingNames
                             ColumnLayout {
                                 id: pendingNameRow
                                 required property var modelData
                                 readonly property var res: root.registerResults[pendingNameRow.modelData.name] || null
+                                readonly property var info: Logic.pendingRowSummary(pendingNameRow.modelData, {
+                                    // the live step/countdown line, exactly as before 0.19.19, for a registration still in progress
+                                    pendingLineFn: function (e) { return Logic.registerProgressLine(e, root.clock, pendingNameRow.res) },
+                                    clock: root.clock,
+                                    result: pendingNameRow.res,
+                                    refused: !!root.revealRefused[pendingNameRow.modelData.name],
+                                    nowMs: root.clockTick
+                                })
                                 Layout.fillWidth: true
                                 spacing: 4
                                 RowLayout {
+                                    visible: pendingNameRow.info.failed
+                                    Layout.fillWidth: true
+                                    spacing: 10
+                                    Text {
+                                        textFormat: Text.PlainText
+                                        Layout.fillWidth: true
+                                        text: pendingNameRow.info.line
+                                        color: root.alarm
+                                        font.family: root.sans
+                                        font.pixelSize: root.px(15)
+                                        wrapMode: Text.Wrap
+                                    }
+                                    Action {
+                                        visible: pendingNameRow.info.canRetry
+                                        label: root.pendingRetrying === pendingNameRow.modelData.name ? "Working…" : "Retry"
+                                        enabledNow: root.pendingRetrying === "" && root.pendingDismissing === ""
+                                        onPressed: root.retryPending(pendingNameRow.modelData)
+                                    }
+                                    Action {
+                                        label: root.pendingDismissing === pendingNameRow.modelData.name ? "Working…" : "Dismiss"
+                                        enabledNow: root.pendingDismissing === "" && root.pendingRetrying === ""
+                                        onPressed: root.dismissPending(pendingNameRow.modelData.name)
+                                    }
+                                }
+                                RowLayout {
+                                    visible: pendingNameRow.info.inProgress
                                     Layout.fillWidth: true
                                     spacing: 14
                                     Text { textFormat: Text.PlainText; text: pendingNameRow.modelData.name; color: root.ink; font.family: root.sans; font.pixelSize: root.px(22); font.weight: Font.Bold }
                                     Text { textFormat: Text.PlainText; text: "Public"; color: root.dim; font.family: root.sans; font.pixelSize: root.px(14) }
                                 }
                                 StatusLine {
-                                    kind: root.revealRefused[pendingNameRow.modelData.name] ? "problem" : pendingNameRow.res !== null ? pendingNameRow.res.kind : "waiting"
-                                    text: root.revealRefused[pendingNameRow.modelData.name]
-                                        ? (pendingNameRow.res !== null ? pendingNameRow.res.text : pendingNameRow.modelData.name + ": this registration didn't land; register it again.")
-                                        : Logic.registerProgressLine(pendingNameRow.modelData, root.clock, pendingNameRow.res)
+                                    visible: pendingNameRow.info.inProgress
+                                    kind: pendingNameRow.res !== null ? pendingNameRow.res.kind : "waiting"
+                                    text: pendingNameRow.info.line
                                 }
                             }
                         }
-                        // Registrations that failed or expired after leaving pendingNames: keep the result visible.
+                        // Registrations that failed or expired after leaving pendingNames: collapsed to one line with Dismiss.
                         Repeater {
                             model: Object.keys(root.registerResults).filter(function(n) {
                                 return !root.allMine.some(function(x) { return x.name === n }) && !root.pendingNames.some(function(x) { return x.name === n })
                             })
-                            ColumnLayout {
+                            RowLayout {
                                 id: finishedRegRow
                                 required property string modelData
+                                readonly property var res: root.registerResults[finishedRegRow.modelData] || null
+                                readonly property var info: Logic.pendingRowSummary(
+                                    { name: finishedRegRow.modelData, failed: true, problem: finishedRegRow.res ? finishedRegRow.res.text : "" },
+                                    { canResume: false }
+                                )
                                 Layout.fillWidth: true
-                                spacing: 4
-                                RowLayout {
+                                spacing: 10
+                                Text {
+                                    textFormat: Text.PlainText
                                     Layout.fillWidth: true
-                                    spacing: 14
-                                    Text { textFormat: Text.PlainText; text: finishedRegRow.modelData; color: root.dim; font.family: root.sans; font.pixelSize: root.px(22); font.weight: Font.Bold }
-                                    Link { text: "Open"; font.pixelSize: root.px(15); onPressed: { root.go("search"); root.show(finishedRegRow.modelData) } }
+                                    text: finishedRegRow.res && finishedRegRow.res.kind !== "problem"
+                                        ? finishedRegRow.res.text
+                                        : finishedRegRow.info.line
+                                    color: finishedRegRow.res && finishedRegRow.res.kind !== "problem" ? root.good : root.alarm
+                                    font.family: root.sans
+                                    font.pixelSize: root.px(15)
+                                    wrapMode: Text.Wrap
                                 }
-                                StatusLine {
-                                    kind: root.registerResults[finishedRegRow.modelData] ? root.registerResults[finishedRegRow.modelData].kind : "problem"
-                                    text: root.registerResults[finishedRegRow.modelData] ? root.registerResults[finishedRegRow.modelData].text : ""
+                                Action {
+                                    label: root.pendingDismissing === finishedRegRow.modelData ? "Working…" : "Dismiss"
+                                    enabledNow: root.pendingDismissing === "" && root.pendingRetrying === ""
+                                    onPressed: root.dismissPending(finishedRegRow.modelData)
                                 }
                             }
                         }
+                        // CLI pending registrations: in-progress entries keep their progress line; failed/stopped collapse to one line with Retry + Dismiss.
                         Repeater {
                             model: root.cliPending
                             ColumnLayout {
                                 id: cliPendingRow
                                 required property var modelData
+                                readonly property var info: Logic.pendingRowSummary(cliPendingRow.modelData, { pendingLineFn: root.pendingLine })
                                 Layout.fillWidth: true
                                 spacing: 4
                                 RowLayout {
+                                    visible: cliPendingRow.info.failed
+                                    Layout.fillWidth: true
+                                    spacing: 10
+                                    Text {
+                                        textFormat: Text.PlainText
+                                        Layout.fillWidth: true
+                                        text: cliPendingRow.info.line
+                                        color: root.alarm
+                                        font.family: root.sans
+                                        font.pixelSize: root.px(15)
+                                        wrapMode: Text.Wrap
+                                    }
+                                    Action {
+                                        visible: cliPendingRow.info.canRetry
+                                        label: root.pendingRetrying === cliPendingRow.modelData.name ? "Working…" : "Retry"
+                                        enabledNow: root.pendingRetrying === "" && root.pendingDismissing === ""
+                                        onPressed: root.retryPending(cliPendingRow.modelData)
+                                    }
+                                    Action {
+                                        label: root.pendingDismissing === cliPendingRow.modelData.name ? "Working…" : "Dismiss"
+                                        enabledNow: root.pendingDismissing === "" && root.pendingRetrying === ""
+                                        onPressed: root.dismissPending(cliPendingRow.modelData.name)
+                                    }
+                                }
+                                RowLayout {
+                                    visible: cliPendingRow.info.inProgress
                                     Layout.fillWidth: true
                                     spacing: 14
                                     Text { textFormat: Text.PlainText; text: cliPendingRow.modelData.name; color: root.dim; font.family: root.sans; font.pixelSize: root.px(22); font.weight: Font.Bold }
-                                    Link { visible: !!cliPendingRow.modelData.failed; text: "Open"; font.pixelSize: root.px(15); onPressed: { root.go("search"); root.show(cliPendingRow.modelData.name) } }
                                 }
                                 StatusLine {
-                                    kind: cliPendingRow.modelData.failed ? "problem" : "waiting"
-                                    text: cliPendingRow.modelData.failed ? Logic.failedNameLine(cliPendingRow.modelData) : root.pendingLine(cliPendingRow.modelData)
+                                    visible: cliPendingRow.info.inProgress
+                                    kind: "waiting"
+                                    text: cliPendingRow.info.line
                                 }
                             }
+                        }
+                        StatusLine {
+                            visible: root.pendingNote !== "" && root.section === "wallet" && root.walletView === "names"
+                            kind: root.pendingNoteKind
+                            text: root.pendingNote
                         }
                         // A name this wallet holds that isn't listed (handed to it, or registered
                         // before public registrations were listed): the CLI checks the chain first.
@@ -17689,18 +17937,28 @@ Item {
                     }
                     Part { text: "Main name" }
                     Hint { text: "Payments, messages and your profile are made as this name." }
+                    StatusLine {
+                        visible: root.mainNameClearedNotice !== ""
+                        kind: "problem"
+                        text: root.mainNameClearedNotice
+                    }
                     Flow {
                         Layout.fillWidth: true
                         spacing: 6
                         Repeater {
-                            model: root.boardNames.filter(function(entry) { return entry.name !== root.anonName })
+                            model: root.heldOwnNames
                             Tab {
                                 required property var modelData
-                                label: modelData.name
+                                label: root.mainNameSetting === modelData.name ? "Working…" : modelData.name
                                 current: root.mainName === modelData.name
                                 onPressed: root.setMain(modelData.name)
                             }
                         }
+                    }
+                    StatusLine {
+                        visible: root.mainNameNote !== "" && root.section === "settings"
+                        kind: root.mainNameNoteKind
+                        text: root.mainNameNote
                     }
                     Hint { visible: root.anonName !== ""; text: "Anon name: " + root.anonName + (root.anonReady ? "" : " (being set up)") + ". Only your wallet links it to your main name." }
                     Part { text: "Your names" }
@@ -17711,14 +17969,97 @@ Item {
                             : "Private: the holder stays hidden, and each change is proved on this computer (usually 5–12 min). Public: about 30 s and a little gas, the holder visible. Payments to the name stay private either way."
                     }
                     Repeater {
+                        model: root.pendingNames
+                        RowLayout {
+                            id: settingsPendingRow
+                            required property var modelData
+                            readonly property var res: root.registerResults[settingsPendingRow.modelData.name] || null
+                            readonly property var info: Logic.pendingRowSummary(settingsPendingRow.modelData, {
+                                clock: root.clock,
+                                result: settingsPendingRow.res,
+                                refused: !!root.revealRefused[settingsPendingRow.modelData.name],
+                                nowMs: root.clockTick
+                            })
+                            Layout.fillWidth: true
+                            spacing: 10
+                            Text {
+                                visible: settingsPendingRow.info.inProgress
+                                textFormat: Text.PlainText
+                                Layout.preferredWidth: 200
+                                text: settingsPendingRow.modelData.name
+                                color: root.ink
+                                font.family: root.sans
+                                font.pixelSize: root.px(17)
+                                elide: Text.ElideRight
+                            }
+                            Text {
+                                textFormat: Text.PlainText
+                                Layout.fillWidth: true
+                                text: settingsPendingRow.info.line
+                                color: settingsPendingRow.info.failed ? root.alarm : root.waitTone
+                                font.family: root.sans
+                                font.pixelSize: root.px(14)
+                                wrapMode: Text.Wrap
+                            }
+                            Action {
+                                visible: settingsPendingRow.info.failed && settingsPendingRow.info.canRetry
+                                label: root.pendingRetrying === settingsPendingRow.modelData.name ? "Working…" : "Retry"
+                                enabledNow: root.pendingRetrying === "" && root.pendingDismissing === ""
+                                onPressed: root.retryPending(settingsPendingRow.modelData)
+                            }
+                            Action {
+                                visible: settingsPendingRow.info.failed
+                                label: root.pendingDismissing === settingsPendingRow.modelData.name ? "Working…" : "Dismiss"
+                                enabledNow: root.pendingDismissing === "" && root.pendingRetrying === ""
+                                onPressed: root.dismissPending(settingsPendingRow.modelData.name)
+                            }
+                        }
+                    }
+                    Repeater {
                         model: root.cliPending
                         RowLayout {
+                            id: settingsCliPendingRow
                             required property var modelData
+                            readonly property var info: Logic.pendingRowSummary(settingsCliPendingRow.modelData, { pendingLineFn: root.pendingLine })
                             Layout.fillWidth: true
-                            spacing: 12
-                            Text { textFormat: Text.PlainText; Layout.preferredWidth: 200; text: modelData.name; color: root.ink; font.family: root.sans; font.pixelSize: root.px(17); elide: Text.ElideRight }
-                            Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: root.pendingLine(modelData); color: modelData.failed ? root.alarm : root.waitTone; font.family: root.sans; font.pixelSize: root.px(14); elide: Text.ElideRight }
+                            spacing: 10
+                            Text {
+                                visible: settingsCliPendingRow.info.inProgress
+                                textFormat: Text.PlainText
+                                Layout.preferredWidth: 200
+                                text: settingsCliPendingRow.modelData.name
+                                color: root.ink
+                                font.family: root.sans
+                                font.pixelSize: root.px(17)
+                                elide: Text.ElideRight
+                            }
+                            Text {
+                                textFormat: Text.PlainText
+                                Layout.fillWidth: true
+                                text: settingsCliPendingRow.info.line
+                                color: settingsCliPendingRow.info.failed ? root.alarm : root.waitTone
+                                font.family: root.sans
+                                font.pixelSize: root.px(14)
+                                wrapMode: Text.Wrap
+                            }
+                            Action {
+                                visible: settingsCliPendingRow.info.failed && settingsCliPendingRow.info.canRetry
+                                label: root.pendingRetrying === settingsCliPendingRow.modelData.name ? "Working…" : "Retry"
+                                enabledNow: root.pendingRetrying === "" && root.pendingDismissing === ""
+                                onPressed: root.retryPending(settingsCliPendingRow.modelData)
+                            }
+                            Action {
+                                visible: settingsCliPendingRow.info.failed
+                                label: root.pendingDismissing === settingsCliPendingRow.modelData.name ? "Working…" : "Dismiss"
+                                enabledNow: root.pendingDismissing === "" && root.pendingRetrying === ""
+                                onPressed: root.dismissPending(settingsCliPendingRow.modelData.name)
+                            }
                         }
+                    }
+                    StatusLine {
+                        visible: root.pendingNote !== "" && root.section === "settings"
+                        kind: root.pendingNoteKind
+                        text: root.pendingNote
                     }
                     Repeater {
                         model: root.allMine

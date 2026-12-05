@@ -2651,10 +2651,10 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes('selectedFile: currentFolder + "/names-wallet-recovery-phrase.txt"'),
   ], [true, true, true, true, false]);
 
-  // Version 0.19.9 in Main.qml and metadata.json.
-  check("Main.qml version 0.19.18", [
-    qml.includes('readonly property string neededModule: "0.19.18"'),
-    qml.includes('readonly property string appVersion: "0.19.18"'),
+  // Version 0.19.19 in Main.qml and metadata.json.
+  check("Main.qml version 0.19.19", [
+    qml.includes('readonly property string neededModule: "0.19.19"'),
+    qml.includes('readonly property string appVersion: "0.19.19"'),
   ], [true, true]);
 }
 
@@ -2696,7 +2696,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   const logicSrc = readFileSync(new URL("./qml/logic.mjs", import.meta.url), "utf8");
   const meta = JSON.parse(readFileSync(new URL("./metadata.json", import.meta.url), "utf8"));
-  check("metadata.json version 0.19.18", [meta.version, meta.dependencies[0].version], ["0.19.18", ">=0.19.18"]);
+  check("metadata.json version 0.19.19", [meta.version, meta.dependencies[0].version], ["0.19.19", ">=0.19.19"]);
   check("Main.qml stops calling it payment address (lezpay:...)", [
     qml.includes("payment address (lezpay:"),
     qml.includes("Your payment address"),
@@ -2792,8 +2792,8 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes("Logic.chunkProgressLine("),
     qml.includes("Logic.chunkSheetPiecesNote("),
     qml.includes("chunkProgressTimer"),
-    qml.includes('readonly property string neededModule: "0.19.18"'),
-    qml.includes('readonly property string appVersion: "0.19.18"'),
+    qml.includes('readonly property string neededModule: "0.19.19"'),
+    qml.includes('readonly property string appVersion: "0.19.19"'),
     !qml.includes("!value.cli && cliPath === \"\" && !toolAutoTried"),
   ], [true, true, true, true, true, true, true, true, true, true, true]);
 }
@@ -2893,7 +2893,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     modMeta.version,
     Array.isArray(modMeta.dependencies) && modMeta.dependencies.length === 0,
     (appMeta.dependencies || []).some(d => d.name === "delivery_module"),
-  ], ["0.19.18", true, true]);
+  ], ["0.19.19", true, true]);
 
   check("Main.qml removes chat_module completely", [
     qml.includes("chat_module"),
@@ -2924,24 +2924,232 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes("Logic.msgNetworkState("),
     qml.includes("Logic.msgHeaderSummary("),
   ], [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true]);
+  check("a conversation's title never shows its internal id", [
+    L.msgConvoTitle({ id: "d:android", peer_name: null }),
+    L.msgConvoTitle({ id: "d:android", peer_name: "android" }),
+  ], ["android", "android"]);
+
+  check("a conversation without peer_name still has a send target", [
+    L.msgConvoTarget({ id: "d:android", peer_name: null }),
+    L.msgConvoTarget({ id: "d:android", peer_name: "android" }),
+  ], ["android", "android"]);
+}
+
+// 0.19.19: main-name ownership rules (not held -> cleared, fallback never used, other-wallet names filtered)
+// and failed/stuck pending registration one-line collapse with Retry + Dismiss.
+{
+  const L = await import("./qml/logic.mjs");
+
+  // 1. Main-name rules: only a name currently held by THIS wallet is accepted; never falls back.
+  const heldEntries = [
+    { name: "e2e1204", state: "held until 2027-01-01", lapsed: false },
+    { name: "alice", state: "held until 2027-01-01", lapsed: false },
+  ];
+  check("resolveMainName accepts held name", L.resolveMainName("e2e1204", heldEntries, { known: true }), {
+    mainName: "e2e1204",
+    clearedMainName: "",
+    notice: "",
+    heldNames: ["e2e1204", "alice"],
+  });
+
+  // Saved main name not held (transferred away or held by another wallet): cleared + exact plain line, no fallback.
+  check("resolveMainName clears unheld name and never falls back", L.resolveMainName("jefmacbook", heldEntries, { known: true }), {
+    mainName: "",
+    clearedMainName: "jefmacbook",
+    notice: "jefmacbook is no longer held by this wallet — choose a main name",
+    heldNames: ["e2e1204", "alice"],
+  });
+
+  // Lapsed saved main name: cleared + exact plain line, no fallback.
+  const withLapsed = [
+    { name: "jefmacbook", state: "lapsed until 2026-12-01", lapsed: true },
+    { name: "e2e1204", state: "held until 2027-01-01", lapsed: false },
+  ];
+  check("resolveMainName clears lapsed main name", L.resolveMainName("jefmacbook", withLapsed, { known: true }), {
+    mainName: "",
+    clearedMainName: "jefmacbook",
+    notice: "jefmacbook is no longer held by this wallet — choose a main name",
+    heldNames: ["e2e1204"],
+  });
+
+  // Empty saved main name never falls back to another held name.
+  check("resolveMainName never auto-picks a fallback when empty", L.resolveMainName("", heldEntries, { known: true }), {
+    mainName: "",
+    clearedMainName: "",
+    notice: "",
+    heldNames: ["e2e1204", "alice"],
+  });
+
+  // Module-reported cleared main name still surfaces the plain line when savedMain is already empty.
+  check("resolveMainName shows clearedMainName notice from module", L.resolveMainName("", heldEntries, { known: true, clearedMainName: "jefmacbook" }), {
+    mainName: "",
+    clearedMainName: "jefmacbook",
+    notice: "jefmacbook is no longer held by this wallet — choose a main name",
+    heldNames: ["e2e1204", "alice"],
+  });
+
+  // 2. Turn on messages acts strictly on the exact card name; refuses unheld or empty with plain reason.
+  check("msgTurnOnCheck acts on exact held card name and refuses unheld/empty", [
+    L.msgTurnOnCheck("e2e1204", heldEntries),
+    L.msgTurnOnCheck("jefmacbook", heldEntries),
+    L.msgTurnOnCheck("", heldEntries),
+  ], [
+    { ok: true, name: "e2e1204", reason: "" },
+    { ok: false, name: "jefmacbook", reason: "jefmacbook is not held by this wallet." },
+    { ok: false, name: "", reason: "Choose a main name this wallet holds first." },
+  ]);
+
+  // msgHeaderSummary with heldNames refuses unheld card name instead of falling back.
+  const unheldHdr = L.msgHeaderSummary({ main_name: "jefmacbook", turned_on: false }, "e2e1204", heldEntries);
+  check("msgHeaderSummary refuses unheld card name with no fallback", [
+    unheldHdr.name,
+    unheldHdr.canTurnOn,
+    unheldHdr.turnedOn,
+    unheldHdr.whyDisabled,
+    unheldHdr.clearedNotice,
+  ], [
+    "jefmacbook",
+    false,
+    false,
+    "jefmacbook is not held by this wallet.",
+    "jefmacbook is no longer held by this wallet — choose a main name",
+  ]);
+
+  const clearedHdr = L.msgHeaderSummary({ main_name: null, cleared_main_name: "jefmacbook", turned_on: false }, "", heldEntries);
+  check("msgHeaderSummary shows cleared notice when module cleared main name", [
+    clearedHdr.hasName,
+    clearedHdr.clearedMainName,
+    clearedHdr.clearedNotice,
+  ], [
+    false,
+    "jefmacbook",
+    "jefmacbook is no longer held by this wallet — choose a main name",
+  ]);
+
+  // 3. Other-wallet / non-held names are filtered out of this wallet's lists (Contacts/conversations stay separate).
+  const mixedCli = [
+    { name: "e2e1204", state: "held until 2027-01-01", lapsed: false },
+    { name: "otherone", state: "held by another wallet", lapsed: false },
+    { name: "goneone", state: "no longer held by this wallet", lapsed: false },
+    { name: "flagother", other_wallet: true },
+    { name: "flagunheld", held: false },
+    { name: "roykeane", failed: true, state: "NOT registered: not enough funds" },
+    { name: "inprog", registering: true, state: "registering, about 5 minutes" },
+    { name: "lapsedone", state: "lapsed until 2026-12-01", lapsed: true },
+    { name: "anon-fox", state: "held until 2027-01-01", lapsed: false },
+  ];
+  check("walletOwnNames filters other-wallet and pending/failed entries", L.walletOwnNames([], mixedCli).map((e) => e.name), [
+    "e2e1204",
+    "lapsedone",
+    "anon-fox",
+  ]);
+  check("heldWalletNames excludes lapsed and anon too", L.heldWalletNames([], mixedCli, { excludeAnon: "anon-fox" }).map((e) => e.name), [
+    "e2e1204",
+  ]);
+
+  // 4. Failed or stuck registrations collapse to ONE line with Retry (when resumable) and Dismiss;
+  //    entries still in progress keep their progress line.
+  const failedFunds = L.pendingRowSummary({ name: "roykeane", failed: true, state: "NOT registered: holds 500,000; takes 1,500,000" });
+  check("pendingRowSummary collapses failed funds entry to one line with Retry + Dismiss", [
+    failedFunds.failed,
+    failedFunds.inProgress,
+    failedFunds.line,
+    failedFunds.canRetry,
+    failedFunds.canDismiss,
+  ], [
+    true,
+    false,
+    "roykeane — registration didn't finish (not enough funds — needs 1,000,000 more)",
+    true,
+    true,
+  ]);
+
+  const failedTaken = L.pendingRowSummary({ name: "roykeane", failed: true, problem: "already registered" });
+  check("pendingRowSummary disables Retry when already registered", [
+    failedTaken.line,
+    failedTaken.canRetry,
+    failedTaken.canDismiss,
+  ], [
+    "roykeane — registration didn't finish (already registered to someone else)",
+    false,
+    true,
+  ]);
+
+  const failedExpired = L.pendingRowSummary(
+    { name: "roykeane", stage: "committed", reveal_by: 1000 },
+    { nowMs: 2000 }
+  );
+  check("pendingRowSummary collapses expired commitment with Retry disabled", [
+    failedExpired.line,
+    failedExpired.canRetry,
+    failedExpired.canDismiss,
+  ], [
+    "roykeane — registration didn't finish (24-hour window expired)",
+    false,
+    true,
+  ]);
+
+  const failedRefused = L.pendingRowSummary(
+    { name: "roykeane", stage: "committed", owner: "CCVd" },
+    { refused: true, result: { kind: "problem", text: "could not reach the sequencer" } }
+  );
+  check("pendingRowSummary collapses refused pendingNames entry with Retry + Dismiss", [
+    failedRefused.line,
+    failedRefused.canRetry,
+    failedRefused.canDismiss,
+  ], [
+    "roykeane — registration didn't finish (couldn't reach the network)",
+    true,
+    true,
+  ]);
+
+  const cliInProgress = L.pendingRowSummary({ name: "freshname", registering: true, state: "registering, about 4 minutes" });
+  check("pendingRowSummary keeps progress line for in-progress CLI registration", [
+    cliInProgress.failed,
+    cliInProgress.inProgress,
+    cliInProgress.line,
+    cliInProgress.canRetry,
+    cliInProgress.canDismiss,
+  ], [
+    false,
+    true,
+    "Step 2 of 3 · waiting 4 min, then about 4",
+    false,
+    false,
+  ]);
+
+  const pubInProgress = L.pendingRowSummary(
+    { name: "pubname", stage: "committed", ready_at: 1792000000000 },
+    { clock: () => "12:05" }
+  );
+  check("pendingRowSummary keeps progress line for in-progress public registration", [
+    pubInProgress.failed,
+    pubInProgress.inProgress,
+    pubInProgress.line,
+    pubInProgress.canDismiss,
+  ], [
+    false,
+    true,
+    "Step 1 of 2 sent. Finishing at 12:05. Keep Names open.",
+    false,
+  ]);
+
+  // 5. Static checks on Main.qml and logic.mjs for 0.19.19 rules.
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  const logicSrc = readFileSync(new URL("./qml/logic.mjs", import.meta.url), "utf8");
+  check("Main.qml & logic.mjs 0.19.19 static checks", [
+    qml.includes("Logic.resolveMainName("),
+    qml.includes("Logic.walletOwnNames("),
+    qml.includes("Logic.heldWalletNames("),
+    qml.includes("Logic.msgTurnOnCheck("),
+    qml.includes("Logic.pendingRowSummary("),
+    qml.includes('askLater("pending_dismiss"'),
+    qml.includes("root.msgTurnOn(messagesScreen.hdr.name)"),
+    qml.includes("var name = msgStatus && msgStatus.main_name ? String(msgStatus.main_name) : mainName"),
+    /\bBigInt\b|\b0n\b/.test(logicSrc),
+    /\bBigInt\b|\b0n\b/.test(qml),
+  ], [true, true, true, true, true, true, true, false, false, false]);
 }
 
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
 process.exit(failures ? 1 : 0);
-
-check("a conversation's title never shows its internal id", [
-  Logic.msgConvoTitle({ id: "d:android", peer_name: null }),
-  Logic.msgConvoTitle({ id: "d:android", peer_name: "android" }),
-], ["android", "android"]);
-
-check("a conversation without peer_name still has a send target", [
-  Logic.msgConvoTarget({ id: "d:android", peer_name: null }),
-  Logic.msgConvoTarget({ id: "d:android", peer_name: "android" }),
-], ["android", "android"]);
-
-{
-  const qmlTurnOn = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
-  check("Turn on messages uses the name the card shows (msgStatus.main_name) first", [
-    qmlTurnOn.includes('var name = msgStatus && msgStatus.main_name ? String(msgStatus.main_name) : mainName'),
-  ], [true]);
-}

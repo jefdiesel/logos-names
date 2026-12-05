@@ -5404,17 +5404,58 @@ export function msgShareAddress(addr) {
 }
 
 /// Top switch card summary for Messages: No name yet, Off, Checking…, or On.
-export function msgHeaderSummary(status, mainName) {
+/// When `heldNames` (array of held name strings or `{name}` entries) is supplied,
+/// only a name held by this wallet can be turned on (never falls back to another name),
+/// and a cleared main name produces the exact plain notice line.
+export function msgHeaderSummary(status, mainName, heldNames) {
     var st = status && typeof status === "object" ? status : {}
-    var name = clean(st.main_name || mainName || "")
+    var hasHeldList = Array.isArray(heldNames)
+    var heldSet = {}
+    if (hasHeldList) {
+        for (var i = 0; i < heldNames.length; i++) {
+            var item = heldNames[i]
+            if (typeof item === "string") {
+                var s = clean(item)
+                if (s !== "") heldSet[s] = true
+            } else if (item && typeof item === "object" && item.name && !item.lapsed && !item.failed && !item.registering && item.held !== false && !item.not_held && !item.other_wallet) {
+                var n = clean(item.name)
+                if (n !== "") heldSet[n] = true
+            }
+        }
+    }
+    var cleared = clean(st.cleared_main_name || "")
+    var stName = clean(st.main_name || "")
+    var uiName = clean(mainName || "")
+    var name = stName !== "" ? stName : uiName
+    if (hasHeldList && name !== "" && !heldSet[name]) {
+        // Card name is not held by this wallet: never fall back to another name; explain why.
+        return {
+            hasName: true,
+            name: name,
+            turnedOn: false,
+            checking: false,
+            canTurnOn: false,
+            whyDisabled: name + " is not held by this wallet.",
+            clearedMainName: name,
+            clearedNotice: name + " is no longer held by this wallet — choose a main name",
+            title: "Messages for " + name + ": Off",
+            subtitle: name + " is no longer held by this wallet — choose a main name",
+            buttonLabel: "Turn on messages"
+        }
+    }
     if (!name) {
+        var clearedNotice = cleared !== "" ? cleared + " is no longer held by this wallet — choose a main name" : ""
         return {
             hasName: false,
             name: "",
             turnedOn: false,
             checking: false,
-            title: "Get an LNS name first",
-            subtitle: "Once you hold a name, turn on messages so people can write to you by name.",
+            canTurnOn: false,
+            whyDisabled: cleared !== "" ? cleared + " is not held by this wallet." : "Get an LNS name first.",
+            clearedMainName: cleared,
+            clearedNotice: clearedNotice,
+            title: cleared !== "" ? "Choose a main name" : "Get an LNS name first",
+            subtitle: cleared !== "" ? clearedNotice : "Once you hold a name, turn on messages so people can write to you by name.",
             buttonLabel: "Go to Names"
         }
     }
@@ -5424,6 +5465,10 @@ export function msgHeaderSummary(status, mainName) {
             name: name,
             turnedOn: true,
             checking: false,
+            canTurnOn: false,
+            whyDisabled: "",
+            clearedMainName: "",
+            clearedNotice: "",
             title: "Messages for " + name + ": On",
             subtitle: "People can write to " + name + ".",
             buttonLabel: ""
@@ -5435,6 +5480,10 @@ export function msgHeaderSummary(status, mainName) {
             name: name,
             turnedOn: false,
             checking: true,
+            canTurnOn: true,
+            whyDisabled: "",
+            clearedMainName: "",
+            clearedNotice: "",
             title: "Messages for " + name + ": Checking…",
             subtitle: "Checking whether " + name + " already publishes your messaging address.",
             buttonLabel: "Turn on messages"
@@ -5445,6 +5494,10 @@ export function msgHeaderSummary(status, mainName) {
         name: name,
         turnedOn: false,
         checking: false,
+        canTurnOn: true,
+        whyDisabled: "",
+        clearedMainName: "",
+        clearedNotice: "",
         title: "Messages for " + name + ": Off",
         subtitle: "Turn on messages to publish your messaging address on " + name + ".",
         buttonLabel: "Turn on messages"
@@ -5509,4 +5562,263 @@ export function msgAddressChangedText(convo) {
 /// Keeps line breaks in a message body while removing control characters.
 export function msgBodyText(text) {
     return String(text || "").replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, "")
+}
+
+// ── Main name ownership & pending registration cleanup (0.19.19) ─────────
+
+/// Whether a name-list entry belongs to another wallet or is not a held name of this wallet.
+function isOtherWalletOrUnheld(entry) {
+    if (!entry || typeof entry !== "object")
+        return true
+    var name = clean(entry.name || "")
+    if (name === "")
+        return true
+    if (entry.failed === true || entry.registering === true)
+        return true
+    if (entry.held === false || entry.not_held === true || entry.other_wallet === true)
+        return true
+    var state = clean(entry.state || "").toLowerCase()
+    if (/no longer held|held by another|not held by this wallet|not registered/.test(state))
+        return true
+    return false
+}
+
+/// Deduplicated list of this wallet's own names from `myNames` and `cliNames`.
+/// Never includes names held by other wallets, pending/failed registrations, or followed/messaged contacts.
+/// `opts`: `{ excludeLapsed?: bool, excludeAnon?: string }`.
+export function walletOwnNames(myNames, cliNames, opts) {
+    var o = opts && typeof opts === "object" ? opts : {}
+    var excludeLapsed = o.excludeLapsed === true
+    var excludeAnon = clean(o.excludeAnon || "")
+    var seen = {}
+    var out = []
+    var mineList = Array.isArray(myNames) ? myNames : []
+    for (var i = 0; i < mineList.length; i++) {
+        var m = mineList[i]
+        if (isOtherWalletOrUnheld(m))
+            continue
+        if (excludeLapsed && m.lapsed === true)
+            continue
+        var mn = clean(m.name || "")
+        if (excludeAnon !== "" && mn === excludeAnon)
+            continue
+        if (!seen[mn]) {
+            seen[mn] = true
+            out.push(Object.assign({ signer: "wallet", "private": false }, m))
+        }
+    }
+    var cliList = Array.isArray(cliNames) ? cliNames : []
+    for (var j = 0; j < cliList.length; j++) {
+        var c = cliList[j]
+        if (isOtherWalletOrUnheld(c))
+            continue
+        if (excludeLapsed && c.lapsed === true)
+            continue
+        var cn = clean(c.name || "")
+        if (excludeAnon !== "" && cn === excludeAnon)
+            continue
+        if (!seen[cn]) {
+            seen[cn] = true
+            out.push(c)
+        }
+    }
+    return out
+}
+
+/// Currently held (non-lapsed, non-pending, non-failed) names owned by this wallet.
+export function heldWalletNames(myNames, cliNames, opts) {
+    var o = Object.assign({ excludeLapsed: true }, opts && typeof opts === "object" ? opts : {})
+    return walletOwnNames(myNames, cliNames, o)
+}
+
+/// Extracts held name strings from an array of name strings or `{name}` objects.
+function heldNameStrings(heldNames) {
+    var list = Array.isArray(heldNames) ? heldNames : []
+    var seen = {}
+    var out = []
+    for (var i = 0; i < list.length; i++) {
+        var item = list[i]
+        var name = ""
+        if (typeof item === "string") {
+            name = clean(item)
+        } else if (item && typeof item === "object" && !isOtherWalletOrUnheld(item) && item.lapsed !== true) {
+            name = clean(item.name || "")
+        }
+        if (name !== "" && !seen[name]) {
+            seen[name] = true
+            out.push(name)
+        }
+    }
+    return out
+}
+
+/// Resolves the active main name strictly from names currently held by THIS wallet.
+/// Never falls back to another name. If `savedMain` is set and not held once known
+/// (or reported cleared by the module), clears it and returns the exact plain notice line:
+/// `"<name> is no longer held by this wallet — choose a main name"`.
+export function resolveMainName(savedMain, heldNames, opts) {
+    var o = opts && typeof opts === "object" ? opts : {}
+    var saved = clean(savedMain || "")
+    var known = o.known !== undefined ? !!o.known : true
+    var clearedFromModule = clean(o.clearedMainName || "")
+    var held = heldNameStrings(heldNames)
+
+    if (saved !== "" && held.indexOf(saved) >= 0) {
+        return {
+            mainName: saved,
+            clearedMainName: "",
+            notice: "",
+            heldNames: held
+        }
+    }
+    if (saved !== "" && known) {
+        return {
+            mainName: "",
+            clearedMainName: saved,
+            notice: saved + " is no longer held by this wallet — choose a main name",
+            heldNames: held
+        }
+    }
+    if (clearedFromModule !== "" && held.indexOf(clearedFromModule) < 0) {
+        return {
+            mainName: "",
+            clearedMainName: clearedFromModule,
+            notice: clearedFromModule + " is no longer held by this wallet — choose a main name",
+            heldNames: held
+        }
+    }
+    return {
+        mainName: "",
+        clearedMainName: "",
+        notice: "",
+        heldNames: held
+    }
+}
+
+/// Checks whether "Turn on messages" may act on the exact `cardName` shown on the card.
+/// Never falls back to another name. If `cardName` is empty or not held by this wallet,
+/// returns `{ ok: false, name, reason }`.
+export function msgTurnOnCheck(cardName, heldNames) {
+    var name = clean(cardName || "")
+    if (name === "")
+        return { ok: false, name: "", reason: "Choose a main name this wallet holds first." }
+    var held = heldNameStrings(heldNames)
+    if (held.indexOf(name) < 0)
+        return { ok: false, name: name, reason: name + " is not held by this wallet." }
+    return { ok: true, name: name, reason: "" }
+}
+
+/// Short plain reason extracted from a failed/stopped registration entry for the one-line summary.
+function pendingFailureReason(entry, result) {
+    var e = entry && typeof entry === "object" ? entry : {}
+    var name = clean(e.name || "")
+    var raw = clean(e.problem || (result && result.text ? result.text : "") || e.state || "")
+        .replace(/^NOT registered\s*:?\s*/i, "")
+        .replace(/^the names CLI failed\s*:?\s*/i, "")
+        .replace(/^Error\s*:?\s*/i, "")
+        .trim()
+    if (name !== "" && raw.toLowerCase().indexOf(name.toLowerCase() + ":") === 0)
+        raw = raw.substr(name.length + 1).trim()
+    if (/already registered/i.test(raw))
+        return { reason: "already registered to someone else", resumable: false }
+    if (/expired|24-hour|window passed|too old/i.test(raw))
+        return { reason: "24-hour window expired", resumable: false }
+    var needsMore = /needs\s+(?:about\s+|at least\s+)?([0-9,]+)\s+more/i.exec(raw)
+    if (needsMore)
+        return { reason: "not enough funds — needs " + needsMore[1] + " more", resumable: true }
+    var heldFeeMatch = /holds\s+([0-9,]+)[^0-9]+takes\s+([0-9,]+)[^0-9]+about\s+([0-9,]+)\s+more/i.exec(raw)
+    if (heldFeeMatch) {
+        var h0 = heldFeeMatch[1].replace(/,/g, "")
+        var t0 = heldFeeMatch[2].replace(/,/g, "")
+        var f0 = heldFeeMatch[3].replace(/,/g, "")
+        if (/^[0-9]+$/.test(h0) && /^[0-9]+$/.test(t0) && /^[0-9]+$/.test(f0)) {
+            var totalNeed = addDigits(t0, f0)
+            if (!atLeast(h0, totalNeed))
+                return { reason: "not enough funds — needs about " + grouped(subDigitsOrZero(totalNeed, h0)) + " more", resumable: true }
+        }
+        return { reason: "not enough funds", resumable: true }
+    }
+    var shortMatch = /holds\s+([0-9,]+)[^0-9]+(?:takes|needs|less than)\s+([0-9,]+)/i.exec(raw)
+    if (shortMatch) {
+        var held = shortMatch[1].replace(/,/g, "")
+        var req = shortMatch[2].replace(/,/g, "")
+        if (/^[0-9]+$/.test(held) && /^[0-9]+$/.test(req) && !atLeast(held, req))
+            return { reason: "not enough funds — needs " + grouped(subDigitsOrZero(req, held)) + " more", resumable: true }
+        return { reason: "not enough funds", resumable: true }
+    }
+    if (/not enough|insufficient|no funds|balance/i.test(raw))
+        return { reason: "not enough funds", resumable: true }
+    if (/could not reach|couldn't reach|connection refused|timed out|503|network/i.test(raw))
+        return { reason: "couldn't reach the network", resumable: true }
+    if (raw !== "") {
+        var concise = raw.replace(/\s*(?:Open it to (?:register|try) again|Register it again|Add funds and register it again)\.?\s*$/i, "")
+            .replace(/[.!?]+$/, "")
+            .trim()
+        if (concise !== "") {
+            var lowered = concise.length > 1 && concise.charAt(0) === concise.charAt(0).toUpperCase() && concise.charAt(1) === concise.charAt(1).toLowerCase()
+                ? concise.charAt(0).toLowerCase() + concise.slice(1)
+                : concise
+            return { reason: lowered, resumable: true }
+        }
+    }
+    return { reason: "stopped before finishing", resumable: true }
+}
+
+/// One-line summary for a `pendingNames` or `cliPending` registration entry.
+/// Failed/stopped entries collapse to ONE line: `"<name> — registration didn't finish (<plain reason>)"`
+/// with `canRetry` (when the module can resume it) and `canDismiss: true`.
+/// Entries still in progress keep their progress line (`inProgress: true`, `canDismiss: false`).
+export function pendingRowSummary(entry, opts) {
+    var e = entry && typeof entry === "object" ? entry : {}
+    var o = opts && typeof opts === "object" ? opts : {}
+    var name = clean(e.name || "")
+    var nowMs = o.nowMs !== undefined ? Number(o.nowMs) : 0
+    var expiredByClock = !!(e.reveal_by && nowMs > 0 && nowMs >= Number(e.reveal_by))
+    var result = o.result && typeof o.result === "object" ? o.result : null
+    var failed = e.failed === true
+        || e.expired === true
+        || expiredByClock
+        || o.refused === true
+        || (result !== null && result.kind === "problem")
+
+    if (failed) {
+        var info = expiredByClock
+            ? { reason: "24-hour window expired", resumable: false }
+            : pendingFailureReason(e, result)
+        var canRetry = info.resumable && o.canResume !== false
+        return {
+            name: name,
+            failed: true,
+            inProgress: false,
+            reason: info.reason,
+            line: name + " — registration didn't finish (" + info.reason + ")",
+            canRetry: canRetry,
+            canDismiss: true
+        }
+    }
+
+    var progressLine = ""
+    if (e.registering === true) {
+        var st = clean(e.state || "")
+        if (typeof o.pendingLineFn === "function") {
+            progressLine = String(o.pendingLineFn(e))
+        } else {
+            var minutes = /about (\d+) minutes/.exec(st)
+            if (/finishing now/.test(st))
+                progressLine = "Step 3 of 3 · usually 5–12 min"
+            else
+                progressLine = "Step 2 of 3 · " + (minutes ? "waiting " + minutes[1] + " min" : /about a minute/.test(st) ? "waiting 1 min" : "waiting") + ", then about 4"
+        }
+    } else {
+        progressLine = registerProgressLine(e, o.clock, result)
+    }
+    return {
+        name: name,
+        failed: false,
+        inProgress: true,
+        reason: "",
+        line: progressLine,
+        canRetry: false,
+        canDismiss: false
+    }
 }

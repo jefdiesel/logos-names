@@ -1787,10 +1787,10 @@ pub trait NamesModule: Send + 'static {
     /// whether messages are turned on for it, and total unread count. Names app only.
     fn msg_status(&mut self) -> String;
 
-    /// Publishes this device's messaging address as the `msg` text entry of `name`
-    /// (or the wallet's main name when `name` is empty). Returns immediately with
-    /// `already_on: true` when the `msg` entry already matches; otherwise starts a
-    /// `set_text` CLI job. Names app only.
+    /// Publishes this device's messaging address as the `msg` text entry of `name`,
+    /// which must be an explicit name currently held by this wallet (never falls back to
+    /// another name). Returns immediately with `already_on: true` when all messaging entries
+    /// already match; otherwise starts a `profile` CLI job. Names app only.
     fn msg_turn_on(&mut self, name: String) -> String;
 
     /// Starts or opens a conversation with `to` (an LNS name or messaging address),
@@ -1819,6 +1819,13 @@ pub trait NamesModule: Send + 'static {
 
     /// Marks all messages in `conversation_id` as read. Names app only.
     fn msg_mark_read(&mut self, conversation_id: String) -> String;
+
+    /// Removes a failed or stuck registration for `name` from this wallet's pending list
+    /// (`pending.json` and the wallet's `names.json` `"pending"` map). Edits only the pending
+    /// list — never wallet keys or `names.json`'s held `"names"`. Refuses while a registration
+    /// for `name` is actively running or if `name` is not in the pending list. Returns
+    /// `{name, dismissed: true}`. Names app only.
+    fn pending_dismiss(&mut self, name: String) -> String;
 
     /// Called once the module is wired to the host.
     fn on_context_ready(&mut self, _ctx: &RustModuleContext) {}
@@ -1853,6 +1860,9 @@ struct Names {
     follows: Vec<String>,
     /// The name this device posts, likes and pays as (see `set_main_name`).
     main_name: Option<String>,
+    /// A previously saved main name that was cleared after on-chain verification found this
+    /// wallet no longer holds it (in-memory notice for the UI until a new main name is chosen).
+    cleared_main_name: Option<String>,
     /// The Logos Blockchain public key and node last bridged from (`cli_bridge`).
     bridge_key: Option<String>,
     bridge_node: Option<String>,
@@ -2154,6 +2164,7 @@ impl Default for Names {
             bin_dir: None,
             follows: Vec::new(),
             main_name: None,
+            cleared_main_name: None,
             bridge_key: None,
             bridge_node: None,
             likes: Vec::new(),
@@ -2217,7 +2228,7 @@ const WALLET_SDK_VERSION: &str = "1.0";
 /// `get_config` reports it so the Names app can refuse a module from another
 /// release (the app's own metadata asks for at least this at install, but an
 /// older module can still be the one loaded).
-const MODULE_VERSION: &str = "0.19.18";
+const MODULE_VERSION: &str = "0.19.19";
 
 /// How far this computer's clock may run ahead of the chain's before a registration's commitment
 /// is dropped as expired by it (`Commitment::expired_by_local_clock`).
@@ -2238,7 +2249,8 @@ const LOCAL_CLOCK_SLACK_MS: u64 = 24 * 60 * 60 * 1000;
 /// `store_file` / `point_name` (0.19.9): ChunkTech file storage (`lez-chunk`) and pointing an LNS
 /// name's `chunk` text record (registering it first for 1 year when free).
 /// `names_messages`: Names Messages v1 end-to-end encrypted messaging over `delivery_module`.
-const MODULE_FEATURES: [&str; 20] = ["reveal_name", "request_access_with", "file_sha256", "grant_add_account", "app_note", "app_settings", "bundled_tool", "registry_v8", "test_lez_faucet", "bridge_token_send", "burn_opening", "account_import", "network_custom", "call_reads_clock", "address_repair", "app_name_reads", "show_name", "store_file", "point_name", "names_messages"];
+/// `pending_dismiss`: `pending_dismiss(name)` removes a failed or stuck pending registration.
+const MODULE_FEATURES: [&str; 21] = ["reveal_name", "request_access_with", "file_sha256", "grant_add_account", "app_note", "app_settings", "bundled_tool", "registry_v8", "test_lez_faucet", "bridge_token_send", "burn_opening", "account_import", "network_custom", "call_reads_clock", "address_repair", "app_name_reads", "show_name", "store_file", "point_name", "names_messages", "pending_dismiss"];
 
 /// What a call that says it is a burn answers when it isn't one to a bridge a burn may go to.
 const NOT_A_BURN_BRIDGE: &str = "the wallet signs a burn only to a bridge whose vault releases by proof (bridge v4 or v5), and this call isn't one to its token program";
@@ -3550,6 +3562,7 @@ impl Names {
             .map(|list| list.iter().filter_map(|name| registry::parse_name(name.as_str()?).ok()).collect())
             .unwrap_or_default();
         self.main_name = saved["main_name"].as_str().and_then(|name| registry::parse_name(name).ok());
+        self.cleared_main_name = None;
         // Checked as typed ones are, so an edited file can't point the module elsewhere.
         self.bridge_key = saved["bridge_key"].as_str().and_then(|key| cli::bridge_key(key).ok());
         self.bridge_node = saved["bridge_node"].as_str().filter(|node| !node.trim().is_empty()).and_then(|node| cli::bridge_node(node).ok());
@@ -3669,6 +3682,7 @@ impl Names {
         // What the CLI said its version is, if it was asked already (cli_status asks): get_config
         // never runs the CLI, whoever calls it.
         config["cli_line"] = json!(cli::find_program(self.cli.as_deref()).and_then(|path| self.cli_lines.lock().ok()?.get(&path).map(|(_, line)| line.clone())));
+        config["cleared_main_name"] = json!(self.cleared_main_name);
         config
     }
 
@@ -3834,6 +3848,7 @@ impl Names {
         self.read_cache.retain(|(_, cached), _| *cached != name);
         self.served.forget(&format!("name:{name}:"));
         self.served.forget("mine@");
+        self.served.forget("main_hold:");
     }
 
     /// What the wallet holds changed, or may have (a send started or ended, an account made or
@@ -3841,7 +3856,7 @@ impl Names {
     /// when it ends (so a balance read before a send is never noted in the History after it).
     fn forget_balances(&self) {
         cli::forget_balance_of(self.resolve_wallet(self.cli_wallet.as_deref()).as_deref());
-        for kind in [LEZ_BALANCE_KEY, "receipts@", "cli_accounts@", "wallet@", "mine@", "first-cli_mine:"] {
+        for kind in [LEZ_BALANCE_KEY, "receipts@", "cli_accounts@", "wallet@", "mine@", "first-cli_mine:", "main_hold:"] {
             self.served.forget(kind);
         }
     }
@@ -5722,6 +5737,64 @@ impl Names {
         })
     }
 
+    fn main_hold_key(setup: &cli::Setup, sequencer: &str, program: &AccountId, name: &str) -> String {
+        format!("main_hold:{}|{}|{}|{}", setup.wallet.display(), sequencer, registry::account_text(program), name)
+    }
+
+    /// Checks synchronously against the registry whether one of this wallet's own accounts
+    /// currently holds `name` (not unregistered, not lapsed, not held by another wallet).
+    fn check_held_by_wallet(&mut self, name: &str) -> HoldCheck {
+        let setup = match self.names_setup() {
+            Ok(setup) => setup,
+            Err(why) => return HoldCheck::Unchecked(why),
+        };
+        let registry = match self.registry() {
+            Ok(registry) => registry,
+            Err(why) => return HoldCheck::Unchecked(why),
+        };
+        let derived = self.derived(name);
+        check_wallet_holds_name(&setup, &registry, name, &derived)
+    }
+
+    /// Verifies that `self.main_name` (if set) is still held by this wallet's accounts against
+    /// the registry. Clears `self.main_name` (and records it in `self.cleared_main_name`) when
+    /// affirmatively no longer held (transferred away, lapsed, or unregistered).
+    /// Returns `(active_main_name, checking)`.
+    fn verify_saved_main_name(&mut self) -> (Option<String>, bool) {
+        let Some(saved) = self.main_name.clone() else {
+            return (None, false);
+        };
+        let (Ok(setup), Ok(reg)) = (self.names_setup(), self.registry()) else {
+            return (Some(saved), false);
+        };
+        let (sequencer, program) = (reg.sequencer.clone(), reg.program);
+        let key = Self::main_hold_key(&setup, &sequencer, &program, &saved);
+        let name_owned = saved.clone();
+        let snap = self.served.read(&key, READ_FRESH, served::Lane::Cli, move || {
+            let reg = Registry::new(&sequencer, program);
+            let derived = derived_kept(&name_owned);
+            match check_wallet_holds_name(&setup, &reg, &name_owned, &derived) {
+                HoldCheck::Held(_) => Ok(json!({ "held": true })),
+                HoldCheck::NotHeld(why) => Ok(json!({ "held": false, "reason": why })),
+                HoldCheck::Unchecked(why) => Err(why),
+            }
+        });
+        if let Some(val) = &snap.value {
+            if val["held"] == false {
+                self.main_name = None;
+                self.cleared_main_name = Some(saved);
+                self.save();
+                return (None, false);
+            }
+            return (Some(saved), false);
+        }
+        if snap.updating {
+            return (Some(saved), true);
+        }
+        // Transient RPC/CLI error: keep saved value until the registry answers.
+        (Some(saved), false)
+    }
+
     /// Refuses when `to` (`Public/…` or `Private/…`) already holds `name`, by the tag its
     /// record holds, read by the job start's deadline. A record that can't be read refuses
     /// too: no job about a name starts without it.
@@ -6276,6 +6349,52 @@ fn check_enough_to_finish(balance: u128, deposit: u128, reveal_fee_max: u128) ->
     Ok(())
 }
 
+/// Result of checking on chain whether `setup`'s wallet currently holds a name.
+enum HoldCheck {
+    /// Held by one of this wallet's own accounts and not lapsed/gone.
+    Held(AccountId),
+    /// Affirmatively not held by this wallet (unregistered, lapsed, held by another wallet, or empty wallet).
+    NotHeld(String),
+    /// Could not verify right now (RPC/CLI error or busy).
+    Unchecked(String),
+}
+
+/// Checks against `registry` whether `name` is currently held by one of `setup`'s wallet accounts
+/// (public or private), using the same holder-tag check the module uses before signing for a name.
+fn check_wallet_holds_name(setup: &cli::Setup, registry: &Registry, name: &str, derived: &Derived) -> HoldCheck {
+    if let Err(why) = setup.wallet_ready() {
+        return HoldCheck::NotHeld(format!("this wallet does not hold {name} ({why})"));
+    }
+    let held = match wallet::accounts(setup) {
+        Ok(held) => held,
+        Err(why) => return HoldCheck::Unchecked(why),
+    };
+    let mut ids: Vec<AccountId> = held.public;
+    for (id, _) in held.private {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    if ids.is_empty() {
+        return HoldCheck::NotHeld(format!("this wallet does not hold {name}"));
+    }
+    let record = match registry.record(name, derived) {
+        Ok(record) => record,
+        Err(why) => return HoldCheck::Unchecked(why),
+    };
+    let now = registry::local_now();
+    match record {
+        None => HoldCheck::NotHeld(format!("{name} is not registered")),
+        Some(rec) if rec.gone(now) || rec.lapsed(now) => {
+            HoldCheck::NotHeld(format!("{name} has lapsed and is no longer held by this wallet"))
+        }
+        Some(rec) => match ids.into_iter().find(|account| rec.is_held_by_name(name, derived, account)) {
+            Some(holder) => HoldCheck::Held(holder),
+            None => HoldCheck::NotHeld(format!("this wallet does not hold {name}")),
+        },
+    }
+}
+
 /// `mine`'s reads: the names CLI's accounts, then each remembered name's record (together) and
 /// each revealed registration's. `{names: [the names the wallet holds, as shown], found: [names
 /// with a record], landed: [names it holds], reveal_landed: [revealed names now held by their
@@ -6319,7 +6438,8 @@ fn mine_read(setup: &cli::Setup, registry: &Registry, remembered: &[String], rev
         })
         .map(|(name, _)| name.clone())
         .collect();
-    Ok(json!({ "names": names, "found": found, "landed": landed, "reveal_landed": reveal_landed }))
+    let held_public: Vec<String> = held.iter().map(registry::account_text).collect();
+    Ok(json!({ "names": names, "found": found, "landed": landed, "reveal_landed": reveal_landed, "held_public": held_public }))
 }
 
 /// `resolve`'s read: the name's record, with its deposit, or null.
@@ -6724,7 +6844,7 @@ impl NamesModule for Names {
                 Err(Err(why)) => return Err(why),
             };
             let listed = |field: &str| -> Vec<String> { read[field].as_array().map(Vec::as_slice).unwrap_or_default().iter().filter_map(|n| n.as_str().map(str::to_owned)).collect() };
-            let (found, landed, reveal_landed) = (listed("found"), listed("landed"), listed("reveal_landed"));
+            let (found, landed, reveal_landed, held_public) = (listed("found"), listed("landed"), listed("reveal_landed"), listed("held_public"));
             let mut kept = Vec::new();
             for (name, added) in remembered.iter().cloned() {
                 if found.contains(&name) {
@@ -6771,10 +6891,14 @@ impl NamesModule for Names {
                     changed = true;
                     continue;
                 }
+                let owner_text = registry::account_text(&saved.owner);
+                if !held_public.contains(&owner_text) {
+                    continue;
+                }
                 under_way.push(json!({
                     "name": name,
                     "display": format!("{name}{}", registry::NAME_SUFFIX),
-                    "owner": registry::account_text(&saved.owner),
+                    "owner": owner_text,
                     "stage": if saved.revealed.is_some() { "revealed" } else { "committed" },
                     "ready_at": saved.ready_at(),
                     // The last moment a reveal can still land (chain time, milliseconds).
@@ -8118,7 +8242,8 @@ impl NamesModule for Names {
         if let Err(refused) = only_the_names_app() {
             return reply(Err(refused));
         }
-        reply(Ok(json!(self.main_name)))
+        let (active, _) = self.verify_saved_main_name();
+        reply(Ok(json!(active)))
     }
 
     fn set_main_name(&mut self, name: String) -> String {
@@ -8127,7 +8252,16 @@ impl NamesModule for Names {
         }
         reply((|| {
             let name = registry::parse_name(&name)?;
+            match self.check_held_by_wallet(&name) {
+                HoldCheck::Held(_) => {}
+                HoldCheck::NotHeld(why) => return Err(why),
+                HoldCheck::Unchecked(why) => {
+                    return Err(format!("couldn't verify that this wallet holds {name}: {why}"));
+                }
+            }
+            self.served.forget("main_hold:");
             self.main_name = Some(name.clone());
+            self.cleared_main_name = None;
             self.save();
             self.sync_main_name_pay_address(&name);
             Ok(json!(name))
@@ -10694,38 +10828,42 @@ impl NamesModule for Names {
             let dir = self.msg_dir()?;
             let identity = self.msg.ensure_identity(&dir)?;
             self.invalidate_done_turn_on();
-            let main_name = self.main_name.clone();
+            let (main_name, hold_checking) = self.verify_saved_main_name();
             let mut main_msg: Option<String> = None;
             let mut main_pq_ok = false;
-            let mut main_checking = false;
-            if let Some(ref main) = main_name {
-                if let Ok(reg) = self.registry() {
-                    let (sequencer, program) = (reg.sequencer.clone(), reg.program);
-                    let key = Self::msg_entry_key(&sequencer, &program, main);
-                    let lane = served::Lane::Own(format!("names@{}", served::host_of(&sequencer)));
-                    let main_owned = main.clone();
-                    let snap = self.served.read(&key, READ_FRESH, lane, move || {
-                        let reg = Registry::new(&sequencer, program);
-                        let derived = derived_kept(&main_owned);
-                        resolve_msg_entry_json(&reg, &main_owned, &derived)
-                    });
-                    if let Some(val) = &snap.value {
-                        if val["state"] == "addr" {
-                            main_msg = val["address"].as_str().map(str::to_owned);
-                            main_pq_ok = cached_pq_pieces_match(val, &identity);
+            let mut main_checking = hold_checking;
+            if !hold_checking {
+                if let Some(ref main) = main_name {
+                    if let Ok(reg) = self.registry() {
+                        let (sequencer, program) = (reg.sequencer.clone(), reg.program);
+                        let key = Self::msg_entry_key(&sequencer, &program, main);
+                        let lane = served::Lane::Own(format!("names@{}", served::host_of(&sequencer)));
+                        let main_owned = main.clone();
+                        let snap = self.served.read(&key, READ_FRESH, lane, move || {
+                            let reg = Registry::new(&sequencer, program);
+                            let derived = derived_kept(&main_owned);
+                            resolve_msg_entry_json(&reg, &main_owned, &derived)
+                        });
+                        if let Some(val) = &snap.value {
+                            if val["state"] == "addr" {
+                                main_msg = val["address"].as_str().map(str::to_owned);
+                                main_pq_ok = cached_pq_pieces_match(val, &identity);
+                            }
+                        } else if snap.updating {
+                            main_checking = true;
                         }
-                    } else if snap.updating {
-                        main_checking = true;
                     }
                 }
             }
-            self.msg.status(
+            let mut status = self.msg.status(
                 &dir,
                 main_name.as_deref(),
                 main_msg.as_deref(),
                 main_pq_ok,
                 main_checking,
-            )
+            )?;
+            status["cleared_main_name"] = json!(self.cleared_main_name);
+            Ok(status)
         })())
     }
 
@@ -10733,16 +10871,20 @@ impl NamesModule for Names {
         if let Err(refused) = only_the_names_app() {
             return reply(Err(refused));
         }
-        let target = match if name.trim().is_empty() {
-            self.main_name
-                .clone()
-                .ok_or_else(|| "Get an LNS name first, then turn on messages.".to_owned())
-        } else {
-            registry::parse_name(&name)
-        } {
+        if name.trim().is_empty() {
+            return reply(Err("Choose a main name this wallet holds first, then turn on messages.".to_owned()));
+        }
+        let target = match registry::parse_name(&name) {
             Ok(n) => n,
             Err(why) => return reply(Err(why)),
         };
+        match self.check_held_by_wallet(&target) {
+            HoldCheck::Held(_) => {}
+            HoldCheck::NotHeld(why) => return reply(Err(why)),
+            HoldCheck::Unchecked(why) => {
+                return reply(Err(format!("couldn't verify that this wallet holds {target}: {why}")));
+            }
+        }
         let dir = match self.msg_dir() {
             Ok(d) => d,
             Err(why) => return reply(Err(why)),
@@ -10847,7 +10989,7 @@ impl NamesModule for Names {
         }
         reply((|| {
             let dir = self.msg_dir()?;
-            let main_name = self.main_name.clone();
+            let (main_name, _) = self.verify_saved_main_name();
             let reg = self.registry();
             self.msg.send(&dir, &to, &text, main_name.as_deref(), |name| {
                 let reg = reg.as_ref().map_err(Clone::clone)?;
@@ -10889,6 +11031,48 @@ impl NamesModule for Names {
         reply((|| {
             let dir = self.msg_dir()?;
             self.msg.mark_read(&dir, &conversation_id)
+        })())
+    }
+
+    fn pending_dismiss(&mut self, name: String) -> String {
+        if let Err(refused) = only_the_names_app() {
+            return reply(Err(refused));
+        }
+        reply((|| {
+            let name = registry::parse_name(&name)?;
+            if self.jobs().ok().and_then(|jobs| jobs.running_for(&name)).is_some() {
+                return Err(format!("{name} is still registering right now; wait for it to finish before dismissing"));
+            }
+            let wallet_dir = self
+                .names_setup()
+                .ok()
+                .map(|setup| setup.wallet)
+                .or_else(|| self.resolve_wallet(self.cli_wallet.as_deref()));
+            if wallet_dir
+                .as_deref()
+                .is_some_and(|dir| cli::background_registrations(dir).iter().any(|job| job["name"] == name.as_str()))
+            {
+                return Err(format!("{name} is still finishing in the background; wait for it to finish before dismissing"));
+            }
+            let mut removed = false;
+            if let Some(program) = self.program {
+                let mut commitments = pending()?;
+                if commitments.get(&program, &name).is_some() {
+                    commitments.remove(&program, &name);
+                    commitments.save_checked()?;
+                    removed = true;
+                }
+            }
+            if let Some(dir) = wallet_dir {
+                if cli::dismiss_pending(&dir, &name)? {
+                    removed = true;
+                }
+            }
+            if !removed {
+                return Err(format!("{name} is not in the pending list"));
+            }
+            self.forget_mine();
+            Ok(json!({ "name": name, "dismissed": true }))
         })())
     }
 }
@@ -14421,6 +14605,7 @@ mod tests {
             bin_dir: None,
             follows: Vec::new(),
             main_name: None,
+            cleared_main_name: None,
             bridge_key: None,
             bridge_node: None,
             likes: Vec::new(),
@@ -23066,7 +23251,27 @@ mod tests {
         assert_eq!(w["value"]["accounts"][0]["payment_address"], addr8, "{w}");
         assert!(w["value"]["private_accounts"][0].get("public_key").is_none(), "{w}");
 
-        // 3. set_main_name automatically starts `set-text -- alice pay <66-hex-initial-key>`.
+        // 3. set_main_name automatically starts `set-text -- alice pay <66-hex-initial-key>` when alice is held by this wallet.
+        let alice = registry::derive("alice");
+        let alice_owner = registry::owner_tag(&registry::slot_id("alice", &alice.id), &acc8);
+        registry::RECORDS.with(|records| {
+            records.borrow_mut().clear();
+            records.borrow_mut().push((
+                alice.id,
+                registry::Resolved::simple(
+                    alice_owner,
+                    registry::NEVER,
+                    registry::Profile {
+                        name: "alice".into(),
+                        account: Some(acc8),
+                        npk: None,
+                        vpk: Vec::new(),
+                        texts: Vec::new(),
+                    },
+                    false,
+                ),
+            ));
+        });
         let set = parsed(&names.set_main_name("alice".into()));
         assert_eq!(set["success"], true, "{set}");
         assert_eq!(set["value"], "alice", "{set}");
@@ -23079,9 +23284,8 @@ mod tests {
         assert!(!log.contains("lezpay:"), "{log}");
 
         // 4. If `pay` already matches the bare initial key on chain, set_main_name does not start a duplicate job.
-        let alice = registry::derive("alice");
         let rec = registry::Resolved::simple(
-            [1; 32],
+            alice_owner,
             registry::NEVER,
             registry::Profile {
                 name: "alice".into(),
@@ -23092,7 +23296,10 @@ mod tests {
             },
             false,
         );
-        registry::RECORDS.with(|records| records.borrow_mut().push((alice.id, rec)));
+        registry::RECORDS.with(|records| {
+            records.borrow_mut().clear();
+            records.borrow_mut().push((alice.id, rec));
+        });
         let set_again = parsed(&names.set_main_name("alice".into()));
         assert_eq!(set_again["success"], true, "{set_again}");
         assert!(jobs.running_for("alice").is_none());
@@ -23881,5 +24088,202 @@ mod tests {
         let mut wrong_pq = entries.clone();
         wrong_pq[4].1 = "A".repeat(394);
         assert!(!msg_crypto::profile_has_all_msg_entries(&wrong_pq, &id));
+    }
+
+    #[test]
+    fn set_main_name_refuses_unheld_lapsed_and_unregistered_names() {
+        let accounts_json = json!({
+            "public": [PUBLIC],
+            "private": [{ "account": PRIVATE, "balance": "0" }],
+        });
+        let script = format!(
+            "case \"$*\" in *\"module accounts\"*) echo '{}' ;; esac",
+            accounts_json
+        );
+        let (mut names, dir) = with_fake_cli("main-name-check", &script);
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let pub_id = registry::parse_account(PUBLIC).unwrap();
+        let other_id = registry::parse_account(OTHER).unwrap();
+
+        let held = registry::derive("myheldname");
+        let other = registry::derive("otherwalletname");
+        let lapsed = registry::derive("lapsedname");
+        let held_owner = registry::owner_tag(&registry::slot_id("myheldname", &held.id), &pub_id);
+        let other_owner = registry::owner_tag(&registry::slot_id("otherwalletname", &other.id), &other_id);
+        let lapsed_owner = registry::owner_tag(&registry::slot_id("lapsedname", &lapsed.id), &pub_id);
+
+        registry::RECORDS.with(|records| {
+            let mut list = records.borrow_mut();
+            list.clear();
+            list.push((held.id, registry::Resolved::simple(held_owner, registry::NEVER, registry::Profile::default(), false)));
+            list.push((other.id, registry::Resolved::simple(other_owner, registry::NEVER, registry::Profile::default(), false)));
+            // Expired well in the past: lapsed.
+            list.push((lapsed.id, registry::Resolved::simple(lapsed_owner, 1, registry::Profile::default(), false)));
+        });
+
+        // Unregistered name refused.
+        let unreg = parsed(&names.set_main_name("nobodyhere".into()));
+        assert_eq!(unreg["success"], false, "{unreg}");
+        assert!(unreg["error"].as_str().unwrap_or_default().contains("not registered"), "{unreg}");
+        assert_eq!(names.main_name, None);
+
+        // Name held by another wallet refused.
+        let not_ours = parsed(&names.set_main_name("otherwalletname".into()));
+        assert_eq!(not_ours["success"], false, "{not_ours}");
+        assert!(not_ours["error"].as_str().unwrap_or_default().contains("does not hold"), "{not_ours}");
+        assert_eq!(names.main_name, None);
+
+        // Lapsed name refused.
+        let expired = parsed(&names.set_main_name("lapsedname".into()));
+        assert_eq!(expired["success"], false, "{expired}");
+        assert!(expired["error"].as_str().unwrap_or_default().contains("lapsed"), "{expired}");
+        assert_eq!(names.main_name, None);
+
+        // Held name accepted.
+        let ok = parsed(&names.set_main_name("myheldname".into()));
+        assert_eq!(ok["success"], true, "{ok}");
+        assert_eq!(ok["value"], "myheldname");
+        assert_eq!(parsed(&names.main_name())["value"], "myheldname");
+
+        registry::RECORDS.with(|records| records.borrow_mut().clear());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn main_name_and_msg_status_clear_name_no_longer_held_and_msg_turn_on_never_falls_back() {
+        let accounts_json = json!({
+            "public": [PUBLIC],
+            "private": [{ "account": PRIVATE, "balance": "0" }],
+        });
+        let script = format!(
+            "case \"$*\" in *\"module accounts\"*) echo '{}' ;; esac",
+            accounts_json
+        );
+        let (mut names, dir) = with_fake_cli("main-clear-turn-on", &script);
+        names.msg_dir = Some(dir.clone());
+        msg::test_stand_in::reset(true);
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+
+        let pub_id = registry::parse_account(PUBLIC).unwrap();
+        let other_id = registry::parse_account(OTHER).unwrap();
+        let old = registry::derive("jefmacbook");
+        let ours = registry::derive("e2e1204");
+        let old_other_owner = registry::owner_tag(&registry::slot_id("jefmacbook", &old.id), &other_id);
+        let ours_owner = registry::owner_tag(&registry::slot_id("e2e1204", &ours.id), &pub_id);
+
+        registry::RECORDS.with(|records| {
+            let mut list = records.borrow_mut();
+            list.clear();
+            // jefmacbook is held by another wallet; e2e1204 is held by this wallet.
+            list.push((old.id, registry::Resolved::simple(old_other_owner, registry::NEVER, registry::Profile::default(), false)));
+            list.push((ours.id, registry::Resolved::simple(ours_owner, registry::NEVER, registry::Profile::default(), false)));
+        });
+
+        // Simulate a stale saved main_name from another wallet.
+        names.main_name = Some("jefmacbook".to_owned());
+
+        // msg_status verifies on-chain holder, clears main_name, and reports cleared_main_name.
+        let st = parsed(&names.msg_status());
+        assert_eq!(st["success"], true, "{st}");
+        assert_eq!(st["value"]["main_name"], Value::Null, "{st}");
+        assert_eq!(st["value"]["turned_on"], false, "{st}");
+        assert_eq!(st["value"]["cleared_main_name"], "jefmacbook", "{st}");
+        assert_eq!(names.main_name, None);
+        assert_eq!(parsed(&names.main_name())["value"], Value::Null);
+
+        // Set a held main name, then verify msg_turn_on never falls back on empty arg and refuses unheld name.
+        assert_eq!(parsed(&names.set_main_name("e2e1204".into()))["success"], true);
+        assert_eq!(names.cleared_main_name, None);
+
+        let empty_turn_on = parsed(&names.msg_turn_on(String::new()));
+        assert_eq!(empty_turn_on["success"], false, "{empty_turn_on}");
+        assert!(no_jobs(&dir), "empty msg_turn_on must never fall back to e2e1204");
+
+        let unheld_turn_on = parsed(&names.msg_turn_on("jefmacbook".into()));
+        assert_eq!(unheld_turn_on["success"], false, "{unheld_turn_on}");
+        assert!(unheld_turn_on["error"].as_str().unwrap_or_default().contains("does not hold"), "{unheld_turn_on}");
+        assert!(no_jobs(&dir), "unheld msg_turn_on must never start a job");
+
+        registry::RECORDS.with(|records| records.borrow_mut().clear());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn pending_dismiss_removes_only_target_entry_and_rejects_unknown() {
+        let (mut names, dir) = with_fake_cli("pending-dismiss", "exit 0");
+        let setup = names.cli_setup().unwrap();
+        let storage_bytes = br#"{"keys":"keep-intact"}"#;
+        std::fs::write(setup.wallet.join(cli::STORAGE_FILE), storage_bytes).unwrap();
+        std::fs::write(
+            setup.wallet.join("names.json"),
+            json!({
+                "public": PUBLIC,
+                "private": PRIVATE,
+                "names": ["jef", "e2e1204"],
+                "pending": {
+                    "roykeane": { "made": 1000, "failed": "not enough funds" },
+                    "keepme": { "made": 2000 }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let owner = registry::parse_account(PUBLIC).unwrap();
+        let commit = Commitment {
+            owner,
+            secret: [9; 32],
+            made: 1_000_000,
+            public: true,
+            term: changes::REGISTER_TERM,
+            private_account: String::new(),
+            auto_account: None,
+            accounts_made: 0,
+            revealed: None,
+            revealed_at: None,
+        };
+        let mut p = pending().unwrap();
+        p.put(&[7; 32], "roykeane", &commit);
+        p.put(&[7; 32], "keeppending", &commit);
+        p.save_checked().unwrap();
+
+        // Non-Names app is refused.
+        as_caller(app("other_app"));
+        assert_eq!(parsed(&names.pending_dismiss("roykeane".into()))["success"], false);
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+
+        // Unknown name returns a plain error.
+        let unknown = parsed(&names.pending_dismiss("notpending".into()));
+        assert_eq!(unknown["success"], false, "{unknown}");
+        assert!(unknown["error"].as_str().unwrap_or_default().contains("not in the pending list"), "{unknown}");
+
+        // Dismissing roykeane removes ONLY roykeane from both pending lists, leaving held names, other pending entries, and keys untouched.
+        let ok = parsed(&names.pending_dismiss("roykeane".into()));
+        assert_eq!(ok["success"], true, "{ok}");
+        assert_eq!(ok["value"], json!({ "name": "roykeane", "dismissed": true }));
+
+        let after_commitments = pending().unwrap();
+        assert_eq!(after_commitments.get(&[7; 32], "roykeane"), None);
+        assert!(after_commitments.get(&[7; 32], "keeppending").is_some());
+
+        let after_names: Value =
+            serde_json::from_str(&std::fs::read_to_string(setup.wallet.join("names.json")).unwrap()).unwrap();
+        assert_eq!(after_names["names"], json!(["jef", "e2e1204"]));
+        assert_eq!(after_names["public"], PUBLIC);
+        assert_eq!(after_names["private"], PRIVATE);
+        assert!(after_names["pending"].get("roykeane").is_none());
+        assert_eq!(after_names["pending"]["keepme"]["made"], 2000);
+        assert_eq!(std::fs::read(setup.wallet.join(cli::STORAGE_FILE)).unwrap(), storage_bytes);
+
+        // Dismissing again returns plain error.
+        let again = parsed(&names.pending_dismiss("roykeane".into()));
+        assert_eq!(again["success"], false, "{again}");
+        assert!(again["error"].as_str().unwrap_or_default().contains("not in the pending list"), "{again}");
+
+        // Clean up pending.json entry.
+        let mut cleanup = pending().unwrap();
+        cleanup.remove(&[7; 32], "keeppending");
+        cleanup.save();
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
