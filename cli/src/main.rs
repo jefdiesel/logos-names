@@ -1351,8 +1351,24 @@ impl Client {
         Ok(program)
     }
 
-    /// `program`'s state on `account`; empty if it has none.
+    /// `program`'s state on `account`; empty if it has none. A dropped connection (reset,
+    /// refused, timed out) is asked again a few times: one blip during the 5-minute wait
+    /// ended a public registration whose commitment was already on chain (chunktest, 2026-12-05).
     async fn actor_state_of(&self, account: AccountId, program: AccountId) -> Result<Vec<u8>> {
+        let mut attempt = 0u64;
+        loop {
+            attempt += 1;
+            match self.actor_state_once(account, program).await {
+                Err(error) if attempt < READ_TRIES && is_dropped_connection(&error) => {
+                    eprintln!("  reading the chain failed ({error:#}); asking again");
+                    tokio::time::sleep(std::time::Duration::from_secs(2 * attempt)).await;
+                }
+                other => return other,
+            }
+        }
+    }
+
+    async fn actor_state_once(&self, account: AccountId, program: AccountId) -> Result<Vec<u8>> {
         match self.wallet.get_account_view(Actor::new(account, program)).await {
             Ok(view) => Ok(view.map_or_else(Vec::new, |found| found.data.actor_state(program).to_vec())),
             // A LEZ 0.3 sequencer (the public testnet until it moves to 0.4) answers the same
@@ -1833,6 +1849,13 @@ impl Client {
                         break made;
                     };
                     if is_public_owner {
+                        // Reverted on chain (it raced another change in that block) or lost on
+                        // the way: one more commitment with a fresh time. Its fee is small.
+                        let text = format!("{error:#}");
+                        if attempt < COMMIT_ATTEMPTS && (text.contains("reverted") || is_dropped_connection(&error)) {
+                            println!("the commitment did not land ({error:#}); trying again (attempt {} of {COMMIT_ATTEMPTS})", attempt + 1);
+                            continue;
+                        }
                         return Err(error);
                     }
                     let (error, missed) = self.past_window(error, made).await;
@@ -3853,6 +3876,20 @@ fn unfunded_setup(public: AccountId, balance: u128, shield: u128) -> String {
 const REVEAL_ATTEMPTS: u32 = 4;
 /// How many times `names register` tries its commitment when one misses its window (`past_window`).
 const COMMIT_ATTEMPTS: u32 = 2;
+/// Reads of chain state tried this many times when the connection drops.
+const READ_TRIES: u64 = 4;
+
+/// A connection that dropped or never opened: worth asking again. A busy RPC is not one (it
+/// has its own pacing and retries), and neither is an answer the chain gave.
+fn is_dropped_connection(error: &anyhow::Error) -> bool {
+    !rpc::is_busy(error)
+        && error.chain().any(|cause| {
+            let text = cause.to_string().to_ascii_lowercase();
+            ["connection reset", "connection refused", "connection error", "connection closed", "timed out", "sendrequest", "broken pipe"]
+                .iter()
+                .any(|needle| text.contains(needle))
+        })
+}
 
 /// How many blocks to wait for a transaction to be included before giving up.
 const TX_POLL_MAX_BLOCKS: usize = 60;
@@ -6851,3 +6888,14 @@ mod bridge_plan_tests {
     }
 }
 
+
+#[cfg(test)]
+mod retry_tests {
+    #[test]
+    fn dropped_connections_are_asked_again_answers_are_not() {
+        let reset = anyhow::anyhow!("Connection reset by peer (os error 54)").context("connection error").context("client error (SendRequest)");
+        assert!(super::is_dropped_connection(&reset));
+        assert!(!super::is_dropped_connection(&anyhow::anyhow!("chunktest is not registered")));
+        assert!(!super::is_dropped_connection(&anyhow::anyhow!("the chain clock account is empty")));
+    }
+}
