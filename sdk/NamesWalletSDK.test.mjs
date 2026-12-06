@@ -15,22 +15,21 @@ const GRANTED = { connected: true, accounts: [{ account: "Public/A1", account_ki
 const NAMES_ROW = { name: "names", moduleName: "names", type: "core", category: "identity", displayName: "Names", version: "0.18.0" };
 
 /// A stand-in host: `answers[method]` is a reply text, a function(args, n, module) giving one,
-/// or a list used in turn (the last repeats). Basecamp's package list is `options.installed`
-/// (default: Names only), or `options.packages` (a raw reply). Timers run when `tick()` is
-/// called; the wallet's calls are recorded in `calls` ([method, args]), every call in `all`.
+/// or a list used in turn (the last repeats). Optional `options.wallets` supplies candidate
+/// wallet rows (`host.wallets`); otherwise Names is used directly with no package_manager call.
+/// Timers run when `tick()` is called; the wallet's calls are recorded in `calls` ([method, args]),
+/// every call in `all`.
 function harness(answers, options) {
   const o = options || {};
   const calls = [], all = [], timers = [], opened = [], changes = [], kept = {}, shown = [];
   const counts = {};
   const host = {
+    wallets: o.wallets,
     call(module, method, args, callback) {
       if (o.noBridge) return false;
       all.push([module, method, args]);
-      if (module === "package_manager") {
-        const reply = o.packages !== undefined ? o.packages : JSON.stringify(o.installed || [NAMES_ROW]);
-        queueMicrotask(() => callback(reply));
-        return true;
-      }
+      assert.notEqual(module, "package_manager", "SDK must never call package_manager");
+      assert.notEqual(module, "package_downloader", "SDK must never call package_downloader");
       calls.push([method, args]);
       if (o.byModule) { const r = o.byModule(module, method, args); queueMicrotask(() => callback(r)); return true; }
       counts[method] = (counts[method] || 0) + 1;
@@ -310,21 +309,22 @@ test("balances joined to the accounts", async () => {
 const X_ROW = { name: "xwallet", type: "core", category: "wallet", displayName: "X Wallet", version: "1.2.0" };
 const X_CONFIG = { ...CONFIG, wallet_sdk: { name: "names-wallet", version: "1.0", app: "xwallet_ui" } };
 
-test("only Names installed: it is the wallet, every call goes to it, Names is opened", async () => {
+test("default host uses Names directly without calling package_manager, and opens Names", async () => {
   const h = harness({ get_config: ok(CONFIG), granted_accounts: ok(GRANTED), request_access: ok({ request: "c1", state: "pending" }), request_status: ok({ request: "c1", state: "pending" }) });
   let w = null;
   h.wallet.check({}, (x) => (w = x));
   await h.tick();
+  assert.equal(SDK.VERSION, "1.0.1");
   assert.equal(w.current.module, "names");
   assert.equal(w.current.sdk_version, "1.0", "Names 0.18, before the declaration, counts as 1.0");
-  assert.ok(h.all.filter(([m]) => m !== "package_manager").every(([m]) => m === "names"));
+  assert.ok(h.all.every(([m]) => m === "names"), "only names is ever called");
   h.wallet.connect("why", {}, {});
   await h.settle();
   assert.deepEqual(h.opened, ["names_ui"]);
 });
 
-test("no wallet installed: the plain state, and calls say so", async () => {
-  const h = harness({}, { installed: [{ name: "vesting", type: "core", category: "finance" }, { name: "names_ui", type: "ui_qml" }] });
+test("no wallet in candidate list: the plain state, and calls say so", async () => {
+  const h = harness({}, { wallets: [{ name: "vesting", type: "core", category: "finance" }, { name: "names_ui", type: "ui_qml" }] });
   let w = null, failed = null;
   h.wallet.check({}, (x) => (w = x));
   await h.settle();
@@ -336,19 +336,9 @@ test("no wallet installed: the plain state, and calls say so", async () => {
   assert.equal(h.calls.length, 0, "nothing was sent to any module");
 });
 
-test("Basecamp's package list unreadable: Names is assumed", async () => {
-  for (const packages of ["", "not json", JSON.stringify({ error: "Call refused" })]) {
-    const h = harness({ get_config: ok(CONFIG), granted_accounts: ok(GRANTED) }, { packages });
-    let w = null;
-    h.wallet.check({}, (x) => (w = x));
-    await h.tick();
-    assert.equal(w.current.module, "names", JSON.stringify(packages));
-  }
-});
-
 test("several wallets: the person chooses once, it is remembered, and calls go there", async () => {
   const byModule = (module, method) => method === "get_config" ? ok(module === "xwallet" ? X_CONFIG : CONFIG) : ok(GRANTED);
-  const h = harness({}, { installed: [X_ROW, NAMES_ROW], byModule });
+  const h = harness({}, { wallets: [X_ROW, NAMES_ROW], byModule });
   let w = null;
   h.wallet.check({}, (x) => (w = x));
   await h.settle();
@@ -361,11 +351,11 @@ test("several wallets: the person chooses once, it is remembered, and calls go t
   await h.tick();
   assert.equal(w.state, "connected");
   assert.equal(h.kept.wallet, "xwallet", "remembered for this app");
-  assert.ok(h.all.filter(([m]) => m !== "package_manager").every(([m]) => m === "xwallet"));
+  assert.ok(h.all.every(([m]) => m === "xwallet"));
   h.wallet.open();
   assert.deepEqual(h.opened, ["xwallet_ui"], "the app its get_config names");
   // Next time: no question.
-  const again = harness({}, { installed: [X_ROW, NAMES_ROW], byModule, kept: { wallet: "xwallet" } });
+  const again = harness({}, { wallets: [X_ROW, NAMES_ROW], byModule, kept: { wallet: "xwallet" } });
   let w2 = null;
   again.wallet.check({}, (x) => (w2 = x));
   await again.tick();
@@ -390,7 +380,7 @@ test("listWallets: each with its SDK version, null for one that doesn't answer o
   const Y_ROW = { name: "ywallet", type: "core", category: "wallet", display_name: "Y" };
   const Z_ROW = { name: "zmod", type: "core", category: "Wallet", displayName: "Z" };
   const byModule = (module) => module === "xwallet" ? ok(X_CONFIG) : module === "names" ? ok(CONFIG) : module === "zmod" ? ok({ zone: null }) : "Module not connected: ywallet";
-  const h = harness({}, { installed: [Y_ROW, X_ROW, NAMES_ROW, Z_ROW, { name: "names_ui", type: "ui_qml", category: "wallet" }], byModule });
+  const h = harness({}, { wallets: [Y_ROW, X_ROW, NAMES_ROW, Z_ROW, { name: "names_ui", type: "ui_qml", category: "wallet" }], byModule });
   let list = null;
   h.wallet.listWallets((x) => (list = x));
   await h.tick(2);
@@ -402,7 +392,7 @@ test("listWallets: each with its SDK version, null for one that doesn't answer o
 test("a wallet that doesn't declare a version this file speaks is not used", async () => {
   const byModule = (module, method) => method === "get_config" ? ok(module === "oldwallet" ? { features: [] } : { ...X_CONFIG, wallet_sdk: { name: "names-wallet", version: "2.0", app: "x_ui" } }) : ok(GRANTED);
   for (const [row, version] of [[{ name: "oldwallet", type: "core", category: "wallet" }, null], [X_ROW, "2.0"]]) {
-    const h = harness({}, { installed: [row], byModule });
+    const h = harness({}, { wallets: [row], byModule });
     let w = null;
     h.wallet.check({}, (x) => (w = x));
     await h.tick();
@@ -522,6 +512,12 @@ test("the QML side forwards every call the SDK has", () => {
     assert.match(qml, new RegExp("function " + name + "\\("), name);
   assert.match(qml, /basecamp\.apps\.launch/);
   assert.match(qml, /oneShot\.createObject/);
+});
+
+test("neither NamesWalletSDK.mjs nor NamesWallet.qml references package_manager or package_downloader", () => {
+  for (const text of [source, qml]) {
+    assert.equal(/package_manager|package_downloader/.test(text), false);
+  }
 });
 
 test("show: a name or an account, trimmed, through the wallet's lookup; no way there, unavailable", async () => {

@@ -768,7 +768,7 @@ crash never leaves a half-written file.
 
 ## Drop-in SDK for apps: the Names Wallet SDK
 
-**Names Wallet SDK 1.0.0** (`sdk/qml/`, `VERSION` in `NamesWalletSDK.mjs`; it speaks SDK
+**Names Wallet SDK 1.0.1** (`sdk/qml/`, `VERSION` in `NamesWalletSDK.mjs`; it speaks SDK
 version `1.0`, `SDK_VERSION`). Every Basecamp `ui_qml` app of ours uses it the same way: copy
 the two files into the app's `qml/` folder, unchanged, as the design kit is copied, and never
 edit the copy (update it by copying again). The app never names a wallet: the SDK finds the
@@ -811,23 +811,17 @@ Names once is enough), so `missing` says to open it.
     again);
   - **none:** `done(null)`, `status` `none`, `problem` "No wallet installed: install Names from
     Basecamp's app list."
-- `check`, and any call made before it, call `getWallet` first. When Basecamp's package list
-  can't be read at all, Names (`names`) is assumed.
+- `check`, and any call made before it, call `getWallet` first. Since Basecamp 0.4.1 restricts
+  `package_manager` to Basecamp itself, the SDK no longer queries `package_manager`: by default it
+  probes Names (`names`) directly (and uses `host.wallets` when an explicit candidate list is
+  supplied).
 
-How it finds them, and why this way: a QML app can't read another package's files (Basecamp's
-QML sandbox, `app/restricted/QmlSandbox.cpp`, lets it load files only from its own install
-folder and the shared Qt and Logos QML modules, and its network access manager refuses
-everything), so the only list it has is `package_manager`'s
-`getInstalledPackages`, which the Names app already reads. Each row carries what the package's
-`metadata.json` says of `name`, `display_name`, `version`, `description`, `type`, `category`,
-`author`, `license`, `icon`, `view`, `dependencies`, `optional_dependencies`,
-`interface_dependencies` and `installDir` (logos-package-manager `InstalledPackage`, d3af297;
-logos-package-manager-module's `toLogosMap` hands a QML app `name`, `displayName`, `type`,
-`category` and the rest, 6955a09; the revisions logos-basecamp's flake pins), but not
-`provides` or any field of the package's own: Basecamp reads `provides` from the installed
-`metadata.json` itself, for its intent broker. So a wallet says it is one in `category`, and
-says which SDK version it speaks in its `get_config`. The SDK lists the core modules (`type`
-`core`) whose `category` is `wallet`, plus `names` (Names 0.18 predates the declaration).
+How it finds them, and why this way: Basecamp 0.4.1 restricts `package_manager` and
+`package_downloader` to Basecamp's own Package Manager, and a QML app can't read another package's
+files (Basecamp's QML sandbox, `app/restricted/QmlSandbox.cpp`). So by default the SDK targets
+Names (`names`) directly and reads `get_config` to confirm it is loaded and speaks SDK `1.0`.
+When a host provides candidate wallet descriptors (`host.wallets`), `walletRows` filters core
+modules (`type` `core`) whose `category` is `wallet`, plus `names`.
 
 ### What it does for you
 

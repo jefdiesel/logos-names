@@ -2242,7 +2242,7 @@ const WALLET_SDK_VERSION: &str = "1.0";
 /// `get_config` reports it so the Names app can refuse a module from another
 /// release (the app's own metadata asks for at least this at install, but an
 /// older module can still be the one loaded).
-const MODULE_VERSION: &str = "0.19.22";
+const MODULE_VERSION: &str = "0.19.23";
 
 /// How far this computer's clock may run ahead of the chain's before a registration's commitment
 /// is dropped as expired by it (`Commitment::expired_by_local_clock`).
@@ -7235,9 +7235,6 @@ impl NamesModule for Names {
         if only_the_names_app().is_err() {
             return reply(Ok(public_config(&self.shown_config())));
         }
-        // The Names app has opened: learn now whether the Program Registry is installed at all,
-        // so its first sheet doesn't wait on a module that isn't there.
-        program_registry::warm();
         self.shown_config().to_string()
     }
 
@@ -14022,28 +14019,6 @@ fn lgx_sha256(path: &str) -> Result<String, String> {
     Ok(Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// Whether package_manager's list of installed packages (`answer`, as the host hands it: the
-/// list, JSON text of it, or `{success, value}` around either) names `name`. None unless the list
-/// was read for sure: it must hold this names module itself, so an answer of another shape is
-/// never taken for "not installed".
-fn package_listed(answer: &Value, name: &str) -> Option<bool> {
-    let mut value = answer.clone();
-    for _ in 0..4 {
-        value = match value {
-            Value::String(text) => serde_json::from_str(&text).ok()?,
-            Value::Object(ref map) if map.contains_key("value") => map["value"].clone(),
-            other => return value_list(other, name),
-        };
-    }
-    None
-}
-
-fn value_list(value: Value, name: &str) -> Option<bool> {
-    let list = value.as_array()?;
-    let named = |wanted: &str| list.iter().any(|entry| entry["name"].as_str() == Some(wanted));
-    named("names").then(|| named(name))
-}
-
 /// The Program Registry module (`program_registry`, LP-0023), asked what a
 /// program is and whether its source is verified, for a program call's
 /// prompt. It is optional: without it the prompt says so.
@@ -14072,7 +14047,6 @@ impl Looked {
 mod program_registry {
     use super::{json, peer, Looked, Value};
     use std::collections::HashMap;
-    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::Mutex;
     use std::time::Duration;
 
@@ -14119,10 +14093,9 @@ mod program_registry {
         if let Some(looked) = kept(&slot, now) {
             return looked;
         }
-        // Not installed at all (package_manager's own list says so), or installed but not
-        // loaded (nothing listens at its endpoint): said at once, rather than after the
+        // Not loaded (nothing listens at its endpoint): said at once, rather than after the
         // host's wait for a module that isn't there (about 15 s).
-        if installed() == Some(false) || peer::presence(MODULE) == peer::Presence::Down {
+        if peer::presence(MODULE) == peer::Presence::Down {
             return Looked::Missing;
         }
         let absent_at = ABSENT_AT.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).get(kind).copied().unwrap_or(0);
@@ -14165,47 +14138,6 @@ mod program_registry {
         );
         // An ask refused at once (not loaded, held) was answered inside `ask`.
         kept(&slot, now).unwrap_or(Looked::Checking)
-    }
-
-    /// Whether the program_registry package is installed, from package_manager's list of
-    /// installed modules (it reads its folders, at once): `Some(false)` only when that list was
-    /// read and holds this names module but not program_registry; None while unknown (asked
-    /// as before). Kept a minute; asked again without waiting.
-    static INSTALLED: Mutex<Option<(Option<bool>, u64)>> = Mutex::new(None);
-    /// When the list was last asked for (0: not on its way). An ask whose answer never comes
-    /// is given up after a minute.
-    static INSTALLED_ASKED_AT: AtomicU64 = AtomicU64::new(0);
-
-    fn installed() -> Option<bool> {
-        let kept = *INSTALLED.lock().unwrap_or_else(|e| e.into_inner());
-        if kept.map_or(true, |(_, at)| super::now().saturating_sub(at) >= 60) {
-            warm();
-        }
-        kept.and_then(|(listed, _)| listed)
-    }
-
-    /// Asks package_manager whether program_registry is installed, without waiting, so the first
-    /// sheet after Names opens already knows. Called when the Names app reads its config.
-    pub fn warm() {
-        let now = super::now();
-        let asked = INSTALLED_ASKED_AT.load(Ordering::SeqCst);
-        if asked != 0 && now.saturating_sub(asked) < 60 {
-            return;
-        }
-        if INSTALLED_ASKED_AT.compare_exchange(asked, now.max(1), Ordering::SeqCst, Ordering::SeqCst).is_err() {
-            return;
-        }
-        peer::ask(
-            "package_manager",
-            "getInstalledModules",
-            &json!([]),
-            Duration::from_secs(5),
-            Box::new(|answer| {
-                let listed = answer.ok().and_then(|answer| super::package_listed(&answer, MODULE));
-                *INSTALLED.lock().unwrap_or_else(|e| e.into_inner()) = Some((listed, super::now()));
-                INSTALLED_ASKED_AT.store(0, Ordering::SeqCst);
-            }),
-        );
     }
 
     /// `program_label`'s value for `program` (base58), as far as is known now (`kept_or_ask`).
@@ -14880,8 +14812,6 @@ mod program_registry {
     pub fn publisher_state(_app: &str) -> Looked {
         looked(PUBLISHER.with(|publisher| publisher.borrow().clone()))
     }
-
-    pub fn warm() {}
 }
 
 #[cfg(not(test))]
@@ -17546,21 +17476,22 @@ mod tests {
     }
 
     #[test]
-    fn the_registry_counts_as_absent_only_from_a_list_that_was_read_for_sure() {
-        let list = json!([{ "name": "package_manager" }, { "name": "names", "version": "0.17.0" }]);
-        assert_eq!(package_listed(&list, "program_registry"), Some(false));
-        let with = json!([{ "name": "names" }, { "name": "program_registry" }]);
-        assert_eq!(package_listed(&with, "program_registry"), Some(true));
-        // As the host hands it: JSON text, perhaps twice, perhaps in {success, value}.
-        assert_eq!(package_listed(&Value::from(list.to_string()), "program_registry"), Some(false));
-        assert_eq!(package_listed(&Value::from(Value::from(list.to_string()).to_string()), "program_registry"), Some(false));
-        assert_eq!(package_listed(&json!({ "success": true, "value": list }), "program_registry"), Some(false));
-        // Anything else is unknown, never "not installed": asked as before.
-        assert_eq!(package_listed(&json!([]), "program_registry"), None);
-        assert_eq!(package_listed(&json!([{ "name": "chat_module" }]), "program_registry"), None);
-        assert_eq!(package_listed(&json!({ "error": "timeout" }), "program_registry"), None);
-        assert_eq!(package_listed(&Value::from("not json"), "program_registry"), None);
-        assert_eq!(package_listed(&Value::Null, "program_registry"), None);
+    fn no_module_code_calls_package_manager() {
+        let lib_code = include_str!("lib.rs").split("\n#[cfg(test)]\nmod tests").next().unwrap_or("");
+        let peer_code = include_str!("peer.rs");
+        for (name, code) in [("lib.rs", lib_code), ("peer.rs", peer_code)] {
+            assert!(!code.is_empty(), "{name} split failed");
+            assert!(
+                !code.contains("package_manager") && !code.contains("package_downloader"),
+                "{name} must not call package_manager or package_downloader (restricted in Basecamp 0.4.1)"
+            );
+        }
+        // get_config still answers without touching package_manager.
+        let mut names = fresh();
+        as_caller(logos_rust_sdk::LogosCaller::Module { name: NAMES_APP.into(), instance: None });
+        let config = parsed(&names.get_config());
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        assert_eq!(config["module_version"], MODULE_VERSION, "{config}");
     }
 
     /// Another app reads `features` from get_config (`value.features` in the envelope): every

@@ -1,6 +1,6 @@
 //! Every call names makes into another Basecamp module goes through here: the Logos
 //! Blockchain node (`blockchain_module`), the Program Registry (`program_registry`) and
-//! `package_manager`. Nothing else in the crate touches the SDK's `LogosModuleSDK`.
+//! `delivery_module`. Nothing else in the crate touches the SDK's `LogosModuleSDK`.
 //!
 //! Why (the hang of 2026-11-18, builds 04be0aa and a93fe34, Basecamp 0.3.2). Inside the names
 //! host every module call runs on the host's Qt main thread, which is also the thread every
@@ -14,7 +14,7 @@
 //!   (`RemoteTransportConnection::requestObject` → `waitForSource`, 15 s for the node's reads),
 //!   holding the names instance lock: every other names call is answered "busy" meanwhile, and
 //!   the Names app polls, so the wallet answered nothing while the node was off.
-//! - The Program Registry and package_manager were asked from threads names spawned
+//! - The Program Registry and another module were asked from threads names spawned
 //!   (`std::thread::spawn` → `LogosModuleSDK::new().plugin(..)`): those are the four threads the
 //!   sample of the stuck host showed in `lp_client_create` → `runOnQtMainThread` →
 //!   `QSemaphore::acquire`. Once the main thread stops serving queued calls they never return,
@@ -31,7 +31,7 @@
 //! 3. A module that is there but gave no answer is not asked again for `HOLD`
 //!    (`Failure::Held`), unless it is seen to come back up first.
 //! 4. Asks whose answers are only kept for later (the Program Registry's labels and
-//!    publishers, package_manager's list, and since names-stall-3 the node's answers to the
+//!    publishers, and since names-stall-3 the node's answers to the
 //!    app's polls, `node::polled`) are asynchronous (`ask`): sent from the call thread,
 //!    answered later by the host's event loop, never waited for. An ask whose sending itself
 //!    held the call thread (the host acquiring the module's object first) holds the module
@@ -795,9 +795,9 @@ mod tests {
         let host = QtLike::new();
         let gate = Arc::new(Gate::default());
         host.load("program_registry", Duration::ZERO);
-        host.load("package_manager", Duration::ZERO);
+        host.load("delivery_module", Duration::ZERO);
         let finished = Arc::new(AtomicUsize::new(0));
-        let workers: Vec<_> = ["program_registry", "program_registry", "package_manager", "program_registry"]
+        let workers: Vec<_> = ["program_registry", "program_registry", "delivery_module", "program_registry"]
             .into_iter()
             .map(|module| {
                 let (host, gate, finished) = (Arc::clone(&host), Arc::clone(&gate), Arc::clone(&finished));
@@ -855,7 +855,7 @@ mod tests {
         let host = QtLike::new();
         let gate = Arc::new(Gate::default());
         host.load("program_registry", Duration::from_secs(3));
-        host.load("package_manager", Duration::ZERO);
+        host.load("delivery_module", Duration::ZERO);
         let answered = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&answered);
         let started = Instant::now();
@@ -863,7 +863,7 @@ mod tests {
             assert!(answer.is_ok());
             flag.store(true, Ordering::SeqCst);
         }));
-        assert_eq!(gate.call(&*host, "package_manager", "getInstalledModules", &json!([]), WAIT), Ok(json!("package_manager answered")));
+        assert_eq!(gate.call(&*host, "delivery_module", "status", &json!([]), WAIT), Ok(json!("delivery_module answered")));
         assert!(started.elapsed() < Duration::from_millis(200), "{:?}", started.elapsed());
         assert!(!answered.load(Ordering::SeqCst), "the slow answer isn't waited for");
         host.run_loop();

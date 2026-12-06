@@ -159,9 +159,9 @@ Item {
     property bool configKnown: false   // the names module has answered once
     // The names module this app needs: the same release (metadata.json asks for it
     // at install, but an older module can still be the one Basecamp loaded).
-    readonly property string neededModule: "0.19.22"
+    readonly property string neededModule: "0.19.23"
     // This app's own version, as in basecamp/metadata.json (a module test keeps them equal).
-    readonly property string appVersion: "0.19.22"
+    readonly property string appVersion: "0.19.23"
     property string buildCommit: ""   // the module's build commit (get_config build_commit), "" for a dev build
     property var moduleFeatures: []    // get_config features: what this build of the names module can do
     property real machineMemory: 0     // get_config memory_bytes: this computer's memory (0: unknown)
@@ -602,7 +602,6 @@ Item {
             loadChain()
             loadRunningJobs()
             loadAppGrants()
-            loadInstalled(checkBundle)
             loadBackupStatus()
             return true
         }
@@ -1256,14 +1255,10 @@ Item {
             checkClaimFile(claimSource, false)
     }
     property var bridgePrograms: []        // get_config bridge_programs: the bridges this wallet reads
-    // The LEZ Bridge package, installed from here: what Basecamp has installed (package_manager,
-    // read only; null until read for sure), whether the bridge module answered, whether the copy
-    // shipped inside Names checked out ("ok" | "bad" | "" unchecked), and the install on its way.
-    property var installedList: null
+    // The LEZ Bridge setup state: whether the bridge module answered and any apps.install
+    // handoff under way ({phase: "asking"|"opened"|"note"|"reopen"|"unload"|"failed", line, update}).
     property var claimBridgeAnswers: null
-    property string bridgeBundle: ""
-    property var bridgeInstall: null       // {phase: "asking"|"installing"|"slow"|"starting"|"failed"|"updated", line}
-    readonly property string bridgeSetupNow: Logic.bridgeSetup({ list: installedList, answers: claimBridgeAnswers, checkWith: claimCheckWith, features: bridgeConfig !== null ? bridgeFeatures : null })
+    property var bridgeInstall: null
     readonly property var bridgeLabels: Logic.BRIDGE_LABELS
     readonly property string claimAccount: claimCheck !== null && claimCheck.ok && claimCheck.deposit ? String(claimCheck.deposit.account || "") : ""
     // The account this app's own bridge screen is for: the claim file's, or the private claim's.
@@ -1505,7 +1500,7 @@ Item {
     property string bridgePending: ""
     property bool bridgeNoteRead: false
     // The one bridge setup state the claim screen, Receive and the card all show (Logic.bridgeSetupState).
-    readonly property var bridgeSetup: Logic.bridgeSetupState({ list: installedList, bundle: bridgeBundle, answers: bridgeAnswers,
+    readonly property var bridgeSetup: Logic.bridgeSetupState({ answers: bridgeAnswers,
         stuck: bridgeFails >= 2, stale: bridgeStale, notLoaded: bridgeNotLoaded, features: bridgeFeatures, config: bridgeConfig, install: bridgeInstall,
         done: bridgeDone !== "" && walletView === bridgeDoneView ? bridgeDone : "" })
     onWalletViewChanged: {
@@ -1634,7 +1629,8 @@ Item {
     /// on its way if there is one (Logic.receiveInProgress), else the choice of a new code.
     function openEthReceive(focusId) {
         walletView = "ethreceive"
-        loadInstalled(checkBundle)
+        if (bridgeInstall !== null && (bridgeInstall.phase === "failed" || bridgeInstall.phase === "updated" || bridgeInstall.phase === "note"))
+            bridgeInstall = null
         receiveDenom = -1
         receiveError = ""
         receiveNeeds = null
@@ -2342,7 +2338,8 @@ Item {
         // Opened from the card's button: one account to send from is chosen for the person.
         if (sbFocus === "" && sbAsset === null && sbSources.length === 1)
             sbPick(sbSources[0])
-        loadInstalled(checkBundle)
+        if (bridgeInstall !== null && (bridgeInstall.phase === "failed" || bridgeInstall.phase === "updated" || bridgeInstall.phase === "note"))
+            bridgeInstall = null
         receiveHold = true
         bridgeCall("config", [], function(value) {
             bridgeAnswered(value)
@@ -2999,14 +2996,8 @@ Item {
         claimMissing = false
         claimBridgeAnswers = null
         // What an earlier install said is over; one still on its way keeps its line.
-        if (bridgeInstall !== null && (bridgeInstall.phase === "failed" || bridgeInstall.phase === "updated"))
+        if (bridgeInstall !== null && (bridgeInstall.phase === "failed" || bridgeInstall.phase === "updated" || bridgeInstall.phase === "note"))
             bridgeInstall = null
-        loadInstalled(function() {
-            // Not installed: said at once, not after the module call gives up.
-            if (Logic.bridgeSetup({ list: installedList }) === "absent")
-                claimMissing = true
-            checkBundle()
-        })
         bridgeCall("config", [], function(value) {
             claimBridgeAnswers = true
             bridgeAnswered(value)
@@ -3031,64 +3022,8 @@ Item {
         }, 10000, false)
     }
 
-    /// What Basecamp has installed, from its package manager (read only). `done` runs after.
-    function loadInstalled(done) {
-        if (!(bridgeReady && logos.callModuleAsync)) {
-            if (done) done()
-            return
-        }
-        logos.callModuleAsync("package_manager", "getInstalledPackages", [], function(reply) {
-            installedList = Logic.installedPackages(reply)
-            if (installedList === null)
-                console.log("names_ui: the installed packages couldn't be read:", String(reply).slice(0, 200))
-            if (done) done()
-        }, 15000)
-    }
-
-    /// Checks the LEZ Bridge files shipped inside Names against the hashes built into this app,
-    /// before anything offers to install them (the names module reads the files).
-    property int bundleTries: 0          // checks of the shipped bridge the names module didn't answer
-    property bool bundleChecking: false
-    function checkBundle() {
-        if (bridgeBundle !== "" || installedList === null || bundleChecking)
-            return
-        if (moduleFeatures.indexOf("file_sha256") < 0) {
-            bridgeBundle = "bad"
-            return
-        }
-        // A check the module didn't answer (busy reading the wallet as Names opens) is no verdict:
-        // the bundle stays unchecked and is asked again, up to 6 times, 10 s apart.
-        var left = Logic.BUNDLED_BRIDGE.length, good = true, unanswered = false
-        bundleChecking = true
-        Logic.BUNDLED_BRIDGE.forEach(function(b) {
-            var path = Logic.bundledPath(installedList, b.file)
-            var settle = function(ok) {
-                good = good && ok
-                if (--left > 0)
-                    return
-                bundleChecking = false
-                if (unanswered && bundleTries < 6) {
-                    bundleTries = bundleTries + 1
-                    againAfter(10000, checkBundle)
-                    return
-                }
-                bridgeBundle = good && !unanswered ? "ok" : "bad"
-            }
-            if (path === "")
-                return settle(false)
-            askLater("file_sha256", [path], function(sha) { settle(sha === b.sha256) }, function(message) {
-                console.log("names_ui: the shipped", b.file, "can't be checked:", message)
-                if (message === moduleNoAnswer || message === moduleBusy)
-                    unanswered = true
-                settle(false)
-            }, 30000)
-        })
-    }
-
-    /// Installs the LEZ Bridge shipped inside Names: Basecamp's own install question first (it
-    /// names Names as the app asking, and says the package isn't signed); only on its OK, the
-    /// module, then the app; then starts it. `update`: over an older build of the same version,
-    /// which "only if newer" would skip.
+    /// Hands off installing or updating the LEZ Bridge to Basecamp's App Manager via the
+    /// `apps.install` app-to-app intent (Basecamp 0.4.1 restricts package modules).
     function updateBridge(then) {
         bridgeUpdateThen = then || ""
         installBridge(true)
@@ -3098,76 +3033,37 @@ Item {
         installBridge(false)
     }
     function installBridge(update) {
-        if (bridgeInstall !== null && bridgeInstall.phase !== "failed" && bridgeInstall.phase !== "updated")
+        if (bridgeInstall !== null && bridgeInstall.phase === "asking")
             return
-        // The files are the shipped ones already: nothing to install again, only the restart.
-        if (update && installedList !== null && Logic.installedEntry(installedList, "lez_bridge") !== null && !Logic.bridgeDiffers(installedList)) {
-            bridgeInstall = { phase: "unload" }
-            bridgePending = "update"
-            noteBridge("update:" + bridgeUpdateThen)
+        if (!(bridgeReady && logos.request)) {
+            bridgeInstall = { phase: "note", update: !!update, line: "Open App Manager in Basecamp to install LEZ Bridge." }
             return
         }
-        if (bridgeBundle !== "ok" || installedList === null || !logos.request)
-            return
-        bridgeInstall = { phase: "asking", update: !!update, line: "Basecamp asks you to confirm the install…" }
-        logos.request("basecamp.packages.confirm_install", { name: "lez_bridge", version: "0.1.0", repositoryUrl: "" }, function(res) {
+        bridgeInstall = { phase: "asking", update: !!update, line: "Opening App Manager…" }
+        logos.request("apps.install", { name: "lez_bridge" }, function(res) {
             var answer = Logic.intentAnswer(res)
+            if (answer === "ok") {
+                bridgeInstall = { phase: "opened", update: !!update, line: update
+                    ? "Opened App Manager for LEZ Bridge. Update it there, then unload the old one in Settings → Module Inspector and reopen Names."
+                    : "Opened App Manager for LEZ Bridge. Install it there, then close the Names tab and open Names again." }
+                bridgePending = update ? "update" : "install"
+                noteBridge(bridgePending + ":" + bridgeUpdateThen)
+                return
+            }
             if (answer === "cancelled") {
-                bridgeInstall = null
+                bridgeInstall = { phase: "note", update: !!update, line: "Install cancelled." }
                 return
             }
-            if (answer !== "ok") {
-                console.log("names_ui: confirm_install:", JSON.stringify(res))
-                var file = Logic.bundledPath(installedList, Logic.BUNDLED_BRIDGE[0].file)
-                bridgeInstall = { phase: "failed", line: (answer === "not_declared"
-                    ? "Basecamp hasn't learnt yet that Names may ask this (it does at its next start), so nothing was installed."
-                    : "Basecamp didn't ask to confirm, so nothing was installed.")
-                    + " Or install it yourself: Package Manager (the cube icon) → Install Local Package, the file " + file + "." }
+            console.log("names_ui: apps.install lez_bridge:", JSON.stringify(res))
+            if (answer === "not_declared") {
+                bridgeInstall = { phase: "note", update: !!update, line: "Basecamp hasn't read Names' apps.install permission yet (it does at its next start). Open App Manager in Basecamp to install LEZ Bridge." }
                 return
             }
-            installBridgePart(0, !!update)
-        })
-    }
-    function installBridgePart(i, update) {
-        var b = Logic.BUNDLED_BRIDGE[i]
-        var path = Logic.bundledPath(installedList, b.file)
-        bridgeInstall = { phase: "installing", update: update, line: "Installing the " + b.label + "…" }
-        logos.callModuleAsync("package_manager", "installPlugin", [path, !update, "file://" + path], function(reply) {
-            var r = Logic.installReply(reply)
-            if (r.timeout) {
-                // Not a failure: Basecamp may still be installing. Look at what is installed.
-                bridgeInstall = { phase: "slow", update: update, line: "Still installing the " + b.label + "…" }
-                againAfter(10000, function() { afterBridgeInstall(update, 0) })
+            if (answer === "unavailable") {
+                bridgeInstall = { phase: "note", update: !!update, line: "App Manager isn't available here. Open App Manager or Package Manager in Basecamp to install LEZ Bridge." }
                 return
             }
-            if (!r.ok) {
-                bridgeInstall = { phase: "failed", line: "The " + b.label + " didn't install: " + sentence(r.error || "Basecamp didn't say why") }
-                return
-            }
-            if (i + 1 < Logic.BUNDLED_BRIDGE.length)
-                installBridgePart(i + 1, update)
-            else
-                afterBridgeInstall(update, 0)
-        }, 300000)
-    }
-    /// After the install: both packages listed (Basecamp rescans by itself), then the module starts.
-    function afterBridgeInstall(update, tries) {
-        loadInstalled(function() {
-            var both = installedList !== null && Logic.BUNDLED_BRIDGE.every(function(b) { return Logic.installedEntry(installedList, b.name) !== null })
-            var fresh = both && !Logic.bridgeDiffers(installedList)
-            if (!(update ? fresh : both)) {
-                if (tries < 30) {
-                    againAfter(10000, function() { afterBridgeInstall(update, tries + 1) })
-                    return
-                }
-                bridgeInstall = { phase: "failed", line: "The install didn't finish. Look in Package Manager (the cube icon), then come back here." }
-                return
-            }
-            // The running LEZ Bridge keeps its old code until Basecamp unloads it (Module Inspector);
-            // a new one starts when Names opens (it is Names' optional dependency).
-            bridgeInstall = update ? { phase: "unload" } : { phase: "reopen" }
-            bridgePending = update ? "update" : "install"
-            noteBridge(bridgePending + ":" + bridgeUpdateThen)
+            bridgeInstall = { phase: "note", update: !!update, line: "Couldn't open App Manager for LEZ Bridge. Open App Manager or Package Manager in Basecamp to install it." }
         })
     }
 
@@ -3197,7 +3093,6 @@ Item {
         bridgePending = ""
         bridgeInstall = null
         noteBridge("")
-        loadInstalled(function() {})
         if (then === "receive")
             openEthReceive()
         else if (then === "sendback")
@@ -3254,7 +3149,6 @@ Item {
             bridgePending = parts[0] === "update" ? "update" : "install"
             bridgeUpdateThen = parts[1] || ""
             noteBridge(note)
-            loadInstalled(checkBundle)
             bridgeCall("config", [], function(value) {
                 bridgeAnswered(value)
                 if (!Logic.bridgeBehind(bridgeConfig))
@@ -5434,10 +5328,7 @@ Item {
             // wallet-installed bin/names-lez04 automatically (never touches a custom path).
             if (net === "0.4" && value && !toolAutoTried && installJob === null) {
                 toolAutoTried = true
-                if (installedList === null)
-                    loadInstalled(function() { installBundledTool(true) })
-                else
-                    installBundledTool(true)
+                installBundledTool(true)
             }
             if (value && value.busy && value.busy.kind === "shield" && shieldJob === null)
                 shieldJob = { id: value.busy.id, started: value.busy.started || Date.now() }
@@ -5450,13 +5341,8 @@ Item {
         })
     }
 
-    /// A file shipped in this app's qml/bundled folder: where the package manager says the app
-    /// is, else beside this page (0.19.5: a Basecamp whose list gave no install folder never put
-    /// the tool in place, and Install said the package had none).
+    /// A file shipped in this app's qml/bundled folder, resolved beside this page.
     function bundledFile(file) {
-        var path = Logic.bundledPath(installedList, file)
-        if (path !== "")
-            return path
         var url = String(Qt.resolvedUrl("bundled/" + file))
         return url.indexOf("file:///") === 0 ? decodeURIComponent(url.substring(7)) : ""
     }
@@ -9304,18 +9190,17 @@ Item {
     property bool vestNamesWaiting: false  // a 4 s retry timer for creator names is scheduled
     property string vestNamesKey: ""       // sorted unresolved creator IDs for vestNameTries
     property string vestOpenLine: ""
+    property bool vestInstalling: false
+    property string vestInstallLine: ""
     property real vestReadAt: 0            // ms
     readonly property bool vestOnView: section === "vesting" && namesNet === "0.4" && Qt.application.state === Qt.ApplicationActive
     readonly property var vestAccounts: Vesting.accountIds(Logic.publicAccounts(cliBalance, cliAccounts))
     readonly property string vestAccountsKey: vestAccounts.join(",")
-    // Basecamp's installed list says (null: not read yet).
-    readonly property var vestInstalled: installedList === null ? null : Logic.installedEntry(installedList, "vesting") !== null
-    readonly property var vestUiInstalled: installedList === null ? null : Logic.installedEntry(installedList, "vesting_ui") !== null
-    readonly property bool vestReads: configKnown && namesNet === "0.4" && vestAccounts.length > 0 && vestInstalled !== false
+    readonly property bool vestReads: configKnown && namesNet === "0.4" && vestAccounts.length > 0
     readonly property var vestSchedules: vestAnswer !== null && Array.isArray(vestAnswer.schedules) ? vestAnswer.schedules : []
     readonly property var vestGroups: Vesting.groups(vestSchedules)
     readonly property int vestCount: vestReads ? Vesting.badgeCount(vestSchedules, vestSeen) : 0
-    readonly property string vestState: Vesting.pageState({ net: namesNet, installed: vestInstalled, kind: vestKind, answered: vestAnswer !== null, accounts: vestAccounts.length, accountsKnown: cliAccounts !== null || (cliBalance !== undefined && cliBalance !== null), count: vestSchedules.length })
+    readonly property string vestState: Vesting.pageState({ net: namesNet, installed: null, kind: vestKind, answered: vestAnswer !== null, accounts: vestAccounts.length, accountsKnown: cliAccounts !== null || (cliBalance !== undefined && cliBalance !== null), count: vestSchedules.length })
     readonly property string vestScanNow: Vesting.scanLine(vestAnswer)
     onVestReadsChanged: if (vestReads) vestRead()
     onVestAccountsKeyChanged: {
@@ -9495,9 +9380,10 @@ Item {
         vestScanHold = false
         vestScanProblem = ""
         vestScanKind = ""
+        vestInstallLine = ""
         vestNameTries = 0
         go("vesting")
-        loadInstalled(function() { root.vestRead() })
+        vestRead()
     }
     /// "Try again" after a refusal or no answer: the list read now.
     function vestTryAgain() {
@@ -9505,7 +9391,30 @@ Item {
         vestError = ""
         vestScanProblem = ""
         vestScanKind = ""
-        loadInstalled(function() { root.vestRead() })
+        vestRead()
+    }
+    /// Hands off installing or updating Vest to App Manager via `apps.install`.
+    function vestInstallApp() {
+        if (vestInstalling)
+            return
+        if (!(bridgeReady && logos.request)) {
+            vestInstallLine = "Open App Manager in Basecamp to install Vest."
+            return
+        }
+        vestInstalling = true
+        vestInstallLine = ""
+        logos.request("apps.install", { name: "vesting_ui" }, function(res) {
+            vestInstalling = false
+            var answer = Logic.intentAnswer(res)
+            if (answer === "ok")
+                vestInstallLine = "Opened App Manager for Vest. Install or update it there, then open Vest once."
+            else if (answer === "cancelled")
+                vestInstallLine = "Install cancelled."
+            else if (answer === "not_declared")
+                vestInstallLine = "Basecamp hasn't read Names' apps.install permission yet (it does at its next start). Open App Manager in Basecamp to install Vest."
+            else
+                vestInstallLine = "Open App Manager in Basecamp to install Vest."
+        })
     }
     /// Opens Vest (basecamp.apps.launch, as Names opens other apps), where claims are made.
     function vestOpenApp() {
@@ -9570,10 +9479,8 @@ Item {
             Action {
                 Layout.topMargin: 4
                 label: "Open in Vest"
-                enabledNow: root.vestUiInstalled !== false
                 onPressed: root.vestOpenApp()
             }
-            WhyLine { text: root.vestUiInstalled === false ? "Install the Vest app from the app catalog to open it." : "" }
         }
     }
     // ── end Vesting
@@ -9734,11 +9641,6 @@ Item {
     function loadAppRequests(done) {
         askLater("pending_requests", [], function(value) {
             appRequests = Array.isArray(value) ? value : []
-            // The apps' names as Basecamp shows them (appShown) come from the installed packages.
-            if (appRequests.length > 0 && installedList === null && !installedAskedForLabels) {
-                installedAskedForLabels = true
-                loadInstalled()
-            }
             // A burn's sheet reads which addresses are this wallet's own (kept by the module).
             if (appRequests.some(function(r) { return Logic.isDecodedBurn(r) }))
                 loadExitRecipients()
@@ -9885,12 +9787,10 @@ Item {
     // person stays here, where its sheet is. The short wait lets the answer show before the
     // switch, and a request that shows up during it keeps the person here too.
     property string returnTo: ""
-    property bool installedAskedForLabels: false  // the installed list was read once for app names
 
-    /// The name to show for the app with module name `app`: its display name in Basecamp (the
-    /// installed packages' metadata, read locally), else the module name (Logic.appLabel).
+    /// The name to show for the app with module name `app` (Logic.appLabel).
     function appShown(app) {
-        return Logic.appLabel(installedList, app)
+        return Logic.appLabel(app)
     }
     /// Who asked, for the line that says so: “Vest” (vesting_ui), or “app” when they're the same.
     function appWho(app) {
@@ -9921,15 +9821,13 @@ Item {
             console.log("names_ui: staying here: " + (others < 0 ? "the requests couldn't be read" : others + " more waiting"))
             return
         }
-        loadInstalled(function() {
-            var app = Logic.returnApp(installedList, request, others)
-            if (app === "") {
-                console.log("names_ui: staying here: " + request.app + " isn't an installed app to go back to")
-                return
-            }
-            returnTo = app
-            returnTimer.restart()
-        })
+        var app = Logic.returnApp(request, others)
+        if (app === "") {
+            console.log("names_ui: staying here: " + request.app + " isn't an app to go back to")
+            return
+        }
+        returnTo = app
+        returnTimer.restart()
     }
 
     function answerAppRequest(approve) {
@@ -11583,6 +11481,7 @@ Item {
         Action {
             visible: setupBox.setup.button !== ""
             label: setupBox.setup.button
+            enabledNow: setupBox.setup.action !== "" && setupBox.setup.state !== "busy"
             strong: setupBox.primary && setupBox.setup.action !== "settings" && !root.bridgeSetupOptional
             onPressed: root.bridgeSetupAction(setupBox.setup.action, setupBox.then)
         }
@@ -13462,14 +13361,22 @@ Item {
                     model: root.vestState === "list" && root.vestFinishedOpen ? root.vestGroups.finished : []
                     VestRow { required property var modelData; schedule: modelData }
                 }
-                Action {
-                    visible: root.vestState === "idle" || root.vestState === "older" || root.vestState === "empty"
+                RowLayout {
+                    visible: root.vestState === "missing" || root.vestState === "idle" || root.vestState === "older" || root.vestState === "empty"
                     Layout.topMargin: 6
-                    label: "Open Vest"
-                    enabledNow: root.vestUiInstalled !== false
-                    onPressed: root.vestOpenApp()
+                    spacing: 10
+                    Action {
+                        visible: root.vestState === "missing" || root.vestState === "older"
+                        label: root.vestInstalling ? "Working…" : (root.vestState === "older" ? "Update Vest" : "Install Vest")
+                        enabledNow: !root.vestInstalling
+                        onPressed: root.vestInstallApp()
+                    }
+                    Action {
+                        label: "Open Vest"
+                        onPressed: root.vestOpenApp()
+                    }
                 }
-                WhyLine { visible: (root.vestState === "idle" || root.vestState === "older" || root.vestState === "empty") && root.vestUiInstalled === false; text: "Install the Vest app from the app catalog to open it." }
+                StatusLine { visible: root.vestInstallLine !== ""; kind: ""; text: root.vestInstallLine }
                 StatusLine { visible: root.vestOpenLine !== ""; kind: root.vestOpenLine === "Opening Vest…" ? "working" : "problem"; text: root.vestOpenLine }
             }
         }
@@ -15940,7 +15847,7 @@ Item {
                     RowLayout {
                         visible: root.claimStageNow === "missing" && root.bridgeSetup.state === ""
                         spacing: 12
-                        StatusLine { Layout.fillWidth: false; kind: root.installedList === null || root.bridgeBundle === "" ? "working" : "waiting"; text: root.installedList === null || root.bridgeBundle === "" ? "Looking for the LEZ Bridge…" : "The LEZ Bridge doesn't answer yet." }
+                        StatusLine { Layout.fillWidth: false; kind: root.bridgeAnswers === null ? "working" : "waiting"; text: root.bridgeAnswers === null ? "Looking for the LEZ Bridge…" : "The LEZ Bridge doesn't answer yet." }
                         Link { text: "Look again"; color: root.dim; font.pixelSize: root.px(15); onPressed: root.openClaim() }
                     }
 
@@ -16231,7 +16138,7 @@ Item {
                     RowLayout {
                         visible: root.receiveMissing && root.bridgeSetup.state === ""
                         spacing: 12
-                        StatusLine { Layout.fillWidth: false; kind: root.installedList === null || root.bridgeBundle === "" ? "working" : "waiting"; text: root.installedList === null || root.bridgeBundle === "" ? "Looking for the LEZ Bridge…" : "The LEZ Bridge doesn't answer yet." }
+                        StatusLine { Layout.fillWidth: false; kind: root.bridgeAnswers === null ? "working" : "waiting"; text: root.bridgeAnswers === null ? "Looking for the LEZ Bridge…" : "The LEZ Bridge doesn't answer yet." }
                         Link { text: "Look again"; color: root.dim; font.pixelSize: root.px(15); onPressed: root.openEthReceive(root.receiveFocus === "" ? undefined : root.receiveFocus) }
                     }
                     // A receive opened again (or on its way when Receive opened): said first.

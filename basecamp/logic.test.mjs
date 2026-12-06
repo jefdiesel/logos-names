@@ -295,11 +295,9 @@ check("publisher checking", publisherLine({ status: "checking" }), { text: "Chec
     [false, false, true, false, true, false]);
 }
 {
-  // The app's display name from the installed packages, else its module name.
-  const list = [{ name: "names_ui", type: "ui_qml" }, { name: "vesting_ui", type: "ui_qml", displayName: "Vest" }, { name: "old_ui", display_name: "Old" },
-    { name: "rtl_ui", displayName: "Wal\u202Elet\n" }, { name: "long_ui", displayName: "x".repeat(60) }, { name: "blank_ui", displayName: "  " }];
-  check("appLabel", [appLabel(list, "vesting_ui"), appLabel(list, "old_ui"), appLabel(list, "rtl_ui"), appLabel(list, "long_ui").length, appLabel(list, "blank_ui"), appLabel(list, "chat_ui"), appLabel(null, "vesting_ui"), appLabel(list, "")],
-    ["Vest", "Old", "Wallet", 40, "blank_ui", "chat_ui", "vesting_ui", ""]);
+  // The app's module name, cleaned and cut to 40 characters.
+  check("appLabel", [appLabel("vesting_ui"), appLabel("Wal\u202Elet\n"), appLabel("x".repeat(60)).length, appLabel("  "), appLabel(""), appLabel(null)],
+    ["vesting_ui", "Wallet", 40, "", "", ""]);
   // F2: back to the app only after a fresh read shows nothing else waiting.
   check("othersWaiting", [othersWaiting([], "a"), othersWaiting([{ id: "a" }], "a"), othersWaiting([{ id: "a" }, { id: "b" }], "a"), othersWaiting(null, "a")], [0, 0, 1, -1]);
 }
@@ -763,44 +761,10 @@ import { inscribeTitle, inscribeChoice, inscribeFirstChoice, inscribeFee, inscri
 }
 
 {
-  // The LEZ Bridge, installed from inside Names.
-  const { BUNDLED_BRIDGE, installedPackages, installedEntry, bundledPath, bridgeSetup, bridgeDiffers, installReply, intentAnswer, publisherWaitLine } = await import("./qml/logic.mjs");
-  const me = { name: "names_ui", version: "0.17.0", installDir: "/Users/you/Library/Application Support/Logos/LogosBasecamp/plugins/names_ui" };
-  const oldMod = { name: "lez_bridge", version: "0.1.0", hashes: { root: "a2c6c3117443a92f2a5b2a1a2267175f4f82ed209a3dae8e554461bd09df0d18" } };
-  const oldUi = { name: "lez_bridge_app_unused", version: "0.1.0" };
-  const newMod = { name: "lez_bridge", version: "0.1.0", hashes: { root: BUNDLED_BRIDGE[0].root } };
-  const newUi = { name: "lez_bridge_app_unused", version: "0.1.0" };
-  const list = [{ name: "package_manager" }, me];
-  check("installedPackages: the list, as text, twice, in {success, value}",
-    [installedPackages(list), installedPackages(JSON.stringify(list)), installedPackages(JSON.stringify(JSON.stringify(list))), installedPackages({ success: true, value: list })].map((l) => l && l.length),
-    [2, 2, 2, 2]);
-  check("installedPackages: anything not surely the list is null (never an install from it)",
-    [installedPackages([]), installedPackages([{ name: "chat_ui" }]), installedPackages(""), installedPackages("x"), installedPackages(null), installedPackages({ error: "timeout" })],
-    [null, null, null, null, null, null]);
-  check("bundledPath beside the app's view", bundledPath(list, "lez_bridge.lgx"), me.installDir + "/qml/bundled/lez_bridge.lgx");
-  check("bundledPath unknown folder", [bundledPath([{ name: "names_ui" }], "x.lgx"), bundledPath([{ name: "names_ui", installDir: "rel/dir" }], "x.lgx")], ["", ""]);
-  check("bridgeSetup: list unread → unknown (manual line), unless the module answers",
-    [bridgeSetup({ list: null }), bridgeSetup({ list: null, answers: false }), bridgeSetup({ list: null, answers: true })], ["unknown", "unknown", "ready"]);
-  check("bridgeSetup: the module missing → absent (the bridge app doesn't count)", [bridgeSetup({ list }), bridgeSetup({ list: list.concat([newMod]) }), bridgeSetup({ list: list.concat([newUi]), answers: true })], ["absent", "unknown", "absent"]);
-  check("bridgeSetup: installed, not answering → idle; not asked yet → unknown",
-    [bridgeSetup({ list: list.concat([newMod, newUi]), answers: false }), bridgeSetup({ list: list.concat([newMod, newUi]) })], ["idle", "unknown"]);
-  check("bridgeSetup: running", bridgeSetup({ list: list.concat([newMod, newUi]), answers: true, checkWith: true }), "ready");
-  check("bridgeSetup: older only when it can't receive AND is another build",
-    [bridgeSetup({ list: list.concat([oldMod, oldUi]), answers: true, features: [] }),
-     bridgeSetup({ list: list.concat([oldMod, oldUi]), answers: true, features: ["receive", "receives"] }),
-     bridgeSetup({ list: list.concat([newMod, newUi]), answers: true, features: [] }),
-     bridgeSetup({ list: list.concat([oldMod, oldUi]), answers: true, checkWith: false })],
-    ["older", "ready", "ready", "older"]);
-  check("bridgeSetup: the module alone is enough (no bridge app)", bridgeSetup({ list: list.concat([newMod]), answers: true, features: ["receives"] }), "ready");
+  // Intent answers, stale tokens, claim stage and publisher countdown (no package_manager).
+  const { intentAnswer, publisherWaitLine } = await import("./qml/logic.mjs");
   check("stale token: its own kind", [replyKind("ModuleProxy: rejecting unauthorized call - auth token not recognized").kind, bridgeReply("auth token not recognized").kind], ["stale", "stale"]);
-  check("bridgeDiffers", [bridgeDiffers(list.concat([oldMod, newUi])), bridgeDiffers(list.concat([newMod, newUi])), bridgeDiffers(list)], [true, false, false]);
-  check("installReply: success has a path and no error",
-    installReply(JSON.stringify({ name: "lez_bridge", path: "/x/modules/lez_bridge", isCoreModule: true, signatureStatus: "unsigned" })),
-    { ok: true, timeout: false, path: "/x/modules/lez_bridge", error: "" });
-  check("installReply: an error", installReply({ name: "lez_bridge", path: "", error: "Only LGX packages are supported" }).ok, false);
-  check("installReply: no reply is a timeout, not a failure", [installReply(undefined).timeout, installReply("").timeout, installReply({ error: "Timed out waiting" }).timeout], [true, true, true]);
-  check("installReply: in {success, value}", installReply({ success: true, value: { path: "/p" } }).ok, true);
-  check("intentAnswer", [intentAnswer({ ok: true }), intentAnswer({ ok: false, error: "cancelled" }), intentAnswer({ ok: false, error: "not_declared" }), intentAnswer(null)], ["ok", "cancelled", "not_declared", "other"]);
+  check("intentAnswer", [intentAnswer({ ok: true }), intentAnswer({ ok: false, error: "cancelled" }), intentAnswer({ ok: false, error: "not_declared" }), intentAnswer({ ok: false, error: "unavailable" }), intentAnswer({ ok: false, error: "timeout" }), intentAnswer(null)], ["ok", "cancelled", "not_declared", "unavailable", "other", "other"]);
   check("claimStage: looking until the bridge module is heard from", [claimStage({ looking: true }), claimStage({ looking: true, missing: true }), claimStage({ looking: true, check: { ok: true } })], ["looking", "missing", "ready"]);
   check("publisherWaitLine counts down",
     [publisherWaitLine(1000, 1000, 15000), publisherWaitLine(1000, 9500, 15000), publisherWaitLine(1000, 16500, 15000)],
@@ -904,32 +868,24 @@ import { inscribeTitle, inscribeChoice, inscribeFirstChoice, inscribeFee, inscri
   // One state machine for every entry point: the claim screen, Receive and the LEZ 0.4 card call
   // bridgeSetupState with the same facts, so each shows the same line and button.
   const { bridgeSetupState, BUNDLED_BRIDGE } = await import("./qml/logic.mjs");
-  const me = { name: "names_ui", installDir: "/x/plugins/names_ui" };
-  const oldMod = { name: "lez_bridge", hashes: { root: "a2c6c311" } };
-  const newMod = { name: "lez_bridge", hashes: { root: BUNDLED_BRIDGE[0].root } };
   const FEAT = ["receive", "public_receive", "receive_status", "receives"];
   const NEW = { features: FEAT, scaffold: "lez-bridge-scaffold-try-lock=3", build: { commit: BUNDLED_BRIDGE[0].build } };
   const RECEIVES_NO_FIX = { features: FEAT, scaffold: "lez-bridge-scaffold-try-lock=3" };
   const cases = [
-    ["not installed", { list: [me], bundle: "ok" }, "install", "Install"],
-    ["not installed, bundle bad", { list: [me], bundle: "bad" }, "manual", ""],
-    ["installing", { list: [me], bundle: "ok", install: { phase: "installing", line: "Installing the LEZ Bridge module…" } }, "busy", ""],
-    ["installed while Names open", { list: [me, newMod], bundle: "ok", install: { phase: "reopen" } }, "reopen", ""],
-    ["installed, not running", { list: [me, newMod], bundle: "ok", answers: false }, "reopen", ""],
-    ["installed, stuck", { list: [me, newMod], bundle: "ok", answers: false, stuck: true }, "stuck", "Open Settings"],
-    ["older installed, stuck (frozen)", { list: [me, oldMod], bundle: "ok", answers: false, stuck: true }, "update", "Update"],
-    ["older running", { list: [me, oldMod], bundle: "ok", answers: true, features: [] }, "update", "Update"],
-    ["update installed, last step", { list: [me, newMod], bundle: "ok", answers: true, features: [], install: { phase: "unload" } }, "unload", "Open Settings"],
-    ["new files, old module running", { list: [me, newMod], bundle: "ok", answers: true, features: [] }, "unload", "Open Settings"],
-    ["ready", { list: [me, newMod], bundle: "ok", answers: true, features: FEAT, config: NEW }, "", ""],
-    ["older that receives, no freeze fix", { list: [me, oldMod], bundle: "ok", answers: true, features: FEAT, config: RECEIVES_NO_FIX }, "update", "Update"],
-    ["new files, pre-fix module running", { list: [me, newMod], bundle: "ok", answers: true, features: FEAT, config: RECEIVES_NO_FIX }, "unload", "Open Settings"],
-    ["another build (build.commit differs)", { list: [me, oldMod], bundle: "ok", answers: true, features: FEAT, config: { features: FEAT, build: { commit: "1234567" } } }, "update", "Update"],
-    ["the shipped build running, other files listed", { list: [me, oldMod], bundle: "ok", answers: true, features: FEAT, config: NEW }, "", ""],
-    ["installed, not loaded in this tab", { list: [me, newMod], bundle: "ok", answers: false, notLoaded: true }, "reopen", ""],
-    ["stale token", { list: [me, newMod], bundle: "ok", answers: false, stale: true, stuck: true }, "stale", ""],
-    ["just updated, after reopen", { list: [me, newMod], bundle: "ok", answers: true, features: FEAT, config: NEW, done: "LEZ Bridge updated." }, "done", ""],
-    ["unread list", { list: null, bundle: "ok" }, "", ""],
+    ["not asked yet", { answers: null }, "", ""],
+    ["not running or not installed", { answers: false }, "install", "Install"],
+    ["not loaded in this tab", { answers: false, notLoaded: true }, "install", "Install"],
+    ["opening App Manager", { answers: false, install: { phase: "asking", line: "Opening App Manager…" } }, "busy", "Working…"],
+    ["opened App Manager", { answers: false, install: { phase: "opened", line: "Opened App Manager for LEZ Bridge." } }, "reopen", ""],
+    ["install cancelled or unavailable (plain note, not red)", { answers: false, install: { phase: "note", line: "Install cancelled." } }, "manual", "Install"],
+    ["update note keeps Update button", { answers: true, install: { phase: "note", update: true, line: "Install cancelled." } }, "manual", "Update"],
+    ["stuck", { answers: false, stuck: true }, "stuck", "Open Settings"],
+    ["stale token", { answers: false, stale: true, stuck: true }, "stale", ""],
+    ["older running (no receives)", { answers: true, features: [] }, "update", "Update"],
+    ["older that receives, no freeze fix", { answers: true, features: FEAT, config: RECEIVES_NO_FIX }, "update", "Update"],
+    ["another build (build.commit differs)", { answers: true, features: FEAT, config: { features: FEAT, build: { commit: "1234567" } } }, "update", "Update"],
+    ["ready", { answers: true, features: FEAT, config: NEW }, "", ""],
+    ["just updated, after reopen", { answers: true, features: FEAT, config: NEW, done: "LEZ Bridge updated." }, "done", ""],
   ];
   for (const entry of ["claim", "receive", "card"]) {
     for (const [label, facts, state, button] of cases) {
@@ -1642,7 +1598,10 @@ import { inscribeTitle, inscribeChoice, inscribeFirstChoice, inscribeFee, inscri
     L.bridgeSetupState({ list: [me, newMod], bundle: "ok", answers: false, stuck: true }).line,
     L.bridgeSetupState({ list: [me, newMod], bundle: "ok", answers: true, features: [] }).line,
   ];
-  check("unload step: Basecamp's button is Unload", lines.map((line) => [/LEZ Bridge → Unload\. /.test(line), /Unload All/.test(line)]), [[true, false], [true, false], [true, false]]);
+  // Basecamp 0.4.1: Names can no longer read the installed packages (package_manager is closed to apps), so it cannot
+  // tell that a newer bridge is already installed; the third case now points at App Manager instead of Unload.
+  check("unload step: Basecamp's button is Unload", lines.map((line) => [/LEZ Bridge → Unload\. /.test(line), /Unload All/.test(line)]), [[true, false], [true, false], [false, false]]);
+  check("0.4.1: a bridge update points at App Manager", /App Manager/.test(lines[2]), true);
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   check("unload: no 'Unload All' anywhere the app shows", /Unload All/.test(qml), false);
 }
@@ -2190,13 +2149,11 @@ check("nameNftOf: a v8 resolve answer's nft, in the card's shape", [
 {
   // Back to the app that asked, once its request is answered (basecamp.apps.launch).
   const { returnApp } = await import("./qml/logic.mjs");
-  const list = [{ name: "names_ui", type: "ui_qml" }, { name: "vesting_ui", type: "ui_qml" }, { name: "vesting", type: "core" }, { name: "lez_bridge", type: "core" }];
-  check("returnApp: an installed Basecamp app that asked", returnApp(list, { app: "vesting_ui" }, 0), "vesting_ui");
-  check("returnApp: stays when another request waits, or when that is not known", [returnApp(list, { app: "vesting_ui" }, 1), returnApp(list, { app: "vesting_ui" }, -1)], ["", ""]);
-  check("returnApp: a module, this app, the host, nobody, a name not installed: nowhere",
-    [returnApp(list, { app: "vesting" }, 0), returnApp(list, { app: "lez_bridge" }, 0), returnApp(list, { app: "names_ui" }, 0), returnApp(list, { app: "host" }, 0), returnApp(list, { app: "" }, 0), returnApp(list, { app: "chat_ui" }, 0)],
-    ["", "", "", "", "", ""]);
-  check("returnApp: the installed list unread, or no request: nowhere", [returnApp(null, { app: "vesting_ui" }, 0), returnApp(list, null, 0)], ["", ""]);
+  check("returnApp: a Basecamp app that asked", returnApp({ app: "vesting_ui" }, 0), "vesting_ui");
+  check("returnApp: stays when another request waits, or when that is not known", [returnApp({ app: "vesting_ui" }, 1), returnApp({ app: "vesting_ui" }, -1)], ["", ""]);
+  check("returnApp: known core modules, this app, the host, nobody: nowhere",
+    [returnApp({ app: "vesting" }, 0), returnApp({ app: "lez_bridge" }, 0), returnApp({ app: "names" }, 0), returnApp({ app: "names_ui" }, 0), returnApp({ app: "host" }, 0), returnApp({ app: "" }, 0), returnApp(null, 0)],
+    ["", "", "", "", "", "", ""]);
 }
 
 {
@@ -2651,10 +2608,10 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes('selectedFile: currentFolder + "/names-wallet-recovery-phrase.txt"'),
   ], [true, true, true, true, false]);
 
-  // Version 0.19.19 in Main.qml and metadata.json.
-  check("Main.qml version 0.19.19", [
-    qml.includes('readonly property string neededModule: "0.19.22"'),
-    qml.includes('readonly property string appVersion: "0.19.22"'),
+  // Version 0.19.23 in Main.qml and metadata.json.
+  check("Main.qml version 0.19.23", [
+    qml.includes('readonly property string neededModule: "0.19.23"'),
+    qml.includes('readonly property string appVersion: "0.19.23"'),
   ], [true, true]);
 }
 
@@ -2696,7 +2653,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   const logicSrc = readFileSync(new URL("./qml/logic.mjs", import.meta.url), "utf8");
   const meta = JSON.parse(readFileSync(new URL("./metadata.json", import.meta.url), "utf8"));
-  check("metadata.json version 0.19.22", [meta.version, meta.dependencies[0].version], ["0.19.22", ">=0.19.22"]);
+  check("metadata.json version 0.19.23", [meta.version, meta.dependencies[0].version], ["0.19.23", ">=0.19.23"]);
   check("Main.qml stops calling it payment address (lezpay:...)", [
     qml.includes("payment address (lezpay:"),
     qml.includes("Your payment address"),
@@ -2792,8 +2749,8 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes("Logic.chunkProgressLine("),
     qml.includes("Logic.chunkSheetPiecesNote("),
     qml.includes("chunkProgressTimer"),
-    qml.includes('readonly property string neededModule: "0.19.22"'),
-    qml.includes('readonly property string appVersion: "0.19.22"'),
+    qml.includes('readonly property string neededModule: "0.19.23"'),
+    qml.includes('readonly property string appVersion: "0.19.23"'),
     !qml.includes("!value.cli && cliPath === \"\" && !toolAutoTried"),
   ], [true, true, true, true, true, true, true, true, true, true, true]);
 }
@@ -2893,7 +2850,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     modMeta.version,
     Array.isArray(modMeta.dependencies) && modMeta.dependencies.length === 0,
     (appMeta.dependencies || []).some(d => d.name === "delivery_module"),
-  ], ["0.19.22", true, true]);
+  ], ["0.19.23", true, true]);
 
   check("Main.qml removes chat_module completely", [
     qml.includes("chat_module"),
@@ -3149,6 +3106,41 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     /\bBigInt\b|\b0n\b/.test(logicSrc),
     /\bBigInt\b|\b0n\b/.test(qml),
   ], [true, true, true, true, true, true, true, false, false, false]);
+}
+
+// 0.19.23 (Basecamp 0.4.1): nothing in Names calls package_manager or package_downloader;
+// installs hand off through the app-to-app `apps.install` intent.
+{
+  const L = await import("./qml/logic.mjs");
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  const logicSrc = readFileSync(new URL("./qml/logic.mjs", import.meta.url), "utf8");
+  const vestSrc = readFileSync(new URL("./qml/vesting.mjs", import.meta.url), "utf8");
+  const metaSrc = readFileSync(new URL("./metadata.json", import.meta.url), "utf8");
+  const meta = JSON.parse(metaSrc);
+  const uses = (meta.uses || []).map((u) => u.intent);
+  check("no package_manager, package_downloader or confirm_install in QML/JS/metadata", [
+    /package_manager|package_downloader|confirm_install/.test(qml),
+    /package_manager|package_downloader|confirm_install/.test(logicSrc),
+    /package_manager|package_downloader|confirm_install/.test(vestSrc),
+    /package_manager|package_downloader|confirm_install/.test(metaSrc),
+  ], [false, false, false, false]);
+  check("metadata.json uses apps.install instead of basecamp.packages.confirm_install", [
+    uses.includes("apps.install"),
+    uses.includes("basecamp.packages.confirm_install"),
+  ], [true, false]);
+  check("Main.qml installs LEZ Bridge and Vest through apps.install and drops loadInstalled/installedList", [
+    qml.includes('logos.request("apps.install", { name: "lez_bridge" }'),
+    qml.includes('logos.request("apps.install", { name: "vesting_ui" }'),
+    qml.includes("loadInstalled"),
+    qml.includes("installedList"),
+    qml.includes('enabledNow: setupBox.setup.action !== "" && setupBox.setup.state !== "busy"'),
+  ], [true, true, false, false, true]);
+  check("setupKind: manual and reopen are plain lines, never red problems", [
+    L.setupKind("manual"),
+    L.setupKind("reopen"),
+    L.setupKind("install"),
+    L.setupKind("update"),
+  ], ["", "", "", ""]);
 }
 
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");

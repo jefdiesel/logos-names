@@ -149,8 +149,12 @@ check("vestDiscover handles missing/busy/nomethod and hides the working scan lin
   && /visible: \(root\.vestState === "list" \|\| root\.vestState === "empty"\) && root\.vestScanNow !== "" && !root\.vestScanHold && root\.vestScanProblem === ""/.test(block), true);
 check("problem line handles empty error and omits 'Vest answered:' for Basecamp / reconnect errors",
   /root\.vestError\.trim\(\) === "" \? "Vest couldn't list your schedules\." : \/\^Basecamp \|\^Close the Names tab\/\.test\(root\.vestError\)/.test(block), true);
-check("page-level Open Vest button has a WhyLine when vesting_ui is not installed",
-  /label: "Open Vest"[\s\S]*?WhyLine \{ visible: \(root\.vestState === "idle" \|\| root\.vestState === "older" \|\| root\.vestState === "empty"\) && root\.vestUiInstalled === false; text: "Install the Vest app from the app catalog to open it\." \}/.test(block), true);
+check("Vesting offers Install Vest through apps.install and never calls package_manager", [
+  /logos\.request\("apps\.install", \{ name: "vesting_ui" \}/.test(block),
+  /label: root\.vestInstalling \? "Working…" : \(root\.vestState === "older" \? "Update Vest" : "Install Vest"\)/.test(block),
+  /label: "Open Vest"/.test(block),
+  /package_manager|package_downloader|installedList|vestInstalled|vestUiInstalled/.test(block),
+], [true, true, true, false]);
 
 // QML rules (Basecamp's engine): no BigInt, no Java reserved words as names.
 const code = readFileSync(new URL("./qml/vesting.mjs", import.meta.url), "utf8");

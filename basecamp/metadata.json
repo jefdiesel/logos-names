@@ -2,7 +2,7 @@
   "name": "names_ui",
   "display_name": "Names Wallet",
   "author": "lns:names",
-  "version": "0.19.22",
+  "version": "0.19.23",
   "type": "ui_qml",
   "category": "identity",
   "description": "Your name on Logos: register it, post as it, edit its profile",
@@ -11,7 +11,7 @@
   "dependencies": [
     {
       "name": "names",
-      "version": ">=0.19.22"
+      "version": ">=0.19.23"
     },
     {
       "name": "delivery_module",
@@ -52,7 +52,7 @@
       "intent": "basecamp.apps.launch"
     },
     {
-      "intent": "basecamp.packages.confirm_install"
+      "intent": "apps.install"
     },
     {
       "intent": "basecamp.settings.open"

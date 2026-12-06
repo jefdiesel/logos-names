@@ -1,7 +1,7 @@
 // The Names Wallet SDK: the connector a Basecamp ui_qml app copies in to use the person's
 // wallet: Names Wallet, or any wallet that implements this SDK (docs/wallet/PROVIDER-SDK.md,
-// "Implementing the SDK in another wallet"). The app never names a wallet: `getWallet` finds
-// the one it uses among the installed packages, and every call goes there.
+// "Implementing the SDK in another wallet"). The app never names a wallet: `getWallet` uses
+// `host.wallets` when supplied, else Names (`names`) directly, and every call goes there.
 //
 // Copy this file and NamesWallet.qml (the small QML side: Basecamp's bridge, one timer per
 // wait, the remembered choice) into your app's qml/ folder, unchanged, as the design kit is
@@ -18,13 +18,13 @@
 // an app's own wording stays in the app. Every argument it sends is text: Basecamp's call
 // checker refuses a QML number for an integer parameter.
 
-export const VERSION = "1.0.0"
+export const VERSION = "1.0.1"
 /// The SDK's calls and reply shapes, as a wallet declares it implements them
 /// (`get_config().wallet_sdk.version`). A wallet speaking the same major version works.
 export const SDK_NAME = "names-wallet"
 export const SDK_VERSION = "1.0"
-/// The wallet used when it is installed and nothing else is chosen; also the one assumed when
-/// Basecamp's package list can't be read. Names 0.18 predates the declaration.
+/// The wallet used by default when the host supplies no candidate list (`host.wallets`).
+/// Names 0.18 predates the declaration.
 export const DEFAULT_WALLET = { module: "names", app: "names_ui", display_name: "Names" }
 
 /// Where the wallet stands for this app (`wallet.state`):
@@ -75,21 +75,6 @@ export function textArgs(args) {
         if (typeof a === "number" || typeof a === "boolean") return String(a)
         return JSON.stringify(a)
     })
-}
-
-/// Basecamp's installed packages (package_manager `getInstalledPackages`), out of whatever the
-/// host wrapped them in (JSON text, perhaps twice; `{success, value}`), or null when the answer
-/// isn't a list.
-export function installedRows(raw) {
-    var r = raw
-    for (var depth = 0; depth < 4; depth++) {
-        if (typeof r === "string") {
-            try { r = JSON.parse(r) } catch (e) { return null }
-        } else if (isObject(r) && !Array.isArray(r) && "value" in r) {
-            r = r.value
-        } else break
-    }
-    return Array.isArray(r) ? r : null
 }
 
 function rowName(row) { return String((row && (row.moduleName || row.name)) || "") }
@@ -227,10 +212,10 @@ export function create(host) {
 
     // ── Which wallet ───────────────────────────────────────────────────────────
 
-    /// The installed wallets: `done([{module, display_name, sdk_version, app}])`, each asked
+    /// The candidate wallets: `done([{module, display_name, sdk_version, app}])`, each asked
     /// what it implements (`get_config().wallet_sdk`); `sdk_version` is null for one that
-    /// didn't answer (installed, not running) or doesn't implement the SDK. When Basecamp's
-    /// package list can't be read, Names is assumed installed.
+    /// didn't answer (not running or not installed) or doesn't implement the SDK. Without an
+    /// explicit `host.wallets` list, Names (`names`) is probed directly.
     wallet.listWallets = function(done) {
         installed(function(list) {
             var left = list.length
@@ -250,11 +235,11 @@ export function create(host) {
     }
 
     function installed(done) {
-        var asked = h.call ? h.call("package_manager", "getInstalledPackages", [], function(raw) {
-            var rows = installedRows(raw)
-            done(rows === null ? [copy(DEFAULT_WALLET)] : walletRows(rows))
-        }, 15000) : false
-        if (asked === false) done([copy(DEFAULT_WALLET)])
+        if (Array.isArray(h.wallets)) {
+            done(walletRows(h.wallets))
+            return
+        }
+        done([copy(DEFAULT_WALLET)])
     }
 
     function copy(w) { return { module: w.module, display_name: w.display_name, app: w.app, sdk_version: w.sdk_version === undefined ? null : w.sdk_version } }

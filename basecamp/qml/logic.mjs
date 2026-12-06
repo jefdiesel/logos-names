@@ -379,18 +379,12 @@ export function connectShort(request, hint, preTicked) {
     return named && Array.isArray(preTicked) && preTicked.length > 0
 }
 
-// The name to show for app `app` (its module name): the display name Basecamp has for it, from
-// the installed packages (`installedPackages`: `displayName`, or `display_name`), cleaned and
-// cut to 40 characters; else the module name itself. Both are chosen by the app, so the sheet
-// also says the module name where it says who asked.
-export function appLabel(list, app) {
-    var id = String(app || "")
-    var entry = id === "" ? null : installedEntry(list, id)
-    var raw = entry ? (typeof entry.displayName === "string" ? entry.displayName : typeof entry.display_name === "string" ? entry.display_name : "") : ""
-    var label = clean(raw.replace(/[\r\n\u000B\u000C\u0085\u2028\u2029]+/g, " ")).replace(/\s+/g, " ").trim()
-    if (label.length > 40)
-        label = label.substr(0, 39) + "…"
-    return label !== "" ? label : clean(id)
+// The name to show for app `app` (its module name), cleaned and cut to 40 characters.
+export function appLabel(app) {
+    var id = clean(String(app || "").replace(/[\r\n\u000B\u000C\u0085\u2028\u2029]+/g, " ")).replace(/\s+/g, " ").trim()
+    if (id.length > 40)
+        id = id.substr(0, 39) + "…"
+    return id
 }
 
 // What to do once an approve or reject of an app's request has an outcome: `outcome` is
@@ -2272,12 +2266,10 @@ export function receiveCodeRefused(message) {
              detail: m }
 }
 
-// ── The LEZ Bridge package, installed from inside Names (one click) ──
+// ── The LEZ Bridge package metadata (build commit checked by bridgeBehind) ──
 
-/// The LEZ Bridge pair this app ships in qml/bundled/, and what Names checks before offering
-/// it: each file's SHA-256 (the names module's file_sha256), and each package's manifest root
-/// (what package_manager reports for an installed copy, to tell another build apart). Core
-/// module first: the app depends on it.
+/// The LEZ Bridge build this app expects (`build` compared with the running module's
+/// `config().build.commit`).
 export const BUNDLED_BRIDGE = [
     { name: "lez_bridge", file: "lez_bridge.lgx", label: "LEZ Bridge module",
       sha256: "0f321ece9faac2244bfdbecd7db5638b42ea1b9fbe9ed2c68eb5cf1fcfa356dd",
@@ -2365,118 +2357,30 @@ export function bridgeBehind(config) {
     return build === "" || build !== BUNDLED_BRIDGE[0].build
 }
 
-/// package_manager.getInstalledPackages' list, out of whatever the host wrapped it in (JSON text,
-/// perhaps twice; `{success, value}`). null unless it is surely the list: it must hold this
-/// app (names_ui). Nothing is ever offered for install from a list that couldn't be read.
-export function installedPackages(reply) {
-    var r = reply
-    for (var depth = 0; depth < 4; depth++) {
-        if (typeof r === "string") {
-            try { r = JSON.parse(r) } catch (e) { return null }
-        } else if (r && typeof r === "object" && !Array.isArray(r) && "value" in r) {
-            r = r.value
-        } else
-            break
-    }
-    if (!Array.isArray(r))
-        return null
-    var named = function(name) { return r.some(function(p) { return p && p.name === name }) }
-    return named("names_ui") ? r : null
-}
-
-/// The installed entry named `name` in `list`, or null.
-export function installedEntry(list, name) {
-    var found = (list || []).filter(function(p) { return p && p.name === name })
-    return found.length ? found[0] : null
-}
-
 /// The app to show again once the person has answered `request` (Approve or Reject): the app
-/// that asked, when it is an installed Basecamp app (`ui_qml`) other than this one; else "".
-/// A module (a backend, lez_bridge) has no screen to go back to, and a name Basecamp doesn't
-/// know would make it offer an install. `others`: how many other requests still wait, from a
-/// read made after the answer (othersWaiting); not 0, or not known (-1), and the person stays
-/// here, where the next sheet is.
-export function returnApp(list, request, others) {
-    if (!request || others !== 0 || !Array.isArray(list))
+/// that asked, except this app, the host, or known core modules (`lez_bridge`, `names`,
+/// `vesting`). `others`: how many other requests still wait, from a read made after the answer
+/// (othersWaiting); not 0, or not known (-1), and the person stays here, where the next sheet is.
+export function returnApp(request, others) {
+    if (!request || others !== 0)
         return ""
     var app = String(request.app || "")
-    if (app === "" || app === "names_ui" || app === "host")
+    if (app === "" || app === "names_ui" || app === "host" || app === "lez_bridge" || app === "names" || app === "vesting")
         return ""
-    var entry = installedEntry(list, app)
-    return entry && entry.type === "ui_qml" ? app : ""
-}
-
-/// Where the shipped bridge files are: beside this app's view, `<installDir>/qml/bundled/`.
-/// "" when the app's own folder isn't known.
-export function bundledPath(list, file) {
-    var me = installedEntry(list, "names_ui")
-    var dir = me && typeof me.installDir === "string" ? me.installDir.replace(/\/+$/, "") : ""
-    return dir && dir.charAt(0) === "/" ? dir + "/qml/bundled/" + file : ""
-}
-
-/// What the claim screen does about the LEZ Bridge package. `s`: {list (installedPackages or
-/// null), answers (the module answered config: true, false, or null not asked yet), checkWith
-/// (it has relayed_claim_check_with), bundle ("ok" | "bad" | "" unchecked)}. One of:
-///   "unknown"  the list couldn't be read: the plain manual line, never an install;
-///   "absent"   a package is missing: Install (bundle ok) or the manual line;
-///   "idle"     installed, the module not running: Start (opens the LEZ Bridge app once);
-///   "older"    running, but an older build than the one shipped: the claim works, and a small
-///              Update line (bundle ok);
-///   "ready"    running.
-export function bridgeSetup(s) {
-    var st = s || {}
-    if (!Array.isArray(st.list))
-        return st.answers === true ? "ready" : "unknown"
-    // Only the module: Names starts it as its own optional dependency (no bridge app).
-    if (!installedEntry(st.list, "lez_bridge"))
-        return "absent"
-    if (st.answers !== true)
-        return st.answers === false ? "idle" : "unknown"
-    // An older pair (another build, and one that can't receive: busy-3647c9c, acct-9cbdc72, all
-    // "0.1.0"): the claim works, and Update offers the pair shipped inside Names. A pair that
-    // says it can receive is never offered a replacement (it may be newer than this one).
-    if (bridgeDiffers(st.list) && (Array.isArray(st.features) ? !bridgeCan(st.features, "receives") : st.checkWith === false))
-        return "older"
-    return "ready"
-}
-
-/// Whether an installed bridge package is another build than the shipped one (its manifest root).
-export function bridgeDiffers(list) {
-    return BUNDLED_BRIDGE.some(function(b) {
-        var e = installedEntry(list, b.name)
-        var root = e && e.hashes && typeof e.hashes === "object" ? String(e.hashes.root || "") : ""
-        return !!e && root !== b.root
-    })
-}
-
-/// package_manager.installPlugin's reply: `{ok, path, error, timeout}`. A success has `path` and
-/// no `error` (what the Package Manager itself counts). No reply is a timeout: the install may
-/// still be going, so it is looked at again, never called a failure.
-export function installReply(reply) {
-    if (reply === undefined || reply === null || String(reply) === "")
-        return { ok: false, timeout: true, path: "", error: "" }
-    var r = reply
-    for (var depth = 0; depth < 3 && typeof r === "string"; depth++) {
-        try { r = JSON.parse(r) } catch (e) { return { ok: false, timeout: /timed? ?out/i.test(String(r)), path: "", error: String(r) } }
-    }
-    if (r && typeof r === "object" && !Array.isArray(r) && "success" in r && "value" in r && typeof r.value === "object")
-        r = r.value
-    if (!r || typeof r !== "object")
-        return { ok: false, timeout: false, path: "", error: "Basecamp's package manager gave an answer that isn't one." }
-    var error = r.error ? String(r.error) : ""
-    if (/timed? ?out/i.test(error) && !r.path)
-        return { ok: false, timeout: true, path: "", error: "" }
-    return { ok: !!r.path && error === "", timeout: false, path: r.path ? String(r.path) : "", error: error }
+    return app
 }
 
 /// The answer to an intent (`logos.request`'s `res`: {ok, data, error}): "ok", "cancelled",
 /// "not_declared" (Basecamp hasn't read this app's `uses` since it was copied in: it does at its
-/// next start or package install), or "other" (refused, unavailable: the plain manual line).
+/// next start or package install), "unavailable" (no provider app handles this intent here), or
+/// "other" (refused, bad_request, timeout, failed).
 export function intentAnswer(res) {
     if (res && res.ok === true)
         return "ok"
     var error = res && typeof res === "object" ? String(res.error || "") : ""
-    return error === "cancelled" || error === "not_declared" ? error : "other"
+    if (error === "cancelled" || error === "not_declared" || error === "unavailable")
+        return error
+    return "other"
 }
 
 /// The line under "Checking who publishes this app…" on a sheet, counting down from when the
@@ -2983,45 +2887,42 @@ export function receiveSteps(s) {
 // ── The LEZ Bridge setup, one state machine for the claim screen, Receive and the LEZ 0.4 card ──
 
 /// What the bridge needs before Claim or Receive can go on, the same on every entry point:
-/// {state, line, button ("Install" | "Update" | "Open Settings" | ""), action}. `s`: {list
-/// (installedPackages, null unread), bundle ("ok"/"bad"/""), answers (the module answered config:
-/// true/false/null), notLoaded (its last config call found it not loaded), config (its config() answer: older than the shipped one by bridgeBehind; without
-/// it, `features` lacking "receives"), stuck (it is installed and timed out twice), stale (its last reply was to an
-/// old token), features, install (the install/update under way: {phase, line} or null), done (the
-/// line shown once after a setup step finished, or "")}.
+/// {state, line, button ("Install" | "Update" | "Open Settings" | "Working…" | ""), action}. `s`:
+/// {answers (the module answered config: true/false/null), notLoaded (its last config call found
+/// it not loaded), config (its config() answer: older than the expected build by bridgeBehind;
+/// without it, `features` lacking "receives"), stuck (timed out twice), stale (its last reply was
+/// to an old token), features, install (the apps.install handoff under way: {phase, line, update}
+/// or null), done (the line shown once after a setup step finished, or "")}.
 export function bridgeSetupState(s) {
     var st = s || {}
     var t = function(state, line, button, action) { return { state: state, line: line, button: button || "", action: action || "" } }
     var unload = "Settings → Module Inspector → LEZ Bridge → Unload. Then close the Names tab and open Names again."
     if (st.install) {
         var p = st.install.phase
-        if (p === "asking" || p === "installing" || p === "slow") return t("busy", st.install.line)
-        if (p === "reopen") return t("reopen", "Close the Names tab and open Names again to finish.")
-        if (p === "unload") return t("unload", "Last step: " + unload, "Open Settings", "settings")
-        if (p === "failed") return t("failed", st.install.line, st.bundle === "ok" ? "Install" : "", st.bundle === "ok" ? "install" : "")
+        if (p === "asking")
+            return t("busy", st.install.line || "Opening App Manager…", "Working…", "")
+        if (p === "opened" || p === "reopen")
+            return t("reopen", st.install.line || "Opened App Manager for LEZ Bridge. Install or update it there, then close the Names tab and open Names again.")
+        if (p === "unload")
+            return t("unload", "Last step: " + unload, "Open Settings", "settings")
+        if (p === "note")
+            return t("manual", st.install.line || "Open App Manager in Basecamp to install LEZ Bridge.", st.install.update ? "Update" : "Install", st.install.update ? "update" : "install")
+        if (p === "failed")
+            return t("failed", st.install.line || "Couldn't open App Manager.", "Install", "install")
     }
-    if (!Array.isArray(st.list)) return t("", "")
-    var mod = installedEntry(st.list, "lez_bridge")
-    if (!mod)
-        return st.bundle === "ok" ? t("install", "The LEZ Bridge isn't installed. It comes with Names.", "Install", "install")
-            : st.bundle === "bad" ? t("manual", "Install the LEZ Bridge package: Package Manager (the cube icon) → Install Local Package") : t("", "")
-    // Installed but not loaded while this Names tab is open (after Unload): a new tab starts it.
-    if (st.answers === false && st.notLoaded)
-        return t("reopen", "Close the Names tab and open Names again.")
     // A reply to an old token (the bridge was reloaded under Names): only a reopen reconnects.
     if (st.answers === false && st.stale)
         return t("stale", "Close the Names tab and open Names again to reconnect to the bridge.")
-    // A bridge that doesn't answer and is an older build than the one shipped (tonight's frozen
-    // one): the new files first, so the one Unload that follows starts the new bridge.
-    if (st.answers === false && st.stuck && st.bundle === "ok" && bridgeDiffers(st.list))
-        return t("update", "The LEZ Bridge doesn't answer, and an update is ready.", "Update", "update")
+    // Timed out twice in a row: a deadlocked module needs Unload.
+    if (st.answers === false && st.stuck)
+        return t("stuck", "The LEZ Bridge doesn't answer. " + unload, "Open Settings", "settings")
+    // Not loaded or not answering: offer Install via App Manager and mention reopening Names.
     if (st.answers === false)
-        return st.stuck ? t("stuck", "The LEZ Bridge doesn't answer. " + unload, "Open Settings", "settings")
-            : t("reopen", "The LEZ Bridge isn't running. Close the Names tab and open Names again to start it.")
+        return t("install", "The LEZ Bridge isn't running or isn't installed. Install it in App Manager, or if it's already installed, close the Names tab and open Names again.", "Install", "install")
     if (st.answers !== true) return t("", "")
     var behind = st.config ? bridgeBehind(st.config) : !bridgeCan(st.features, "receives")
-    if (behind && st.bundle === "ok" && bridgeDiffers(st.list)) return t("update", "LEZ Bridge update ready.", "Update", "update")
-    if (behind && st.bundle === "ok" && !bridgeDiffers(st.list)) return t("unload", "The new LEZ Bridge is installed; Basecamp still runs the old one. " + unload, "Open Settings", "settings")
+    if (behind)
+        return t("update", "A newer LEZ Bridge is available. Update it in App Manager, then unload the old one and reopen Names.", "Update", "update")
     // Once, where the person lands after a setup step finished: "LEZ Bridge updated." (`done`).
     return st.done ? t("done", String(st.done)) : t("", "")
 }
