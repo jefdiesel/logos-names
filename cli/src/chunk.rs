@@ -1,12 +1,17 @@
 //! `names chunk`: store a file permanently in LEZ transactions (`lez-chunk`), and read it back.
 //!
-//! `put` cuts the file into raw pieces (`lez_chunk_core`, 64 KiB by default), sends up to 8 piece
-//! transactions concurrently to the `lez-chunk` program (advancing the account nonce locally and
+//! `put` compresses the whole file with zstd when that makes it at least 5% smaller (`--compress
+//! auto`, ChunkTech format v2), cuts the stored bytes into raw pieces (`lez_chunk_core`, 64 KiB by
+//! default), sends up to 15 piece transactions concurrently to the `lez-chunk` program the network
+//! profile writes to (the first in `programs.lez_chunk`; advancing the account nonce locally and
 //! waiting for each batch together), then sends a manifest transaction listing the piece
-//! transactions. The file's address is a `lez-chunk` CID (CIDv1, multicodec `0x300c01`, sha2-256
+//! transactions: version 1 for a raw file in pieces of at most 64 KiB (readable by every reader),
+//! version 2 otherwise. The file's address is a `lez-chunk` CID (CIDv1, multicodec `0x300c01`, sha2-256
 //! of the manifest transaction hash, base58btc with prefix `z`). `get` and `verify` accept a CID,
 //! `lezchunk:<hex>`, or bare hex, read the manifest and every piece back via `getTransaction` (no
-//! wallet needed), and verify every leaf hash, the Merkle root, and the whole file's SHA-256.
+//! wallet needed) from any program in `programs.lez_chunk`, and verify every leaf hash, the Merkle
+//! root, the stored length, then (version 2) decompress with a cap of `original_size` and check
+//! the file's length and SHA-256. Versions 1 and 2 are both read.
 
 use std::ffi::OsString;
 use std::io::Write as _;
@@ -27,8 +32,9 @@ use lee_core::{
     execution_state::Authority,
 };
 use lez_chunk_core::{
-    DEFAULT_PIECE_SIZE, FORMAT_VERSION, Instruction, Manifest, PieceData, build_bundle,
-    decode_cid, encode_cid, hex_decode_32, hex_encode, validate_manifest, verify_and_reassemble,
+    DEFAULT_PIECE_SIZE, ENCODING_NONE, ENCODING_ZSTD, Instruction, MAX_PIECE, MAX_PIECE_V1, Manifest, PieceData,
+    Prepared, VERSION_1, VERSION_2, decode_cid, encode_cid, hex_decode_32, hex_encode, prepare, validate_manifest,
+    verify_and_reassemble,
 };
 use sequencer_service_rpc::RpcClient;
 use wallet::{
@@ -45,12 +51,26 @@ use crate::rpc::Rpc;
 /// Legacy address prefix for stored files (`lezchunk:<64 lowercase hex>`), still accepted on read.
 pub const ADDRESS_PREFIX: &str = "lezchunk:";
 
-/// Environment variable overriding the `lez-chunk` program ID from the network profile.
+/// Environment variable overriding the `lez-chunk` programs from the network profile: one
+/// program ID, then the only one written to and read from.
 pub const PROGRAM_ENV: &str = "LEZ_CHUNK_PROGRAM";
 
-/// Measured cycles for a full 64 KiB `Piece` transaction on LEZ v0.4.1 (~284k cycles),
-/// used when running without a compatible local `r0vm`.
+/// Measured cycles for a full 64 KiB `Piece` transaction on LEZ v0.4.1 with the version 1
+/// program (~284k cycles; the version 2 program takes ~105k), used when running without a
+/// compatible local `r0vm`. Scaled by piece size: [`unchecked_piece_cycles`].
 const PIECE_UNCHECKED_CYCLES: u64 = 300_000;
+
+/// Transaction bytes besides the message (header, fee declaration, Schnorr witness), for fee
+/// estimates: 66,054 charged bytes − 65,581 message bytes for a 64 KiB piece at nonce 0, measured
+/// with `charged_bytes()` (ChunkTech v2 bench, 2026-12-07).
+pub const TX_OVERHEAD: usize = 473;
+
+/// `--compress auto` stores the zstd form only when it is at least this much smaller (percent).
+pub const AUTO_COMPRESS_MIN_GAIN: u64 = 5;
+
+/// The balance a put needs before it starts: the fee estimate for what is still to send times
+/// this (percent), as base fees rise when blocks fill.
+const BALANCE_MARGIN_PERCENT: u128 = 125;
 
 /// Measured cycles for a `Manifest` transaction on LEZ v0.4.1, used without a compatible `r0vm`.
 const MANIFEST_UNCHECKED_CYCLES: u64 = 200_000;
@@ -58,8 +78,21 @@ const MANIFEST_UNCHECKED_CYCLES: u64 = 200_000;
 /// Sends of one transaction (or stalled batch rounds) before giving up.
 const SEND_TRIES: usize = 3;
 
-/// Maximum piece transactions sent concurrently before waiting for block inclusion.
+/// Maximum 64 KiB piece transactions sent concurrently before waiting for block inclusion
+/// (about one block of data, 1 MB). Bigger pieces send fewer at once: [`max_in_flight`].
 pub const MAX_IN_FLIGHT: usize = 15;
+
+/// Whether to compress a file with zstd before cutting it into pieces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum, Default)]
+pub enum Compress {
+    /// zstd when it makes the file at least 5% smaller.
+    #[default]
+    Auto,
+    /// Always zstd (manifest version 2).
+    On,
+    /// Never: store the file as is.
+    Off,
+}
 
 /// Interval in seconds between batch inclusion polls.
 const BATCH_POLL_INTERVAL_S: u64 = 3;
@@ -79,9 +112,14 @@ pub enum ChunkCommand {
         /// MIME type recorded in the manifest (guessed from extension when omitted).
         #[arg(long)]
         mime: Option<String>,
-        /// Piece size in bytes (at most 65536).
+        /// Piece size in bytes (at most 458752; above 65536 writes a version 2 manifest, which
+        /// only format v2 readers read). 64 KiB costs about the same per byte.
         #[arg(long, default_value_t = DEFAULT_PIECE_SIZE)]
         piece_size: u32,
+        /// Compress the whole file with zstd first (manifest version 2): `auto` when it makes
+        /// the file at least 5% smaller.
+        #[arg(long, value_enum, default_value_t = Compress::Auto)]
+        compress: Compress,
         /// Print one JSON progress line per piece, manifest and completion.
         #[arg(long)]
         json: bool,
@@ -160,6 +198,108 @@ pub fn advance_nonce(base: Nonce, offset: usize) -> Nonce {
     Nonce(base.0.saturating_add(offset as u128))
 }
 
+/// How many pieces of `piece_size` bytes are sent at once: [`MAX_IN_FLIGHT`] 64 KiB pieces fill
+/// about one block, so bigger pieces send proportionally fewer (at least one).
+pub fn max_in_flight(piece_size: u32) -> usize {
+    let per_block = MAX_IN_FLIGHT * MAX_PIECE_V1 / (piece_size.max(1) as usize);
+    per_block.clamp(1, MAX_IN_FLIGHT)
+}
+
+/// Cycles assumed for a piece of `len` bytes when `r0vm` can't measure them:
+/// [`PIECE_UNCHECKED_CYCLES`] per 64 KiB (the version 1 program, an upper bound for version 2).
+pub fn unchecked_piece_cycles(len: usize) -> u64 {
+    let scaled = (PIECE_UNCHECKED_CYCLES as u128 * len as u128).div_ceil(MAX_PIECE_V1 as u128);
+    u64::try_from(scaled).unwrap_or(u64::MAX).max(MANIFEST_UNCHECKED_CYCLES)
+}
+
+/// The raw and (when it works) zstd forms of `data` cut in `piece_size` pieces.
+pub fn candidates(data: &[u8], piece_size: u32) -> Result<(Prepared, Option<Prepared>)> {
+    if piece_size == 0 || piece_size as usize > MAX_PIECE {
+        bail!("--piece-size must be in 1..={MAX_PIECE}");
+    }
+    let raw = prepare(data, piece_size, ENCODING_NONE).map_err(|e| anyhow!(e))?;
+    let zstd = prepare(data, piece_size, ENCODING_ZSTD).ok();
+    Ok((raw, zstd))
+}
+
+/// Which form to store: `auto` takes zstd only when it is at least [`AUTO_COMPRESS_MIN_GAIN`]
+/// percent smaller.
+pub fn choose<'a>(compress: Compress, raw: &'a Prepared, zstd: &'a Option<Prepared>) -> &'a Prepared {
+    match (compress, zstd) {
+        (Compress::Off, _) | (_, None) => raw,
+        (Compress::On, Some(z)) => z,
+        (Compress::Auto, Some(z)) => {
+            if u128::from(z.bundle.total_size) * 100
+                <= u128::from(raw.bundle.total_size) * u128::from(100 - AUTO_COMPRESS_MIN_GAIN)
+            {
+                z
+            } else {
+                raw
+            }
+        }
+    }
+}
+
+/// Version 1 when every reader can read it (raw, pieces of at most 64 KiB), else version 2.
+pub fn manifest_version(p: &Prepared) -> u8 {
+    if p.encoding == ENCODING_NONE && p.bundle.piece_size as usize <= MAX_PIECE_V1 {
+        VERSION_1
+    } else {
+        VERSION_2
+    }
+}
+
+/// Estimated transaction bytes of all pieces plus the manifest (each piece: tag, root, index,
+/// total, length, data, plus [`TX_OVERHEAD`]; the manifest: its fixed fields and one hash a piece).
+pub fn tx_bytes_of(p: &Prepared) -> u128 {
+    let pieces: u128 = p.bundle.pieces.iter().map(|d| (1 + 44 + d.len() + TX_OVERHEAD) as u128).sum();
+    pieces + (TX_OVERHEAD + 600) as u128 + 32 * p.bundle.pieces.len() as u128
+}
+
+/// The fee estimate for storing `p`: every transaction's bytes at `base_fee_stor`, plus
+/// `piece_cycles` (piece 0's, measured) for every piece and the manifest at `base_fee_exec`.
+pub fn estimate_fee(p: &Prepared, piece_cycles: u64, base_fee_stor: u128, base_fee_exec: u128) -> u128 {
+    tx_bytes_of(p).saturating_mul(base_fee_stor).saturating_add(
+        u128::from(piece_cycles).saturating_mul(u128::from(p.bundle.total) + 1).saturating_mul(base_fee_exec),
+    )
+}
+
+fn encoding_name(encoding: u8) -> &'static str {
+    match encoding {
+        ENCODING_NONE => "raw",
+        ENCODING_ZSTD => "zstd",
+        _ => "unknown encoding",
+    }
+}
+
+/// One line saying whether the file is compressed, e.g. `compressed with zstd, 748544 → 86832
+/// bytes, 88.4% smaller (auto, on at ≥5% smaller)`.
+pub fn describe_choice(compress: Compress, raw: &Prepared, chosen: &Prepared) -> String {
+    let why = match compress {
+        Compress::Auto => format!("auto, on at ≥{AUTO_COMPRESS_MIN_GAIN}% smaller"),
+        Compress::On => "--compress on".into(),
+        Compress::Off => "--compress off".into(),
+    };
+    if chosen.encoding == ENCODING_ZSTD {
+        let gain = 100.0 * (1.0 - chosen.bundle.total_size as f64 / raw.bundle.total_size as f64);
+        format!(
+            "compressed with zstd, {} → {} bytes, {gain:.1}% smaller ({why})",
+            raw.bundle.total_size, chosen.bundle.total_size
+        )
+    } else {
+        format!("not compressed ({why})")
+    }
+}
+
+/// `version 2, zstd: 86832 bytes stored` or `version 1, raw`.
+fn describe_encoding(m: &Manifest) -> String {
+    if m.encoding == ENCODING_ZSTD {
+        format!("version {}, zstd: {} bytes stored", m.version, m.total_size)
+    } else {
+        format!("version {}, raw", m.version)
+    }
+}
+
 /// Clears any local nonce override on `Rpc` when dropped.
 struct NonceGuard(Rpc);
 
@@ -220,20 +360,22 @@ pub fn guess_mime(path: &Path) -> &'static str {
     }
 }
 
-/// Resolves the `lez-chunk` program ID from `LEZ_CHUNK_PROGRAM` or the network profile.
-fn resolve_program(net: &Network) -> Result<Option<AccountId>> {
+/// The `lez-chunk` programs: `LEZ_CHUNK_PROGRAM` (one, replacing the list) or the network
+/// profile's `programs.lez_chunk`. Writes go to the first; reads accept any. Empty: none named.
+fn resolve_programs(net: &Network) -> Result<Vec<AccountId>> {
     if let Ok(env_id) = std::env::var(PROGRAM_ENV) {
         let trimmed = env_id.trim();
         if !trimmed.is_empty() {
-            return parse_public_account(trimmed).map(Some);
+            return parse_public_account(trimmed).map(|id| vec![id]);
         }
     }
-    match net.lez_chunk.as_deref() {
-        Some(id) => parse_public_account(id)
-            .with_context(|| format!("programs.lez_chunk in the network profile {} isn't an account id", net.source))
-            .map(Some),
-        None => Ok(None),
-    }
+    net.lez_chunk
+        .iter()
+        .map(|id| {
+            parse_public_account(id)
+                .with_context(|| format!("programs.lez_chunk in the network profile {} lists {id}, which isn't an account id", net.source))
+        })
+        .collect()
 }
 
 /// Dispatches `names chunk <put|get|verify>`.
@@ -243,10 +385,10 @@ pub async fn run(
     net: &Network,
     overrides: Option<WalletConfigOverrides>,
 ) -> Result<()> {
-    let expected_program = resolve_program(net)?;
+    let programs = resolve_programs(net)?;
     match command {
-        ChunkCommand::Put { file, from, mime, piece_size, json, state, dry_run } => {
-            let program = expected_program.ok_or_else(|| {
+        ChunkCommand::Put { file, from, mime, piece_size, compress, json, state, dry_run } => {
+            let program = programs.first().copied().ok_or_else(|| {
                 anyhow!(
                     "the network profile {} names no lez_chunk program: set {PROGRAM_ENV} or add programs.lez_chunk to the profile",
                     net.source
@@ -254,29 +396,34 @@ pub async fn run(
             })?;
             let state_path = state.unwrap_or_else(|| default_state_path(&file));
             let mime = mime.unwrap_or_else(|| guess_mime(&file).to_owned());
-            put(&file, from.as_deref(), &mime, piece_size, json, &state_path, dry_run, program, overrides).await
+            let opts = PutOptions { mime: &mime, piece_size, compress, json_out: json, state_path: &state_path, dry_run };
+            put(&file, from.as_deref(), &opts, program, overrides).await
         }
         ChunkCommand::Get { address, out } => {
             let hash = parse_address(&address)?;
-            let (manifest, bytes) = fetch(rpc_url, expected_program, hash).await?;
+            let rpc = Rpc::new(rpc_url, None)?;
+            let (manifest, bytes) = fetch(&rpc, &programs, hash).await?;
             std::fs::write(&out, &bytes).with_context(|| format!("writing {}", out.display()))?;
             println!(
-                "ok: {} ({} bytes, {} pieces) written to {}",
+                "ok: {} ({} bytes, {} pieces, {}) written to {}",
                 manifest.filename,
                 bytes.len(),
                 manifest.total,
+                describe_encoding(&manifest),
                 out.display()
             );
             Ok(())
         }
         ChunkCommand::Verify { address } => {
             let hash = parse_address(&address)?;
-            let (manifest, bytes) = fetch(rpc_url, expected_program, hash).await?;
+            let rpc = Rpc::new(rpc_url, None)?;
+            let (manifest, bytes) = fetch(&rpc, &programs, hash).await?;
             println!(
-                "ok: {} ({} bytes, {} pieces), root {}, sha256 {}",
+                "ok: {} ({} bytes, {} pieces, {}), root {}, sha256 {}",
                 manifest.filename,
                 bytes.len(),
                 manifest.total,
+                describe_encoding(&manifest),
                 hex_encode(&manifest.root),
                 hex_encode(&manifest.file_sha256)
             );
@@ -287,40 +434,58 @@ pub async fn run(
 
 // --- reads ----------------------------------------------------------------------------------
 
-/// The lez-chunk instruction carried by transaction `hash`, with the program it was sent to.
-async fn instruction_of(rpc: &Rpc, hash: HashType) -> Result<(Instruction, AccountId, u64)> {
-    let (tx, block) = RpcClient::get_transaction(rpc, hash)
-        .await
-        .context("getTransaction")?
-        .ok_or_else(|| anyhow!("transaction {} is not on the chain", hex_encode(&hash.0)))?;
+/// The lez-chunk instruction a transaction carries, with the program it was sent to.
+fn instruction_in(tx: LeeTransaction, hash: HashType) -> Result<(Instruction, AccountId)> {
     let LeeTransaction::Public(tx) = tx else {
         bail!("transaction {} is not a public transaction", hex_encode(&hash.0));
     };
     let root = &tx.message().execution.root;
     let instruction: Instruction = borsh::from_slice(&root.message)
         .map_err(|_| anyhow!("transaction {} does not carry a lez-chunk instruction", hex_encode(&hash.0)))?;
-    Ok((instruction, root.to.program_account_id, block))
+    Ok((instruction, root.to.program_account_id))
 }
 
-/// Reads the manifest and every piece, verifies them all, and returns `(manifest, raw_bytes)`.
-async fn fetch(rpc_url: &str, expected_program: Option<AccountId>, manifest_hash: HashType) -> Result<(Manifest, Vec<u8>)> {
-    let rpc = Rpc::new(rpc_url, None)?;
-    let (instruction, program, _) = instruction_of(&rpc, manifest_hash).await?;
+/// Where transactions are read from: the sequencer, or saved `getTransaction` answers in tests.
+pub trait TxSource {
+    /// The transaction `hash` (`None`: not on the chain).
+    fn transaction(&self, hash: HashType) -> impl std::future::Future<Output = Result<Option<LeeTransaction>>> + Send;
+}
+
+impl TxSource for Rpc {
+    async fn transaction(&self, hash: HashType) -> Result<Option<LeeTransaction>> {
+        Ok(RpcClient::get_transaction(self, hash).await.context("getTransaction")?.map(|(tx, _block)| tx))
+    }
+}
+
+/// The lez-chunk instruction carried by transaction `hash`, with the program it was sent to.
+async fn instruction_of<S: TxSource>(source: &S, hash: HashType) -> Result<(Instruction, AccountId)> {
+    let tx = source
+        .transaction(hash)
+        .await?
+        .ok_or_else(|| anyhow!("transaction {} is not on the chain", hex_encode(&hash.0)))?;
+    instruction_in(tx, hash)
+}
+
+/// Reads the manifest and every piece, verifies them all (versions 1 and 2), and returns
+/// `(manifest, file)`. The manifest must have been sent to one of `programs` (any program when
+/// the list is empty), and every piece to the manifest's program.
+pub async fn fetch<S: TxSource>(source: &S, programs: &[AccountId], manifest_hash: HashType) -> Result<(Manifest, Vec<u8>)> {
+    let (instruction, program) = instruction_of(source, manifest_hash).await?;
     let Instruction::Manifest(manifest) = instruction else {
         bail!("{} is a piece, not a manifest", hex_encode(&manifest_hash.0));
     };
-    if let Some(expected) = expected_program {
-        if program != expected {
-            bail!(
-                "{} was sent to program {program}, not {expected}",
-                hex_encode(&manifest_hash.0)
-            );
-        }
+    if !programs.is_empty() && !programs.contains(&program) {
+        let listed: Vec<String> = programs.iter().map(ToString::to_string).collect();
+        bail!(
+            "{} was sent to program {program}, which is not a lez-chunk program of this network ({})",
+            hex_encode(&manifest_hash.0),
+            listed.join(", ")
+        );
     }
     validate_manifest(&manifest).map_err(|e| anyhow!("manifest: {e}"))?;
     let mut pieces = Vec::with_capacity(manifest.piece_txs.len());
     for (i, piece_hash) in manifest.piece_txs.iter().enumerate() {
-        let (instruction, to, _) = instruction_of(&rpc, HashType(*piece_hash)).await?;
+        let (instruction, to) = instruction_of(source, HashType(*piece_hash)).await?;
         if to != program {
             bail!("piece {i} was sent to program {to}, not the manifest's {program}");
         }
@@ -340,22 +505,40 @@ pub struct PutState {
     /// Piece index → included transaction hash (64 lowercase hex).
     pub sent: std::collections::BTreeMap<u32, String>,
     pub manifest: Option<String>,
+    /// The lez-chunk program the pieces went to: a reader takes pieces only from the manifest's
+    /// program, so a resumed upload must not change it. Absent in files from before format v2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<String>,
 }
 
 /// Loads an existing resume state file or initializes a fresh one; fails if the file belongs
-/// to a different payload root or piece size.
-pub fn load_state(path: &Path, root: &str, piece_size: u32) -> Result<PutState> {
+/// to a different payload root (stored bytes) or piece size, or its pieces went to another
+/// program than `program`.
+pub fn load_state(path: &Path, root: &str, piece_size: u32, program: &str) -> Result<PutState> {
     match std::fs::read(path) {
         Ok(bytes) => {
-            let state: PutState = serde_json::from_slice(&bytes)
+            let mut state: PutState = serde_json::from_slice(&bytes)
                 .with_context(|| format!("reading {}", path.display()))?;
             if state.root != root || state.piece_size != piece_size {
                 bail!("{} is for another file or piece size; move it away to start over", path.display());
             }
+            let started = !state.sent.is_empty() || state.manifest.is_some();
+            match state.program.as_deref() {
+                Some(was) if was != program => bail!(
+                    "{} is an upload to the lez-chunk program {was}, not {program}; move it away to start over",
+                    path.display()
+                ),
+                None if started => bail!(
+                    "{} is an upload from before lez-chunk format v2, to another program; move it away to start over",
+                    path.display()
+                ),
+                _ => {}
+            }
+            state.program = Some(program.to_owned());
             Ok(state)
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            Ok(PutState { root: root.to_owned(), piece_size, ..Default::default() })
+            Ok(PutState { root: root.to_owned(), piece_size, program: Some(program.to_owned()), ..Default::default() })
         }
         Err(error) => Err(error).with_context(|| format!("reading {}", path.display())),
     }
@@ -504,7 +687,7 @@ async fn send_one(
     let message = borsh::to_vec(instruction)?;
     let mentions = vec![AccountIdentity::Public(from).select_program_actor_state(program.0)];
     let unchecked_cycles = match instruction {
-        Instruction::Piece { .. } => PIECE_UNCHECKED_CYCLES,
+        Instruction::Piece { data, .. } => unchecked_piece_cycles(data.len()),
         Instruction::Manifest(_) => MANIFEST_UNCHECKED_CYCLES,
     };
     let mut last = anyhow!("not sent");
@@ -538,21 +721,68 @@ async fn send_one(
     Err(last)
 }
 
-#[allow(clippy::too_many_arguments)]
+/// What `names chunk put` was asked besides the file, the payer and the program.
+#[derive(Debug, Clone, Copy)]
+pub struct PutOptions<'a> {
+    pub mime: &'a str,
+    pub piece_size: u32,
+    pub compress: Compress,
+    pub json_out: bool,
+    pub state_path: &'a Path,
+    pub dry_run: bool,
+}
+
+/// Piece 0 of `p`, as sent.
+fn first_piece(p: &Prepared) -> Instruction {
+    Instruction::Piece { root: p.bundle.root, index: 0, total: p.bundle.total, data: p.bundle.pieces[0].clone() }
+}
+
+/// Runs the manifest against the program before any piece is paid for, so a program that
+/// refuses it (the version 1 program takes only version 1 manifests with pieces of at most
+/// 65536 bytes) costs nothing. Skipped when the local `r0vm` can't run.
+async fn preflight_manifest(
+    wallet: &WalletCore<Rpc>,
+    mentions: &[AccountMention],
+    program: (AccountId, Program),
+    chosen: &Prepared,
+    version: u8,
+    filename: &str,
+    mime: &str,
+) -> Result<()> {
+    if !prover::can_run() {
+        return Ok(());
+    }
+    let probe = chosen
+        .manifest(version, filename.to_owned(), mime.to_owned(), vec![[0; 32]; chosen.bundle.total as usize])
+        .map_err(|e| anyhow!("manifest: {e}"))?;
+    let message = borsh::to_vec(&Instruction::Manifest(probe))?;
+    match simulate(wallet, mentions, &message, program).await {
+        Ok(_) => Ok(()),
+        Err(error) if is_r0vm_error(&error) => Ok(()),
+        Err(error) => Err(error.context(format!(
+            "the lez-chunk program refuses this version {version} manifest (the version 1 program takes only version 1 with pieces of at most {MAX_PIECE_V1} bytes); nothing was sent"
+        ))),
+    }
+}
+
 async fn put(
     file: &Path,
     from: Option<&str>,
-    mime: &str,
-    piece_size: u32,
-    json_out: bool,
-    state_path: &Path,
-    dry_run: bool,
+    opts: &PutOptions<'_>,
     program_id: AccountId,
     overrides: Option<WalletConfigOverrides>,
 ) -> Result<()> {
+    let PutOptions { mime, piece_size, compress, json_out, state_path, dry_run } = *opts;
     let data = std::fs::read(file).with_context(|| format!("reading {}", file.display()))?;
-    let bundle = build_bundle(&data, piece_size).map_err(|e| anyhow!(e))?;
+    let (raw, zstd) = candidates(&data, piece_size)?;
+    let chosen = choose(compress, &raw, &zstd);
+    let version = manifest_version(chosen);
+    let compressed = chosen.encoding == ENCODING_ZSTD;
+    let choice = describe_choice(compress, &raw, chosen);
+    let bundle = &chosen.bundle;
     let root_hex = hex_encode(&bundle.root);
+    let original_size = chosen.original_size;
+    let original_sha_hex = hex_encode(&chosen.original_sha256);
     let filename = file
         .file_name()
         .map_or_else(|| "file".to_owned(), |n| n.to_string_lossy().into_owned());
@@ -572,48 +802,75 @@ async fn put(
         .context("reading the lez-chunk program from the sequencer")?
         .ok_or_else(|| anyhow!("{program_id} is not a deployed program"))?;
     let program = (program_id, bytecode);
+    let mentions = vec![AccountIdentity::Public(from).select_program_actor_state(program.0)];
+    let quote = RpcClient::get_fee_state(wallet.client()).await?;
+    let (base_stor, base_exec) = (u128::from(quote.base_fee_stor), u128::from(quote.base_fee_exec));
 
     if dry_run {
-        let first = Instruction::Piece {
-            root: bundle.root,
-            index: 0,
-            total: bundle.total,
-            data: bundle.pieces[0].clone(),
-        };
-        let message = borsh::to_vec(&first)?;
-        let mentions = vec![AccountIdentity::Public(from).select_program_actor_state(program.0)];
-        let (cycles, _) =
-            measure_cycles(&wallet, &mentions, &message, program.clone(), PIECE_UNCHECKED_CYCLES)
-                .await?;
-        let quote = RpcClient::get_fee_state(wallet.client()).await?;
-        let stor_fee = message.len() as u128 * u128::from(quote.base_fee_stor);
-        let exec_fee = u128::from(cycles) * u128::from(quote.base_fee_exec);
+        // The estimate for each form (raw, and zstd when it compresses), piece 0 simulated.
+        let mut forms: Vec<(&Prepared, usize, u64, u128)> = Vec::new();
+        for p in std::iter::once(&raw).chain(zstd.as_ref()) {
+            let message = borsh::to_vec(&first_piece(p))?;
+            let unchecked = unchecked_piece_cycles(p.bundle.pieces[0].len());
+            let (cycles, _) = measure_cycles(&wallet, &mentions, &message, program.clone(), unchecked).await?;
+            forms.push((p, message.len(), cycles, estimate_fee(p, cycles, base_stor, base_exec)));
+        }
+        preflight_manifest(&wallet, &mentions, program.clone(), chosen, version, &filename, mime).await?;
+        let (_, piece0_bytes, cycles, total_fee) = *forms
+            .iter()
+            .find(|(p, ..)| std::ptr::eq(*p, chosen))
+            .expect("the chosen form is one of the forms");
+        let stor_fee = ((piece0_bytes + TX_OVERHEAD) as u128).saturating_mul(base_stor);
+        let exec_fee = u128::from(cycles).saturating_mul(base_exec);
         let piece_fee = stor_fee.saturating_add(exec_fee);
-        let total_fee = piece_fee.saturating_mul(u128::from(bundle.total).saturating_add(1));
+        let form = |p: &Prepared| {
+            forms.iter().find(|(f, ..)| std::ptr::eq(*f, p)).map(|(f, _, cycles, fee)| {
+                serde_json::json!({
+                    "encoding": encoding_name(f.encoding),
+                    "stored_size": f.bundle.total_size,
+                    "total": f.bundle.total,
+                    "piece0_cycles": cycles,
+                    "estimated_total_fee": fee.to_string(),
+                })
+            })
+        };
         if json_out {
             emit_json(&serde_json::json!({
                 "event": "dry_run",
                 "filename": filename,
                 "mime": mime,
-                "total_size": bundle.total_size,
+                "total_size": original_size,
+                "original_size": original_size,
+                "stored_size": bundle.total_size,
+                "compressed": compressed,
+                "encoding": encoding_name(chosen.encoding),
+                "version": version,
+                "program": program_id.to_string(),
                 "piece_size": bundle.piece_size,
                 "total": bundle.total,
                 "root": root_hex,
-                "piece0_bytes": message.len(),
+                "sha256": original_sha_hex,
+                "piece0_bytes": piece0_bytes,
                 "piece0_cycles": cycles,
                 "estimated_piece_fee": piece_fee.to_string(),
                 "estimated_total_fee": total_fee.to_string(),
+                "raw": form(&raw),
+                "zstd": zstd.as_ref().and_then(form),
             }));
         } else {
-            println!("{filename}: {} bytes → {} pieces, root {root_hex}", bundle.total_size, bundle.total);
+            println!("{filename}: {original_size} bytes; {choice}");
             println!(
-                "piece 0: {} message bytes, {cycles} cycles; fee ≈ {} storage + {} execution (base fees {} / {})",
-                message.len(),
-                stor_fee,
-                exec_fee,
-                quote.base_fee_stor,
-                quote.base_fee_exec
+                "storing {} bytes → {} pieces, root {root_hex}, manifest version {version}, program {program_id}",
+                bundle.total_size, bundle.total
             );
+            for (p, _, cycles, fee) in &forms {
+                let mark = if std::ptr::eq(*p, chosen) { " ← this one" } else { "" };
+                println!(
+                    "fee estimate, {}: {} pieces, ≈ {fee} LEZ ({cycles} cycles for piece 0; base fees {base_stor} / {base_exec}){mark}",
+                    encoding_name(p.encoding),
+                    p.bundle.total
+                );
+            }
             println!("dry run: nothing sent");
         }
         return Ok(());
@@ -624,26 +881,27 @@ async fn put(
             "event": "start",
             "filename": filename,
             "mime": mime,
-            "total_size": bundle.total_size,
+            "total_size": original_size,
+            "original_size": original_size,
+            "stored_size": bundle.total_size,
+            "compressed": compressed,
+            "encoding": encoding_name(chosen.encoding),
+            "version": version,
+            "program": program_id.to_string(),
             "piece_size": bundle.piece_size,
             "total": bundle.total,
             "root": root_hex,
         }));
     } else {
-        println!("{filename}: {} bytes → {} pieces, root {root_hex}", bundle.total_size, bundle.total);
+        println!("{filename}: {original_size} bytes; {choice}");
+        println!(
+            "storing {} bytes → {} pieces, root {root_hex}, manifest version {version}, program {program_id}",
+            bundle.total_size, bundle.total
+        );
     }
 
-    let mut state = load_state(state_path, &root_hex, piece_size)?;
+    let mut state = load_state(state_path, &root_hex, piece_size, &program_id.to_string())?;
     let balance_before = wallet.get_account_balance(from).await.ok();
-    // About 2.8M LEZ per full piece today (storage + execution): refuse before sending anything when the
-    // account clearly can't pay for what is still to send, so an upload never stops halfway for money.
-    let to_send = u128::from(bundle.total).saturating_sub(state.sent.len() as u128) + 1;
-    let needed = to_send * 3_000_000;
-    if let Some(balance) = balance_before {
-        if balance < needed {
-            anyhow::bail!("{from} holds {balance} LEZ; storing this file needs about {needed} ({to_send} transactions). Add LEZ and try again; nothing was sent");
-        }
-    }
     let mut summed_fees: u128 = 0;
 
     // Emit resumed progress for pieces already confirmed in blocks from a previous run.
@@ -670,11 +928,16 @@ async fn put(
         }
     }
 
+    // A program that refuses the manifest (version 2 sent to the version 1 program) is found
+    // before any piece is paid for.
+    if state.manifest.is_none() {
+        preflight_manifest(&wallet, &mentions, program.clone(), chosen, version, &filename, mime).await?;
+    }
+
     // Measure piece cycles once using the first unsent piece (largest remaining piece);
-    // local r0vm failures fall back to PIECE_UNCHECKED_CYCLES while program refusals still stop.
+    // local r0vm failures fall back to the unchecked cycles while program refusals still stop.
     let first_unsent = next_piece_batch(bundle.total, &state.sent, 1).into_iter().next();
     if let Some(sample_idx) = first_unsent {
-        let mentions = vec![AccountIdentity::Public(from).select_program_actor_state(program.0)];
         let sample_ix = Instruction::Piece {
             root: bundle.root,
             index: sample_idx,
@@ -687,9 +950,28 @@ async fn put(
             &mentions,
             &sample_msg,
             program.clone(),
-            PIECE_UNCHECKED_CYCLES,
+            unchecked_piece_cycles(bundle.pieces[sample_idx as usize].len()),
         )
         .await?;
+
+        // Refuse before sending anything when the account clearly can't pay for what is still
+        // to send (the estimate at today's base fees, with a margin), so an upload never stops
+        // halfway for money.
+        let unsent_bytes: u128 = (0..bundle.total)
+            .filter(|i| !state.sent.contains_key(i))
+            .map(|i| (1 + 44 + bundle.pieces[i as usize].len() + TX_OVERHEAD) as u128)
+            .sum();
+        let to_send = u128::from(bundle.total).saturating_sub(state.sent.len() as u128) + 1;
+        let manifest_bytes = (TX_OVERHEAD + 600 + 32 * bundle.pieces.len()) as u128;
+        let estimate = (unsent_bytes + manifest_bytes)
+            .saturating_mul(base_stor)
+            .saturating_add(u128::from(piece_cycles).saturating_mul(to_send).saturating_mul(base_exec));
+        let needed = estimate.saturating_mul(BALANCE_MARGIN_PERCENT) / 100;
+        if let Some(balance) = balance_before {
+            if balance < needed {
+                bail!("{from} holds {balance} LEZ; storing this file needs about {needed} ({to_send} transactions). Add LEZ and try again; nothing more was sent");
+            }
+        }
 
         // Send pieces in concurrent batches of up to MAX_IN_FLIGHT, incrementing the local
         // account nonce without waiting between pieces, then polling all in-flight pieces
@@ -699,7 +981,7 @@ async fn put(
         let mut last_error: Option<anyhow::Error> = None;
 
         loop {
-            let batch = next_piece_batch(bundle.total, &state.sent, MAX_IN_FLIGHT);
+            let batch = next_piece_batch(bundle.total, &state.sent, max_in_flight(bundle.piece_size));
             if batch.is_empty() {
                 break;
             }
@@ -909,18 +1191,9 @@ async fn put(
     let piece_txs = (0..bundle.total)
         .map(|i| parse_address(&state.sent[&i]).map(|h| h.0))
         .collect::<Result<Vec<_>>>()?;
-    let manifest = Manifest {
-        version: FORMAT_VERSION,
-        root: bundle.root,
-        total_size: bundle.total_size,
-        piece_size: bundle.piece_size,
-        total: bundle.total,
-        file_sha256: bundle.file_sha256,
-        filename: filename.clone(),
-        mime: mime.to_owned(),
-        piece_txs,
-    };
-    validate_manifest(&manifest).map_err(|e| anyhow!("manifest: {e}"))?;
+    let manifest: Manifest = chosen
+        .manifest(version, filename.clone(), mime.to_owned(), piece_txs)
+        .map_err(|e| anyhow!("manifest: {e}"))?;
 
     let manifest_hash = if let Some(existing) = &state.manifest {
         let hash = parse_address(existing)?;
@@ -976,9 +1249,14 @@ async fn put(
             "filename": filename,
             "mime": mime,
             "total": bundle.total,
-            "total_size": bundle.total_size,
+            "total_size": original_size,
+            "stored_size": bundle.total_size,
+            "compressed": compressed,
+            "encoding": encoding_name(chosen.encoding),
+            "version": version,
+            "program": program_id.to_string(),
             "root": root_hex,
-            "sha256": hex_encode(&bundle.file_sha256),
+            "sha256": original_sha_hex,
             "fee": fee_spent.to_string(),
         }));
     } else {
@@ -997,6 +1275,171 @@ mod tests {
     const SAMPLE_HEX: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     const VECTOR_HEX: &str = "582c077edf5fa6cef0ae8fcb53d6784d45f26560fff9a1d2003dfb6b802509e5";
     const VECTOR_CID: &str = "zz3MgqSM51NLftJAXR78DJxXHjVKvugoDyb1fcqPqWemgNZVEAxNp";
+    const V2_PROGRAM: &str = "Gh1qTEPBjXcSTrWFuyG5vH3WqtKYesMCHoALGCjKCRVb";
+    const V1_PROGRAM: &str = "G6P3usoP91WiTi8ZnvtMLfPgayK5z8wCtoXqC4uJmCHE";
+
+    /// Deterministic bytes that don't compress (xorshift).
+    fn noise(len: usize) -> Vec<u8> {
+        let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+        (0..len)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                (x >> 24) as u8
+            })
+            .collect()
+    }
+
+    /// Text that compresses well, like a site bundle.
+    fn site_text(len: usize) -> Vec<u8> {
+        let mut out = Vec::with_capacity(len);
+        let mut i = 0u32;
+        while out.len() < len {
+            out.extend_from_slice(format!("<li><a href=\"/posts/{i}.html\">Post number {i}</a></li>\n").as_bytes());
+            i += 1;
+        }
+        out.truncate(len);
+        out
+    }
+
+    fn manifest_for(p: &Prepared, version: u8) -> Manifest {
+        let txs = (0..p.bundle.total).map(|i| lez_chunk_core::sha256(&i.to_le_bytes())).collect();
+        p.manifest(version, "site.tar".into(), "application/x-tar".into(), txs).unwrap()
+    }
+
+    #[test]
+    fn put_plan_compresses_a_compressible_file_into_a_v2_manifest() {
+        let data = site_text(300_000);
+        let (raw, zstd) = candidates(&data, DEFAULT_PIECE_SIZE).unwrap();
+        let zstd_form = zstd.as_ref().expect("zstd form");
+        let chosen = choose(Compress::Auto, &raw, &zstd);
+        assert!(std::ptr::eq(chosen, zstd_form), "auto takes zstd when it saves at least 5%");
+        assert_eq!(chosen.encoding, ENCODING_ZSTD);
+        assert!(chosen.bundle.total < raw.bundle.total, "{} pieces vs {}", chosen.bundle.total, raw.bundle.total);
+        assert_eq!(manifest_version(chosen), VERSION_2);
+        assert_eq!((chosen.original_size, chosen.original_sha256), (data.len() as u64, lez_chunk_core::sha256(&data)));
+        assert!(describe_choice(Compress::Auto, &raw, chosen).starts_with(&format!("compressed with zstd, {} → ", data.len())));
+
+        // The manifest it writes reads back to the original file.
+        let manifest = manifest_for(chosen, manifest_version(chosen));
+        assert_eq!((manifest.version, manifest.encoding, manifest.original_size), (VERSION_2, ENCODING_ZSTD, data.len() as u64));
+        assert_eq!(manifest.total_size, chosen.bundle.total_size, "total_size is the stored size");
+        let bytes = borsh::to_vec(&Instruction::Manifest(manifest.clone())).unwrap();
+        let Instruction::Manifest(decoded) = borsh::from_slice::<Instruction>(&bytes).unwrap() else { panic!("a manifest") };
+        assert_eq!(decoded, manifest);
+        let pieces: Vec<&[u8]> = chosen.bundle.pieces.iter().map(Vec::as_slice).collect();
+        assert_eq!(lez_chunk_core::verify_raw_pieces(&manifest, &pieces).unwrap(), data);
+
+        // The fee estimate counts the stored bytes: compressing costs less.
+        let (stor, exec) = (8, 8);
+        assert!(estimate_fee(chosen, 105_000, stor, exec) < estimate_fee(&raw, 105_000, stor, exec));
+        assert_eq!(
+            estimate_fee(chosen, 0, 1, 0),
+            tx_bytes_of(chosen),
+            "storage is every transaction's bytes"
+        );
+
+        // Off keeps it raw (version 1 at 64 KiB pieces); On always compresses.
+        assert!(std::ptr::eq(choose(Compress::Off, &raw, &zstd), &raw));
+        assert_eq!(manifest_version(&raw), VERSION_1);
+        assert!(std::ptr::eq(choose(Compress::On, &raw, &zstd), zstd_form));
+    }
+
+    #[test]
+    fn small_incompressible_files_still_get_a_v1_manifest() {
+        let data = noise(70_000);
+        let (raw, zstd) = candidates(&data, DEFAULT_PIECE_SIZE).unwrap();
+        let chosen = choose(Compress::Auto, &raw, &zstd);
+        assert!(std::ptr::eq(chosen, &raw), "zstd doesn't save 5% on noise");
+        assert_eq!((chosen.encoding, chosen.bundle.total, manifest_version(chosen)), (ENCODING_NONE, 2, VERSION_1));
+        let manifest = manifest_for(chosen, VERSION_1);
+        // Exactly the version 1 layout: no encoding or original_size on the wire.
+        let v1_len = 1 + 32 + 8 + 4 + 4 + 32 + (4 + 8) + (4 + 17) + 4 + 32 * 2;
+        assert_eq!(borsh::to_vec(&manifest).unwrap().len(), v1_len);
+        assert_eq!(manifest.file_sha256, lez_chunk_core::sha256(&data));
+        assert!(describe_choice(Compress::Auto, &raw, chosen).starts_with("not compressed"));
+
+        // Raw in pieces over 64 KiB needs version 2 (version 1 readers stop at 64 KiB).
+        let (big, _) = candidates(&data, 131_072).unwrap();
+        assert_eq!((big.bundle.total, manifest_version(&big)), (1, VERSION_2));
+        assert!(candidates(&data, MAX_PIECE as u32 + 1).is_err());
+        assert!(candidates(&data, MAX_PIECE as u32).is_ok());
+    }
+
+    #[test]
+    fn auto_compression_needs_five_percent() {
+        // Mostly noise with a compressible tail: whether zstd saves 5% decides.
+        for (noise_len, text_len, expect_zstd) in [(95_000, 5_000, false), (60_000, 40_000, true)] {
+            let mut data = noise(noise_len);
+            data.extend(site_text(text_len));
+            let (raw, zstd) = candidates(&data, DEFAULT_PIECE_SIZE).unwrap();
+            let z = zstd.as_ref().unwrap();
+            let saves = z.bundle.total_size * 100 <= raw.bundle.total_size * 95;
+            assert_eq!(saves, expect_zstd, "{noise_len}+{text_len}: {} → {}", raw.bundle.total_size, z.bundle.total_size);
+            assert_eq!(choose(Compress::Auto, &raw, &zstd).encoding == ENCODING_ZSTD, expect_zstd);
+        }
+    }
+
+    #[test]
+    fn bigger_pieces_send_fewer_at_once_and_assume_more_cycles() {
+        assert_eq!(max_in_flight(DEFAULT_PIECE_SIZE), MAX_IN_FLIGHT);
+        assert_eq!(max_in_flight(1024), MAX_IN_FLIGHT);
+        assert_eq!(max_in_flight(131_072), 7);
+        assert_eq!(max_in_flight(MAX_PIECE as u32), 2);
+        assert_eq!(unchecked_piece_cycles(65_536), PIECE_UNCHECKED_CYCLES);
+        assert_eq!(unchecked_piece_cycles(MAX_PIECE), 7 * PIECE_UNCHECKED_CYCLES);
+        assert_eq!(unchecked_piece_cycles(10), MANIFEST_UNCHECKED_CYCLES);
+    }
+
+    /// Saved `getTransaction` answers (`[base64 transaction, block]`) from the live testnet.
+    struct Saved(std::collections::HashMap<String, serde_json::Value>);
+
+    impl TxSource for Saved {
+        async fn transaction(&self, hash: HashType) -> Result<Option<LeeTransaction>> {
+            let Some(answer) = self.0.get(&hex_encode(&hash.0)) else { return Ok(None) };
+            let (tx, _block): (LeeTransaction, u64) = serde_json::from_value(answer.clone())?;
+            assert_eq!(tx.hash(), hash, "the saved transaction is the one asked for");
+            Ok(Some(tx))
+        }
+    }
+
+    fn live_v2_fixture() -> (Saved, HashType) {
+        let text = include_str!("../tests/fixtures/chunk-v2-live-site-text.json");
+        let fixture: serde_json::Value = serde_json::from_str(text).unwrap();
+        let txs = fixture["transactions"].as_object().unwrap().iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        (Saved(txs), parse_address(fixture["manifest"].as_str().unwrap()).unwrap())
+    }
+
+    /// The first v2 file on the testnet (site-text.tar, 748,544 bytes stored as 86,832 zstd bytes
+    /// in 2 pieces, program Gh1q…CRVb), read through the same path as `names chunk get`.
+    #[test]
+    fn reads_the_live_v2_file_from_saved_transactions() {
+        let (saved, manifest_hash) = live_v2_fixture();
+        assert_eq!(format_address(&manifest_hash), "zz3MgqSM5AzPQMtbnmETiw71PuVnGmx9U83j8AyonzxCZD1dAipc7");
+        let program = |id: &str| parse_public_account(id).unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+
+        let (manifest, bytes) = rt.block_on(fetch(&saved, &[program(V2_PROGRAM), program(V1_PROGRAM)], manifest_hash)).unwrap();
+        assert_eq!((manifest.version, manifest.encoding), (VERSION_2, ENCODING_ZSTD));
+        assert_eq!((manifest.total_size, manifest.total, manifest.original_size), (86_832, 2, 748_544));
+        assert_eq!(manifest.filename, "site-text.tar");
+        assert_eq!(bytes.len(), 748_544);
+        assert_eq!(hex_encode(&lez_chunk_core::sha256(&bytes)), "6ef034f7a7ac2823cae7dcd51521237508048df3a7ecee44d720d5e18307d9da");
+        assert_eq!(describe_encoding(&manifest), "version 2, zstd: 86832 bytes stored");
+
+        // Any program is accepted with no list; a list without the file's program refuses it.
+        assert!(rt.block_on(fetch(&saved, &[], manifest_hash)).is_ok());
+        let refused = rt.block_on(fetch(&saved, &[program(V1_PROGRAM)], manifest_hash)).unwrap_err();
+        assert!(format!("{refused:#}").contains("not a lez-chunk program of this network"), "{refused:#}");
+
+        // A piece is not a manifest, and a missing transaction is said plainly.
+        let piece = HashType(manifest.piece_txs[0]);
+        assert!(format!("{:#}", rt.block_on(fetch(&saved, &[], piece)).unwrap_err()).contains("is a piece, not a manifest"));
+        let mut gone = Saved(saved.0.clone());
+        gone.0.remove(&hex_encode(&manifest.piece_txs[1]));
+        assert!(format!("{:#}", rt.block_on(fetch(&gone, &[], manifest_hash)).unwrap_err()).contains("is not on the chain"));
+    }
 
     #[test]
     fn address_parsing_accepts_cid_prefixed_0x_and_bare_hex() {
@@ -1057,7 +1500,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("upload.lezchunk.json");
 
-        let mut state = load_state(&path, SAMPLE_HEX, DEFAULT_PIECE_SIZE).unwrap();
+        let mut state = load_state(&path, SAMPLE_HEX, DEFAULT_PIECE_SIZE, V2_PROGRAM).unwrap();
         assert!(state.sent.is_empty());
         assert_eq!(state.manifest, None);
 
@@ -1065,12 +1508,26 @@ mod tests {
         state.manifest = Some(SAMPLE_HEX.to_owned());
         save_state(&path, &state).unwrap();
 
-        let reloaded = load_state(&path, SAMPLE_HEX, DEFAULT_PIECE_SIZE).unwrap();
+        let reloaded = load_state(&path, SAMPLE_HEX, DEFAULT_PIECE_SIZE, V2_PROGRAM).unwrap();
         assert_eq!(reloaded, state);
 
         // Another file root or piece size is refused rather than overwriting progress.
-        assert!(load_state(&path, &"ff".repeat(32), DEFAULT_PIECE_SIZE).is_err());
-        assert!(load_state(&path, SAMPLE_HEX, 4096).is_err());
+        assert!(load_state(&path, &"ff".repeat(32), DEFAULT_PIECE_SIZE, V2_PROGRAM).is_err());
+        assert!(load_state(&path, SAMPLE_HEX, 4096, V2_PROGRAM).is_err());
+        // Pieces sent to one program are never finished on another: a reader takes pieces only
+        // from the manifest's program.
+        let other = load_state(&path, SAMPLE_HEX, DEFAULT_PIECE_SIZE, V1_PROGRAM).unwrap_err();
+        assert!(format!("{other:#}").contains("move it away"), "{other:#}");
+        // A state file from before format v2 names no program: refused once anything was sent.
+        let mut old = serde_json::to_value(&state).unwrap();
+        old.as_object_mut().unwrap().remove("program");
+        std::fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+        assert!(load_state(&path, SAMPLE_HEX, DEFAULT_PIECE_SIZE, V2_PROGRAM).is_err());
+        old["sent"] = serde_json::json!({});
+        old["manifest"] = serde_json::Value::Null;
+        std::fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+        let fresh = load_state(&path, SAMPLE_HEX, DEFAULT_PIECE_SIZE, V2_PROGRAM).unwrap();
+        assert_eq!(fresh.program.as_deref(), Some(V2_PROGRAM));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1121,7 +1578,8 @@ mod tests {
         .unwrap();
         assert!(crate::runs_off_home(&cli.command));
         match cli.command {
-            crate::Command::Chunk(ChunkCommand::Put { file, from, mime, piece_size, json, state, dry_run }) => {
+            crate::Command::Chunk(ChunkCommand::Put { file, from, mime, piece_size, compress, json, state, dry_run }) => {
+                assert_eq!(compress, Compress::Auto, "compression is on when it helps unless asked otherwise");
                 assert_eq!(file, PathBuf::from("/tmp/a.png"));
                 assert_eq!(from.as_deref(), Some("Public/G6P3usoP91WiTi8ZnvtMLfPgayK5z8wCtoXqC4uJmCHE"));
                 assert_eq!(mime.as_deref(), Some("image/png"));
