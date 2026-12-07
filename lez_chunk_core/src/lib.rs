@@ -24,14 +24,40 @@
 use borsh::{BorshDeserialize, BorshSerialize};
 use lee_core::program::{ReceiveInput, Response};
 
-/// Current manifest and hashing format version.
-pub const FORMAT_VERSION: u8 = 1;
+/// Manifest format version 1: raw pieces of at most [`MAX_PIECE_V1`] bytes (SPEC.md).
+pub const VERSION_1: u8 = 1;
+
+/// Manifest format version 2: adds `encoding` and `original_size`, pieces up to [`MAX_PIECE`].
+pub const VERSION_2: u8 = 2;
+
+/// Newest manifest format version.
+pub const FORMAT_VERSION: u8 = VERSION_2;
 
 /// Default piece payload size in bytes (64 KiB).
 pub const DEFAULT_PIECE_SIZE: u32 = 65_536;
 
-/// Maximum piece payload size accepted on-chain (64 KiB).
-pub const MAX_PIECE: usize = 65_536;
+/// Largest piece a version 1 manifest may use (64 KiB).
+pub const MAX_PIECE_V1: usize = 65_536;
+
+/// Largest piece accepted on-chain and by a version 2 manifest (448 KiB).
+///
+/// LEZ v0.4.1 targets 500,000 storage-gas bytes per block (`TARGET_GAS_STOR`, max 1,000,000)
+/// and raises the storage base fee when a block goes over target, so a single piece
+/// transaction (header, signature and all) is kept under 500,000 bytes.
+pub const MAX_PIECE: usize = 458_752;
+
+/// `encoding` value: the stored bytes are the file itself.
+pub const ENCODING_NONE: u8 = 0;
+
+/// `encoding` value: the stored bytes are one zstd stream of the whole file.
+pub const ENCODING_ZSTD: u8 = 1;
+
+/// zstd level the uploader uses (any level decodes the same; readers do not check it).
+pub const ZSTD_LEVEL: i32 = 19;
+
+/// Largest `original_size` a version 2 manifest may declare (4 GiB): bounds what a reader
+/// decompresses.
+pub const MAX_ORIGINAL_SIZE: u64 = 1 << 32;
 
 /// Maximum number of pieces a single manifest may reference (4096 × 32 B = 128 KiB of hashes).
 pub const MAX_PIECES: u32 = 4_096;
@@ -83,19 +109,24 @@ pub enum Instruction {
 }
 
 /// File manifest sent as the last transaction after all pieces are included.
-#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+///
+/// Borsh layout (hand-written, keyed on `version`): version 1 is exactly the original layout
+/// `version, root, total_size, piece_size, total, file_sha256, filename, mime, piece_txs`;
+/// version 2 appends `encoding: u8, original_size: u64`. Any other version decodes with the
+/// version 1 layout and is then refused by [`validate_manifest`].
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Manifest {
-    /// Format version; must be [`FORMAT_VERSION`] (`1`).
+    /// Format version: [`VERSION_1`] or [`VERSION_2`].
     pub version: u8,
-    /// Binary Merkle root over all piece leaves.
+    /// Binary Merkle root over all piece leaves (over the STORED bytes).
     pub root: [u8; 32],
-    /// Exact byte length of the whole file (must be > 0).
+    /// Exact byte length of the stored bytes (must be > 0). For version 1 this is the file.
     pub total_size: u64,
-    /// Piece size `P` in bytes used to split the file (`1 <= piece_size <= MAX_PIECE`).
+    /// Piece size `P` in bytes used to split the stored bytes.
     pub piece_size: u32,
     /// Total number of pieces (`ceil(total_size / piece_size)`).
     pub total: u32,
-    /// SHA-256 digest of the complete raw file bytes.
+    /// SHA-256 digest of the ORIGINAL file (after decoding).
     pub file_sha256: [u8; 32],
     /// Original filename (UTF-8, at most [`MAX_FILENAME`] bytes, no control characters).
     pub filename: String,
@@ -103,6 +134,51 @@ pub struct Manifest {
     pub mime: String,
     /// LEZ transaction hashes of the piece transactions, strictly in index order `0..total`.
     pub piece_txs: Vec<[u8; 32]>,
+    /// Version 2: [`ENCODING_NONE`] or [`ENCODING_ZSTD`]. Version 1: always `ENCODING_NONE`
+    /// (not on the wire).
+    pub encoding: u8,
+    /// Version 2: byte length of the original file. Version 1: equals `total_size` (not on the
+    /// wire).
+    pub original_size: u64,
+}
+
+impl BorshSerialize for Manifest {
+    fn serialize<W: borsh::io::Write>(&self, writer: &mut W) -> borsh::io::Result<()> {
+        self.version.serialize(writer)?;
+        self.root.serialize(writer)?;
+        self.total_size.serialize(writer)?;
+        self.piece_size.serialize(writer)?;
+        self.total.serialize(writer)?;
+        self.file_sha256.serialize(writer)?;
+        self.filename.serialize(writer)?;
+        self.mime.serialize(writer)?;
+        self.piece_txs.serialize(writer)?;
+        if self.version == VERSION_2 {
+            self.encoding.serialize(writer)?;
+            self.original_size.serialize(writer)?;
+        }
+        Ok(())
+    }
+}
+
+impl BorshDeserialize for Manifest {
+    fn deserialize_reader<R: borsh::io::Read>(reader: &mut R) -> borsh::io::Result<Self> {
+        let version = u8::deserialize_reader(reader)?;
+        let root = <[u8; 32]>::deserialize_reader(reader)?;
+        let total_size = u64::deserialize_reader(reader)?;
+        let piece_size = u32::deserialize_reader(reader)?;
+        let total = u32::deserialize_reader(reader)?;
+        let file_sha256 = <[u8; 32]>::deserialize_reader(reader)?;
+        let filename = String::deserialize_reader(reader)?;
+        let mime = String::deserialize_reader(reader)?;
+        let piece_txs = Vec::<[u8; 32]>::deserialize_reader(reader)?;
+        let (encoding, original_size) = if version == VERSION_2 {
+            (u8::deserialize_reader(reader)?, u64::deserialize_reader(reader)?)
+        } else {
+            (ENCODING_NONE, total_size)
+        };
+        Ok(Self { version, root, total_size, piece_size, total, file_sha256, filename, mime, piece_txs, encoding, original_size })
+    }
 }
 
 /// Decoded `Instruction::Piece` fields used during retrieval and verification.
@@ -226,6 +302,92 @@ pub fn build_bundle(data: &[u8], piece_size: u32) -> Result<ChunkBundle, String>
     Ok(ChunkBundle { root, file_sha256, total_size, piece_size, total, pieces, leaves })
 }
 
+/// A file made ready for upload: the stored bytes (the file, or its zstd stream) cut into
+/// pieces, plus what the manifest needs about the original.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Prepared {
+    /// Pieces, leaves and root over the STORED bytes (`bundle.file_sha256` is of the stored bytes).
+    pub bundle: ChunkBundle,
+    /// [`ENCODING_NONE`] or [`ENCODING_ZSTD`].
+    pub encoding: u8,
+    /// Length of the original file.
+    pub original_size: u64,
+    /// SHA-256 of the original file.
+    pub original_sha256: [u8; 32],
+}
+
+impl Prepared {
+    /// The manifest for this upload. `version` is [`VERSION_1`] (only for an unencoded file in
+    /// pieces of at most [`MAX_PIECE_V1`]) or [`VERSION_2`]; the result is validated.
+    pub fn manifest(&self, version: u8, filename: String, mime: String, piece_txs: Vec<[u8; 32]>) -> Result<Manifest, String> {
+        let m = Manifest {
+            version,
+            root: self.bundle.root,
+            total_size: self.bundle.total_size,
+            piece_size: self.bundle.piece_size,
+            total: self.bundle.total,
+            file_sha256: self.original_sha256,
+            filename,
+            mime,
+            piece_txs,
+            encoding: self.encoding,
+            original_size: self.original_size,
+        };
+        validate_manifest(&m)?;
+        Ok(m)
+    }
+}
+
+/// Prepares `original` for upload with `encoding` (zstd needs the `zstd` feature).
+pub fn prepare(original: &[u8], piece_size: u32, encoding: u8) -> Result<Prepared, String> {
+    if original.is_empty() {
+        return Err("empty file is refused".into());
+    }
+    let stored = match encoding {
+        ENCODING_NONE => None,
+        ENCODING_ZSTD => Some(zstd_compress(original)?),
+        other => return Err(format!("unknown encoding {other}")),
+    };
+    let bundle = build_bundle(stored.as_deref().unwrap_or(original), piece_size)?;
+    let original_sha256 = if stored.is_some() { sha256(original) } else { bundle.file_sha256 };
+    Ok(Prepared { bundle, encoding, original_size: original.len() as u64, original_sha256 })
+}
+
+/// Compresses a whole file with zstd at [`ZSTD_LEVEL`].
+#[cfg(feature = "zstd")]
+pub fn zstd_compress(original: &[u8]) -> Result<Vec<u8>, String> {
+    zstd::bulk::compress(original, ZSTD_LEVEL).map_err(|e| format!("zstd compression failed: {e}"))
+}
+
+/// Compresses a whole file with zstd at [`ZSTD_LEVEL`] (not built: no `zstd` feature).
+#[cfg(not(feature = "zstd"))]
+pub fn zstd_compress(_original: &[u8]) -> Result<Vec<u8>, String> {
+    Err("this build has no zstd support (feature `zstd`)".into())
+}
+
+/// Decompresses a zstd stream, refusing to produce more than `cap` bytes (zip-bomb guard).
+/// Nothing is allocated up front from `cap`.
+#[cfg(feature = "zstd")]
+pub fn zstd_decompress_capped(stored: &[u8], cap: u64) -> Result<Vec<u8>, String> {
+    use std::io::Read as _;
+    let decoder = zstd::stream::read::Decoder::new(stored).map_err(|e| format!("zstd: {e}"))?;
+    let mut out = Vec::new();
+    decoder
+        .take(cap.saturating_add(1))
+        .read_to_end(&mut out)
+        .map_err(|e| format!("zstd decompression failed: {e}"))?;
+    if out.len() as u64 > cap {
+        return Err(format!("zstd stream decompresses to more than original_size ({cap} bytes): refused"));
+    }
+    Ok(out)
+}
+
+/// Decompresses a zstd stream (not built: no `zstd` feature).
+#[cfg(not(feature = "zstd"))]
+pub fn zstd_decompress_capped(_stored: &[u8], _cap: u64) -> Result<Vec<u8>, String> {
+    Err("this build has no zstd support (feature `zstd`): cannot read an encoding 1 file".into())
+}
+
 // --- validation & verification --------------------------------------------------------------
 
 /// Cheap structural validation of a `Piece` instruction (also enforced on-chain).
@@ -247,14 +409,37 @@ pub fn validate_piece(index: u32, total: u32, data: &[u8]) -> Result<(), String>
 
 /// Cheap structural validation of a `Manifest` instruction (also enforced on-chain).
 pub fn validate_manifest(m: &Manifest) -> Result<(), String> {
-    if m.version != FORMAT_VERSION {
-        return Err(format!("unsupported manifest version {}, expected {FORMAT_VERSION}", m.version));
-    }
+    let max_piece = match m.version {
+        VERSION_1 => {
+            // Not on the wire in version 1; the decoder sets them, a builder must too.
+            if m.encoding != ENCODING_NONE || m.original_size != m.total_size {
+                return Err("a version 1 manifest has no encoding: encoding must be 0 and original_size == total_size".into());
+            }
+            MAX_PIECE_V1
+        }
+        VERSION_2 => {
+            match m.encoding {
+                ENCODING_NONE if m.original_size != m.total_size => {
+                    return Err(format!(
+                        "encoding 0 stores the file as is: original_size ({}) must equal total_size ({})",
+                        m.original_size, m.total_size
+                    ));
+                }
+                ENCODING_NONE | ENCODING_ZSTD => {}
+                other => return Err(format!("unknown encoding {other} (0 = none, 1 = zstd)")),
+            }
+            if m.original_size == 0 || m.original_size > MAX_ORIGINAL_SIZE {
+                return Err(format!("original_size must be in 1..={MAX_ORIGINAL_SIZE}, got {}", m.original_size));
+            }
+            MAX_PIECE
+        }
+        other => return Err(format!("unsupported manifest version {other}, expected {VERSION_1} or {VERSION_2}")),
+    };
     if m.total_size == 0 {
         return Err("empty file is refused (total_size must be > 0)".into());
     }
-    if m.piece_size == 0 || (m.piece_size as usize) > MAX_PIECE {
-        return Err(format!("piece_size must be in 1..={MAX_PIECE}, got {}", m.piece_size));
+    if m.piece_size == 0 || (m.piece_size as usize) > max_piece {
+        return Err(format!("piece_size must be in 1..={max_piece} for version {}, got {}", m.version, m.piece_size));
     }
     if m.total == 0 || m.total > MAX_PIECES {
         return Err(format!("total must be in 1..={MAX_PIECES}, got {}", m.total));
@@ -286,7 +471,8 @@ pub fn validate_manifest(m: &Manifest) -> Result<(), String> {
 
 /// Verifies raw piece payloads in order `0..manifest.total` against `manifest`:
 /// checks manifest invariants, exact piece count, exact piece sizes, every leaf hash,
-/// the Merkle root, total length, and whole-file SHA-256.
+/// the Merkle root and stored length, then decodes (version 2) and checks the original file's
+/// length and SHA-256. Returns the original file.
 pub fn verify_raw_pieces(manifest: &Manifest, pieces: &[&[u8]]) -> Result<Vec<u8>, String> {
     validate_manifest(manifest)?;
     if pieces.len() != manifest.total as usize {
@@ -321,6 +507,21 @@ pub fn verify_raw_pieces(manifest: &Manifest, pieces: &[&[u8]]) -> Result<Vec<u8
 
     if assembled.len() as u64 != manifest.total_size {
         return Err(format!("reassembled size {} does not match manifest total_size {}", assembled.len(), manifest.total_size));
+    }
+
+    decode_stored(manifest, assembled)
+}
+
+/// Turns verified stored bytes back into the original file: decodes `encoding` (zstd output is
+/// capped at `original_size`), then checks the length and `file_sha256`.
+pub fn decode_stored(manifest: &Manifest, stored: Vec<u8>) -> Result<Vec<u8>, String> {
+    let assembled = match manifest.encoding {
+        ENCODING_NONE => stored,
+        ENCODING_ZSTD => zstd_decompress_capped(&stored, manifest.original_size)?,
+        other => return Err(format!("unknown encoding {other}")),
+    };
+    if assembled.len() as u64 != manifest.original_size {
+        return Err(format!("decoded size {} does not match manifest original_size {}", assembled.len(), manifest.original_size));
     }
 
     let computed_sha = sha256(&assembled);
@@ -420,8 +621,14 @@ pub fn handle_raw(input: &ReceiveInput) -> Response {
     // directly to a transaction whose root payload decodes as an Instruction.
     assert!(input.from.is_none(), "lez-chunk instructions must be the transaction's root message");
     assert!(input.is_authorized(), "the sender must sign");
+    check_message(&input.message);
+    Response::keep_state()
+}
 
-    let (&tag, payload) = input.message.split_first().expect("message must not be empty");
+/// The message rules shared by [`handle_raw`] and the lean entry point: panics unless
+/// `message` is a well-formed, valid Borsh [`Instruction`].
+pub fn check_message(message: &[u8]) {
+    let (&tag, payload) = message.split_first().expect("message must not be empty");
 
     match tag {
         TAG_PIECE => {
@@ -431,7 +638,6 @@ pub fn handle_raw(input: &ReceiveInput) -> Response {
                 payload.len()
             );
             let (header, data) = payload.split_at(PIECE_HEADER_LEN);
-            let _root: &[u8; 32] = header[0..32].try_into().expect("32-byte root");
             let index = u32::from_le_bytes(header[32..36].try_into().expect("4-byte index"));
             let total = u32::from_le_bytes(header[36..40].try_into().expect("4-byte total"));
             let data_len = u32::from_le_bytes(header[40..44].try_into().expect("4-byte data length"));
@@ -450,8 +656,112 @@ pub fn handle_raw(input: &ReceiveInput) -> Response {
         }
         other => panic!("unknown Instruction tag: {other}"),
     }
+}
 
-    Response::keep_state()
+// --- lean entry point -----------------------------------------------------------------------
+//
+// `lee_core::program::run_actor_with` reads the input frame `borsh(ReceiveInput)`, decodes it
+// (copying the message), calls the handler, then commits `to_borsh_frame(&Transition { input,
+// response })` = `u32le(len) ‖ borsh(input) ‖ borsh(response)` (another copy). Every accepted
+// input decodes canonically (lee_core builds borsh with `de_strict_order`, Option tags are 0/1,
+// all other fields are fixed-size or length-prefixed), so `borsh(input)` is the input frame
+// byte for byte. The lean path therefore checks the frame in place and commits
+// `u32le(frame.len() + 17) ‖ frame ‖ borsh(Response::keep_state())` from one buffer.
+
+/// `borsh(Response::keep_state())`: `post_state: None`, three empty vectors, four `None`
+/// validity bounds. Pinned by a host test against `borsh::to_vec`.
+pub const KEEP_STATE_RESPONSE: [u8; 17] = [0; 17];
+
+/// Borsh length of an [`lee_core::account::Actor`] (two 32-byte account IDs).
+const ACTOR_LEN: usize = 64;
+
+/// Panic message for a frame `borsh::from_slice::<ReceiveInput>` would refuse.
+const BAD_INPUT: &str = "receive input must be valid borsh";
+
+fn take<'a>(frame: &'a [u8], pos: &mut usize, n: usize) -> &'a [u8] {
+    let end = pos.checked_add(n).expect(BAD_INPUT);
+    let out = frame.get(*pos..end).expect(BAD_INPUT);
+    *pos = end;
+    out
+}
+
+fn take_len(frame: &[u8], pos: &mut usize) -> usize {
+    let bytes: [u8; 4] = take(frame, pos, 4).try_into().expect("4 bytes");
+    usize::try_from(u32::from_le_bytes(bytes)).expect(BAD_INPUT)
+}
+
+/// Checks an input frame (`borsh(ReceiveInput)`) in place, panicking exactly when
+/// `run_actor_with(handle_raw)` would: the frame must decode as a `ReceiveInput` (with strictly
+/// ascending grants, no trailing bytes), come as the root message, carry the receiver's grant,
+/// and hold a valid message ([`check_message`]).
+pub fn lean_check(frame: &[u8]) {
+    let mut pos = 0;
+    let receiver = take(frame, &mut pos, ACTOR_LEN);
+    // `from: Option<Actor>`: 0 = None. 1 (Some) fails the root-message rule, anything else
+    // fails to decode; both panic in the old path too.
+    let from_tag = take(frame, &mut pos, 1)[0];
+    assert!(from_tag == 0, "lez-chunk instructions must be the transaction's root message");
+    let grant_count = take_len(frame, &mut pos);
+    let grants = take(frame, &mut pos, grant_count.checked_mul(ACTOR_LEN).expect(BAD_INPUT));
+    let pre_state_len = take_len(frame, &mut pos);
+    let _pre_state = take(frame, &mut pos, pre_state_len);
+    let message_len = take_len(frame, &mut pos);
+    let message = take(frame, &mut pos, message_len);
+    assert!(pos == frame.len(), "{BAD_INPUT}: not all bytes read");
+
+    // BTreeSet<Actor> under `de_strict_order`: strictly ascending (Actor's derived Ord is the
+    // lexicographic order of its 64 bytes), so duplicates are refused too.
+    let mut authorized = false;
+    let mut previous: Option<&[u8]> = None;
+    for grant in grants.chunks_exact(ACTOR_LEN) {
+        if let Some(prev) = previous {
+            assert!(prev < grant, "{BAD_INPUT}: grants not in ascending order");
+        }
+        authorized |= grant == receiver;
+        previous = Some(grant);
+    }
+    assert!(authorized, "the sender must sign");
+
+    check_message(message);
+}
+
+/// Total buffer length the lean guest allocates for a `frame_len`-byte input frame.
+pub fn lean_buffer_len(frame_len: usize) -> usize {
+    frame_len
+        .checked_add(4 + KEEP_STATE_RESPONSE.len())
+        .expect("frame length overflow")
+}
+
+/// Lean entry point body. `buf` is `[4 reserved bytes] ‖ frame` (with spare capacity for the
+/// response, see [`lean_buffer_len`]). Checks the frame with [`lean_check`], then turns `buf`
+/// into the journal `run_actor_with(handle_raw)` commits:
+/// `u32le(frame.len() + 17) ‖ frame ‖ KEEP_STATE_RESPONSE`.
+pub fn lean_finish(buf: &mut Vec<u8>) {
+    assert!(buf.len() >= 4, "lean buffer must reserve the 4-byte length prefix");
+    lean_check(&buf[4..]);
+    let payload_len = (buf.len() - 4)
+        .checked_add(KEEP_STATE_RESPONSE.len())
+        .expect("length overflow");
+    let prefix = u32::try_from(payload_len).expect("frame payload length must fit in u32");
+    buf[..4].copy_from_slice(&prefix.to_le_bytes());
+    buf.extend_from_slice(&KEEP_STATE_RESPONSE);
+}
+
+/// What `lee_core::program::run_actor_with(handle_raw)` commits for `frame`, built on the host
+/// with the LEZ types (the reference the lean path is tested against). Panics where it panics.
+pub fn reference_journal(frame: &[u8]) -> Vec<u8> {
+    let input: ReceiveInput = borsh::from_slice(frame).expect("receive input must be valid borsh");
+    let transition = handle_raw(&input).into_transition(input);
+    lee_core::to_borsh_frame(&transition)
+}
+
+/// The lean path's journal for `frame`, built exactly as the guest builds it.
+pub fn lean_journal(frame: &[u8]) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(lean_buffer_len(frame.len()));
+    buf.extend_from_slice(&[0; 4]);
+    buf.extend_from_slice(frame);
+    lean_finish(&mut buf);
+    buf
 }
 
 // --- hex helpers ----------------------------------------------------------------------------
@@ -674,7 +984,7 @@ mod tests {
             .map(|i| sha256(&format!("mock-tx-{i}").into_bytes()))
             .collect();
         let manifest = Manifest {
-            version: FORMAT_VERSION,
+            version: VERSION_1,
             root: bundle.root,
             total_size: bundle.total_size,
             piece_size: bundle.piece_size,
@@ -683,6 +993,8 @@ mod tests {
             filename: "sample.bin".into(),
             mime: "application/octet-stream".into(),
             piece_txs,
+            encoding: ENCODING_NONE,
+            original_size: bundle.total_size,
         };
         let pieces: Vec<PieceData> = bundle
             .pieces
@@ -975,7 +1287,7 @@ mod tests {
         // Invalid Manifest cases
         let (valid_m, _) = make_manifest_and_pieces(b"hello", 4);
         let mut bad_ver = valid_m.clone();
-        bad_ver.version = 2;
+        bad_ver.version = 3;
         assert!(refused(Instruction::Manifest(bad_ver)));
 
         let mut bad_empty = valid_m.clone();
@@ -1074,7 +1386,7 @@ mod tests {
                 assert_handle_and_raw_agree(&input, false, &format!("vector {} empty piece", v.name));
 
                 let empty_manifest = Instruction::Manifest(Manifest {
-                    version: FORMAT_VERSION,
+                    version: VERSION_1,
                     root: [0; 32],
                     total_size: 0,
                     piece_size: v.piece_size,
@@ -1083,6 +1395,8 @@ mod tests {
                     filename: "empty.bin".into(),
                     mime: "application/octet-stream".into(),
                     piece_txs: vec![],
+                    encoding: ENCODING_NONE,
+                    original_size: 0,
                 });
                 let m_input = root_input(ALICE, true, &empty_manifest);
                 assert_handle_and_raw_agree(&m_input, false, &format!("vector {} empty manifest", v.name));
@@ -1234,7 +1548,7 @@ mod tests {
         check(Instruction::Manifest(valid_m.clone()), true, "valid manifest");
 
         let mut bad_ver = valid_m.clone();
-        bad_ver.version = 2;
+        bad_ver.version = 3;
         check(Instruction::Manifest(bad_ver), false, "bad manifest version");
 
         let mut bad_empty = valid_m.clone();
@@ -1242,8 +1556,8 @@ mod tests {
         check(Instruction::Manifest(bad_empty), false, "manifest total_size == 0");
 
         let mut bad_psize = valid_m.clone();
-        bad_psize.piece_size = (MAX_PIECE as u32) + 1;
-        check(Instruction::Manifest(bad_psize), false, "manifest piece_size > MAX_PIECE");
+        bad_psize.piece_size = (MAX_PIECE_V1 as u32) + 1;
+        check(Instruction::Manifest(bad_psize), false, "v1 manifest piece_size > MAX_PIECE_V1");
 
         let mut bad_total = valid_m.clone();
         bad_total.total = 3;
@@ -1304,6 +1618,470 @@ mod tests {
             relayed.from = Some(Actor::new(ALICE, AccountId::new([9; 32])));
             assert_handle_and_raw_agree(&relayed, false, &format!("relayed {label}"));
         }
+    }
+
+    // --- version 2: manifests, zstd, vectors ---------------------------------------------------
+
+    #[derive(Deserialize)]
+    struct V2File {
+        v1_manifests: Vec<V1ManifestVector>,
+        v2_vectors: Vec<V2Vector>,
+    }
+
+    #[derive(Deserialize)]
+    struct V1ManifestVector {
+        vector: String,
+        manifest_hex: String,
+    }
+
+    #[derive(Deserialize)]
+    struct V2Vector {
+        name: String,
+        version: u8,
+        encoding: u8,
+        piece_size: u32,
+        original_hex: String,
+        stored_hex: String,
+        original_size: u64,
+        total_size: u64,
+        expected_total: u32,
+        file_sha256: String,
+        leaves: Vec<String>,
+        root: String,
+        filename: String,
+        mime: String,
+        manifest_hex: String,
+    }
+
+    fn load_v2_file() -> (VectorsFile, V2File) {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("vectors.json");
+        let text = std::fs::read_to_string(&path).expect("read vectors.json");
+        (serde_json::from_str(&text).expect("parse vectors"), serde_json::from_str(&text).expect("parse v2 vectors"))
+    }
+
+    fn mock_txs(n: u32) -> Vec<[u8; 32]> {
+        (0..n).map(|i| sha256(&format!("mock-tx-{i}").into_bytes())).collect()
+    }
+
+    #[test]
+    fn v1_manifest_bytes_unchanged() {
+        let (file, v2) = load_v2_file();
+        assert!(!v2.v1_manifests.is_empty());
+        for mv in &v2.v1_manifests {
+            let v = file.vectors.iter().find(|v| v.name == mv.vector).expect("vector");
+            let (manifest, _) = make_manifest_and_pieces(&vector_bytes(v), v.piece_size);
+            let bytes = borsh::to_vec(&Instruction::Manifest(manifest.clone())).unwrap();
+            assert_eq!(hex_encode(&bytes), mv.manifest_hex, "v1 manifest bytes for {}", mv.vector);
+            let decoded: Instruction = borsh::from_slice(&bytes).unwrap();
+            assert_eq!(decoded, Instruction::Manifest(manifest));
+        }
+    }
+
+    /// The original (derived) Borsh layout of version 1, as shipped in program 0.2.0.
+    #[derive(BorshSerialize, BorshDeserialize, PartialEq, Debug)]
+    struct ManifestV1Derived {
+        version: u8,
+        root: [u8; 32],
+        total_size: u64,
+        piece_size: u32,
+        total: u32,
+        file_sha256: [u8; 32],
+        filename: String,
+        mime: String,
+        piece_txs: Vec<[u8; 32]>,
+    }
+
+    #[test]
+    fn v1_layout_matches_the_old_derived_layout() {
+        let (m, _) = make_manifest_and_pieces(b"hello lez-chunk, version one", 5);
+        let old = ManifestV1Derived {
+            version: m.version,
+            root: m.root,
+            total_size: m.total_size,
+            piece_size: m.piece_size,
+            total: m.total,
+            file_sha256: m.file_sha256,
+            filename: m.filename.clone(),
+            mime: m.mime.clone(),
+            piece_txs: m.piece_txs.clone(),
+        };
+        let old_bytes = borsh::to_vec(&old).unwrap();
+        assert_eq!(borsh::to_vec(&m).unwrap(), old_bytes);
+        assert_eq!(borsh::from_slice::<Manifest>(&old_bytes).unwrap(), m);
+        // A version 1 manifest followed by v2 fields is refused (trailing bytes).
+        let mut extra = old_bytes;
+        extra.extend_from_slice(&[1, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert!(borsh::from_slice::<Manifest>(&extra).is_err());
+    }
+
+    #[test]
+    fn v2_vectors_decode_verify_and_decompress() {
+        let (_, v2) = load_v2_file();
+        assert!(v2.v2_vectors.iter().any(|v| v.encoding == ENCODING_ZSTD));
+        assert!(v2.v2_vectors.iter().any(|v| v.encoding == ENCODING_NONE));
+        for v in &v2.v2_vectors {
+            let original = hex_decode(&v.original_hex).unwrap();
+            let stored = hex_decode(&v.stored_hex).unwrap();
+            let bundle = build_bundle(&stored, v.piece_size).unwrap();
+            assert_eq!(bundle.total, v.expected_total, "{}", v.name);
+            assert_eq!(bundle.leaves.iter().map(|l| hex_encode(l)).collect::<Vec<_>>(), v.leaves, "{}", v.name);
+            assert_eq!(hex_encode(&bundle.root), v.root, "{}", v.name);
+            assert_eq!(bundle.total_size, v.total_size);
+
+            // The manifest from vectors.json decodes to the fields of SPEC.md version 2.
+            let ix: Instruction = borsh::from_slice(&hex_decode(&v.manifest_hex).unwrap()).unwrap();
+            let Instruction::Manifest(m) = ix else { panic!("{}: not a manifest", v.name) };
+            let expected = Manifest {
+                version: v.version,
+                root: bundle.root,
+                total_size: v.total_size,
+                piece_size: v.piece_size,
+                total: v.expected_total,
+                file_sha256: hex_decode_32(&v.file_sha256).unwrap(),
+                filename: v.filename.clone(),
+                mime: v.mime.clone(),
+                piece_txs: mock_txs(v.expected_total),
+                encoding: v.encoding,
+                original_size: v.original_size,
+            };
+            assert_eq!(m, expected, "{}", v.name);
+            assert_eq!(hex_encode(&borsh::to_vec(&Instruction::Manifest(m.clone())).unwrap()), v.manifest_hex);
+            validate_manifest(&m).unwrap();
+
+            // The program accepts it.
+            let input = root_input(ALICE, true, &Instruction::Manifest(m.clone()));
+            assert_handle_and_raw_agree(&input, true, &v.name);
+
+            // Readers get the original back.
+            let pieces: Vec<PieceData> = bundle
+                .pieces
+                .iter()
+                .enumerate()
+                .map(|(i, d)| PieceData { root: bundle.root, index: i as u32, total: bundle.total, data: d.clone() })
+                .collect();
+            assert_eq!(verify_and_reassemble(&m, &pieces).unwrap(), original, "{}", v.name);
+
+            // The uploader side builds the same leaves/root for encoding 0, and a round trip for
+            // zstd (compressed bytes may differ between zstd versions; only decoding is pinned).
+            let prepared = prepare(&original, v.piece_size, v.encoding).unwrap();
+            if v.encoding == ENCODING_NONE {
+                assert_eq!(prepared.bundle.root, bundle.root);
+            }
+            let pm = prepared.manifest(VERSION_2, v.filename.clone(), v.mime.clone(), mock_txs(prepared.bundle.total)).unwrap();
+            let ppieces: Vec<PieceData> = prepared
+                .bundle
+                .pieces
+                .iter()
+                .enumerate()
+                .map(|(i, d)| PieceData { root: pm.root, index: i as u32, total: pm.total, data: d.clone() })
+                .collect();
+            assert_eq!(verify_and_reassemble(&pm, &ppieces).unwrap(), original);
+
+            // Tampering is refused.
+            let mut wrong_sha = m.clone();
+            wrong_sha.file_sha256[0] ^= 1;
+            assert!(verify_and_reassemble(&wrong_sha, &pieces).unwrap_err().contains("SHA-256"));
+            let mut flipped = pieces.clone();
+            flipped[0].data[0] ^= 1;
+            assert!(verify_and_reassemble(&m, &flipped).is_err());
+            if v.encoding == ENCODING_ZSTD {
+                // Zip-bomb guard: declaring less than the stream holds is refused.
+                let mut small = m.clone();
+                small.original_size -= 1;
+                let err = verify_and_reassemble(&small, &pieces).unwrap_err();
+                assert!(err.contains("more than original_size"), "{err}");
+                let mut big = m.clone();
+                big.original_size += 1;
+                assert!(verify_and_reassemble(&big, &pieces).unwrap_err().contains("decoded size"));
+            }
+        }
+    }
+
+    #[test]
+    fn zip_bomb_is_capped() {
+        let bomb = zstd_compress(&vec![0u8; 8 << 20]).unwrap();
+        assert!(bomb.len() < 4096, "8 MiB of zeros compresses to {} bytes", bomb.len());
+        let err = zstd_decompress_capped(&bomb, 1000).unwrap_err();
+        assert!(err.contains("more than original_size"), "{err}");
+        assert_eq!(zstd_decompress_capped(&bomb, 8 << 20).unwrap().len(), 8 << 20);
+        assert!(zstd_decompress_capped(b"not zstd", 100).is_err());
+    }
+
+    #[test]
+    fn v2_manifest_rules() {
+        let prepared = prepare(&pattern_mod251(1000), 100, ENCODING_NONE).unwrap();
+        let m = prepared.manifest(VERSION_2, "f".into(), "m".into(), mock_txs(prepared.bundle.total)).unwrap();
+        let check = |m: Manifest, ok: bool, label: &str| {
+            assert_eq!(validate_manifest(&m).is_ok(), ok, "{label}");
+            let input = root_input(ALICE, true, &Instruction::Manifest(m));
+            assert_handle_and_raw_agree(&input, ok, label);
+        };
+        check(m.clone(), true, "v2 encoding 0");
+        let mut x = m.clone();
+        x.encoding = 2;
+        check(x, false, "unknown encoding");
+        let mut x = m.clone();
+        x.original_size += 1;
+        check(x, false, "encoding 0 with original_size != total_size");
+        let mut x = m.clone();
+        x.encoding = ENCODING_ZSTD;
+        x.original_size = 5000;
+        check(x.clone(), true, "zstd larger original");
+        x.original_size = 0;
+        check(x.clone(), false, "zstd original_size 0");
+        x.original_size = MAX_ORIGINAL_SIZE + 1;
+        check(x, false, "zstd original_size too big");
+        // v1 cannot carry an encoding.
+        let mut x = m.clone();
+        x.version = VERSION_1;
+        check(x.clone(), true, "same file as v1");
+        x.encoding = ENCODING_ZSTD;
+        assert!(validate_manifest(&x).is_err());
+        // Piece size caps: v1 64 KiB, v2 448 KiB.
+        let big = pattern_mod251(MAX_PIECE + 10);
+        let p = prepare(&big, MAX_PIECE as u32, ENCODING_NONE).unwrap();
+        assert_eq!(p.bundle.total, 2);
+        assert!(p.manifest(VERSION_2, "b".into(), "m".into(), mock_txs(2)).is_ok());
+        assert!(p.manifest(VERSION_1, "b".into(), "m".into(), mock_txs(2)).is_err());
+        assert!(prepare(&big, MAX_PIECE as u32 + 1, ENCODING_NONE).is_err());
+        // Unknown versions decode with the v1 layout and are refused.
+        let mut x = m;
+        x.version = 3;
+        check(x, false, "version 3");
+    }
+
+    #[test]
+    fn piece_size_cap_is_448_kib() {
+        assert_eq!(MAX_PIECE, 448 * 1024);
+        let at_cap = Instruction::Piece { root: [1; 32], index: 0, total: 1, data: vec![7; MAX_PIECE] };
+        assert_handle_and_raw_agree(&root_input(ALICE, true, &at_cap), true, "piece at cap");
+        let over = Instruction::Piece { root: [1; 32], index: 0, total: 1, data: vec![7; MAX_PIECE + 1] };
+        assert_handle_and_raw_agree(&root_input(ALICE, true, &over), false, "piece over cap");
+    }
+
+    // --- lean entry point: journals and panics match run_actor_with(handle_raw) ----------------
+
+    #[test]
+    fn keep_state_response_bytes_are_pinned() {
+        assert_eq!(borsh::to_vec(&Response::keep_state()).unwrap(), KEEP_STATE_RESPONSE.to_vec());
+    }
+
+    /// Asserts the lean journal equals the reference journal (or both panic). Returns whether
+    /// the input was accepted.
+    fn lean_matches(frame: &[u8], label: &str) -> bool {
+        let reference = std::panic::catch_unwind(|| reference_journal(frame));
+        let lean = std::panic::catch_unwind(|| lean_journal(frame));
+        match (reference, lean) {
+            (Ok(r), Ok(l)) => {
+                assert!(r == l, "{label}: journals differ ({} vs {} bytes)", r.len(), l.len());
+                true
+            }
+            (Err(_), Err(_)) => false,
+            (r, l) => panic!("{label}: reference ok={} but lean ok={}", r.is_ok(), l.is_ok()),
+        }
+    }
+
+    fn frame_of(input: &ReceiveInput) -> Vec<u8> {
+        borsh::to_vec(input).unwrap()
+    }
+
+    fn actor(a: u8, p: u8) -> Actor {
+        Actor::new(AccountId::new([a; 32]), AccountId::new([p; 32]))
+    }
+
+    /// Raw frame from parts, so unsorted / duplicate grants can be written.
+    fn raw_frame(receiver: &Actor, from: &[u8], grants: &[Actor], grant_count: u32, pre_state: &[u8], message: &[u8]) -> Vec<u8> {
+        let mut f = borsh::to_vec(receiver).unwrap();
+        f.extend_from_slice(from);
+        f.extend_from_slice(&grant_count.to_le_bytes());
+        for g in grants {
+            f.extend_from_slice(&borsh::to_vec(g).unwrap());
+        }
+        f.extend_from_slice(&(pre_state.len() as u32).to_le_bytes());
+        f.extend_from_slice(pre_state);
+        f.extend_from_slice(&(message.len() as u32).to_le_bytes());
+        f.extend_from_slice(message);
+        f
+    }
+
+    fn quiet<T>(f: impl FnOnce() -> T) -> T {
+        let hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        let out = f();
+        std::panic::set_hook(hook);
+        out
+    }
+
+    fn sample_messages() -> Vec<(String, Vec<u8>, bool)> {
+        let mut out = Vec::new();
+        for size in [1usize, 100, 65_536, 65_537, 128 * 1024, 256 * 1024, MAX_PIECE, MAX_PIECE + 1] {
+            let ix = Instruction::Piece { root: [3; 32], index: 2, total: 5, data: pattern_mod251(size) };
+            out.push((format!("piece {size}"), borsh::to_vec(&ix).unwrap(), size <= MAX_PIECE));
+        }
+        let piece = borsh::to_vec(&Instruction::Piece { root: [3; 32], index: 0, total: 1, data: vec![9; 100] }).unwrap();
+        let mut wrong_tag = piece.clone();
+        wrong_tag[0] = 7;
+        out.push(("wrong tag".into(), wrong_tag, false));
+        out.push(("empty message".into(), vec![], false));
+        out.push(("truncated header".into(), piece[..20].to_vec(), false));
+        let mut short = piece.clone();
+        short.pop();
+        out.push(("length mismatch (short)".into(), short, false));
+        let mut long = piece.clone();
+        long.push(0);
+        out.push(("length mismatch (long)".into(), long, false));
+        out.push(("index >= total".into(), borsh::to_vec(&Instruction::Piece { root: [0; 32], index: 1, total: 1, data: vec![1] }).unwrap(), false));
+        out.push(("empty piece".into(), borsh::to_vec(&Instruction::Piece { root: [0; 32], index: 0, total: 1, data: vec![] }).unwrap(), false));
+
+        let (m1, _) = make_manifest_and_pieces(b"hello lez-chunk", 4);
+        out.push(("manifest v1".into(), borsh::to_vec(&Instruction::Manifest(m1.clone())).unwrap(), true));
+        let p2 = prepare(&pattern_mod251(5000), 1000, ENCODING_ZSTD).unwrap();
+        let m2 = p2.manifest(VERSION_2, "a.html".into(), "text/html".into(), mock_txs(p2.bundle.total)).unwrap();
+        out.push(("manifest v2 zstd".into(), borsh::to_vec(&Instruction::Manifest(m2)).unwrap(), true));
+        let mut bad = m1.clone();
+        bad.version = 9;
+        out.push(("manifest bad version".into(), borsh::to_vec(&Instruction::Manifest(bad)).unwrap(), false));
+        let mut bad = m1;
+        bad.piece_txs.pop();
+        out.push(("manifest bad piece_txs".into(), borsh::to_vec(&Instruction::Manifest(bad)).unwrap(), false));
+        out
+    }
+
+    #[test]
+    fn lean_journal_matches_reference_for_generated_inputs() {
+        let receiver = actor(1, 0x42);
+        let other_low = actor(0, 0x42);
+        let other_high = actor(2, 0x42);
+        let grant_sets: Vec<(&str, Vec<Actor>, bool)> = vec![
+            ("receiver only", vec![receiver], true),
+            ("receiver last", vec![other_low, receiver], true),
+            ("receiver first", vec![receiver, other_high], true),
+            ("receiver middle", vec![other_low, receiver, other_high], true),
+            ("no grants", vec![], false),
+            ("other grant only", vec![other_high], false),
+        ];
+        let mut accepted = 0;
+        let mut refused = 0;
+        quiet(|| {
+            for (mlabel, message, msg_ok) in sample_messages() {
+                for (glabel, grants, auth) in &grant_sets {
+                    for pre_state in [vec![], vec![5u8; 33]] {
+                        for from in [None, Some(actor(1, 9))] {
+                            let input = ReceiveInput {
+                                receiver,
+                                from,
+                                grants: grants.iter().copied().collect(),
+                                pre_state: pre_state.clone().into(),
+                                message: message.clone(),
+                            };
+                            let label = format!("{mlabel} / {glabel} / pre_state {} / from {from:?}", pre_state.len());
+                            let ok = lean_matches(&frame_of(&input), &label);
+                            assert_eq!(ok, msg_ok && *auth && from.is_none(), "{label}: acceptance");
+                            if ok { accepted += 1 } else { refused += 1 }
+                        }
+                    }
+                }
+            }
+        });
+        assert!(accepted > 20 && refused > 100, "accepted {accepted}, refused {refused}");
+    }
+
+    #[test]
+    fn lean_journal_matches_reference_on_malformed_frames() {
+        let receiver = actor(1, 0x42);
+        let low = actor(0, 0x42);
+        let high = actor(2, 0x42);
+        let msg = borsh::to_vec(&Instruction::Piece { root: [3; 32], index: 0, total: 1, data: vec![9; 10] }).unwrap();
+        let good = raw_frame(&receiver, &[0], &[receiver], 1, &[], &msg);
+        let input = ReceiveInput { receiver, from: None, grants: [receiver].into_iter().collect(), pre_state: Default::default(), message: msg.clone() };
+        assert_eq!(good, frame_of(&input), "raw_frame matches borsh(ReceiveInput)");
+        quiet(|| {
+            assert!(lean_matches(&good, "good"));
+            // Every truncation.
+            for n in 0..good.len() {
+                assert!(!lean_matches(&good[..n], &format!("truncated to {n}")));
+            }
+            // Trailing bytes.
+            for extra in [&[0u8][..], &[1u8, 2, 3][..]] {
+                let mut f = good.clone();
+                f.extend_from_slice(extra);
+                assert!(!lean_matches(&f, "trailing bytes"));
+            }
+            // from: Some(actor) (tag 1) and invalid tags.
+            let mut some_from = vec![1u8];
+            some_from.extend_from_slice(&borsh::to_vec(&actor(5, 5)).unwrap());
+            assert!(!lean_matches(&raw_frame(&receiver, &some_from, &[receiver], 1, &[], &msg), "from Some"));
+            for tag in [1u8, 2, 255] {
+                assert!(!lean_matches(&raw_frame(&receiver, &[tag], &[receiver], 1, &[], &msg), &format!("from tag {tag}")));
+            }
+            // Grant order: sorted ok, unsorted and duplicates refused.
+            assert!(lean_matches(&raw_frame(&receiver, &[0], &[low, receiver, high], 3, &[], &msg), "sorted grants"));
+            assert!(!lean_matches(&raw_frame(&receiver, &[0], &[receiver, low], 2, &[], &msg), "unsorted grants"));
+            assert!(!lean_matches(&raw_frame(&receiver, &[0], &[high, receiver], 2, &[], &msg), "unsorted grants 2"));
+            assert!(!lean_matches(&raw_frame(&receiver, &[0], &[receiver, receiver], 2, &[], &msg), "duplicate grants"));
+            assert!(!lean_matches(&raw_frame(&receiver, &[0], &[low, low, receiver], 3, &[], &msg), "duplicate other grants"));
+            // Grant counts that do not match the bytes.
+            for count in [0u32, 2, 1000, u32::MAX / 64, u32::MAX / 64 + 1, u32::MAX] {
+                let ok = lean_matches(&raw_frame(&receiver, &[0], &[receiver], count, &[], &msg), &format!("grant count {count}"));
+                assert!(!ok, "grant count {count}");
+            }
+            // Wrong pre_state / message length prefixes.
+            let pre_pos = 64 + 1 + 4 + 64;
+            for (pos, label) in [(pre_pos, "pre_state len"), (pre_pos + 4, "message len")] {
+                for delta in [1u32, 2, 1000, u32::MAX] {
+                    let mut f = good.clone();
+                    let cur = u32::from_le_bytes(f[pos..pos + 4].try_into().unwrap());
+                    f[pos..pos + 4].copy_from_slice(&cur.wrapping_add(delta).to_le_bytes());
+                    assert!(!lean_matches(&f, &format!("{label} + {delta}")));
+                }
+            }
+            // A different receiver than the granted actor.
+            assert!(!lean_matches(&raw_frame(&high, &[0], &[receiver], 1, &[], &msg), "grant for someone else"));
+        });
+    }
+
+    #[test]
+    fn lean_journal_matches_reference_under_random_mutation() {
+        let receiver = actor(1, 0x42);
+        let (m, pieces) = make_manifest_and_pieces(b"mutate me, mutate me, mutate me", 8);
+        let mut frames = vec![];
+        for message in [
+            borsh::to_vec(&Instruction::Manifest(m)).unwrap(),
+            borsh::to_vec(&Instruction::Piece { root: pieces[1].root, index: 1, total: pieces[1].total, data: pieces[1].data.clone() }).unwrap(),
+        ] {
+            frames.push(raw_frame(&receiver, &[0], &[actor(0, 1), receiver], 2, &[4, 4], &message));
+        }
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let (mut accepted, mut total) = (0, 0);
+        quiet(|| {
+            for frame in &frames {
+                for _ in 0..4000 {
+                    let mut f = frame.clone();
+                    for _ in 0..(1 + next() % 3) {
+                        let i = (next() as usize) % f.len();
+                        match next() % 4 {
+                            0 => f[i] ^= 1 << (next() % 8),
+                            1 => f[i] = next() as u8,
+                            2 => {
+                                f.remove(i);
+                            }
+                            _ => f.insert(i, next() as u8),
+                        }
+                    }
+                    total += 1;
+                    if lean_matches(&f, "random mutation") {
+                        accepted += 1;
+                    }
+                }
+            }
+        });
+        assert!(accepted > 0 && accepted < total, "accepted {accepted} of {total}");
     }
 
     #[test]

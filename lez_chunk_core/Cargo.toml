@@ -8,7 +8,14 @@ license.workspace = true
 borsh.workspace = true
 lee_core.workspace = true
 risc0-zkvm.workspace = true
+# Host only (the names CLI): compress / decompress version 2 files. Never in a guest.
+zstd = { version = "0.14", optional = true }
+
+[features]
+zstd = ["dep:zstd"]
 
 [dev-dependencies]
+# Turns on `zstd` for this crate's own tests.
+lez_chunk_core = { path = ".", features = ["zstd"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
