@@ -47,7 +47,7 @@ check("constants", [MAX_FILE_BYTES, PIECE_SIZE, FEE_PER_PIECE, NEEDED_MODULE, LE
   8 * 1024 * 1024,
   65536,
   2800000,
-  "0.19.21",
+  "0.20.4",
   0x300c01,
 ]);
 
@@ -179,7 +179,7 @@ check("replyKind", [
 ].map((r) => r.kind), ["ok", "ok", "error", "busy", "missing", "busy"]);
 
 check("walletCapabilities ready on 0.4", walletCapabilities({
-  module_version: "0.19.21",
+  module_version: "0.20.4",
   features: ["store_file", "store_folder", "point_name"],
   names_network: { id: "lez-0.4" },
   sequencer: "https://testnet.lez.logos.co",
@@ -194,7 +194,7 @@ check("walletCapabilities ready on 0.4", walletCapabilities({
 });
 check("walletCapabilities outdated", walletCapabilities({ module_version: "0.19.8", features: [] }).outdated, true);
 check("walletCapabilities on LEZ 0.3", walletCapabilities({
-  module_version: "0.19.21",
+  module_version: "0.20.4",
   features: ["store_file", "store_folder", "point_name"],
   names_network: { id: "lez-0.3" },
 }).on04, false);
@@ -252,7 +252,7 @@ check("metadata.json shape", [
   meta.view,
   meta.dependencies[0].name,
   meta.dependencies[0].version,
-], ["chunktech", "ChunkTech", "0.3.0", "ui_qml", "qml/Main.qml", "names", ">=0.19.21"]);
+], ["chunktech", "ChunkTech", "0.3.1", "ui_qml", "qml/Main.qml", "names", ">=0.20.4"]);
 
 const reserved = /\.(public|private|protected|package|interface|implements|static|let|yield|enum|class|const|export|import|extends|super)\b/;
 const stripStrings = (src) => src.replace(/\/\/[^\n]*/g, "").replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, '""');

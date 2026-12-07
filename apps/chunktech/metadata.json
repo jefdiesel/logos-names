@@ -2,7 +2,7 @@
   "name": "chunktech",
   "display_name": "ChunkTech",
   "author": "lns:names",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "type": "ui_qml",
   "icon": "src/icons/icon.png",
   "category": "storage",
@@ -11,7 +11,7 @@
   "dependencies": [
     {
       "name": "names",
-      "version": ">=0.19.21"
+      "version": ">=0.20.4"
     }
   ],
   "provides": [],

@@ -9,7 +9,7 @@ export const PIECE_SIZE = 65536
 export const FEE_PER_PIECE = 2800000
 export const ADDRESS_PREFIX = "lezchunk:"
 export const LINKS_CONTENT_TYPE = "text/vnd.logos.lns-links"
-export const NEEDED_MODULE = "0.19.21"
+export const NEEDED_MODULE = "0.20.4"
 export const LEZ_CHUNK_CODEC = 0x300c01
 
 var B58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
