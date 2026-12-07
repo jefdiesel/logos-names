@@ -1706,7 +1706,7 @@ import { inscribeTitle, inscribeChoice, inscribeFirstChoice, inscribeFee, inscri
   check("move: Approve says Moving… at once", /label: moveScreen\.sending \? "Moving…"/.test(qml), true);
   check("move: the result line is the shared status line", /StatusLine \{ visible: moveScreen\.result\.text !== ""; kind: moveScreen\.result\.kind; text: moveScreen\.result\.text \}/.test(qml), true);
   check("move: offered only with the module's feature", /readonly property bool moveCan: namesNet === "0\.4" && moduleFeatures\.indexOf\("bridge_token_send"\) >= 0/.test(qml), true);
-  check("move: the old 'isn't in the wallet yet' line only without the feature", /text: root\.moveCan && root\.ethBridgeHere \? "Move beside a wrapped token/.test(qml), true);
+  check("move: the Move hint shows on Assets only with the feature on the ETH bridge", /visible: root\.walletTab === "assets" && root\.moveCan && root\.ethBridgeHere; font\.pixelSize: root\.px\(14\); text: "Move beside a wrapped token/.test(qml), true);
 }
 
 // Review 2026-11-19 (1, 2, 3): no second send from a late answer; a name's account pinned at the check; a sent move never said failed plainly.
@@ -2609,10 +2609,10 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes('selectedFile: currentFolder + "/names-wallet-recovery-phrase.txt"'),
   ], [true, true, true, true, false]);
 
-  // Version 0.20.1 in Main.qml and metadata.json.
-  check("Main.qml version 0.20.1", [
-    qml.includes('readonly property string neededModule: "0.20.1"'),
-    qml.includes('readonly property string appVersion: "0.20.1"'),
+  // Version 0.20.3 in Main.qml and metadata.json.
+  check("Main.qml version 0.20.3", [
+    qml.includes('readonly property string neededModule: "0.20.3"'),
+    qml.includes('readonly property string appVersion: "0.20.3"'),
   ], [true, true]);
 }
 
@@ -2654,7 +2654,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   const logicSrc = readFileSync(new URL("./qml/logic.mjs", import.meta.url), "utf8");
   const meta = JSON.parse(readFileSync(new URL("./metadata.json", import.meta.url), "utf8"));
-  check("metadata.json version 0.20.1", [meta.version, meta.dependencies[0].version], ["0.20.1", ">=0.20.1"]);
+  check("metadata.json version 0.20.3", [meta.version, meta.dependencies[0].version], ["0.20.3", ">=0.20.3"]);
   check("Main.qml stops calling it payment address (lezpay:...)", [
     qml.includes("payment address (lezpay:"),
     qml.includes("Your payment address"),
@@ -2750,8 +2750,8 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes("Logic.chunkProgressLine("),
     qml.includes("Logic.chunkSheetPiecesNote("),
     qml.includes("chunkProgressTimer"),
-    qml.includes('readonly property string neededModule: "0.20.1"'),
-    qml.includes('readonly property string appVersion: "0.20.1"'),
+    qml.includes('readonly property string neededModule: "0.20.3"'),
+    qml.includes('readonly property string appVersion: "0.20.3"'),
     !qml.includes("!value.cli && cliPath === \"\" && !toolAutoTried"),
   ], [true, true, true, true, true, true, true, true, true, true, true]);
 }
@@ -2851,7 +2851,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     modMeta.version,
     Array.isArray(modMeta.dependencies) && modMeta.dependencies.length === 0,
     (appMeta.dependencies || []).some(d => d.name === "delivery_module"),
-  ], ["0.20.2", true, true]);
+  ], ["0.20.3", true, true]);
 
   check("Main.qml removes chat_module completely", [
     qml.includes("chat_module"),
@@ -3302,14 +3302,15 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   ]);
 
   const bn = { read: { accounts: [{ account: "Public/AAA", found: true, native: "978379592" }] } };
-  check("P7: walletHeaderBalance matches bridgeNet on LEZ 0.4 and falls back cleanly", [
+  check("P7: walletHeaderBalance reads bridgeNet on LEZ 0.4 (null while unread, never cliBalance) and cliBalance on LEZ 0.3", [
     L.walletHeaderBalance("0.4", "Public/AAA", bn, { public: { balance: "994382752" } }, []),
     L.walletHeaderBalance("0.4", "Public/AAA", null, { public: { balance: "994382752" } }, []),
     L.walletHeaderBalance("0.3", "Public/AAA", bn, { public: { balance: "994382752" } }, []),
     L.walletHeaderBalance("0.4", "Public/BBB", bn, null, [{ account: "Public/BBB", balance: "500" }]),
+    L.walletHeaderBalance("0.3", "Public/BBB", bn, null, [{ account: "Public/BBB", balance: "500" }]),
     qml.includes("Logic.walletHeaderBalance(walletNet, walletAddress, bridgeNet, cliBalance, cliAccounts)"),
     qml.includes("function refreshAppBalances()"),
-  ], ["978379592", "994382752", "994382752", "500", true, true]);
+  ], ["978379592", null, "994382752", null, "500", true, true]);
 
   const activePriv = { id: "r1", kind: "private_call", app: "Vest" };
   check("P8: activeAppRequestUpdate updates phases and clears/replaces notice when done", [
@@ -3468,6 +3469,110 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes("and 11 minutes or more"),
     qml.includes('on this computer: about 11 minutes."'),
   ], [true, true, false, false]);
+}
+
+// 0.20.3: tidy the top of the Wallet page (one balance, folded account/key details, fewer buttons, accurate wording, responsive widths, version 0.20.3).
+{
+  const L = await import("./qml/logic.mjs");
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  const appMeta = JSON.parse(readFileSync(new URL("./metadata.json", import.meta.url), "utf8"));
+  const modMeta = JSON.parse(readFileSync(new URL("../basecamp-module/metadata.json", import.meta.url), "utf8"));
+  const libRs = readFileSync(new URL("../basecamp-module/rust-lib/src/lib.rs", import.meta.url), "utf8");
+
+  const addr = "Public/27KREuzK111111111111111111111111111111dE7F";
+  const emptyAddr = "Public/Empty1111111111111111111111111111111111";
+  const bnFound = { read: { accounts: [{ account: addr, found: true, native: "1139938400" }, { account: emptyAddr, found: false, native: null }] } };
+  check("0.20.3: walletHeaderBalance uses only bridgeNet on LEZ 0.4 and never fabricates 0 while unread", [
+    L.walletHeaderBalance("0.4", addr, bnFound, { public: { balance: "0" } }, []),
+    L.walletHeaderBalance("0.4", addr.slice(7), bnFound, { public: { balance: "0" } }, []),
+    L.walletHeaderBalance("0.4", emptyAddr, bnFound, null, []),
+    L.walletHeaderBalance("0.4", addr, null, { public: { balance: "0" } }, []),
+    L.walletHeaderBalance("0.4", addr, { read: null }, { public: { balance: "0" } }, []),
+    L.walletHeaderBalance("0.3", addr, null, null, []),
+  ], ["1139938400", "1139938400", "0", null, null, null]);
+
+  check("0.20.3: walletBalanceShown shows Checking… while unread, dots when hidden, grouped LEZ once read", [
+    L.walletBalanceShown(null, false),
+    L.walletBalanceShown(undefined, false),
+    L.walletBalanceShown("", false),
+    L.walletBalanceShown("0", false),
+    L.walletBalanceShown("1139938400", false),
+    L.walletBalanceShown("1139938400", true),
+    L.walletBalanceShown(null, true),
+  ], ["Checking…", "Checking…", "Checking…", "0 LEZ", "1,139,938,400 LEZ", "•••", "•••"]);
+
+  check("0.20.3: homeAccountSummary formats one-line short account summary", [
+    L.homeAccountSummary(addr),
+    L.homeAccountSummary(addr.slice(7)),
+    L.homeAccountSummary(""),
+  ], ["Your account 27KREuzK…dE7F", "Your account 27KREuzK…dE7F", ""]);
+
+  const quote = { public_transfer: { about: "8000", at_most: "18000" } };
+  const quoteAboutOnly = { public_transfer: { about: "8000" } };
+  check("0.20.3: publicSendCost and getLezIsPrimary promote Get LEZ only when confirmed short of a send", [
+    L.publicSendCost(null),
+    L.publicSendCost(quote),
+    L.publicSendCost(quoteAboutOnly),
+    L.publicSendCost({ public_transfer: { about: "0", at_most: "0" } }),
+    L.getLezIsPrimary(null, quote),
+    L.getLezIsPrimary("0", null),
+    L.getLezIsPrimary("500", null),
+    L.getLezIsPrimary("17999", quote),
+    L.getLezIsPrimary("18000", quote),
+    L.getLezIsPrimary("1139938400", quote),
+    L.getLezIsPrimary("7999", quoteAboutOnly),
+    L.getLezIsPrimary("8000", quoteAboutOnly),
+  ], ["", "18000", "8000", "", false, true, false, true, false, false, true, false]);
+
+  const homeCard = qml.slice(qml.indexOf("id: homeAddressCard"), qml.indexOf('RunsOn { net: root.walletNet === "0.4"'));
+  check("0.20.3: Wallet header removes Balance line, folds account/initial key under Details, keeps Send primary + Get LEZ link", [
+    homeCard.length > 0,
+    !homeCard.includes("Balance: "),
+    homeCard.includes("Logic.homeAccountSummary(root.walletAddress)"),
+    homeCard.includes('root.homeAccountDetailsOpen ? "Details ▾" : "Details ▸"'),
+    homeCard.includes("id: homeAccountDetails"),
+    homeCard.includes("visible: root.homeAccountDetailsOpen"),
+    homeCard.includes('Accessible.name: "Your account"'),
+    homeCard.includes('Accessible.name: "Initial key"'),
+    homeCard.includes('label: "Send"'),
+    homeCard.includes("strong: !root.getLezPrimary"),
+    homeCard.includes("visible: root.getLezPrimary"),
+    homeCard.includes("visible: !root.getLezPrimary"),
+    qml.includes("property bool homeAccountDetailsOpen: false"),
+    qml.includes("readonly property bool getLezPrimary: Logic.getLezIsPrimary(walletPublicBalance, feeQuote)"),
+    qml.includes("id: eyeButton"),
+    !qml.includes("walletAddressBalance"),
+  ], [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true]);
+
+  const netAccountBlock = qml.slice(qml.indexOf("id: netAccount"), qml.indexOf("id: netAsset"));
+  const assetsCard = qml.slice(qml.indexOf("id: netAccount"), qml.indexOf("// What runs on LEZ 0.3 only"));
+  const sendBlock = qml.slice(qml.indexOf("// ── Send ──"), qml.indexOf("// ── Receive ──"));
+  const settingsAccounts = qml.slice(qml.indexOf('Part { text: "Accounts" }'), qml.indexOf('Part { text: "Bridge" }'));
+  check("0.20.3: duplicate Copy dropped from Assets header, Send paragraph moved to Send sheet, stale private text removed", [
+    netAccountBlock.length > 0,
+    !netAccountBlock.includes('text: "Copy"'),
+    assetsCard.length > 0,
+    !assetsCard.includes("Send pays LEZ from your public account"),
+    !assetsCard.includes("Private names and private payments are off"),
+    assetsCard.includes("Wallet sends and names are public on LEZ 0.4.1; apps can still make private calls with your private accounts."),
+    sendBlock.length > 0,
+    sendBlock.includes("Send pays LEZ from your public account to a name, an account ID (Public/…), or an initial key, in the open."),
+    sendBlock.includes('root.walletPublicBalance === null ? "Checking…"'),
+    settingsAccounts.length > 0,
+    !settingsAccounts.includes("Private names and private payments are off"),
+    !settingsAccounts.includes("private names and private payments are off"),
+    settingsAccounts.includes("A new private account, usable by apps for private calls (wallet sends and names stay public on LEZ 0.4.1)."),
+    qml.includes("readonly property bool narrowWindow: root.width > 0 && root.width < 560"),
+    qml.includes("id: narrowNav"),
+    qml.includes("readonly property int sidePad: parent.width < 520 ? 16 : 56"),
+  ], [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true]);
+
+  check("0.20.3: version bumped consistently across app, module, and Rust lib", [
+    appMeta.version,
+    appMeta.dependencies[0].version,
+    modMeta.version,
+    libRs.includes('const MODULE_VERSION: &str = "0.20.3";'),
+  ], ["0.20.3", ">=0.20.3", "0.20.3", true]);
 }
 
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");

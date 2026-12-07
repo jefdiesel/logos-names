@@ -5924,32 +5924,93 @@ export function callFeeShortfall(request, chosen, feeQuote, walletNet, bridgeNet
     return { short: true, balance: balance, spent: spent, atMost: atMost, needed: needed, message: message }
 }
 
-/// The public account balance shown in the Wallet home header ("Balance: ... LEZ").
-/// On LEZ 0.4, reads the same `bridgeNet.read.accounts` snapshot as the Assets card right
-/// below it so the header and account card never disagree; falls back to `cliBalance` and
-/// `cliAccounts` before the bridge-net read returns (and on LEZ 0.3).
+/// The public account balance read from the same source as the Assets card.
+/// On LEZ 0.4, reads ONLY `bridgeNet.read.accounts` and returns `null` until that read has
+/// returned for `walletAddress` (never falls back to `cliBalance` on its own, and never
+/// fabricates `"0"` while unread). On LEZ 0.3, reads `cliBalance["public"]` or `cliAccounts`
+/// and returns `null` while unread.
 export function walletHeaderBalance(walletNet, walletAddress, bridgeNet, cliBalance, cliAccounts) {
     var addr = String(walletAddress || "").trim()
     var want = addr === "" ? "" : (/^Public\//.test(addr) ? addr : "Public/" + addr)
-    if (walletNet === "0.4" && want !== "" && bridgeNet && bridgeNet.read && Array.isArray(bridgeNet.read.accounts)) {
+    if (walletNet === "0.4") {
+        if (want === "" || !bridgeNet || !bridgeNet.read || !Array.isArray(bridgeNet.read.accounts))
+            return null
         var rows = bridgeNet.read.accounts
         for (var i = 0; i < rows.length; i++) {
             var row = rows[i]
-            if (row && String(row.account || "") === want)
-                return row.found && row.native !== undefined && row.native !== null && String(row.native) !== "" ? String(row.native) : "0"
+            if (row && String(row.account || "") === want) {
+                if (!row.found)
+                    return "0"
+                var nativeBal = row.native !== undefined && row.native !== null ? String(row.native).trim() : ""
+                return /^\d+$/.test(nativeBal) ? nativeBal : null
+            }
         }
+        return null
     }
     var pub = cliBalance && cliBalance["public"] ? cliBalance["public"] : null
-    if (pub && pub.balance !== undefined && pub.balance !== null && String(pub.balance) !== "")
-        return String(pub.balance)
+    if (pub && pub.balance !== undefined && pub.balance !== null && /^\d+$/.test(String(pub.balance).trim()))
+        return String(pub.balance).trim()
     if (want !== "" && Array.isArray(cliAccounts)) {
         for (var j = 0; j < cliAccounts.length; j++) {
             var acct = cliAccounts[j]
-            if (acct && String(acct.account || "") === want && acct.balance !== undefined && acct.balance !== null && String(acct.balance) !== "")
-                return String(acct.balance)
+            if (acct && String(acct.account || "") === want && acct.balance !== undefined && acct.balance !== null && /^\d+$/.test(String(acct.balance).trim()))
+                return String(acct.balance).trim()
         }
     }
-    return "0"
+    return null
+}
+
+/// Formats a public account balance read for display: dots when hidden, "Checking…" while
+/// nothing has been read yet (never "0"), or "<grouped> LEZ" once read.
+export function walletBalanceShown(balance, hidden) {
+    if (hidden)
+        return "•••"
+    if (balance === null || balance === undefined)
+        return "Checking…"
+    var digits = String(balance).trim()
+    if (!/^\d+$/.test(digits))
+        return "Checking…"
+    return grouped(digits) + " LEZ"
+}
+
+/// One-line account summary for the Wallet home header: "Your account 27KREuzK…dE7F".
+export function homeAccountSummary(walletAddress) {
+    var bare = String(walletAddress || "").trim().replace(/^(Public|Private)\//, "")
+    return bare === "" ? "" : "Your account " + keyShown(bare)
+}
+
+/// The fee threshold (decimal digits) for an ordinary public send, from `cli_fee`'s quote
+/// (`public_transfer.at_most`, else `public_transfer.about`), or "" when not yet known.
+export function publicSendCost(feeQuote) {
+    var est = feeQuote && feeQuote.public_transfer && typeof feeQuote.public_transfer === "object"
+        ? feeQuote.public_transfer : null
+    if (!est)
+        return ""
+    var atMost = est.at_most !== undefined && est.at_most !== null ? String(est.at_most).trim() : ""
+    if (/^\d+$/.test(atMost) && someAmount(atMost))
+        return atMost.replace(/^0+(?=\d)/, "")
+    var about = est.about !== undefined && est.about !== null ? String(est.about).trim() : ""
+    if (/^\d+$/.test(about) && someAmount(about))
+        return about.replace(/^0+(?=\d)/, "")
+    return ""
+}
+
+/// Whether "Get LEZ" should be the primary button on Wallet home: only once the public account's
+/// balance has been read AND holds strictly less than the cost of an ordinary public send.
+/// While unread (`null`), returns `false` so Send stays primary while checking.
+export function getLezIsPrimary(publicBalance, feeQuote) {
+    if (publicBalance === null || publicBalance === undefined)
+        return false
+    var digits = String(publicBalance).trim()
+    if (!/^\d+$/.test(digits))
+        return false
+    var bal = digits.replace(/^0+(?=\d)/, "")
+    if (bal === "0")
+        return true
+    var cost = publicSendCost(feeQuote)
+    if (cost === "")
+        return false
+    return !atLeast(bal, cost)
 }
 
 /// Poll update for an approved app request (`private_call` proving/sending or a `call` in

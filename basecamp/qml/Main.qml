@@ -159,9 +159,9 @@ Item {
     property bool configKnown: false   // the names module has answered once
     // The names module this app needs: the same release (metadata.json asks for it
     // at install, but an older module can still be the one Basecamp loaded).
-    readonly property string neededModule: "0.20.2"
+    readonly property string neededModule: "0.20.3"
     // This app's own version, as in basecamp/metadata.json (a module test keeps them equal).
-    readonly property string appVersion: "0.20.2"
+    readonly property string appVersion: "0.20.3"
     property string buildCommit: ""   // the module's build commit (get_config build_commit), "" for a dev build
     property var moduleFeatures: []    // get_config features: what this build of the names module can do
     property real machineMemory: 0     // get_config memory_bytes: this computer's memory (0: unknown)
@@ -273,6 +273,7 @@ Item {
     // The text size of every status line, and the width of every page below the wallet.
     function statusPx() { return px(16) }
     readonly property int pageWidth: 680
+    readonly property bool narrowWindow: root.width > 0 && root.width < 560
 
     // Text sizes follow the theme's text size setting (1 where the host's
     // theme has none).
@@ -3899,6 +3900,7 @@ Item {
     /// is shown, and everything is read again.
     function afterNetChange(net) {
         walletRowOpen = ""
+        homeAccountDetailsOpen = false
         record = null
         missing = ""
         bridgeNet = null
@@ -3940,7 +3942,7 @@ Item {
     // and a cold start must not read LEZ 0.4 (or ask its faucet) before the features and the network
     // are known (wallet-1121).
     readonly property bool bridgeNetOnView: configKnown && walletNet === "0.4" && section === "wallet" && walletView === "home" && Qt.application.state === Qt.ApplicationActive
-    onBridgeNetOnViewChanged: if (bridgeNetOnView) { loadBridgeNet(); loadFaucetInfo() }
+    onBridgeNetOnViewChanged: if (bridgeNetOnView) { loadBridgeNet(); loadFaucetInfo(); loadFee() }
     // A read under way: ask again shortly for its result (the module answers from memory).
     Timer { id: bridgeNetSoon; interval: 3000; onTriggered: root.loadBridgeNet() }
     property string namesNote: ""     // the same for the names list: kept from before, and why
@@ -4280,6 +4282,7 @@ Item {
     property bool addTokenBusy: false
     readonly property color orange: Theme.palette.primary
     property bool walletHidden: false    // amounts shown as dots (the eye)
+    property bool homeAccountDetailsOpen: false // Wallet home: full account id and initial key folded away by default
     property var walletOpen: ({})        // chain group id -> false when closed
     property string walletRowOpen: ""    // the address row whose actions are open
     property bool walletShowEmpty: false // empty accounts that don't pay are listed too
@@ -4325,7 +4328,9 @@ Item {
         return id === "" ? "" : "Public/" + id
     }
     readonly property var walletReceive: Logic.receiveAddressInfo(walletAddress, cliAccounts, cliStatus)
-    readonly property string walletAddressBalance: Logic.walletHeaderBalance(walletNet, walletAddress, bridgeNet, cliBalance, cliAccounts)
+    // Same read as the Assets card (bridgeNet on LEZ 0.4): null while nothing has been read yet, never "0".
+    readonly property var walletPublicBalance: Logic.walletHeaderBalance(walletNet, walletAddress, bridgeNet, cliBalance, cliAccounts)
+    readonly property bool getLezPrimary: Logic.getLezIsPrimary(walletPublicBalance, feeQuote)
     // 0.19.5: the ETH (Sepolia) bridge lives on our old rc3 chain only (reached as a custom network);
     // on the LEZ testnet the Bridge tab bridges from the Logos Blockchain.
     readonly property bool ethBridgeHere: walletNet === "0.4" && networkChoice === "custom"
@@ -4484,8 +4489,11 @@ Item {
         walletView = "send"
         sendTo.text = to || ""
         sendAmount.text = ""
-        if (asset.kind !== "chain")
+        if (asset.kind !== "chain") {
             loadFee()
+            if (walletNet === "0.4" && walletPublicBalance === null)
+                loadBridgeNet()
+        }
         if (to)
             sendAmount.forceActiveFocus()
         else
@@ -4571,13 +4579,18 @@ Item {
         // Which account pays is known before Review (0.19.5: it read payFromPublic, set only
         // on Send, so LEZ 0.4 checked the private balance and refused every send).
         var pub = sendUsesPublic()
-        var from = pub ? cliPublic : cliBalance
-        if (!/^[0-9]+$/.test(digits) || !from || from.balance === undefined || from.balance === null)
+        if (!/^[0-9]+$/.test(digits))
+            return ""
+        var bal = pub && walletNet === "0.4"
+            ? walletPublicBalance
+            : (pub ? (cliPublic && cliPublic.balance !== undefined && cliPublic.balance !== null ? String(cliPublic.balance) : null)
+                   : (cliBalance && cliBalance.balance !== undefined && cliBalance.balance !== null ? String(cliBalance.balance) : null))
+        if (bal === null || bal === undefined || !/^[0-9]+$/.test(String(bal)))
             return ""
         var which = pub ? "public" : "private"
-        if (!Logic.atLeast(String(from.balance), digits))
-            return "Your " + which + " account holds " + grouped(from.balance) + ", less than " + grouped(digits) + "."
-        if (Logic.atLeast(digits, String(from.balance)))
+        if (!Logic.atLeast(String(bal), digits))
+            return "Your " + which + " account holds " + grouped(bal) + ", less than " + grouped(digits) + "."
+        if (Logic.atLeast(digits, String(bal)))
             return "Your " + which + " account holds exactly " + grouped(digits) + ", and the fee comes on top: send a little less."
         return ""
     }
@@ -12401,12 +12414,68 @@ Item {
 
     Rectangle { anchors.fill: parent; color: root.slate }
 
+    // Compact top navigation when the window is narrow (< 560 px, e.g. 390 px width)
+    // so the main content has full width without clipping or overlapping.
+    Rectangle {
+        id: narrowNav
+        visible: root.narrowWindow
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        height: visible ? narrowNavCol.implicitHeight + 20 : 0
+        color: root.panel
+        ColumnLayout {
+            id: narrowNavCol
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.leftMargin: 16
+            anchors.rightMargin: 16
+            anchors.topMargin: 10
+            spacing: 6
+            Text {
+                Layout.fillWidth: true
+                text: "Names Wallet"
+                textFormat: Text.PlainText
+                color: root.ink
+                font.family: root.sans
+                font.pixelSize: root.px(18)
+                font.weight: Font.Bold
+                horizontalAlignment: Text.AlignLeft
+            }
+            Flow {
+                Layout.fillWidth: true
+                spacing: 12
+                Link { text: "Wallet"; font.pixelSize: root.px(15); color: root.section === "wallet" && root.walletView !== "names" ? root.brass : root.ink; onPressed: root.openWallet("home") }
+                Link { text: "Activity"; font.pixelSize: root.px(15); color: root.section === "activity" ? root.brass : root.ink; onPressed: { root.go("activity"); root.loadActivity() } }
+                Link { visible: root.namesNet === "0.4"; text: root.nftAppRequests.length > 0 ? "Collectibles (" + root.nftAppRequests.length + ")" : "Collectibles"; font.pixelSize: root.px(15); color: root.section === "collectibles" ? root.brass : root.ink; onPressed: root.openCollectibles() }
+                Link { text: Vesting.badgeText(root.vestCount) !== "" ? "Vesting (" + Vesting.badgeText(root.vestCount) + ")" : "Vesting"; font.pixelSize: root.px(15); color: root.section === "vesting" ? root.brass : root.ink; onPressed: root.openVesting() }
+                Link { text: "Names"; font.pixelSize: root.px(15); color: root.section === "wallet" && root.walletView === "names" ? root.brass : root.ink; onPressed: { root.openWallet("names"); root.loadCliMine() } }
+                Link { text: root.msgStatus && root.msgStatus.unread_total > 0 ? "Messages (" + root.msgStatus.unread_total + ")" : "Messages"; font.pixelSize: root.px(15); color: root.section === "messages" ? root.brass : root.ink; onPressed: { root.go("messages"); root.msgLoad() } }
+                Link { text: "Profile"; font.pixelSize: root.px(15); color: root.section === "profile" ? root.brass : root.ink; onPressed: { root.say("", false); root.openProfile() } }
+                Link { text: "Search"; font.pixelSize: root.px(15); color: root.section === "search" ? root.brass : root.ink; onPressed: { root.go("search"); searchField.forceActiveFocus(); if (!root.sitesLoaded) root.loadSites() } }
+                Link { text: "Settings"; font.pixelSize: root.px(15); color: root.section === "settings" ? root.brass : root.ink; onPressed: { root.go("settings"); root.registering = false; root.gettingTokens = false; root.record = null; root.missing = ""; root.loadAccounts(); root.loadBridges() } }
+            }
+        }
+        Rectangle {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            height: 1
+            color: root.line
+        }
+    }
+
     RowLayout {
-        anchors.fill: parent
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: narrowNav.bottom
+        anchors.bottom: parent.bottom
         spacing: 0
 
         // Who you are, and where to go.
         Rectangle {
+            visible: !root.narrowWindow
             Layout.preferredWidth: 260
             Layout.fillHeight: true
             color: root.panel
@@ -12496,7 +12565,7 @@ Item {
             }
         }
 
-        Rectangle { Layout.preferredWidth: 1; Layout.fillHeight: true; color: root.line }
+        Rectangle { visible: !root.narrowWindow; Layout.preferredWidth: 1; Layout.fillHeight: true; color: root.line }
 
         // First run: install the CLI, then pick your name.
         Flickable {
@@ -13977,9 +14046,10 @@ Item {
             clip: true
             ColumnLayout {
                 id: walletPage
-                x: 56
-                y: 40
-                width: Math.min(parent.width - 112, 860)
+                readonly property int sidePad: parent.width < 520 ? 16 : 56
+                x: sidePad
+                y: parent.width < 520 ? 20 : 40
+                width: Math.max(0, Math.min(parent.width - sidePad * 2, 860))
                 spacing: 16
 
                 // ── Home: what you hold ──
@@ -13993,7 +14063,7 @@ Item {
                         spacing: 8
                         Text { textFormat: Text.PlainText; text: "Wallet"; color: root.ink; font.family: root.sans; font.pixelSize: root.px(28); font.weight: Font.DemiBold }
                         Item { Layout.fillWidth: true }
-                        Link { text: root.chainReading || root.cliBalance === undefined ? "Reading…" : "Refresh"; color: root.faint; font.pixelSize: root.px(15); onPressed: root.walletRefresh() }
+                        Link { text: root.chainReading || root.cliBalance === undefined || (root.walletNet === "0.4" && root.bridgeNet !== null && root.bridgeNet.updating === true) ? "Reading…" : "Refresh"; color: root.faint; font.pixelSize: root.px(15); onPressed: root.walletRefresh() }
                         // Show or hide every amount, as wallets do for a screen others can see.
                         Rectangle {
                             id: eyeButton
@@ -14041,16 +14111,48 @@ Item {
                             }
                         }
                     }
-                    // 0.19.8: this wallet's main public account on the LEZ testnet, with its bare initial key and balance.
+                    // 0.20.3: compact public account summary with folded Details (full account ID and initial key)
+                    // and primary Send + quiet Get LEZ link (promoting Get LEZ only when short of a send fee).
                     ColumnLayout {
                         id: homeAddressCard
                         visible: root.walletNet === "0.4" && root.hasCliWallet && root.walletAddress !== ""
                         Layout.fillWidth: true
-                        spacing: 6
-                        Text { textFormat: Text.PlainText; text: "Your account"; color: root.dim; font.family: root.sans; font.pixelSize: root.px(14) }
+                        spacing: 10
                         RowLayout {
                             Layout.fillWidth: true
-                            spacing: 10
+                            spacing: 12
+                            Text {
+                                textFormat: Text.PlainText
+                                Layout.maximumWidth: Math.max(0, parent.width - homeDetailsLink.implicitWidth - 12)
+                                text: Logic.homeAccountSummary(root.walletAddress)
+                                color: root.ink
+                                font.family: root.sans
+                                font.pixelSize: root.px(16)
+                                font.weight: Font.Medium
+                                wrapMode: Text.WrapAnywhere
+                            }
+                            Link {
+                                id: homeDetailsLink
+                                text: root.homeAccountDetailsOpen ? "Details ▾" : "Details ▸"
+                                color: root.dim
+                                font.pixelSize: root.px(15)
+                                Accessible.role: Accessible.Button
+                                Accessible.name: root.homeAccountDetailsOpen ? "Hide account details" : "Account details"
+                                onPressed: root.homeAccountDetailsOpen = !root.homeAccountDetailsOpen
+                            }
+                            Item { Layout.fillWidth: true }
+                        }
+                        ColumnLayout {
+                            id: homeAccountDetails
+                            visible: root.homeAccountDetailsOpen
+                            Layout.fillWidth: true
+                            spacing: 8
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 10
+                                Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: "Your account"; color: root.dim; font.family: root.sans; font.pixelSize: root.px(15); wrapMode: Text.WordWrap }
+                                Link { text: "Copy"; font.pixelSize: root.px(15); onPressed: root.copy(root.walletAddress, "Your account") }
+                            }
                             TextEdit {
                                 Layout.fillWidth: true
                                 readOnly: true
@@ -14062,19 +14164,20 @@ Item {
                                 selectionColor: root.brass
                                 selectedTextColor: root.slate
                                 font.family: root.mono
-                                font.pixelSize: root.px(15)
+                                font.pixelSize: root.px(14)
                                 Accessible.name: "Your account"
                             }
-                            Action { label: "Copy"; onPressed: root.copy(root.walletAddress, "Your account") }
-                        }
-                        ColumnLayout {
-                            visible: root.walletReceive.publicKey !== ""
-                            Layout.fillWidth: true
-                            spacing: 4
-                            Text { textFormat: Text.PlainText; text: "Initial key (needed for the first payment to a new account)"; color: root.dim; font.family: root.sans; font.pixelSize: root.px(14); wrapMode: Text.Wrap; Layout.fillWidth: true }
-                            RowLayout {
+                            ColumnLayout {
+                                visible: root.walletReceive.publicKey !== ""
                                 Layout.fillWidth: true
-                                spacing: 10
+                                Layout.topMargin: 4
+                                spacing: 4
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 10
+                                    Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: "Initial key"; color: root.dim; font.family: root.sans; font.pixelSize: root.px(15); wrapMode: Text.WordWrap }
+                                    Link { text: "Copy"; font.pixelSize: root.px(15); onPressed: root.copy(root.walletReceive.publicKey, "Initial key") }
+                                }
                                 TextEdit {
                                     Layout.fillWidth: true
                                     readOnly: true
@@ -14089,17 +14192,36 @@ Item {
                                     font.pixelSize: root.px(14)
                                     Accessible.name: "Initial key"
                                 }
-                                Action { label: "Copy"; onPressed: root.copy(root.walletReceive.publicKey, "Initial key") }
+                                Hint {
+                                    font.pixelSize: root.px(14)
+                                    text: "Share this key only for the first payment to a new account; after that, your account ID is enough."
+                                }
                             }
                         }
-                        RowLayout {
+                        Flow {
                             Layout.fillWidth: true
-                            spacing: 10
-                            Text { Layout.fillWidth: true; textFormat: Text.PlainText; text: "Balance: " + (root.walletHidden ? "•••" : root.grouped(root.walletAddressBalance) + " LEZ"); color: root.ink; font.family: root.sans; font.pixelSize: root.px(17) }
-                            // 0.19.5: LEZ from the Logos Blockchain node, in the app (the Bridge tab's screen).
-                            // Send LEZ from the public account: to a name, an account ID, or an initial key.
-                            Action { label: "Send"; strong: true; onPressed: root.openSend({ kind: "lez", title: "LEZ", definition: "", fromPrivate: false }, "") }
-                            Action { label: "Get LEZ"; strong: true; onPressed: root.openGetTokens() }
+                            spacing: 14
+                            // Send LEZ from the public account: stays the one primary button unless the public account
+                            // holds less than the cost of an ordinary send, in which case Get LEZ turns primary.
+                            Action {
+                                label: "Send"
+                                strong: !root.getLezPrimary
+                                onPressed: root.openSend({ kind: "lez", title: "LEZ", definition: "", fromPrivate: false }, "")
+                            }
+                            Action {
+                                visible: root.getLezPrimary
+                                label: "Get LEZ"
+                                strong: true
+                                onPressed: root.openGetTokens()
+                            }
+                            Link {
+                                visible: !root.getLezPrimary
+                                height: 38
+                                verticalAlignment: Text.AlignVCenter
+                                text: "Get LEZ"
+                                font.pixelSize: root.px(16)
+                                onPressed: root.openGetTokens()
+                            }
                         }
                     }
                     // Which network the balances below are on (changed in Settings, Network).
@@ -14123,12 +14245,16 @@ Item {
                     Card {
                         visible: root.cliKnown && root.allMine.length === 0 && root.cliPending.length === 0 && root.pendingNames.length === 0 && !root.nameCardAway && root.zoneHome
                         Layout.fillWidth: true
-                        RowLayout {
+                        ColumnLayout {
                             Layout.fillWidth: true
-                            spacing: 12
+                            spacing: 10
                             Hint { Layout.fillWidth: true; color: root.ink; text: "No name yet. A name lets people pay and message you by it; you don't need one to hold, send or bridge tokens." }
-                            Action { label: "Pick a name"; onPressed: root.openWallet("names") }
-                            Link { text: "Not now"; color: root.dim; font.pixelSize: root.px(15); onPressed: root.nameCardAway = true }
+                            Flow {
+                                Layout.fillWidth: true
+                                spacing: 14
+                                Action { label: "Pick a name"; onPressed: root.openWallet("names") }
+                                Link { height: 38; verticalAlignment: Text.AlignVCenter; text: "Not now"; color: root.dim; font.pixelSize: root.px(15); onPressed: root.nameCardAway = true }
+                            }
                         }
                     }
 
@@ -14532,10 +14658,8 @@ Item {
                                     Layout.fillWidth: true
                                     Layout.topMargin: 4
                                     spacing: 14
-                                    Text { Layout.fillWidth: true; text: netAccount.modelData.watched || netAccount.modelData.viewOnly ? netAccount.modelData.title : root.accountNamed(netAccount.modelData.account, netAccount.modelData.title); textFormat: Text.PlainText; color: root.ink; font.family: root.sans; font.pixelSize: root.px(17); font.weight: Font.DemiBold }
+                                    Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; text: netAccount.modelData.watched || netAccount.modelData.viewOnly ? netAccount.modelData.title : root.accountNamed(netAccount.modelData.account, netAccount.modelData.title); textFormat: Text.PlainText; color: root.ink; font.family: root.sans; font.pixelSize: root.px(17); font.weight: Font.DemiBold }
                                     Link { visible: netAccount.modelData.watched; text: "Stop watching"; color: root.dim; font.pixelSize: root.px(14); onPressed: root.bridgeNetWatch(netAccount.modelData.account, false) }
-                                    // A LEZ 0.3 account the 0.4 wallet can't sign for has no Copy.
-                                    Link { visible: netAccount.modelData.copyable !== false; text: "Copy"; color: root.dim; font.pixelSize: root.px(14); onPressed: root.copy(netAccount.modelData.account, "The account ID") }
                                 }
                                 Hint { visible: !netAccount.modelData.found; font.pixelSize: root.px(15); text: "Nothing on this network." }
                                 // Only the current bridge's tokens; an older bridge's that can still go back wait behind "Older bridges" (tidy.mjs).
@@ -14548,11 +14672,11 @@ Item {
                                         Layout.fillWidth: true
                                         spacing: 12
                                         ColumnLayout {
+                                            Layout.fillWidth: true
                                             spacing: 0
-                                            Text { text: netAsset.modelData.symbol; textFormat: Text.PlainText; color: root.ink; font.family: root.sans; font.pixelSize: root.px(16); font.weight: Font.DemiBold }
-                                            Text { text: netAsset.modelData.name; textFormat: Text.PlainText; color: root.dim; font.family: root.sans; font.pixelSize: root.px(13) }
+                                            Text { Layout.fillWidth: true; text: netAsset.modelData.symbol; textFormat: Text.PlainText; color: root.ink; font.family: root.sans; font.pixelSize: root.px(16); font.weight: Font.DemiBold; elide: Text.ElideRight }
+                                            Text { Layout.fillWidth: true; text: netAsset.modelData.name; textFormat: Text.PlainText; color: root.dim; font.family: root.sans; font.pixelSize: root.px(13); wrapMode: Text.WordWrap }
                                         }
-                                        Item { Layout.fillWidth: true }
                                         // A wrapped token of the wallet's own account: moved to another account (roadmap 12).
                                         Link {
                                             visible: root.moveCan && !!netAsset.modelData.definition && netAsset.modelData.base !== "0" && !netAccount.modelData.viewOnly && !netAccount.modelData.watched
@@ -14667,8 +14791,9 @@ Item {
                             }
                             Link { text: "Manage accounts in Settings ›"; color: root.dim; font.pixelSize: root.px(15); onPressed: { root.go("settings"); root.loadAccounts() } }
                         }
-                        Hint { visible: root.walletTab === "assets" || root.walletTab === "accounts"; font.pixelSize: root.px(14); text: root.ethBridgeHere ? "Private balances on the bridge test network are not shown yet." : "Private names and private payments are off on LEZ 0.4.1 (apps' private claims excepted)." }
-                        Hint { visible: root.walletTab === "assets"; font.pixelSize: root.px(14); text: root.moveCan && root.ethBridgeHere ? "Move beside a wrapped token sends it to another account here. Send pays LEZ from your public account to a name, an account ID (Public/…), or an initial key." : "Send pays LEZ from your public account to a name, an account ID (Public/…), or an initial key, in the open." }
+                        Hint { visible: root.ethBridgeHere && (root.walletTab === "assets" || root.walletTab === "accounts"); font.pixelSize: root.px(14); text: "Private balances on the bridge test network are not shown yet." }
+                        Hint { visible: !root.ethBridgeHere && root.walletTab === "accounts"; font.pixelSize: root.px(14); text: "Wallet sends and names are public on LEZ 0.4.1; apps can still make private calls with your private accounts." }
+                        Hint { visible: root.walletTab === "assets" && root.moveCan && root.ethBridgeHere; font.pixelSize: root.px(14); text: "Move beside a wrapped token sends it to another account here." }
                     }
                     // What runs on LEZ 0.3 only, unavailable while LEZ 0.4 is shown.
 
@@ -15000,15 +15125,18 @@ Item {
                     Hint {
                         visible: root.sendKind !== "chain" && root.namesNet === "0.4"
                         color: root.ink
-                        text: "On LEZ 0.4.1 payments go from your public account to a public account, an initial key (for an account never paid before), or a name's public account. Private payments are off (apps' private claims excepted)."
+                        text: "Send pays LEZ from your public account to a name, an account ID (Public/…), or an initial key, in the open."
                     }
 
                     Part { text: "From" }
                     PickRow {
                         readonly property var row: root.sendFromRow()
-                        title: row ? root.sendRowTitle(row) : "Choose an account"
-                        sub: row ? (row.kind === "chain" ? "Logos Blockchain · node key " + Logic.keyShown(row.key) : row.fromPrivate ? "Private" : "Public") : ""
-                        amount: row ? root.amountShown(row.balance) : ""
+                        readonly property bool isLez04Public: root.sendKind === "lez" && root.walletNet === "0.4" && (row === null ? root.walletAddress !== "" : !row.fromPrivate)
+                        title: row ? root.sendRowTitle(row) : (isLez04Public ? "LEZ · Public account" : "Choose an account")
+                        sub: row ? (row.kind === "chain" ? "Logos Blockchain · node key " + Logic.keyShown(row.key) : row.fromPrivate ? "Private" : "Public") : (isLez04Public ? "Public" : "")
+                        amount: isLez04Public
+                            ? (root.walletHidden ? "••••••" : root.walletPublicBalance === null ? "Checking…" : root.grouped(root.walletPublicBalance))
+                            : (row ? root.amountShown(row.balance) : "")
                         dropdown: true
                         open: root.sendFromOpen
                         onPressed: root.sendFromOpen = !root.sendFromOpen
@@ -15025,7 +15153,9 @@ Item {
                                 compact: true
                                 title: root.sendRowTitle(modelData)
                                 sub: modelData.kind === "chain" ? "Logos Blockchain · node key " + Logic.keyShown(modelData.key) : modelData.fromPrivate ? "Private" : "Public"
-                                amount: root.amountShown(modelData.balance)
+                                amount: modelData.kind === "lez" && !modelData.fromPrivate && root.walletNet === "0.4"
+                                    ? (root.walletHidden ? "••••••" : root.walletPublicBalance === null ? "Checking…" : root.grouped(root.walletPublicBalance))
+                                    : root.amountShown(modelData.balance)
                                 current: root.sendRowIsCurrent(modelData)
                                 onPressed: { root.sendFromOpen = false; root.openSend(modelData, root.sendToResolved()) }
                             }
@@ -18184,7 +18314,7 @@ Item {
                     Hint {
                         visible: !root.cliOld || root.cliAccounts !== null
                         text: root.namesNet === "0.4"
-                            ? "Your wallet's accounts. On LEZ 0.4.1 the public account marked Pays is where payments and new names come from (private names and private payments are off). Names you hold stay with the accounts holding them, and payments to a name go where the name points."
+                            ? "Your wallet's accounts. On LEZ 0.4.1 the public account marked Pays is where wallet sends and new names come from (apps can still make private calls with your private accounts). Names you hold stay with the accounts holding them, and payments to a name go where the name points."
                             : "Your wallet's accounts. The one marked Pays is where payments and new names come from, one private and one public. Names you hold stay with the accounts holding them, and payments to a name still go where the name points."
                     }
                     Hint { visible: root.cliPath === ""; text: "Install Names on this computer first to see your accounts." }
@@ -18262,7 +18392,7 @@ Item {
                                 color: root.ink
                                 font.pixelSize: root.px(14)
                                 text: root.namesNet === "0.4"
-                                    ? (accountRow.isPrivate ? "Private names and private payments are off on LEZ 0.4.1."
+                                    ? (accountRow.isPrivate ? "Wallet sends and names are public on LEZ 0.4.1; apps can still use this private account for private calls."
                                        : "This account is empty, so it can't pay fees. Get test LEZ at nameswallet.app/lns, bridge LOGOS in Wallet → Get LEZ, or choose a funded account.")
                                     : (accountRow.isPrivate ? "This account is empty, so payments and new names can't come from it until tokens are moved in. Pay into it from another account, or choose a funded one."
                                        : "This account is empty, so it can't pay fees. Get tokens into it, or choose a funded one.")
@@ -18334,7 +18464,7 @@ Item {
                             font.pixelSize: root.px(15)
                             text: root.accountNewKind === "private"
                                 ? (root.namesNet === "0.4"
-                                   ? "A new private account. Private names and private payments are off on LEZ 0.4.1; nothing is sent and nothing is paid."
+                                   ? "A new private account, usable by apps for private calls (wallet sends and names stay public on LEZ 0.4.1). Nothing is sent and nothing is paid."
                                    : "A new private account: only your wallet sees it or what it holds. It starts empty. Nothing is sent and nothing is paid.")
                                 : "A new public account: everyone can see what it holds and sends. The chain learns of it when it's first paid or used. Nothing is sent and nothing is paid."
                         }
@@ -18599,7 +18729,7 @@ Item {
                         onPressed: root.openGetTokens()
                     }
                     Part { text: "Connected apps" }
-                    Hint { text: root.appGrants.length === 0 ? "Other apps can't see your accounts unless you share them here: when one asks, you choose which accounts it sees, and approve each payment it asks for." + (root.namesNet === "0.4" && !root.ethBridgeHere ? " On LEZ 0.4.1, relayed calls and mini-app private calls are off." : "") + " (An app installed under the Names app's own package name could, so install apps only from sources you trust.)" : "These apps can see the accounts listed and ask you to approve payments. They can't send anything without you." + (root.namesNet === "0.4" && !root.ethBridgeHere ? " On LEZ 0.4.1, relayed calls and mini-app private calls are off." : "") }
+                    Hint { text: root.appGrants.length === 0 ? "Other apps can't see your accounts unless you share them here: when one asks, you choose which accounts it sees, and approve each payment it asks for." + (root.namesNet === "0.4" && !root.ethBridgeHere ? " On LEZ 0.4.1, relayed calls are off; apps can still ask for private calls, which you approve here." : "") + " (An app installed under the Names app's own package name could, so install apps only from sources you trust.)" : "These apps can see the accounts listed and ask you to approve payments. They can't send anything without you." + (root.namesNet === "0.4" && !root.ethBridgeHere ? " On LEZ 0.4.1, relayed calls are off; apps can still ask for private calls, which you approve here." : "") }
                     Repeater {
                         model: root.appGrants
                         RowLayout {
