@@ -3440,7 +3440,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     privFail.tone,
     privFail.amount,
     privFail.sign,
-    privFail.sub.includes("proof failed"),
+    privFail.sub.includes("Proof failed."),
   ], [
     "Private call for vesting_ui",
     "5,820,200",
