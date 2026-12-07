@@ -847,6 +847,9 @@ pub fn app_view(request: &Value) -> Value {
                 "address",
                 "manifest",
                 "fee_spent",
+                "stored_size",
+                "compressed",
+                "compress_note",
             ] {
                 view[key] = request[key].clone();
             }

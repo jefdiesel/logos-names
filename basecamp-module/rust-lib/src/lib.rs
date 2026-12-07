@@ -9744,7 +9744,11 @@ impl NamesModule for Names {
             setup.wallet_ready()?;
             let default_pub = cli::default_public(&setup)?;
             let paying = format!("Public/{default_pub}");
-            let mut request = provider_chunk::store_file_request(&app, &path, &mime, &paying, now)?;
+            // The CLI's plan (compressed or not, what is stored, the simulated fee); without one
+            // the sheet shows the uncompressed pieces and an upper bound.
+            let info = provider_chunk::inspect_file(&path, &mime)?;
+            let plan = provider_chunk::run_chunk_plan(&setup, &default_pub, &info);
+            let mut request = provider_chunk::store_file_request(&app, &path, &mime, &paying, now, plan.as_ref())?;
             let zones = self.zones_now();
             request["zone"] = json!(zones.current_id());
             request["zone_name"] = json!(zones.zone().name);
@@ -12789,9 +12793,10 @@ impl Names {
                 let path = request["path"].as_str().ok_or("this request has no file path")?;
                 let mime = request["mime"].as_str().unwrap_or_default();
                 let info = provider_chunk::inspect_file(path, mime)?;
-                if info.size != request["size"].as_u64().unwrap_or(0)
-                    || info.pieces != request["pieces"].as_u64().unwrap_or(0)
-                {
+                // `pieces` is what will be stored (fewer when compressed); `raw_pieces` the file uncut.
+                let raw_pieces = request["raw_pieces"].as_u64().or_else(|| request["pieces"].as_u64()).unwrap_or(0);
+                let pieces = request["pieces"].as_u64().filter(|n| *n > 0).unwrap_or(info.pieces);
+                if info.size != request["size"].as_u64().unwrap_or(0) || info.pieces != raw_pieces {
                     return Err("that file changed on disk since you asked to store it; reject this and try again".to_owned());
                 }
                 let setup = self.cli_setup()?;
@@ -12809,7 +12814,7 @@ impl Names {
                         "app": app,
                         "from": written,
                         "filename": info.filename,
-                        "pieces": info.pieces,
+                        "pieces": pieces,
                         "size": info.size,
                     }),
                 );
@@ -12818,9 +12823,9 @@ impl Names {
                 outcome["sent"] = json!(0);
                 outcome["in_block"] = json!(0);
                 outcome["piece"] = json!(0);
-                outcome["total"] = json!(info.pieces);
+                outcome["total"] = json!(pieces);
                 outcome["phase"] = json!("pieces");
-                outcome["progress"] = json!(provider_chunk::format_store_progress(0, 0, info.pieces, "pieces", 0));
+                outcome["progress"] = json!(provider_chunk::format_store_progress(0, 0, pieces, "pieces", 0));
             }
             provider_chunk::STORE_FOLDER => {
                 if self.net != Net::Lez04 {
@@ -24468,6 +24473,9 @@ mod tests {
             "#!/bin/sh\n\
              if [ \"$1\" = \"--version\" ]; then echo \"names 0.19.10 (LEZ v0.4.1)\"; exit 0; fi\n\
              case \"$*\" in\n\
+             *\"chunk put\"*\"--dry-run\"*)\n\
+               echo '{{\"event\":\"dry_run\",\"total_size\":70000,\"original_size\":70000,\"stored_size\":65600,\"compressed\":true,\"version\":2,\"total\":2,\"estimated_total_fee\":\"2750000\"}}'\n\
+               exit 0 ;;\n\
              *\"chunk put\"*)\n\
                echo '{{\"event\":\"start\",\"total\":2}}'\n\
                echo '{{\"event\":\"sent\",\"piece\":1,\"total\":2,\"sent\":1,\"in_block\":0,\"tx\":\"1111\"}}'\n\
@@ -24511,7 +24519,12 @@ mod tests {
         assert_eq!(view["pieces"], 2);
         assert_eq!(view["time_note"], "2 pieces, about 2 min");
         assert_eq!(view["mime"], "image/png");
-        assert_eq!(view["fee_estimate"], "5600000");
+        // The fee and compression are the CLI's plan (`names chunk put --dry-run --json`).
+        assert_eq!(view["fee_estimate"], "2750000");
+        assert_eq!(view["fee_note"], "about 2,750,000 LEZ");
+        assert_eq!(view["stored_size"], 65_600);
+        assert_eq!(view["compressed"], true);
+        assert_eq!(view["compress_note"], "compressed: 68.4 KiB → 64.1 KiB");
         assert!(view.get("path").is_none(), "local path must not leak to app_view");
         let req_id = view["request"].as_str().unwrap().to_owned();
 

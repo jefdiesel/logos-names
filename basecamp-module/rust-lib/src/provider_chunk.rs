@@ -5,14 +5,19 @@
 //! wallet uses its own main public account and names it on the approval sheet):
 //!
 //! - `store_file` (`propose_store_file(path, mime)`): the wallet reads the file itself
-//!   (regular non-empty file, at most 8 MiB), computes piece count, estimated duration
-//!   (`"N pieces, about M min"`), and approximate fee (`pieces × 2,800,000` LEZ), and on
-//!   approve runs `names chunk put --json` as a job, reporting in-flight/in-block progress
+//!   (regular non-empty file, at most 8 MiB) and asks the names CLI for its plan
+//!   (`names chunk put --dry-run --json`: zstd when that saves at least 5%, the stored size, the
+//!   piece count and the fee estimate with piece 0 simulated), shows the estimated duration
+//!   (`"N pieces, about M min"`), the fee and, when compressed, `"compressed: X → Y"`; without a
+//!   plan it shows the uncompressed pieces and an upper bound (`up to about pieces × 2,800,000`
+//!   LEZ). On approve it runs `names chunk put --json` as a job (the CLI compresses the same
+//!   way and writes to the network's lez-chunk program), reporting in-flight/in-block progress
 //!   with elapsed time and returning a `lez-chunk` CID (`z…`).
 //! - `store_folder` (`propose_store_folder(path)`): the wallet walks a local folder itself
 //!   (regular files only, skipping dotfiles and symlinks; capped at 64 files, 8 MiB per file,
 //!   32 MiB total, depth 32), shows one approval sheet with file count, total pieces, estimated
-//!   time and approximate fee, and on approve runs one job that stores every file in order via
+//!   time and an upper bound on the fee (uncompressed pieces; each file is compressed when that
+//!   helps, so it costs less), and on approve runs one job that stores every file in order via
 //!   `names chunk put --json`, then writes and stores each folder's `# lns-links/1` list
 //!   (`text/vnd.logos.lns-links`) innermost first, returning the root list's `lez-chunk` CID.
 //! - `point_name` (`propose_point_name(name, address)`): checks `name` against the LNS
@@ -84,8 +89,14 @@ pub fn estimate_blocks(pieces: u64) -> u64 {
     pieces.div_ceil(PIECES_PER_BLOCK_ESTIMATE) + 1
 }
 
-/// Approximate LEZ fee per piece on LEZ testnet (storage + execution gas).
+/// LEZ fee per 64 KiB piece measured with the version 1 lez-chunk program on the LEZ testnet
+/// (storage + execution gas, ~2.8M). The version 2 program takes about half and compression
+/// less again, so piece count × this is an upper bound: used only when the CLI's plan is missing.
 pub const FEE_PER_PIECE: u128 = 2_800_000;
+
+/// How long `propose_store_file` waits for the CLI's plan (`names chunk put --dry-run --json`)
+/// before showing the upper bound instead (ChunkTech gives the whole call 30 s).
+pub const PLAN_PATIENCE: Duration = Duration::from_secs(20);
 
 /// Approximate network fees for registering a name publicly (commit + reveal).
 pub const REGISTER_NETWORK_FEE_ESTIMATE: u128 = 1_500_000;
@@ -444,13 +455,92 @@ pub fn inspect_file(raw_path: &str, raw_mime: &str) -> Result<FileCheck, String>
     Ok(FileCheck { path: decoded, filename, size, pieces, mime, fee_estimate })
 }
 
-/// Builds a `store_file` request after inspecting the file on disk.
+/// What the names CLI plans for a file (`names chunk put --dry-run --json`, event `dry_run`):
+/// whether it compresses, what it stores, and the fee estimate with piece 0 simulated.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChunkPlan {
+    /// Size of the file itself.
+    pub original_size: u64,
+    /// Bytes stored on LEZ (the zstd stream when compressed).
+    pub stored_size: u64,
+    /// Pieces stored.
+    pub pieces: u64,
+    pub compressed: bool,
+    /// Manifest version (1 or 2).
+    pub version: u64,
+    /// Fee estimate for every piece and the manifest, in LEZ.
+    pub fee: u128,
+}
+
+/// CLI arguments for `names chunk put --dry-run --json` (the plan; nothing is sent).
+pub fn chunk_plan_args(account: &str, mime: &str, file_path: &str) -> Vec<String> {
+    vec![
+        "chunk".to_owned(),
+        "put".to_owned(),
+        "--from".to_owned(),
+        account.to_owned(),
+        "--mime".to_owned(),
+        mime.to_owned(),
+        "--dry-run".to_owned(),
+        "--json".to_owned(),
+        "--".to_owned(),
+        file_path.to_owned(),
+    ]
+}
+
+/// The plan in `names chunk put --dry-run --json`'s output, if it printed one (a CLI from
+/// before format v2 prints no `stored_size`: no plan).
+pub fn parse_chunk_plan(output: &str) -> Option<ChunkPlan> {
+    output.lines().map(str::trim).filter(|l| l.starts_with('{')).find_map(|line| {
+        let value: Value = serde_json::from_str(line).ok()?;
+        if value["event"] != "dry_run" {
+            return None;
+        }
+        Some(ChunkPlan {
+            original_size: value["original_size"].as_u64()?,
+            stored_size: value["stored_size"].as_u64()?,
+            pieces: value["total"].as_u64().filter(|n| *n > 0)?,
+            compressed: value["compressed"].as_bool()?,
+            version: value["version"].as_u64()?,
+            fee: value["estimated_total_fee"].as_str()?.parse().ok()?,
+        })
+    })
+}
+
+/// Asks the names CLI for the plan of `path` (at most [`PLAN_PATIENCE`]); `None` when it can't
+/// give one (an older CLI, no chain, a timeout).
+pub fn run_chunk_plan(setup: &cli::Setup, bare_account: &str, info: &FileCheck) -> Option<ChunkPlan> {
+    let output = cli::run_text(setup, chunk_plan_args(bare_account, &info.mime, &info.path), PLAN_PATIENCE).ok()?;
+    parse_chunk_plan(&output).filter(|plan| plan.original_size == info.size)
+}
+
+/// `"compressed: 731.0 KiB → 84.8 KiB"` (the file's size, then what is stored).
+pub fn compress_note(original_size: u64, stored_size: u64) -> String {
+    format!("compressed: {} → {}", format_size(original_size), format_size(stored_size))
+}
+
+/// Bytes as `"512 bytes"`, `"84.8 KiB"` or `"1.5 MiB"`.
+pub fn format_size(bytes: u64) -> String {
+    if bytes < 1024 {
+        format!("{bytes} bytes")
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1} KiB", bytes as f64 / 1024.0)
+    } else {
+        format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0))
+    }
+}
+
+/// Builds a `store_file` request after inspecting the file on disk. With the CLI's `plan`, the
+/// pieces, time and fee are what will be stored (compressed or not); without one, the
+/// uncompressed pieces and an upper bound on the fee. `raw_pieces` is what the file is uncut,
+/// checked again on approve.
 pub fn store_file_request(
     app: &str,
     raw_path: &str,
     raw_mime: &str,
     paying_account: &str,
     now: u64,
+    plan: Option<&ChunkPlan>,
 ) -> Result<Value, String> {
     let app = provider::app_name(app)?;
     let info = inspect_file(raw_path, raw_mime)?;
@@ -459,7 +549,13 @@ pub fn store_file_request(
         return Err("storing files on LEZ pays from your main public account".to_owned());
     }
     let account = provider::account_written(false, &id);
-    Ok(json!({
+    let plan = plan.filter(|plan| plan.original_size == info.size);
+    let pieces = plan.map_or(info.pieces, |plan| plan.pieces);
+    let (fee, fee_note) = match plan {
+        Some(plan) => (plan.fee, format!("about {} LEZ", grouped_u128(plan.fee))),
+        None => (info.fee_estimate, format!("up to about {} LEZ", grouped_u128(info.fee_estimate))),
+    };
+    let mut request = json!({
         "id": crate::registry::hex(&crate::registry::fresh_bytes::<16>()?),
         "app": app,
         "kind": STORE_FILE,
@@ -469,14 +565,23 @@ pub fn store_file_request(
         "path": info.path,
         "filename": info.filename,
         "size": info.size,
-        "pieces": info.pieces,
-        "estimated_minutes": estimate_minutes(info.pieces),
-        "time_note": sheet_pieces_note(info.pieces),
+        "pieces": pieces,
+        "raw_pieces": info.pieces,
+        "estimated_minutes": estimate_minutes(pieces),
+        "time_note": sheet_pieces_note(pieces),
         "mime": info.mime,
-        "fee_estimate": info.fee_estimate.to_string(),
-        "fee_note": format!("about {} LEZ", grouped_u128(info.fee_estimate)),
+        "fee_estimate": fee.to_string(),
+        "fee_note": fee_note,
         "account": account,
-    }))
+    });
+    if let Some(plan) = plan {
+        request["stored_size"] = json!(plan.stored_size);
+        request["compressed"] = json!(plan.compressed);
+        if plan.compressed {
+            request["compress_note"] = json!(compress_note(plan.original_size, plan.stored_size));
+        }
+    }
+    Ok(request)
 }
 
 /// Builds a `point_name` request from a checked LNS name, CID (or `pending_store_id` for a
@@ -1183,7 +1288,7 @@ pub fn store_folder_request(
         "estimated_minutes": info.estimated_minutes,
         "time_note": sheet_folder_note(file_count, info.total_pieces, info.estimated_minutes),
         "fee_estimate": info.fee_estimate.to_string(),
-        "fee_note": format!("about {} LEZ", grouped_u128(info.fee_estimate)),
+        "fee_note": format!("up to about {} LEZ", grouped_u128(info.fee_estimate)),
         "has_index": info.has_index,
         "skipped_symlinks": info.skipped_symlinks,
         "account": account,
@@ -1978,7 +2083,7 @@ mod tests {
     fn store_file_request_computes_pieces_time_and_fee_and_enforces_limits() {
         // 2 pieces (65536 + 1 bytes) -> fee estimate 2 * 2,800,000 = 5,600,000, ~2 min
         let file = temp_file("two", "photo.png", &vec![42u8; 65_537]);
-        let req = store_file_request("chunktech", file.to_str().unwrap(), "", VALID_ACCOUNT, 1_000).unwrap();
+        let req = store_file_request("chunktech", file.to_str().unwrap(), "", VALID_ACCOUNT, 1_000, None).unwrap();
         assert_eq!(req["kind"], STORE_FILE);
         assert_eq!(req["filename"], "photo.png");
         assert_eq!(req["size"], 65_537);
@@ -1987,28 +2092,68 @@ mod tests {
         assert_eq!(req["time_note"], "2 pieces, about 2 min");
         assert_eq!(req["mime"], "image/png");
         assert_eq!(req["fee_estimate"], "5600000");
-        assert_eq!(req["fee_note"], "about 5,600,000 LEZ");
+        // Without the CLI's plan the fee is an upper bound (the version 1 program, uncompressed).
+        assert_eq!(req["fee_note"], "up to about 5,600,000 LEZ");
         assert_eq!(req["account"], VALID_ACCOUNT);
+        assert_eq!(req["raw_pieces"], 2);
+        assert!(req.get("compressed").is_none() && req.get("compress_note").is_none(), "{req}");
+
+        // With the CLI's plan: what is stored, compressed or not.
+        let zipped = ChunkPlan { original_size: 65_537, stored_size: 1_200, pieces: 1, compressed: true, version: 2, fee: 1_234_567 };
+        let req = store_file_request("chunktech", file.to_str().unwrap(), "", VALID_ACCOUNT, 1_000, Some(&zipped)).unwrap();
+        assert_eq!((req["size"].clone(), req["pieces"].clone(), req["raw_pieces"].clone()), (json!(65_537), json!(1), json!(2)));
+        assert_eq!(req["time_note"], "1 piece, about 2 min");
+        assert_eq!(req["fee_estimate"], "1234567");
+        assert_eq!(req["fee_note"], "about 1,234,567 LEZ");
+        assert_eq!(req["stored_size"], 1_200);
+        assert_eq!(req["compressed"], true);
+        assert_eq!(req["compress_note"], "compressed: 64.0 KiB → 1.2 KiB");
+        let raw = ChunkPlan { compressed: false, stored_size: 65_537, pieces: 2, version: 1, ..zipped.clone() };
+        let req = store_file_request("chunktech", file.to_str().unwrap(), "", VALID_ACCOUNT, 1_000, Some(&raw)).unwrap();
+        assert_eq!((req["pieces"].clone(), req["compressed"].clone(), req["fee_note"].clone()), (json!(2), json!(false), json!("about 1,234,567 LEZ")));
+        assert!(req.get("compress_note").is_none(), "{req}");
+        // A plan for another file (the size differs) is not used.
+        let stale = ChunkPlan { original_size: 9, ..zipped };
+        let req = store_file_request("chunktech", file.to_str().unwrap(), "", VALID_ACCOUNT, 1_000, Some(&stale)).unwrap();
+        assert_eq!((req["pieces"].clone(), req["fee_note"].clone()), (json!(2), json!("up to about 5,600,000 LEZ")));
         let _ = std::fs::remove_dir_all(file.parent().unwrap());
 
         // Empty file refused
         let empty = temp_file("empty", "empty.bin", &[]);
-        assert!(store_file_request("chunktech", empty.to_str().unwrap(), "", VALID_ACCOUNT, 1_000)
+        assert!(store_file_request("chunktech", empty.to_str().unwrap(), "", VALID_ACCOUNT, 1_000, None)
             .unwrap_err()
             .contains("empty"));
         let _ = std::fs::remove_dir_all(empty.parent().unwrap());
 
         // Relative path refused
-        assert!(store_file_request("chunktech", "relative/file.bin", "", VALID_ACCOUNT, 1_000)
+        assert!(store_file_request("chunktech", "relative/file.bin", "", VALID_ACCOUNT, 1_000, None)
             .unwrap_err()
             .contains("full path"));
 
         // Over 8 MiB refused
         let huge = temp_file("huge", "huge.bin", &vec![1u8; (MAX_FILE_BYTES as usize) + 1]);
-        assert!(store_file_request("chunktech", huge.to_str().unwrap(), "", VALID_ACCOUNT, 1_000)
+        assert!(store_file_request("chunktech", huge.to_str().unwrap(), "", VALID_ACCOUNT, 1_000, None)
             .unwrap_err()
             .contains("8 MiB"));
         let _ = std::fs::remove_dir_all(huge.parent().unwrap());
+    }
+
+    #[test]
+    fn the_clis_plan_is_read_from_its_dry_run_line() {
+        let line = r#"{"event":"dry_run","filename":"site.tar","total_size":748544,"original_size":748544,"stored_size":86832,"compressed":true,"encoding":"zstd","version":2,"total":2,"estimated_total_fee":"1919000","raw":{"total":12}}"#;
+        let plan = parse_chunk_plan(&format!("local r0vm simulation unavailable\n{line}\n")).unwrap();
+        assert_eq!(plan, ChunkPlan { original_size: 748_544, stored_size: 86_832, pieces: 2, compressed: true, version: 2, fee: 1_919_000 });
+        assert_eq!(compress_note(plan.original_size, plan.stored_size), "compressed: 731.0 KiB → 84.8 KiB");
+        assert_eq!(format_size(512), "512 bytes");
+        assert_eq!(format_size(3 * 1024 * 1024 / 2), "1.5 MiB");
+        // A CLI from before format v2 prints no stored size: no plan.
+        assert_eq!(parse_chunk_plan(r#"{"event":"dry_run","total_size":10,"total":1,"estimated_total_fee":"5"}"#), None);
+        assert_eq!(parse_chunk_plan(r#"{"event":"start","total":2}"#), None);
+        assert_eq!(parse_chunk_plan("not json"), None);
+        assert_eq!(
+            chunk_plan_args("ACC", "text/html", "/tmp/a b.html"),
+            ["chunk", "put", "--from", "ACC", "--mime", "text/html", "--dry-run", "--json", "--", "/tmp/a b.html"]
+        );
     }
 
     #[test]
