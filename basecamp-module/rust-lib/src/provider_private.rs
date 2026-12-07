@@ -51,10 +51,8 @@ pub const MAX_SOURCE_DEFINITIONS: usize = 16;
 /// `app_secret` calls an app may make in an hour once granted (each one runs the CLI).
 pub const MAX_SECRET_CALLS_PER_HOUR: usize = 120;
 
-/// Proving a private bridge claim, measured on an Apple M4 with 16 GB, 4 threads, the CPU
-/// prover (rfp-022 HANDOFF §3: 666-686 s, peak footprint 9,374-9,550 MB). Shown before
-/// approval; a call of another shape takes about as long, since the circuit dominates.
-pub const PROVE_EXPECT: &str = "Proving runs on this computer: about 11 minutes and about 9.5 GB of memory (measured for a bridge claim on an Apple M4 with 16 GB, 4 threads). Other apps may be slow meanwhile.";
+/// Proving a private call on this computer: shown before approval.
+pub const PROVE_EXPECT: &str = "Proving runs on this computer: about 5 to 10 minutes on a recent Mac and about 9.5 GB of memory. Other apps may be slow meanwhile.";
 
 /// A program ID in base58, `Public/` allowed.
 fn program_id(text: &str) -> Result<AccountId, String> {
@@ -433,8 +431,29 @@ pub fn review(request: &Value, report: &Value, labels: &Map<String, Value>, toke
         refusals.push(format!("The wallet's simulation of this call reverts: {}", clean_text(reason, 200)));
     }
     let number = |value: &Value| value.as_str().and_then(|text| text.parse::<u128>().ok());
+    // Collect any token definition names present on any row of the report so both own and public
+    // rows show the token's name (e.g. `VESTTEST (A8gixP…bVzm)`), never id-only on one side.
+    let mut report_names: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
+    for row in report["own"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .chain(report["public"].as_array().into_iter().flatten())
+    {
+        if let (Some(def), Some(name)) = (
+            row["definition"].as_str().filter(|d| !d.is_empty()),
+            row["name"].as_str().map(str::trim).filter(|n| !n.is_empty()),
+        ) {
+            report_names.entry(def).or_insert(name);
+        }
+    }
     let token_label = |definition: &str, name: Option<&str>| -> String {
-        let named = token_names.get(definition).and_then(|source| source["symbol"].as_str().or(source["name"].as_str())).or(name);
+        let named = token_names
+            .get(definition)
+            .and_then(|source| source["symbol"].as_str().or(source["name"].as_str()))
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| name.filter(|s| !s.trim().is_empty()))
+            .or_else(|| report_names.get(definition).copied());
         match named {
             Some(name) if !name.trim().is_empty() => format!("{} ({})", clean_text(name, 32), short(definition)),
             _ => format!("token {}", short(definition)),
@@ -632,7 +651,7 @@ pub fn review(request: &Value, report: &Value, labels: &Map<String, Value>, toke
             Some("token_definition") => {
                 if let (Some(before), Some(after)) = (before, after) {
                     let definition = row["definition"].as_str().unwrap_or_default();
-                    public_lines.push(format!("{}: supply {} → {}", token_label(definition, None), grouped(before), grouped(after)));
+                    public_lines.push(format!("{}: supply {} → {}", token_label(definition, row["name"].as_str()), grouped(before), grouped(after)));
                 }
             }
             Some("native_credit") => {
@@ -643,13 +662,13 @@ pub fn review(request: &Value, report: &Value, labels: &Map<String, Value>, toke
             Some("token_credit") => {
                 if let Some(amount) = number(&row["amount"]) {
                     let definition = row["definition"].as_str().unwrap_or_default();
-                    public_lines.push(format!("Public/{at} is sent {} {} (a credit it takes in later)", grouped(amount), token_label(definition, None)));
+                    public_lines.push(format!("Public/{at} is sent {} {} (a credit it takes in later)", grouped(amount), token_label(definition, row["name"].as_str())));
                 }
             }
             Some("token_holding") => {
                 if let (Some(before), Some(after)) = (before, after) {
                     let definition = row["definition"].as_str().unwrap_or_default();
-                    public_lines.push(format!("Public/{at}: {} {} → {}", token_label(definition, None), grouped(before), grouped(after)));
+                    public_lines.push(format!("Public/{at}: {} {} → {}", token_label(definition, row["name"].as_str()), grouped(before), grouped(after)));
                     if is_signer && before > after {
                         let taken = before - after;
                         let allowed = declared.signer_debit_of(definition);
@@ -657,7 +676,7 @@ pub fn review(request: &Value, report: &Value, labels: &Map<String, Value>, toke
                             refusals.push(format!(
                                 "It takes {} {} from {}, but the app declared {}. The wallet won't sign what takes more than the app said.",
                                 shown(taken, decimals_of(definition)),
-                                token_label(definition, None),
+                                token_label(definition, row["name"].as_str()),
                                 short_account(signer.unwrap_or(raw_account)),
                                 shown(allowed, decimals_of(definition))
                             ));
@@ -1723,5 +1742,35 @@ mod tests {
         // token holdings from token programs that aren't registered as token sources yet.
         let inp = cli_input(&req, None, &[]);
         assert_eq!(inp["declared_tokens"], json!([DUSDC]));
+    }
+
+    #[test]
+    fn prove_expect_and_private_sheet_token_names_show_on_both_own_and_public_rows() {
+        assert!(PROVE_EXPECT.contains("about 5 to 10 minutes on a recent Mac"), "{PROVE_EXPECT}");
+        assert!(!PROVE_EXPECT.contains("11 minutes"), "{PROVE_EXPECT}");
+
+        let call = claim_call("{}");
+        let req = private_call_request("vesting_ui", &format!("Private/{V}"), &call, "Claim VESTTEST", 1).unwrap();
+        let mut report = claim_report();
+        report["own"] = json!([
+            { "asset": "token", "program": TOKEN, "definition": DUSDC, "before": "0", "after": "8816817", "name": "VESTTEST" }
+        ]);
+        report["public"] = json!([
+            { "account": CONFIG, "program": TOKEN, "kind": "token_holding", "definition": DUSDC, "before": "49393999", "after": "40577182" }
+        ]);
+        // Even with no registered token source and no `name` on the public row, both own and
+        // public rows show `VESTTEST (<short id>)`.
+        let sheet = review(&req, &report, &Map::new(), &Map::new(), &[]);
+        let expected = format!("VESTTEST ({})", short(DUSDC));
+        assert!(sheet["lines"].to_string().contains(&format!("receives 8,816,817 {expected}.")), "{sheet:#}");
+        assert!(sheet["public_changes"].to_string().contains(&format!("{expected} 49,393,999 → 40,577,182")), "{sheet:#}");
+
+        // With chain-resolved token_names (e.g. older CLI report with null `name`), both rows still show it.
+        report["own"][0]["name"] = Value::Null;
+        let mut chain_names = Map::new();
+        chain_names.insert(DUSDC.to_owned(), json!({ "name": "VESTTEST" }));
+        let sheet2 = review(&req, &report, &Map::new(), &chain_names, &[]);
+        assert!(sheet2["lines"].to_string().contains(&format!("receives 8,816,817 {expected}.")), "{sheet2:#}");
+        assert!(sheet2["public_changes"].to_string().contains(&format!("{expected} 49,393,999 → 40,577,182")), "{sheet2:#}");
     }
 }

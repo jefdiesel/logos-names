@@ -258,8 +258,8 @@ fn effect(entry: &Value, account: &str) -> (i128, bool) {
     }
     let kind = entry["kind"].as_str().unwrap_or_default();
     // A split pays itself; a token send moves a token, not the native one; a transfer moves a name;
-    // a name commitment pays only its transaction fee.
-    let native = !matches!(kind, "split" | "token_send" | "transfer" | "receive_privately" | "name_commit");
+    // a name commitment and app calls pay only their transaction fee.
+    let native = !matches!(kind, "split" | "token_send" | "transfer" | "receive_privately" | "name_commit" | "app_call" | "app_private_call");
     let amount = number(&entry["amount"]);
     let mut certain = state != "unknown" && (amount.is_some() || !native || !(to || from));
     let mut delta: i128 = 0;
@@ -1157,5 +1157,33 @@ mod tests {
         let deduped = dedupe_home_bridge_arrivals(entries);
         let ids: Vec<&str> = deduped.iter().filter_map(|e| e["id"].as_str()).collect();
         assert_eq!(ids, vec!["b1", "b2", "t1", "h2"]);
+    }
+
+    #[test]
+    fn app_private_call_involves_payer_and_recipient_and_accounts_for_fee() {
+        let d = dir("app-private-call");
+        note(&d, 1, &[("Public/P", 7_567_612)]);
+        let id = add(
+            &d,
+            2,
+            json!({
+                "kind": "app_private_call",
+                "chain": "lez",
+                "app": "vesting_ui",
+                "from": "Public/P",
+                "to": "Private/R",
+                "tx": "d971519e28",
+                "fee": { "paid": "5820200" },
+                "state": "done",
+            }),
+        );
+        let rows = all(&d);
+        assert_eq!(rows[0]["id"], id);
+        assert!(involves(&rows[0], "Public/P"));
+        assert!(involves(&rows[0], "Private/R"));
+        assert!(!involves(&rows[0], "Public/Other"));
+        // Balance dropped by exactly the fee paid -> no bogus arrival.
+        assert!(note(&d, 3, &[("Public/P", 1_747_412)]).is_empty(), "{:?}", arrivals(&d));
+        let _ = std::fs::remove_dir_all(d);
     }
 }

@@ -159,15 +159,15 @@ Item {
     property bool configKnown: false   // the names module has answered once
     // The names module this app needs: the same release (metadata.json asks for it
     // at install, but an older module can still be the one Basecamp loaded).
-    readonly property string neededModule: "0.20.1"
+    readonly property string neededModule: "0.20.2"
     // This app's own version, as in basecamp/metadata.json (a module test keeps them equal).
-    readonly property string appVersion: "0.20.1"
+    readonly property string appVersion: "0.20.2"
     property string buildCommit: ""   // the module's build commit (get_config build_commit), "" for a dev build
     property var moduleFeatures: []    // get_config features: what this build of the names module can do
     property real machineMemory: 0     // get_config memory_bytes: this computer's memory (0: unknown)
     // One line before any proof on a computer with under 16 GB of memory (a proof takes about 9.5 GB).
     readonly property string proofWarning: machineMemory > 0 && machineMemory < 16 * 1024 * 1024 * 1024
-        ? "This computer has " + Math.round(machineMemory / (1024 * 1024 * 1024)) + " GB of memory: a proof needs about 9.5 GB and 11 minutes or more, and it may be slow or fail here." : ""
+        ? "This computer has " + Math.round(machineMemory / (1024 * 1024 * 1024)) + " GB of memory: a proof needs about 9.5 GB and about 5 to 10 minutes on a recent Mac, and it may be slow or fail here." : ""
     property string moduleOutdated: ""   // the loaded module's version when it is too old
     property string lastReply: ""
     property bool showLastReply: false // for finding out why something failed
@@ -9587,7 +9587,7 @@ Item {
     }
     /// Why Approve is disabled, said under it (Logic.approveWhy).
     function appApproveWhy() {
-        return Logic.approveWhy({ request: appRequest, busy: appBusy, chosen: appChosen, risky: appRequest !== null && appRequestRisky(appRequest), understood: appUnderstood })
+        return Logic.approveWhy({ request: appRequest, busy: appBusy, chosen: appChosen, risky: appRequest !== null && appRequestRisky(appRequest), understood: appUnderstood, feeShort: appCallFeeShort(appRequest) })
     }
     function appSheetWarning(request) {
         if (request === null || !appRequestRisky(request))
@@ -9701,6 +9701,8 @@ Item {
             }
             if (request.kind === "transfer" || request.kind === "call")
                 loadFee()
+            if (request.kind === "call" && namesNet === "0.4" && bridgeNet === null)
+                loadBridgeNet()
             readRequestNames(request)
             if (done) done(appRequests)
         }, function(message) {
@@ -9740,9 +9742,14 @@ Item {
         appChosen = chosen
     }
 
+    /// Whether the account chosen for a public program call can't cover what it moves plus the fee reserve.
+    function appCallFeeShort(request) {
+        return Logic.callFeeShortfall(request, appChosen, feeQuote, namesNet, bridgeNet, cliBalance, cliAccounts)
+    }
+
     /// Whether the sheet's request may be approved as it stands.
     function appCanApprove() {
-        return Logic.canApprove({ request: appRequest, busy: appBusy, chosen: appChosen, risky: appRequest !== null && appRequestRisky(appRequest), understood: appUnderstood })
+        return Logic.canApprove({ request: appRequest, busy: appBusy, chosen: appChosen, risky: appRequest !== null && appRequestRisky(appRequest), understood: appUnderstood, feeShort: appCallFeeShort(appRequest) })
     }
 
     /// A program call, or a token transfer, with warnings: its program's
@@ -9880,7 +9887,7 @@ Item {
                     refreshAppBalances()
                 }
             } else if (approve && request.kind === "private_call") {
-                say("Proving it for " + root.appShown(request.app) + " on this computer: about 11 minutes.", "waiting")
+                say("Proving it for " + root.appShown(request.app) + " on this computer: about 5 to 10 minutes on a recent Mac.", "waiting")
                 appActiveRequest = { id: request.id, kind: "private_call", app: root.appShown(request.app) }
                 appActiveTimer.restart()
             } else if (approve && request.kind === "secret")
@@ -11120,6 +11127,12 @@ Item {
                     var est = Logic.callFeeEstimate(root.feeQuote, sheetBody.request.instruction_len, sheetBody.request.fee)
                     return est !== "" ? est : "Reading the chain's fees… (sized when it's tried, just before sending; if the call would fail, nothing is sent)"
                 }
+            }
+            StatusLine {
+                readonly property var shortfall: sheetBody.kind === "call" ? root.appCallFeeShort(sheetBody.request) : null
+                visible: shortfall !== null
+                kind: "problem"
+                text: shortfall !== null ? shortfall.message : ""
             }
             Part { text: "What it can do" }
             Repeater {

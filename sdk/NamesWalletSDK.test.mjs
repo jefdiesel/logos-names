@@ -575,3 +575,15 @@ test("sent state stays open while waiting for its block and formats a clear line
   assert.equal(finished && finished.tx, "deadbeef");
   assert.equal(failed, null);
 });
+
+test("fee_reserve error_code gives a specific line while staying compatible with older callers", () => {
+  assert.equal(
+    SDK.requestLine({ state: "failed", error: "the wallet couldn't send it", error_code: "fee_reserve" }, "the call"),
+    "Names Wallet couldn't send the call: the paying account can't cover the network fee Names Wallet holds."
+  );
+  // Without error_code, older failed replies behave unchanged.
+  assert.equal(
+    SDK.requestLine({ state: "failed", error: "the wallet couldn't send it" }, "the call"),
+    "Names Wallet couldn't send the call: the wallet couldn't send it."
+  );
+});

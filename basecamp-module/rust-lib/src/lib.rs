@@ -2243,7 +2243,7 @@ const WALLET_SDK_VERSION: &str = "1.1";
 /// `get_config` reports it so the Names app can refuse a module from another
 /// release (the app's own metadata asks for at least this at install, but an
 /// older module can still be the one loaded).
-const MODULE_VERSION: &str = "0.20.1";
+const MODULE_VERSION: &str = "0.20.2";
 
 /// How far this computer's clock may run ahead of the chain's before a registration's commitment
 /// is dropped as expired by it (`Commitment::expired_by_local_clock`).
@@ -3890,7 +3890,7 @@ impl Names {
     /// when it ends (so a balance read before a send is never noted in the History after it).
     fn forget_balances(&self) {
         cli::forget_balance_of(self.resolve_wallet(self.cli_wallet.as_deref()).as_deref());
-        for kind in [LEZ_BALANCE_KEY, "receipts@", "cli_accounts@", "wallet@", "mine@", "first-cli_mine:", "main_hold:"] {
+        for kind in [LEZ_BALANCE_KEY, "receipts@", "cli_accounts@", "wallet@", "mine@", "first-cli_mine:", "main_hold:", "call_estimate@"] {
             self.served.forget(kind);
         }
     }
@@ -10069,8 +10069,7 @@ impl NamesModule for Names {
             view["checking"] = json!(checking.is_some());
             view["checking_what"] = json!(checking);
             if view["kind"] == provider::CALL {
-                let len = view["instruction_len"].as_u64().unwrap_or(0);
-                if let Some(fee) = self.public_call_fee_estimate(len) {
+                if let Some(fee) = self.public_call_fee_estimate(view) {
                     view["fee"] = fee;
                 }
             }
@@ -10162,7 +10161,7 @@ impl NamesModule for Names {
             let request = self.store().get_mut(request_id.trim()).ok_or("there is no such request")?.clone();
             let mut view = json!({});
             for key in [
-                "id", "app", "kind", "state", "phase", "tx", "error", "problem", "decided", "finished", "account",
+                "id", "app", "kind", "state", "phase", "tx", "error", "error_code", "problem", "decided", "finished", "account",
                 "progress", "address", "cid", "name", "filename", "folder_name", "file_count", "folder_count",
                 "files_done", "folders_done", "current_file", "piece", "total", "step", "steps_total", "fee_spent",
             ] {
@@ -11519,6 +11518,9 @@ struct CallFailure {
 enum Fault {
     /// The call, the chain, or the person's accounts: the app hears only that it wasn't sent.
     Call,
+    /// The paying account couldn't cover what the call moves plus the fee reserve held while it
+    /// runs: the app sees `error: CALL_NOT_SENT` plus non-revealing `error_code: "fee_reserve"`.
+    FeeReserve,
     /// The names tool is too old for this call.
     Outdated,
     /// The names tool or its wallet isn't set up (not found, not made, locked).
@@ -11533,19 +11535,48 @@ const NFT_ROOT_WARNING: &str = "This is an NFT program: a call can send, print o
 const CALL_NOT_SENT: &str = "the wallet couldn't send it";
 const CALL_NEEDS_UPDATE: &str = "Names Wallet needs an update to send this";
 const CALL_NOT_SET_UP: &str = "Names Wallet isn't set up to send this yet";
+/// Non-revealing app-facing reason code (`error_code`) when a public call is refused because the
+/// paying account can't cover what it moves plus the fee reserve held while it runs.
+const CALL_FEE_RESERVE_CODE: &str = "fee_reserve";
+
+/// Whether a CLI send failure message means the paying account couldn't cover what the call moves
+/// plus the fee held while it runs (`check_payer` in `cli/src/main.rs`).
+fn is_fee_reserve_failure(problem: &str) -> bool {
+    let lower = problem.to_ascii_lowercase();
+    lower.contains("is held for the fee while")
+        || lower.contains("can't hold the fee reserve")
+        || lower.contains("not enough for the fee")
+        || lower.contains("not enough lez for the fee")
+        || lower.contains("insufficient balance for fee")
+        || (lower.contains("fee reserve")
+            && (lower.contains("holds ") || lower.contains("insufficient") || lower.contains("less than") || lower.contains("short")))
+}
 
 impl CallFailure {
     fn call(problem: String) -> Self {
         CallFailure { problem, fault: Fault::Call }
+    }
+    fn from_send_error(problem: String) -> Self {
+        if is_fee_reserve_failure(&problem) {
+            CallFailure { problem, fault: Fault::FeeReserve }
+        } else {
+            CallFailure { problem, fault: Fault::Call }
+        }
     }
     fn setup(problem: String) -> Self {
         CallFailure { problem, fault: Fault::Setup }
     }
     fn app_reason(&self) -> &'static str {
         match self.fault {
-            Fault::Call => CALL_NOT_SENT,
+            Fault::Call | Fault::FeeReserve => CALL_NOT_SENT,
             Fault::Outdated => CALL_NEEDS_UPDATE,
             Fault::Setup => CALL_NOT_SET_UP,
+        }
+    }
+    fn app_code(&self) -> Option<&'static str> {
+        match self.fault {
+            Fault::FeeReserve => Some(CALL_FEE_RESERVE_CODE),
+            _ => None,
         }
     }
 }
@@ -11924,6 +11955,9 @@ impl Names {
                     Err(failed) => {
                         outcome["state"] = json!("failed");
                         outcome["error"] = json!(failed.app_reason());
+                        if let Some(code) = failed.app_code() {
+                            outcome["error_code"] = json!(code);
+                        }
                         outcome["problem"] = json!(failed.problem);
                         line["state"] = json!("failed");
                         line["problem"] = json!(failed.problem);
@@ -11931,7 +11965,7 @@ impl Names {
                     }
                 };
                 if let Some(dir) = config_dir() {
-                    let act_id = activity::add(&dir, now, activity::in_zone(line, &self.zones.current_id()));
+                    let act_id = activity::add(&dir, now / 1000, activity::in_zone(line, &self.zones.current_id()));
                     if keep_activity_id {
                         outcome["activity_id"] = json!(act_id);
                     }
@@ -12073,9 +12107,87 @@ impl Names {
         }
     }
 
-    /// Non-blocking public-call fee estimate from the last cached `cli_fee` quote (if any).
-    fn public_call_fee_estimate(&self, instruction_len: u64) -> Option<Value> {
+    /// Builds the `(program, Change, reads_clock)` for a `propose_call` request signed by `account`.
+    /// Shared by `public_call_fee_estimate` (dry run) and `provider_call` (actual send) so both
+    /// simulate and price the exact same transaction.
+    fn build_public_call_change(request: &Value, account: &str) -> Result<(AccountId, Change, bool), String> {
+        let (_, signer) = provider::account_ref(account)?;
+        let program = registry::parse_account(request["program"].as_str().unwrap_or_default())?;
+        let message = registry::unhex(request["instruction"].as_str().unwrap_or_default())?;
+        if message.is_empty() {
+            return Err("this request has nothing to send".to_owned());
+        }
+        let mut mentions = vec![Mention { account: signer, program, seed: None, pda_program: None, signs: true }];
+        let mut reads_clock = false;
+        for reached in provider::stored_reached(request)? {
+            let account = if reached.account == provider::SIGNER { signer } else { registry::parse_account(&reached.account)? };
+            // Another program's account (the network clock) is only read: never signed, and never
+            // the chosen account, whose signature would authorize that program on it.
+            if reached.reads && account == signer {
+                return Err("this call reads another program's data on the account you chose; nothing was sent".to_owned());
+            }
+            // The chosen account's LEZ is given to a program only as `signer`, which the prompt
+            // says: written as its ID it would be given too (the account signs, and LEZ 0.4
+            // authorizes by account), under a prompt that said the call can't move it.
+            if reached.balance && reached.account != provider::SIGNER && account == signer {
+                return Err("this call lists the account you chose by its ID for its LEZ, which the prompt didn't say it may move; reject it, and the app can ask again with \"signer\". Nothing was sent.".to_owned());
+            }
+            reads_clock |= reached.reads;
+            mentions.push(Mention {
+                account,
+                program: reached.program(&program),
+                seed: reached.seed,
+                pda_program: None,
+                signs: !reached.reads && account == signer && reached.seed.is_none(),
+            });
+        }
+        let change = Change { message, mentions, signer, needs: 0, extra: Value::Null };
+        Ok((program, change, reads_clock))
+    }
+
+    /// Non-blocking public-call fee estimate for a pending `CALL` request: runs a dry-run
+    /// simulation of the actual call (`names module estimate`, using the same `simulate` +
+    /// `gas_limit_for` + `fees::public` calculation `check_payer` uses) in the background so the
+    /// sheet's figure matches what the CLI will hold. Falls back to the cached `cli_fee` quote
+    /// when the CLI is too old or simulation is unavailable.
+    fn public_call_fee_estimate(&self, request: &Value) -> Option<Value> {
+        let instruction_len = request["instruction_len"].as_u64().unwrap_or(0);
         let setup = self.cli_setup().ok()?;
+        if request["zone_in_use"] != false && setup.wallet_ready().is_ok() {
+            let signer = request["choices"]
+                .as_array()
+                .and_then(|list| {
+                    list.iter()
+                        .find(|c| c["account_kind"] == "public" && c["granted"] == true)
+                        .or_else(|| list.iter().find(|c| c["account_kind"] == "public"))
+                        .and_then(|c| c["account"].as_str())
+                })
+                .map(str::to_owned);
+            if let Some(signer) = signer {
+                if let Ok((program, change, _reads_clock)) = Self::build_public_call_change(request, &signer) {
+                    let mut est_setup = setup.clone();
+                    est_setup.registry = Some(registry::account_text(&program));
+                    let req_id = request["id"].as_str().unwrap_or_default();
+                    let key = self.served_key(
+                        "call_estimate",
+                        &format!("{req_id}|{signer}|{}|{}", setup.wallet.display(), setup.sequencer),
+                    );
+                    let snap = self.served.read(
+                        &key,
+                        std::time::Duration::from_secs(30),
+                        served::Lane::Own("call-estimate".to_owned()),
+                        move || wallet::estimate_public_call(&est_setup, &change),
+                    );
+                    if let Some(val) = snap.value {
+                        if val["about"].is_string() && val["at_most"].is_string() {
+                            return Some(val);
+                        }
+                    } else if snap.updating {
+                        return Some(json!({ "estimating": true }));
+                    }
+                }
+            }
+        }
         let key = self.served_key("cli_fee", &format!("{}|{}", setup.wallet.display(), setup.sequencer));
         let snap = self.served.peek(&key);
         public_call_fee_from_quote(snap.value.as_ref()?, instruction_len)
@@ -12091,37 +12203,7 @@ impl Names {
     /// and the request stays in `"sent"` until `provider_refresh` sees it land.
     fn provider_call(&self, request: &Value, account: &str) -> Result<wallet::Sent, CallFailure> {
         let call = CallFailure::call;
-        let (_, signer) = provider::account_ref(account).map_err(call)?;
-        let program = registry::parse_account(request["program"].as_str().unwrap_or_default()).map_err(call)?;
-        let message = registry::unhex(request["instruction"].as_str().unwrap_or_default()).map_err(call)?;
-        if message.is_empty() {
-            return Err(call("this request has nothing to send".to_owned()));
-        }
-        let mut mentions = vec![Mention { account: signer, program, seed: None, pda_program: None, signs: true }];
-        let mut reads_clock = false;
-        for reached in provider::stored_reached(request).map_err(call)? {
-            let account = if reached.account == provider::SIGNER { signer } else { registry::parse_account(&reached.account).map_err(call)? };
-            // Another program's account (the network clock) is only read: never signed, and never
-            // the chosen account, whose signature would authorize that program on it.
-            if reached.reads && account == signer {
-                return Err(call("this call reads another program's data on the account you chose; nothing was sent".to_owned()));
-            }
-            // The chosen account's LEZ is given to a program only as `signer`, which the prompt
-            // says: written as its ID it would be given too (the account signs, and LEZ 0.4
-            // authorizes by account), under a prompt that said the call can't move it.
-            if reached.balance && reached.account != provider::SIGNER && account == signer {
-                return Err(call("this call lists the account you chose by its ID for its LEZ, which the prompt didn't say it may move; reject it, and the app can ask again with \"signer\". Nothing was sent.".to_owned()));
-            }
-            reads_clock |= reached.reads;
-            mentions.push(Mention {
-                account,
-                program: reached.program(&program),
-                seed: reached.seed,
-                pda_program: None,
-                signs: !reached.reads && account == signer && reached.seed.is_none(),
-            });
-        }
-        let change = Change { message, mentions, signer, needs: 0, extra: Value::Null };
+        let (program, change, reads_clock) = Self::build_public_call_change(request, account).map_err(call)?;
         // The wallet's own setup: the app may be told so (CallFailure::app_reason).
         let mut setup = self.cli_setup().map_err(CallFailure::setup)?;
         setup.wallet_ready().map_err(CallFailure::setup)?;
@@ -12138,7 +12220,7 @@ impl Names {
             }
         }
         setup.registry = Some(registry::account_text(&program));
-        wallet::send_with_fee(&setup, &change).map_err(call)
+        wallet::send_with_fee(&setup, &change).map_err(CallFailure::from_send_error)
     }
 
     /// Ends the requests whose payment job has ended. The app that asked is
@@ -12156,6 +12238,8 @@ impl Names {
         let mut names_changed: Vec<String> = Vec::new();
         // (req_id, name, account, store_request): registrations waiting for an upload from the same account.
         let mut waiting_account: Vec<(String, String, String, Option<String>)> = Vec::new();
+        // (zone, entry): settled/failed private app calls to record in Names Activity after the loop.
+        let mut private_activities: Vec<(Option<String>, Value)> = Vec::new();
         for request in store.requests.iter_mut().filter(|request| request["state"] == "running") {
             let kind = request["kind"].as_str().unwrap_or_default().to_owned();
 
@@ -12463,6 +12547,50 @@ impl Names {
                     request["problem"] = json!(problem);
                 }
                 if kind == provider::PRIVATE_CALL {
+                    let whole = job_id
+                        .as_deref()
+                        .and_then(|job| jobs.as_ref().map(|j| j.whole_log(job)))
+                        .unwrap_or_default();
+                    if request["tx"].as_str().is_none_or(str::is_empty) {
+                        if let Some(tx) = whole
+                            .lines()
+                            .find_map(|line| line.trim().strip_prefix("submitted "))
+                            .map(str::trim)
+                            .filter(|t| !t.is_empty())
+                        {
+                            request["tx"] = json!(tx);
+                        }
+                    }
+                    let mut fee = cli::parse_fee(&whole);
+                    if fee.is_null() && request["fee_estimate"].is_object() {
+                        fee = request["fee_estimate"].clone();
+                    }
+                    let payer = request["fee_payer_account"]
+                        .as_str()
+                        .or_else(|| request["report"]["fee"]["payer"].as_str())
+                        .or_else(|| request["signer"].as_str())
+                        .or_else(|| request["account"].as_str())
+                        .unwrap_or_default()
+                        .to_owned();
+                    let zone = request["zone"].as_str().map(str::to_owned);
+                    let mut line = json!({
+                        "kind": "app_private_call",
+                        "chain": "lez",
+                        "app": request["app"],
+                        "from": payer,
+                        "to": request["account"],
+                        "state": if done { "done" } else { "failed" },
+                    });
+                    if let Some(tx) = request["tx"].as_str().filter(|t| !t.is_empty()) {
+                        line["tx"] = json!(tx);
+                    }
+                    if !fee.is_null() {
+                        line["fee"] = fee;
+                    }
+                    if !done && !problem.is_empty() {
+                        line["problem"] = json!(problem);
+                    }
+                    private_activities.push((zone, line));
                     // A private call (a bridge's private burn, a private claim) changes what the
                     // account holds: the token reads made before it are not shown again (wallet-1120).
                     tokens_moved = true;
@@ -12730,6 +12858,15 @@ impl Names {
                     balances_changed = true;
                 }
                 _ => {}
+            }
+        }
+        if !private_activities.is_empty() {
+            if let Some(dir) = config_dir() {
+                let fallback_zone = self.zones.current_id().to_owned();
+                for (zone, entry) in private_activities {
+                    let zone = zone.as_deref().unwrap_or(&fallback_zone);
+                    activity::add(&dir, now / 1000, activity::in_zone(entry, zone));
+                }
             }
         }
         if changed {
@@ -13571,6 +13708,20 @@ impl Names {
                 outcome["phase"] = json!("plan");
                 outcome["job"] = job["id"].clone();
                 outcome["approved_digest"] = json!(digest);
+                let fee_payer_account = request["report"]["fee"]["payer"]
+                    .as_str()
+                    .or_else(|| request["signer"].as_str())
+                    .or_else(|| request["account"].as_str())
+                    .map(str::to_owned);
+                if let Some(payer) = fee_payer_account {
+                    outcome["fee_payer_account"] = json!(payer);
+                }
+                if let (Some(about), Some(at_most)) = (
+                    request["report"]["fee"]["about"].as_str(),
+                    request["report"]["fee"]["at_most"].as_str(),
+                ) {
+                    outcome["fee_estimate"] = json!({ "about": about, "at_most": at_most });
+                }
             }
             _ => return Err("this request can't be approved".to_owned()),
         }
@@ -14293,9 +14444,47 @@ impl Names {
             }
         }
         let app = request["app"].as_str().unwrap_or_default().to_owned();
-        let store = self.store();
-        let names = store.private.token_names();
-        let remembered = store.private.programs_of(&app);
+        let (mut names, remembered) = {
+            let store = self.store();
+            (store.private.token_names(), store.private.programs_of(&app))
+        };
+        // Resolve on-chain token definition names (`TokenState::Definition`) for any token row
+        // whose definition isn't already named by a token source or the simulation report.
+        let mut missing: Vec<(String, String)> = Vec::new();
+        for row in request["report"]["own"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .chain(request["report"]["public"].as_array().into_iter().flatten())
+        {
+            let Some(def) = row["definition"].as_str().filter(|d| !d.is_empty()) else { continue };
+            let Some(prog) = row["program"].as_str().filter(|p| !p.is_empty() && *p != "native") else { continue };
+            let already_named = names.contains_key(def)
+                || row["name"].as_str().is_some_and(|n| !n.trim().is_empty());
+            if !already_named && !missing.iter().any(|(_, d)| d == def) {
+                missing.push((prog.to_owned(), def.to_owned()));
+            }
+        }
+        let url = self.sequencer.clone();
+        for (prog_text, def_text) in missing.into_iter().take(8) {
+            let (Ok(prog_id), Ok(def_id)) = (registry::parse_account(&prog_text), registry::parse_account(&def_text)) else {
+                continue;
+            };
+            let key = format!("token-def-name:{url}:{prog_text}:{def_text}");
+            let read_url = url.clone();
+            let snap = self.served.read(
+                &key,
+                std::time::Duration::from_secs(3600),
+                served::Lane::Host(url.clone()),
+                move || {
+                    let found = bridge_net::definition_name_of(&read_url, &prog_id, &def_id)?;
+                    Ok(found.map_or(Value::Null, Value::String))
+                },
+            );
+            if let Some(name) = snap.value.as_ref().and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                names.insert(def_text, json!({ "name": name }));
+            }
+        }
         provider_private::review(request, &request["report"], &labels, &names, &remembered)
     }
 
@@ -25636,5 +25825,301 @@ mod tests {
         let fallback = public_call_fee_from_quote(&json!({ "base_fee_exec": 8, "base_fee_stor": 8 }), 200).expect("fallback");
         assert_eq!(fallback, exact);
         assert_eq!(public_call_fee_from_quote(&json!({}), 200), None);
+    }
+
+    #[test]
+    fn public_call_dry_run_estimate_and_fee_reserve_error_code() {
+        let est_json = json!({
+            "about": "464704",
+            "at_most": "782112",
+            "cycles": 56838,
+            "limit": 85257,
+            "spent": "0",
+            "simulated": true,
+            "payer": format!("Public/{PUBLIC}"),
+            "balance": "1022660",
+            "covered": true
+        });
+        let fake = format!(
+            "if [ \"$1\" = \"--version\" ]; then echo 'names 0.20.2 (LEZ v0.4.1)'; exit 0; fi\n\
+             case \"$*\" in\n\
+               *\"module accounts\"*) echo '{{\"public\":[\"{PUBLIC}\"],\"private\":[]}}'; exit 0 ;;\n\
+               *\"module estimate\"*) cat > /dev/null; echo '{est_json}'; exit 0 ;;\n\
+               *\"module send\"*)\n\
+                 body=$(cat)\n\
+                 case \"$body\" in\n\
+                   *\"\\\"message\\\":\\\"0102\\\"\"*)\n\
+                     echo 'Error: Public/{PUBLIC} holds 500000; about 782112 is held for the fee while this runs' >&2\n\
+                     exit 1 ;;\n\
+                   *)\n\
+                     echo 'Error: refused: program reverted' >&2\n\
+                     exit 1 ;;\n\
+                 esac ;;\n\
+             esac\n\
+             exit 0\n"
+        );
+        let (mut names, dir) = with_fake_cli("n1-est-fee-reserve", &fake);
+        let setup = names.cli_setup().unwrap();
+        std::fs::write(setup.wallet.join(cli::STORAGE_FILE), b"{}").unwrap();
+        let prog = registry::account_text(&[0x42; 32]);
+        let now = provider::now_ms();
+        names.store().grant("vesting_ui", &[format!("Public/{PUBLIC}")], now).unwrap();
+        names.store().save();
+
+        as_caller(app("vesting_ui"));
+        let proposed = parsed(&names.propose_call(prog.clone(), "[]".into(), "0102".into(), "Cancel schedule".into()));
+        assert_eq!(proposed["success"], true, "{proposed}");
+        let req_id = proposed["value"]["request"].as_str().unwrap().to_owned();
+
+        // Pending request carries the simulated fee estimate from `module estimate`.
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let mut row = Value::Null;
+        for _ in 0..40 {
+            let pending = parsed(&names.pending_requests());
+            if let Some(found) = pending["value"].as_array().and_then(|list| list.iter().find(|r| r["id"] == req_id.as_str()).cloned()) {
+                row = found;
+                if row["fee"]["simulated"] == true {
+                    break;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert_eq!(row["fee"]["about"], "464704", "{row}");
+        assert_eq!(row["fee"]["at_most"], "782112", "{row}");
+        assert_eq!(row["fee"]["simulated"], true, "{row}");
+        assert_eq!(row["fee"]["balance"], "1022660", "{row}");
+        assert_eq!(row["fee"]["payer"], format!("Public/{PUBLIC}"), "{row}");
+
+        // Approving when CLI refuses for fee reserve records `error_code: "fee_reserve"` while
+        // keeping backwards-compatible `error: CALL_NOT_SENT` and leaking no balances/account IDs.
+        let approved = parsed(&names.approve_request(req_id.clone(), format!("Public/{PUBLIC}")));
+        assert_eq!(approved["success"], false, "{approved}");
+        as_caller(app("vesting_ui"));
+        let st = parsed(&names.request_status(req_id));
+        assert_eq!(st["value"]["state"], "failed", "{st}");
+        assert_eq!(st["value"]["error"], CALL_NOT_SENT, "{st}");
+        assert_eq!(st["value"]["error_code"], "fee_reserve", "{st}");
+        assert!(!st["value"].to_string().contains("500000"), "balance must not leak: {st}");
+        assert!(!st["value"].to_string().contains("782112"), "reserve figure must not leak: {st}");
+
+        // Non-fee-reserve failure has no `error_code`.
+        let proposed2 = parsed(&names.propose_call(prog, "[]".into(), "0304".into(), "Revert call".into()));
+        let req_id2 = proposed2["value"]["request"].as_str().unwrap().to_owned();
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let _ = parsed(&names.approve_request(req_id2.clone(), format!("Public/{PUBLIC}")));
+        as_caller(app("vesting_ui"));
+        let st2 = parsed(&names.request_status(req_id2));
+        assert_eq!(st2["value"]["state"], "failed", "{st2}");
+        assert_eq!(st2["value"]["error"], CALL_NOT_SENT, "{st2}");
+        assert!(st2["value"].get("error_code").is_none(), "{st2}");
+
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn private_call_done_and_failed_are_recorded_in_activity() {
+        let vest_prog = registry::account_text(&[0x42; 32]);
+        let report = json!({
+            "report": {
+                "account": format!("Private/{PRIVATE}"),
+                "signer": format!("Public/{PUBLIC}"),
+                "digest": "ab".repeat(32),
+                "public_cycles": 81568,
+                "fee": {
+                    "about": "5820200",
+                    "at_most": "9300135",
+                    "headroom": "9300135",
+                    "reserve": "5820200",
+                    "payer": format!("Public/{PUBLIC}"),
+                    "payer_balance": "7567612",
+                    "covered": true
+                },
+                "revert_reason": null,
+                "own": [{ "asset": "LEZ", "before": "0", "after": "1000" }],
+                "public": [{ "account": PUBLIC, "program": "native", "kind": "native", "before": "7567612", "after": "7567612" }],
+                "aliases": [],
+                "events": 1,
+                "account_public": false
+            }
+        });
+        let script = format!(
+            "if [ \"$1\" = \"--version\" ]; then echo 'names 0.20.2 (LEZ v0.4.1)'; exit 0; fi\n\
+             if [ \"$1\" = \"prover-status\" ]; then echo '{{\"run\":true,\"prove\":true,\"bare\":false}}'; exit 0; fi\n\
+             case \"$*\" in\n\
+               *\"private-call plan\"*) cat > /dev/null; echo '{report}'; exit 0 ;;\n\
+               *\"private-call send\"*)\n\
+                 for a in \"$@\"; do case \"$a\" in --input=*) if grep -q 040506 \"${{a#--input=}}\"; then echo 'Error: sequencer rejected private proof' >&2; exit 1; fi ;; esac; done\n\
+                 echo 'fee: about 5820200, at most 9300135 (private call)'\n\
+                 echo 'phase: prove'\n\
+                 echo 'phase: submit'\n\
+                 echo 'submitted d971519e28'\n\
+                 echo 'phase: confirm'\n\
+                 echo 'applied in block 99'\n\
+                 echo 'fee paid: 5820200'\n\
+                 exit 0 ;;\n\
+             esac\n"
+        );
+        let (mut names, dir) = with_fake_cli("n2-priv-activity", &script);
+        names.net = Net::Lez04;
+        let setup = names.cli_setup().unwrap();
+        std::fs::write(setup.wallet.join(cli::STORAGE_FILE), b"{}").unwrap();
+        let now = provider::now_ms();
+        names.store().grant("vesting_ui", &[format!("Private/{PRIVATE}"), format!("Public/{PUBLIC}")], now).unwrap();
+        names.store().save();
+
+        let call = json!({
+            "signer": format!("Public/{PUBLIC}"),
+            "programs": [&vest_prog],
+            "accounts": [{ "actor": "account", "program": "native", "openings": true, "authorizes": false }],
+            "message": "010203",
+            "openings": ["33".repeat(32)],
+            "fee_payer": "signer",
+            "declared": { "credits": [{ "asset": "LEZ", "amount": "1000" }], "max_fee": "10000000" }
+        })
+        .to_string();
+
+        as_caller(app("vesting_ui"));
+        let proposed = parsed(&names.propose_private_call(format!("Private/{PRIVATE}"), call, "Claim privately".into()));
+        let req_id = proposed["value"]["request"].as_str().unwrap().to_owned();
+        for _ in 0..40 {
+            if parsed(&names.request_status(req_id.clone()))["value"]["check"] == "ready" {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let approved = parsed(&names.approve_request(req_id.clone(), format!("Private/{PRIVATE}")));
+        assert_eq!(approved["success"], true, "{approved}");
+        for _ in 0..60 {
+            let out = parsed(&names.request_outcome(req_id.clone()));
+            if out["value"]["state"] == "done" {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+
+        let rows = parsed(&names.activity(String::new()));
+        let entry = rows["value"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["kind"] == "app_private_call" && e["tx"] == "d971519e28")
+            .cloned()
+            .expect("app_private_call logged in Activity");
+        assert_eq!(entry["app"], "vesting_ui", "{entry}");
+        assert_eq!(entry["from"], format!("Public/{PUBLIC}"), "{entry}");
+        assert_eq!(entry["to"], format!("Private/{PRIVATE}"), "{entry}");
+        assert_eq!(entry["fee"]["paid"], "5820200", "{entry}");
+        assert_eq!(entry["state"], "done", "{entry}");
+
+        // A failed private call is also recorded in Activity with `state: "failed"` and `problem`.
+        let fail_call = json!({
+            "signer": format!("Public/{PUBLIC}"),
+            "programs": [&vest_prog],
+            "accounts": [{ "actor": "account", "program": "native", "openings": true, "authorizes": false }],
+            "message": "040506",
+            "openings": ["44".repeat(32)],
+            "fee_payer": "signer",
+            "declared": { "credits": [{ "asset": "LEZ", "amount": "1000" }], "max_fee": "10000000" }
+        })
+        .to_string();
+        as_caller(app("vesting_ui"));
+        let proposed2 = parsed(&names.propose_private_call(format!("Private/{PRIVATE}"), fail_call, "Failing private claim".into()));
+        let req_id2 = proposed2["value"]["request"].as_str().unwrap().to_owned();
+        for _ in 0..40 {
+            if parsed(&names.request_status(req_id2.clone()))["value"]["check"] == "ready" {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let approved2 = parsed(&names.approve_request(req_id2.clone(), format!("Private/{PRIVATE}")));
+        assert_eq!(approved2["success"], true, "{approved2}");
+        for _ in 0..60 {
+            let out = parsed(&names.request_outcome(req_id2.clone()));
+            if out["value"]["state"] == "failed" {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let rows2 = parsed(&names.activity(String::new()));
+        let fail_entry = rows2["value"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["kind"] == "app_private_call" && e["state"] == "failed")
+            .cloned()
+            .expect("failed app_private_call logged in Activity");
+        assert_eq!(fail_entry["app"], "vesting_ui", "{fail_entry}");
+        assert_eq!(fail_entry["from"], format!("Public/{PUBLIC}"), "{fail_entry}");
+        assert_eq!(fail_entry["to"], format!("Private/{PRIVATE}"), "{fail_entry}");
+        assert!(fail_entry["problem"].as_str().unwrap_or_default().contains("sequencer rejected private proof"), "{fail_entry}");
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn private_sheet_resolves_token_definition_name_from_chain_for_own_and_public_rows() {
+        let tok_prog: AccountId = [0x44; 32];
+        let tok_def: AccountId = [0x55; 32];
+        let tok_prog_s = registry::account_text(&tok_prog);
+        let tok_def_s = registry::account_text(&tok_def);
+        let mut raw_def = vec![1u8, 0u8];
+        raw_def.extend_from_slice(&(8u32.to_le_bytes()));
+        raw_def.extend_from_slice(b"VESTTEST");
+        raw_def.extend_from_slice(&(50_000_000_u128.to_le_bytes()));
+        raw_def.push(0u8);
+
+        let def_match = tok_def_s.clone();
+        let prog_key = tok_prog_s.clone();
+        let mut names = fresh();
+        names.sequencer = registry::stub_rpc(move |req| {
+            if req["method"] == "getAccount" && req["params"][0] == def_match {
+                return registry::rpc_ok(json!({ "data": { "actor_states": { prog_key.clone(): raw_def.clone() } } }));
+            }
+            registry::rpc_ok(Value::Null)
+        });
+
+        let request = json!({
+            "id": "priv-tok-1",
+            "app": "vesting_ui",
+            "kind": provider::PRIVATE_CALL,
+            "state": "pending",
+            "check": "ready",
+            "account": format!("Private/{PRIVATE}"),
+            "signer": format!("Public/{PUBLIC}"),
+            "fee_payer": "signer",
+            "programs": [&tok_prog_s],
+            "declared": {},
+            "report": {
+                "account": format!("Private/{PRIVATE}"),
+                "signer": format!("Public/{PUBLIC}"),
+                "digest": "ab".repeat(32),
+                "public_cycles": 50000,
+                "fee": {
+                    "about": "5820200",
+                    "at_most": "9300135",
+                    "reserve": "5820200",
+                    "payer": format!("Public/{PUBLIC}"),
+                    "payer_balance": "10000000",
+                    "covered": true
+                },
+                "own": [
+                    { "asset": "token", "program": &tok_prog_s, "definition": &tok_def_s, "before": "0", "after": "8816817", "name": null }
+                ],
+                "public": [
+                    { "account": PUBLIC, "program": &tok_prog_s, "kind": "token_holding", "definition": &tok_def_s, "before": "49393999", "after": "40577182" }
+                ],
+                "aliases": [],
+                "events": 1,
+                "account_public": false
+            }
+        });
+        let sheet = names.private_sheet(&request);
+        let label = format!("VESTTEST ({})", provider::short(&tok_def_s));
+        assert!(sheet["lines"].to_string().contains(&format!("receives 8,816,817 {label}.")), "{sheet:#}");
+        assert!(sheet["public_changes"].to_string().contains(&format!("{label} 49,393,999 → 40,577,182")), "{sheet:#}");
     }
 }

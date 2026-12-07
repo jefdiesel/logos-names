@@ -2851,7 +2851,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     modMeta.version,
     Array.isArray(modMeta.dependencies) && modMeta.dependencies.length === 0,
     (appMeta.dependencies || []).some(d => d.name === "delivery_module"),
-  ], ["0.20.1", true, true]);
+  ], ["0.20.2", true, true]);
 
   check("Main.qml removes chat_module completely", [
     qml.includes("chat_module"),
@@ -3338,6 +3338,136 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes("wrapMode: Text.WordWrap"),
     qml.includes('label: "Signs and pays the fee"\n                labelWidth: root.px(195)'),
   ], [true, true, true, true]);
+
+  // 0.20.2 fixes: N1 (simulated public call fee + funding check + fee_reserve), N2 (app_private_call activity), P10 (proof time wording).
+  const callShort = L.callFeeShortfall(
+    { kind: "call", instruction_len: 200, fee: { about: "1208264", at_most: "2034297", spent: "0", payer: "Public/AAA", balance: "1022660", simulated: true } },
+    ["Public/AAA"], null, "0.4", null, null, null
+  );
+  const callShortSpent = L.callFeeShortfall(
+    { kind: "call", instruction_len: 200, fee: { about: "464704", at_most: "700000", spent: "500000", payer: "Public/AAA", balance: "1022660", simulated: true } },
+    ["Public/AAA"], null, "0.4", null, null, null
+  );
+  const callCovered = L.callFeeShortfall(
+    { kind: "call", instruction_len: 200, fee: { about: "464704", at_most: "784000", spent: "0", payer: "Public/AAA", balance: "1022660", simulated: true } },
+    ["Public/AAA"], null, "0.4", null, null, null
+  );
+  const callFromBridgeNet = L.callFeeShortfall(
+    { kind: "call", instruction_len: 200, fee: { about: "1208264", at_most: "2034297" } },
+    ["Public/AAA"], null, "0.4", { read: { accounts: [{ account: "Public/AAA", found: true, native: "1022660" }] } }, null, null
+  );
+  const callEstimating = L.callFeeShortfall(
+    { kind: "call", instruction_len: 200, fee: { estimating: true } },
+    ["Public/AAA"], { base_fee_exec: 8, base_fee_stor: 8 }, "0.4", { read: { accounts: [{ account: "Public/AAA", found: true, native: "100" }] } }, null, null
+  );
+  check("N1: simulated call fee estimate, funding check, Approve gating, and fee_reserve line", [
+    L.callFeeEstimate(null, 200, { about: "464704", at_most: "784000", simulated: true }),
+    L.callFeeEstimate({ base_fee_exec: 8, base_fee_stor: 8 }, 200, { estimating: true }),
+    callShort && callShort.short,
+    callShort && callShort.message,
+    callShortSpent && callShortSpent.message,
+    callCovered,
+    callFromBridgeNet && callFromBridgeNet.short,
+    callEstimating,
+    L.canApprove({ request: { kind: "call" }, busy: false, chosen: ["Public/AAA"], risky: false, understood: false, feeShort: callShort }),
+    L.canApprove({ request: { kind: "call" }, busy: false, chosen: ["Public/AAA"], risky: false, understood: false, feeShort: null }),
+    L.approveWhy({ request: { kind: "call" }, busy: false, chosen: ["Public/AAA"], risky: true, understood: false, feeShort: callShort }),
+    SDK.requestLine({ state: "failed", error: "the wallet couldn't send it", error_code: "fee_reserve" }, "the call"),
+    qml.includes("function appCallFeeShort(request)"),
+    qml.includes("feeShort: appCallFeeShort(appRequest)"),
+    qml.includes("root.appCallFeeShort(sheetBody.request)"),
+  ], [
+    "about 464,704, at most 784,000 LEZ (from a dry run of this call; unused fee stays in your account)",
+    "Estimating the fee for this call…",
+    true,
+    "This account holds 1,022,660 LEZ; up to 2,034,297 is held for the fee while it runs. Add LEZ first.",
+    "This account holds 1,022,660 LEZ; this takes 500,000 and up to 700,000 is held for the fee while it runs. Add LEZ first.",
+    null,
+    true,
+    null,
+    false,
+    true,
+    "This account holds 1,022,660 LEZ; up to 2,034,297 is held for the fee while it runs. Add LEZ first.",
+    "Names Wallet couldn't send the call: the paying account can't cover the network fee Names Wallet holds.",
+    true,
+    true,
+    true,
+  ]);
+
+  const privDone = {
+    kind: "app_private_call",
+    chain: "lez",
+    zone: "lez-0.4.1",
+    app: "vesting_ui",
+    from: "Public/4gqTipjN111111111111111111111111111111dFxwND",
+    to: "Private/675Aaaaa11111111111111111111111111111111119999",
+    tx: "d971510000000000000000000000000000000000000000000000000000009e28",
+    fee: { paid: "5820200" },
+    state: "done",
+    at: 1700000000,
+  };
+  const privWallet = L.activityLine(privDone, 1700000010000);
+  const privPayer = L.activityLine(privDone, 1700000010000, privDone.from);
+  const privRecv = L.activityLine(privDone, 1700000010000, privDone.to);
+  const privFail = L.activityLine({
+    kind: "app_private_call",
+    chain: "lez",
+    zone: "lez-0.4.1",
+    app: "vesting_ui",
+    from: privDone.from,
+    to: privDone.to,
+    state: "failed",
+    problem: "proof failed",
+    at: 1700000000,
+  }, 1700000010000);
+  check("N2: app_private_call renders in Wallet Activity, on payer page, and without fee debit on receiving private page", [
+    privWallet.title,
+    privWallet.amount,
+    privWallet.sign,
+    privWallet.state,
+    privWallet.tone,
+    privWallet.sub.includes("on LEZ 0.4"),
+    privWallet.sub.includes("fee 5,820,200"),
+    privWallet.sub.includes("fee paid by Public "),
+    privPayer.amount,
+    privPayer.sign,
+    privRecv.amount,
+    privRecv.sign,
+    privRecv.sub.includes("fee 5,820,200"),
+    privFail.title,
+    privFail.state,
+    privFail.tone,
+    privFail.amount,
+    privFail.sign,
+    privFail.sub.includes("proof failed"),
+  ], [
+    "Private call for vesting_ui",
+    "5,820,200",
+    "-",
+    "Done",
+    "good",
+    true,
+    true,
+    true,
+    "5,820,200",
+    "-",
+    "",
+    "",
+    false,
+    "Couldn't send privately for vesting_ui",
+    "Didn't go through",
+    "bad",
+    "",
+    "",
+    true,
+  ]);
+
+  check("P10: private proof time wording unified to 5 to 10 minutes on a recent Mac", [
+    qml.includes("a proof needs about 9.5 GB and about 5 to 10 minutes on a recent Mac, and it may be slow or fail here."),
+    qml.includes('on this computer: about 5 to 10 minutes on a recent Mac.", "waiting"'),
+    qml.includes("and 11 minutes or more"),
+    qml.includes('on this computer: about 11 minutes."'),
+  ], [true, true, false, false]);
 }
 
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");

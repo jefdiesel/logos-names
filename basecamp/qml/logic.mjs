@@ -260,6 +260,9 @@ export function canApprove(s) {
     // A call someone else pays for: only what the wallet built and didn't refuse.
     if (request.kind === "relayed_call" && (!request.sheet || request.sheet.refused))
         return false
+    // A public call whose chosen account can't cover what it moves plus the fee held while it runs.
+    if (request.kind === "call" && st.feeShort && st.feeShort.short === true)
+        return false
     return true
 }
 
@@ -780,7 +783,7 @@ export function agoShown(at, now) {
 /// are; anything else when it is marked private or paid from a private account.
 function proven(e) {
     if (e.chain !== "lez") return false
-    if (e.kind === "shield" || e.kind === "receive") return true
+    if (e.kind === "shield" || e.kind === "receive" || e.kind === "app_private_call") return true
     return e["private"] === true || /^Private\//.test(String(e.from || ""))
 }
 
@@ -825,6 +828,14 @@ export function activityLine(entry, now, account, labelOf, asItWas, finalityHour
     case "pay": title = "Paid " + (e.name || "a name"); sub = "on LEZ"; break
     case "app_call": title = (e.state === "failed" ? "Couldn't send for " : "Sent for ") + (e.app ? (typeof labelOf === "function" ? labelOf(e.app) : clean(e.app)) : "an app")
         sub = e.state === "failed" ? bridgeText(callProblemShown(e.problem).plain, 240) : "on LEZ, signed by " + whoShown(e.from) + (e.tx ? " · " + idShort(clean(e.tx)) : ""); sign = ""; break
+    case "app_private_call": title = (e.state === "failed" ? "Couldn't send privately for " : "Private call for ") + (e.app ? (typeof labelOf === "function" ? labelOf(e.app) : clean(e.app)) : "an app")
+        sub = e.state === "failed"
+            ? bridgeText(callProblemShown(e.problem).plain, 240)
+            : "on LEZ"
+                + (e.to ? ", for " + whoShown(e.to) : "")
+                + (e.from && e.from !== e.to ? ", fee paid by " + whoShown(e.from) : e.from ? ", signed by " + whoShown(e.from) : "")
+                + (e.tx ? " · " + idShort(clean(e.tx)) : "")
+        sign = ""; break
     case "store_file":
         title = "Stored " + clean(e.filename || "a file") + " on LEZ"
         sub = (e.pieces ? String(e.pieces) + (Number(e.pieces) === 1 ? " piece" : " pieces") : "on LEZ") + (e.app ? " · for " + (typeof labelOf === "function" ? labelOf(e.app) : clean(e.app)) : "")
@@ -1043,6 +1054,15 @@ function accountSide(e, kind, page) {
             }
         return null
     }
+    if (kind === "app_private_call" && e.to === page && e.from !== page)
+        // Receiving private account's page: the fee was paid by another account.
+        return function(line) {
+            if (fee)
+                line.sub = line.sub.replace(" · fee " + grouped(fee), "")
+            line.amount = ""
+            line.sign = ""
+            return line
+        }
     var incoming = kind === "pay_account" || kind === "token_send" || kind === "bridge" || kind === "send"
     if (incoming && e.to === page && e.from !== page)
         // Money into this account: received, and its fee was the payer's.
@@ -3592,6 +3612,8 @@ export function approveWhy(s) {
         return "Waiting for the Program Registry's answer."
     if (!Array.isArray(st.chosen) || st.chosen.length === 0)
         return "Choose the account above."
+    if (request.kind === "call" && st.feeShort && st.feeShort.short === true)
+        return String(st.feeShort.message || "Add LEZ first.")
     if (st.risky && !st.understood)
         return "Tick the box above to approve."
     if (request.kind === "private_call" && request.check !== "ready")
@@ -5778,15 +5800,19 @@ export function pendingRowSummary(entry, opts) {
 }
 
 /// Quoted network fee for a public program call (`propose_call`) on the approval sheet:
-/// uses `reqFee` (`{about, at_most}`) from the module if present, else computes the same
-/// `fees::public` estimate from `cli_fee`'s `quote` and `instructionLen`. "" until fees
-/// have been read.
+/// uses `reqFee` (`{about, at_most, simulated?, estimating?}`) from the module if present,
+/// else computes the same `fees::public` estimate from `cli_fee`'s `quote` and
+/// `instructionLen`. "" until fees have been read.
 export function callFeeEstimate(quote, instructionLen, reqFee) {
     var about = ""
     var atMost = ""
+    var simulated = false
     if (reqFee && /^\d+$/.test(String(reqFee.about || "")) && /^\d+$/.test(String(reqFee.at_most || ""))) {
         about = String(reqFee.about)
         atMost = String(reqFee.at_most)
+        simulated = reqFee.simulated === true
+    } else if (reqFee && reqFee.estimating === true) {
+        return "Estimating the fee for this call…"
     } else if (quote && quote.base_fee_exec !== undefined && quote.base_fee_exec !== null
                && quote.base_fee_stor !== undefined && quote.base_fee_stor !== null) {
         var exec = Number(quote.base_fee_exec)
@@ -5809,7 +5835,93 @@ export function callFeeEstimate(quote, instructionLen, reqFee) {
     var fig = about === atMost
         ? "about " + groupDigits(about) + " LEZ"
         : "about " + groupDigits(about) + ", at most " + groupDigits(atMost) + " LEZ"
+    if (simulated)
+        return fig + " (from a dry run of this call; unused fee stays in your account)"
     return fig + " (sized when it's tried, just before sending; if the call would fail, nothing is sent)"
+}
+
+/// Checks whether the account chosen for a public program call (`propose_call`) holds enough
+/// LEZ to cover what the call moves (`spent`) plus the fee reserve (`at_most`) held while it
+/// runs. Returns `{short: true, balance, spent, atMost, needed, message}` when short, or null
+/// when covered, still estimating, or the balance/fee is not yet known.
+export function callFeeShortfall(request, chosen, feeQuote, walletNet, bridgeNet, cliBalance, cliAccounts) {
+    if (!request || request.kind !== "call")
+        return null
+    var acct = Array.isArray(chosen) && chosen.length > 0 ? String(chosen[0] || "") : ""
+    if (acct === "")
+        return null
+    var reqFee = request.fee && typeof request.fee === "object" ? request.fee : null
+    if (reqFee && reqFee.estimating === true && !/^\d+$/.test(String(reqFee.at_most || "")))
+        return null
+    var atMost = ""
+    if (reqFee && /^\d+$/.test(String(reqFee.at_most || ""))) {
+        atMost = String(reqFee.at_most)
+    } else if (feeQuote && feeQuote.base_fee_exec !== undefined && feeQuote.base_fee_exec !== null
+               && feeQuote.base_fee_stor !== undefined && feeQuote.base_fee_stor !== null) {
+        var exec = Number(feeQuote.base_fee_exec)
+        var stor = Number(feeQuote.base_fee_stor)
+        if (!isNaN(exec) && !isNaN(stor) && exec >= 0 && stor >= 0) {
+            var execCeil = feeQuote.next_base_fee_exec_ceiling !== undefined && feeQuote.next_base_fee_exec_ceiling !== null
+                ? Number(feeQuote.next_base_fee_exec_ceiling)
+                : Math.ceil(exec * 9 / 8)
+            var storCeil = feeQuote.next_base_fee_stor_ceiling !== undefined && feeQuote.next_base_fee_stor_ceiling !== null
+                ? Number(feeQuote.next_base_fee_stor_ceiling)
+                : Math.ceil(stor * 9 / 8)
+            var len = Number(request.instruction_len)
+            var bytes = (isNaN(len) || len < 0 ? 0 : Math.floor(len)) + 1000
+            atMost = String(Math.round(225000 * execCeil + bytes * storCeil))
+        }
+    }
+    if (atMost === "")
+        return null
+    var spent = reqFee && /^\d+$/.test(String(reqFee.spent || "")) ? String(reqFee.spent) : "0"
+    var bare = acct.replace(/^(Public|Private)\//, "")
+    var balance = null
+    if (reqFee && String(reqFee.payer || "") === acct && /^\d+$/.test(String(reqFee.balance || ""))) {
+        balance = String(reqFee.balance)
+    }
+    if (balance === null && Array.isArray(request.choices)) {
+        for (var ci = 0; ci < request.choices.length; ci++) {
+            var choice = request.choices[ci]
+            if (choice && String(choice.account || "") === acct && /^\d+$/.test(String(choice.balance || ""))) {
+                balance = String(choice.balance)
+                break
+            }
+        }
+    }
+    if (balance === null && walletNet === "0.4" && bridgeNet && bridgeNet.read && Array.isArray(bridgeNet.read.accounts)) {
+        var rows = bridgeNet.read.accounts
+        for (var bi = 0; bi < rows.length; bi++) {
+            var row = rows[bi]
+            if (row && String(row.account || "") === acct) {
+                balance = row.found && /^\d+$/.test(String(row.native || "")) ? String(row.native) : "0"
+                break
+            }
+        }
+    }
+    if (balance === null && Array.isArray(cliAccounts)) {
+        for (var ai = 0; ai < cliAccounts.length; ai++) {
+            var item = cliAccounts[ai]
+            if (item && (String(item.account || "") === acct || String(item.account || "") === bare) && /^\d+$/.test(String(item.balance || ""))) {
+                balance = String(item.balance)
+                break
+            }
+        }
+    }
+    if (balance === null && cliBalance && cliBalance["public"]) {
+        var pub = cliBalance["public"]
+        if ((String(pub.account || "") === bare || String(pub.account || "") === acct) && /^\d+$/.test(String(pub.balance || "")))
+            balance = String(pub.balance)
+    }
+    if (balance === null)
+        return null
+    var needed = addDigits(spent, atMost)
+    if (atLeast(balance, needed))
+        return null
+    var message = /^0*$/.test(spent)
+        ? "This account holds " + groupDigits(balance) + " LEZ; up to " + groupDigits(atMost) + " is held for the fee while it runs. Add LEZ first."
+        : "This account holds " + groupDigits(balance) + " LEZ; this takes " + groupDigits(spent) + " and up to " + groupDigits(atMost) + " is held for the fee while it runs. Add LEZ first."
+    return { short: true, balance: balance, spent: spent, atMost: atMost, needed: needed, message: message }
 }
 
 /// The public account balance shown in the Wallet home header ("Balance: ... LEZ").

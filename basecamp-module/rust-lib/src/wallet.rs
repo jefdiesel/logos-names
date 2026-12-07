@@ -232,6 +232,14 @@ pub fn send(setup: &Setup, change: &Change) -> Result<String, String> {
     send_with_fee(setup, change).map(|sent| sent.tx)
 }
 
+/// Dry-runs `change` via `names module estimate` without signing or sending anything.
+/// Returns the CLI's JSON estimate (`{about, at_most, cycles, limit, spent, simulated, payer?, balance?, covered?, revert?}`).
+pub fn estimate_public_call(setup: &Setup, change: &Change) -> Result<Value, String> {
+    let input = change_json(change).to_string();
+    let out = cli::run_with_input(setup, request(&["estimate"]), &input, LOOK)?;
+    answer(&out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

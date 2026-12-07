@@ -418,12 +418,51 @@ fn own_program_is_token(
         || (!after.is_empty() && token_holdings_with_declared(after, declared_tokens).is_some())
 }
 
-/// A token definition's name and supply, in the prototype's layout or the bridge token program's
-/// (whose typed authority is a byte longer), so a bridge claim or burn shows its supply change
-/// (deep review B13).
+/// A token definition's name and supply, in the prototype's layout, the bridge token program's
+/// (whose typed authority is a byte longer), or any `TokenState::Definition(Fungible { name, total_supply, .. })`
+/// layout whose trailing fields differ (e.g. LEZ v0.4.1 token programs).
 fn token_supply(data: &[u8]) -> Option<(String, u128)> {
     use crate::tokens::TokenCodec as _;
-    crate::tokens::PrototypeCodec.definition(data).or_else(|| crate::tokens::BridgeCodec.definition(data)).map(|found| (found.name, found.supply))
+    if let Some(found) = crate::tokens::PrototypeCodec
+        .definition(data)
+        .or_else(|| crate::tokens::BridgeCodec.definition(data))
+    {
+        return Some((found.name, found.supply));
+    }
+    // Generic borsh prefix for `TokenState::Definition(TokenDefinition::Fungible { name, total_supply, .. })`:
+    // tag 1 (Definition), tag 0 (Fungible), u32 LE name length (1..=64), UTF-8 name, u128 LE total_supply.
+    if data.len() < 2 + 4 + 16 || data[0] != 1 || data[1] != 0 {
+        return None;
+    }
+    let len = u32::from_le_bytes(data[2..6].try_into().ok()?) as usize;
+    if len == 0 || len > 64 || data.len() < 6 + len + 16 {
+        return None;
+    }
+    let name = std::str::from_utf8(&data[6..6 + len]).ok()?;
+    let cleaned: String = name.chars().filter(|c| !c.is_control()).collect();
+    if cleaned.trim().is_empty() {
+        return None;
+    }
+    let supply = u128::from_le_bytes(data[6 + len..6 + len + 16].try_into().ok()?);
+    Some((cleaned.trim().to_owned(), supply))
+}
+
+/// Decodes only the token definition's name (`TokenState::Definition(Fungible { name, .. })`).
+fn token_definition_name(data: &[u8]) -> Option<String> {
+    if let Some((name, _)) = token_supply(data) {
+        return Some(name);
+    }
+    if data.len() < 2 + 4 || data[0] != 1 || data[1] != 0 {
+        return None;
+    }
+    let len = u32::from_le_bytes(data[2..6].try_into().ok()?) as usize;
+    if len == 0 || len > 64 || data.len() < 6 + len {
+        return None;
+    }
+    let name = std::str::from_utf8(&data[6..6 + len]).ok()?;
+    let cleaned: String = name.chars().filter(|c| !c.is_control()).collect();
+    let trimmed = cleaned.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
 impl Client {
@@ -815,6 +854,10 @@ impl Client {
             bail!("refused: the wallet can't explain this call: it sends the account a message under {program} that isn't a credit");
         }
 
+        // Cache decoded token definition names across own, public, and credit rows so each
+        // `(program, definition)` is fetched at most once.
+        let mut def_names: BTreeMap<(AccountId, AccountId), Option<String>> = BTreeMap::new();
+
         // The account: what it holds before and after, as the proof will leave it.
         let after_own = state.get_account_by_id(call.account).data;
         let mut own_rows = Vec::new();
@@ -855,7 +898,7 @@ impl Client {
                     if b == a {
                         continue;
                     }
-                    let name = self.actor_state_of(definition, *program).await.ok().and_then(|data| token_supply(&data)).map(|(name, _)| name);
+                    let name = self.resolve_token_name(&accounts, &mut def_names, *program, definition).await;
                     own_rows.push(serde_json::json!({
                         "asset": "token", "program": program.to_string(), "definition": definition.to_string(),
                         "before": b.to_string(), "after": a.to_string(), "name": name,
@@ -894,15 +937,20 @@ impl Client {
                     token_holdings_with_declared(&before, &call.declared_tokens),
                     token_holdings_with_declared(&after, &call.declared_tokens),
                 ) {
-                    (Some((_, b)), Some((_, a)), _, _) => serde_json::json!({ "account": id.to_string(), "program": program.to_string(), "kind": "token_definition",
-                        "definition": id.to_string(), "before": b.to_string(), "after": a.to_string() }),
+                    (Some((name_before, b)), Some((name_after, a)), _, _) => {
+                        let name = if !name_after.is_empty() { name_after } else { name_before };
+                        def_names.insert((program, id), (!name.is_empty()).then_some(name.clone()));
+                        serde_json::json!({ "account": id.to_string(), "program": program.to_string(), "kind": "token_definition",
+                            "definition": id.to_string(), "before": b.to_string(), "after": a.to_string(), "name": (!name.is_empty()).then_some(name) })
+                    }
                     (_, _, Some(pre), Some(post)) if pre != post => {
                         // One row per definition whose holding changed.
                         for definition in pre.keys().chain(post.keys()).copied().collect::<BTreeSet<_>>() {
                             let (b, a) = (pre.get(&definition).copied().unwrap_or(0), post.get(&definition).copied().unwrap_or(0));
                             if b != a {
+                                let name = self.resolve_token_name(&accounts, &mut def_names, program, definition).await;
                                 public_rows.push(serde_json::json!({ "account": id.to_string(), "program": program.to_string(), "kind": "token_holding",
-                                    "definition": definition.to_string(), "before": b.to_string(), "after": a.to_string() }));
+                                    "definition": definition.to_string(), "before": b.to_string(), "after": a.to_string(), "name": name }));
                             }
                         }
                         continue;
@@ -927,6 +975,16 @@ impl Client {
                     "before": decode_balance(&before).unwrap_or(0).to_string(),
                     "after": decode_balance(&after).unwrap_or(0).to_string(),
                 }));
+            }
+        }
+        for credit in &mut public_credits {
+            if credit["kind"] == "token_credit" {
+                if let (Some(prog_s), Some(def_s)) = (credit["program"].as_str(), credit["definition"].as_str()) {
+                    if let (Ok(prog_id), Ok(def_id)) = (parse_account(prog_s), parse_account(def_s)) {
+                        let name = self.resolve_token_name(&accounts, &mut def_names, prog_id, def_id).await;
+                        credit["name"] = serde_json::json!(name);
+                    }
+                }
             }
         }
         public_rows.extend(public_credits);
@@ -1003,6 +1061,35 @@ impl Client {
         Ok(Plan { report, digest, own_pre })
     }
 
+    /// Looks up a token definition's name (`TokenState::Definition`) from already-fetched
+    /// public account states or the sequencer, caching the result per `(program, definition)`.
+    async fn resolve_token_name(
+        &self,
+        accounts: &BTreeMap<AccountId, lee_core::account::AccountData>,
+        cache: &mut BTreeMap<(AccountId, AccountId), Option<String>>,
+        program: AccountId,
+        definition: AccountId,
+    ) -> Option<String> {
+        if let Some(cached) = cache.get(&(program, definition)) {
+            return cached.clone();
+        }
+        let local = accounts
+            .get(&definition)
+            .map(|data| data.actor_state(program).to_vec())
+            .filter(|bytes| !bytes.is_empty())
+            .and_then(|bytes| token_definition_name(&bytes));
+        let found = match local {
+            Some(name) => Some(name),
+            None => self
+                .actor_state_of(definition, program)
+                .await
+                .ok()
+                .and_then(|bytes| token_definition_name(&bytes)),
+        };
+        cache.insert((program, definition), found.clone());
+        found
+    }
+
     /// `names module private-call plan`: the report, as one JSON line.
     pub async fn private_call_plan(&mut self, input: &CallInput) -> Result<()> {
         let plan = self.plan_private_call(input).await?;
@@ -1025,9 +1112,18 @@ impl Client {
             bail!("refused: what this call does has changed since it was approved (the chain moved, or the call isn't the one shown); nothing was proven or sent. Ask again.");
         }
         let head_now = plan.report["fee"]["about"].as_str().and_then(|s| s.parse::<u128>().ok()).unwrap_or(0);
+        let at_most_now = plan.report["fee"]["at_most"].as_str().and_then(|s| s.parse::<u128>().ok()).unwrap_or(head_now);
         within_approved(input.approved_at_most.as_deref(), head_now).map_err(|why| anyhow!(why))?;
         crate::prover::to_prove()?;
         let call = self.checked_call(input)?;
+        let signer_before = match call.fee_payer {
+            FeePayerMode::Signer(payer_id) => self.wallet.get_account_balance(payer_id).await.ok(),
+            _ => None,
+        };
+        if head_now > 0 {
+            let est = crate::fees::Estimate { about: head_now, at_most: at_most_now };
+            println!("{}", crate::fees::estimate_line(&est, "private call"));
+        }
         let catalog = self.call_catalog(&call.programs).await?;
         let programs: ProgramCatalog = catalog.into_iter().collect();
         let wallet_mentions: Vec<AccountMention> = call.mentions.iter().map(|m| m.mention.clone()).collect();
@@ -1069,8 +1165,16 @@ impl Client {
             }
         }
         println!("phase: confirm");
-        let (block, _) = self.finish_landed(hash).await.map_err(|_| anyhow!(PRIVATE_NOT_APPLIED))?;
+        let (block, block_fee) = self.finish_landed(hash).await.map_err(|_| anyhow!(PRIVATE_NOT_APPLIED))?;
         println!("applied in block {block}");
+        if let Some(paid) = block_fee {
+            println!("fee paid: {paid}");
+        } else if let FeePayerMode::Signer(payer_id) = call.fee_payer {
+            let after = self.wallet.get_account_balance(payer_id).await.ok();
+            if let Some(line) = crate::fees::paid_line_of(signer_before, after, 0) {
+                println!("{line}");
+            }
+        }
         Ok(())
     }
 
@@ -1721,5 +1825,28 @@ mod tests {
 
         // Arbitrary non-token data does not classify as token holdings.
         assert!(!own_program_is_token(&tok_prog, empty, b"opaque-schedule-bytes", &known_programs, &declared));
+    }
+
+    #[test]
+    fn token_definition_name_and_supply_decode_with_extra_trailing_fields() {
+        // TokenState::Definition (1) + TokenDefinition::Fungible (0) + borsh string "VESTTEST"
+        // + u128 total_supply + arbitrary extra trailing metadata/authority bytes.
+        let mut raw = Vec::new();
+        raw.push(1u8);
+        raw.push(0u8);
+        raw.extend_from_slice(&(8u32.to_le_bytes()));
+        raw.extend_from_slice(b"VESTTEST");
+        raw.extend_from_slice(&(100_000_000_u128.to_le_bytes()));
+        raw.extend_from_slice(&[0u8, 2u8, 9u8, 8u8, 7u8]);
+
+        assert_eq!(token_supply(&raw), Some(("VESTTEST".to_owned(), 100_000_000)));
+        assert_eq!(token_definition_name(&raw), Some("VESTTEST".to_owned()));
+
+        // Holdings bytes (tag 0) must not decode as a definition name.
+        let mut map = BTreeMap::new();
+        map.insert(AccountId::new([0x77; 32]), 500_u128);
+        let holdings = borsh::to_vec(&token_core::TokenState::Holdings(map)).unwrap();
+        assert_eq!(token_supply(&holdings), None);
+        assert_eq!(token_definition_name(&holdings), None);
     }
 }
