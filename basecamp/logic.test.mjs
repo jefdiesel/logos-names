@@ -2609,10 +2609,10 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes('selectedFile: currentFolder + "/names-wallet-recovery-phrase.txt"'),
   ], [true, true, true, true, false]);
 
-  // Version 0.20.1 in Main.qml and metadata.json.
-  check("Main.qml version 0.20.1", [
-    qml.includes('readonly property string neededModule: "0.20.1"'),
-    qml.includes('readonly property string appVersion: "0.20.1"'),
+  // Version 0.20.2 in Main.qml and metadata.json.
+  check("Main.qml version 0.20.2", [
+    qml.includes('readonly property string neededModule: "0.20.2"'),
+    qml.includes('readonly property string appVersion: "0.20.2"'),
   ], [true, true]);
 }
 
@@ -2654,7 +2654,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   const logicSrc = readFileSync(new URL("./qml/logic.mjs", import.meta.url), "utf8");
   const meta = JSON.parse(readFileSync(new URL("./metadata.json", import.meta.url), "utf8"));
-  check("metadata.json version 0.20.1", [meta.version, meta.dependencies[0].version], ["0.20.1", ">=0.20.1"]);
+  check("metadata.json version 0.20.2", [meta.version, meta.dependencies[0].version], ["0.20.2", ">=0.20.2"]);
   check("Main.qml stops calling it payment address (lezpay:...)", [
     qml.includes("payment address (lezpay:"),
     qml.includes("Your payment address"),
@@ -2750,8 +2750,8 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes("Logic.chunkProgressLine("),
     qml.includes("Logic.chunkSheetPiecesNote("),
     qml.includes("chunkProgressTimer"),
-    qml.includes('readonly property string neededModule: "0.20.1"'),
-    qml.includes('readonly property string appVersion: "0.20.1"'),
+    qml.includes('readonly property string neededModule: "0.20.2"'),
+    qml.includes('readonly property string appVersion: "0.20.2"'),
     !qml.includes("!value.cli && cliPath === \"\" && !toolAutoTried"),
   ], [true, true, true, true, true, true, true, true, true, true, true]);
 }
@@ -3439,7 +3439,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     privFail.tone,
     privFail.amount,
     privFail.sign,
-    privFail.sub.includes("proof failed"),
+    privFail.sub.includes("Proof failed."),
   ], [
     "Private call for vesting_ui",
     "5,820,200",
