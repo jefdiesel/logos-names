@@ -2425,6 +2425,7 @@ fn public_config(config: &Value) -> Value {
         "names_sequencer": config["names_sequencer"],
         "registry": config["registry"],
         "lez_chunk": config["lez_chunk"],
+        "lez_chunk_programs": config["lez_chunk_programs"],
         "token_program": config["token_program"],
         "zone": { "id": config["zone"]["id"], "channel": config["zone"]["channel"], "home": config["zone"]["home"] },
         "module_version": config["module_version"],
@@ -3678,7 +3679,10 @@ impl Names {
         config["names_sequencer"] = config["sequencer"].take();
         config["sequencer"] = json!(self.sequencer);
         config["token_program"] = json!(self.token_program.as_ref().map(registry::account_text));
+        // `lez_chunk` is the program ChunkTech files are written to; `lez_chunk_programs` every
+        // program one may be read from (the written one first), for readers of format v2.
         config["lez_chunk"] = if profile::lez_chunk().is_empty() { Value::Null } else { json!(profile::lez_chunk()) };
+        config["lez_chunk_programs"] = json!(profile::lez_chunk_programs());
         config["zone"] = json!({ "id": zones.current_id(), "name": zones.zone().name, "channel": zones.zone().channel, "home": zones.current() == 0 });
         config["cli"] = json!(cli::find_program(self.cli.as_deref()).map(|path| path.to_string_lossy().into_owned()));
         config["cli_wallet"] = json!(self.resolve_wallet(self.cli_wallet.as_deref()).map(|dir| dir.to_string_lossy().into_owned()));
@@ -17694,7 +17698,7 @@ mod tests {
         assert_eq!(answered["success"], true, "the envelope: {answered}");
         let other = answered["value"].clone();
         let keys: Vec<&String> = other.as_object().unwrap().keys().collect();
-        assert_eq!(keys, ["features", "lez_chunk", "module_version", "names_network", "names_sequencer", "registry", "sequencer", "token_program", "wallet_sdk", "zone"], "{other}");
+        assert_eq!(keys, ["features", "lez_chunk", "lez_chunk_programs", "module_version", "names_network", "names_sequencer", "registry", "sequencer", "token_program", "wallet_sdk", "zone"], "{other}");
         let zone: Vec<&String> = other["zone"].as_object().unwrap().keys().collect();
         assert_eq!(zone, ["channel", "home", "id"], "{other}");
     }
@@ -24495,6 +24499,8 @@ mod tests {
         assert!(cfg["features"].as_array().unwrap().iter().any(|f| f == "store_file"));
         assert!(cfg["features"].as_array().unwrap().iter().any(|f| f == "point_name"));
         assert_eq!(cfg["lez_chunk"], profile::lez_chunk());
+        assert_eq!(cfg["lez_chunk"], "Gh1qTEPBjXcSTrWFuyG5vH3WqtKYesMCHoALGCjKCRVb", "files are written to the v2 program");
+        assert_eq!(cfg["lez_chunk_programs"], json!(["Gh1qTEPBjXcSTrWFuyG5vH3WqtKYesMCHoALGCjKCRVb", "G6P3usoP91WiTi8ZnvtMLfPgayK5z8wCtoXqC4uJmCHE"]));
 
         let proposed = parsed(&names.propose_store_file(sample.to_string_lossy().into_owned(), String::new()));
         assert_eq!(proposed["success"], true, "{proposed}");

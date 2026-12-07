@@ -63,7 +63,10 @@ pub struct Network {
     pub registry: Option<String>,
     pub nft: Option<String>,
     pub token: Option<String>,
-    pub lez_chunk: Option<String>,
+    /// The lez-chunk programs (ChunkTech files): reads accept any of them, writes go to the
+    /// first. Empty when the profile names none. `programs.lez_chunk` is a list; a single
+    /// string (profiles saved before format v2) reads as a list of one.
+    pub lez_chunk: Vec<String>,
     pub retired_registries: Vec<String>,
 }
 
@@ -81,6 +84,22 @@ fn hex32(text: &str) -> Option<[u8; 32]> {
 
 pub fn zone_hex(zone: &[u8; 32]) -> String {
     zone.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// A list of account ids from a profile: a JSON list, or one string (older profiles).
+/// Blank entries and repeats are dropped; the order is kept.
+fn id_list(value: &Value) -> Vec<String> {
+    let items: Vec<&Value> = match value {
+        Value::Array(items) => items.iter().collect(),
+        other => vec![other],
+    };
+    let mut out: Vec<String> = Vec::new();
+    for id in items.into_iter().filter_map(Value::as_str).map(str::trim).filter(|id| !id.is_empty()) {
+        if !out.iter().any(|seen| seen == id) {
+            out.push(id.to_owned());
+        }
+    }
+    out
 }
 
 impl Network {
@@ -112,7 +131,7 @@ impl Network {
             registry: text_of(&programs["registry"]),
             nft: text_of(&programs["nft"]),
             token: text_of(&programs["token"]),
-            lez_chunk: text_of(&programs["lez_chunk"]),
+            lez_chunk: id_list(&programs["lez_chunk"]),
             retired_registries: programs["retired_registries"].as_array().into_iter().flatten().filter_map(text_of).collect(),
         })
     }
@@ -295,9 +314,21 @@ mod tests {
         let listed: Vec<&str> = index["networks"].as_array().unwrap().iter().map(|name| name.as_str().unwrap()).collect();
         assert_eq!(listed, BUILT_IN.map(|(name, _)| name));
         assert_eq!(
-            Network::built_in("lez-testnet").unwrap().lez_chunk.as_deref(),
-            Some("G6P3usoP91WiTi8ZnvtMLfPgayK5z8wCtoXqC4uJmCHE")
+            Network::built_in("lez-testnet").unwrap().lez_chunk,
+            ["Gh1qTEPBjXcSTrWFuyG5vH3WqtKYesMCHoALGCjKCRVb", "G6P3usoP91WiTi8ZnvtMLfPgayK5z8wCtoXqC4uJmCHE"],
+            "the v2 program is written to, the v1 program still read"
         );
+        assert!(Network::built_in("local").unwrap().lez_chunk.is_empty());
+    }
+
+    #[test]
+    fn lez_chunk_reads_a_list_or_one_string() {
+        let with = |programs: &str| Network::parse(&format!(r#"{{"name":"x","rpc":"http://127.0.0.1:1","programs":{programs}}}"#), "x").unwrap().lez_chunk;
+        assert_eq!(with(r#"{"lez_chunk":["A","B"]}"#), ["A", "B"]);
+        assert_eq!(with(r#"{"lez_chunk":" A "}"#), ["A"]);
+        assert_eq!(with(r#"{"lez_chunk":""}"#), Vec::<String>::new());
+        assert_eq!(with(r#"{"lez_chunk":["A",""," B ","A"]}"#), ["A", "B"]);
+        assert_eq!(with("{}"), Vec::<String>::new());
     }
 
     #[test]

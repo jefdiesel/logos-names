@@ -27,8 +27,10 @@ pub struct Profile {
     pub lez_version: String,
     /// The lez_nft program names are tied to, "" when none.
     pub nft: String,
-    /// The lez-chunk content storage program, "" when none.
-    pub lez_chunk: String,
+    /// The lez-chunk content storage programs (ChunkTech files), empty when none: reads accept
+    /// any of them, writes go to the first. `programs.lez_chunk` is a list; one string (a
+    /// profile saved before format v2) reads as a list of one.
+    pub lez_chunk: Vec<String>,
 }
 
 impl Profile {
@@ -47,10 +49,25 @@ impl Profile {
             channel_id: text_of(&json["channel_id"]).to_ascii_lowercase(),
             lez_version: text_of(&json["lez_version"]),
             nft: text_of(&json["programs"]["nft"]),
-            lez_chunk: text_of(&json["programs"]["lez_chunk"]),
+            lez_chunk: id_list(&json["programs"]["lez_chunk"]),
             retired_registries: json["programs"]["retired_registries"].as_array().into_iter().flatten().map(text_of).filter(|id| !id.is_empty()).collect(),
         })
     }
+}
+
+/// A list of account ids: a JSON list, or one string. Blank entries and repeats are dropped.
+fn id_list(value: &Value) -> Vec<String> {
+    let items: Vec<&Value> = match value {
+        Value::Array(items) => items.iter().collect(),
+        other => vec![other],
+    };
+    let mut out: Vec<String> = Vec::new();
+    for id in items.into_iter().filter_map(Value::as_str).map(str::trim).filter(|id| !id.is_empty()) {
+        if !out.iter().any(|seen| seen == id) {
+            out.push(id.to_owned());
+        }
+    }
+    out
 }
 
 /// The built-in profile.
@@ -100,8 +117,15 @@ pub fn nft() -> &'static str {
     &profile().nft
 }
 
-/// The lez-chunk content storage program on the profile's chain ("" when none).
+/// The lez-chunk program the profile's chain writes ChunkTech files to: the first in the
+/// profile's list ("" when none).
 pub fn lez_chunk() -> &'static str {
+    profile().lez_chunk.first().map_or("", String::as_str)
+}
+
+/// Every lez-chunk program a ChunkTech file on the profile's chain may be read from (the one
+/// written to first).
+pub fn lez_chunk_programs() -> &'static [String] {
     &profile().lez_chunk
 }
 
@@ -132,6 +156,11 @@ mod tests {
         assert_eq!((p.registry.as_str(), p.retired_registries), ("", vec!["A".to_owned()]));
         let built = built_in();
         assert_eq!((built.channel_id.len(), built.lez_version.is_empty()), (64, false), "the default profile names its chain");
-        assert_eq!(built.lez_chunk, "G6P3usoP91WiTi8ZnvtMLfPgayK5z8wCtoXqC4uJmCHE");
+        assert_eq!(built.lez_chunk, ["Gh1qTEPBjXcSTrWFuyG5vH3WqtKYesMCHoALGCjKCRVb", "G6P3usoP91WiTi8ZnvtMLfPgayK5z8wCtoXqC4uJmCHE"]);
+        let one = Profile::parse(r#"{"name":"x","rpc":"http://127.0.0.1:1","programs":{"lez_chunk":" A "}}"#).unwrap();
+        assert_eq!(one.lez_chunk, ["A"], "a profile from before format v2 names one program");
+        let list = Profile::parse(r#"{"name":"x","rpc":"http://127.0.0.1:1","programs":{"lez_chunk":["A","","B","A"]}}"#).unwrap();
+        assert_eq!(list.lez_chunk, ["A", "B"]);
+        assert!(Profile::parse(r#"{"name":"x","rpc":"http://127.0.0.1:1","programs":{"lez_chunk":[]}}"#).unwrap().lez_chunk.is_empty());
     }
 }

@@ -10,7 +10,7 @@
     "nft": "",
     "board": "",
     "token": "",
-    "lez_chunk": "",
+    "lez_chunk": [],
     "retired_registries": []
   }
 }

@@ -42,10 +42,15 @@ export function profileProblems(profile, file) {
     if (value !== "" && !HEX32.test(value)) where(`${key} must be empty or 64 lowercase hex characters`);
   }
   const programs = profile.programs ?? {};
-  for (const key of ["registry", "nft", "board", "token", "lez_chunk"]) {
+  for (const key of ["registry", "nft", "board", "token"]) {
     const value = programs[key] ?? "";
     if (value !== "" && !BASE58_ID.test(value)) where(`programs.${key} "${value}" is not a base58 account id`);
   }
+  // lez_chunk is a list: reads accept any id in it, writes go to the first (ChunkTech format v2).
+  const chunk = programs.lez_chunk ?? [];
+  if (!Array.isArray(chunk)) where("programs.lez_chunk must be a list of base58 account ids (the first is the one written to)");
+  else for (const value of chunk) if (!BASE58_ID.test(value)) where(`programs.lez_chunk "${value}" is not a base58 account id`);
+  if (Array.isArray(chunk) && new Set(chunk).size !== chunk.length) where("programs.lez_chunk lists an id twice");
   for (const value of programs.retired_registries ?? []) if (!BASE58_ID.test(value)) where(`retired registry "${value}" is not a base58 account id`);
   if (profile.web?.rpc !== undefined && !/^https?:\/\/\S+$/.test(profile.web.rpc)) where("web.rpc is not an http(s) URL");
   return problems;
