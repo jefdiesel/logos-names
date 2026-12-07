@@ -261,14 +261,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn prover_tool_json_has_placeholders_for_both_platforms_and_refuses_unfilled() {
+    fn prover_tool_json_has_the_published_mac_tool_and_refuses_the_unfilled_linux_one() {
+        // macos-arm64 points at the names-0.20.3 release file; linux-x86_64 stays unfilled until a Linux build is published.
         let doc: Value = serde_json::from_str(PROVER_TOOL_JSON).expect("prover_tool.json parses");
         assert_eq!(doc["lez_version"], "0.4.1");
-        assert_eq!(doc["platforms"]["macos-arm64"]["url"], "@PROVER_URL_macos-arm64@");
-        assert_eq!(doc["platforms"]["macos-arm64"]["sha256"], "@PROVER_SHA256_macos-arm64@");
+        let mac_url = doc["platforms"]["macos-arm64"]["url"].as_str().unwrap();
+        let mac_sha = doc["platforms"]["macos-arm64"]["sha256"].as_str().unwrap();
+        assert!(mac_url.starts_with("https://github.com/jefdiesel/logos-names/releases/download/"), "{mac_url}");
+        assert!(mac_sha.len() == 64 && mac_sha.chars().all(|c| c.is_ascii_hexdigit()), "{mac_sha}");
+        assert!(spec_from_json(PROVER_TOOL_JSON, "macos-arm64").is_ok());
         assert_eq!(doc["platforms"]["linux-x86_64"]["url"], "@PROVER_URL_linux-x86_64@");
         assert_eq!(doc["platforms"]["linux-x86_64"]["sha256"], "@PROVER_SHA256_linux-x86_64@");
-        let err = spec_from_json(PROVER_TOOL_JSON, "macos-arm64").unwrap_err();
+        let err = spec_from_json(PROVER_TOOL_JSON, "linux-x86_64").unwrap_err();
         assert!(err.contains("no proving tool download configured"), "{err}");
     }
 
