@@ -18,11 +18,11 @@
 // an app's own wording stays in the app. Every argument it sends is text: Basecamp's call
 // checker refuses a QML number for an integer parameter.
 
-export const VERSION = "1.0.1"
+export const VERSION = "1.1.0"
 /// The SDK's calls and reply shapes, as a wallet declares it implements them
 /// (`get_config().wallet_sdk.version`). A wallet speaking the same major version works.
 export const SDK_NAME = "names-wallet"
-export const SDK_VERSION = "1.0"
+export const SDK_VERSION = "1.1"
 /// The wallet used by default when the host supplies no candidate list (`host.wallets`).
 /// Names 0.18 predates the declaration.
 export const DEFAULT_WALLET = { module: "names", app: "names_ui", display_name: "Names" }
@@ -146,8 +146,12 @@ export function requestOpen(request) {
 export function requestLine(request, what) {
     var r = request || {}
     var thing = what || "the request"
+    if (r.state === "pending" && r.check === "needs_prover") return "Waiting for you to download the proving tool in Names Wallet."
+    if (r.state === "pending" && r.check === "downloading_prover") return "Names Wallet is downloading the proving tool…"
     if (r.state === "pending") return "Waiting for you to approve " + thing + " in Names Wallet."
+    if (r.state === "running" && r.kind === "private_call") return "Names Wallet is proving and sending " + thing + "…"
     if (r.state === "running") return "Names Wallet is sending " + thing + "…"
+    if (r.state === "rejected" && r.error) return String(r.error).replace(/\.?$/, ".")
     if (r.state === "rejected") return "You declined " + thing + " in Names Wallet. Nothing was sent."
     if (r.state === "expired") return "Nobody approved " + thing + " within 10 minutes, so Names Wallet dropped it. Nothing was sent."
     if (r.state === "cancelled") return "You withdrew " + thing + ". Nothing was sent."
@@ -480,6 +484,17 @@ export function create(host) {
     wallet.proposeCall = function(program, accountsJson, instructionHex, summary, handlers, options) {
         var accounts = typeof accountsJson === "string" ? accountsJson : JSON.stringify(accountsJson || [])
         wallet.propose("propose_call", [program, accounts, instructionHex, summary], handlers, options)
+    }
+
+    /// A private program call (`propose_private_call`): `account` is a granted "Private/<id>",
+    /// `call` is the call JSON (object or JSON text: `programs`, `accounts`, `instruction_hex`,
+    /// optional `signer` "Public/<id>", `fee_payer`, `declared`), `summary` is your app's own
+    /// short line. Watches `request_status`, so `handlers.update(request)` receives `check`
+    /// ("needs_prover", "downloading_prover", "checking", "ready", "failed") and `quote` once
+    /// simulated (for a public-signer call).
+    wallet.proposePrivateCall = function(account, call, summary, handlers, options) {
+        var callJson = typeof call === "string" ? call : JSON.stringify(call || {})
+        wallet.propose("propose_private_call", [account, callJson, summary || ""], handlers, options)
     }
 
     /// A payment (`propose_transfer`): `asset` "LEZ" (or a token definition), `amount` in base

@@ -30,7 +30,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use lee::{
-    Account, V03State, ValidatedStateDiff,
+    Account, Authority, GenesisBuilder, ValidatedStateDiff,
     privacy_preserving_transaction::circuit::ProgramCatalog,
     program::Program,
 };
@@ -41,7 +41,10 @@ use lee_core::{
     program::{PdaSeed, Publication},
 };
 use sha2::{Digest as _, Sha256};
-use wallet::{AccountIdentity, AccountMention, AsyncDelivery, ExecutionFailureKind};
+use wallet::{
+    AccountIdentity, AccountMention, AsyncDelivery, DryRunReport, ExecutionFailureKind, FeeParams,
+    account::AccountIdWithPrivacy,
+};
 
 use crate::{Client, parse_account};
 use sequencer_service_rpc::RpcClient as _;
@@ -50,6 +53,10 @@ use sequencer_service_rpc::RpcClient as _;
 #[derive(serde::Deserialize)]
 pub struct CallInput {
     account: String,
+    /// Optional `Public/<id>` of this wallet that signs the root call and pays the fee
+    /// (for example a Vest claim into a private account).
+    #[serde(default)]
+    signer: Option<String>,
     programs: Vec<String>,
     #[serde(default)]
     accounts: Vec<serde_json::Value>,
@@ -71,15 +78,36 @@ pub struct CallInput {
     token_programs: Vec<String>,
 }
 
+/// One declared actor mention in a checked private call.
+struct Mentioned {
+    actor: Actor,
+    mention: AccountMention,
+    own: bool,
+    authorizes: bool,
+    with_openings: bool,
+}
+
+/// How the transaction's fee is paid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FeePayerMode {
+    /// The private account itself pays.
+    Account(AccountId),
+    /// Any private account of the wallet pays (`None` to `send_tx_with_pre_check`).
+    Wallet,
+    /// The public `signer` account pays via `FeeParams::payer = Some(Public(signer))`.
+    Signer(AccountId),
+}
+
 /// A checked call.
 struct Call {
     account: AccountId,
+    signer: Option<AccountId>,
     programs: Vec<AccountId>,
-    /// `(actor, how the wallet mentions it, whether it is the person's own)`, the root first.
-    mentions: Vec<(Actor, AccountMention, bool)>,
+    /// Declared mentions, the root first.
+    mentions: Vec<Mentioned>,
     message: Vec<u8>,
     openings: Vec<[u8; 32]>,
-    fee_payer: Option<AccountId>,
+    fee_payer: FeePayerMode,
     token_programs: Vec<AccountId>,
 }
 
@@ -154,11 +182,41 @@ fn restore_fee_headroom<C: wallet::WalletSequencerClient>(wallet: &mut wallet::W
     wallet.set_fee_headroom_blocks(configured);
 }
 
+/// The fee settings a private call is priced with, as `FeeParams`. When `signer` is `Some`,
+/// pins the public signer as fee payer alongside the 0-block headroom; otherwise touches only
+/// the headroom.
+pub fn private_call_fee_params_for(signer: Option<AccountId>) -> FeeParams {
+    FeeParams {
+        payer: signer.map(AccountIdWithPrivacy::Public),
+        headroom_blocks: Some(PRIVATE_CALL_FEE_HEADROOM_BLOCKS),
+        ..FeeParams::default()
+    }
+}
+
+/// Applies the fee settings for `fee_payer` before a dry run or send.
+fn apply_fee_params<C: wallet::WalletSequencerClient>(wallet: &mut wallet::WalletCore<C>, fee_payer: FeePayerMode) {
+    match fee_payer {
+        FeePayerMode::Signer(signer) => wallet.set_fee_params(private_call_fee_params_for(Some(signer))),
+        FeePayerMode::Account(_) | FeePayerMode::Wallet => wallet.set_fee_headroom_blocks(PRIVATE_CALL_FEE_HEADROOM_BLOCKS),
+    }
+}
+
+/// Restores the wallet's fee settings after a dry run or send.
+fn restore_fee_params<C: wallet::WalletSequencerClient>(wallet: &mut wallet::WalletCore<C>, fee_payer: FeePayerMode) {
+    match fee_payer {
+        FeePayerMode::Signer(_) => {
+            let configured = wallet.config().fee_headroom_blocks;
+            wallet.set_fee_params(FeeParams { headroom_blocks: Some(configured), ..FeeParams::default() });
+        }
+        FeePayerMode::Account(_) | FeePayerMode::Wallet => restore_fee_headroom(wallet),
+    }
+}
+
 /// The fee settings a private call is priced with, as `FeeParams` (the test below checks that only
 /// the headroom differs from the defaults; the calls above set just the headroom).
 #[cfg(test)]
-fn private_call_fee_params() -> wallet::FeeParams {
-    wallet::FeeParams { headroom_blocks: Some(PRIVATE_CALL_FEE_HEADROOM_BLOCKS), ..wallet::FeeParams::default() }
+fn private_call_fee_params() -> FeeParams {
+    private_call_fee_params_for(None)
 }
 
 /// `native` (or `LEZ`) or a program ID.
@@ -169,39 +227,90 @@ fn program_of(text: &str) -> Result<AccountId> {
     }
 }
 
-/// Runs `future` with this process's standard output going to a file, and returns what it
-/// wrote with the future's value. The wallet's dry run prints its numbers rather than
-/// returning them.
-async fn captured<T>(future: impl std::future::Future<Output = T>) -> (T, String) {
-    use std::io::Write as _;
-    use std::os::fd::AsRawFd as _;
-    let _ = std::io::stdout().flush();
-    let dir = std::env::temp_dir();
-    let path = dir.join(format!("names-dry-run-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.subsec_nanos())));
-    // 0600: the dry run prints the private fee payer's ID, and /tmp is shared on Linux (deep review A7).
-    let file = {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        std::fs::OpenOptions::new().write(true).create_new(true).read(true).mode(0o600).open(&path)
-    };
-    let Ok(file) = file else { return (future.await, String::new()) };
-    // SAFETY: plain descriptor calls; stdout is put back before this returns.
-    let saved = unsafe { libc::dup(libc::STDOUT_FILENO) };
-    if saved < 0 || unsafe { libc::dup2(file.as_raw_fd(), libc::STDOUT_FILENO) } < 0 {
-        if saved >= 0 {
-            unsafe { libc::close(saved) };
+/// What a dry run reported, read directly from `ExecutionFailureKind::DryRun(report)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DryRunSummary {
+    cycles: u128,
+    about: u128,
+    reserve: u128,
+    payer: AccountId,
+    payer_public: bool,
+    revert_reason: Option<String>,
+}
+
+trait OptU128 {
+    fn as_opt_u128(self) -> Option<u128>;
+}
+impl OptU128 for u128 {
+    fn as_opt_u128(self) -> Option<u128> {
+        Some(self)
+    }
+}
+impl OptU128 for Option<u128> {
+    fn as_opt_u128(self) -> Option<u128> {
+        self
+    }
+}
+
+trait FeePayerId {
+    fn payer_account(&self) -> Option<AccountId>;
+}
+impl FeePayerId for lee::FeeDeclaration {
+    fn payer_account(&self) -> Option<AccountId> {
+        Some(self.payer)
+    }
+}
+impl FeePayerId for Option<lee::FeeDeclaration> {
+    fn payer_account(&self) -> Option<AccountId> {
+        self.as_ref().map(|fee| fee.payer)
+    }
+}
+
+/// Extracts cycles, head fee, reserve, payer and revert reason from the wallet's `DryRunReport`.
+fn read_dry_run_report(report: &DryRunReport, fallback_signer: Option<AccountId>) -> Result<DryRunSummary> {
+    match report {
+        DryRunReport::Public { fee, cycles, fee_at_head, reserve_at_head, revert_reason, .. } => {
+            let text = report.to_string();
+            let payer = fee
+                .payer_account()
+                .or_else(|| dry_text(&text, "fee payer").and_then(|t| parse_account(t.strip_prefix("Public/").unwrap_or(t)).ok()))
+                .or(fallback_signer)
+                .ok_or_else(|| anyhow!("the wallet's dry run named no fee payer"))?;
+            let about = (*fee_at_head)
+                .as_opt_u128()
+                .or_else(|| dry_number(&text, "fee at head"))
+                .ok_or_else(|| anyhow!("the wallet's dry run gave no fee"))?;
+            let reserve = (*reserve_at_head)
+                .as_opt_u128()
+                .or_else(|| dry_number(&text, "reserve"))
+                .unwrap_or(about);
+            Ok(DryRunSummary {
+                cycles: u128::from(*cycles),
+                about,
+                reserve,
+                payer,
+                payer_public: true,
+                revert_reason: revert_reason.as_ref().map(ToString::to_string),
+            })
         }
-        let _ = std::fs::remove_file(&path);
-        return (future.await, String::new());
+        DryRunReport::Private { .. } => {
+            let text = report.to_string();
+            let cycles = dry_number(&text, "public cycles").ok_or_else(|| anyhow!("the wallet's dry run gave no cycles"))?;
+            let about = dry_number(&text, "fee at head").ok_or_else(|| anyhow!("the wallet's dry run gave no fee"))?;
+            let reserve = dry_number(&text, "reserve").ok_or_else(|| anyhow!("the wallet's dry run gave no reserve"))?;
+            let payer = dry_text(&text, "fee payer")
+                .and_then(|t| parse_account(t.strip_prefix("Private/").unwrap_or(t)).ok())
+                .ok_or_else(|| anyhow!("the wallet's dry run named no fee payer"))?;
+            Ok(DryRunSummary {
+                cycles,
+                about,
+                reserve,
+                payer,
+                payer_public: false,
+                revert_reason: None,
+            })
+        }
     }
-    let value = future.await;
-    let _ = std::io::stdout().flush();
-    unsafe {
-        libc::dup2(saved, libc::STDOUT_FILENO);
-        libc::close(saved);
-    }
-    let text = std::fs::read_to_string(&path).unwrap_or_default();
-    let _ = std::fs::remove_file(&path);
-    (value, text)
 }
 
 /// What a row of the plan adds to the digest: its change (`after - before`, signed) or its amount,
@@ -235,10 +344,17 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 }
 
 fn token_holdings(data: &[u8]) -> Option<BTreeMap<AccountId, u128>> {
-    match token_core::TokenState::decode(data)? {
-        token_core::TokenState::Holdings(holdings) => Some(holdings.into_iter().collect()),
-        token_core::TokenState::Definition(_) => None,
+    if let Some(decoded) = token_core::TokenState::decode(data) {
+        return match decoded {
+            token_core::TokenState::Holdings(holdings) => Some(holdings.into_iter().collect()),
+            token_core::TokenState::Definition(_) => None,
+        };
     }
+    use crate::tokens::TokenCodec as _;
+    if token_supply(data).is_some() {
+        return None;
+    }
+    crate::tokens::BridgeCodec.holdings(data).ok()
 }
 
 /// A token definition's name and supply, in the prototype's layout or the bridge token program's
@@ -257,19 +373,45 @@ impl Client {
         if self.wallet.resolve_private_account(account).is_none() {
             bail!("this wallet has no private account {text}");
         }
+        let signer = match input.signer.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(signer_text) => {
+                let Some(signer_bare) = signer_text.strip_prefix("Public/") else {
+                    bail!("signer must be a public account (Public/<id>)");
+                };
+                let id = parse_account(signer_bare).map_err(|error| anyhow!(error))?;
+                if self.wallet.get_account_initial_key(id).is_none() {
+                    bail!("this wallet has no public account {signer_text}");
+                }
+                Some(id)
+            }
+            None => None,
+        };
         let programs: Vec<AccountId> = input.programs.iter().map(|p| program_of(p)).collect::<Result<_>>()?;
         if programs.is_empty() || programs.len() > 4 || programs.contains(&native_program()) {
             bail!("a private call runs 1 to 4 programs, not the native token");
         }
         let openings: Vec<[u8; 32]> = input.openings.iter().map(|o| hex32(o, "an opening")).collect::<Result<_>>()?;
-        let own = |program: AccountId, with_openings: bool| {
+        let own = |program: AccountId, with_openings: bool, authorizes: bool| {
             let mut mention = self.signer(account).select_program_actor_state(program);
+            if !authorizes {
+                mention = mention.without_authorization();
+            }
             if with_openings {
                 mention.address_openings.extend(openings.iter().copied());
             }
-            (Actor::new(account, program), mention, true)
+            Mentioned { actor: Actor::new(account, program), mention, own: true, authorizes, with_openings }
         };
-        let mut mentions = vec![own(programs[0], false)];
+        let root = match signer {
+            Some(signer_id) => Mentioned {
+                actor: Actor::new(signer_id, programs[0]),
+                mention: self.signer(signer_id).select_program_actor_state(programs[0]),
+                own: false,
+                authorizes: true,
+                with_openings: false,
+            },
+            None => own(programs[0], false, true),
+        };
+        let mut mentions = vec![root];
         for entry in &input.accounts {
             // As the module writes it, every entry names its program; one that doesn't is the root's.
             let program = match entry["program"].as_str() {
@@ -280,7 +422,28 @@ impl Client {
                 bail!("{program} is not one of the call's programs");
             }
             if entry["actor"] == "account" {
-                mentions.push(own(program, entry["openings"] == true));
+                let authorizes = match entry.get("authorizes") {
+                    None | Some(serde_json::Value::Null) => true,
+                    Some(serde_json::Value::Bool(flag)) => *flag,
+                    Some(_) => bail!("authorizes must be true or false"),
+                };
+                mentions.push(own(program, entry["openings"] == true, authorizes));
+                continue;
+            }
+            if entry["actor"] == "signer" {
+                let Some(signer_id) = signer else {
+                    bail!("{{\"actor\": \"signer\"}} is only allowed when \"signer\" is set");
+                };
+                if entry["openings"] == true {
+                    bail!("signer mentions do not take openings");
+                }
+                mentions.push(Mentioned {
+                    actor: Actor::new(signer_id, program),
+                    mention: self.signer(signer_id).select_program_actor_state(program),
+                    own: false,
+                    authorizes: true,
+                    with_openings: false,
+                });
                 continue;
             }
             let id = match (entry["seed"].as_str(), entry["account"].as_str()) {
@@ -308,20 +471,33 @@ impl Client {
             if id == account {
                 bail!("the private account is written {{\"actor\": \"account\"}}, never by its ID");
             }
-            // Never signed: a private call signs nothing public, so nothing public links to it.
-            mentions.push((Actor::new(id, program), AccountIdentity::PublicNoSign(id).select_program_actor_state(program), false));
+            if signer == Some(id) {
+                bail!("the signer is written {{\"actor\": \"signer\"}}, never by its ID");
+            }
+            // Never signed: only the explicit `signer` signs publicly.
+            mentions.push(Mentioned {
+                actor: Actor::new(id, program),
+                mention: AccountIdentity::PublicNoSign(id).select_program_actor_state(program),
+                own: false,
+                authorizes: false,
+                with_openings: false,
+            });
         }
         if mentions.len() > 17 {
             bail!("a private call reaches at most 16 accounts besides its root");
         }
         let message = hex::decode(input.message.trim()).context("the message is not hex")?;
-        let fee_payer = match input.fee_payer.as_deref().unwrap_or("account") {
-            "account" => Some(account),
-            "wallet" => None,
-            other => bail!("fee_payer is account or wallet, not {other}"),
+        let fee_payer = match input.fee_payer.as_deref().unwrap_or(if signer.is_some() { "signer" } else { "account" }) {
+            "account" => FeePayerMode::Account(account),
+            "wallet" => FeePayerMode::Wallet,
+            "signer" => match signer {
+                Some(signer_id) => FeePayerMode::Signer(signer_id),
+                None => bail!("fee_payer \"signer\" requires \"signer\""),
+            },
+            other => bail!("fee_payer is account, wallet or signer, not {other}"),
         };
         let token_programs = input.token_programs.iter().map(|p| program_of(p)).collect::<Result<_>>()?;
-        Ok(Call { account, programs, mentions, message, openings, fee_payer, token_programs })
+        Ok(Call { account, signer, programs, mentions, message, openings, fee_payer, token_programs })
     }
 
     /// Each program's bytecode, read from the chain (and checked against its image ID).
@@ -334,16 +510,6 @@ impl Client {
     }
 
     /// See the module docs.
-    /// LEZ v0.4.1: refused for now. The replay that explains a call is written against LEE's
-    /// rc3 state builder and publications; v0.4.1 changed both (GenesisBuilder, actors with their
-    /// authority, publications by tuple). Names 0.19 follow-up.
-    #[cfg(lez_signs_zone)]
-    pub async fn plan_private_call(&mut self, input: &CallInput) -> Result<Plan> {
-        let _ = input;
-        bail!("a mini-app's private call isn't available on LEZ v0.4.1 yet; nothing was sent")
-    }
-
-    #[cfg(not(lez_signs_zone))]
     pub async fn plan_private_call(&mut self, input: &CallInput) -> Result<Plan> {
         println!("phase: plan");
         // A private call is proved: a build that can't prove says so before anything else.
@@ -355,46 +521,46 @@ impl Client {
 
         // 1. The wallet's own dry run of the transaction it would prove.
         println!("phase: simulate");
-        let wallet_mentions: Vec<AccountMention> = call.mentions.iter().map(|(_, mention, _)| mention.clone()).collect();
+        let wallet_mentions: Vec<AccountMention> = call.mentions.iter().map(|m| m.mention.clone()).collect();
         let programs: ProgramCatalog = catalog.iter().cloned().collect();
+        let tx_fee_payer = match call.fee_payer {
+            FeePayerMode::Account(id) => Some(id),
+            FeePayerMode::Wallet | FeePayerMode::Signer(_) => None,
+        };
         self.wallet.set_dry_run(true);
-        self.wallet.set_fee_headroom_blocks(PRIVATE_CALL_FEE_HEADROOM_BLOCKS);
-        let (dry, mut printed) = captured(self.wallet.send_tx_with_pre_check(
-            wallet_mentions,
-            0,
-            call.message.clone(),
-            &programs,
-            None,
-            AsyncDelivery::default(),
-            call.fee_payer,
-            |_| Ok(()),
-        ))
-        .await;
+        apply_fee_params(&mut self.wallet, call.fee_payer);
+        let dry = self
+            .wallet
+            .send_tx_with_pre_check(
+                wallet_mentions,
+                0,
+                call.message.clone(),
+                &programs,
+                None,
+                AsyncDelivery::default(),
+                tx_fee_payer,
+                |_| Ok(()),
+            )
+            .await;
         self.wallet.set_dry_run(false);
-        restore_fee_headroom(&mut self.wallet);
-        match dry {
-            // rc3 hands the dry run's report back instead of printing it; its text is the
-            // lines rc1 printed, which are read below.
-            Err(ExecutionFailureKind::DryRun(report)) => {
-                printed.push('\n');
-                printed.push_str(&report.to_string());
-            }
+        restore_fee_params(&mut self.wallet, call.fee_payer);
+        let summary = match dry {
+            Err(ExecutionFailureKind::DryRun(report)) => read_dry_run_report(&report, call.signer)?,
             Err(error) => bail!("refused: the wallet's own simulation of this call fails: {error} ({error:?})"),
             Ok(_) => bail!("the wallet sent a transaction during a dry run; stop and check the wallet"),
-        }
-        let cycles = dry_number(&printed, "public cycles").ok_or_else(|| anyhow!("the wallet's dry run gave no cycles"))?;
-        let about = dry_number(&printed, "fee at head").ok_or_else(|| anyhow!("the wallet's dry run gave no fee"))?;
-        let reserve = dry_number(&printed, "reserve").ok_or_else(|| anyhow!("the wallet's dry run gave no reserve"))?;
-        let payer = dry_text(&printed, "fee payer").and_then(|text| parse_account(text).ok()).ok_or_else(|| anyhow!("the wallet's dry run named no fee payer"))?;
+        };
+        let DryRunSummary { cycles, about, reserve, payer, payer_public, revert_reason } = summary;
         // The reserve is priced with no headroom (so a first and a repeat claim reserve the
         // same), which makes the dry run's own "headroom" the fee at the head. The "at most" the
         // person approves is the climb over the wallet's configured headroom instead, from a
         // fresh fee quote: a ceiling the send checks again before it proves (`within_approved`).
-        // The rc3 wallet still reprices inside its proving loop when the fee rises during the
-        // proof (up to twice); it has no cap there, so a rise past this ceiling meanwhile is
-        // reported after the send (`declared_fee_line`), never charged in silence.
         let quote = self.wallet.client().get_fee_state().await.context("could not read the chain's fee state")?;
         let headroom = approved_ceiling(&quote, self.wallet.config().fee_headroom_blocks, u64::try_from(cycles).unwrap_or(u64::MAX), reserve, about);
+        let payer_balance = if payer_public {
+            Some(self.wallet.get_account_balance(payer).await.with_context(|| format!("could not read what Public/{payer} holds"))?)
+        } else {
+            None
+        };
 
         // 2. The open replay.
         let own_account = self.wallet.get_account_private(call.account).map(|found| found.data).unwrap_or_default();
@@ -406,36 +572,93 @@ impl Client {
             own_data.set_actor_state(native_program(), native_token::encode_balance(native));
         }
         let mut accounts: BTreeMap<AccountId, lee_core::account::AccountData> = BTreeMap::new();
-        for (actor, _, own) in &call.mentions {
-            if *own {
+        for m in &call.mentions {
+            if m.own {
                 continue;
             }
-            let state = self.actor_state_of(actor.account_id, actor.program_account_id).await?;
-            accounts.entry(actor.account_id).or_default().set_actor_state(actor.program_account_id, state.into());
+            let state = self.actor_state_of(m.actor.account_id, m.actor.program_account_id).await?;
+            accounts.entry(m.actor.account_id).or_default().set_actor_state(m.actor.program_account_id, state.into());
+        }
+        // Make sure the public signer's native balance is loaded even if it wasn't explicitly listed.
+        if let Some(signer_id) = call.signer {
+            let bal = match payer_balance.filter(|_| payer == signer_id) {
+                Some(balance) => balance,
+                None => self.wallet.get_account_balance(signer_id).await.with_context(|| format!("could not read what Public/{signer_id} holds"))?,
+            };
+            accounts
+                .entry(signer_id)
+                .or_default()
+                .set_actor_state(native_program(), native_token::encode_balance(bal));
         }
         let aliases: Vec<AccountId> = call.openings.iter().map(|opening| call.account.blinded(opening)).collect();
         let mut public_accounts: Vec<(AccountId, Account)> =
             accounts.iter().map(|(id, data)| (*id, Account { data: data.clone(), ..Account::default() })).collect();
         public_accounts.push((call.account, Account { data: own_data.clone(), ..Account::default() }));
-        let mut state = V03State::new()
-            .with_named_programs(catalog.iter().cloned())
+        for alias in &aliases {
+            if !accounts.contains_key(alias) && *alias != call.account {
+                public_accounts.push((*alias, Account::default()));
+            }
+        }
+        let mut state = GenesisBuilder::new()
             .with_public_accounts(public_accounts)
-            // Every address the call names may be sent an async message; the replay only needs it
-            // to publish it, as settlement would with the recipient's binding.
+            .with_programs_at(catalog.iter().map(|(id, program)| (*id, program.clone(), false)))
+            .build()
             .with_recovery_bindings(
                 std::iter::once(call.account)
                     .chain(aliases.iter().copied())
                     .chain(accounts.keys().copied())
                     .map(|address| RecoveryBinding { address, note: EncryptedNote::default() }),
             );
-        let actors: BTreeSet<Actor> = call.mentions.iter().map(|(actor, _, _)| *actor).collect();
-        let authorized: HashSet<AccountId> = std::iter::once(call.account).chain(aliases.iter().copied()).collect();
+
+        // Public actors with their LEZ v0.4.1 authority: `Authority::Signer` for the public signer
+        // and authorizing own mentions, `Authority::None` for plain public accounts and non-authorizing mentions.
+        let mut public_actors: BTreeMap<Actor, Authority> = BTreeMap::new();
+        let mut insert_actor = |actor: Actor, auth: Authority| {
+            public_actors
+                .entry(actor)
+                .and_modify(|existing| {
+                    if matches!(auth, Authority::Signer) {
+                        *existing = Authority::Signer;
+                    }
+                })
+                .or_insert(auth);
+        };
+        for m in &call.mentions {
+            let auth = if m.authorizes { Authority::Signer } else { Authority::None };
+            insert_actor(m.actor, auth);
+            if m.own && m.with_openings {
+                for alias in &aliases {
+                    insert_actor(Actor::new(*alias, m.actor.program_account_id), auth);
+                }
+            }
+        }
+        let mut authorized: HashSet<AccountId> = HashSet::new();
+        if let Some(signer_id) = call.signer {
+            authorized.insert(signer_id);
+        }
+        if call.mentions.iter().any(|m| m.own && m.authorizes) {
+            authorized.insert(call.account);
+        }
+        if call.mentions.iter().any(|m| m.own && m.with_openings && m.authorizes) {
+            authorized.extend(aliases.iter().copied());
+        }
         let block = self.wallet.get_last_block_id().await.context("could not read the chain's height")?;
         let now = u64::try_from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis()).unwrap_or(u64::MAX);
-        let root = call.mentions[0].0;
-        let diff = ValidatedStateDiff::from_fee_settlement_invocation(root, &call.message, &actors, &authorized, &state, block + 1, now)
-            .map_err(|error| anyhow!("refused: the wallet can't explain this call: replaying it fails ({error})"))?;
-        let events = state.apply_state_diff(diff).map_err(|error| anyhow!("refused: the wallet can't explain this call: {error}"))?;
+        let root = call.mentions[0].actor;
+
+        let replay = ValidatedStateDiff::from_fee_settlement_invocation(root, &call.message, public_actors, &authorized, &state, block + 1, now)
+            .and_then(|diff| state.apply_state_diff(diff));
+        let events = match replay {
+            Ok(events) => events,
+            // If the dry run already saw a revert, keep going with an empty replay so the report
+            // carries `revert_reason` and the wallet / app quote show the revert plainly.
+            Err(_) if revert_reason.is_some() => Vec::new(),
+            Err(error) => bail!("refused: the wallet can't explain this call: replaying it fails ({error})"),
+        };
+
+        // Programs treated as token programs: the wallet's known token programs plus any non-native
+        // called program whose state or publications decode as token holdings/definitions/credits.
+        let mut token_programs: BTreeSet<AccountId> = call.token_programs.iter().copied().collect();
 
         // What the account receives through publications: credits the proof takes in.
         let mut native_in: u128 = 0;
@@ -445,13 +668,13 @@ impl Client {
         let mut public_bytes: Vec<u8> = Vec::new();
         let mut public_credits: Vec<serde_json::Value> = Vec::new();
         for (_, publication) in state.publications_from(0) {
-            let Publication::Clear { body, .. } = publication else { continue };
+            let Publication::Clear(body) = publication else { continue };
             let to = body.to.account_id;
+            let program = body.to.program_account_id;
             if to == call.account || aliases.contains(&to) {
                 if to != call.account {
                     used_aliases.insert(to);
                 }
-                let program = body.to.program_account_id;
                 if program == native_program() {
                     match borsh::from_slice::<native_token::Message>(&body.message) {
                         Ok(native_token::Message::Credit(amount)) => native_in = native_in.saturating_add(amount),
@@ -459,7 +682,7 @@ impl Client {
                             unread_to_own.insert(program);
                         }
                     }
-                } else if call.token_programs.contains(&program) {
+                } else if token_programs.contains(&program) {
                     match borsh::from_slice::<token_core::Message>(&body.message) {
                         Ok(token_core::Message::Credit { definition, amount }) => {
                             let slot = tokens_in.entry((program, definition)).or_default();
@@ -469,17 +692,20 @@ impl Client {
                             unread_to_own.insert(program);
                         }
                     }
+                } else if let Ok(token_core::Message::Credit { definition, amount }) = borsh::from_slice::<token_core::Message>(&body.message) {
+                    token_programs.insert(program);
+                    let slot = tokens_in.entry((program, definition)).or_default();
+                    *slot = slot.saturating_add(amount);
                 } else {
                     unread_to_own.insert(program);
                 }
             } else {
                 // Sent to a public address, to be taken in later: shown as what it credits.
-                let program = body.to.program_account_id;
                 if program == native_program() {
                     if let Ok(native_token::Message::Credit(amount)) = borsh::from_slice::<native_token::Message>(&body.message) {
                         public_credits.push(serde_json::json!({ "account": to.to_string(), "program": "native", "kind": "native_credit", "amount": amount.to_string() }));
                     }
-                } else if call.token_programs.contains(&program) {
+                } else if token_programs.contains(&program) {
                     if let Ok(token_core::Message::Credit { definition, amount }) = borsh::from_slice::<token_core::Message>(&body.message) {
                         public_credits.push(serde_json::json!({ "account": to.to_string(), "program": program.to_string(), "kind": "token_credit",
                             "definition": definition.to_string(), "amount": amount.to_string() }));
@@ -489,18 +715,51 @@ impl Client {
             }
         }
 
+        // Synchronous credits directly into an alias actor (for example native `custody_transfer`
+        // or a synchronous token transfer to the alias). Merge them into the private account's
+        // post-state just like async credits.
+        let mut alias_programs: BTreeSet<AccountId> = call.mentions.iter().filter(|m| m.own && m.with_openings).map(|m| m.actor.program_account_id).collect();
+        alias_programs.insert(native_program());
+        alias_programs.extend(call.programs.iter().copied());
+        let mut alias_data_changed: BTreeSet<AccountId> = BTreeSet::new();
+        for alias in &aliases {
+            let alias_state = state.get_account_by_id(*alias).data;
+            for program in &alias_programs {
+                let bytes = alias_state.actor_state(*program).to_vec();
+                if bytes.is_empty() {
+                    continue;
+                }
+                used_aliases.insert(*alias);
+                if *program == native_program() {
+                    let credited = decode_balance(&bytes).unwrap_or(0);
+                    native_in = native_in.saturating_add(credited);
+                } else if let Some(holdings) = token_holdings(&bytes) {
+                    token_programs.insert(*program);
+                    for (definition, amount) in holdings {
+                        if amount > 0 {
+                            let slot = tokens_in.entry((*program, definition)).or_default();
+                            *slot = slot.saturating_add(amount);
+                        }
+                    }
+                } else {
+                    alias_data_changed.insert(*program);
+                }
+            }
+        }
+
         // A message to the account that isn't a credit the wallet reads (a transfer out of its
         // LEZ or tokens, say) is taken in by the proof too: never shown as nothing.
-        if let Some(program) = unread_to_own.iter().find(|program| **program == native_program() || call.token_programs.contains(program)) {
+        if let Some(program) = unread_to_own.iter().find(|program| **program == native_program() || token_programs.contains(program)) {
             bail!("refused: the wallet can't explain this call: it sends the account a message under {program} that isn't a credit");
         }
 
         // The account: what it holds before and after, as the proof will leave it.
         let after_own = state.get_account_by_id(call.account).data;
         let mut own_rows = Vec::new();
-        let mut own_programs: BTreeSet<AccountId> = call.mentions.iter().filter(|(_, _, own)| *own).map(|(actor, _, _)| actor.program_account_id).collect();
+        let mut own_programs: BTreeSet<AccountId> = call.mentions.iter().filter(|m| m.own).map(|m| m.actor.program_account_id).collect();
         own_programs.extend(tokens_in.keys().map(|(program, _)| *program));
         own_programs.extend(unread_to_own.iter().copied());
+        own_programs.extend(alias_data_changed.iter().copied());
         if native_in > 0 {
             own_programs.insert(native_program());
         }
@@ -513,7 +772,7 @@ impl Client {
                 let before_n = decode_balance(&before).unwrap_or(0);
                 let after_n = decode_balance(&after).unwrap_or(0).saturating_add(native_in);
                 own_rows.push(serde_json::json!({ "asset": "LEZ", "before": before_n.to_string(), "after": after_n.to_string() }));
-            } else if call.token_programs.contains(program) {
+            } else if token_programs.contains(program) {
                 let (Some(pre), Some(mut post)) = (token_holdings(&before), token_holdings(&after)) else {
                     own_rows.push(serde_json::json!({ "asset": "data", "program": program.to_string(), "before_empty": before.is_empty(), "changed": true }));
                     continue;
@@ -537,25 +796,32 @@ impl Client {
                     }));
                 }
             } else {
-                let changed = before != after || unread_to_own.contains(program);
+                let changed = before != after || unread_to_own.contains(program) || alias_data_changed.contains(program);
                 own_rows.push(serde_json::json!({ "asset": "data", "program": program.to_string(), "before_empty": before.is_empty(), "changed": changed }));
             }
         }
 
         // The public accounts: each one's change.
         let mut public_rows = Vec::new();
-        for (actor, _, own) in &call.mentions {
-            if *own {
+        let mut signer_native_emitted = false;
+        for m in &call.mentions {
+            if m.own {
                 continue;
             }
-            let (id, program) = (actor.account_id, actor.program_account_id);
+            let (id, program) = (m.actor.account_id, m.actor.program_account_id);
             let before = accounts.get(&id).map(|data| data.actor_state(program).to_vec()).unwrap_or_default();
             let after = state.get_account_by_id(id).data.actor_state(program).to_vec();
             public_bytes.extend_from_slice(&after);
             let row = if program == native_program() {
+                if call.signer == Some(id) {
+                    signer_native_emitted = true;
+                }
                 serde_json::json!({ "account": id.to_string(), "program": "native", "kind": "native",
                     "before": decode_balance(&before).unwrap_or(0).to_string(), "after": decode_balance(&after).unwrap_or(0).to_string() })
-            } else if call.token_programs.contains(&program) {
+            } else if token_programs.contains(&program)
+                || (!before.is_empty() && (token_supply(&before).is_some() || token_holdings(&before).is_some()))
+                || (!after.is_empty() && (token_supply(&after).is_some() || token_holdings(&after).is_some()))
+            {
                 match (token_supply(&before), token_supply(&after), token_holdings(&before), token_holdings(&after)) {
                     (Some((_, b)), Some((_, a)), _, _) => serde_json::json!({ "account": id.to_string(), "program": program.to_string(), "kind": "token_definition",
                         "definition": id.to_string(), "before": b.to_string(), "after": a.to_string() }),
@@ -577,6 +843,21 @@ impl Client {
             };
             public_rows.push(row);
         }
+        // Make sure the public signer's native row is always present in `public` so the wallet's
+        // review checks any native delta on the signer.
+        if let Some(signer_id) = call.signer {
+            if !signer_native_emitted {
+                let before = accounts.get(&signer_id).map(|data| data.actor_state(native_program()).to_vec()).unwrap_or_default();
+                let after = state.get_account_by_id(signer_id).data.actor_state(native_program()).to_vec();
+                public_rows.push(serde_json::json!({
+                    "account": signer_id.to_string(),
+                    "program": "native",
+                    "kind": "native",
+                    "before": decode_balance(&before).unwrap_or(0).to_string(),
+                    "after": decode_balance(&after).unwrap_or(0).to_string(),
+                }));
+            }
+        }
         public_rows.extend(public_credits);
         for event in &events {
             public_bytes.extend_from_slice(&borsh::to_vec(event).unwrap_or_default());
@@ -588,7 +869,7 @@ impl Client {
         // anything else that changes what this call does does.
         let delta = |row: &serde_json::Value| -> serde_json::Value { digest_delta(row) };
         let mut hash = Sha256::new();
-        let effect = serde_json::json!({
+        let mut effect = serde_json::json!({
             "account": call.account.to_string(),
             "programs": call.programs.iter().map(ToString::to_string).collect::<Vec<_>>(),
             "message": hex::encode(Sha256::digest(&call.message)),
@@ -602,14 +883,38 @@ impl Client {
             // (deep review A5).
             "account_public": account_public,
         });
+        if let Some(signer_id) = call.signer {
+            effect["signer"] = serde_json::json!(format!("Public/{signer_id}"));
+        }
         hash.update(effect.to_string().as_bytes());
         let digest = hex::encode(hash.finalize());
 
-        let report = serde_json::json!({
+        let fee_json = if payer_public {
+            let bal = payer_balance.unwrap_or(0);
+            serde_json::json!({
+                "about": about.to_string(),
+                "at_most": headroom.to_string(),
+                "headroom": headroom.to_string(),
+                "reserve": reserve.to_string(),
+                "payer": format!("Public/{payer}"),
+                "payer_balance": bal.to_string(),
+                "covered": bal >= reserve,
+            })
+        } else {
+            serde_json::json!({
+                "about": about.to_string(),
+                "at_most": headroom.to_string(),
+                "headroom": headroom.to_string(),
+                "reserve": reserve.to_string(),
+                "payer": format!("Private/{payer}"),
+            })
+        };
+
+        let mut report = serde_json::json!({
             "account": format!("Private/{}", call.account),
             "digest": digest,
             "public_cycles": cycles,
-            "fee": { "about": about.to_string(), "at_most": headroom.to_string(), "headroom": headroom.to_string(), "reserve": reserve.to_string(), "payer": format!("Private/{payer}") },
+            "fee": fee_json,
             "own": own_rows,
             "public": public_rows,
             "aliases": used_aliases.iter().map(ToString::to_string).collect::<Vec<_>>(),
@@ -618,6 +923,12 @@ impl Client {
             "waiting_credits": waiting.to_string(),
             "message_len": call.message.len(),
         });
+        if let Some(signer_id) = call.signer {
+            report["signer"] = serde_json::json!(format!("Public/{signer_id}"));
+            report["revert_reason"] = revert_reason.map_or(serde_json::Value::Null, serde_json::Value::String);
+        } else if let Some(reason) = revert_reason {
+            report["revert_reason"] = serde_json::Value::String(reason);
+        }
         Ok(Plan { report, digest, own_pre })
     }
 
@@ -633,6 +944,12 @@ impl Client {
     pub async fn private_call_send(&mut self, input: &CallInput) -> Result<()> {
         let expected = input.expect_digest.as_deref().ok_or_else(|| anyhow!("a private call is sent only with the digest the person approved"))?;
         let plan = self.plan_private_call(input).await?;
+        if let Some(reason) = plan.report["revert_reason"].as_str().filter(|s| !s.is_empty()) {
+            bail!("refused: the wallet's dry run of this call reverts ({reason}); nothing was proven or sent");
+        }
+        if plan.report["fee"]["covered"] == false {
+            bail!("refused: the public fee payer does not hold enough LEZ for the fee reserve; nothing was proven or sent");
+        }
         if plan.digest != expected {
             bail!("refused: what this call does has changed since it was approved (the chain moved, or the call isn't the one shown); nothing was proven or sent. Ask again.");
         }
@@ -642,16 +959,20 @@ impl Client {
         let call = self.checked_call(input)?;
         let catalog = self.call_catalog(&call.programs).await?;
         let programs: ProgramCatalog = catalog.into_iter().collect();
-        let wallet_mentions: Vec<AccountMention> = call.mentions.iter().map(|(_, mention, _)| mention.clone()).collect();
+        let wallet_mentions: Vec<AccountMention> = call.mentions.iter().map(|m| m.mention.clone()).collect();
+        let tx_fee_payer = match call.fee_payer {
+            FeePayerMode::Account(id) => Some(id),
+            FeePayerMode::Wallet | FeePayerMode::Signer(_) => None,
+        };
         let account = call.account;
         let own_pre = plan.own_pre.clone();
         println!("phase: prove");
         println!("acting privately; proving it on this computer ({}), so the chain never learns your account", crate::proving_words());
         let started = std::time::Instant::now();
-        self.wallet.set_fee_headroom_blocks(PRIVATE_CALL_FEE_HEADROOM_BLOCKS);
+        apply_fee_params(&mut self.wallet, call.fee_payer);
         let sent = self
             .wallet
-            .send_tx_with_pre_check(wallet_mentions, 0, call.message.clone(), &programs, None, AsyncDelivery::default(), call.fee_payer, move |states| {
+            .send_tx_with_pre_check(wallet_mentions, 0, call.message.clone(), &programs, None, AsyncDelivery::default(), tx_fee_payer, move |states| {
                 // The proof must start from the states the person's summary was made from.
                 // Its LEZ may grow by credits the wallet claims at the same time; nothing else may differ.
                 for state in states.iter().filter(|state| state.selector.account_id == account && state.selector.program_account_id != native_program()) {
@@ -666,7 +987,7 @@ impl Client {
                 Ok(())
             })
             .await;
-        restore_fee_headroom(&mut self.wallet);
+        restore_fee_params(&mut self.wallet, call.fee_payer);
         self.proved_ms = Some(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX));
         let (hash, _) = sent.map_err(|error| crate::refused_or(error, "the sequencer did not accept the transaction"))?;
         println!("phase: submit");
@@ -851,12 +1172,15 @@ mod tests {
         assert_eq!(token_supply(&[]), None, "empty state is no definition");
     }
 
-    /// Deep review A7: the dry run's output file is the person's alone while it exists.
+    /// Deep review A7: dry-run data never leaks to a shared temp file — LEZ v0.4.1 reads
+    /// `ExecutionFailureKind::DryRun` directly in memory instead of capturing stdout to `/tmp`.
     #[test]
     fn the_dry_run_capture_is_private() {
         let source = include_str!("private_call.rs");
-        let body = &source[source.find("async fn captured<T>").unwrap()..];
-        assert!(body[..body.find("let Ok(file) = file").unwrap()].contains(".mode(0o600)"));
+        let prod = &source[..source.find("mod tests {").unwrap()];
+        assert!(prod.contains("ExecutionFailureKind::DryRun"));
+        assert!(!prod.contains("names-dry-run-"));
+        assert!(!prod.contains("temp_dir()"));
     }
 
     /// What `Storage::restore` promises (LEZ 0.4 `wallet/src/storage/mod.rs`: the key trees are
@@ -1175,7 +1499,119 @@ mod tests {
         let rc3_reserve = |headroom: u128, balance: u128, at_head: u128| headroom.min(balance).max(at_head);
         let at_head = 5_723_160;
         assert_eq!(rc3_reserve(at_head, 0, at_head), rc3_reserve(at_head, 40_000_000, at_head));
-        // With the default 5 blocks they differ (the dry-run sample above: 9,300,135 at the ceiling).
+        // With the default 5 blocks they differ (the dry-run sample above: 9,300_135 at the ceiling).
         assert_ne!(rc3_reserve(9_300_135, 0, at_head), rc3_reserve(9_300_135, 40_000_000, at_head));
+        // Public signer variant pins only payer and headroom_blocks, leaving every other field default.
+        let signer = AccountId::new([7u8; 32]);
+        let signer_params = private_call_fee_params_for(Some(signer));
+        assert_eq!(signer_params.headroom_blocks, Some(0));
+        assert_eq!(signer_params.payer, Some(AccountIdWithPrivacy::Public(signer)));
+        assert_eq!(FeeParams { headroom_blocks: None, payer: None, ..signer_params }, FeeParams::default());
+    }
+
+    #[test]
+    fn checked_call_accepts_public_signer_and_authorizes_false_and_token_programs() {
+        let dir = std::env::temp_dir().join(format!("names-privcall-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = dir.join("wallet_config.json");
+        let storage = dir.join("storage.json");
+        std::fs::write(&cfg, serde_json::to_vec(&wallet::config::WalletConfig::default()).unwrap()).unwrap();
+        let rpc = crate::rpc::Rpc::new("http://127.0.0.1:1", None).unwrap();
+        let (mut w, _) = wallet::WalletCore::new_init_storage_with_client(cfg, storage, None, "", rpc).unwrap();
+        let (priv_id, _) = w.create_new_account_private(None);
+        let (pub_id, _) = w.create_new_account_public(None);
+        let (other_priv, _) = w.create_new_account_private(None);
+        let vest_prog = AccountId::new([0x11; 32]);
+        let tok_prog = AccountId::new([0x22; 32]);
+        let escrow_acct = AccountId::new([0x33; 32]);
+        let client = Client { wallet: w, program: vest_prog, proved_ms: None };
+
+        let input = CallInput {
+            account: format!("Private/{priv_id}"),
+            signer: Some(format!("Public/{pub_id}")),
+            programs: vec![vest_prog.to_string(), tok_prog.to_string()],
+            accounts: vec![
+                serde_json::json!({ "actor": "signer", "program": "native" }),
+                serde_json::json!({ "account": format!("Public/{escrow_acct}"), "program": tok_prog.to_string() }),
+                serde_json::json!({ "actor": "account", "program": "native", "openings": true, "authorizes": false }),
+                serde_json::json!({ "actor": "account", "program": tok_prog.to_string(), "openings": true, "authorizes": false }),
+            ],
+            message: "010203".to_owned(),
+            openings: vec!["aa".repeat(32)],
+            fee_payer: Some("signer".to_owned()),
+            expect_digest: None,
+            approved_at_most: None,
+            token_programs: vec![tok_prog.to_string()],
+        };
+        let call = client.checked_call(&input).expect("valid signer private call");
+        assert_eq!(call.account, priv_id);
+        assert_eq!(call.signer, Some(pub_id));
+        assert_eq!(call.fee_payer, FeePayerMode::Signer(pub_id));
+        assert_eq!(call.mentions[0].actor, Actor::new(pub_id, vest_prog));
+        assert!(!call.mentions[0].own && call.mentions[0].authorizes);
+        assert_eq!(call.mentions[1].actor, Actor::new(pub_id, native_program()));
+        assert!(!call.mentions[1].own && call.mentions[1].authorizes);
+        assert_eq!(call.mentions[2].actor, Actor::new(escrow_acct, tok_prog));
+        assert!(!call.mentions[2].own && !call.mentions[2].authorizes);
+        assert_eq!(call.mentions[3].actor, Actor::new(priv_id, native_program()));
+        assert!(call.mentions[3].own && !call.mentions[3].authorizes && call.mentions[3].with_openings);
+        assert_eq!(call.mentions[4].actor, Actor::new(priv_id, tok_prog));
+        assert!(call.mentions[4].own && !call.mentions[4].authorizes && call.mentions[4].with_openings);
+
+        // Refuses Private/ entry (second private account).
+        let bad_priv = CallInput {
+            accounts: vec![serde_json::json!({ "account": format!("Private/{other_priv}"), "program": "native" })],
+            ..CallInput {
+                account: input.account.clone(),
+                signer: input.signer.clone(),
+                programs: input.programs.clone(),
+                accounts: Vec::new(),
+                message: input.message.clone(),
+                openings: input.openings.clone(),
+                fee_payer: input.fee_payer.clone(),
+                expect_digest: None,
+                approved_at_most: None,
+                token_programs: Vec::new(),
+            }
+        };
+        assert!(client.checked_call(&bad_priv).is_err());
+
+        // Refuses fee_payer "signer" without signer.
+        let no_signer = CallInput {
+            account: input.account.clone(),
+            signer: None,
+            programs: vec![vest_prog.to_string()],
+            accounts: Vec::new(),
+            message: "01".to_owned(),
+            openings: Vec::new(),
+            fee_payer: Some("signer".to_owned()),
+            expect_digest: None,
+            approved_at_most: None,
+            token_programs: Vec::new(),
+        };
+        assert!(client.checked_call(&no_signer).is_err());
+
+        // Refuses {"actor": "signer"} without signer.
+        let bad_actor = CallInput {
+            accounts: vec![serde_json::json!({ "actor": "signer", "program": "native" })],
+            fee_payer: Some("account".to_owned()),
+            ..no_signer
+        };
+        assert!(client.checked_call(&bad_actor).is_err());
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn dry_run_helpers_accept_u128_and_option_shapes() {
+        let payer = AccountId::new([9u8; 32]);
+        assert_eq!(42u128.as_opt_u128(), Some(42));
+        assert_eq!(Some(42u128).as_opt_u128(), Some(42));
+        assert_eq!(None::<u128>.as_opt_u128(), None);
+        let fee = lee::FeeDeclaration::new(payer, 100_000, 0, 1_000_000);
+        assert_eq!(fee.payer_account(), Some(payer));
+        assert_eq!(Some(fee).payer_account(), Some(payer));
+        assert_eq!(None::<lee::FeeDeclaration>.payer_account(), None);
     }
 }

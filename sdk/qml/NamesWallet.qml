@@ -6,8 +6,9 @@
 //
 // and bind to wallet.status, .problem, .accounts, .features, .wallets, .current. The calls are
 // the SDK's (NamesWalletSDK.mjs documents each): listWallets, getWallet, chooseWallet,
-// forgetWallet, check, connect, disconnect, balances, proposeCall, proposeTransfer, propose,
-// watch, withdraw, resolve, reverse, show, call, has, open. Your app never names a wallet module.
+// forgetWallet, check, connect, disconnect, balances, proposeCall, proposePrivateCall,
+// proposeTransfer, propose, watch, withdraw, resolve, reverse, show, call, has, open. Your app
+// never names a wallet module.
 // Your metadata.json declares `"uses": [{ "intent": "basecamp.apps.launch" }]`, so the wallet
 // can be brought forward, and `{ "intent": "names.open" }` for `show`.
 
@@ -147,6 +148,7 @@ Item {
     function withdraw(request, done, failed, cancelMethod) { sdk().withdraw(request, done, failed, cancelMethod) }
     function propose(method, args, handlers, options) { sdk().propose(method, args, handlers, options) }
     function proposeCall(program, accountsJson, instructionHex, summary, handlers, options) { sdk().proposeCall(program, accountsJson, instructionHex, summary, handlers, options) }
+    function proposePrivateCall(account, call, summary, handlers, options) { sdk().proposePrivateCall(account, call, summary, handlers, options) }
     function proposeTransfer(asset, amount, destination, handlers, options) { sdk().proposeTransfer(asset, amount, destination, handlers, options) }
     function resolve(name, done) { sdk().resolve(name, done) }
     function reverse(account, done) { sdk().reverse(account, done) }

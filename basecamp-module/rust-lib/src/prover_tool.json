@@ -1,0 +1,15 @@
+{
+  "lez_version": "0.4.1",
+  "platforms": {
+    "macos-arm64": {
+      "url": "@PROVER_URL_macos-arm64@",
+      "sha256": "@PROVER_SHA256_macos-arm64@",
+      "approx_mb": 100
+    },
+    "linux-x86_64": {
+      "url": "@PROVER_URL_linux-x86_64@",
+      "sha256": "@PROVER_SHA256_linux-x86_64@",
+      "approx_mb": 100
+    }
+  }
+}

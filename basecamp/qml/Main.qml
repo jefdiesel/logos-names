@@ -159,9 +159,9 @@ Item {
     property bool configKnown: false   // the names module has answered once
     // The names module this app needs: the same release (metadata.json asks for it
     // at install, but an older module can still be the one Basecamp loaded).
-    readonly property string neededModule: "0.19.23"
+    readonly property string neededModule: "0.20.0"
     // This app's own version, as in basecamp/metadata.json (a module test keeps them equal).
-    readonly property string appVersion: "0.19.23"
+    readonly property string appVersion: "0.20.0"
     property string buildCommit: ""   // the module's build commit (get_config build_commit), "" for a dev build
     property var moduleFeatures: []    // get_config features: what this build of the names module can do
     property real machineMemory: 0     // get_config memory_bytes: this computer's memory (0: unknown)
@@ -5380,8 +5380,8 @@ Item {
         }, 60000)
     }
 
-    /// Installs the names program and its prover into the module's folder (on LEZ 0.4, the
-    /// tool shipped inside Names; the full download only in a build that allows it).
+    /// Installs the names program and its prover into the module's folder (on LEZ 0.4.1, downloads
+    /// the SHA-256-pinned proving tool into Names' own data folder).
     function installCli() {
         if (namesNet === "0.4" && !Logic.FULL_TOOL_DOWNLOAD) {
             installBundledTool(false)
@@ -5394,23 +5394,29 @@ Item {
             return
         installProblem = ""
         installWarning = ""
-        installJob = { id: "", started: Date.now(), line: "Starting…" }
+        installJob = { id: "", started: Date.now(), line: namesNet === "0.4" ? "Downloading the proving tool…" : "Starting…" }
         askLater("cli_install", [], function(value) {
             if (value.installed) {
                 installJob = null
                 installWarning = value.prover || namesNet === "0.4" ? "" : "The prover isn't installed, so private changes can't be made yet."
                 loadConfig()
+                loadCliStatus()
+                loadAppRequests()
                 return
             }
-            installJob = { id: value.job.id, started: value.job.started || Date.now(), line: "Starting…" }
+            installJob = { id: value.job.id, started: value.job.started || Date.now(), line: namesNet === "0.4" ? "Downloading the proving tool…" : "Starting…" }
+            loadAppRequests()
         }, function(message) {
             installJob = null
             installProblem = sentence(message)
         }, 60000)
     }
 
-    /// What an install is doing, from the last line of its log.
-    function installLine(log) {
+    /// What an install is doing, from the job's live progress or the last line of its log.
+    function installLine(log, progress) {
+        var proverLine = Logic.proverInstallLine(log, progress)
+        if (proverLine !== "")
+            return proverLine
         var last = lastLogLine(log)
         if (/^Downloading names/.test(last))
             return "Downloading names…"
@@ -5431,15 +5437,17 @@ Item {
             if (installJob !== job)
                 return
             if (value.state === "running") {
-                installJob = { id: job.id, started: job.started, line: installLine(value.log_tail) }
+                installJob = { id: job.id, started: job.started, line: installLine(value.log_tail, value.progress) }
                 return
             }
             installJob = null
             if (value.state === "done") {
                 installWarning = value.warning ? value.warning : ""
                 loadConfig()
+                loadCliStatus()
+                loadAppRequests()
             } else {
-                installProblem = Logic.jobProblem(value, "The install stopped")
+                installProblem = Logic.jobProblem(value, "The proving tool download stopped")
             }
         }, function() { job.asking = false })
     }
@@ -9879,6 +9887,8 @@ Item {
                 chunkProgressTimer.restart()
             } else if (approve)
                 say(root.appShown(request.app) + " can now see the accounts you chose.", false)
+            else if (Logic.privateCallNeedsProver(request))
+                say("You declined downloading the proving tool. Nothing was sent.", false)
             // Back to the app that asked, once a fresh read shows nothing else waiting.
             // (A read that failed, the module busy, is tried once more before staying here.)
             loadAppRequests(drawnHere ? undefined : function(fresh) {
@@ -9990,7 +10000,7 @@ Item {
         if (request.kind === "transfer")
             return root.appShown(request.app) + " asks you to send " + appSends(request)
         if (request.kind === "private_call")
-            return root.appShown(request.app) + " asks for a private transaction from " + accountShort(request.account)
+            return root.appShown(request.app) + (request.signer ? " asks for a private transaction into " : " asks for a private transaction from ") + accountShort(request.account)
         if (request.kind === "secret")
             return root.appShown(request.app) + " asks for secret values of its own"
         if (request.kind === "token_source")
@@ -10027,7 +10037,7 @@ Item {
     function readRequestNames(request) {
         if (request === null || request === undefined)
             return
-        var text = JSON.stringify([(request.choices || []).map(function(c) { return c.account }), request.account || "", request.destination_kind === "account" ? request.destination : "", request.effects || [], request.warnings || []])
+        var text = JSON.stringify([(request.choices || []).map(function(c) { return c.account }), request.account || "", request.signer || "", request.destination_kind === "account" ? request.destination : "", request.effects || [], request.warnings || []])
         readAccountNames(Logic.accountIdsIn(text))
     }
     function readAccountNames(ids) {
@@ -11086,14 +11096,55 @@ Item {
         // A private call: what the wallet's own simulation shows it does. The app's
         // words are shown apart and never decide anything.
         ColumnLayout {
+            id: privateCallBox
             visible: sheetBody.kind === "private_call"
             Layout.fillWidth: true
             spacing: 6
             readonly property var sheet: sheetBody.kind === "private_call" && sheetBody.request.sheet ? sheetBody.request.sheet : null
+            readonly property bool needsProver: Logic.privateCallNeedsProver(sheetBody.request)
+            readonly property bool proverBusy: root.installJob !== null || (sheetBody.kind === "private_call" && (sheetBody.request.check === "downloading_prover" || sheetBody.request.prover_installing === true))
             Fact { visible: root.zoneFact(sheetBody.request) !== ""; label: "Zone"; value: root.zoneFact(sheetBody.request) }
-            Fact { label: "From"; code: true; value: sheetBody.kind === "private_call" ? root.accountShort(sheetBody.request.account) : ""; full: sheetBody.kind === "private_call" ? sheetBody.request.account : "" }
+            Fact {
+                visible: sheetBody.kind === "private_call" && !!sheetBody.request.signer
+                label: "Signs and pays the fee"
+                code: true
+                value: sheetBody.kind === "private_call" && sheetBody.request.signer ? root.accountShown(sheetBody.request.signer) : ""
+                full: sheetBody.kind === "private_call" && sheetBody.request.signer ? sheetBody.request.signer : ""
+            }
+            Fact { label: Logic.privateCallAccountLabel(sheetBody.request); code: true; value: sheetBody.kind === "private_call" ? root.accountShort(sheetBody.request.account) : ""; full: sheetBody.kind === "private_call" ? sheetBody.request.account : "" }
+            ColumnLayout {
+                visible: privateCallBox.needsProver
+                Layout.fillWidth: true
+                spacing: 8
+                Hint {
+                    textFormat: Text.PlainText
+                    color: root.ink
+                    text: sheetBody.kind === "private_call" && sheetBody.request.prover_reason ? sheetBody.request.prover_reason : Logic.PROVER_DOWNLOAD_REASON
+                }
+                StatusLine {
+                    visible: privateCallBox.proverBusy
+                    kind: "working"
+                    text: root.installJob && root.installJob.line ? root.installJob.line
+                        : (sheetBody.kind === "private_call" && sheetBody.request.prover_progress ? sheetBody.request.prover_progress : "Downloading the proving tool…")
+                }
+                StatusLine {
+                    visible: root.installProblem !== ""
+                    kind: "problem"
+                    text: root.installProblem
+                }
+                RowLayout {
+                    spacing: 10
+                    Action {
+                        visible: Logic.FULL_TOOL_DOWNLOAD
+                        label: privateCallBox.proverBusy ? "Downloading…" : "Download proving tool (about 100 MB)"
+                        strong: true
+                        enabledNow: !privateCallBox.proverBusy && !root.appBusy
+                        onPressed: root.installFullTool()
+                    }
+                }
+            }
             StatusLine {
-                visible: sheetBody.kind === "private_call" && sheetBody.request.check !== "ready"
+                visible: sheetBody.kind === "private_call" && !privateCallBox.needsProver && sheetBody.request.check !== "ready"
                 kind: sheetBody.kind === "private_call" && sheetBody.request.check === "failed" ? "problem" : "working"
                 text: sheetBody.kind !== "private_call" ? ""
                     : sheetBody.request.check === "failed" ? "The wallet couldn't simulate it, so it can't be approved: " + (sheetBody.request.check_problem || "")
@@ -11307,7 +11358,7 @@ Item {
                 onPressed: root.answerAppRequest(true)
             }
             Action {
-                label: "Reject"
+                label: Logic.privateCallNeedsProver(sheetBody.request) ? "Decline" : "Reject"
                 enabledNow: !root.appBusy
                 onPressed: root.answerAppRequest(false)
             }
@@ -14540,7 +14591,7 @@ Item {
                             }
                             Link { text: "Manage accounts in Settings ›"; color: root.dim; font.pixelSize: root.px(15); onPressed: { root.go("settings"); root.loadAccounts() } }
                         }
-                        Hint { visible: root.walletTab === "assets" || root.walletTab === "accounts"; font.pixelSize: root.px(14); text: root.ethBridgeHere ? "Private balances on the bridge test network are not shown yet." : "Private names and private payments are off on LEZ 0.4.1." }
+                        Hint { visible: root.walletTab === "assets" || root.walletTab === "accounts"; font.pixelSize: root.px(14); text: root.ethBridgeHere ? "Private balances on the bridge test network are not shown yet." : "Private names and private payments are off on LEZ 0.4.1 (apps' private claims excepted)." }
                         Hint { visible: root.walletTab === "assets"; font.pixelSize: root.px(14); text: root.moveCan && root.ethBridgeHere ? "Move beside a wrapped token sends it to another account here. Send pays LEZ from your public account to a name, an account ID (Public/…), or an initial key." : "Send pays LEZ from your public account to a name, an account ID (Public/…), or an initial key, in the open." }
                     }
                     // What runs on LEZ 0.3 only, unavailable while LEZ 0.4 is shown.
@@ -14873,7 +14924,7 @@ Item {
                     Hint {
                         visible: root.sendKind !== "chain" && root.namesNet === "0.4"
                         color: root.ink
-                        text: "On LEZ 0.4.1 payments go from your public account to a public account, an initial key (for an account never paid before), or a name's public account. Private payments are off."
+                        text: "On LEZ 0.4.1 payments go from your public account to a public account, an initial key (for an account never paid before), or a name's public account. Private payments are off (apps' private claims excepted)."
                     }
 
                     Part { text: "From" }

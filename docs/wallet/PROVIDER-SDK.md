@@ -445,54 +445,102 @@ ChunkTech CID like any other CID, so a published folder is a full site at `lns:/
 ### Private calls
 
 `propose_private_call(account, call_json, summary)` asks the wallet to build, prove and send a
-privacy-preserving transaction from `account` (`Private/<id>`, one you were given). It can reach
-several programs in one transaction, which `propose_call` can't. `call_json`:
+privacy-preserving transaction for `account` (`Private/<id>`, one you were given). It can reach
+several programs in one transaction (both native LEZ and token claims), which `propose_call` can't.
+On LEZ 0.4.1, a call may also name a granted public `signer` (`Public/<id>`) that signs the root
+message and pays the fee while `account` receives privately (check `get_config().features` for `"private_call_signer"` first). `call_json`:
 
 ```json
 {
   "programs": ["<root program>", "<other program>", "…"],     // 1-4, the root's first
+  "signer": "Public/<base58>",                                // optional, LEZ 0.4.1: granted public signer & fee payer
   "accounts": [                                               // up to 16 actors besides the root
-    { "actor": "account", "program": "<id or native>", "openings": true },  // the account's own actor
-    { "account": "<base58>", "program": "<id or native>" },               // a public account, never signed
+    { "actor": "account", "program": "<id or native>", "openings": true, "authorizes": false }, // the private account's actor
+    { "actor": "signer", "program": "<id or native>" },       // the public signer's actor (only when `signer` is set)
+    { "account": "<base58>", "program": "<id or native>" },   // a public account, never signed (under any listed program)
     { "seed": "<64 hex>", "of": "<program>", "program": "<id or native>" } // a PDA of `of`
   ],
   "message": "<hex>",                       // the root message, at most 16,384 bytes
   "openings": ["<64 hex>"],                 // one-time recipients of the account, 0-4
-  "fee_payer": "account",                   // "account" (it pays its own fee) or "wallet" (any private account)
+  "fee_payer": "account",                   // "account", "wallet", or "signer" (only when `signer` is set)
   "declared": {                             // what you say the call moves
-    "debits":  [{ "asset": "LEZ | <token definition>", "amount": "…" }],
-    "credits": [{ "asset": "LEZ | <token definition>", "amount": "…" }],
+    "debits":        [{ "asset": "LEZ | <token definition> | token:<64 hex>", "amount": "…" }],
+    "credits":       [{ "asset": "LEZ | <token definition> | token:<64 hex>", "amount": "…" }],
+    "signer_debits": [{ "asset": "LEZ | <token definition> | token:<64 hex>", "amount": "…" }],
     "max_fee": "…"
   },
   "reveal_account": false                   // true only if the call publishes the account's ID on purpose
 }
 ```
 
-- The root actor is the account's own actor of `programs[0]`; you don't list it. `program`
-  defaults to the root program. `"native"` is the LEZ balance.
-- The person's account is the only private account a call reaches; the wallet signs nothing
-  public in it. A one-time address `account.blinded(opening)` that you declare is received
-  inside the proof, so a credit to it lands in the account and the address is never linked to it.
+- **Root actor and public signer:** without `signer`, the root actor is `account`'s own actor of
+  `programs[0]` (you don't list it). With `signer` (LEZ 0.4.1 only; both `account` and `signer` must
+  be granted to your app), the root actor is `signer`'s actor of `programs[0]` and `signer` signs
+  the transaction. Set `"authorizes": false` on `{ "actor": "account", ... }` when the private
+  account only receives (e.g., a private claim) and does not need to authorize the call. `program`
+  defaults to `programs[0]`. `"native"` is the LEZ balance. Never list `signer`'s raw account ID in
+  `accounts` — use `{ "actor": "signer", "program": ... }`.
+- **Single private account:** `account` is the only private account a call reaches; the wallet
+  signs nothing public unless you explicitly pass a granted `signer`. A one-time address
+  `account.blinded(opening)` that you declare is received inside the proof, so a credit to it lands
+  in `account` and the address is never linked to it.
+- **Native and token private claims:** `programs` accepts up to 4 programs (for example a vesting
+  or claim program plus a token program), `accounts` accepts public non-signer accounts under any
+  listed program, and `declared.credits` / `debits` / `signer_debits` accept `"LEZ"`, a base58
+  token definition ID, or `"token:<64-hex definition>"`.
+- **On-demand proving tool (LEZ 0.4.1):** `propose_private_call` never blocks waiting for a
+  download. If the installed LEZ 0.4.1 tool was shipped without the local prover, the request
+  starts immediately in `state: "pending"` with `check: "needs_prover"`. The Names approval sheet
+  explains in one line why a one-time ~100 MB proving tool is needed and offers to download it into
+  Names' own data folder (`~/.config/logos-names/bin/names-lez04`, SHA-256 verified before use,
+  never into Basecamp's plugin folder). While downloading, `check` is `"downloading_prover"`; once
+  verified, the simulation starts automatically (`running` → `ready`). If the person declines, the
+  request ends `rejected` with `"You declined downloading the proving tool. Nothing was sent."`
 - **Nothing you write decides what the person sees.** The names CLI simulates the call twice
   when you ask: the wallet's own dry run of the exact transaction, and a replay of it with LEE's
   executor that shows what each account ends with. `check` is `running` meanwhile (seconds to a
-  minute), then `ready` or `failed`. The sheet shows what the simulation found: what the account
-  receives and pays, per asset; the fee (about, and at most); every public account's change; the
-  programs with their Program Registry status and whether your app used them before; what
-  becomes public and that the account's ID doesn't; proving time and memory; then your summary,
-  marked as your words.
+  minute), then `ready` or `failed`. The sheet shows what the simulation found: what `account`
+  receives and pays, per asset; who signs and pays the fee (for a `signer` call, `account` is
+  labelled "Receives into" and `signer` is labelled "Signs and pays the fee"); the fee (about, at
+  most, and payer balance); every public account's change; the programs with their Program Registry
+  status and whether your app used them before; what becomes public and that `account`'s ID doesn't;
+  proving time and memory; then your summary, marked as your words.
+- **Public-signer fee quote in `request_status`:** once `check` is `"ready"` for a call with
+  `signer`, `request_status` includes a `quote` object built strictly from the public signer's
+  figures (never private rows, private IDs, or private balances):
+
+  ```json
+  {
+    "fee_about":     "<digits | null>",
+    "fee_at_most":   "<digits | null>",
+    "reserve":       "<digits | null>",
+    "payer":         "Public/<base58>",
+    "payer_balance": "<digits | null>",
+    "covered":       true,
+    "short_by":      "0",
+    "reverts":       false,
+    "refused":       false,
+    "refusal":       null
+  }
+  ```
+
+  `refusal` is `null` when approvable, or one of `"reverts"`, `"fee_short"`, `"over_max_fee"`,
+  `"signer_debit"`, or `"other"`. Your app can show the exact public fee or top-up shortfall before
+  the person approves.
 - **Refused, whatever the person clicks:** a debit of LEZ or of a token beyond what you
-  declared; a change to data the account already keeps for a program the wallet can't value; a
-  fee that can exceed your `max_fee`, or paid from another account when you said `account`; the
-  account's ID in public state or events unless you set `reveal_account`; anything the
-  simulation can't run or read.
+  declared (from `account`, or from `signer` beyond `declared.signer_debits` and the fee); a change
+  to data the account already keeps for a program the wallet can't value; a fee that can exceed
+  your `max_fee`, or a payer that cannot cover the fee reserve (`covered: false`), or a call whose
+  dry run reverts; a fee paid from another account when you said `account` or `signer`; the private
+  account's ID in public state or events unless you set `reveal_account`; anything the simulation
+  can't run or read.
 - **Approving** starts a wallet job that simulates again and stops unless the effects are those
-  the person approved, then proves on the person's computer (about 11 minutes and 9.5 GB for a
-  bridge claim on an Apple M4 16 GB, 4 threads), sends and waits for the block. `state` is
-  `running` with `phase`; `done` gives `tx`. You may `cancel_request` it until `phase` is
-  `submit` (a cancel late in proving may come after it was sent: the request says so); the
-  module can also pause and resume it (`private_call_control`, Names app only; no buttons in
-  the app yet).
+  the person approved, then proves on the person's computer with `RISC0_PROVER=local` and
+  `RAYON_NUM_THREADS` capped at half the machine's CPU cores (minimum 1) so Basecamp stays
+  responsive, sends and waits for the block. `state` is `running` with `phase`; `done` gives `tx`.
+  You may `cancel_request` it until `phase` is `submit` (a cancel late in proving may come after it
+  was sent: the request says so); the module can also pause and resume it (`private_call_control`,
+  Names app only; no buttons in the app yet).
 - One wallet job runs at a time: a call approved while another job runs stays pending, and the
   person is told why.
 
@@ -587,6 +635,44 @@ The person sees the sheet in [BRIDGE-SDK.md](BRIDGE-SDK.md) §2: 100 dUSDC and 2
 `V`, nothing leaving it but the fee, the float's and the supply's public changes, the one-time
 address, and that `V`'s ID appears in nothing public. `scripts/bridge-claim-call.py` builds this
 call from a demo run's frozen material.
+
+### Worked example: a private Vest claim on LEZ 0.4.1 (public signer)
+
+On LEZ 0.4.1, Vest claims a vested schedule into a granted private account `V` while a granted
+public account `S` signs the claim and pays the network fee. This works for both native LEZ
+schedules and token schedules (listing the token program alongside the vesting program):
+
+```qml
+// Native LEZ private claim (for a token claim, add tokenProgram to `programs`, the vault holding
+// under `tokenProgram`, and `{ asset: "token:" + tokenDefHex, amount: claimAmount }` in `credits`):
+var call = {
+    programs: [vestProgram],
+    signer: S,                                        // "Public/<base58>", granted to Vest
+    accounts: [
+        { seed: scheduleSeed, of: vestProgram, program: vestProgram },
+        { seed: vaultSeed,    of: vestProgram, program: "native" },
+        { actor: "account",   program: "native", openings: false, authorizes: false }
+    ],
+    message: claimMessageHex,
+    fee_payer: "signer",
+    declared: {
+        credits: [{ asset: "LEZ", amount: claimAmount }],
+        max_fee: "10000000"
+    }
+}
+wallet.proposePrivateCall(V, call, "Claim vested LEZ privately", {
+    update: function(req) {
+        if (req.check === "needs_prover" || req.check === "downloading_prover")
+            status = SDK.requestLine(req, "the claim")
+        else if (req.quote)
+            quote = req.quote                         // fee_about, fee_at_most, payer_balance, covered, short_by
+    },
+    done: function(req) {
+        status = req.state === "done" ? "Claimed · tx " + req.tx : SDK.requestLine(req, "the claim")
+    },
+    failed: function(r) { status = r.error }
+})
+```
 
 ### Calls someone else pays for
 
@@ -859,6 +945,7 @@ unclear?, uncertain?, none?}`, `error` in plain words.
 | `connect(reason, {accountHint, open}, {waiting, done, failed})` | `request_access` (`request_access_with` when you give a hint and the wallet has it), brings the wallet forward, waits, then `check`s again. `done(request)`: `state` is `approved` when the person gave access. |
 | `balances(done(list), failed)` | `account_balances`: `[{account, account_kind, balance, updating, error}]`. `SDK.withBalances(accounts, list)` joins them. |
 | `proposeCall(program, accountsJson, instructionHex, summary, handlers, {open})` | `propose_call`, then waits. `sent(request, watch)` once it is in the wallet; `done(request)` at the end (`state` `done` with `tx`, or `rejected`, `expired`, `cancelled`, `failed`). |
+| `proposePrivateCall(account, call, summary, handlers, {open})` | `propose_private_call`, then waits. `account` is a granted `Private/<id>`; `call` is the call object or JSON string (including optional LEZ 0.4.1 `signer`). `update(request)` receives `check` (`needs_prover`, `downloading_prover`, `running`, `ready`, `failed`) and `quote` once simulated. |
 | `proposeTransfer(asset, amount, destination, handlers, {open})` | `propose_transfer` the same way. |
 | `propose(method, args, handlers, {open, status, cancel})` | any other `propose_*` that answers a request (`propose_inscription`, `propose_private_call`, `declare_programs`, `propose_relayed_call`, `propose_token_source`). NFT requests are read and withdrawn by their own methods: pass `{status: "nft_request_status", cancel: "cancel_nft_request"}`. |
 | `watch(request, handlers, {status, cancel})` | waits on a request you already have; returns `{stop(), withdraw()}`. |
@@ -900,7 +987,7 @@ Any wallet built to these rules works with every app that uses the SDK, unchange
    choosing. Names' own: `basecamp-module/metadata.json`.
 2. **Say which version, and which app answers.** `get_config()` answers, in the usual
    envelope, at least `{"features": [...], "zone": {"id", "channel", "home"}, "wallet_sdk":
-   {"name": "names-wallet", "version": "1.0", "app": "<your ui_qml app>"}}`. `app` is the app the
+   {"name": "names-wallet", "version": "1.1", "app": "<your ui_qml app>"}}`. `app` is the app the
    SDK brings forward (`basecamp.apps.launch`) for the person to answer. The SDK uses a wallet
    whose major version is its own (`speaks`).
 3. **Answer the calls** with the names, arguments (all text) and reply shapes on this page:
@@ -1206,9 +1293,12 @@ reads or another HTTP service, give the app a small C++ backend (a universal
 
 ## Compatibility
 
-`propose_private_call`, `app_secret`, token sources and the private-call controls need the
-`names` module and names CLI from the `bridge-sdk` branch (module 0.15.3 today; it would ship
-as the next minor, so ask for `"version": ">=0.16.0"` once it is out; the version bump is left
-to the release). Against an older module these
-methods don't exist: check with a call and fall back to telling the person to update the Names
-app.
+- **Base private calls, `app_secret`, token sources, and private-call controls** need `names`
+  `>=0.16.0`. Against an older module these methods don't exist: check with a call and fall back to
+  telling the person to update the Names app.
+- **Public-signer private claims on LEZ 0.4.1** (`signer`, `authorizes: false`,
+  `fee_payer: "signer"`, `declared.signer_debits`, `token:<64 hex>` assets, `quote` in
+  `request_status`, on-demand SHA-256-verified proving tool download, and `proposePrivateCall` in
+  `NamesWalletSDK.mjs`) ship in **Names `0.20.0`** (`wallet_sdk.version = "1.1"`, SDK `1.1.0`).
+  Check `get_config().features` for `"private_call_signer"` before proposing a public-signer
+  private call; wallets speaking SDK `1.0` remain compatible with SDK `1.1.0` for all `1.0` calls.

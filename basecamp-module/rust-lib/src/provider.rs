@@ -797,10 +797,18 @@ pub fn app_view(request: &Value) -> Value {
             }
         }
         // The app sees how its call stands, never the simulation (it may show the person's
-        // balances): `check` is running, ready, refused or failed; `phase` while it runs.
+        // balances): `check` is running, needs_prover, downloading_prover, ready, refused or failed;
+        // `phase` while it runs. For a public-signer call, once `check == "ready"`, `quote` exposes
+        // only the public signer's fee figures and refusal code (never private rows or balances).
         Some(PRIVATE_CALL) => {
             for key in ["programs", "check", "phase", "message_len"] {
                 view[key] = request[key].clone();
+            }
+            if request["signer"].is_string() {
+                view["signer"] = request["signer"].clone();
+                if request["check"] == "ready" && request["report"].is_object() {
+                    view["quote"] = crate::provider_private::app_quote(request);
+                }
             }
             zone_view(&mut view, request);
         }

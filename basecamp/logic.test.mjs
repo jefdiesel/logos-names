@@ -913,7 +913,7 @@ import { inscribeTitle, inscribeChoice, inscribeFirstChoice, inscribeFee, inscri
   check("unchecked change", uncheckedLine(bare, ["change"]), "This computer can't check the call first. If the network refuses it, the fee (at most 1.77M) is still paid.");
   check("a tool that checks", uncheckedLine({ bare: false }, ["change"]), "");
   check("no tool status", uncheckedLine(null, ["change"]), "");
-  check("download off for people", FULL_TOOL_DOWNLOAD, false);
+  check("download on for LEZ 0.4.1 proving tool", FULL_TOOL_DOWNLOAD, true);
   check("tool file", BUNDLED_TOOL.file, "names-lez04");
 }
 
@@ -2608,10 +2608,10 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes('selectedFile: currentFolder + "/names-wallet-recovery-phrase.txt"'),
   ], [true, true, true, true, false]);
 
-  // Version 0.19.23 in Main.qml and metadata.json.
-  check("Main.qml version 0.19.23", [
-    qml.includes('readonly property string neededModule: "0.19.23"'),
-    qml.includes('readonly property string appVersion: "0.19.23"'),
+  // Version 0.20.0 in Main.qml and metadata.json.
+  check("Main.qml version 0.20.0", [
+    qml.includes('readonly property string neededModule: "0.20.0"'),
+    qml.includes('readonly property string appVersion: "0.20.0"'),
   ], [true, true]);
 }
 
@@ -2653,7 +2653,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   const logicSrc = readFileSync(new URL("./qml/logic.mjs", import.meta.url), "utf8");
   const meta = JSON.parse(readFileSync(new URL("./metadata.json", import.meta.url), "utf8"));
-  check("metadata.json version 0.19.23", [meta.version, meta.dependencies[0].version], ["0.19.23", ">=0.19.23"]);
+  check("metadata.json version 0.20.0", [meta.version, meta.dependencies[0].version], ["0.20.0", ">=0.20.0"]);
   check("Main.qml stops calling it payment address (lezpay:...)", [
     qml.includes("payment address (lezpay:"),
     qml.includes("Your payment address"),
@@ -2749,8 +2749,8 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes("Logic.chunkProgressLine("),
     qml.includes("Logic.chunkSheetPiecesNote("),
     qml.includes("chunkProgressTimer"),
-    qml.includes('readonly property string neededModule: "0.19.23"'),
-    qml.includes('readonly property string appVersion: "0.19.23"'),
+    qml.includes('readonly property string neededModule: "0.20.0"'),
+    qml.includes('readonly property string appVersion: "0.20.0"'),
     !qml.includes("!value.cli && cliPath === \"\" && !toolAutoTried"),
   ], [true, true, true, true, true, true, true, true, true, true, true]);
 }
@@ -2850,7 +2850,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     modMeta.version,
     Array.isArray(modMeta.dependencies) && modMeta.dependencies.length === 0,
     (appMeta.dependencies || []).some(d => d.name === "delivery_module"),
-  ], ["0.19.23", true, true]);
+  ], ["0.20.0", true, true]);
 
   check("Main.qml removes chat_module completely", [
     qml.includes("chat_module"),
@@ -3141,6 +3141,135 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     L.setupKind("install"),
     L.setupKind("update"),
   ], ["", "", "", ""]);
+}
+
+// 0.20.0: private claims on LEZ 0.4.1 (public signer + on-demand proving tool download).
+{
+  const L = await import("./qml/logic.mjs");
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+
+  check("FULL_TOOL_DOWNLOAD enabled for LEZ 0.4.1 proving tool", L.FULL_TOOL_DOWNLOAD, true);
+  check("PROVER_DOWNLOAD_REASON is plain one-line text", [
+    L.PROVER_DOWNLOAD_REASON.includes("Private claims are proven on this computer"),
+    L.PROVER_DOWNLOAD_REASON.includes("100 MB"),
+  ], [true, true]);
+
+  check("privateCallAccountLabel switches to Receives into when signer is set", [
+    L.privateCallAccountLabel({ kind: "private_call", account: "Private/A" }),
+    L.privateCallAccountLabel({ kind: "private_call", account: "Private/A", signer: "Public/S" }),
+    L.privateCallAccountLabel(null),
+  ], ["From", "Receives into", "From"]);
+
+  check("privateCallNeedsProver detects needs_prover and downloading_prover only", [
+    L.privateCallNeedsProver({ kind: "private_call", check: "needs_prover" }),
+    L.privateCallNeedsProver({ kind: "private_call", check: "downloading_prover" }),
+    L.privateCallNeedsProver({ kind: "private_call", check: "checking" }),
+    L.privateCallNeedsProver({ kind: "private_call", check: "ready" }),
+    L.privateCallNeedsProver({ kind: "call", check: "needs_prover" }),
+  ], [true, true, false, false, false]);
+
+  check("proverInstallLine prefers live progress then log tail", [
+    L.proverInstallLine("", "Downloading the proving tool: 34 of 101 MB"),
+    L.proverInstallLine("old\nDownloading the proving tool: 12 of 101 MB\n", ""),
+    L.proverInstallLine("Verifying the proving tool…\n", ""),
+    L.proverInstallLine("other line", ""),
+  ], [
+    "Downloading the proving tool: 34 of 101 MB",
+    "Downloading the proving tool: 12 of 101 MB",
+    "Verifying the proving tool…",
+    "",
+  ]);
+
+  const baseReq = {
+    kind: "private_call",
+    account: "Private/A",
+    signer: "Public/S",
+    choices: [{ account: "Private/A" }],
+  };
+  check("canApprove blocks needs_prover and downloading_prover", [
+    L.canApprove({ request: Object.assign({}, baseReq, { check: "needs_prover" }), busy: false, chosen: ["Private/A"] }),
+    L.canApprove({ request: Object.assign({}, baseReq, { check: "downloading_prover" }), busy: false, chosen: ["Private/A"] }),
+    L.canApprove({ request: Object.assign({}, baseReq, { check: "ready", sheet: { refused: false } }), busy: false, chosen: ["Private/A"] }),
+  ], [false, false, true]);
+
+  check("approveWhy explains prover download states plainly", [
+    L.approveWhy({ request: Object.assign({}, baseReq, { check: "needs_prover" }), busy: false, chosen: ["Private/A"] }),
+    L.approveWhy({ request: Object.assign({}, baseReq, { check: "downloading_prover" }), busy: false, chosen: ["Private/A"] }),
+  ], [
+    "Download the proving tool above first, or press Decline.",
+    "Waiting for the proving tool download to finish.",
+  ]);
+
+  check("Main.qml private_call sheet supports public signer and proving tool download", [
+    qml.includes('label: "Signs and pays the fee"'),
+    qml.includes("Logic.privateCallAccountLabel(sheetBody.request)"),
+    qml.includes("Logic.privateCallNeedsProver(sheetBody.request)"),
+    qml.includes("Logic.proverInstallLine("),
+    qml.includes('"Download proving tool (about 100 MB)"'),
+    qml.includes('Logic.privateCallNeedsProver(sheetBody.request) ? "Decline" : "Reject"'),
+  ], [true, true, true, true, true, true]);
+
+  // SDK 1.1.0 wrapper checks (NamesWalletSDK.mjs + NamesWallet.qml).
+  const SDK = await import("../sdk/qml/NamesWalletSDK.mjs");
+  const sdkQml = readFileSync(new URL("../sdk/qml/NamesWallet.qml", import.meta.url), "utf8");
+  check("NamesWalletSDK 1.1.0 version & compatibility", [
+    SDK.VERSION,
+    SDK.SDK_VERSION,
+    SDK.speaks("1.1"),
+    SDK.speaks("1.0"),
+    SDK.speaks("2.0"),
+    sdkQml.includes("function proposePrivateCall(account, call, summary, handlers, options)"),
+  ], ["1.1.0", "1.1", true, true, false, true]);
+
+  check("NamesWalletSDK requestLine handles prover download and private proving states", [
+    SDK.requestLine({ state: "pending", check: "needs_prover" }, "the claim"),
+    SDK.requestLine({ state: "pending", check: "downloading_prover" }, "the claim"),
+    SDK.requestLine({ state: "running", kind: "private_call" }, "the claim"),
+    SDK.requestLine({ state: "rejected", error: "You declined downloading the proving tool. Nothing was sent." }, "the claim"),
+  ], [
+    "Waiting for you to download the proving tool in Names Wallet.",
+    "Names Wallet is downloading the proving tool…",
+    "Names Wallet is proving and sending the claim…",
+    "You declined downloading the proving tool. Nothing was sent.",
+  ]);
+
+  let sentCall = null;
+  let updates = [];
+  let finished = null;
+  let pollCount = 0;
+  const fakeWallet = SDK.create({
+    call: function(_module, method, args, cb) {
+      if (method === "propose_private_call") {
+        sentCall = { method, args };
+        cb(JSON.stringify({ success: true, value: { request: "req-1", state: "pending", check: "needs_prover" } }));
+        return true;
+      }
+      if (method === "request_status") {
+        pollCount++;
+        if (pollCount === 1) {
+          cb(JSON.stringify({ success: true, value: { request: "req-1", state: "pending", check: "ready", quote: { fee_about: "100", covered: true } } }));
+        } else {
+          cb(JSON.stringify({ success: true, value: { request: "req-1", state: "done", tx: "txhash1" } }));
+        }
+        return true;
+      }
+      return false;
+    },
+    later: function(f) { f(); },
+  });
+  fakeWallet.proposePrivateCall("Private/AAA", { programs: ["P"], signer: "Public/SSS", accounts: [], instruction_hex: "aa" }, "Claim", {
+    update: function(r) { updates.push(r); },
+    done: function(r) { finished = r; },
+  }, { open: false });
+  check("NamesWalletSDK proposePrivateCall sends JSON and streams quote updates", [
+    sentCall.method,
+    sentCall.args[0],
+    JSON.parse(sentCall.args[1]).signer,
+    sentCall.args[2],
+    updates.length,
+    updates[0].quote.covered,
+    finished.tx,
+  ], ["propose_private_call", "Private/AAA", "Public/SSS", "Claim", 1, true, "txhash1"]);
 }
 
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");

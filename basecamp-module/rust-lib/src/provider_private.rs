@@ -79,9 +79,19 @@ fn amount(text: &str) -> Result<u128, String> {
     }
 }
 
-/// `LEZ` or a token definition's ID, as an asset key: `LEZ` or `<definition b58>`.
+/// `LEZ` or a token definition's ID (`token:<64 hex>`, `token:<b58>`, or `<b58>`),
+/// as an asset key: `LEZ` or `<definition b58>`.
 fn asset_key(text: &str) -> Result<String, String> {
-    match provider::asset(text)? {
+    let trimmed = text.trim();
+    if let Some(rest) = trimmed.strip_prefix("token:") {
+        let rest = rest.trim();
+        if let Ok(id) = hex32(rest, "a token definition") {
+            return Ok(registry::account_text(&id));
+        }
+        let id = registry::parse_account(rest.strip_prefix("Public/").unwrap_or(rest))?;
+        return Ok(registry::account_text(&id));
+    }
+    match provider::asset(trimmed)? {
         provider::Asset::Native => Ok(provider::ASSET.to_owned()),
         provider::Asset::Token(id) => Ok(registry::account_text(&id)),
     }
@@ -100,12 +110,13 @@ pub fn grouped(value: u128) -> String {
     out
 }
 
-/// The asks of `declared`: `{debits: [{asset, amount}], credits: [...], max_fee}`, as a map
-/// asset → amount per direction, and the fee cap.
+/// The asks of `declared`: `{debits: [{asset, amount}], credits: [...], signer_debits: [...], max_fee}`,
+/// as a map asset → amount per direction, and the fee cap.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Declared {
     pub debits: Vec<(String, u128)>,
     pub credits: Vec<(String, u128)>,
+    pub signer_debits: Vec<(String, u128)>,
     pub max_fee: Option<u128>,
 }
 
@@ -131,27 +142,41 @@ impl Declared {
             Value::Null => None,
             other => Some(amount(other.as_str().ok_or("max_fee is decimal text")?)?),
         };
-        Ok(Self { debits: list("debits")?, credits: list("credits")?, max_fee })
+        Ok(Self {
+            debits: list("debits")?,
+            credits: list("credits")?,
+            signer_debits: list("signer_debits")?,
+            max_fee,
+        })
     }
 
     fn json(&self) -> Value {
         let list = |entries: &[(String, u128)]| Value::from(entries.iter().map(|(asset, amount)| json!({ "asset": asset, "amount": amount.to_string() })).collect::<Vec<_>>());
-        json!({ "debits": list(&self.debits), "credits": list(&self.credits), "max_fee": self.max_fee.map(|fee| fee.to_string()) })
+        let mut out = json!({ "debits": list(&self.debits), "credits": list(&self.credits), "max_fee": self.max_fee.map(|fee| fee.to_string()) });
+        if !self.signer_debits.is_empty() {
+            out["signer_debits"] = list(&self.signer_debits);
+        }
+        out
     }
 
     pub fn debit_of(&self, asset: &str) -> u128 {
         self.debits.iter().find(|(key, _)| key == asset).map_or(0, |(_, amount)| *amount)
     }
+
+    pub fn signer_debit_of(&self, asset: &str) -> u128 {
+        self.signer_debits.iter().find(|(key, _)| key == asset).map_or(0, |(_, amount)| *amount)
+    }
 }
 
 /// One actor a private call reaches, as the app wrote it, checked: the person's own account
-/// (`{"actor": "account", "program"}`), a public account (`{"account", "program"}`) or a PDA
-/// (`{"seed", "of", "program"}`). Programs default to the call's root program. Only the
-/// person's own account is private; the wallet signs nothing public in a private call.
-fn mention(entry: &Value, programs: &[AccountId]) -> Result<Value, String> {
-    let fields = entry.as_object().ok_or("each account is an object: {\"actor\": \"account\", \"program\"}, {\"account\", \"program\"} or {\"seed\", \"of\", \"program\"}")?;
+/// (`{"actor": "account", "program", "openings"?, "authorizes"?}`), the public signer
+/// (`{"actor": "signer", "program"}`, only when `signer` is set), a public account
+/// (`{"account", "program"}`), or a PDA (`{"seed", "of", "program"}`). Programs default to
+/// the call's root program. Only the person's own account is private.
+fn mention(entry: &Value, programs: &[AccountId], signer_id: Option<&AccountId>) -> Result<Value, String> {
+    let fields = entry.as_object().ok_or("each account is an object: {\"actor\": \"account\", \"program\"}, {\"actor\": \"signer\", \"program\"}, {\"account\", \"program\"} or {\"seed\", \"of\", \"program\"}")?;
     for key in fields.keys() {
-        if !matches!(key.as_str(), "actor" | "account" | "seed" | "of" | "program" | "openings") {
+        if !matches!(key.as_str(), "actor" | "account" | "seed" | "of" | "program" | "openings" | "authorizes") {
             return Err(format!("an account entry has no field {}", clean_text(key, 20)));
         }
     }
@@ -167,14 +192,42 @@ fn mention(entry: &Value, programs: &[AccountId]) -> Result<Value, String> {
         None => programs[0],
     };
     let program_text = if program == registry::NATIVE_TOKEN { "native".to_owned() } else { registry::account_text(&program) };
-    if fields.get("actor").and_then(Value::as_str) == Some("account") {
-        if fields.contains_key("account") || fields.contains_key("seed") {
-            return Err("the person's own account is written {\"actor\": \"account\", \"program\"} only".to_owned());
+    if let Some(actor) = fields.get("actor").and_then(Value::as_str) {
+        match actor {
+            "account" => {
+                if fields.contains_key("account") || fields.contains_key("seed") {
+                    return Err("the person's own account is written {\"actor\": \"account\", \"program\"} only".to_owned());
+                }
+                let authorizes = match fields.get("authorizes") {
+                    None | Some(Value::Null) => true,
+                    Some(Value::Bool(flag)) => *flag,
+                    Some(_) => return Err("authorizes must be true or false".to_owned()),
+                };
+                let mut out = json!({ "actor": "account", "program": program_text, "openings": fields.get("openings").and_then(Value::as_bool).unwrap_or(false) });
+                if !authorizes {
+                    out["authorizes"] = json!(false);
+                }
+                return Ok(out);
+            }
+            "signer" => {
+                if signer_id.is_none() {
+                    return Err("{\"actor\": \"signer\"} is only allowed when \"signer\" is set".to_owned());
+                }
+                if fields.contains_key("account") || fields.contains_key("seed") || fields.contains_key("openings") || fields.contains_key("authorizes") {
+                    return Err("the public signer is written {\"actor\": \"signer\", \"program\"} only".to_owned());
+                }
+                return Ok(json!({ "actor": "signer", "program": program_text }));
+            }
+            other => {
+                return Err(format!("actor is \"account\" or \"signer\", not {}", clean_text(other, 20)));
+            }
         }
-        return Ok(json!({ "actor": "account", "program": program_text, "openings": fields.get("openings").and_then(Value::as_bool).unwrap_or(false) }));
     }
     if fields.contains_key("openings") {
         return Err("openings belong to the person's own account only".to_owned());
+    }
+    if fields.contains_key("authorizes") {
+        return Err("authorizes belongs to {\"actor\": \"account\"} only".to_owned());
     }
     match (fields.get("account").and_then(Value::as_str), fields.get("seed").and_then(Value::as_str)) {
         (Some(account), None) => {
@@ -182,6 +235,9 @@ fn mention(entry: &Value, programs: &[AccountId]) -> Result<Value, String> {
                 return Err("a private call reaches one private account: the person's own, written {\"actor\": \"account\"}".to_owned());
             }
             let id = registry::parse_account(account.trim().strip_prefix("Public/").unwrap_or(account.trim()))?;
+            if signer_id == Some(&id) {
+                return Err("the public signer is written {\"actor\": \"signer\"}, never by its ID".to_owned());
+            }
             Ok(json!({ "account": registry::account_text(&id), "program": program_text }))
         }
         (None, Some(seed)) => {
@@ -193,7 +249,7 @@ fn mention(entry: &Value, programs: &[AccountId]) -> Result<Value, String> {
             let account = registry::pda(&of, &seed);
             Ok(json!({ "seed": registry::hex(&seed), "of": registry::account_text(&of), "account": registry::account_text(&account), "program": program_text }))
         }
-        _ => Err("each account entry has \"account\" or \"seed\" (with \"of\"), or is the person's own (\"actor\": \"account\")".to_owned()),
+        _ => Err("each account entry has \"account\" or \"seed\" (with \"of\"), or is \"actor\": \"account\" / \"signer\"".to_owned()),
     }
 }
 
@@ -212,10 +268,21 @@ pub fn private_call_request(app: &str, account: &str, call_json: &str, summary: 
     let call: Value = serde_json::from_str(call_json).map_err(|error| format!("the call is not JSON: {error}"))?;
     let fields = call.as_object().ok_or("the call is a JSON object")?;
     for key in fields.keys() {
-        if !matches!(key.as_str(), "programs" | "accounts" | "message" | "openings" | "fee_payer" | "declared" | "reveal_account") {
+        if !matches!(key.as_str(), "signer" | "programs" | "accounts" | "message" | "openings" | "fee_payer" | "declared" | "reveal_account") {
             return Err(format!("a call has no field {}", clean_text(key, 20)));
         }
     }
+    let signer: Option<(AccountId, String)> = match fields.get("signer") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) => {
+            let (signer_private, signer_id) = account_ref(text)?;
+            if signer_private {
+                return Err("signer must be a public account (Public/<id>)".to_owned());
+            }
+            Some((signer_id, account_written(false, &signer_id)))
+        }
+        Some(_) => return Err("signer must be a public account string (Public/<id>)".to_owned()),
+    };
     let programs: Vec<AccountId> = call["programs"]
         .as_array()
         .ok_or("the call lists its programs, the root's first")?
@@ -232,7 +299,8 @@ pub fn private_call_request(app: &str, account: &str, call_json: &str, summary: 
     if listed.len() > MAX_MENTIONS {
         return Err(format!("a private call reaches at most {MAX_MENTIONS} accounts besides its root"));
     }
-    let mentions: Vec<Value> = listed.iter().map(|entry| mention(entry, &programs)).collect::<Result<_, _>>()?;
+    let signer_id = signer.as_ref().map(|(sid, _)| sid);
+    let mentions: Vec<Value> = listed.iter().map(|entry| mention(entry, &programs, signer_id)).collect::<Result<_, _>>()?;
     let message = registry::unhex(call["message"].as_str().ok_or("the call's message is hex")?.trim()).map_err(|_| "the call's message is hex".to_owned())?;
     if message.is_empty() {
         return Err("the message is empty".to_owned());
@@ -253,10 +321,13 @@ pub fn private_call_request(app: &str, account: &str, call_json: &str, summary: 
     if mentions.iter().any(|m| m["openings"] == true) && openings.is_empty() {
         return Err("an account entry asks for openings, but the call declares none".to_owned());
     }
-    let fee_payer = match call["fee_payer"].as_str().unwrap_or("account") {
+    let default_payer = if signer.is_some() { "signer" } else { "account" };
+    let fee_payer = match call["fee_payer"].as_str().unwrap_or(default_payer) {
         "account" => "account",
         "wallet" => "wallet",
-        other => return Err(format!("fee_payer is \"account\" or \"wallet\", not {}", clean_text(other, 20))),
+        "signer" if signer.is_some() => "signer",
+        "signer" => return Err("fee_payer \"signer\" is only allowed when \"signer\" is set".to_owned()),
+        other => return Err(format!("fee_payer is \"account\", \"wallet\" or \"signer\", not {}", clean_text(other, 20))),
     };
     let declared = Declared::read(&call["declared"])?;
     let mut request = Map::new();
@@ -268,6 +339,9 @@ pub fn private_call_request(app: &str, account: &str, call_json: &str, summary: 
     request.insert("created".into(), json!(now));
     request.insert("expires".into(), json!(now + provider::PENDING_FOR_MS));
     request.insert("account".into(), json!(account_written(true, &id)));
+    if let Some((_, signer_written)) = signer {
+        request.insert("signer".into(), json!(signer_written));
+    }
     request.insert("programs".into(), json!(programs.iter().map(registry::account_text).collect::<Vec<_>>()));
     request.insert("mentions".into(), Value::from(mentions));
     request.insert("message".into(), json!(registry::hex(&message)));
@@ -277,7 +351,7 @@ pub fn private_call_request(app: &str, account: &str, call_json: &str, summary: 
     request.insert("declared".into(), declared.json());
     request.insert("reveal_account".into(), json!(call["reveal_account"] == true));
     request.insert("app_summary".into(), json!(clean_text(summary, provider::MAX_TEXT)));
-    // Filled by the CLI's simulation (`check`: running, ready or failed; a refusal is `sheet.refused`).
+    // Filled by the CLI's simulation (`check`: running, needs_prover, ready or failed; a refusal is `sheet.refused`).
     request.insert("check".into(), json!("running"));
     request.insert("prove_expect".into(), json!(PROVE_EXPECT));
     Ok(Value::Object(request))
@@ -287,7 +361,7 @@ pub fn private_call_request(app: &str, account: &str, call_json: &str, summary: 
 /// `token_programs` are the programs whose states the CLI reads as token holdings: the
 /// wallet's own token program and the token sources'.
 pub fn cli_input(request: &Value, expect_digest: Option<&str>, token_programs: &[String]) -> Value {
-    json!({
+    let mut out = json!({
         "token_programs": token_programs,
         "account": request["account"],
         "programs": request["programs"],
@@ -299,7 +373,11 @@ pub fn cli_input(request: &Value, expect_digest: Option<&str>, token_programs: &
         // The "at most" the person approved on the sheet: the CLI refuses to prove once the
         // chain's fee is above it (rfp-022 review 4, finding 1). Null when planning.
         "approved_at_most": if expect_digest.is_some() { request["report"]["fee"]["at_most"].clone() } else { Value::Null },
-    })
+    });
+    if let Some(signer) = request["signer"].as_str() {
+        out["signer"] = json!(signer);
+    }
+    out
 }
 
 /// The approval sheet for a private call, from the CLI's simulation report, and whether the
@@ -326,6 +404,7 @@ pub fn cli_input(request: &Value, expect_digest: Option<&str>, token_programs: &
 pub fn review(request: &Value, report: &Value, labels: &Map<String, Value>, token_names: &Map<String, Value>, remembered: &[String]) -> Value {
     let declared = Declared::read(&request["declared"]).unwrap_or_default();
     let account = request["account"].as_str().unwrap_or_default();
+    let signer = request["signer"].as_str();
     let mut lines: Vec<String> = Vec::new();
     let mut refusals: Vec<String> = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
@@ -333,6 +412,14 @@ pub fn review(request: &Value, report: &Value, labels: &Map<String, Value>, toke
 
     if report["account"].as_str() != Some(account) {
         refusals.push("The simulation is of another account than the one asked for.".to_owned());
+    }
+    if let Some(signer_written) = signer {
+        if report["signer"].as_str() != Some(signer_written) {
+            refusals.push("The simulation is of another public signer than the one asked for.".to_owned());
+        }
+    }
+    if let Some(reason) = report["revert_reason"].as_str().filter(|s| !s.trim().is_empty()) {
+        refusals.push(format!("The wallet's simulation of this call reverts: {}", clean_text(reason, 200)));
     }
     let number = |value: &Value| value.as_str().and_then(|text| text.parse::<u128>().ok());
     let token_label = |definition: &str, name: Option<&str>| -> String {
@@ -408,7 +495,11 @@ pub fn review(request: &Value, report: &Value, labels: &Map<String, Value>, toke
         }
     }
     if !debited_beyond && !lines.iter().any(|line| line.contains(" pays ")) {
-        lines.push("Nothing leaves your account except the fee.".to_owned());
+        if request["fee_payer"] == "signer" {
+            lines.push("Nothing leaves your private account.".to_owned());
+        } else {
+            lines.push("Nothing leaves your account except the fee.".to_owned());
+        }
     }
     for (asset, expected) in &declared.credits {
         let got = credits.iter().find(|(key, _)| key == asset).map_or(0, |(_, amount)| *amount);
@@ -422,14 +513,42 @@ pub fn review(request: &Value, report: &Value, labels: &Map<String, Value>, toke
         }
     }
 
-    // The fee, paid inside the proof.
+    // The fee: either paid publicly by `signer` or inside the proof by a private account.
     let about = number(&report["fee"]["about"]);
     let at_most = number(&report["fee"]["at_most"]);
+    let reserve = number(&report["fee"]["reserve"]).or(about);
     let payer = report["fee"]["payer"].as_str().unwrap_or_default();
+    let public_fee = request["fee_payer"] == "signer" || payer.starts_with("Public/");
     match (about, at_most) {
         (Some(about), Some(at_most)) => {
-            let from = if payer == account { "your account".to_owned() } else { short_account(payer) };
-            lines.push(format!("Fee: about {} LEZ, at most {}, paid inside the proof from {from}; what isn't used comes back to it. If the chain's fee is above that when the proof starts, nothing is sent and you are asked again.", grouped(about), grouped(at_most)));
+            if public_fee {
+                let payer_balance = number(&report["fee"]["payer_balance"]);
+                let bal_note = payer_balance.map(|b| format!(" (it holds {})", grouped(b))).unwrap_or_default();
+                lines.push(format!(
+                    "Fee: about {} LEZ, at most {}, reserved from {}{bal_note}; what isn't used comes back to it. If the chain's fee is above that when the proof starts, nothing is sent and you are asked again.",
+                    grouped(about),
+                    grouped(at_most),
+                    short_account(payer),
+                ));
+                let covered = report["fee"]["covered"]
+                    .as_bool()
+                    .or_else(|| Some(payer_balance? >= reserve?));
+                if covered == Some(false) {
+                    let held = payer_balance.unwrap_or(0);
+                    let need = reserve.unwrap_or(about);
+                    let short_by = need.saturating_sub(held);
+                    refusals.push(format!(
+                        "{} holds {} LEZ, less than the {} the fee reserves: add {} LEZ to it, then ask again.",
+                        short_account(payer),
+                        grouped(held),
+                        grouped(need),
+                        grouped(short_by)
+                    ));
+                }
+            } else {
+                let from = if payer == account { "your account".to_owned() } else { short_account(payer) };
+                lines.push(format!("Fee: about {} LEZ, at most {}, paid inside the proof from {from}; what isn't used comes back to it. If the chain's fee is above that when the proof starts, nothing is sent and you are asked again.", grouped(about), grouped(at_most)));
+            }
             if let Some(cap) = declared.max_fee {
                 if at_most > cap {
                     refusals.push(format!("The fee can reach {} LEZ, more than the {} the app declared.", grouped(at_most), grouped(cap)));
@@ -440,6 +559,9 @@ pub fn review(request: &Value, report: &Value, labels: &Map<String, Value>, toke
     }
     if request["fee_payer"] == "account" && !payer.is_empty() && payer != account {
         refusals.push("The app asked that the account pay its own fee, but the wallet would pay it from another account.".to_owned());
+    }
+    if request["fee_payer"] == "signer" && !payer.is_empty() && Some(payer) != signer {
+        refusals.push("The app asked that the public signer pay the fee, but the wallet would pay it from another account.".to_owned());
     }
 
     // Programs: each named, and which are new for this app.
@@ -469,15 +591,30 @@ pub fn review(request: &Value, report: &Value, labels: &Map<String, Value>, toke
         }
     }
 
-    // What becomes public.
+    // What becomes public (and whether the public signer is debited beyond `declared.signer_debits`).
+    let signer_bare = signer.map(|s| s.strip_prefix("Public/").unwrap_or(s));
     for row in report["public"].as_array().map(Vec::as_slice).unwrap_or_default() {
-        let at = short(row["account"].as_str().unwrap_or_default());
+        let raw_account = row["account"].as_str().unwrap_or_default();
+        let at = short(raw_account);
         let (before, after) = (number(&row["before"]), number(&row["after"]));
+        let is_signer = signer_bare == Some(raw_account);
         match row["kind"].as_str() {
             Some("native") => {
                 if let (Some(before), Some(after)) = (before, after) {
                     if before != after {
                         public_lines.push(format!("Public/{at}: LEZ {} → {}", grouped(before), grouped(after)));
+                    }
+                    if is_signer && before > after {
+                        let taken = before - after;
+                        let allowed = declared.signer_debit_of(provider::ASSET);
+                        if taken > allowed {
+                            refusals.push(format!(
+                                "It takes {} LEZ from {} besides the fee, but the app declared {}. The wallet won't sign what takes more than the app said.",
+                                grouped(taken),
+                                short_account(signer.unwrap_or(raw_account)),
+                                grouped(allowed)
+                            ));
+                        }
                     }
                 }
             }
@@ -502,6 +639,19 @@ pub fn review(request: &Value, report: &Value, labels: &Map<String, Value>, toke
                 if let (Some(before), Some(after)) = (before, after) {
                     let definition = row["definition"].as_str().unwrap_or_default();
                     public_lines.push(format!("Public/{at}: {} {} → {}", token_label(definition, None), grouped(before), grouped(after)));
+                    if is_signer && before > after {
+                        let taken = before - after;
+                        let allowed = declared.signer_debit_of(definition);
+                        if taken > allowed {
+                            refusals.push(format!(
+                                "It takes {} {} from {}, but the app declared {}. The wallet won't sign what takes more than the app said.",
+                                shown(taken, decimals_of(definition)),
+                                token_label(definition, None),
+                                short_account(signer.unwrap_or(raw_account)),
+                                shown(allowed, decimals_of(definition))
+                            ));
+                        }
+                    }
                 }
             }
             _ => {
@@ -513,10 +663,18 @@ pub fn review(request: &Value, report: &Value, labels: &Map<String, Value>, toke
     }
     let aliases: Vec<String> = report["aliases"].as_array().map(Vec::as_slice).unwrap_or_default().iter().filter_map(|a| a.as_str().map(short)).collect();
     let mut privacy = Vec::new();
-    privacy.push(format!(
-        "Public: the programs it runs ({}), the public accounts it reaches and the changes above, the fee reserve, and the time.",
-        programs.len()
-    ));
+    if let Some(signer_written) = signer {
+        privacy.push(format!(
+            "Public: {} signs and pays the fee; the programs it runs ({}), the public accounts it reaches and the changes above, the fee reserve, and the time.",
+            short_account(signer_written),
+            programs.len()
+        ));
+    } else {
+        privacy.push(format!(
+            "Public: the programs it runs ({}), the public accounts it reaches and the changes above, the fee reserve, and the time.",
+            programs.len()
+        ));
+    }
     if !aliases.is_empty() {
         privacy.push(format!(
             "Public: the one-time address{} {} and what it receives. Nobody can tell it is yours.",
@@ -524,7 +682,11 @@ pub fn review(request: &Value, report: &Value, labels: &Map<String, Value>, toke
             aliases.join(", ")
         ));
     }
-    privacy.push(format!("Private: {account}, its balance, and the message to it (proven, not shown)."));
+    if signer.is_some() {
+        privacy.push(format!("Private: which of your accounts receives it ({account}), its balance, and the message to it (proven, not shown)."));
+    } else {
+        privacy.push(format!("Private: {account}, its balance, and the message to it (proven, not shown)."));
+    }
     let account_public = report["account_public"] != false;
     if account_public {
         if request["reveal_account"] == true {
@@ -549,6 +711,90 @@ pub fn review(request: &Value, report: &Value, labels: &Map<String, Value>, toke
         "refused": !refusals.is_empty(),
         "digest": report["digest"],
         "public_cycles": report["public_cycles"],
+    })
+}
+
+/// Public-signer fee quote exposed to the asking app in `request_status` once simulation is `ready`.
+/// Contains only public-signer fee figures and refusal codes — never private account rows or balances.
+pub fn app_quote(request: &Value) -> Value {
+    let report = &request["report"];
+    let fee = &report["fee"];
+    let number = |value: &Value| value.as_str().and_then(|text| text.parse::<u128>().ok());
+    let about = number(&fee["about"]);
+    let at_most = number(&fee["at_most"]);
+    let reserve = number(&fee["reserve"]).or(about);
+    let payer_balance = number(&fee["payer_balance"]);
+    let payer = fee["payer"]
+        .as_str()
+        .filter(|p| p.starts_with("Public/"))
+        .or_else(|| request["signer"].as_str())
+        .unwrap_or_default();
+    let covered = fee["covered"]
+        .as_bool()
+        .unwrap_or_else(|| match (payer_balance, reserve) {
+            (Some(bal), Some(need)) => bal >= need,
+            _ => false,
+        });
+    let short_by = match (payer_balance, reserve) {
+        (Some(bal), Some(need)) if !covered => need.saturating_sub(bal),
+        _ => 0,
+    };
+    let reverts = report["revert_reason"].as_str().is_some_and(|s| !s.trim().is_empty());
+    let declared = Declared::read(&request["declared"]).unwrap_or_default();
+    let over_max_fee = match (at_most, declared.max_fee) {
+        (Some(most), Some(cap)) => most > cap,
+        _ => false,
+    };
+    let signer_bare = request["signer"].as_str().map(|s| s.strip_prefix("Public/").unwrap_or(s));
+    let signer_debit = signer_bare.is_some_and(|bare| {
+        report["public"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+            .iter()
+            .any(|row| {
+                if row["account"].as_str() != Some(bare) {
+                    return false;
+                }
+                let (Some(before), Some(after)) = (number(&row["before"]), number(&row["after"])) else {
+                    return false;
+                };
+                if before <= after {
+                    return false;
+                }
+                let taken = before - after;
+                match row["kind"].as_str() {
+                    Some("native") => taken > declared.signer_debit_of(provider::ASSET),
+                    Some("token_holding") => taken > declared.signer_debit_of(row["definition"].as_str().unwrap_or_default()),
+                    _ => false,
+                }
+            })
+    });
+    let sheet_refused = review(request, report, &Map::new(), &Map::new(), &[])["refused"] == true;
+    let refusal: Option<&str> = if reverts {
+        Some("reverts")
+    } else if !covered {
+        Some("fee_short")
+    } else if over_max_fee {
+        Some("over_max_fee")
+    } else if signer_debit {
+        Some("signer_debit")
+    } else if sheet_refused {
+        Some("other")
+    } else {
+        None
+    };
+    json!({
+        "fee_about": about.map(|n| n.to_string()).unwrap_or_default(),
+        "fee_at_most": at_most.map(|n| n.to_string()).unwrap_or_default(),
+        "reserve": reserve.map(|n| n.to_string()).unwrap_or_default(),
+        "payer": payer,
+        "payer_balance": payer_balance.map(|n| n.to_string()).unwrap_or_default(),
+        "covered": covered,
+        "short_by": short_by.to_string(),
+        "reverts": reverts,
+        "refused": refusal.is_some(),
+        "refusal": refusal,
     })
 }
 
@@ -1300,5 +1546,166 @@ mod tests {
         assert_eq!(grouped(0), "0");
         assert_eq!(grouped(1234567), "1,234,567");
         assert_eq!(grouped(100), "100");
+    }
+
+    #[test]
+    fn signer_private_call_accepts_public_signer_authorizes_false_and_token_hex_credits() {
+        let def_hex = registry::hex(&registry::parse_account(DUSDC).unwrap());
+        let call = json!({
+            "signer": format!("Public/{CONFIG}"),
+            "programs": [BRIDGE, TOKEN],
+            "accounts": [
+                { "seed": "11".repeat(32), "of": BRIDGE, "program": BRIDGE },
+                { "account": DUSDC, "program": TOKEN },
+                { "actor": "signer", "program": "native" },
+                { "actor": "account", "program": "native", "openings": true, "authorizes": false },
+                { "actor": "account", "program": TOKEN, "openings": true, "authorizes": false },
+            ],
+            "message": "01020304",
+            "openings": ["33".repeat(32)],
+            "fee_payer": "signer",
+            "declared": {
+                "credits": [
+                    { "asset": "LEZ", "amount": "5000000" },
+                    { "asset": format!("token:{def_hex}"), "amount": "100000000" }
+                ],
+                "signer_debits": [{ "asset": "LEZ", "amount": "1000" }],
+                "max_fee": "15000000"
+            }
+        })
+        .to_string();
+        let req = private_call_request("vesting_ui", &format!("Private/{V}"), &call, "Claim vested tokens privately", 42).expect("valid signer request");
+        assert_eq!(req["signer"], format!("Public/{CONFIG}"));
+        assert_eq!(req["fee_payer"], "signer");
+        assert_eq!(req["mentions"][2], json!({ "actor": "signer", "program": "native" }));
+        assert_eq!(req["mentions"][3]["authorizes"], false);
+        assert_eq!(req["declared"]["credits"][1]["asset"], DUSDC);
+        assert_eq!(req["declared"]["signer_debits"][0], json!({ "asset": "LEZ", "amount": "1000" }));
+
+        let cli = cli_input(&req, Some("abcd"), &[TOKEN.to_owned()]);
+        assert_eq!(cli["signer"], format!("Public/{CONFIG}"));
+        assert_eq!(cli["fee_payer"], "signer");
+
+        // Refusals: private signer, fee_payer "signer" without signer, actor "signer" without signer,
+        // signer written by ID instead of actor "signer", authorizes on public account.
+        for bad in [
+            json!({ "signer": format!("Private/{CONFIG}"), "programs": [BRIDGE], "accounts": [], "message": "01", "fee_payer": "signer" }),
+            json!({ "programs": [BRIDGE], "accounts": [], "message": "01", "fee_payer": "signer" }),
+            json!({ "programs": [BRIDGE], "accounts": [{ "actor": "signer", "program": "native" }], "message": "01" }),
+            json!({ "signer": format!("Public/{CONFIG}"), "programs": [BRIDGE], "accounts": [{ "account": CONFIG, "program": "native" }], "message": "01", "fee_payer": "signer" }),
+            json!({ "signer": format!("Public/{CONFIG}"), "programs": [BRIDGE], "accounts": [{ "account": DUSDC, "program": "native", "authorizes": false }], "message": "01", "fee_payer": "signer" }),
+        ] {
+            assert!(private_call_request("vesting_ui", &format!("Private/{V}"), &bad.to_string(), "", 1).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn signer_review_and_app_quote_cover_fees_shortfall_revert_and_signer_debits() {
+        let def_hex = registry::hex(&registry::parse_account(DUSDC).unwrap());
+        let call = json!({
+            "signer": format!("Public/{CONFIG}"),
+            "programs": [BRIDGE, TOKEN],
+            "accounts": [
+                { "actor": "account", "program": "native", "openings": true, "authorizes": false },
+                { "actor": "account", "program": TOKEN, "openings": true, "authorizes": false },
+            ],
+            "message": "010203",
+            "openings": ["33".repeat(32)],
+            "fee_payer": "signer",
+            "declared": {
+                "credits": [
+                    { "asset": "LEZ", "amount": "20000000" },
+                    { "asset": format!("token:{def_hex}"), "amount": "100000000" }
+                ],
+                "max_fee": "10000000"
+            }
+        })
+        .to_string();
+        let mut req = private_call_request("vesting_ui", &format!("Private/{V}"), &call, "Claim privately", 10).unwrap();
+        let ok_report = json!({
+            "account": format!("Private/{V}"),
+            "signer": format!("Public/{CONFIG}"),
+            "digest": "ab".repeat(32),
+            "public_cycles": 81568,
+            "fee": {
+                "about": "5723160",
+                "at_most": "9300135",
+                "headroom": "9300135",
+                "reserve": "5723160",
+                "payer": format!("Public/{CONFIG}"),
+                "payer_balance": "50000000",
+                "covered": true
+            },
+            "revert_reason": null,
+            "own": [
+                { "asset": "LEZ", "before": "0", "after": "20000000" },
+                { "asset": "token", "program": TOKEN, "definition": DUSDC, "before": "0", "after": "100000000", "name": "Wrapped dUSDC" }
+            ],
+            "public": [
+                { "account": CONFIG, "program": "native", "kind": "native", "before": "50000000", "after": "50000000" }
+            ],
+            "aliases": [ALIAS],
+            "events": 1,
+            "account_public": false
+        });
+        req["report"] = ok_report.clone();
+        let sheet = review(&req, &ok_report, &Map::new(), &names(), &[]);
+        assert_eq!(sheet["refused"], false, "{sheet:#}");
+        assert!(sheet["lines"].to_string().contains("Nothing leaves your private account."), "{sheet:#}");
+        assert!(sheet["lines"].to_string().contains("reserved from Public/6iArKU…2VQV (it holds 50,000,000)"), "{sheet:#}");
+        assert!(sheet["privacy"][0].as_str().unwrap().contains("Public/6iArKU…2VQV signs and pays the fee"), "{sheet:#}");
+        assert!(sheet["privacy"].to_string().contains("which of your accounts receives it"), "{sheet:#}");
+
+        let quote = app_quote(&req);
+        assert_eq!(quote, json!({
+            "fee_about": "5723160",
+            "fee_at_most": "9300135",
+            "reserve": "5723160",
+            "payer": format!("Public/{CONFIG}"),
+            "payer_balance": "50000000",
+            "covered": true,
+            "short_by": "0",
+            "reverts": false,
+            "refused": false,
+            "refusal": null
+        }));
+        assert!(!quote.to_string().contains(V), "quote must never leak the private account ID or balances");
+
+        // Fee shortfall -> refused with shortfall message + quote refusal "fee_short"
+        let mut short_rep = ok_report.clone();
+        short_rep["fee"]["payer_balance"] = json!("2000000");
+        short_rep["fee"]["covered"] = json!(false);
+        req["report"] = short_rep.clone();
+        let s_short = review(&req, &short_rep, &Map::new(), &names(), &[]);
+        assert_eq!(s_short["refused"], true);
+        assert!(s_short["refusals"].to_string().contains("add 3,723,160 LEZ"), "{s_short:#}");
+        let q_short = app_quote(&req);
+        assert_eq!((q_short["covered"].clone(), q_short["short_by"].clone(), q_short["refused"].clone(), q_short["refusal"].clone()), (json!(false), json!("3723160"), json!(true), json!("fee_short")));
+
+        // Revert -> refused + quote refusal "reverts"
+        let mut rev_rep = ok_report.clone();
+        rev_rep["revert_reason"] = json!("schedule not vested yet");
+        req["report"] = rev_rep.clone();
+        let s_rev = review(&req, &rev_rep, &Map::new(), &names(), &[]);
+        assert_eq!(s_rev["refused"], true);
+        assert!(s_rev["refusals"].to_string().contains("schedule not vested yet"), "{s_rev:#}");
+        let q_rev = app_quote(&req);
+        assert_eq!((q_rev["reverts"].clone(), q_rev["refused"].clone(), q_rev["refusal"].clone()), (json!(true), json!(true), json!("reverts")));
+
+        // Over max_fee -> refused + quote refusal "over_max_fee"
+        let mut max_rep = ok_report.clone();
+        max_rep["fee"]["at_most"] = json!("12000000");
+        req["report"] = max_rep.clone();
+        assert_eq!(review(&req, &max_rep, &Map::new(), &names(), &[])["refused"], true);
+        assert_eq!(app_quote(&req)["refusal"], "over_max_fee");
+
+        // Undeclared debit on public signer -> refused + quote refusal "signer_debit"
+        let mut debit_rep = ok_report.clone();
+        debit_rep["public"] = json!([{ "account": CONFIG, "program": "native", "kind": "native", "before": "50000000", "after": "49000000" }]);
+        req["report"] = debit_rep.clone();
+        let s_debit = review(&req, &debit_rep, &Map::new(), &names(), &[]);
+        assert_eq!(s_debit["refused"], true);
+        assert!(s_debit["refusals"].to_string().contains("1,000,000 LEZ from Public/6iArKU"), "{s_debit:#}");
+        assert_eq!(app_quote(&req)["refusal"], "signer_debit");
     }
 }

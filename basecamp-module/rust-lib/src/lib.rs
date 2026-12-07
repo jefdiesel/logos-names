@@ -58,6 +58,7 @@ mod page_view;
 pub mod pay_address;
 mod peer;
 mod app_secret;
+mod prover_download;
 mod provider;
 mod provider_chunk;
 mod provider_inscribe;
@@ -1944,7 +1945,7 @@ struct Names {
     cli_lines: std::sync::Mutex<HashMap<std::path::PathBuf, (std::time::SystemTime, String)>>,
     /// What each LEZ 0.4 tool said it can do (`cli::prover_status`), by path and modification
     /// time; null for one too old to say.
-    tool_status: std::sync::Mutex<HashMap<std::path::PathBuf, (std::time::SystemTime, Value)>>,
+    tool_status: std::sync::Arc<std::sync::Mutex<HashMap<std::path::PathBuf, (std::time::SystemTime, Value)>>>,
     /// The LEZ 0.4 reads behind a relayed call's sheet (each bridge's token program, the burn
     /// bridges' Configs), read on their own thread for the sheet that `pending_requests` shows on
     /// every poll: those are network reads (8 s each at worst), and they ran on the module's
@@ -2236,13 +2237,13 @@ impl Default for Names {
 /// settings or read the person's own state: the Names app.
 const NAMES_APP: &str = "names_ui";
 /// The Names Wallet SDK version this module implements (sdk/qml/NamesWalletSDK.mjs `SDK_VERSION`).
-const WALLET_SDK_VERSION: &str = "1.0";
+const WALLET_SDK_VERSION: &str = "1.1";
 
 /// This module's package version, the one in `basecamp-module/metadata.json`.
 /// `get_config` reports it so the Names app can refuse a module from another
 /// release (the app's own metadata asks for at least this at install, but an
 /// older module can still be the one loaded).
-const MODULE_VERSION: &str = "0.19.23";
+const MODULE_VERSION: &str = "0.20.0";
 
 /// How far this computer's clock may run ahead of the chain's before a registration's commitment
 /// is dropped as expired by it (`Commitment::expired_by_local_clock`).
@@ -2265,7 +2266,10 @@ const LOCAL_CLOCK_SLACK_MS: u64 = 24 * 60 * 60 * 1000;
 /// first for 1 year when free).
 /// `names_messages`: Names Messages v1 end-to-end encrypted messaging over `delivery_module`.
 /// `pending_dismiss`: `pending_dismiss(name)` removes a failed or stuck pending registration.
-const MODULE_FEATURES: [&str; 22] = ["reveal_name", "request_access_with", "file_sha256", "grant_add_account", "app_note", "app_settings", "bundled_tool", "registry_v8", "test_lez_faucet", "bridge_token_send", "burn_opening", "account_import", "network_custom", "call_reads_clock", "address_repair", "app_name_reads", "show_name", "store_file", "store_folder", "point_name", "names_messages", "pending_dismiss"];
+/// `private_call_signer`: `propose_private_call` accepts a public `signer` (`fee_payer: "signer"`),
+/// `authorizes: false`, token credits (`token:<hex>`), public-signer fee `quote` in `request_status`,
+/// and one-time proving tool download (`check: "needs_prover"`).
+const MODULE_FEATURES: [&str; 23] = ["reveal_name", "request_access_with", "file_sha256", "grant_add_account", "app_note", "app_settings", "bundled_tool", "registry_v8", "test_lez_faucet", "bridge_token_send", "burn_opening", "account_import", "network_custom", "call_reads_clock", "address_repair", "app_name_reads", "show_name", "store_file", "store_folder", "point_name", "names_messages", "pending_dismiss", "private_call_signer"];
 
 /// What a call that says it is a burn answers when it isn't one to a bridge a burn may go to.
 const NOT_A_BURN_BRIDGE: &str = "the wallet signs a burn only to a bridge whose vault releases by proof (bridge v4 or v5), and this call isn't one to its token program";
@@ -2796,10 +2800,23 @@ fn lez04_tool_sha() -> String {
 #[cfg(test)]
 thread_local! {
     static LEZ04_TOOL_SHA_TEST: std::cell::RefCell<String> = std::cell::RefCell::new(LEZ04_TOOL_SHA256.to_owned());
+    static PROVER_SPEC_TEST: std::cell::RefCell<Option<prover_download::ProverSpec>> = const { std::cell::RefCell::new(None) };
 }
 #[cfg(test)]
 fn lez04_tool_sha() -> String {
     LEZ04_TOOL_SHA_TEST.with(|sha| sha.borrow().clone())
+}
+
+/// Sentinel returned by `start_private_check` when the installed LEZ 0.4 tool cannot prove yet.
+const NEEDS_PROVER_SENTINEL: &str = "__needs_prover__";
+
+/// Download spec for the LEZ 0.4.1 proving tool (`prover_tool.json`, overridable in tests).
+fn prover_tool_spec() -> Result<prover_download::ProverSpec, String> {
+    #[cfg(test)]
+    if let Some(spec) = PROVER_SPEC_TEST.with(|cell| cell.borrow().clone()) {
+        return Ok(spec);
+    }
+    prover_download::host_spec()
 }
 
 /// Why the LEZ 0.4 tool's install failed, in one line, from its log.
@@ -4316,43 +4333,126 @@ impl Names {
             .ok_or_else(|| "this device has nowhere to keep a job's log".to_owned())
     }
 
-    /// Where `cli_install` puts the CLI and its man pages.
-    /// The LEZ 0.4 names tool, installed into the module's own folder (`bin/names-lez04`): a working
-    /// one already set is left as it is; the file installed here earlier is used again once its
-    /// SHA-256 checks; otherwise a download job starts (`INSTALLER04`).
+    /// The LEZ 0.4.1 proving names tool, installed into Names' own data folder
+    /// (`~/.config/logos-names/bin/names-lez04`, never into the plugin/install folder):
+    /// a working LEZ 0.4.1 tool that can already prove is left as it is; otherwise a
+    /// SHA-256-pinned download starts in the background with byte progress.
     fn install_lez04_tool(&mut self) -> Result<Value, String> {
         let jobs = self.jobs()?;
         let (bin, _) = self.install_dirs()?;
         let ours = bin.join(LEZ04_TOOL_FILE);
         if let Some(id) = jobs.running_for(cli::INSTALL04_JOB) {
-            return Ok(json!({ "installed": false, "path": ours, "version": null, "prover": false, "job": jobs.state(&id)? }));
+            let mut st = jobs.state(&id)?;
+            let log = jobs.whole_log(&id);
+            if let Some(progress) = prover_download::parse_progress(&log) {
+                st["progress"] = json!(progress);
+            }
+            return Ok(json!({ "installed": false, "path": ours, "version": null, "prover": false, "job": st }));
         }
         if let Some(set) = self.cli.clone() {
-            match self.cli_line(std::path::Path::new(&set)) {
+            let path = std::path::Path::new(&set);
+            match self.cli_line(path) {
                 Ok(line) if line.contains(&lez04_cli_mark()) => {
-                    return Ok(json!({ "installed": true, "path": set, "version": line, "prover": false, "job": null }));
+                    let proves = cli::prover_status(path)
+                        .ok()
+                        .is_some_and(|st| st["prove"] == true && st["bare"] != true);
+                    if proves {
+                        return Ok(json!({ "installed": true, "path": set, "version": line, "prover": true, "job": null }));
+                    }
                 }
                 // Its version is still being read: said so (nothing done), never a download meanwhile.
                 Err(why) if is_busy(&why) => return Err(why),
                 _ => {}
             }
         }
-        // The file installed here earlier, checked on a thread of its own (its hash, its version).
-        if let Some(line) = self.adopt_lez04_tool_checked(&ours)? {
-            return Ok(json!({ "installed": true, "path": ours, "version": line, "prover": false, "job": null }));
+        // An already-verified full proving tool in `ours`: adopt it without downloading again.
+        if ours.is_file() {
+            if let Ok(line) = cli::version(&ours) {
+                let proves = line.contains(&lez04_cli_mark())
+                    && cli::prover_status(&ours)
+                        .ok()
+                        .is_some_and(|st| st["prove"] == true && st["bare"] != true);
+                if proves {
+                    self.adopt_prover_tool(&ours);
+                    return Ok(json!({ "installed": true, "path": ours, "version": line, "prover": true, "job": null }));
+                }
+            }
         }
-        if !(cfg!(target_os = "macos") && cfg!(target_arch = "aarch64")) {
-            return Err("the LEZ 0.4 names tool is built for Apple silicon Macs only, so it can't be installed on this computer".to_owned());
+        let spec = prover_tool_spec()?;
+        let mark = lez04_cli_mark();
+        let job_id = jobs.prepare(cli::INSTALL04_JOB)?;
+        let bin_for_job = bin.clone();
+        let job = jobs.start_thread_job(&job_id, cli::INSTALL04_JOB, "install04", move |log_path, _work_dir| {
+            served::as_background();
+            prover_download::download_and_verify(&spec, &bin_for_job, &mark, log_path).map(|_| ())
+        })?;
+        // Any waiting `needs_prover` private calls now show downloading_prover.
+        let mut touched = false;
+        for req in self.store().requests.iter_mut().filter(|r| r["kind"] == provider::PRIVATE_CALL && r["state"] == "pending" && r["check"] == "needs_prover") {
+            req["check"] = json!("downloading_prover");
+            req["prover_job"] = job["id"].clone();
+            if let Some(fields) = req.as_object_mut() {
+                fields.remove("prover_error");
+            }
+            touched = true;
         }
-        // The published download is the 0.17 rc3 tool, which doesn't speak this network's LEZ: only
-        // the tool shipped inside Names is installed (`cli_install_bundled`). Tests still use a
-        // download of their own.
-        #[cfg(not(test))]
-        return Err(format!("the names tool for {} ships inside the Names package: install Names again to put it in place", lez04_cli_mark().trim_matches(|c| c == '(' || c == ')')));
-        #[cfg(test)]
-        let job = jobs.start_install04(&bin, &lez04_tool_url(), &lez04_tool_sha())?;
-        #[cfg(test)]
+        if touched {
+            self.store().save();
+        }
         Ok(json!({ "installed": false, "path": ours, "version": null, "prover": false, "job": job }))
+    }
+
+    /// Adopts `path` as the active LEZ 0.4 tool, clears cached version/prover probes, and
+    /// automatically resumes any pending private calls that were waiting on `needs_prover`.
+    fn adopt_prover_tool(&mut self, path: &std::path::Path) {
+        if let Ok(mut lines) = self.cli_lines.lock() {
+            lines.remove(path);
+        }
+        if let Ok(mut seen) = self.tool_status.lock() {
+            seen.remove(path);
+        }
+        self.cli = Some(path.to_string_lossy().into_owned());
+        self.rejected.remove("cli");
+        self.save();
+        self.forget_mine();
+        self.resume_needs_prover_requests();
+    }
+
+    /// Moves any pending private calls waiting on the proving tool into normal simulation (`running`).
+    fn resume_needs_prover_requests(&mut self) {
+        let waiting: Vec<(String, Value)> = self
+            .store()
+            .requests
+            .iter()
+            .filter(|r| {
+                r["kind"] == provider::PRIVATE_CALL
+                    && r["state"] == "pending"
+                    && matches!(r["check"].as_str(), Some("needs_prover" | "downloading_prover"))
+            })
+            .filter_map(|r| Some((r["id"].as_str()?.to_owned(), r.clone())))
+            .collect();
+        if waiting.is_empty() {
+            return;
+        }
+        let tokens = self.known_token_programs();
+        let mut to_start: Vec<(String, Value)> = Vec::new();
+        {
+            let store = self.store();
+            for (id, req) in waiting {
+                if let Some(stored) = store.get_mut(&id) {
+                    stored["check"] = json!("running");
+                    if let Some(fields) = stored.as_object_mut() {
+                        fields.remove("prover_error");
+                        fields.remove("prover_job");
+                    }
+                    to_start.push((id, provider_private::cli_input(&req, None, &tokens)));
+                }
+            }
+            store.save();
+        }
+        for (id, input) in to_start {
+            self.start_private_check(&id, input);
+        }
     }
 
     /// `cli_install_bundled`: the shipped tool at `from` (checked against `sha256`) copied into
@@ -4415,6 +4515,17 @@ impl Names {
         let mut previous: Option<String> = None;
         let mut backup_tag: Option<String> = None;
         if let Some(set) = configured.as_deref() {
+            // Never overwrite a downloaded proving tool with a bare bundled tool.
+            let installed_proves = cli::prover_status(&ours)
+                .ok()
+                .is_some_and(|st| st["prove"] == true && st["bare"] != true);
+            let bundled_proves = cli::prover_status(&part)
+                .ok()
+                .is_some_and(|st| st["prove"] == true && st["bare"] != true);
+            if installed_proves && !bundled_proves {
+                let _ = std::fs::remove_file(&part);
+                return Ok(json!({ "installed": false, "kept": set }));
+            }
             let installed_line = cli::version(&ours).ok();
             let installed_ok = installed_line.as_deref().is_some_and(|l| l.contains(&lez04_cli_mark()));
             let installed_ver = installed_line.as_deref().and_then(parse_cli_semver);
@@ -4830,9 +4941,38 @@ impl Names {
                     }
                 }
             }
+            Some("install04") if running => {
+                let whole = state["id"]
+                    .as_str()
+                    .and_then(|id| self.jobs().ok().map(|jobs| jobs.whole_log(id)))
+                    .unwrap_or_else(|| log.clone());
+                if let Some(progress) = prover_download::parse_progress(&whole) {
+                    state["progress"] = Value::from(progress);
+                }
+            }
             Some("install04") if !running => {
                 let path = self.install_dirs().ok().map(|(bin, _)| bin.join(LEZ04_TOOL_FILE));
-                // Checked on a thread of its own (its hash, its version): running until it is.
+                let whole = state["id"]
+                    .as_str()
+                    .and_then(|id| self.jobs().ok().map(|jobs| jobs.whole_log(id)))
+                    .unwrap_or_else(|| log.clone());
+                if done {
+                    if let Some(path) = path.as_ref().filter(|p| p.is_file()) {
+                        let line = cli::version(path).ok().filter(|l| l.contains(&lez04_cli_mark()));
+                        let proves = line.is_some()
+                            && cli::prover_status(path)
+                                .ok()
+                                .is_some_and(|st| st["prove"] == true && st["bare"] != true);
+                        if let (Some(line), true) = (line, proves) {
+                            self.adopt_prover_tool(path);
+                            state["path"] = json!(path);
+                            state["version"] = Value::from(line);
+                            state["prover"] = Value::from(true);
+                            return;
+                        }
+                    }
+                }
+                // Fallback for legacy LEZ 0.4 tool adoption (hash-checked on its own thread).
                 let adopted = match path.as_ref().filter(|_| done) {
                     Some(path) => self.adopt_lez04_tool_checked(path),
                     None => Ok(None),
@@ -4845,10 +4985,16 @@ impl Names {
                     Some(line) => {
                         state["path"] = json!(path);
                         state["version"] = Value::from(line);
+                        self.resume_needs_prover_requests();
                     }
                     None => {
                         state["state"] = Value::from("failed");
-                        state["problem"] = Value::from(lez04_install_problem(&log, done));
+                        let raw_err = state["error"].as_str().unwrap_or_default();
+                        state["problem"] = Value::from(if !raw_err.is_empty() {
+                            raw_err.to_owned()
+                        } else {
+                            lez04_install_problem(&whole, done)
+                        });
                     }
                 }
             }
@@ -9938,6 +10084,19 @@ impl NamesModule for Names {
                     let sheet = self.private_sheet(view);
                     view["sheet"] = sheet;
                 }
+                if matches!(view["check"].as_str(), Some("needs_prover" | "downloading_prover")) {
+                    if !view["prover_reason"].is_string() {
+                        view["prover_reason"] = json!(prover_download::PROVER_REASON);
+                    }
+                    if let Ok(jobs) = self.jobs() {
+                        if let Some(job_id) = jobs.running_for(cli::INSTALL04_JOB) {
+                            view["prover_installing"] = json!(true);
+                            view["prover_progress"] = json!(prover_download::parse_progress(&jobs.whole_log(&job_id)).unwrap_or_else(|| "Downloading the proving tool…".to_owned()));
+                        } else {
+                            view["prover_installing"] = json!(false);
+                        }
+                    }
+                }
                 // The raw report and message stay in the wallet.
                 if let Some(fields) = view.as_object_mut() {
                     fields.remove("report");
@@ -9977,6 +10136,8 @@ impl NamesModule for Names {
             if request["adding"] == true {
                 let hint = request["account_hint"].as_str().unwrap_or("that account").to_owned();
                 request["error"] = json!(format!("{hint} wasn't added (the person chose Not now); the app still sees the accounts it had"));
+            } else if request["kind"] == provider::PRIVATE_CALL && matches!(request["check"].as_str(), Some("needs_prover" | "downloading_prover")) {
+                request["error"] = json!("You declined downloading the proving tool. Nothing was sent.");
             }
             let view = provider::app_view(request);
             store.save();
@@ -10037,10 +10198,19 @@ impl NamesModule for Names {
             let app = asking_app()?;
             let now = provider::now_ms();
             let mut request = provider_private::private_call_request(&app, &account, &call_json, &summary, now)?;
+            if request["signer"].is_string() && self.net != Net::Lez04 {
+                return Err("private calls with a public signer are on LEZ 0.4 only; switch to LEZ 0.4 in Names Wallet first".to_owned());
+            }
             let store = self.store();
+            let granted = store.granted(&app);
             let written = request["account"].as_str().unwrap_or_default().to_owned();
-            if !store.granted(&app).contains(&written) {
+            if !granted.contains(&written) {
                 return Err(format!("{written} wasn't given to this app; ask for it with request_access"));
+            }
+            if let Some(signer) = request["signer"].as_str() {
+                if !granted.iter().any(|g| g == signer) {
+                    return Err(format!("{signer} wasn't given to this app; ask for it with request_access"));
+                }
             }
             store.room_for(&app, now)?;
             let zones = self.zones_now();
@@ -10050,6 +10220,19 @@ impl NamesModule for Names {
             request["network"] = json!(self.net.id());
             let id = request["id"].as_str().unwrap_or_default().to_owned();
             let input = provider_private::cli_input(&request, None, &self.known_token_programs());
+            // Non-blocking prover check on LEZ 0.4: if the cached probe already knows the
+            // installed names tool cannot prove (`tool.bare`), queue immediately in `needs_prover`
+            // (or `downloading_prover`) without blocking or spawning `private-call plan`.
+            let needs_prover_cached = self.net == Net::Lez04 && self.cached_tool_is_bare();
+            if needs_prover_cached {
+                let downloading = self.jobs().ok().and_then(|jobs| jobs.running_for(cli::INSTALL04_JOB));
+                request["check"] = json!(if downloading.is_some() { "downloading_prover" } else { "needs_prover" });
+                request["prover_reason"] = json!(prover_download::PROVER_REASON);
+                if let Some(job_id) = downloading {
+                    request["prover_job"] = json!(job_id);
+                }
+                return self.queue_any(&app, request, now);
+            }
             let view = self.queue_any(&app, request, now)?;
             self.start_private_check(&id, input);
             Ok(view)
@@ -13027,11 +13210,27 @@ impl Names {
         Some(entries.iter().all(|a| a["imported"] == true))
     }
 
+    /// Whether the cached `prover-status` probe for the configured LEZ 0.4 tool already knows it
+    /// cannot prove (`bare == true` or `prove == false`). Never spawns a process or blocks.
+    fn cached_tool_is_bare(&self) -> bool {
+        let Some(set) = self.cli.as_deref() else { return false };
+        let path = std::path::Path::new(set);
+        let Ok(modified) = std::fs::metadata(path).and_then(|meta| meta.modified()) else { return false };
+        self.tool_status
+            .lock()
+            .ok()
+            .and_then(|seen| seen.get(path).filter(|(at, _)| *at == modified).map(|(_, st)| st.clone()))
+            .is_some_and(|st| st.is_object() && (st["bare"] == true || st["prove"] == false))
+    }
+
     /// Runs the CLI's simulation of a private call on its own thread; the request learns the
-    /// outcome on its next refresh.
+    /// outcome on its next refresh. On LEZ 0.4, if the installed names tool cannot prove yet,
+    /// records `NEEDS_PROVER_SENTINEL` so the request enters `check: "needs_prover"` cleanly.
     fn start_private_check(&self, id: &str, input: Value) {
         let setup = self.cli_setup().and_then(|setup| setup.wallet_ready().map(|()| setup));
         let checks = std::sync::Arc::clone(&self.private_checks);
+        let tool_status = std::sync::Arc::clone(&self.tool_status);
+        let check_prover = self.net == Net::Lez04;
         let id = id.to_owned();
         let setup = match setup {
             Ok(setup) => setup,
@@ -13043,6 +13242,20 @@ impl Names {
             }
         };
         std::thread::spawn(move || {
+            served::as_background();
+            if check_prover {
+                if let Ok(st) = cli::prover_status(&setup.program) {
+                    if let Ok(modified) = std::fs::metadata(&setup.program).and_then(|m| m.modified()) {
+                        if let Ok(mut seen) = tool_status.lock() {
+                            seen.insert(setup.program.clone(), (modified, st.clone()));
+                        }
+                    }
+                    if st["bare"] == true || st["prove"] == false {
+                        checks.lock().expect("the private checks lock").insert(id, Err(NEEDS_PROVER_SENTINEL.to_owned()));
+                        return;
+                    }
+                }
+            }
             let command = vec!["module".to_owned(), "private-call".to_owned(), "plan".to_owned()];
             let result = cli::run_with_input(&setup, command, &input.to_string(), PRIVATE_PLAN_PATIENCE)
                 .and_then(|output| provider_private::report_of(&output).ok_or_else(|| cli::failure_cause(&output)));
@@ -13050,19 +13263,82 @@ impl Names {
         });
     }
 
-    /// Moves finished simulations into their requests, and follows running private calls'
-    /// phases. Returns whether anything changed.
+    /// Moves finished simulations into their requests, adopts any finished proving-tool download
+    /// (resuming waiting `needs_prover` calls), and follows running private calls' phases.
+    /// Returns whether anything changed.
     fn private_refresh(&mut self) -> bool {
         let done: Vec<(String, Result<Value, String>)> = self.private_checks.lock().expect("the private checks lock").drain().collect();
         let jobs = self.jobs().ok();
-        let store = self.store();
+        let running_install04 = jobs.as_ref().and_then(|j| j.running_for(cli::INSTALL04_JOB));
         let mut changed = false;
+
+        // If any pending private call is waiting on a proving-tool download (`downloading_prover`),
+        // check whether that job finished so it adopts and resumes even without `job()` being polled.
+        let mut adopted_prover = false;
+        let downloading_jobs: Vec<(String, String)> = self
+            .store()
+            .requests
+            .iter()
+            .filter(|r| r["kind"] == provider::PRIVATE_CALL && r["state"] == "pending" && r["check"] == "downloading_prover")
+            .filter_map(|r| Some((r["id"].as_str()?.to_owned(), r["prover_job"].as_str()?.to_owned())))
+            .collect();
+        if !downloading_jobs.is_empty() {
+            if let Some(jobs) = &jobs {
+                for (req_id, job_id) in downloading_jobs {
+                    let Ok(st) = jobs.state(&job_id) else { continue };
+                    match st["state"].as_str() {
+                        Some("done") => {
+                            if let Ok((bin, _)) = self.install_dirs() {
+                                let ours = bin.join(LEZ04_TOOL_FILE);
+                                if ours.is_file()
+                                    && cli::prover_status(&ours)
+                                        .ok()
+                                        .is_some_and(|ps| ps["prove"] == true && ps["bare"] != true)
+                                {
+                                    self.adopt_prover_tool(&ours);
+                                    adopted_prover = true;
+                                    changed = true;
+                                    break;
+                                }
+                            }
+                        }
+                        Some("failed") => {
+                            let whole = jobs.whole_log(&job_id);
+                            let err = st["error"]
+                                .as_str()
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_owned)
+                                .unwrap_or_else(|| lez04_install_problem(&whole, false));
+                            if let Some(req) = self.store().get_mut(&req_id) {
+                                req["check"] = json!("needs_prover");
+                                req["prover_error"] = json!(crate::text::clean_remote(&err, 400));
+                                if let Some(fields) = req.as_object_mut() {
+                                    fields.remove("prover_job");
+                                }
+                                changed = true;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        let _ = adopted_prover;
+
+        let store = self.store();
         for (id, result) in done {
             let Some(request) = store.get_mut(&id) else { continue };
             match result {
                 Ok(report) => {
                     request["report"] = report;
                     request["check"] = json!("ready");
+                }
+                Err(why) if why == NEEDS_PROVER_SENTINEL => {
+                    request["check"] = json!(if running_install04.is_some() { "downloading_prover" } else { "needs_prover" });
+                    request["prover_reason"] = json!(prover_download::PROVER_REASON);
+                    if let Some(job_id) = &running_install04 {
+                        request["prover_job"] = json!(job_id);
+                    }
                 }
                 Err(why) => {
                     request["check"] = json!("failed");
@@ -13870,7 +14146,8 @@ impl Names {
 
     /// Starts `names module private-call send` for an approved call: the CLI simulates it
     /// again, refuses unless what it does still matches `digest` (what the person saw), then
-    /// proves and sends it. The call goes in a 0600 file the job removes when it ends.
+    /// proves and sends it with `RISC0_PROVER=local` and `RAYON_NUM_THREADS=max(1, cores/2)`.
+    /// The call goes in a 0600 file the job removes when it ends.
     fn private_call_job(&mut self, request: &Value, digest: &str) -> Result<Value, String> {
         let setup = self.cli_setup()?;
         setup.wallet_ready()?;
@@ -13881,7 +14158,16 @@ impl Names {
         let input = provider_private::cli_input(request, Some(digest), &self.known_token_programs());
         cli::write_private(&file, input.to_string().as_bytes()).map_err(|error| format!("cannot keep the call: {error}"))?;
         let command = vec!["module".to_owned(), "private-call".to_owned(), "send".to_owned(), format!("--input={}", file.display())];
-        jobs.start(&setup, &id, cli::WALLET_JOB, "private_call", command, Some(file))
+        let threads = prover_download::proving_threads().to_string();
+        jobs.start_with_env_scratch(
+            &setup,
+            &id,
+            cli::WALLET_JOB,
+            "private_call",
+            command,
+            &[("RISC0_PROVER", "local"), ("RAYON_NUM_THREADS", &threads)],
+            Some(file),
+        )
     }
 
     /// Pauses (SIGSTOP), resumes (SIGCONT) or cancels (SIGTERM, then SIGKILL) a private call's
@@ -21108,7 +21394,10 @@ mod tests {
         assert!(!names.set_cli_wallet(wallet03.to_string_lossy().into_owned()), "LEZ 0.3's wallet is refused on LEZ 0.4");
         names.cli_wallet = Some(wallet03.to_string_lossy().into_owned());
         assert!(names.cli_setup().err().unwrap().contains("each network keeps its own wallet"));
-        // A working LEZ 0.4 tool is set: the one-click install leaves it as it is.
+        // A working LEZ 0.4 tool that can prove is set: the one-click install leaves it as it is.
+        let proving = config.join("new/names");
+        std::fs::write(&proving, "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'names 0.17.0 (LEZ v0.4.1)'; elif [ \"$1\" = prover-status ]; then echo '{\"run\":true,\"prove\":true,\"bare\":false}'; fi\nexit 0\n").unwrap();
+        std::fs::set_permissions(&proving, std::fs::Permissions::from_mode(0o755)).unwrap();
         names.cli_wallet = Some(lez04_wallet_dir(&config).to_string_lossy().into_owned());
         let install = parsed(&names.cli_install());
         assert_eq!((install["value"]["installed"].as_bool(), install["value"]["path"].as_str()), (Some(true), new.to_str()), "{install}");
@@ -24824,6 +25113,290 @@ mod tests {
         let mut cleanup = pending().unwrap();
         cleanup.remove(&[7; 32], "keeppending");
         cleanup.save();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn signer_private_call_requires_grants_exposes_quote_only_and_caps_proving_threads() {
+        let env_log = std::env::temp_dir().join(format!("names-priv-signer-env-{}.txt", std::process::id()));
+        let _ = std::fs::remove_file(&env_log);
+        let vest_prog = "JECKBk3xL78P8f7E9a1y8z111111111111111111nUx7";
+        let report = json!({
+            "report": {
+                "account": format!("Private/{PRIVATE}"),
+                "signer": format!("Public/{PUBLIC}"),
+                "digest": "ab".repeat(32),
+                "public_cycles": 81568,
+                "fee": {
+                    "about": "5723160",
+                    "at_most": "9300135",
+                    "headroom": "9300135",
+                    "reserve": "5723160",
+                    "payer": format!("Public/{PUBLIC}"),
+                    "payer_balance": "50000000",
+                    "covered": true
+                },
+                "revert_reason": null,
+                "own": [
+                    { "asset": "LEZ", "before": "777000000", "after": "797000000" }
+                ],
+                "public": [
+                    { "account": PUBLIC, "program": "native", "kind": "native", "before": "50000000", "after": "50000000" }
+                ],
+                "aliases": [],
+                "events": 1,
+                "account_public": false
+            }
+        });
+        let script = format!(
+            "if [ \"$1\" = \"--version\" ]; then echo 'names 0.20.0 (LEZ v0.4.1)'; exit 0; fi\n\
+             if [ \"$1\" = \"prover-status\" ]; then echo '{{\"run\":true,\"prove\":true,\"bare\":false}}'; exit 0; fi\n\
+             case \"$*\" in\n\
+               *\"private-call plan\"*) cat > /dev/null; echo '{report}'; exit 0 ;;\n\
+               *\"private-call send\"*)\n\
+                 printf 'RISC0_PROVER=%s\\nRAYON_NUM_THREADS=%s\\nARGS=%s\\n' \"$RISC0_PROVER\" \"$RAYON_NUM_THREADS\" \"$*\" > '{}'\n\
+                 echo 'phase: prove'\n\
+                 echo 'phase: submit'\n\
+                 echo 'submitted deadbeef'\n\
+                 exit 0 ;;\n\
+             esac\n",
+            env_log.display()
+        );
+        let (mut names, dir) = with_fake_cli("priv-signer-flow", &script);
+        names.net = Net::Lez04;
+        let setup = names.cli_setup().unwrap();
+        std::fs::write(setup.wallet.join(cli::STORAGE_FILE), b"{}").unwrap();
+
+        let call = json!({
+            "signer": format!("Public/{PUBLIC}"),
+            "programs": [vest_prog],
+            "accounts": [
+                { "actor": "account", "program": "native", "openings": true, "authorizes": false }
+            ],
+            "message": "010203",
+            "openings": ["33".repeat(32)],
+            "fee_payer": "signer",
+            "declared": {
+                "credits": [{ "asset": "LEZ", "amount": "20000000" }],
+                "max_fee": "10000000"
+            }
+        })
+        .to_string();
+
+        // Grant only the private account -> ungranted signer is refused.
+        let now = provider::now_ms();
+        names.store().grant("vesting_ui", &[format!("Private/{PRIVATE}")], now).unwrap();
+        names.store().save();
+        as_caller(app("vesting_ui"));
+        let refused = parsed(&names.propose_private_call(format!("Private/{PRIVATE}"), call.clone(), "Claim privately".into()));
+        assert_eq!(refused["success"], false, "{refused}");
+        assert!(refused["error"].as_str().unwrap().contains(&format!("Public/{PUBLIC}")), "{refused}");
+
+        // Grant both private account and public signer, but switch to LEZ 0.3 -> refused on 0.3.
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        names.store().grant("vesting_ui", &[format!("Private/{PRIVATE}"), format!("Public/{PUBLIC}")], now).unwrap();
+        names.store().save();
+        names.net = Net::Lez03;
+        as_caller(app("vesting_ui"));
+        let on_03 = parsed(&names.propose_private_call(format!("Private/{PRIVATE}"), call.clone(), "Claim privately".into()));
+        assert_eq!(on_03["success"], false, "{on_03}");
+        assert!(on_03["error"].as_str().unwrap().contains("LEZ 0.4"), "{on_03}");
+
+        // On LEZ 0.4 -> accepted, simulated, and request_status exposes quote without report/sheet/private balance.
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        names.net = Net::Lez04;
+        as_caller(app("vesting_ui"));
+        let proposed = parsed(&names.propose_private_call(format!("Private/{PRIVATE}"), call, "Claim privately".into()));
+        assert_eq!(proposed["success"], true, "{proposed}");
+        let req_id = proposed["value"]["request"].as_str().unwrap().to_owned();
+        let mut status = Value::Null;
+        for _ in 0..40 {
+            status = parsed(&names.request_status(req_id.clone()));
+            if status["value"]["check"] == "ready" {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert_eq!(status["value"]["check"], "ready", "{status}");
+        assert_eq!(status["value"]["signer"], format!("Public/{PUBLIC}"));
+        assert_eq!(status["value"]["quote"]["covered"], true);
+        assert_eq!(status["value"]["quote"]["fee_about"], "5723160");
+        assert_eq!(status["value"]["quote"]["payer"], format!("Public/{PUBLIC}"));
+        assert_eq!(status["value"]["quote"]["payer_balance"], "50000000");
+        assert!(status["value"].get("report").is_none(), "report must never be exposed to apps");
+        assert!(status["value"].get("sheet").is_none(), "sheet must never be exposed to apps");
+        assert!(!status["value"].to_string().contains("777000000"), "private balance must never leak in app view");
+
+        // Approve -> spawns `private-call send` with RISC0_PROVER=local and RAYON_NUM_THREADS=max(1, cores/2).
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let approved = parsed(&names.approve_request(req_id.clone(), format!("Private/{PRIVATE}")));
+        assert_eq!(approved["success"], true, "{approved}");
+        for _ in 0..40 {
+            if env_log.is_file() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let logged = std::fs::read_to_string(&env_log).expect("send ran and recorded env");
+        let expected_threads = prover_download::proving_threads();
+        assert!(logged.contains("RISC0_PROVER=local"), "{logged}");
+        assert!(logged.contains(&format!("RAYON_NUM_THREADS={expected_threads}")), "{logged}");
+
+        // PRIVATE_OFF_04 still blocks Send / shield / receive on LEZ 0.4.
+        assert!(parsed(&names.cli_shield("1000".into()))["error"].as_str().unwrap_or_default().contains("public only"));
+        assert!(parsed(&names.cli_receive())["error"].as_str().unwrap_or_default().contains("public only"));
+        assert!(parsed(&names.cli_pay_account(format!("Public/{PUBLIC}"), "1000".into(), true))["error"].as_str().unwrap_or_default().contains("public only"));
+
+        // Feature and SDK version announced.
+        as_caller(app("vesting_ui"));
+        let cfg = parsed(&names.get_config())["value"].clone();
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        assert_eq!(cfg["wallet_sdk"]["version"], "1.1");
+        assert!(cfg["features"].as_array().unwrap().contains(&json!("private_call_signer")));
+
+        let _ = std::fs::remove_file(&env_log);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn bare_tool_triggers_needs_prover_download_resumes_plan_and_decline_rejects_plainly() {
+        use sha2::{Digest, Sha256};
+        use std::os::unix::fs::PermissionsExt;
+
+        let bare_script = "if [ \"$1\" = \"--version\" ]; then echo 'names 0.20.0 (LEZ v0.4.1)'; exit 0; fi\n\
+                           if [ \"$1\" = \"prover-status\" ]; then echo '{\"run\":false,\"prove\":false,\"bare\":true}'; exit 0; fi\n\
+                           exit 1\n";
+        let (mut names, dir) = with_fake_cli("prover-first-use", bare_script);
+        names.net = Net::Lez04;
+        let bin_dir = dir.join("bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        names.bin_dir = Some(bin_dir.clone());
+        let setup = names.cli_setup().unwrap();
+        std::fs::write(setup.wallet.join(cli::STORAGE_FILE), b"{}").unwrap();
+
+        let vest_prog = "JECKBk3xL78P8f7E9a1y8z111111111111111111nUx7";
+        let now = provider::now_ms();
+        names.store().grant("vesting_ui", &[format!("Private/{PRIVATE}"), format!("Public/{PUBLIC}")], now).unwrap();
+        names.store().save();
+
+        let call = json!({
+            "signer": format!("Public/{PUBLIC}"),
+            "programs": [vest_prog],
+            "accounts": [{ "actor": "account", "program": "native", "openings": true, "authorizes": false }],
+            "message": "0102",
+            "openings": ["33".repeat(32)],
+            "fee_payer": "signer",
+            "declared": { "credits": [{ "asset": "LEZ", "amount": "1000" }] }
+        })
+        .to_string();
+
+        // 1. Propose with a bare tool -> does not block; enters `needs_prover`.
+        as_caller(app("vesting_ui"));
+        let first = parsed(&names.propose_private_call(format!("Private/{PRIVATE}"), call.clone(), "Claim 1".into()));
+        assert_eq!(first["success"], true, "{first}");
+        let req1 = first["value"]["request"].as_str().unwrap().to_owned();
+        let mut st1 = Value::Null;
+        for _ in 0..40 {
+            st1 = parsed(&names.request_status(req1.clone()));
+            if st1["value"]["check"] == "needs_prover" {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert_eq!(st1["value"]["check"], "needs_prover", "{st1}");
+
+        // 2. Person declines -> ends rejected with plain words.
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let rejected = parsed(&names.reject_request(req1.clone()));
+        assert_eq!(rejected["success"], true, "{rejected}");
+        assert_eq!(rejected["value"]["state"], "rejected");
+        assert!(rejected["value"]["error"].as_str().unwrap().contains("declined downloading the proving tool"), "{rejected}");
+
+        // 3. Propose again (now cached bare -> immediately returns `needs_prover`), then download proving tool.
+        as_caller(app("vesting_ui"));
+        let second = parsed(&names.propose_private_call(format!("Private/{PRIVATE}"), call, "Claim 2".into()));
+        assert_eq!(second["success"], true, "{second}");
+        assert_eq!(second["value"]["check"], "needs_prover", "{second}");
+        let req2 = second["value"]["request"].as_str().unwrap().to_owned();
+
+        // Prepare a full proving tool artifact on disk and pin its SHA-256 via PROVER_SPEC_TEST.
+        let report = json!({
+            "report": {
+                "account": format!("Private/{PRIVATE}"),
+                "signer": format!("Public/{PUBLIC}"),
+                "digest": "cd".repeat(32),
+                "public_cycles": 50000,
+                "fee": { "about": "1000", "at_most": "2000", "headroom": "2000", "reserve": "1000", "payer": format!("Public/{PUBLIC}"), "payer_balance": "9000", "covered": true },
+                "revert_reason": null,
+                "own": [{ "asset": "LEZ", "before": "0", "after": "1000" }],
+                "public": [{ "account": PUBLIC, "program": "native", "kind": "native", "before": "9000", "after": "9000" }],
+                "aliases": [],
+                "events": 0,
+                "account_public": false
+            }
+        });
+        let full_src = dir.join("full-names-lez04");
+        let full_body = format!(
+            "#!/bin/sh\n\
+             if [ \"$1\" = \"--version\" ]; then echo 'names 0.20.0 (LEZ v0.4.1)'; exit 0; fi\n\
+             if [ \"$1\" = \"prover-status\" ]; then echo '{{\"run\":true,\"prove\":true,\"bare\":false}}'; exit 0; fi\n\
+             case \"$*\" in\n\
+               *\"private-call plan\"*) cat > /dev/null; echo '{report}'; exit 0 ;;\n\
+             esac\n\
+             exit 0\n"
+        );
+        std::fs::write(&full_src, &full_body).unwrap();
+        std::fs::set_permissions(&full_src, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let full_sha: String = Sha256::digest(full_body.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+        PROVER_SPEC_TEST.with(|c| {
+            *c.borrow_mut() = Some(prover_download::ProverSpec {
+                platform: "macos-arm64".into(),
+                url: format!("file://{}", full_src.display()),
+                sha256: full_sha,
+                approx_mb: 100,
+            })
+        });
+
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let install = parsed(&names.cli_install());
+        assert_eq!(install["success"], true, "{install}");
+        let job_id = install["value"]["job"]["id"].as_str().unwrap().to_owned();
+        let mut job_done = Value::Null;
+        for _ in 0..60 {
+            job_done = parsed(&names.job(job_id.clone()));
+            if job_done["value"]["state"] != "running" {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert_eq!(job_done["value"]["state"], "done", "{job_done}");
+        assert_eq!(job_done["value"]["prover"], true, "{job_done}");
+        assert_eq!(names.cli.as_deref(), bin_dir.join(LEZ04_TOOL_FILE).to_str());
+
+        // Waiting request automatically resumed simulation and reached `ready` with its quote.
+        as_caller(app("vesting_ui"));
+        let mut st2 = Value::Null;
+        for _ in 0..60 {
+            st2 = parsed(&names.request_status(req2.clone()));
+            if st2["value"]["check"] == "ready" {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert_eq!(st2["value"]["check"], "ready", "{st2}");
+        assert_eq!(st2["value"]["quote"]["covered"], true);
+
+        // A bare bundled tool of a newer version must NOT clobber the downloaded proving tool.
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let bundled = dir.join("names-lez04");
+        let bare_newer = "#!/bin/sh\nif [ \"$1\" = \"prover-status\" ]; then echo '{\"run\":false,\"prove\":false,\"bare\":true}'; exit 0; fi\necho 'names 0.21.0 (LEZ v0.4.1)'\n";
+        std::fs::write(&bundled, bare_newer).unwrap();
+        std::fs::set_permissions(&bundled, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let bare_sha: String = Sha256::digest(bare_newer.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+        let kept = parsed(&names.cli_install_bundled(bundled.to_string_lossy().into_owned(), bare_sha));
+        assert_eq!(kept["value"]["installed"], false, "{kept}");
+
+        PROVER_SPEC_TEST.with(|c| *c.borrow_mut() = None);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

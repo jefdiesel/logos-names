@@ -314,7 +314,7 @@ test("default host uses Names directly without calling package_manager, and open
   let w = null;
   h.wallet.check({}, (x) => (w = x));
   await h.tick();
-  assert.equal(SDK.VERSION, "1.0.1");
+  assert.equal(SDK.VERSION, "1.1.0");
   assert.equal(w.current.module, "names");
   assert.equal(w.current.sdk_version, "1.0", "Names 0.18, before the declaration, counts as 1.0");
   assert.ok(h.all.every(([m]) => m === "names"), "only names is ever called");

@@ -2322,9 +2322,39 @@ export function handoverRows(names, status, sent) {
     return out
 }
 
-/// Whether the full LEZ 0.4 tool (with proving, about 100 MB) can still be downloaded from the
-/// app: off in builds for people; a build-time switch for testing.
-export const FULL_TOOL_DOWNLOAD = false
+/// Whether the full LEZ 0.4.1 proving tool (SHA-256-pinned, about 100 MB) can be downloaded on
+/// first use into Names' own data folder. Enabled for apps' private claims on LEZ 0.4.1.
+export const FULL_TOOL_DOWNLOAD = true
+
+/// One-line plain explanation shown when a private claim needs the proving tool installed.
+export const PROVER_DOWNLOAD_REASON = "Private claims are proven on this computer; Names needs a one-time 100 MB tool for that."
+
+/// Label for the private account row on a private_call sheet: when a public signer signs and pays
+/// the fee, the private account receives the claim rather than paying from it.
+export function privateCallAccountLabel(request) {
+    return request && request.signer ? "Receives into" : "From"
+}
+
+/// Whether a private_call request is waiting for the one-time proving tool download.
+export function privateCallNeedsProver(request) {
+    return !!(request && request.kind === "private_call"
+        && (request.check === "needs_prover" || request.check === "downloading_prover"))
+}
+
+/// Progress line for a LEZ 0.4.1 proving tool download: prefers the job's live `progress` string,
+/// else scans the log tail for the latest proving-tool progress line.
+export function proverInstallLine(log, progress) {
+    var p = String(progress || "").trim()
+    if (p !== "")
+        return p
+    var lines = String(log || "").split(/\r?\n/)
+    for (var i = lines.length - 1; i >= 0; i--) {
+        var line = lines[i].trim()
+        if (line.indexOf("Downloading the proving tool") === 0 || line.indexOf("Verifying the proving tool") === 0)
+            return line
+    }
+    return ""
+}
 
 /// The one line said before a public call when the LEZ 0.4 tool can't try it here first
 /// (`cli_status().tool.bare`): `fee`, the most it can be charged (digits), or "".
@@ -3554,7 +3584,10 @@ export function approveWhy(s) {
     if (st.risky && !st.understood)
         return "Tick the box above to approve."
     if (request.kind === "private_call" && request.check !== "ready")
-        return request.check === "failed" ? "The wallet couldn't simulate it, so it can't be approved." : "Waiting for the wallet's simulation."
+        return request.check === "needs_prover" ? "Download the proving tool above first, or press Decline."
+            : request.check === "downloading_prover" ? "Waiting for the proving tool download to finish."
+            : request.check === "failed" ? "The wallet couldn't simulate it, so it can't be approved."
+            : "Waiting for the wallet's simulation."
     if ((request.kind === "private_call" || request.kind === "relayed_call") && (!request.sheet || request.sheet.refused))
         return request.sheet ? "The wallet refuses this call (see why above)." : "Waiting for the wallet to build it."
     return ""
