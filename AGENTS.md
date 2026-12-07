@@ -11,7 +11,7 @@ new LEZ release is a settings change there, not a code change.
 |---|---|
 | `networks/lez-versions.json` | The LEZ version table. One entry per release: its git `tag` and `commit`, whether signatures cover the zone (`signs_zone`), the RPC method that names the zone (`zone_rpc`), and every domain prefix we write by hand. `build` is the version the Rust crates are built against. |
 | `networks/index.json` | The profile names and the `default` one. |
-| `networks/<name>.json` | A network profile: `name`, `lez_version` (empty = not published; asked of the sequencer), `rpc`, `channel_id`, `zone_id` (empty = not pinned), `programs` (`registry`, `nft`, `board`, `token`, `retired_registries`), and for the web app `web` (`rpc`, `label`, `note`, `faucet`). |
+| `networks/<name>.json` | A network profile: `name`, `lez_version` (empty = not published; asked of the sequencer), `rpc`, `channel_id`, `zone_id` (empty = not pinned), `programs` (`registry`, `nft`, `board`, `token`, `lez_chunk`, `retired_registries`), and for the web app `web` (`rpc`, `label`, `note`, `faucet`). `lez_chunk` is a list: ChunkTech files are written to the first program and read from any. |
 
 Committed `build` on this branch (`wallet-019`, merged from `lns-041-v041`): **0.4.1**, the version the pinned image ids
 in `deploy/expected-image-ids.txt` were built with (branch `lns-041-netcfg` keeps the 0.4.0
@@ -104,6 +104,22 @@ last two need `../lez-nft` on the same LEZ tag), rebuild the `lez-tx.js` bundle,
    version of the table against its own vectors.
 6. Rebuild the guests reproducibly and re-pin the image ids (RUNBOOK section 1): every LEZ tag
    changes them, even with our code unchanged.
+
+## ChunkTech files (lez-chunk, format v1 and v2)
+
+- Core: `lez_chunk_core/` (Names' copy of the ChunkTech core, from zone-study/chunk-v2): manifest v1
+  and v2, zstd (`encoding` 1) behind the host-only `zstd` feature, which only `cli` turns on. No
+  RISC Zero guest may depend on zstd: `cargo tree -e normal -i zstd --workspace` must list only
+  `lez_chunk_core` ← `names_cli`.
+- Programs: `programs.lez_chunk` in `networks/<name>.json` (testnet: v2 `Gh1q…CRVb` first, v1
+  `G6P3…mCHE` second). `LEZ_CHUNK_PROGRAM` replaces the whole list with one program. A profile
+  that still has one string reads as a list of one.
+- `names chunk put` compresses with zstd when that saves at least 5% (`--compress auto|on|off`),
+  writes manifest v1 for a raw file in pieces of at most 64 KiB and v2 otherwise, pre-flights the
+  manifest, and prints the fee for both forms (`--dry-run`). Its resume state names the program.
+  `names chunk get/verify` read v1 and v2.
+- The module's `propose_store_file` shows the CLI's plan (`names chunk put --dry-run --json`):
+  stored pieces, fee, `compress_note`; without a plan (and for folders) an upper bound.
 
 ## Building
 
