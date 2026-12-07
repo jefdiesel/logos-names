@@ -669,7 +669,7 @@ Item {
                     key: root.folderMode ? "Folder" : "File"
                     value: root.folderMode
                         ? Logic.folderSummaryLine(root.storedFilename, root.storeRequest ? Number(root.storeRequest.file_count || 0) : 0, root.storedSize, root.storedPieces)
-                        : root.storedFilename + (root.storedSize > 0 ? " (" + Logic.formatBytes(root.storedSize) + ", " + root.storedPieces + (root.storedPieces === 1 ? " piece" : " pieces") + ")" : "")
+                        : Logic.fileSummaryLine(root.storedFilename, root.storedSize, root.storedPieces, root.storeRequest)
                 }
 
                 FactRow {

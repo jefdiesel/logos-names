@@ -182,14 +182,41 @@ export function estimateRemainingSeconds(inBlock, total, elapsedSec) {
     return blocksLeft * perBlock
 }
 
-/// Estimates piece count, duration note, and approximate LEZ fee for a file of `bytes` bytes.
+/// Estimates piece count, duration note, and an upper bound on the LEZ fee for a file of `bytes`
+/// bytes stored uncompressed (`FEE_PER_PIECE` was measured with the version 1 lez-chunk program;
+/// the version 2 program and compression cost less). The real estimate is the module's reply
+/// (`fee_note`, `time_note`, `stored_size`): see `storeProgressLine` and `compressNote`.
 export function estimateForSize(bytes) {
     var n = Number(bytes)
     if (!isFinite(n) || n <= 0)
         return { pieces: 0, fee: "0", feeNote: "", timeNote: "" }
     var pieces = Math.ceil(n / PIECE_SIZE)
     var fee = String(pieces * FEE_PER_PIECE)
-    return { pieces: pieces, fee: fee, feeNote: "about " + grouped(fee) + " LEZ", timeNote: sheetPiecesNote(pieces) }
+    return { pieces: pieces, fee: fee, feeNote: "up to about " + grouped(fee) + " LEZ", timeNote: sheetPiecesNote(pieces) }
+}
+
+/// `"compressed: 731 KiB → 85 KiB"` when Names Wallet will store `req` compressed (its reply
+/// has `compressed`, `size` and `stored_size`, or `compress_note`); `""` otherwise, and from a
+/// Names module that doesn't compress.
+export function compressNote(req) {
+    if (!req || typeof req !== "object" || req.compressed !== true)
+        return ""
+    var size = Number(req.size || 0)
+    var stored = Number(req.stored_size || 0)
+    if (size > 0 && stored > 0)
+        return "compressed: " + formatBytes(size) + " → " + formatBytes(stored)
+    return clean(req.compress_note || "")
+}
+
+/// The stored file's line: `"site.tar (731 KiB, 2 pieces, compressed to 85 KiB)"`.
+export function fileSummaryLine(name, size, pieces, req) {
+    var n = Math.max(0, Math.floor(Number(size || 0)))
+    var pcs = Math.max(0, Math.floor(Number(pieces || 0)))
+    if (n <= 0)
+        return clean(name)
+    var stored = req && req.compressed === true ? Number(req.stored_size || 0) : 0
+    return clean(name) + " (" + formatBytes(n) + ", " + pcs + (pcs === 1 ? " piece" : " pieces")
+        + (stored > 0 ? ", compressed to " + formatBytes(stored) : "") + ")"
 }
 
 /// Decodes a `file://` URL from a QML FileDialog into a local path; plain paths pass through.
@@ -479,7 +506,15 @@ export function storeProgressLine(status, nowMs) {
     if (state === "pending") {
         var piecesNote = clean(status.time_note || "") || (total > 0 ? sheetPiecesNote(total) : "")
         var fee = clean(status.fee_note || "")
-        var detail = piecesNote !== "" ? " (" + piecesNote + (fee !== "" ? ", " + fee : "") + ")" : ""
+        var squeezed = compressNote(status)
+        var parts = []
+        if (piecesNote !== "")
+            parts.push(piecesNote)
+        if (fee !== "" && piecesNote !== "")
+            parts.push(fee)
+        if (squeezed !== "")
+            parts.push(squeezed)
+        var detail = parts.length > 0 ? " (" + parts.join(", ") + ")" : ""
         return "Approve in Names Wallet to store " + clean(status.filename || "your file") + detail + "."
     }
     if (state === "running") {

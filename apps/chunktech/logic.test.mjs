@@ -17,6 +17,8 @@ import {
   sheetPiecesNote,
   estimateRemainingSeconds,
   estimateForSize,
+  compressNote,
+  fileSummaryLine,
   dialogPath,
   fileNameOf,
   filePathProblem,
@@ -74,9 +76,24 @@ check("formatDuration & sheetPiecesNote", [
 
 check("estimateForSize", [estimateForSize(0), estimateForSize(65537), estimateForSize(1048576)], [
   { pieces: 0, fee: "0", feeNote: "", timeNote: "" },
-  { pieces: 2, fee: "5600000", feeNote: "about 5,600,000 LEZ", timeNote: "2 pieces, about 2 min" },
-  { pieces: 16, fee: "44800000", feeNote: "about 44,800,000 LEZ", timeNote: "16 pieces, about 3 min" },
+  { pieces: 2, fee: "5600000", feeNote: "up to about 5,600,000 LEZ", timeNote: "2 pieces, about 2 min" },
+  { pieces: 16, fee: "44800000", feeNote: "up to about 44,800,000 LEZ", timeNote: "16 pieces, about 3 min" },
 ]);
+
+// ChunkTech format v2: the module's reply says when the file is stored compressed.
+check("compressNote", [
+  compressNote({ compressed: true, size: 748544, stored_size: 86832 }),
+  compressNote({ compressed: true, compress_note: "compressed: 731.0 KiB → 84.8 KiB" }),
+  compressNote({ compressed: false, size: 70000, stored_size: 70000 }),
+  compressNote({ size: 70000, pieces: 2 }),
+  compressNote(null),
+], ["compressed: 731 KiB → 85 KiB", "compressed: 731.0 KiB → 84.8 KiB", "", "", ""]);
+check("fileSummaryLine", [
+  fileSummaryLine("site.tar", 748544, 2, { compressed: true, stored_size: 86832 }),
+  fileSummaryLine("cat.png", 70000, 2, { compressed: false, stored_size: 70000 }),
+  fileSummaryLine("cat.png", 70000, 1, null),
+  fileSummaryLine("cat.png", 0, 0, null),
+], ["site.tar (731 KiB, 2 pieces, compressed to 85 KiB)", "cat.png (68 KiB, 2 pieces)", "cat.png (68 KiB, 1 piece)", "cat.png"]);
 
 // Paths & file names
 check("dialogPath", [
@@ -191,6 +208,7 @@ check("hostOf", [hostOf("https://testnet.lez.logos.co/rpc"), hostOf("http://127.
 const T0 = 1792000000000;
 check("storeProgressLine", [
   storeProgressLine({ state: "pending", filename: "cat.png", pieces: 16, time_note: "16 pieces, about 3 min", fee_note: "about 44,800,000 LEZ" }, T0),
+  storeProgressLine({ state: "pending", filename: "site.tar", size: 748544, pieces: 2, stored_size: 86832, compressed: true, time_note: "2 pieces, about 2 min", fee_note: "about 1,919,000 LEZ" }, T0),
   storeProgressLine({ state: "running", total: 2, sent: 0, in_block: 0, started: T0 }, T0 + 10000),
   storeProgressLine({ state: "running", total: 2, sent: 2, in_block: 1, started: T0 }, T0 + 40000),
   storeProgressLine({ state: "running", total: 2, sent: 2, in_block: 2, phase: "manifest", started: T0 }, T0 + 55000),
@@ -199,6 +217,7 @@ check("storeProgressLine", [
   storeProgressLine({ state: "failed", error: "not enough LEZ" }, T0),
 ], [
   "Approve in Names Wallet to store cat.png (16 pieces, about 3 min, about 44,800,000 LEZ).",
+  "Approve in Names Wallet to store site.tar (2 pieces, about 2 min, about 1,919,000 LEZ, compressed: 731 KiB → 85 KiB).",
   "Piece 1 of 2 · 0:10 so far · about 1:50 left",
   "2 of 2 sent · 1 in a block · 0:40 so far · about 1:20 left",
   "2 of 2 sent · 2 in a block · writing manifest · 0:55 so far",
