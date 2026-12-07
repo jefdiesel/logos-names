@@ -33,6 +33,10 @@ pub enum Request {
     Keys { account: String },
     /// Sign, try and send the change given as JSON on standard input.
     Send,
+    /// Dry-run the public change given as JSON on standard input and print its fee estimate
+    /// (`{about, at_most, cycles, limit, spent, simulated, payer?, balance?, covered?, revert?}`)
+    /// without signing or sending anything.
+    Estimate,
     /// Replace a wallet that no longer opens with one from the recovery phrase given on
     /// standard input. The old files stay beside it.
     Restore {
@@ -185,6 +189,7 @@ impl Client {
             Request::Accounts => self.module_accounts(),
             Request::Keys { account } => self.module_keys(&account),
             Request::Send => self.module_send().await,
+            Request::Estimate => self.module_estimate().await,
             Request::Restore { .. } | Request::LengthProof { .. } => unreachable!("handled before the wallet is opened"),
             Request::Token(_) => unreachable!("handled with the token program chosen, in main"),
             Request::Nft(_) => unreachable!("handled with the NFT program chosen, in main"),
@@ -532,6 +537,34 @@ impl Client {
         }
         let cycles = cycles + if nft { crate::NFT_CYCLES } else { 0 };
         self.transact(mentions, message, programs, spent, cycles).await
+    }
+
+    /// Dry-runs the public change given as JSON on standard input using the same `simulate` and
+    /// `fees::public` calculation `module_send` + `check_payer` use, without signing or sending.
+    async fn module_estimate(&mut self) -> Result<()> {
+        let mut input = Vec::new();
+        std::io::Read::read_to_end(&mut std::io::stdin(), &mut input).context("cannot read the change")?;
+        let change: Change = serde_json::from_slice(&input).context("not a change")?;
+        let mentions = change.mentions.iter().map(|mention| self.mention(mention)).collect::<Result<Vec<_>>>()?;
+        let message = hex::decode(&change.message).context("the message is not hex")?;
+        let spent = change.spent.parse().context("the amount spent is not a number")?;
+        let mut programs = self.programs_for(&mentions).await?;
+        let decoded = borsh::from_slice::<names_core::Message>(&message).ok();
+        let cycles = decoded
+            .and_then(|message| match message {
+                names_core::Message::Instruction(instruction) => Some(crate::call_cycles(&instruction)),
+                _ => None,
+            })
+            .unwrap_or(65_590);
+        let nft = programs.len() > 1;
+        if reads_clock(&change.mentions)? && crate::prover::can_run() {
+            let clock = clock_core::clock_account_id();
+            programs.push((clock, self.program_at(clock, "LOGOS_NAMES_CLOCK_ELF", "lez-clock", "the network clock").await?));
+        }
+        let cycles = cycles + if nft { crate::NFT_CYCLES } else { 0 };
+        let estimate = self.estimate_public(mentions, message, programs, spent, cycles).await?;
+        println!("{estimate}");
+        Ok(())
     }
 
     fn mention(&self, mention: &Mention) -> Result<AccountMention> {

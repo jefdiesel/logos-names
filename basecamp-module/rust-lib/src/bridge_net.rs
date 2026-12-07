@@ -626,6 +626,19 @@ pub fn decode_definition_name(bytes: &[u8]) -> Option<String> {
     (!cleaned.is_empty()).then_some(cleaned)
 }
 
+/// Reads `definition`'s actor state under `program` on `url` and decodes its token name
+/// (`TokenState::Definition`), returning `Ok(None)` when the account doesn't exist or doesn't
+/// hold a recognizable token definition.
+pub fn definition_name_of(url: &str, program: &AccountId, definition: &AccountId) -> Result<Option<String>, String> {
+    let deadline = Deadline::after(CONFIG_WAIT);
+    let reply = registry::rpc(url, "getAccount", json!([registry::account_text(definition)]), deadline)?;
+    if reply.is_null() {
+        return Ok(None);
+    }
+    let bytes = state_under(&reply, program)?;
+    Ok(decode_definition_name(&bytes))
+}
+
 /// What an account holds under the token program (`TokenState::Holdings`): amount by
 /// definition. Empty bytes hold nothing; a definition's own state (tag 1) holds nothing.
 pub fn decode_holdings(bytes: &[u8]) -> Result<BTreeMap<AccountId, u128>, String> {
@@ -1628,5 +1641,26 @@ mod tests {
         broken["token_problem"] = json!("can't read");
         assert!(marks(&broken).is_none());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn definition_name_of_reads_token_state_definition_from_chain() {
+        let program: AccountId = [0x44; 32];
+        let def: AccountId = [0x55; 32];
+        let mut raw = vec![1u8, 0u8];
+        raw.extend_from_slice(&(8u32.to_le_bytes()));
+        raw.extend_from_slice(b"VESTTEST");
+        raw.extend_from_slice(&(50_000_000_u128.to_le_bytes()));
+        raw.push(0u8);
+        let prog_text = registry::account_text(&program);
+        let def_text = registry::account_text(&def);
+        let url = registry::stub_rpc(move |request| {
+            if request["method"] == "getAccount" && request["params"][0] == def_text {
+                return registry::rpc_ok(json!({ "data": { "actor_states": { prog_text.clone(): raw.clone() } } }));
+            }
+            registry::rpc_ok(Value::Null)
+        });
+        assert_eq!(definition_name_of(&url, &program, &def), Ok(Some("VESTTEST".to_owned())));
+        assert_eq!(definition_name_of(&url, &program, &[0x66; 32]), Ok(None));
     }
 }

@@ -2661,6 +2661,64 @@ impl Client {
         Ok(())
     }
 
+    /// Dry-runs a public change with the same `simulate` and `fees::public` calculation that
+    /// `transact` + `check_payer` use, without signing or sending anything. Returns JSON:
+    /// `{about, at_most, cycles, limit, spent, simulated, payer?, balance?, covered?, revert?}`.
+    pub(crate) async fn estimate_public(
+        &self,
+        mentions: Vec<AccountMention>,
+        message: Vec<u8>,
+        programs: Vec<(AccountId, Program)>,
+        spent: u128,
+        fallback_cycles: u64,
+    ) -> Result<serde_json::Value> {
+        let (cycles, limit, simulated) = if prover::can_run() {
+            match self.simulate(&mentions, &message, programs).await {
+                Ok(cycles) => (cycles, gas_limit_for(cycles), true),
+                Err(err) => {
+                    return Ok(serde_json::json!({
+                        "simulated": true,
+                        "revert": err.to_string(),
+                        "spent": spent.to_string(),
+                    }));
+                }
+            }
+        } else {
+            let c = if fallback_cycles > 0 { fallback_cycles } else { 65_590 };
+            (c, unchecked_limit(c), false)
+        };
+        let quote = self.wallet.client().get_fee_state().await?;
+        let estimate = fees::public(&quote, cycles, limit, message.len());
+        let payer = mentions
+            .iter()
+            .find(|mention| mention.authorizes)
+            .and_then(|mention| mention.identity.public_account_id());
+        let balance = match payer {
+            Some(id) => self.wallet.get_account_balance(id).await.ok(),
+            None => None,
+        };
+        let needed = spent.saturating_add(estimate.at_most);
+        let covered = balance.map(|bal| bal >= needed);
+        let mut out = serde_json::json!({
+            "about": estimate.about.to_string(),
+            "at_most": estimate.at_most.to_string(),
+            "cycles": cycles,
+            "limit": limit,
+            "spent": spent.to_string(),
+            "simulated": simulated,
+        });
+        if let Some(id) = payer {
+            out["payer"] = serde_json::json!(format!("Public/{id}"));
+        }
+        if let Some(bal) = balance {
+            out["balance"] = serde_json::json!(bal.to_string());
+        }
+        if let Some(ok) = covered {
+            out["covered"] = serde_json::json!(ok);
+        }
+        Ok(out)
+    }
+
     /// What the accounts that can pay for a change over `mentions` hold together: its
     /// signing public accounts this wallet holds keys for, read from the chain, and every private account of this
     /// wallet, as the wallet last saw them. Measured before and after a change, the
@@ -5022,6 +5080,7 @@ async fn run() -> Result<()> {
                             | module::Request::AccountLabel { .. }
                             | module::Request::AccountUse { .. }
                             | module::Request::Fee
+                            | module::Request::Estimate
                             // Reads only: a private call's plan and an app's secrets may run
                             // while a job that saves the wallet does.
                             | module::Request::AppSecret

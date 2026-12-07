@@ -158,6 +158,7 @@ export function requestLine(request, what) {
     if (r.state === "cancelled") return "You withdrew " + thing + ". Nothing was sent."
     // A reason about the wallet's own setup comes whole ("Names Wallet needs an update to send this").
     if (r.state === "failed" && /^Names Wallet /.test(String(r.error || ""))) return String(r.error).replace(/\.?$/, ".")
+    if (r.state === "failed" && (r.error_code === "fee_reserve" || r.code === "fee_reserve")) return "Names Wallet couldn't send " + thing + ": the paying account can't cover the network fee Names Wallet holds."
     if (r.state === "failed") return "Names Wallet couldn't send " + thing + (r.error ? ": " + r.error : "") + "."
     return ""
 }

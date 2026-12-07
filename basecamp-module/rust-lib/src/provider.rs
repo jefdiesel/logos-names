@@ -779,6 +779,9 @@ pub fn app_view(request: &Value) -> Value {
         "tx": request["tx"],
         "error": request["error"],
     });
+    if let Some(code) = request["error_code"].as_str() {
+        view["error_code"] = json!(code);
+    }
     match request["kind"].as_str() {
         Some(CONNECT) => view["accounts"] = request["granted"].clone(),
         Some(TRANSFER) => {
@@ -1280,5 +1283,31 @@ mod tests {
         assert_eq!(view["state"], "sent");
         assert_eq!(view["tx"], "deadbeef01");
         assert!(view["error"].is_null());
+        assert!(view.get("error_code").is_none(), "error_code is omitted unless present");
+    }
+
+    #[test]
+    fn app_view_exposes_non_revealing_error_code_when_present() {
+        let now = now_ms();
+        let req = json!({
+            "id": "fee-short-1",
+            "app": "vesting_ui",
+            "kind": CALL,
+            "state": "failed",
+            "program": ONE,
+            "created": now,
+            "expires": now + PENDING_FOR_MS,
+            "decided": now,
+            "account": format!("Public/{ONE}"),
+            "error": "the wallet couldn't send it",
+            "error_code": "fee_reserve",
+            "problem": format!("Public/{ONE} holds 1022660; about 2034297 is held for the fee while this runs"),
+        });
+        let view = app_view(&req);
+        assert_eq!(view["state"], "failed");
+        assert_eq!(view["error"], "the wallet couldn't send it");
+        assert_eq!(view["error_code"], "fee_reserve");
+        assert!(view.get("problem").is_none());
+        assert!(!view.to_string().contains("1022660"), "balances must never leak in app_view");
     }
 }
