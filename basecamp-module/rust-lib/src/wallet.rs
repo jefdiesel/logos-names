@@ -15,9 +15,21 @@ use std::time::Duration;
 
 /// Asking for the accounts or keys reads the wallet's file and nothing else.
 const LOOK: Duration = Duration::from_secs(20);
-/// One block, and the run that tries the change first. A slow chain can take
-/// longer: the change may then still land, so the caller reads the chain back.
-const SEND: Duration = Duration::from_secs(120);
+/// One block, and the run that tries the change first. On LEZ v0.4.1 sequencers take turns
+/// and a slow block can take 3-4 minutes, so give `names module send` 300 s; if it still
+/// times out after printing `submitted <hash>`, the caller keeps the hash and polls the chain.
+const SEND: Duration = Duration::from_secs(300);
+
+/// What `names module send` produced once a transaction was submitted to the sequencer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Sent {
+    pub tx: String,
+    /// True when the CLI confirmed the transaction applied in a block; false when the CLI
+    /// stopped waiting (or timed out) after printing `submitted <hash>` and the caller must
+    /// read the chain back until it lands.
+    pub confirmed: bool,
+    pub fee: Value,
+}
 
 /// The accounts in the wallet, each kind in the wallet's own order. A private
 /// account's balance is known only to the wallet.
@@ -158,24 +170,66 @@ fn change_json(change: &Change) -> Value {
 
 /// The transaction's hash, from the line the CLI prints when it submits one.
 fn submitted(output: &str) -> Option<&str> {
-    output.lines().find_map(|line| line.trim().strip_prefix("submitted "))
+    output.lines().find_map(|line| line.trim().strip_prefix("submitted ")).map(str::trim).filter(|tx| !tx.is_empty())
+}
+
+/// Whether the CLI reported that the submitted transaction was included and reverted on chain.
+fn reverted_in(err: &str, out: &str) -> bool {
+    err.contains("reverted") || out.contains("reverted")
+}
+
+/// Whether the CLI gave up waiting for inclusion after submitting (not a revert or refusal).
+fn inclusion_timed_out(err: &str, out: &str) -> bool {
+    let combined_has = |needle: &str| err.contains(needle) || out.contains(needle);
+    combined_has("was not applied") || combined_has("was not included") || combined_has("has not reached a block")
+}
+
+/// Turns a `names module send` [`cli::RunOutcome`] into [`Sent`] or a plain failure.
+/// If the CLI printed `submitted <hash>` and then timed out (either via our own wait or its
+/// own inclusion wait, without reporting a revert), return `Sent { confirmed: false }` so
+/// callers keep the hash and read the chain back instead of reporting a landed send as failed.
+fn interpret_send_outcome(outcome: cli::RunOutcome) -> Result<Sent, String> {
+    let tx = submitted(&outcome.out).map(str::to_owned);
+    let fee = cli::parse_fee(&outcome.out);
+    if outcome.timed_out {
+        if let Some(tx) = tx {
+            return Ok(Sent { tx, confirmed: false, fee });
+        }
+        return Err(outcome
+            .timeout_message
+            .unwrap_or_else(|| format!("the names CLI took more than {} s and was stopped", SEND.as_secs())));
+    }
+    if outcome.code != Some(0) {
+        if let Some(tx) = tx {
+            if !reverted_in(&outcome.err, &outcome.out) && inclusion_timed_out(&outcome.err, &outcome.out) {
+                return Ok(Sent { tx, confirmed: false, fee });
+            }
+        }
+        return Err(cli::failure(&outcome.err, &outcome.out));
+    }
+    let tx = tx.ok_or_else(|| "the names CLI sent nothing".to_owned())?;
+    Ok(Sent { tx, confirmed: true, fee })
 }
 
 /// Signs `change` with its signer, tries it, sends it and waits for its block.
-/// Returns the transaction's hash and any fee lines the CLI printed (never guessed).
-/// A change that was refused or reverted is an error: on LEZ 0.4 a failed transaction
-/// is charged, so it isn't one to repeat blindly.
-pub fn send_with_fee(setup: &Setup, change: &Change) -> Result<(String, Value), String> {
+/// Returns [`Sent`] (the transaction hash, whether confirmation finished, and any fee lines
+/// the CLI printed, never guessed). A change that was refused or reverted is an error: on
+/// LEZ 0.4 a failed transaction is charged, so it isn't one to repeat blindly.
+pub fn send_with_fee(setup: &Setup, change: &Change) -> Result<Sent, String> {
+    send_with_fee_within(setup, change, SEND)
+}
+
+fn send_with_fee_within(setup: &Setup, change: &Change, patience: Duration) -> Result<Sent, String> {
     let input = change_json(change).to_string();
-    let output = cli::run_with_input(setup, request(&["send"]), &input, SEND)?;
-    let tx = submitted(&output).map(str::to_owned).ok_or_else(|| "the names CLI sent nothing".to_owned())?;
-    Ok((tx, cli::parse_fee(&output)))
+    let outcome = cli::run_with_input_outcome(setup, request(&["send"]), &input, patience)?;
+    interpret_send_outcome(outcome)
 }
 
 /// Signs `change` with its signer, tries it, sends it and waits for its block.
 /// Returns the transaction's hash.
+#[allow(dead_code)]
 pub fn send(setup: &Setup, change: &Change) -> Result<String, String> {
-    send_with_fee(setup, change).map(|(tx, _)| tx)
+    send_with_fee(setup, change).map(|sent| sent.tx)
 }
 
 #[cfg(test)]
@@ -252,5 +306,61 @@ mod tests {
     fn the_hash_comes_from_the_submitted_line() {
         assert_eq!(submitted("reading\nsubmitted abc\napplied in block 4\n"), Some("abc"));
         assert_eq!(submitted("nothing"), None);
+    }
+
+    #[test]
+    fn send_timeout_after_submitted_returns_unconfirmed_tx_instead_of_error() {
+        let timed_out_with_tx = cli::RunOutcome {
+            code: None,
+            out: "fee: about 1000, at most 2000 (gas: 100 cycles, limit 150)\nsubmitted deadbeef\n".to_owned(),
+            err: String::new(),
+            timed_out: true,
+            timeout_message: Some("the names CLI took more than 300 s and was stopped".to_owned()),
+        };
+        let sent = interpret_send_outcome(timed_out_with_tx).expect("keeps hash on timeout");
+        assert_eq!(sent.tx, "deadbeef");
+        assert!(!sent.confirmed);
+        assert_eq!(sent.fee["about"], "1000");
+
+        let timed_out_before_tx = cli::RunOutcome {
+            code: None,
+            out: "simulating\n".to_owned(),
+            err: String::new(),
+            timed_out: true,
+            timeout_message: Some("the names CLI took more than 300 s and was stopped".to_owned()),
+        };
+        assert!(interpret_send_outcome(timed_out_before_tx).unwrap_err().contains("took more than 300 s"));
+
+        let reverted = cli::RunOutcome {
+            code: Some(1),
+            out: "submitted deadbeef\n".to_owned(),
+            err: "Error: deadbeef was included in block 9 but reverted: failed on chain\n".to_owned(),
+            timed_out: false,
+            timeout_message: None,
+        };
+        assert!(interpret_send_outcome(reverted).unwrap_err().contains("reverted"));
+
+        let inclusion_timeout = cli::RunOutcome {
+            code: Some(1),
+            out: "submitted deadbeef\n".to_owned(),
+            err: "Error: the transaction was not applied\nCaused by:\n    deadbeef was not included in a block\n".to_owned(),
+            timed_out: false,
+            timeout_message: None,
+        };
+        let sent = interpret_send_outcome(inclusion_timeout).expect("keeps hash on inclusion timeout");
+        assert_eq!(sent.tx, "deadbeef");
+        assert!(!sent.confirmed);
+
+        let confirmed = cli::RunOutcome {
+            code: Some(0),
+            out: "submitted cafebabe\napplied in block 12\nfee paid: 1234\n".to_owned(),
+            err: String::new(),
+            timed_out: false,
+            timeout_message: None,
+        };
+        let sent = interpret_send_outcome(confirmed).expect("confirmed send");
+        assert_eq!(sent.tx, "cafebabe");
+        assert!(sent.confirmed);
+        assert_eq!(sent.fee["paid"], "1234");
     }
 }

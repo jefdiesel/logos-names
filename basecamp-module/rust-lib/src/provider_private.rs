@@ -361,8 +361,19 @@ pub fn private_call_request(app: &str, account: &str, call_json: &str, summary: 
 /// `token_programs` are the programs whose states the CLI reads as token holdings: the
 /// wallet's own token program and the token sources'.
 pub fn cli_input(request: &Value, expect_digest: Option<&str>, token_programs: &[String]) -> Value {
+    let mut declared_tokens: Vec<String> = Vec::new();
+    for dir in ["credits", "debits"] {
+        for entry in request["declared"][dir].as_array().map(Vec::as_slice).unwrap_or_default() {
+            if let Some(asset) = entry["asset"].as_str() {
+                if asset != provider::ASSET && !asset.is_empty() && !declared_tokens.iter().any(|t| t == asset) {
+                    declared_tokens.push(asset.to_owned());
+                }
+            }
+        }
+    }
     let mut out = json!({
         "token_programs": token_programs,
+        "declared_tokens": declared_tokens,
         "account": request["account"],
         "programs": request["programs"],
         "accounts": request["mentions"],
@@ -1707,5 +1718,10 @@ mod tests {
         assert_eq!(s_debit["refused"], true);
         assert!(s_debit["refusals"].to_string().contains("1,000,000 LEZ from Public/6iArKU"), "{s_debit:#}");
         assert_eq!(app_quote(&req)["refusal"], "signer_debit");
+
+        // cli_input forwards non-LEZ declared token definitions so the CLI can recognize
+        // token holdings from token programs that aren't registered as token sources yet.
+        let inp = cli_input(&req, None, &[]);
+        assert_eq!(inp["declared_tokens"], json!([DUSDC]));
     }
 }

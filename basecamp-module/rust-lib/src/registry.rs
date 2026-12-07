@@ -2001,6 +2001,76 @@ thread_local! {
     pub static LEZ: std::cell::Cell<Option<crate::deposit::Lez>> = const { std::cell::Cell::new(Some(crate::deposit::Lez::V03)) };
 }
 
+/// Whether a submitted LEZ transaction is still pending, applied in a block, or reverted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TxStatus {
+    Pending,
+    Applied { block: Option<u64> },
+    Reverted { block: Option<u64> },
+}
+
+/// Interprets the JSON-RPC `result` of `getTransactionReceipt`: `null` means not in a block yet,
+/// `{ "success": true }` applied, `{ "success": false }` reverted.
+pub fn tx_receipt_status(result: &Value) -> Option<TxStatus> {
+    if result.is_null() {
+        return Some(TxStatus::Pending);
+    }
+    let map = result.as_object()?;
+    let success = map.get("success")?.as_bool()?;
+    let block = map.get("block_id").or_else(|| map.get("block")).and_then(Value::as_u64);
+    Some(if success { TxStatus::Applied { block } } else { TxStatus::Reverted { block } })
+}
+
+/// Reads whether transaction `hash` has landed on `sequencer` by `deadline`: asks
+/// `getTransactionReceipt` first (LEZ v0.4.1), falling back to `getTransaction` if a
+/// sequencer doesn't implement receipts.
+pub fn tx_status_live(sequencer: &str, hash: &str, deadline: Deadline) -> Result<TxStatus, String> {
+    let hash = hash.trim();
+    if hash.is_empty() {
+        return Err("no transaction hash".to_owned());
+    }
+    match rpc(sequencer, "getTransactionReceipt", json!([hash]), deadline) {
+        Ok(result) => {
+            if let Some(status) = tx_receipt_status(&result) {
+                return Ok(status);
+            }
+        }
+        Err(why) if !why.to_ascii_lowercase().contains("method not found") => return Err(why),
+        Err(_) => {}
+    }
+    match rpc(sequencer, "getTransaction", json!([hash]), deadline)? {
+        Value::Null => Ok(TxStatus::Pending),
+        Value::Array(pair) if pair.len() >= 2 => Ok(TxStatus::Applied { block: pair[1].as_u64() }),
+        _ => Err("the sequencer sent an unreadable transaction reply".to_owned()),
+    }
+}
+
+/// Reads whether a submitted transaction has landed on `sequencer` by `deadline`.
+#[cfg(not(test))]
+pub fn tx_status(sequencer: &str, hash: &str, deadline: Deadline) -> Result<TxStatus, String> {
+    tx_status_live(sequencer, hash, deadline)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What a test's sequencer reports for a transaction hash (`tx_status`).
+    pub static TX_STATUS: std::cell::RefCell<std::collections::HashMap<String, Result<TxStatus, String>>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// Tests read from `TX_STATUS` first, or hit a local loopback `stub_rpc` server when given one.
+#[cfg(test)]
+pub fn tx_status(sequencer: &str, hash: &str, deadline: Deadline) -> Result<TxStatus, String> {
+    crate::served::blocking("registry::tx_status");
+    if let Some(stubbed) = TX_STATUS.with(|map| map.borrow().get(hash.trim()).cloned()) {
+        return stubbed;
+    }
+    if sequencer.starts_with("http://127.0.0.1:") {
+        return tx_status_live(sequencer, hash, deadline);
+    }
+    Ok(TxStatus::Pending)
+}
+
 /// Whether the sequencer at `sequencer` has ever seen `account`: `getAccountView`
 /// answers null for an account no transaction has touched. LEZ can't pay such an
 /// account of another wallet by its ID (the send lands, keeps its fee and credits
@@ -3016,5 +3086,31 @@ mod tests {
         primary.extend(3_u32.to_le_bytes());
         primary.extend(b"jef");
         assert_eq!(decode_primary(&primary).as_deref(), Ok("jef"));
+    }
+
+    #[test]
+    fn tx_status_reads_pending_applied_reverted_and_fallback() {
+        assert_eq!(tx_receipt_status(&Value::Null), Some(TxStatus::Pending));
+        assert_eq!(tx_receipt_status(&json!({ "success": true, "block_id": 42 })), Some(TxStatus::Applied { block: Some(42) }));
+        assert_eq!(tx_receipt_status(&json!({ "success": false, "block_id": 43 })), Some(TxStatus::Reverted { block: Some(43) }));
+        assert_eq!(tx_receipt_status(&json!({ "success": true })), Some(TxStatus::Applied { block: None }));
+
+        let url = stub_rpc(|req| {
+            let method = req["method"].as_str().unwrap_or_default();
+            let hash = req["params"][0].as_str().unwrap_or_default();
+            match (method, hash) {
+                ("getTransactionReceipt", "pending") => rpc_ok(Value::Null),
+                ("getTransactionReceipt", "applied") => rpc_ok(json!({ "success": true, "block_id": 100 })),
+                ("getTransactionReceipt", "reverted") => rpc_ok(json!({ "success": false, "block_id": 101 })),
+                ("getTransactionReceipt", "fallback") => (200, json!({ "jsonrpc": "2.0", "id": 1, "error": { "code": -32601, "message": "Method not found" } }).to_string()),
+                ("getTransaction", "fallback") => rpc_ok(json!([{ "tx": 1 }, 102])),
+                _ => rpc_ok(Value::Null),
+            }
+        });
+        let deadline = Deadline::after(Duration::from_secs(5));
+        assert_eq!(tx_status_live(&url, "pending", deadline), Ok(TxStatus::Pending));
+        assert_eq!(tx_status_live(&url, "applied", deadline), Ok(TxStatus::Applied { block: Some(100) }));
+        assert_eq!(tx_status_live(&url, "reverted", deadline), Ok(TxStatus::Reverted { block: Some(101) }));
+        assert_eq!(tx_status_live(&url, "fallback", deadline), Ok(TxStatus::Applied { block: Some(102) }));
     }
 }

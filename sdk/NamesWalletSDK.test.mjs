@@ -540,3 +540,38 @@ test("show: a name or an account, trimmed, through the wallet's lookup; no way t
   await refused.settle();
   assert.deepEqual(c, [{ ok: false, error: "cancelled" }]);
 });
+
+test("sent state stays open while waiting for its block and formats a clear line", async () => {
+  assert.equal(SDK.requestOpen({ state: "sent", tx: "deadbeef" }), true);
+  assert.equal(
+    SDK.requestLine({ state: "sent", tx: "deadbeef" }, "the call"),
+    "Sent · transaction deadbeef; waiting for its block…"
+  );
+  assert.equal(
+    SDK.requestLine({ state: "sent" }, "the call"),
+    "Sent; waiting for its block…"
+  );
+
+  // watch() keeps polling through `sent` (calling update) and calls done() once `done` arrives.
+  const h = harness({
+    request_status: [
+      ok({ request: "r-sent", kind: "call", state: "sent", tx: "deadbeef", error: null }),
+      ok({ request: "r-sent", kind: "call", state: "done", tx: "deadbeef", error: null }),
+    ],
+  });
+  const updates = [];
+  let finished = null;
+  let failed = null;
+  h.wallet.watch("r-sent", {
+    update: (v) => updates.push(v.state),
+    done: (v) => (finished = v),
+    failed: (e) => (failed = e),
+  });
+  await h.tick(1);
+  assert.deepEqual(updates, ["sent"]);
+  assert.equal(finished, null);
+  await h.tick(1);
+  assert.equal(finished && finished.state, "done");
+  assert.equal(finished && finished.tx, "deadbeef");
+  assert.equal(failed, null);
+});

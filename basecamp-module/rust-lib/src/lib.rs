@@ -2243,7 +2243,7 @@ const WALLET_SDK_VERSION: &str = "1.1";
 /// `get_config` reports it so the Names app can refuse a module from another
 /// release (the app's own metadata asks for at least this at install, but an
 /// older module can still be the one loaded).
-const MODULE_VERSION: &str = "0.20.0";
+const MODULE_VERSION: &str = "0.20.1";
 
 /// How far this computer's clock may run ahead of the chain's before a registration's commitment
 /// is dropped as expired by it (`Commitment::expired_by_local_clock`).
@@ -2269,7 +2269,9 @@ const LOCAL_CLOCK_SLACK_MS: u64 = 24 * 60 * 60 * 1000;
 /// `private_call_signer`: `propose_private_call` accepts a public `signer` (`fee_payer: "signer"`),
 /// `authorizes: false`, token credits (`token:<hex>`), public-signer fee `quote` in `request_status`,
 /// and one-time proving tool download (`check: "needs_prover"`).
-const MODULE_FEATURES: [&str; 23] = ["reveal_name", "request_access_with", "file_sha256", "grant_add_account", "app_note", "app_settings", "bundled_tool", "registry_v8", "test_lez_faucet", "bridge_token_send", "burn_opening", "account_import", "network_custom", "call_reads_clock", "address_repair", "app_name_reads", "show_name", "store_file", "store_folder", "point_name", "names_messages", "pending_dismiss", "private_call_signer"];
+/// `sent_state`: `propose_call` keeps a submitted transaction whose block confirmation took longer
+/// than the CLI wait in open state `"sent"` with its `tx` hash, polling the chain until `"done"` or `"failed"`.
+const MODULE_FEATURES: [&str; 24] = ["reveal_name", "request_access_with", "file_sha256", "grant_add_account", "app_note", "app_settings", "bundled_tool", "registry_v8", "test_lez_faucet", "bridge_token_send", "burn_opening", "account_import", "network_custom", "call_reads_clock", "address_repair", "app_name_reads", "show_name", "store_file", "store_folder", "point_name", "names_messages", "pending_dismiss", "private_call_signer", "sent_state"];
 
 /// What a call that says it is a burn answers when it isn't one to a bridge a burn may go to.
 const NOT_A_BURN_BRIDGE: &str = "the wallet signs a burn only to a bridge whose vault releases by proof (bridge v4 or v5), and this call isn't one to its token program";
@@ -5396,13 +5398,13 @@ impl Names {
                 )
             });
         }
-        let (tx, tx_fee) = wallet::send_with_fee(&self.cli_setup()?, change)?;
+        let sent = wallet::send_with_fee(&self.cli_setup()?, change)?;
         Ok(merged(
             json!({
                 "name": name,
                 "signer": registry::account_text(&change.signer),
-                "tx": tx,
-                "tx_fee": tx_fee,
+                "tx": sent.tx,
+                "tx_fee": sent.fee,
             }),
             &change.extra,
         ))
@@ -10066,6 +10068,12 @@ impl NamesModule for Names {
             let checking = self.still_checking(view);
             view["checking"] = json!(checking.is_some());
             view["checking_what"] = json!(checking);
+            if view["kind"] == provider::CALL {
+                let len = view["instruction_len"].as_u64().unwrap_or(0);
+                if let Some(fee) = self.public_call_fee_estimate(len) {
+                    view["fee"] = fee;
+                }
+            }
             if view["kind"] == provider_public::PROGRAMS {
                 let sheet = self.programs_sheet(view);
                 view["sheet"] = sheet;
@@ -10154,7 +10162,7 @@ impl NamesModule for Names {
             let request = self.store().get_mut(request_id.trim()).ok_or("there is no such request")?.clone();
             let mut view = json!({});
             for key in [
-                "id", "app", "kind", "state", "tx", "error", "problem", "decided", "finished", "account",
+                "id", "app", "kind", "state", "phase", "tx", "error", "problem", "decided", "finished", "account",
                 "progress", "address", "cid", "name", "filename", "folder_name", "file_count", "folder_count",
                 "files_done", "folders_done", "current_file", "piece", "total", "step", "steps_total", "fee_spent",
             ] {
@@ -11570,6 +11578,35 @@ fn kind_of(account: &str) -> &'static str {
     }
 }
 
+/// Typical public program-call cycles and gas limit used to quote a `propose_call` fee
+/// before simulation runs at send time (`about` / `at_most` at the chain's current base fees).
+const PUBLIC_CALL_EST_CYCLES: u64 = 150_000;
+const PUBLIC_CALL_EST_LIMIT: u64 = 225_000;
+const PUBLIC_CALL_ENVELOPE_BYTES: u128 = 1_000;
+
+/// Quotes `{ about, at_most }` for a public program call of `instruction_len` bytes from a
+/// `cli_fee` quote JSON, using the same `fees::public` formula as the CLI.
+fn public_call_fee_from_quote(quote: &Value, instruction_len: u64) -> Option<Value> {
+    let exec = u128::from(quote["base_fee_exec"].as_u64()?);
+    let stor = u128::from(quote["base_fee_stor"].as_u64()?);
+    let exec_ceil = quote["next_base_fee_exec_ceiling"]
+        .as_u64()
+        .map(u128::from)
+        .unwrap_or_else(|| exec.saturating_mul(9).div_ceil(8));
+    let stor_ceil = quote["next_base_fee_stor_ceiling"]
+        .as_u64()
+        .map(u128::from)
+        .unwrap_or_else(|| stor.saturating_mul(9).div_ceil(8));
+    let bytes = u128::from(instruction_len).saturating_add(PUBLIC_CALL_ENVELOPE_BYTES);
+    let about = u128::from(PUBLIC_CALL_EST_CYCLES)
+        .saturating_mul(exec)
+        .saturating_add(bytes.saturating_mul(stor));
+    let at_most = u128::from(PUBLIC_CALL_EST_LIMIT)
+        .saturating_mul(exec_ceil)
+        .saturating_add(bytes.saturating_mul(stor_ceil));
+    Some(json!({ "about": about.to_string(), "at_most": at_most.to_string() }))
+}
+
 impl Names {
     /// The provider's store, read from disk the first time, with requests
     /// nobody answered in time expired.
@@ -11850,12 +11887,34 @@ impl Names {
                 let sent = self.provider_call(&request, &chosen[0]);
                 // The History shows each call sent for an app, and why one failed (Names only).
                 let mut line = json!({ "kind": "app_call", "chain": "lez", "app": app, "from": chosen[0], "program": request["program"] });
+                let mut confirmed_call = false;
+                let mut keep_activity_id = false;
                 let failure = match sent {
-                    Ok(tx) => {
+                    Ok(sent) if sent.confirmed => {
                         outcome["state"] = json!("done");
-                        outcome["tx"] = json!(tx);
+                        outcome["tx"] = json!(sent.tx);
+                        outcome["finished"] = json!(now);
                         line["state"] = json!("done");
-                        line["tx"] = json!(tx);
+                        line["tx"] = json!(sent.tx);
+                        if !sent.fee.is_null() {
+                            line["fee"] = sent.fee;
+                        }
+                        confirmed_call = true;
+                        None
+                    }
+                    Ok(sent) => {
+                        // Submitted to the sequencer, still waiting for its block: keep the hash
+                        // in open state `"sent"` and let `provider_refresh` read the chain back.
+                        outcome["state"] = json!("sent");
+                        outcome["tx"] = json!(sent.tx);
+                        outcome["error"] = Value::Null;
+                        outcome["sequencer"] = json!(self.sequencer.clone());
+                        line["state"] = json!("sending");
+                        line["tx"] = json!(sent.tx);
+                        if !sent.fee.is_null() {
+                            line["fee"] = sent.fee;
+                        }
+                        keep_activity_id = true;
                         None
                     }
                     // A send that failed may still have gone through, so it is
@@ -11872,7 +11931,13 @@ impl Names {
                     }
                 };
                 if let Some(dir) = config_dir() {
-                    activity::add(&dir, now, activity::in_zone(line, &self.zones.current_id()));
+                    let act_id = activity::add(&dir, now, activity::in_zone(line, &self.zones.current_id()));
+                    if keep_activity_id {
+                        outcome["activity_id"] = json!(act_id);
+                    }
+                }
+                if confirmed_call {
+                    self.forget_balances();
                 }
                 failure
             }
@@ -12008,13 +12073,23 @@ impl Names {
         }
     }
 
+    /// Non-blocking public-call fee estimate from the last cached `cli_fee` quote (if any).
+    fn public_call_fee_estimate(&self, instruction_len: u64) -> Option<Value> {
+        let setup = self.cli_setup().ok()?;
+        let key = self.served_key("cli_fee", &format!("{}|{}", setup.wallet.display(), setup.sequencer));
+        let snap = self.served.peek(&key);
+        public_call_fee_from_quote(snap.value.as_ref()?, instruction_len)
+    }
+
     /// Signs and sends an approved program call through the names CLI, the
     /// way the module sends its own registry changes (`names module send`),
     /// with the call's program in place of the registry: the CLI tries it
     /// against the chain first, sizes its gas, signs, sends and waits for its
     /// block. The signer's own actor of the program comes first, then the
-    /// accounts the request reaches. Returns the transaction hash.
-    fn provider_call(&self, request: &Value, account: &str) -> Result<String, CallFailure> {
+    /// accounts the request reaches. Returns [`wallet::Sent`]: if the CLI
+    /// timed out after printing `submitted <hash>`, `confirmed` is `false`
+    /// and the request stays in `"sent"` until `provider_refresh` sees it land.
+    fn provider_call(&self, request: &Value, account: &str) -> Result<wallet::Sent, CallFailure> {
         let call = CallFailure::call;
         let (_, signer) = provider::account_ref(account).map_err(call)?;
         let program = registry::parse_account(request["program"].as_str().unwrap_or_default()).map_err(call)?;
@@ -12063,7 +12138,7 @@ impl Names {
             }
         }
         setup.registry = Some(registry::account_text(&program));
-        wallet::send(&setup, &change).map_err(call)
+        wallet::send_with_fee(&setup, &change).map_err(call)
     }
 
     /// Ends the requests whose payment job has ended. The app that asked is
@@ -12581,6 +12656,82 @@ impl Names {
             }
             changed = true;
         }
+        // Poll public program calls that were submitted (`state == "sent"`) and are waiting
+        // for their block, without blocking the main thread on slow RPCs.
+        let mut balances_changed = false;
+        let default_seq = self.sequencer.clone();
+        let sent_calls: Vec<(String, String, String, Option<String>)> = self
+            .store()
+            .requests
+            .iter()
+            .filter(|r| r["state"] == "sent")
+            .filter_map(|r| {
+                let id = r["id"].as_str()?.to_owned();
+                let tx = r["tx"].as_str().filter(|t| !t.is_empty())?.to_owned();
+                let seq = r["sequencer"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| default_seq.clone());
+                let act = r["activity_id"].as_str().map(str::to_owned);
+                Some((id, tx, seq, act))
+            })
+            .collect();
+        for (req_id, tx, seq, act_id) in sent_calls {
+            let key = format!("provider:tx:{seq}:{tx}");
+            let poll_seq = seq.clone();
+            let poll_tx = tx.clone();
+            let snap = self.served.read(
+                &key,
+                std::time::Duration::from_secs(5),
+                served::Lane::Host(seq),
+                move || {
+                    let status = registry::tx_status(
+                        &poll_seq,
+                        &poll_tx,
+                        registry::Deadline::after(std::time::Duration::from_secs(10)),
+                    )?;
+                    Ok(match status {
+                        registry::TxStatus::Pending => json!({ "status": "pending" }),
+                        registry::TxStatus::Applied { block } => json!({ "status": "applied", "block": block }),
+                        registry::TxStatus::Reverted { block } => json!({ "status": "reverted", "block": block }),
+                    })
+                },
+            );
+            let Some(val) = snap.value else { continue };
+            match val["status"].as_str() {
+                Some("applied") => {
+                    if let Some(request) = self.store().get_mut(&req_id) {
+                        request["state"] = json!("done");
+                        request["finished"] = json!(now);
+                        request["error"] = Value::Null;
+                    }
+                    if let (Some(dir), Some(aid)) = (config_dir(), act_id.as_deref()) {
+                        activity::update(&dir, aid, &json!({ "state": "done" }));
+                    }
+                    self.served.forget_key(&key);
+                    changed = true;
+                    balances_changed = true;
+                }
+                Some("reverted") => {
+                    let block_text = val["block"].as_u64().map_or_else(String::new, |b| format!(" in block {b}"));
+                    let problem = format!("{tx} was included{block_text} but reverted: it failed on chain or raced with another change; its fee was charged and nothing else applied");
+                    if let Some(request) = self.store().get_mut(&req_id) {
+                        request["state"] = json!("failed");
+                        request["finished"] = json!(now);
+                        request["error"] = json!(CALL_NOT_SENT);
+                        request["problem"] = json!(problem.clone());
+                    }
+                    if let (Some(dir), Some(aid)) = (config_dir(), act_id.as_deref()) {
+                        activity::update(&dir, aid, &json!({ "state": "failed", "problem": problem }));
+                    }
+                    self.served.forget_key(&key);
+                    changed = true;
+                    balances_changed = true;
+                }
+                _ => {}
+            }
+        }
         if changed {
             self.store().save();
         }
@@ -12592,6 +12743,10 @@ impl Names {
         }
         if tokens_moved {
             self.forget_tokens();
+        }
+        if balances_changed || tokens_moved {
+            self.forget_balances();
+            self.refresh_reads(BRIDGE_NET_KEY);
         }
     }
 
@@ -25398,5 +25553,88 @@ mod tests {
 
         PROVER_SPEC_TEST.with(|c| *c.borrow_mut() = None);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn public_call_inclusion_timeout_enters_sent_state_and_resolves_from_chain() {
+        // Fake CLI that prints `submitted <hash>` and then exits with an inclusion wait timeout
+        // (matching `wallet::send_with_fee` returning `Sent { confirmed: false }`).
+        let fake = format!(
+            "if [ \"$1\" = \"--version\" ]; then echo 'names 0.20.1 (LEZ v0.4.1)'; exit 0; fi\n\
+             case \"$*\" in\n\
+               *\"module accounts\"*) echo '{{\"public\":[\"{PUBLIC}\"],\"private\":[]}}'; exit 0 ;;\n\
+               *\"module send\"*) cat > /dev/null; echo 'submitted deadbeef42'; echo 'Error: the transaction was not applied' >&2; exit 1 ;;\n\
+             esac\n\
+             exit 0\n"
+        );
+        let (mut names, dir) = with_fake_cli("sent-state-poll", &fake);
+        let setup = names.cli_setup().unwrap();
+        std::fs::write(setup.wallet.join(cli::STORAGE_FILE), b"{}").unwrap();
+        let prog = "JECKBk3xL78P8f7E9a1y8z111111111111111111nUx7";
+        let now = provider::now_ms();
+        names.store().grant("vesting_ui", &[format!("Public/{PUBLIC}")], now).unwrap();
+        names.store().save();
+
+        as_caller(app("vesting_ui"));
+        let proposed = parsed(&names.propose_call(prog.into(), "[]".into(), "0102".into(), "Create schedule".into()));
+        assert_eq!(proposed["success"], true, "{proposed}");
+        let req_id = proposed["value"]["request"].as_str().unwrap().to_owned();
+
+        // Approve: CLI exits after printing `submitted deadbeef42` -> request enters `sent` with tx hash.
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let approved = parsed(&names.approve_request(req_id.clone(), format!("Public/{PUBLIC}")));
+        assert_eq!(approved["success"], true, "{approved}");
+        assert_eq!(approved["value"]["state"], "sent", "{approved}");
+        assert_eq!(approved["value"]["tx"], "deadbeef42");
+
+        // While the chain reports Pending, the app still sees `sent` with the tx hash.
+        registry::TX_STATUS.with(|m| m.borrow_mut().insert("deadbeef42".to_owned(), Ok(registry::TxStatus::Pending)));
+        as_caller(app("vesting_ui"));
+        let st1 = parsed(&names.request_status(req_id.clone()));
+        assert_eq!(st1["value"]["state"], "sent", "{st1}");
+        assert_eq!(st1["value"]["tx"], "deadbeef42");
+
+        // Once the chain reports Applied, the app sees `done` with the same tx hash.
+        registry::TX_STATUS.with(|m| m.borrow_mut().insert("deadbeef42".to_owned(), Ok(registry::TxStatus::Applied { block: Some(88) })));
+        let st2 = parsed(&names.request_status(req_id.clone()));
+        assert_eq!(st2["value"]["state"], "done", "{st2}");
+        assert_eq!(st2["value"]["tx"], "deadbeef42");
+
+        // A second sent call whose tx reverts transitions to `failed`.
+        let proposed2 = parsed(&names.propose_call(prog.into(), "[]".into(), "0304".into(), "Second call".into()));
+        let req_id2 = proposed2["value"]["request"].as_str().unwrap().to_owned();
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let approved2 = parsed(&names.approve_request(req_id2.clone(), format!("Public/{PUBLIC}")));
+        assert_eq!(approved2["value"]["state"], "sent", "{approved2}");
+        registry::TX_STATUS.with(|m| m.borrow_mut().insert("deadbeef42".to_owned(), Ok(registry::TxStatus::Reverted { block: Some(89) })));
+        as_caller(app("vesting_ui"));
+        let st3 = parsed(&names.request_status(req_id2));
+        assert_eq!(st3["value"]["state"], "failed", "{st3}");
+        assert_eq!(st3["value"]["error"], CALL_NOT_SENT);
+
+        registry::TX_STATUS.with(|m| m.borrow_mut().clear());
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn public_call_fee_quote_uses_base_fees_and_ceilings() {
+        let exact = public_call_fee_from_quote(
+            &json!({
+                "base_fee_exec": 8,
+                "base_fee_stor": 8,
+                "next_base_fee_exec_ceiling": 9,
+                "next_base_fee_stor_ceiling": 9
+            }),
+            200,
+        )
+        .expect("quote");
+        assert_eq!(exact["about"], (150_000_u128 * 8 + 1_200 * 8).to_string());
+        assert_eq!(exact["at_most"], (225_000_u128 * 9 + 1_200 * 9).to_string());
+
+        // Older CLI without explicit ceilings falls back to ceil(base * 9 / 8).
+        let fallback = public_call_fee_from_quote(&json!({ "base_fee_exec": 8, "base_fee_stor": 8 }), 200).expect("fallback");
+        assert_eq!(fallback, exact);
+        assert_eq!(public_call_fee_from_quote(&json!({}), 200), None);
     }
 }

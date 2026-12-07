@@ -76,6 +76,10 @@ pub struct CallInput {
     /// state as `wallet-tokens/`, which the RFP-022 bridge's token program shares).
     #[serde(default)]
     token_programs: Vec<String>,
+    /// Token definitions named in the request's `declared` credits/debits (base58), used to
+    /// recognize token holdings even when their token program isn't registered as a token source.
+    #[serde(default)]
+    declared_tokens: Vec<String>,
 }
 
 /// One declared actor mention in a checked private call.
@@ -109,6 +113,7 @@ struct Call {
     openings: Vec<[u8; 32]>,
     fee_payer: FeePayerMode,
     token_programs: Vec<AccountId>,
+    declared_tokens: BTreeSet<AccountId>,
 }
 
 /// What `plan` found.
@@ -344,6 +349,9 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 }
 
 fn token_holdings(data: &[u8]) -> Option<BTreeMap<AccountId, u128>> {
+    if data.is_empty() {
+        return Some(BTreeMap::new());
+    }
     if let Some(decoded) = token_core::TokenState::decode(data) {
         return match decoded {
             token_core::TokenState::Holdings(holdings) => Some(holdings.into_iter().collect()),
@@ -355,6 +363,59 @@ fn token_holdings(data: &[u8]) -> Option<BTreeMap<AccountId, u128>> {
         return None;
     }
     crate::tokens::BridgeCodec.holdings(data).ok()
+}
+
+/// Decodes token holdings from `data`. Falls back to single-holding / untagged-map layouts
+/// ONLY when a decoded definition ID matches `declared_tokens`, avoiding false positives on
+/// arbitrary program data while still recognizing non-registered token programs.
+fn token_holdings_with_declared(data: &[u8], declared_tokens: &BTreeSet<AccountId>) -> Option<BTreeMap<AccountId, u128>> {
+    if let Some(holdings) = token_holdings(data) {
+        return Some(holdings);
+    }
+    if declared_tokens.is_empty() {
+        return None;
+    }
+    if data.len() == 48 {
+        if let (Ok(def), Ok(amt)) = (<[u8; 32]>::try_from(&data[..32]), <[u8; 16]>::try_from(&data[32..48])) {
+            let def_id = AccountId::new(def);
+            if declared_tokens.contains(&def_id) {
+                let mut map = BTreeMap::new();
+                map.insert(def_id, u128::from_le_bytes(amt));
+                return Some(map);
+            }
+        }
+    }
+    if data.len() == 49 && (data[0] == 0 || data[0] == 1) {
+        if let (Ok(def), Ok(amt)) = (<[u8; 32]>::try_from(&data[1..33]), <[u8; 16]>::try_from(&data[33..49])) {
+            let def_id = AccountId::new(def);
+            if declared_tokens.contains(&def_id) {
+                let mut map = BTreeMap::new();
+                map.insert(def_id, u128::from_le_bytes(amt));
+                return Some(map);
+            }
+        }
+    }
+    if let Ok(map) = borsh::from_slice::<BTreeMap<AccountId, u128>>(data) {
+        if !map.is_empty() && map.keys().any(|def| declared_tokens.contains(def)) {
+            return Some(map);
+        }
+    }
+    None
+}
+
+/// Whether an own-account actor under `program` should be decoded as token holdings rather
+/// than opaque data: true if `program` is a known token program OR either non-empty pre/post
+/// state decodes as token holdings.
+fn own_program_is_token(
+    program: &AccountId,
+    before: &[u8],
+    after: &[u8],
+    token_programs: &BTreeSet<AccountId>,
+    declared_tokens: &BTreeSet<AccountId>,
+) -> bool {
+    token_programs.contains(program)
+        || (!before.is_empty() && token_holdings_with_declared(before, declared_tokens).is_some())
+        || (!after.is_empty() && token_holdings_with_declared(after, declared_tokens).is_some())
 }
 
 /// A token definition's name and supply, in the prototype's layout or the bridge token program's
@@ -497,7 +558,8 @@ impl Client {
             other => bail!("fee_payer is account, wallet or signer, not {other}"),
         };
         let token_programs = input.token_programs.iter().map(|p| program_of(p)).collect::<Result<_>>()?;
-        Ok(Call { account, signer, programs, mentions, message, openings, fee_payer, token_programs })
+        let declared_tokens = input.declared_tokens.iter().filter_map(|t| parse_account(t.trim()).ok()).collect();
+        Ok(Call { account, signer, programs, mentions, message, openings, fee_payer, token_programs, declared_tokens })
     }
 
     /// Each program's bytecode, read from the chain (and checked against its image ID).
@@ -733,7 +795,7 @@ impl Client {
                 if *program == native_program() {
                     let credited = decode_balance(&bytes).unwrap_or(0);
                     native_in = native_in.saturating_add(credited);
-                } else if let Some(holdings) = token_holdings(&bytes) {
+                } else if let Some(holdings) = token_holdings_with_declared(&bytes, &call.declared_tokens) {
                     token_programs.insert(*program);
                     for (definition, amount) in holdings {
                         if amount > 0 {
@@ -772,8 +834,12 @@ impl Client {
                 let before_n = decode_balance(&before).unwrap_or(0);
                 let after_n = decode_balance(&after).unwrap_or(0).saturating_add(native_in);
                 own_rows.push(serde_json::json!({ "asset": "LEZ", "before": before_n.to_string(), "after": after_n.to_string() }));
-            } else if token_programs.contains(program) {
-                let (Some(pre), Some(mut post)) = (token_holdings(&before), token_holdings(&after)) else {
+            } else if own_program_is_token(program, &before, &after, &token_programs, &call.declared_tokens) {
+                token_programs.insert(*program);
+                let (Some(pre), Some(mut post)) = (
+                    token_holdings_with_declared(&before, &call.declared_tokens),
+                    token_holdings_with_declared(&after, &call.declared_tokens),
+                ) else {
                     own_rows.push(serde_json::json!({ "asset": "data", "program": program.to_string(), "before_empty": before.is_empty(), "changed": true }));
                     continue;
                 };
@@ -819,10 +885,15 @@ impl Client {
                 serde_json::json!({ "account": id.to_string(), "program": "native", "kind": "native",
                     "before": decode_balance(&before).unwrap_or(0).to_string(), "after": decode_balance(&after).unwrap_or(0).to_string() })
             } else if token_programs.contains(&program)
-                || (!before.is_empty() && (token_supply(&before).is_some() || token_holdings(&before).is_some()))
-                || (!after.is_empty() && (token_supply(&after).is_some() || token_holdings(&after).is_some()))
+                || (!before.is_empty() && (token_supply(&before).is_some() || token_holdings_with_declared(&before, &call.declared_tokens).is_some()))
+                || (!after.is_empty() && (token_supply(&after).is_some() || token_holdings_with_declared(&after, &call.declared_tokens).is_some()))
             {
-                match (token_supply(&before), token_supply(&after), token_holdings(&before), token_holdings(&after)) {
+                match (
+                    token_supply(&before),
+                    token_supply(&after),
+                    token_holdings_with_declared(&before, &call.declared_tokens),
+                    token_holdings_with_declared(&after, &call.declared_tokens),
+                ) {
                     (Some((_, b)), Some((_, a)), _, _) => serde_json::json!({ "account": id.to_string(), "program": program.to_string(), "kind": "token_definition",
                         "definition": id.to_string(), "before": b.to_string(), "after": a.to_string() }),
                     (_, _, Some(pre), Some(post)) if pre != post => {
@@ -1543,6 +1614,7 @@ mod tests {
             expect_digest: None,
             approved_at_most: None,
             token_programs: vec![tok_prog.to_string()],
+            declared_tokens: Vec::new(),
         };
         let call = client.checked_call(&input).expect("valid signer private call");
         assert_eq!(call.account, priv_id);
@@ -1573,6 +1645,7 @@ mod tests {
                 expect_digest: None,
                 approved_at_most: None,
                 token_programs: Vec::new(),
+                declared_tokens: Vec::new(),
             }
         };
         assert!(client.checked_call(&bad_priv).is_err());
@@ -1589,6 +1662,7 @@ mod tests {
             expect_digest: None,
             approved_at_most: None,
             token_programs: Vec::new(),
+            declared_tokens: Vec::new(),
         };
         assert!(client.checked_call(&no_signer).is_err());
 
@@ -1613,5 +1687,39 @@ mod tests {
         assert_eq!(fee.payer_account(), Some(payer));
         assert_eq!(Some(fee).payer_account(), Some(payer));
         assert_eq!(None::<lee::FeeDeclaration>.payer_account(), None);
+    }
+
+    #[test]
+    fn unregistered_token_program_holdings_decode_from_empty_before_state() {
+        let tok_prog = AccountId::new([0x55; 32]);
+        let def = AccountId::new([0x77; 32]);
+        let empty: &[u8] = &[];
+        assert_eq!(token_holdings(empty), Some(BTreeMap::new()));
+
+        let mut map = BTreeMap::new();
+        map.insert(def, 606_001_u128);
+        let encoded = borsh::to_vec(&token_core::TokenState::Holdings(map.clone())).unwrap();
+
+        // Program is NOT in known_token_programs, yet before=[] and after=Holdings must still
+        // classify as token holdings (P5) rather than opaque "data".
+        let known_programs = BTreeSet::new();
+        let no_declared = BTreeSet::new();
+        assert!(own_program_is_token(&tok_prog, empty, &encoded, &known_programs, &no_declared));
+        assert_eq!(token_holdings_with_declared(empty, &no_declared), Some(BTreeMap::new()));
+        assert_eq!(token_holdings_with_declared(&encoded, &no_declared), Some(map.clone()));
+
+        // Tagged single-holding layout (49 bytes) decodes ONLY when the definition is declared.
+        let mut tagged = Vec::with_capacity(49);
+        tagged.push(1u8);
+        tagged.extend_from_slice(&[0x77; 32]);
+        tagged.extend_from_slice(&606_001_u128.to_le_bytes());
+        assert_eq!(token_holdings_with_declared(&tagged, &no_declared), None);
+        let mut declared = BTreeSet::new();
+        declared.insert(def);
+        assert!(own_program_is_token(&tok_prog, empty, &tagged, &known_programs, &declared));
+        assert_eq!(token_holdings_with_declared(&tagged, &declared), Some(map));
+
+        // Arbitrary non-token data does not classify as token holdings.
+        assert!(!own_program_is_token(&tok_prog, empty, b"opaque-schedule-bytes", &known_programs, &declared));
     }
 }

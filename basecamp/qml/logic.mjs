@@ -408,8 +408,19 @@ export function answerOutcome(outcome, approve, label) {
         return { settled: true, back: !approve || state === "rejected", notice: "", tone: false }
     if (state === "done")
         return { settled: true, back: true, tone: false, notice: (outcome.kind === "call" ? "Sent for " : "Done for ") + who + "." }
+    if (state === "sent") {
+        var tx = shortTx(outcome.tx)
+        return { settled: true, back: true, tone: "waiting",
+                 notice: "Sent for " + who + (tx !== "" ? " (" + tx + ")" : "") + "; waiting for its block…" }
+    }
     // approved (access), running (a payment under way): the app follows it itself.
     return { settled: true, back: true, notice: "", tone: false }
+}
+
+/// Shortens a transaction hash for a one-line notice ("deadbe…ef42").
+function shortTx(tx) {
+    var text = clean(String(tx || "")).trim()
+    return text.length > 14 ? text.substr(0, 6) + "…" + text.substr(text.length - 4) : text
 }
 
 // ── LNS names for accounts on a request sheet ──
@@ -5764,4 +5775,95 @@ export function pendingRowSummary(entry, opts) {
         canRetry: false,
         canDismiss: false
     }
+}
+
+/// Quoted network fee for a public program call (`propose_call`) on the approval sheet:
+/// uses `reqFee` (`{about, at_most}`) from the module if present, else computes the same
+/// `fees::public` estimate from `cli_fee`'s `quote` and `instructionLen`. "" until fees
+/// have been read.
+export function callFeeEstimate(quote, instructionLen, reqFee) {
+    var about = ""
+    var atMost = ""
+    if (reqFee && /^\d+$/.test(String(reqFee.about || "")) && /^\d+$/.test(String(reqFee.at_most || ""))) {
+        about = String(reqFee.about)
+        atMost = String(reqFee.at_most)
+    } else if (quote && quote.base_fee_exec !== undefined && quote.base_fee_exec !== null
+               && quote.base_fee_stor !== undefined && quote.base_fee_stor !== null) {
+        var exec = Number(quote.base_fee_exec)
+        var stor = Number(quote.base_fee_stor)
+        if (!isNaN(exec) && !isNaN(stor) && exec >= 0 && stor >= 0) {
+            var execCeil = quote.next_base_fee_exec_ceiling !== undefined && quote.next_base_fee_exec_ceiling !== null
+                ? Number(quote.next_base_fee_exec_ceiling)
+                : Math.ceil(exec * 9 / 8)
+            var storCeil = quote.next_base_fee_stor_ceiling !== undefined && quote.next_base_fee_stor_ceiling !== null
+                ? Number(quote.next_base_fee_stor_ceiling)
+                : Math.ceil(stor * 9 / 8)
+            var len = Number(instructionLen)
+            var bytes = (isNaN(len) || len < 0 ? 0 : Math.floor(len)) + 1000
+            about = String(Math.round(150000 * exec + bytes * stor))
+            atMost = String(Math.round(225000 * execCeil + bytes * storCeil))
+        }
+    }
+    if (about === "" || atMost === "")
+        return ""
+    var fig = about === atMost
+        ? "about " + groupDigits(about) + " LEZ"
+        : "about " + groupDigits(about) + ", at most " + groupDigits(atMost) + " LEZ"
+    return fig + " (sized when it's tried, just before sending; if the call would fail, nothing is sent)"
+}
+
+/// The public account balance shown in the Wallet home header ("Balance: ... LEZ").
+/// On LEZ 0.4, reads the same `bridgeNet.read.accounts` snapshot as the Assets card right
+/// below it so the header and account card never disagree; falls back to `cliBalance` and
+/// `cliAccounts` before the bridge-net read returns (and on LEZ 0.3).
+export function walletHeaderBalance(walletNet, walletAddress, bridgeNet, cliBalance, cliAccounts) {
+    var addr = String(walletAddress || "").trim()
+    var want = addr === "" ? "" : (/^Public\//.test(addr) ? addr : "Public/" + addr)
+    if (walletNet === "0.4" && want !== "" && bridgeNet && bridgeNet.read && Array.isArray(bridgeNet.read.accounts)) {
+        var rows = bridgeNet.read.accounts
+        for (var i = 0; i < rows.length; i++) {
+            var row = rows[i]
+            if (row && String(row.account || "") === want)
+                return row.found && row.native !== undefined && row.native !== null && String(row.native) !== "" ? String(row.native) : "0"
+        }
+    }
+    var pub = cliBalance && cliBalance["public"] ? cliBalance["public"] : null
+    if (pub && pub.balance !== undefined && pub.balance !== null && String(pub.balance) !== "")
+        return String(pub.balance)
+    if (want !== "" && Array.isArray(cliAccounts)) {
+        for (var j = 0; j < cliAccounts.length; j++) {
+            var acct = cliAccounts[j]
+            if (acct && String(acct.account || "") === want && acct.balance !== undefined && acct.balance !== null && String(acct.balance) !== "")
+                return String(acct.balance)
+        }
+    }
+    return "0"
+}
+
+/// Poll update for an approved app request (`private_call` proving/sending or a `call` in
+/// `"sent"` waiting for its block). Clears or replaces the waiting banner once the request
+/// finishes so stale "Proving it for …" notices never linger.
+export function activeAppRequestUpdate(outcome, active) {
+    var who = active && active.app ? String(active.app) : "the app"
+    var kind = active && active.kind ? String(active.kind) : ""
+    if (!outcome || typeof outcome !== "object")
+        return { done: false, refresh: false, notice: "", tone: "waiting" }
+    var state = String(outcome.state || "")
+    var tx = shortTx(outcome.tx)
+    if (state === "running") {
+        if (outcome.phase === "submit")
+            return { done: false, refresh: false, notice: "Submitting for " + who + "…", tone: "waiting" }
+        if (outcome.phase === "confirm")
+            return { done: false, refresh: false, notice: "Sent for " + who + (tx !== "" ? " (" + tx + ")" : "") + "; waiting for its block…", tone: "waiting" }
+        return { done: false, refresh: false, notice: "", tone: "waiting" }
+    }
+    if (state === "sent")
+        return { done: false, refresh: false, notice: "Sent for " + who + (tx !== "" ? " (" + tx + ")" : "") + "; waiting for its block…", tone: "waiting" }
+    if (state === "done") {
+        var lead = kind === "call" ? "Sent for " : "Done for "
+        return { done: true, refresh: true, notice: lead + who + (tx !== "" ? " · " + tx : "") + ".", tone: false }
+    }
+    if (state === "failed")
+        return { done: true, refresh: true, notice: "Couldn't finish for " + who + ": " + bridgeText(outcome.problem || outcome.error || "it didn't finish", 240), tone: true }
+    return { done: true, refresh: false, notice: "", tone: false }
 }

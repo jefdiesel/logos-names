@@ -1577,7 +1577,8 @@ import { inscribeTitle, inscribeChoice, inscribeFirstChoice, inscribeFee, inscri
   // status read (30 s, only while a moved name is still waiting).
   // +1 on 0.19.9: ChunkTech upload progress (2 s, only while a store_file request runs).
   // +2 on 0.19.18: Names Messages (the Turn on job check, 2 s while it runs; the unread badge, 15 s, off Messages).
-  check("wallet-next: no new timer", (qml.match(/^\s*Timer \{/gm) || []).length, 56);
+  // +1 on 0.20.1: appActiveTimer (4 s, only while an approved private_call or "sent" call is still running/confirming).
+  check("wallet-next: no new timer", (qml.match(/^\s*Timer \{/gm) || []).length, 57);
   check("address step: the box is always shown, nothing pre-filled", [/Field \{ id: sbCodeField; Layout\.fillWidth: true; size: 15; code: true;/.test(qml), /Send to " \+ root\.sbSaved/.test(qml), /\(used before\)/.test(qml)], [true, false, false]);
   check("address step: the button is the tick's", /Action \{ label: root\.sbAsking \? "Getting it ready…" : Logic\.ADDRESS_CONTINUE; strong: true; enabledNow: sbAddressStep\.a\.canContinue; onPressed: root\.sbContinue\(\) \}/.test(qml), true);
   check("address step: the plan refuses an unticked or other value, and says so", /if \(!sbTicked \|\| sbCheck\.key !== Logic\.addressBoxKey\(sbCodeInput\)\) \{\s*\n\s*sbError = /.test(qml), true);
@@ -2608,10 +2609,10 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes('selectedFile: currentFolder + "/names-wallet-recovery-phrase.txt"'),
   ], [true, true, true, true, false]);
 
-  // Version 0.20.0 in Main.qml and metadata.json.
-  check("Main.qml version 0.20.0", [
-    qml.includes('readonly property string neededModule: "0.20.0"'),
-    qml.includes('readonly property string appVersion: "0.20.0"'),
+  // Version 0.20.1 in Main.qml and metadata.json.
+  check("Main.qml version 0.20.1", [
+    qml.includes('readonly property string neededModule: "0.20.1"'),
+    qml.includes('readonly property string appVersion: "0.20.1"'),
   ], [true, true]);
 }
 
@@ -2653,7 +2654,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   const logicSrc = readFileSync(new URL("./qml/logic.mjs", import.meta.url), "utf8");
   const meta = JSON.parse(readFileSync(new URL("./metadata.json", import.meta.url), "utf8"));
-  check("metadata.json version 0.20.0", [meta.version, meta.dependencies[0].version], ["0.20.0", ">=0.20.0"]);
+  check("metadata.json version 0.20.1", [meta.version, meta.dependencies[0].version], ["0.20.1", ">=0.20.1"]);
   check("Main.qml stops calling it payment address (lezpay:...)", [
     qml.includes("payment address (lezpay:"),
     qml.includes("Your payment address"),
@@ -2749,8 +2750,8 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes("Logic.chunkProgressLine("),
     qml.includes("Logic.chunkSheetPiecesNote("),
     qml.includes("chunkProgressTimer"),
-    qml.includes('readonly property string neededModule: "0.20.0"'),
-    qml.includes('readonly property string appVersion: "0.20.0"'),
+    qml.includes('readonly property string neededModule: "0.20.1"'),
+    qml.includes('readonly property string appVersion: "0.20.1"'),
     !qml.includes("!value.cli && cliPath === \"\" && !toolAutoTried"),
   ], [true, true, true, true, true, true, true, true, true, true, true]);
 }
@@ -2850,7 +2851,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     modMeta.version,
     Array.isArray(modMeta.dependencies) && modMeta.dependencies.length === 0,
     (appMeta.dependencies || []).some(d => d.name === "delivery_module"),
-  ], ["0.20.0", true, true]);
+  ], ["0.20.1", true, true]);
 
   check("Main.qml removes chat_module completely", [
     qml.includes("chat_module"),
@@ -3270,6 +3271,73 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     updates[0].quote.covered,
     finished.tx,
   ], ["propose_private_call", "Private/AAA", "Public/SSS", "Claim", 1, true, "txhash1"]);
+
+  // 0.20.1 fixes: P1 (sent state), P6 (public call fee), P7 (header balance), P8 (private proving banner), P18 (Fact label wrap).
+  check("P1: answerOutcome and SDK treat sent as waiting for block", [
+    L.answerOutcome({ state: "sent", kind: "call", tx: "0123456789abcdef0123456789abcdef" }, true, "Vest"),
+    L.answerOutcome({ state: "sent", kind: "call", tx: "" }, true, "Vest"),
+    SDK.requestOpen({ state: "sent", tx: "abc" }),
+    SDK.requestLine({ state: "sent", tx: "abc" }, "the call"),
+  ], [
+    { settled: true, back: true, tone: "waiting", notice: "Sent for Vest (012345…cdef); waiting for its block…" },
+    { settled: true, back: true, tone: "waiting", notice: "Sent for Vest; waiting for its block…" },
+    true,
+    "Sent · transaction abc; waiting for its block…",
+  ]);
+
+  check("P6: callFeeEstimate quotes public call fees from module or cli_fee quote", [
+    L.callFeeEstimate(null, 200, { about: "1209600", at_most: "2035800" }),
+    L.callFeeEstimate({ base_fee_exec: 8, base_fee_stor: 8, next_base_fee_exec_ceiling: 9, next_base_fee_stor_ceiling: 9 }, 200, null),
+    L.callFeeEstimate({ base_fee_exec: 8, base_fee_stor: 8 }, 200, null),
+    L.callFeeEstimate(null, 200, null),
+    qml.includes('if (request.kind === "transfer" || request.kind === "call")'),
+    qml.includes("Logic.callFeeEstimate(root.feeQuote, sheetBody.request.instruction_len, sheetBody.request.fee)"),
+  ], [
+    "about 1,209,600, at most 2,035,800 LEZ (sized when it's tried, just before sending; if the call would fail, nothing is sent)",
+    "about 1,209,600, at most 2,035,800 LEZ (sized when it's tried, just before sending; if the call would fail, nothing is sent)",
+    "about 1,209,600, at most 2,035,800 LEZ (sized when it's tried, just before sending; if the call would fail, nothing is sent)",
+    "",
+    true,
+    true,
+  ]);
+
+  const bn = { read: { accounts: [{ account: "Public/AAA", found: true, native: "978379592" }] } };
+  check("P7: walletHeaderBalance matches bridgeNet on LEZ 0.4 and falls back cleanly", [
+    L.walletHeaderBalance("0.4", "Public/AAA", bn, { public: { balance: "994382752" } }, []),
+    L.walletHeaderBalance("0.4", "Public/AAA", null, { public: { balance: "994382752" } }, []),
+    L.walletHeaderBalance("0.3", "Public/AAA", bn, { public: { balance: "994382752" } }, []),
+    L.walletHeaderBalance("0.4", "Public/BBB", bn, null, [{ account: "Public/BBB", balance: "500" }]),
+    qml.includes("Logic.walletHeaderBalance(walletNet, walletAddress, bridgeNet, cliBalance, cliAccounts)"),
+    qml.includes("function refreshAppBalances()"),
+  ], ["978379592", "994382752", "994382752", "500", true, true]);
+
+  const activePriv = { id: "r1", kind: "private_call", app: "Vest" };
+  check("P8: activeAppRequestUpdate updates phases and clears/replaces notice when done", [
+    L.activeAppRequestUpdate({ state: "running", phase: "prove" }, activePriv),
+    L.activeAppRequestUpdate({ state: "running", phase: "submit" }, activePriv),
+    L.activeAppRequestUpdate({ state: "running", phase: "confirm", tx: "0123456789abcdef0123" }, activePriv),
+    L.activeAppRequestUpdate({ state: "done", tx: "0123456789abcdef0123" }, activePriv),
+    L.activeAppRequestUpdate({ state: "failed", problem: "reverted on chain" }, activePriv),
+    L.activeAppRequestUpdate({ state: "cancelled" }, activePriv),
+    qml.includes("id: appActiveTimer"),
+    qml.includes("Logic.activeAppRequestUpdate(outcome, active)"),
+  ], [
+    { done: false, refresh: false, notice: "", tone: "waiting" },
+    { done: false, refresh: false, notice: "Submitting for Vest…", tone: "waiting" },
+    { done: false, refresh: false, notice: "Sent for Vest (012345…0123); waiting for its block…", tone: "waiting" },
+    { done: true, refresh: true, notice: "Done for Vest · 012345…0123.", tone: false },
+    { done: true, refresh: true, notice: "Couldn't finish for Vest: reverted on chain", tone: true },
+    { done: true, refresh: false, notice: "", tone: false },
+    true,
+    true,
+  ]);
+
+  check("P18: Fact labels wrap cleanly and privateCallBox widens label column", [
+    qml.includes("property int labelWidth: 120"),
+    qml.includes("Layout.maximumWidth: fact.labelWidth"),
+    qml.includes("wrapMode: Text.WordWrap"),
+    qml.includes('label: "Signs and pays the fee"\n                labelWidth: root.px(195)'),
+  ], [true, true, true, true]);
 }
 
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");

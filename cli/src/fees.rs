@@ -101,6 +101,8 @@ pub fn quote_json(quote: &FeeStateQuote, headroom_blocks: u64, native_gas_limit:
         "height": quote.height,
         "base_fee_exec": quote.base_fee_exec,
         "base_fee_stor": quote.base_fee_stor,
+        "next_base_fee_exec_ceiling": quote.next_base_fee_exec_ceiling,
+        "next_base_fee_stor_ceiling": quote.next_base_fee_stor_ceiling,
         "public_transfer": json(native_public(quote, native_gas_limit)),
         "private_transfer": json(private(quote, headroom_blocks)),
     })
@@ -161,6 +163,8 @@ mod tests {
     fn the_quote_json_carries_text_amounts() {
         let json = quote_json(&quote(), 5, 1_000);
         assert_eq!(json["height"], 7);
+        assert_eq!(json["next_base_fee_exec_ceiling"], 9);
+        assert_eq!(json["next_base_fee_stor_ceiling"], 9);
         assert_eq!(json["public_transfer"]["about"], (1_000 * 8).to_string());
         assert!(json["private_transfer"]["at_most"].is_string());
     }

@@ -1734,6 +1734,8 @@ pub fn run_fee(setup: &Setup) -> Result<Value, String> {
         "height": quote["height"].as_u64(),
         "base_fee_exec": quote["base_fee_exec"].as_u64(),
         "base_fee_stor": quote["base_fee_stor"].as_u64(),
+        "next_base_fee_exec_ceiling": quote["next_base_fee_exec_ceiling"].as_u64(),
+        "next_base_fee_stor_ceiling": quote["next_base_fee_stor_ceiling"].as_u64(),
         "public_transfer": estimate(&quote["public_transfer"])?,
         "private_transfer": estimate(&quote["private_transfer"])?,
     }))
@@ -2144,13 +2146,32 @@ pub(crate) fn wait(child: &mut Child, patience: Duration) -> Result<Option<i32>,
     wait_or_stop(child, patience, None)
 }
 
+/// What waiting for a child process ended with.
+enum WaitOutcome {
+    Exited(Option<i32>),
+    TimedOut(String),
+}
+
 /// `wait`, also stopping the child as soon as `stop` is set (a read whose sequencer
 /// stopped answering).
 fn wait_or_stop(child: &mut Child, patience: Duration, stop: Option<&std::sync::atomic::AtomicBool>) -> Result<Option<i32>, String> {
+    match wait_or_stop_outcome(child, patience, stop)? {
+        WaitOutcome::Exited(code) => Ok(code),
+        WaitOutcome::TimedOut(message) => Err(message),
+    }
+}
+
+/// Like [`wait_or_stop`], returning [`WaitOutcome::TimedOut`] instead of an error so callers
+/// that need whatever the process printed before it timed out can still read it.
+fn wait_or_stop_outcome(
+    child: &mut Child,
+    patience: Duration,
+    stop: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<WaitOutcome, String> {
     let started = Instant::now();
     loop {
         match child.try_wait() {
-            Ok(Some(status)) => return Ok(status.code()),
+            Ok(Some(status)) => return Ok(WaitOutcome::Exited(status.code())),
             Ok(None) if stop.is_some_and(|stop| stop.load(std::sync::atomic::Ordering::SeqCst)) => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -2159,7 +2180,7 @@ fn wait_or_stop(child: &mut Child, patience: Duration, stop: Option<&std::sync::
             Ok(None) if started.elapsed() >= patience => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!("the names CLI took more than {} s and was stopped", patience.as_secs()));
+                return Ok(WaitOutcome::TimedOut(format!("the names CLI took more than {} s and was stopped", patience.as_secs())));
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(200)),
             Err(error) => return Err(format!("lost track of the names CLI: {error}")),
@@ -2675,6 +2696,17 @@ pub fn run_capture_text(setup: &Setup, command: Vec<String>, patience: Duration)
     Ok(out)
 }
 
+/// What running a CLI command with stdin produced, even when it timed out after printing
+/// part of its output (e.g. `submitted <hash>` before waiting for its block).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunOutcome {
+    pub code: Option<i32>,
+    pub out: String,
+    pub err: String,
+    pub timed_out: bool,
+    pub timeout_message: Option<String>,
+}
+
 /// Runs the CLI with `command`, giving it `input` on standard input: what it
 /// printed, or why it failed. Nothing on standard input shows in the process list,
 /// or in a log.
@@ -2686,9 +2718,15 @@ pub fn run_with_input(setup: &Setup, command: Vec<String>, input: &str, patience
     Ok(out)
 }
 
+/// Like [`run_with_input`], keeping whatever the CLI printed before a timeout or non-zero
+/// exit so callers can tell whether a transaction was already submitted.
+pub fn run_with_input_outcome(setup: &Setup, command: Vec<String>, input: &str, patience: Duration) -> Result<RunOutcome, String> {
+    feed_outcome(setup.command(command), &setup.program, input, patience, None)
+}
+
 /// Why the CLI failed, in its own words; a CLI older than the command asked of it
 /// (clap's "unrecognized subcommand", whose last line only points at --help) says so.
-fn failure(err: &str, out: &str) -> String {
+pub fn failure(err: &str, out: &str) -> String {
     if err.contains("unrecognized subcommand") {
         return OLDER_CLI.to_owned();
     }
@@ -2706,7 +2744,23 @@ fn capture(process: Command, program: &Path, patience: Duration) -> Result<(Opti
 }
 
 /// The same, with `input` on its standard input when there is any.
-fn feed(mut process: Command, program: &Path, input: &str, patience: Duration, stop: Option<&std::sync::atomic::AtomicBool>) -> Result<CliOutput, String> {
+fn feed(process: Command, program: &Path, input: &str, patience: Duration, stop: Option<&std::sync::atomic::AtomicBool>) -> Result<CliOutput, String> {
+    let outcome = feed_outcome(process, program, input, patience, stop)?;
+    if outcome.timed_out {
+        return Err(outcome.timeout_message.unwrap_or_else(|| format!("the names CLI took more than {} s and was stopped", patience.as_secs())));
+    }
+    Ok((outcome.code, outcome.out, outcome.err))
+}
+
+/// Like [`feed`], always joining stdout/stderr even when `patience` runs out so output
+/// printed before the timeout (such as `submitted <hash>`) is never discarded.
+fn feed_outcome(
+    mut process: Command,
+    program: &Path,
+    input: &str,
+    patience: Duration,
+    stop: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<RunOutcome, String> {
     crate::served::blocking("cli::feed");
     if !input.is_empty() {
         process.stdin(Stdio::piped());
@@ -2746,9 +2800,12 @@ fn feed(mut process: Command, program: &Path, input: &str, patience: Duration, s
     };
     let out = drain(child.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>));
     let err = drain(child.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>));
-    let code = wait_or_stop(&mut child, patience, stop)?;
+    let waited = wait_or_stop_outcome(&mut child, patience, stop);
     let (out, err) = (out.join().unwrap_or_default(), err.join().unwrap_or_default());
-    Ok((code, out, err))
+    match waited? {
+        WaitOutcome::Exited(code) => Ok(RunOutcome { code, out, err, timed_out: false, timeout_message: None }),
+        WaitOutcome::TimedOut(message) => Ok(RunOutcome { code: None, out, err, timed_out: true, timeout_message: Some(message) }),
+    }
 }
 
 // ── Installing the CLI ──────────────────────────────────────────────────
@@ -4767,6 +4824,34 @@ mod tests {
         assert!(after["pending"].get("roykeane").is_none());
         assert_eq!(after["pending"]["othername"]["made"], 456);
         assert_eq!(std::fs::read(dir.join(STORAGE_FILE)).unwrap(), storage_bytes);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn feed_outcome_keeps_stdout_printed_before_timeout() {
+        let dir = std::env::temp_dir().join(format!(
+            "logos-names-cli-timeout-out-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("slow-send.sh");
+        std::fs::write(&script, "#!/bin/sh\necho 'submitted deadbeef1234'\nexec sleep 5\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let setup = Setup {
+            program: script.clone(),
+            wallet: dir.clone(),
+            registry: None,
+            sequencer: "http://127.0.0.1:1".to_owned(),
+        };
+        let outcome = run_with_input_outcome(&setup, vec!["module".to_owned(), "send".to_owned()], "{}", Duration::from_millis(300)).unwrap();
+        assert!(outcome.timed_out);
+        assert_eq!(outcome.code, None);
+        assert!(outcome.out.contains("submitted deadbeef1234"), "got {:?}", outcome.out);
+        assert!(outcome.timeout_message.as_deref().is_some_and(|m| m.contains("took more than")));
 
         let _ = std::fs::remove_dir_all(dir);
     }

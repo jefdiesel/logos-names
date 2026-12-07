@@ -201,7 +201,7 @@ of the person's, so it needs no access.
 {
   "request": "9f3c…(32 hex)",
   "kind": "connect | transfer | call | inscribe | private_call | secret | token_source",   // NFT requests have their own (nft_list, nft_transfer)
-  "state": "pending | approved | running | done | failed | rejected | expired | cancelled",
+  "state": "pending | approved | running | sent | done | failed | rejected | expired | cancelled",
   "created": 1793735537880, "expires": 1793736137880, "decided": null,
   "account": "Public/…",          // the account the person chose (transfer, call; inscribe: a chain key, 64 hex)
   "accounts": ["Public/…"],       // connect: all the accounts you now have
@@ -224,7 +224,8 @@ of the person's, so it needs no access.
 |---|---|
 | `pending` | Waiting for the person |
 | `approved` | Access given (`connect`) |
-| `running` | A transfer is being proven and sent: about 4 minutes from a private account, one block from a public one |
+| `running` | A transfer or private call is being proven and sent: several minutes from a private account, one block from a public one |
+| `sent` | A program call was submitted to the sequencer and carries its `tx` hash (`error: null`), but its block hadn't arrived yet when the CLI wait ended. Names Wallet keeps polling the chain in the background and moves the request to `done` (with the same `tx`) when it applies, or `failed` if it reverted. Keep polling while `state === "sent"` (`NamesWalletSDK.mjs` treats `sent` as open in `requestOpen` and describes it as `"Sent · transaction <tx>; waiting for its block…"`). **Backwards compatibility (1.0 / 1.1 apps):** `get_config`'s `features` advertises `"sent_state"`. An unmodified 1.0/1.1 app whose copy of `NamesWalletSDK.mjs` treats only `pending`/`running` as open receives `{ state: "sent", tx: "<hash>", error: null }` on `done` (never `failed`), keeps the transaction hash, and can still poll `request_status` or check the chain directly |
 | `done` | Included in a block and not reverted. A call also gives `tx`, its hash. An inscription is `done` when the person's node has taken it: `tx` is its hash, and it is final a few minutes later |
 | `failed` | `error` says why, in general terms. The wallet's own message, which may mention the person's balances, goes only to the Names app, which shows it to the person (a notice, and a line in the History). For a call, `error` is one of: `Names Wallet needs an update to send this` (the person's names tool is too old for this call; nothing was sent), `Names Wallet isn't set up to send this yet` (its tool or wallet isn't ready; nothing was sent), or `the wallet couldn't send it` (anything else: the call, the chain, the person's accounts). Show it as it is. For an inscription the error is always `the inscription may not have been sent`, and `account` is the key that was to pay: the node took it under another hash, or didn't answer after it was handed over, so it may still land. Don't ask again before the person has looked at their node's history |
 | `rejected` / `expired` / `cancelled` | Nothing was signed or sent |
@@ -296,9 +297,14 @@ reads your program's bytecode from the chain and runs the call against the
 current state first. A call that would fail stops there, with nothing sent
 and no fee paid. The same run sizes the gas limit. Then the CLI signs with the
 chosen public account, sends the call and waits for its block. A call that
-was included but reverted counts as failed. The gas is sized only at this
-point, so the prompt shows no number for it. The answer to `approve_request`
-waits for the block, up to two minutes. The call can only reach your
+was included but reverted counts as failed. The approval prompt quotes an
+estimated network fee (`about X, at most Y` from the chain's current base fees),
+and exact gas is sized when the call is tried just before sending. The answer
+to `approve_request` waits for the block, up to five minutes; if the sequencer
+took the transaction (`submitted <hash>`) but its block hasn't arrived yet when
+that wait ends, the request stays in `state: "sent"` carrying `tx` and Names
+Wallet keeps polling the chain until it lands (`done`) or reverts (`failed`),
+rather than reporting it as failed. The call can only reach your
 program, and the network clock when you listed it: the CLI loads your
 program's bytecode, and the clock's when the call reads it (both from the
 chain). A call that reads the clock needs the names CLI 0.18 or later; the

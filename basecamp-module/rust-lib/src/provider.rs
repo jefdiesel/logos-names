@@ -503,9 +503,9 @@ pub fn short(text: &str) -> String {
     format!("{}…{}", &text[..6], &text[text.len() - 4..])
 }
 
-/// Whether a request has been decided: anything but waiting or running.
+/// Whether a request has been decided: anything but waiting, running, or sent on chain.
 pub fn decided(request: &Value) -> bool {
-    !matches!(request["state"].as_str(), Some("pending" | "running"))
+    !matches!(request["state"].as_str(), Some("pending" | "running" | "sent"))
 }
 
 /// The requests and the access each app has been given.
@@ -1251,5 +1251,31 @@ mod tests {
         Store::load(Some(path.clone())).save();
         assert!(!kept("stale") && !file().contains(&secret), "{}", file());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn sent_request_is_open_and_survives_sweep_with_tx_hash() {
+        let now = now_ms();
+        let mut store = Store::load(None);
+        let req = json!({
+            "id": "sent-1",
+            "app": "vesting_ui",
+            "kind": CALL,
+            "state": "sent",
+            "tx": "deadbeef01",
+            "program": ONE,
+            "created": now,
+            "expires": now + PENDING_FOR_MS,
+            "decided": now,
+            "account": format!("Public/{ONE}"),
+        });
+        assert!(!decided(&req), "sent requests stay open until the chain confirms them");
+        store.requests.push(req);
+        store.sweep(now + KEEP_DECIDED_MS + 1000);
+        let kept = store.get("sent-1").expect("sent request is not swept as decided");
+        let view = app_view(kept);
+        assert_eq!(view["state"], "sent");
+        assert_eq!(view["tx"], "deadbeef01");
+        assert!(view["error"].is_null());
     }
 }

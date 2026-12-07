@@ -138,7 +138,7 @@ export function reply(raw) {
 /// Whether a request is still open (keep reading it).
 export function requestOpen(request) {
     var s = (request || {}).state
-    return s === "pending" || s === "running"
+    return s === "pending" || s === "running" || s === "sent"
 }
 
 /// What a request's state means, in one line ("" while there is nothing to say). `what` is
@@ -151,6 +151,7 @@ export function requestLine(request, what) {
     if (r.state === "pending") return "Waiting for you to approve " + thing + " in Names Wallet."
     if (r.state === "running" && r.kind === "private_call") return "Names Wallet is proving and sending " + thing + "…"
     if (r.state === "running") return "Names Wallet is sending " + thing + "…"
+    if (r.state === "sent") return "Sent" + (r.tx ? " · transaction " + r.tx : "") + "; waiting for its block…"
     if (r.state === "rejected" && r.error) return String(r.error).replace(/\.?$/, ".")
     if (r.state === "rejected") return "You declined " + thing + " in Names Wallet. Nothing was sent."
     if (r.state === "expired") return "Nobody approved " + thing + " within 10 minutes, so Names Wallet dropped it. Nothing was sent."

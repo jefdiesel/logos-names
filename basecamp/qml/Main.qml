@@ -159,9 +159,9 @@ Item {
     property bool configKnown: false   // the names module has answered once
     // The names module this app needs: the same release (metadata.json asks for it
     // at install, but an older module can still be the one Basecamp loaded).
-    readonly property string neededModule: "0.20.0"
+    readonly property string neededModule: "0.20.1"
     // This app's own version, as in basecamp/metadata.json (a module test keeps them equal).
-    readonly property string appVersion: "0.20.0"
+    readonly property string appVersion: "0.20.1"
     property string buildCommit: ""   // the module's build commit (get_config build_commit), "" for a dev build
     property var moduleFeatures: []    // get_config features: what this build of the names module can do
     property real machineMemory: 0     // get_config memory_bytes: this computer's memory (0: unknown)
@@ -4325,10 +4325,7 @@ Item {
         return id === "" ? "" : "Public/" + id
     }
     readonly property var walletReceive: Logic.receiveAddressInfo(walletAddress, cliAccounts, cliStatus)
-    readonly property string walletAddressBalance: {
-        var p = cliBalance && cliBalance["public"] ? cliBalance["public"] : null
-        return p && p.balance !== undefined && p.balance !== null && String(p.balance) !== "" ? String(p.balance) : "0"
-    }
+    readonly property string walletAddressBalance: Logic.walletHeaderBalance(walletNet, walletAddress, bridgeNet, cliBalance, cliAccounts)
     // 0.19.5: the ETH (Sepolia) bridge lives on our old rc3 chain only (reached as a custom network);
     // on the LEZ testnet the Bridge tab bridges from the Logos Blockchain.
     readonly property bool ethBridgeHere: walletNet === "0.4" && networkChoice === "custom"
@@ -4457,6 +4454,15 @@ Item {
         loadWatched()
         loadChain()
         loadFee()
+        if (walletNet === "0.4")
+            loadBridgeNet()
+    }
+
+    /// Refreshes wallet balances and activity after an app request settles.
+    function refreshAppBalances() {
+        loadActivity()
+        loadCliBalance()
+        loadAccounts()
         if (walletNet === "0.4")
             loadBridgeNet()
     }
@@ -9693,7 +9699,7 @@ Item {
                 // itself, so Approve never waits on a choice hidden under Details.
                 appNeedsChoice = appChosen.length === 0 && (request.choices || []).length > 0
             }
-            if (request.kind === "transfer")
+            if (request.kind === "transfer" || request.kind === "call")
                 loadFee()
             readRequestNames(request)
             if (done) done(appRequests)
@@ -9864,11 +9870,20 @@ Item {
                     + (Logic.tokenSendProves(/^Private\//.test(chosen[0] || ""), request.destination) ? "It's proven on this computer first: 7-12 minutes." : (namesNet === "0.4" ? "One block, about 60 seconds." : "One block, about 30 seconds.")), "waiting")
             else if (approve && request.kind === "transfer")
                 say("Sending " + grouped(request.amount) + " " + request.asset + " to " + request.destination + " for " + root.appShown(request.app) + ". It takes a few minutes.", "waiting")
-            else if (approve && request.kind === "call")
-                say("Sent for " + root.appShown(request.app) + ".", false)
-            else if (approve && request.kind === "private_call")
+            else if (approve && request.kind === "call") {
+                if (value && value.state === "sent") {
+                    say("Sent for " + root.appShown(request.app) + (value.tx ? " (" + root.shorten(String(value.tx)) + ")" : "") + "; waiting for its block…", "waiting")
+                    appActiveRequest = { id: request.id, kind: "call", app: root.appShown(request.app) }
+                    appActiveTimer.restart()
+                } else {
+                    say("Sent for " + root.appShown(request.app) + ".", false)
+                    refreshAppBalances()
+                }
+            } else if (approve && request.kind === "private_call") {
                 say("Proving it for " + root.appShown(request.app) + " on this computer: about 11 minutes.", "waiting")
-            else if (approve && request.kind === "secret")
+                appActiveRequest = { id: request.id, kind: "private_call", app: root.appShown(request.app) }
+                appActiveTimer.restart()
+            } else if (approve && request.kind === "secret")
                 say(root.appShown(request.app) + " can now get its own values from " + accountShort(request.account) + ".", false)
             else if (approve && request.kind === "token_source")
                 say("Its tokens now show in your holdings.", false)
@@ -9903,12 +9918,12 @@ Item {
             // wallet said no: how the request stands now tells which (followAnswer).
             console.log("names_ui: answer for " + request.id + " came back as: " + message)
             followAnswer({ request: request, approve: approve, message: message, drawnHere: drawnHere, since: Date.now() })
-        }, approve && request.kind === "call" ? 180000 : 30000)
+        }, approve && request.kind === "call" ? 320000 : 30000)
     }
 
     /// After an answer to an app's request that didn't come back as a success: reads how the
     /// request stands (request_outcome), again every 3 s while the wallet is still busy with it
-    /// (a call is sent and waits for its block), for up to 3 minutes. Then it says the outcome
+    /// (a call is sent and waits for its block), for up to 5.5 minutes. Then it says the outcome
     /// and, as after any answer, goes back to the app that asked; a call that failed keeps the
     /// person here, where its whole reason is shown (Logic.answerOutcome).
     function followAnswer(f) {
@@ -9929,11 +9944,17 @@ Item {
                 appFailure = { request: f.request, problem: String(outcome.problem || ""), told: String(outcome.error || "") }
             else if (next.notice !== "")
                 say(next.notice, next.tone)
+            if (outcome.state === "sent" || (outcome.state === "running" && f.request.kind === "private_call")) {
+                appActiveRequest = { id: f.request.id, kind: f.request.kind, app: appShown(f.request.app) }
+                appActiveTimer.restart()
+            } else if (outcome.state === "done") {
+                refreshAppBalances()
+            }
             console.log("names_ui: request " + f.request.id + " ended " + outcome.state + (next.back ? "" : "; staying here"))
             loadAppRequests(f.drawnHere || !next.back ? undefined : function(fresh) { returnAfterAnswer(f.request, fresh) })
             loadAppGrants()
         }, function(error) {
-            if (Date.now() - f.since < 180000) {
+            if (Date.now() - f.since < 330000) {
                 followTimer.follow = f
                 followTimer.restart()
                 return
@@ -9946,6 +9967,31 @@ Item {
         }, 20000)
     }
     property var appFailure: null   // {request, problem, told}: an app's call that failed, its reason shown (followAnswer)
+    property var appActiveRequest: null     // {id, kind, app}: running private_call or sent call followed until it settles
+    Timer {
+        id: appActiveTimer
+        interval: 4000
+        repeat: true
+        running: root.appActiveRequest !== null
+        onTriggered: {
+            var active = root.appActiveRequest
+            if (active === null)
+                return
+            root.askLater("request_outcome", [active.id], function(outcome) {
+                if (root.appActiveRequest === null || root.appActiveRequest.id !== active.id)
+                    return
+                var next = Logic.activeAppRequestUpdate(outcome, active)
+                if (next.done) {
+                    root.appActiveRequest = null
+                    root.say(next.notice, next.tone)
+                    if (next.refresh)
+                        root.refreshAppBalances()
+                } else if (next.notice !== "") {
+                    root.say(next.notice, next.tone)
+                }
+            }, function() {}, 15000)
+        }
+    }
     property var chunkActiveRequest: null   // {id, kind, app}: running store_file / point_name request followed for progress
     Timer {
         id: chunkProgressTimer
@@ -9968,6 +10014,7 @@ Item {
                 } else if (outcome.state === "done") {
                     root.chunkActiveRequest = null
                     root.say(line !== "" ? line : "Done for " + active.app + ".", false)
+                    root.refreshAppBalances()
                 } else if (outcome.state === "failed") {
                     root.chunkActiveRequest = null
                     root.say(Logic.bridgeText(outcome.problem || outcome.error || "It didn't finish.", 240), true)
@@ -11065,7 +11112,15 @@ Item {
                 value: sheetBody.kind === "call" ? root.programStatus(sheetBody.request.program_label) : ""
             }
             Fact { label: "Data"; value: sheetBody.kind === "call" ? sheetBody.request.instruction_len + " bytes" : "" }
-            Fact { label: "Gas"; value: "Sized when it's tried, just before sending; if the call would fail, nothing is sent" }
+            Fact {
+                label: "Network fee"
+                value: {
+                    if (sheetBody.kind !== "call")
+                        return ""
+                    var est = Logic.callFeeEstimate(root.feeQuote, sheetBody.request.instruction_len, sheetBody.request.fee)
+                    return est !== "" ? est : "Reading the chain's fees… (sized when it's tried, just before sending; if the call would fail, nothing is sent)"
+                }
+            }
             Part { text: "What it can do" }
             Repeater {
                 model: sheetBody.kind === "call" ? (sheetBody.request.effects || []) : []
@@ -11103,15 +11158,16 @@ Item {
             readonly property var sheet: sheetBody.kind === "private_call" && sheetBody.request.sheet ? sheetBody.request.sheet : null
             readonly property bool needsProver: Logic.privateCallNeedsProver(sheetBody.request)
             readonly property bool proverBusy: root.installJob !== null || (sheetBody.kind === "private_call" && (sheetBody.request.check === "downloading_prover" || sheetBody.request.prover_installing === true))
-            Fact { visible: root.zoneFact(sheetBody.request) !== ""; label: "Zone"; value: root.zoneFact(sheetBody.request) }
+            Fact { visible: root.zoneFact(sheetBody.request) !== ""; label: "Zone"; labelWidth: root.px(195); value: root.zoneFact(sheetBody.request) }
             Fact {
                 visible: sheetBody.kind === "private_call" && !!sheetBody.request.signer
                 label: "Signs and pays the fee"
+                labelWidth: root.px(195)
                 code: true
                 value: sheetBody.kind === "private_call" && sheetBody.request.signer ? root.accountShown(sheetBody.request.signer) : ""
                 full: sheetBody.kind === "private_call" && sheetBody.request.signer ? sheetBody.request.signer : ""
             }
-            Fact { label: Logic.privateCallAccountLabel(sheetBody.request); code: true; value: sheetBody.kind === "private_call" ? root.accountShort(sheetBody.request.account) : ""; full: sheetBody.kind === "private_call" ? sheetBody.request.account : "" }
+            Fact { label: Logic.privateCallAccountLabel(sheetBody.request); labelWidth: root.px(195); code: true; value: sheetBody.kind === "private_call" ? root.accountShort(sheetBody.request.account) : ""; full: sheetBody.kind === "private_call" ? sheetBody.request.account : "" }
             ColumnLayout {
                 visible: privateCallBox.needsProver
                 Layout.fillWidth: true
@@ -11165,6 +11221,7 @@ Item {
                 Fact {
                     required property var modelData
                     label: "Program"
+                    labelWidth: root.px(195)
                     value: (modelData.label && modelData.label.text ? modelData.label.text + " · " : "") + root.shorten(modelData.program) + " · " + root.programStatus(modelData.label)
                            + (modelData.new_for_app ? " · new for this app" : "")
                 }
@@ -11183,7 +11240,7 @@ Item {
                 model: parent.sheet ? parent.sheet.warnings : []
                 Hint { required property string modelData; textFormat: Text.PlainText; color: root.ink; text: "!  " + modelData }
             }
-            Fact { label: "Data"; value: sheetBody.kind === "private_call" ? sheetBody.request.message_len + " bytes, proven, not published" : "" }
+            Fact { label: "Data"; labelWidth: root.px(195); value: sheetBody.kind === "private_call" ? sheetBody.request.message_len + " bytes, proven, not published" : "" }
             Hint { visible: sheetBody.kind === "private_call"; textFormat: Text.PlainText; color: root.ink; text: sheetBody.kind === "private_call" ? sheetBody.request.prove_expect : "" }
             Hint { visible: sheetBody.kind === "private_call" && root.proofWarning !== ""; color: root.ink; text: root.proofWarning }
             Hint {
@@ -12209,6 +12266,7 @@ Item {
     component Fact: RowLayout {
         id: fact
         property string label: ""
+        property int labelWidth: 120
         property string value: ""
         property string full: ""
         property bool code: false
@@ -12219,7 +12277,11 @@ Item {
         spacing: 12
         Text {
             textFormat: Text.PlainText
-            Layout.preferredWidth: 120
+            Layout.preferredWidth: fact.labelWidth
+            Layout.minimumWidth: fact.labelWidth
+            Layout.maximumWidth: fact.labelWidth
+            Layout.alignment: Qt.AlignTop
+            wrapMode: Text.WordWrap
             text: fact.label
             color: root.dim
             font.family: root.sans
@@ -12228,6 +12290,7 @@ Item {
         }
         Text {
             Layout.fillWidth: true
+            Layout.alignment: Qt.AlignTop
             text: fact.opened && fact.full !== "" ? fact.full : fact.value
             textFormat: Text.PlainText
             color: root.ink
