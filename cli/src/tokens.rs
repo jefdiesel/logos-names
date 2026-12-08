@@ -94,6 +94,13 @@ pub trait TokenCodec {
     fn max_name_len(&self) -> usize;
     /// Most token kinds one account may hold, if the program caps it.
     fn max_holdings(&self) -> Option<usize>;
+    /// Whether a credit to an account the wallet can't read first (someone else's private
+    /// receiving keys, a name's) is taken in whatever that account holds. The canonical program
+    /// credits only an existing holding of the same token, so a send there could leave tokens no
+    /// one can take in: refused (Names 0.21 round 6).
+    fn credits_unread_recipients(&self) -> bool {
+        true
+    }
 }
 
 /// The prototype program in `wallet-tokens/` (wire format in `docs/wallet/TOKENS.md`).
@@ -423,6 +430,10 @@ impl TokenCodec for CanonicalCodec {
     fn max_holdings(&self) -> Option<usize> {
         // One holding per account's actor: a recipient holding another token can't take this one.
         Some(1)
+    }
+
+    fn credits_unread_recipients(&self) -> bool {
+        false
     }
 }
 
@@ -1221,6 +1232,13 @@ impl Client {
         if recipient.account_id() == from {
             bail!("{shown_from} would be sending to itself");
         }
+        if matches!(recipient, AccountIdentity::PrivateForeign { .. }) && !tokens.codec.credits_unread_recipients() {
+            bail!(
+                "{} can't be sent to {shown_to}: this token program credits only an account that already holds {}, which the wallet can't check there. Send it to a public account (Public/<id>) that holds it",
+                token.name,
+                token.name
+            );
+        }
         self.check_recipient(tokens, &recipient, definition, amount, &shown_to)
             .await?;
         println!(
@@ -1898,6 +1916,8 @@ mod tests {
         assert_eq!(CanonicalCodec.mint(id(4), id(7), id(2), 5).message[0], 4);
         assert_eq!(CanonicalCodec.create(id(4), "VESTTEST", 1_000, None, id(2)).message[0], 0);
         assert_eq!(CanonicalCodec.max_holdings(), Some(1));
+        assert!(!CanonicalCodec.credits_unread_recipients(), "never to keys it can't check");
+        assert!(PrototypeCodec.credits_unread_recipients() && BridgeCodec.credits_unread_recipients());
         // A recipient holding another token can't take this one; an empty one can be tried.
         let other = CanonicalCodec.holdings(&canonical_holding_state(5, 1)).unwrap();
         assert!(check_credit(&other, &id(4), 1, CanonicalCodec.max_holdings(), "Public/x").is_err());

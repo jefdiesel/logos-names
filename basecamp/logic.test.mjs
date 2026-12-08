@@ -3650,7 +3650,17 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   check("a call reaching no token accounts is unchanged", [L.tokenTrialProblem(plain, [me]), L.tokenTrialLines(plain), L.canApprove({ request: plain, chosen: [me], risky: false })], ["", [], true]);
   // A claim's trial grows every refresh: the ticks (and the warnings box) don't reset for it.
   check("token call: new trial lines don't untick (tick key)", L.requestTickKey(ready) === L.requestTickKey(call({ state: "ready", ok: true, signer: me, lines: ["Your VESTTEST: 1 → 0"] })), true);
+  // Round 6 (R6-3): a canonical holding as `cli_token_holdings` gives it (the CLI's row) shows
+  // on Assets with no token added by address.
+  const vt = "A8gixPMtAm6AbHRy8KSTVUvTEWPWpA1aw9HKqWujbVzm";
+  const assets = L.walletGroups(null, null, [{ account: me, private: false, definition: vt, name: "VESTTEST", balance: "32581543" }], [], {}, null, false, null);
+  const tokenGroup = assets.find((g) => g.id === "tokens");
+  check("R6-3: a canonical holding shows on Assets", tokenGroup ? tokenGroup.rows.map((r) => [r.definition, r.balance, r.canSend]) : null, [[vt, "32581543", true]]);
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  check("R6-3: Assets asks for holdings once the config names a token program", [
+    qml.includes('tokenProgram = config.token_program ? config.token_program : ""'),
+    qml.includes('askLater("cli_token_holdings", [""]'),
+  ], [true, true]);
   check("Main.qml shows the trial lines and why Approve waits", [
     qml.includes("Logic.tokenTrialLines(sheetBody.request, root.appChosen)"),
     qml.includes("Logic.tokenTrialProblem(sheetBody.request, root.appChosen)"),

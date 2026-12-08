@@ -26137,6 +26137,7 @@ mod tests {
         use sha2::{Digest, Sha256};
         use std::os::unix::fs::PermissionsExt;
         let (mut names, dir) = with_fake_cli("prover-outdated", "exit 0");
+        names.provider_path = Some(dir.join("provider.json"));
         names.net = Net::Lez04;
         let bin = dir.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
