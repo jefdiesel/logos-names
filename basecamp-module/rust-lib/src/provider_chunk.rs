@@ -7,17 +7,18 @@
 //! - `store_file` (`propose_store_file(path, mime)`): the wallet reads the file itself
 //!   (regular non-empty file, at most 8 MiB) and asks the names CLI for its plan
 //!   (`names chunk put --dry-run --json`: zstd when that saves at least 5%, the stored size, the
-//!   piece count and the fee estimate with piece 0 simulated), shows the estimated duration
-//!   (`"N pieces, about M min"`), the fee and, when compressed, `"compressed: X → Y"`; without a
-//!   plan it shows the uncompressed pieces and an upper bound (`up to about pieces × 2,800,000`
-//!   LEZ). On approve it runs `names chunk put --json` as a job (the CLI compresses the same
+//!   piece count and the fee: `about` what it will be charged and `at most` what it can be),
+//!   shows the estimated duration (`"N pieces, about M min"`), the fee (`"about X LEZ, at most Y
+//!   LEZ"`) and, when compressed, `"compressed: X → Y"`; without a plan it shows the uncompressed
+//!   pieces and a rough guess ([`rough_fee`], said so, never called a maximum). On approve it runs `names chunk put --json` as a job (the CLI compresses the same
 //!   way and writes to the network's lez-chunk program), reporting in-flight/in-block progress
 //!   with elapsed time and returning a `lez-chunk` CID (`z…`).
 //! - `store_folder` (`propose_store_folder(path)`): the wallet walks a local folder itself
 //!   (regular files only, skipping dotfiles and symlinks; capped at 64 files, 8 MiB per file,
-//!   32 MiB total, depth 32), shows one approval sheet with file count, total pieces, estimated
-//!   time and an upper bound on the fee (uncompressed pieces; each file is compressed when that
-//!   helps, so it costs less), and on approve runs one job that stores every file in order via
+//!   32 MiB total, depth 32), asks the CLI for the whole folder's plan in one call (`names chunk
+//!   plan --json`: each file compressed when that helps, the links lists sized from the names,
+//!   the fee about and at most; a rough guess without it), shows one approval sheet with file
+//!   count, total pieces, estimated time, compression and the fee, and on approve runs one job that stores every file in order via
 //!   `names chunk put --json`, then writes and stores each folder's `# lns-links/1` list
 //!   (`text/vnd.logos.lns-links`) innermost first, returning the root list's `lez-chunk` CID.
 //! - `point_name` (`propose_point_name(name, address)`): checks `name` against the LNS
@@ -89,13 +90,45 @@ pub fn estimate_blocks(pieces: u64) -> u64 {
     pieces.div_ceil(PIECES_PER_BLOCK_ESTIMATE) + 1
 }
 
-/// LEZ fee per 64 KiB piece measured with the version 1 lez-chunk program on the LEZ testnet
-/// (storage + execution gas, ~2.8M). The version 2 program takes about half and compression
-/// less again, so piece count × this is an upper bound: used only when the CLI's plan is missing.
-pub const FEE_PER_PIECE: u128 = 2_800_000;
+/// The lowest base fee LEZ charges (both resources): what a fee guessed without the network
+/// is priced at.
+pub const MIN_BASE_FEE: u128 = 8;
 
-/// How long `propose_store_file` waits for the CLI's plan (`names chunk put --dry-run --json`)
-/// before showing the upper bound instead (ChunkTech gives the whole call 30 s).
+/// A rough fee for storing `size` bytes uncompressed in 64 KiB pieces, at the lowest base fees,
+/// used only when the names CLI gave no plan (it reads the real fees and compresses). The
+/// CLI's model of the version 2 program (`names chunk`, from testnet receipts of 2026-12-07):
+/// a piece bills its bytes + 485 and runs 5,050 + 1.525 cycles a byte; a manifest bills about
+/// 600 + 32 bytes a piece and runs 7,900 + 400 cycles a piece. Not a maximum: never shown as one.
+pub fn rough_fee(size: u64) -> u128 {
+    let pieces = size.div_ceil(PIECE_SIZE).max(1);
+    let piece = |len: u64| u128::from(len + 485 + 5_050 + (len * 61).div_ceil(40));
+    let full = size / PIECE_SIZE;
+    let rest = size % PIECE_SIZE;
+    let mut units = u128::from(full) * piece(PIECE_SIZE);
+    if rest > 0 {
+        units += piece(rest);
+    }
+    units += u128::from(600 + 32 * pieces + 7_900 + 400 * pieces);
+    units * MIN_BASE_FEE
+}
+
+/// The sheet's fee line: `"about X LEZ, at most Y LEZ"` when the CLI says how high it can go,
+/// else `"about X LEZ"`.
+pub fn fee_note(about: u128, at_most: Option<u128>) -> String {
+    match at_most {
+        Some(most) if most > about => format!("about {} LEZ, at most {} LEZ", grouped_u128(about), grouped_u128(most)),
+        _ => format!("about {} LEZ", grouped_u128(about)),
+    }
+}
+
+/// The fee line without the CLI's plan: a rough guess, said so.
+pub fn rough_fee_note(fee: u128) -> String {
+    format!("about {} LEZ (a rough guess: the network's fees weren't read)", grouped_u128(fee))
+}
+
+/// How long `propose_store_file` / `propose_store_folder` wait for the CLI's plan (`names chunk
+/// put --dry-run --json`, `names chunk plan --json`) before showing a rough guess instead
+/// (ChunkTech gives the whole call 30 s).
 pub const PLAN_PATIENCE: Duration = Duration::from_secs(20);
 
 /// Approximate network fees for registering a name publicly (commit + reveal).
@@ -451,7 +484,7 @@ pub fn inspect_file(raw_path: &str, raw_mime: &str) -> Result<FileCheck, String>
         }
     };
     let pieces = size.div_ceil(PIECE_SIZE);
-    let fee_estimate = u128::from(pieces).saturating_mul(FEE_PER_PIECE);
+    let fee_estimate = rough_fee(size);
     Ok(FileCheck { path: decoded, filename, size, pieces, mime, fee_estimate })
 }
 
@@ -468,8 +501,11 @@ pub struct ChunkPlan {
     pub compressed: bool,
     /// Manifest version (1 or 2).
     pub version: u64,
-    /// Fee estimate for every piece and the manifest, in LEZ.
+    /// The fee expected for every piece and the manifest, in LEZ.
     pub fee: u128,
+    /// The most it can be charged (`estimated_total_fee_at_most`, CLI 0.20.5 on; `None` from
+    /// an older CLI).
+    pub fee_at_most: Option<u128>,
 }
 
 /// CLI arguments for `names chunk put --dry-run --json` (the plan; nothing is sent).
@@ -503,6 +539,7 @@ pub fn parse_chunk_plan(output: &str) -> Option<ChunkPlan> {
             compressed: value["compressed"].as_bool()?,
             version: value["version"].as_u64()?,
             fee: value["estimated_total_fee"].as_str()?.parse().ok()?,
+            fee_at_most: value["estimated_total_fee_at_most"].as_str().and_then(|n| n.parse().ok()),
         })
     })
 }
@@ -531,8 +568,8 @@ pub fn format_size(bytes: u64) -> String {
 }
 
 /// Builds a `store_file` request after inspecting the file on disk. With the CLI's `plan`, the
-/// pieces, time and fee are what will be stored (compressed or not); without one, the
-/// uncompressed pieces and an upper bound on the fee. `raw_pieces` is what the file is uncut,
+/// pieces, time and fee (about and at most) are what will be stored (compressed or not);
+/// without one, the uncompressed pieces and a rough guess at the fee. `raw_pieces` is what the file is uncut,
 /// checked again on approve.
 pub fn store_file_request(
     app: &str,
@@ -552,8 +589,8 @@ pub fn store_file_request(
     let plan = plan.filter(|plan| plan.original_size == info.size);
     let pieces = plan.map_or(info.pieces, |plan| plan.pieces);
     let (fee, fee_note) = match plan {
-        Some(plan) => (plan.fee, format!("about {} LEZ", grouped_u128(plan.fee))),
-        None => (info.fee_estimate, format!("up to about {} LEZ", grouped_u128(info.fee_estimate))),
+        Some(plan) => (plan.fee, fee_note(plan.fee, plan.fee_at_most)),
+        None => (info.fee_estimate, rough_fee_note(info.fee_estimate)),
     };
     let mut request = json!({
         "id": crate::registry::hex(&crate::registry::fresh_bytes::<16>()?),
@@ -575,6 +612,9 @@ pub fn store_file_request(
         "account": account,
     });
     if let Some(plan) = plan {
+        if let Some(most) = plan.fee_at_most {
+            request["fee_at_most"] = json!(most.to_string());
+        }
         request["stored_size"] = json!(plan.stored_size);
         request["compressed"] = json!(plan.compressed);
         if plan.compressed {
@@ -1227,7 +1267,11 @@ pub fn inspect_folder(raw_path: &str) -> Result<FolderCheck, String> {
         .saturating_mul(SECONDS_PER_PIECE_ESTIMATE)
         .div_ceil(60)
         .max(1);
-    let fee_estimate = u128::from(total_pieces).saturating_mul(FEE_PER_PIECE);
+    let fee_estimate = files
+        .iter()
+        .map(|f| rough_fee(f.size))
+        .chain(links_list_sizes(&files, &dirs).into_iter().map(rough_fee))
+        .sum();
     let has_index = files.iter().any(|f| f.rel_path == DEFAULT_INDEX);
 
     let mut hasher = Sha256::new();
@@ -1288,11 +1332,104 @@ pub fn store_folder_request(
         "estimated_minutes": info.estimated_minutes,
         "time_note": sheet_folder_note(file_count, info.total_pieces, info.estimated_minutes),
         "fee_estimate": info.fee_estimate.to_string(),
-        "fee_note": format!("up to about {} LEZ", grouped_u128(info.fee_estimate)),
+        "fee_note": rough_fee_note(info.fee_estimate),
         "has_index": info.has_index,
         "skipped_symlinks": info.skipped_symlinks,
         "account": account,
     }))
+}
+
+/// About how many bytes each folder's `# lns-links/1` list will be, in `dirs` order: the
+/// header, `# index index.html`, and per entry its name, a CID (53 characters) and a SHA-256
+/// (64), as [`format_links_list`] writes them. Known only once the files are stored, so sized
+/// from the names.
+pub fn links_list_sizes(files: &[FolderFile], dirs: &[String]) -> Vec<u64> {
+    dirs.iter()
+        .map(|dir| {
+            let file_names = files.iter().filter(|f| &f.dir_rel == dir).map(|f| f.name.len() as u64 + 120);
+            let sub_names = dirs
+                .iter()
+                .filter(|d| !d.is_empty() && parent_dir_rel(d) == dir.as_str())
+                .map(|d| dir_segment_name(d).len() as u64 + 121);
+            let header = (LINKS_HEADER.len() + 1 + "# index ".len() + DEFAULT_INDEX.len() + 1) as u64;
+            header + file_names.sum::<u64>() + sub_names.sum::<u64>()
+        })
+        .collect()
+}
+
+/// What the names CLI plans for a folder (`names chunk plan --json`, event `plan`): every file
+/// as it will be stored, then each links list, priced together.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderPlan {
+    /// The files' own sizes, and what is stored for them (links lists not counted).
+    pub files_size: u64,
+    pub files_stored: u64,
+    /// Files stored compressed.
+    pub compressed_files: u64,
+    /// Pieces stored, files and lists.
+    pub pieces: u64,
+    pub fee: u128,
+    pub fee_at_most: u128,
+}
+
+/// The plan in `names chunk plan --json`'s output for `files` files, if it printed one.
+pub fn parse_folder_plan(output: &str, files: usize) -> Option<FolderPlan> {
+    output.lines().map(str::trim).filter(|l| l.starts_with('{')).find_map(|line| {
+        let value: Value = serde_json::from_str(line).ok()?;
+        if value["event"] != "plan" {
+            return None;
+        }
+        let listed = value["files"].as_array()?;
+        if listed.len() != files {
+            return None;
+        }
+        let sum = |key: &str| listed.iter().map(|f| f[key].as_u64()).sum::<Option<u64>>();
+        Some(FolderPlan {
+            files_size: sum("original_size")?,
+            files_stored: sum("stored_size")?,
+            compressed_files: listed.iter().filter(|f| f["compressed"] == true).count() as u64,
+            pieces: value["total"].as_u64()?,
+            fee: value["estimated_total_fee"].as_str()?.parse().ok()?,
+            fee_at_most: value["estimated_total_fee_at_most"].as_str()?.parse().ok()?,
+        })
+    })
+}
+
+/// CLI arguments for `names chunk plan --json` over a folder's files and links lists.
+pub fn folder_plan_args(info: &FolderCheck) -> Vec<String> {
+    let mut args = vec!["chunk".to_owned(), "plan".to_owned(), "--json".to_owned()];
+    for size in links_list_sizes(&info.files, &info.dirs) {
+        args.push(format!("--extra-bytes={size}"));
+    }
+    args.push("--".to_owned());
+    args.extend(info.files.iter().map(|f| f.abs_path.clone()));
+    args
+}
+
+/// Asks the names CLI for a folder's plan (at most [`PLAN_PATIENCE`]); `None` when it can't
+/// give one (an older CLI, no chain, a timeout).
+pub fn ask_folder_plan(setup: &cli::Setup, info: &FolderCheck) -> Option<FolderPlan> {
+    let output = cli::run_text(setup, folder_plan_args(info), PLAN_PATIENCE).ok()?;
+    parse_folder_plan(&output, info.files.len()).filter(|plan| plan.files_size == info.total_size)
+}
+
+/// Puts a folder plan on a `store_folder` request: the fee about and at most, and what
+/// compression saves.
+pub fn apply_folder_plan(request: &mut Value, plan: &FolderPlan) {
+    request["fee_estimate"] = json!(plan.fee.to_string());
+    request["fee_at_most"] = json!(plan.fee_at_most.to_string());
+    request["fee_note"] = json!(fee_note(plan.fee, Some(plan.fee_at_most)));
+    request["stored_size"] = json!(plan.files_stored);
+    request["compressed"] = json!(plan.compressed_files > 0);
+    if plan.compressed_files > 0 {
+        let files = request["file_count"].as_u64().unwrap_or(0);
+        request["compress_note"] = json!(format!(
+            "{} ({} of {files} {})",
+            compress_note(plan.files_size, plan.files_stored),
+            plan.compressed_files,
+            if files == 1 { "file" } else { "files" }
+        ));
+    }
 }
 
 /// Parsed progress from a `store_folder` job's output log.
@@ -2081,7 +2218,7 @@ mod tests {
 
     #[test]
     fn store_file_request_computes_pieces_time_and_fee_and_enforces_limits() {
-        // 2 pieces (65536 + 1 bytes) -> fee estimate 2 * 2,800,000 = 5,600,000, ~2 min
+        // 2 pieces (65536 + 1 bytes), ~2 min; without the CLI's plan a rough guess at the lowest fees
         let file = temp_file("two", "photo.png", &vec![42u8; 65_537]);
         let req = store_file_request("chunktech", file.to_str().unwrap(), "", VALID_ACCOUNT, 1_000, None).unwrap();
         assert_eq!(req["kind"], STORE_FILE);
@@ -2091,31 +2228,34 @@ mod tests {
         assert_eq!(req["estimated_minutes"], 2);
         assert_eq!(req["time_note"], "2 pieces, about 2 min");
         assert_eq!(req["mime"], "image/png");
-        assert_eq!(req["fee_estimate"], "5600000");
-        // Without the CLI's plan the fee is an upper bound (the version 1 program, uncompressed).
-        assert_eq!(req["fee_note"], "up to about 5,600,000 LEZ");
+        assert_eq!(req["fee_estimate"], "1487328");
+        // Without the CLI's plan the fee is a rough guess, said so, never called a maximum.
+        assert_eq!(req["fee_note"], "about 1,487,328 LEZ (a rough guess: the network's fees weren't read)");
+        assert!(req.get("fee_at_most").is_none(), "{req}");
         assert_eq!(req["account"], VALID_ACCOUNT);
         assert_eq!(req["raw_pieces"], 2);
         assert!(req.get("compressed").is_none() && req.get("compress_note").is_none(), "{req}");
 
         // With the CLI's plan: what is stored, compressed or not.
-        let zipped = ChunkPlan { original_size: 65_537, stored_size: 1_200, pieces: 1, compressed: true, version: 2, fee: 1_234_567 };
+        let zipped = ChunkPlan { original_size: 65_537, stored_size: 1_200, pieces: 1, compressed: true, version: 2, fee: 1_234_567, fee_at_most: Some(11_433_196) };
         let req = store_file_request("chunktech", file.to_str().unwrap(), "", VALID_ACCOUNT, 1_000, Some(&zipped)).unwrap();
         assert_eq!((req["size"].clone(), req["pieces"].clone(), req["raw_pieces"].clone()), (json!(65_537), json!(1), json!(2)));
         assert_eq!(req["time_note"], "1 piece, about 2 min");
         assert_eq!(req["fee_estimate"], "1234567");
-        assert_eq!(req["fee_note"], "about 1,234,567 LEZ");
+        assert_eq!(req["fee_note"], "about 1,234,567 LEZ, at most 11,433,196 LEZ");
+        assert_eq!(req["fee_at_most"], "11433196");
         assert_eq!(req["stored_size"], 1_200);
         assert_eq!(req["compressed"], true);
         assert_eq!(req["compress_note"], "compressed: 64.0 KiB → 1.2 KiB");
-        let raw = ChunkPlan { compressed: false, stored_size: 65_537, pieces: 2, version: 1, ..zipped.clone() };
+        // An older CLI says no maximum: "about" alone.
+        let raw = ChunkPlan { compressed: false, stored_size: 65_537, pieces: 2, version: 1, fee_at_most: None, ..zipped.clone() };
         let req = store_file_request("chunktech", file.to_str().unwrap(), "", VALID_ACCOUNT, 1_000, Some(&raw)).unwrap();
         assert_eq!((req["pieces"].clone(), req["compressed"].clone(), req["fee_note"].clone()), (json!(2), json!(false), json!("about 1,234,567 LEZ")));
         assert!(req.get("compress_note").is_none(), "{req}");
         // A plan for another file (the size differs) is not used.
         let stale = ChunkPlan { original_size: 9, ..zipped };
         let req = store_file_request("chunktech", file.to_str().unwrap(), "", VALID_ACCOUNT, 1_000, Some(&stale)).unwrap();
-        assert_eq!((req["pieces"].clone(), req["fee_note"].clone()), (json!(2), json!("up to about 5,600,000 LEZ")));
+        assert_eq!((req["pieces"].clone(), req["fee_estimate"].clone()), (json!(2), json!("1487328")));
         let _ = std::fs::remove_dir_all(file.parent().unwrap());
 
         // Empty file refused
@@ -2142,7 +2282,12 @@ mod tests {
     fn the_clis_plan_is_read_from_its_dry_run_line() {
         let line = r#"{"event":"dry_run","filename":"site.tar","total_size":748544,"original_size":748544,"stored_size":86832,"compressed":true,"encoding":"zstd","version":2,"total":2,"estimated_total_fee":"1919000","raw":{"total":12}}"#;
         let plan = parse_chunk_plan(&format!("local r0vm simulation unavailable\n{line}\n")).unwrap();
-        assert_eq!(plan, ChunkPlan { original_size: 748_544, stored_size: 86_832, pieces: 2, compressed: true, version: 2, fee: 1_919_000 });
+        assert_eq!(plan, ChunkPlan { original_size: 748_544, stored_size: 86_832, pieces: 2, compressed: true, version: 2, fee: 1_919_000, fee_at_most: None });
+        // CLI 0.20.5 also says the most it can be charged.
+        let with_most = line.replace(r#""raw":"#, r#""estimated_total_fee_at_most":"21000000","raw":"#);
+        assert_eq!(parse_chunk_plan(&with_most).unwrap().fee_at_most, Some(21_000_000));
+        assert_eq!(fee_note(1_919_000, Some(21_000_000)), "about 1,919,000 LEZ, at most 21,000,000 LEZ");
+        assert_eq!(fee_note(1_919_000, Some(1_919_000)), "about 1,919,000 LEZ");
         assert_eq!(compress_note(plan.original_size, plan.stored_size), "compressed: 731.0 KiB → 84.8 KiB");
         assert_eq!(format_size(512), "512 bytes");
         assert_eq!(format_size(3 * 1024 * 1024 / 2), "1.5 MiB");
@@ -2427,7 +2572,27 @@ mod tests {
         );
         // 4 file pieces + 3 folder list pieces = 7 pieces
         assert_eq!(check.total_pieces, 7);
-        assert_eq!(check.fee_estimate, 7 * FEE_PER_PIECE);
+        let sizes = links_list_sizes(&check.files, &check.dirs);
+        assert_eq!(sizes.len(), 3);
+        // Root lists index.html, style.css and docs/: header 33, 10+120, 9+120, 4+121.
+        assert_eq!(sizes[2], 33 + 130 + 129 + 125);
+        let rough: u128 = check.files.iter().map(|f| rough_fee(f.size)).chain(sizes.iter().map(|&n| rough_fee(n))).sum();
+        assert_eq!(check.fee_estimate, rough);
+
+        // The CLI's folder plan: one call, every file, then each list.
+        let args = folder_plan_args(&check);
+        assert_eq!(&args[..3], ["chunk", "plan", "--json"]);
+        assert_eq!(args.iter().filter(|a| a.starts_with("--extra-bytes=")).count(), 3);
+        let dash = args.iter().position(|a| a == "--").unwrap();
+        assert_eq!(args[dash + 1..].len(), 4);
+        let out = r#"{"event":"plan","files":[{"original_size":12,"stored_size":12,"compressed":false},{"original_size":12,"stored_size":12,"compressed":false},{"original_size":14,"stored_size":10,"compressed":true},{"original_size":16,"stored_size":16,"compressed":false}],"extra":[],"total":7,"estimated_total_fee":"800000","estimated_total_fee_at_most":"30000000"}"#;
+        let plan = parse_folder_plan(out, 4).unwrap();
+        assert_eq!(plan, FolderPlan { files_size: 54, files_stored: 50, compressed_files: 1, pieces: 7, fee: 800_000, fee_at_most: 30_000_000 });
+        assert_eq!(parse_folder_plan(out, 3), None, "a plan for other files is not used");
+        let mut req = json!({ "file_count": 4 });
+        apply_folder_plan(&mut req, &plan);
+        assert_eq!(req["fee_note"], "about 800,000 LEZ, at most 30,000,000 LEZ");
+        assert_eq!(req["compress_note"], "compressed: 54 bytes → 50 bytes (1 of 4 files)");
 
         let log_path = work.join("job.log");
         let mut uploaded: Vec<(String, String, Vec<u8>, String)> = Vec::new();

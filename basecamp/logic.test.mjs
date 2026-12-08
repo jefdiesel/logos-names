@@ -2687,6 +2687,27 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     L.chunkSheetPiecesNote(16),
   ], ["0:00", "0:40", "2:05", "1 piece, about 1 min", "16 pieces, about 16 min"]);
 
+  // 0.20.5: the sheet says what compression does, and a folder's files.
+  check("chunkCompressNote & chunkFolderFiles", [
+    L.chunkCompressNote({ compressed: true, compress_note: "compressed: 100.0 KiB → 2.5 KiB" }),
+    L.chunkCompressNote({ compressed: false, compress_note: "compressed: 1 → 1" }),
+    L.chunkCompressNote(null),
+    L.chunkFolderFiles({ file_count: 3, folder_count: 1 }),
+    L.chunkFolderFiles({ file_count: 1, folder_count: 1 }),
+    L.chunkFolderFiles({ file_count: 5, folder_count: 2 }),
+  ], ["compressed: 100.0 KiB → 2.5 KiB", "", "", "3 files", "1 file", "5 files in 2 folders"]);
+  {
+    const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8")
+    check("store_folder has its own sheet, title, button and progress", [
+      qml.includes('visible: sheetBody.kind === "store_folder"'),
+      qml.includes('request.kind === "store_folder")\n            return'),
+      qml.includes('sheetBody.kind === "store_file" || sheetBody.kind === "store_folder" ? "Approve and store"'),
+      qml.includes('approve && request.kind === "store_folder"'),
+      qml.includes('label: "Stored as"'),
+      qml.includes("up to 8 pieces"),
+    ], [true, true, true, true, true, false])
+  }
+
   const storeReq = {
     id: "r-chunk-1",
     kind: "store_file",

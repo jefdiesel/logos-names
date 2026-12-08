@@ -119,9 +119,21 @@ last two need `../lez-nft` on the same LEZ tag), rebuild the `lez-tx.js` bundle,
 - `names chunk put` compresses with zstd when that saves at least 5% (`--compress auto|on|off`),
   writes manifest v1 for a raw file in pieces of at most 64 KiB and v2 otherwise, pre-flights the
   manifest, and prints the fee for both forms (`--dry-run`). Its resume state names the program.
-  `names chunk get/verify` read v1 and v2.
-- The module's `propose_store_file` shows the CLI's plan (`names chunk put --dry-run --json`):
-  stored pieces, fee, `compress_note`; without a plan (and for folders) an upper bound.
+  `names chunk get/verify` read v1 and v2. `names chunk plan [--extra-bytes N]… -- FILE…` plans
+  several files at once (a folder) from the fee state alone: no key, no simulation.
+- Fees (0.20.5, `cli/src/chunk.rs` `plan_fees`): `about` = expected cycles (the v2 program's,
+  fitted to testnet receipts: a piece 5,050 + 1.525 a byte, a manifest 7,900 + 400 a piece; or
+  piece 0 simulated when `r0vm` runs) and billed bytes (message + 440), at the base fees the
+  upload's own blocks lead to. `at_most` = every transaction's whole gas limit (the limits are
+  still made from the v1 program's cycles when `r0vm` can't run) with both base fees climbing
+  12.5% a block from the next block's ceiling, each capped at its declared `max_fee`. Keep the
+  two apart: gas limits and the pre-send balance check stay on the limit figures. A profile
+  writing to the v1 program shows a low `about`.
+- The module's `propose_store_file` shows the CLI's plan (`names chunk put --dry-run --json`) and
+  `propose_store_folder` the folder's (`names chunk plan --json`): stored pieces, `fee_note`
+  ("about X LEZ, at most Y LEZ"), `compress_note`; without a plan a rough guess, said so. Names'
+  sheet has facts for both kinds. ChunkTech pays from the saved main public account, else the
+  wallet's only public one (`cli::paying_public`, for a wallet whose `names.json` has `"public": null`).
 
 ## Building
 
