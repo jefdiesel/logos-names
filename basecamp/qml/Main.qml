@@ -159,9 +159,9 @@ Item {
     property bool configKnown: false   // the names module has answered once
     // The names module this app needs: the same release (metadata.json asks for it
     // at install, but an older module can still be the one Basecamp loaded).
-    readonly property string neededModule: "0.20.4"
+    readonly property string neededModule: "0.20.5"
     // This app's own version, as in basecamp/metadata.json (a module test keeps them equal).
-    readonly property string appVersion: "0.20.4"
+    readonly property string appVersion: "0.20.5"
     property string buildCommit: ""   // the module's build commit (get_config build_commit), "" for a dev build
     property var moduleFeatures: []    // get_config features: what this build of the names module can do
     property real machineMemory: 0     // get_config memory_bytes: this computer's memory (0: unknown)
@@ -7848,6 +7848,7 @@ Item {
                            subname_sale: "Updating subname sales for " + job.name, subname_buy: "Buying " + job.name,
                            set_discover: "Updating site listing for " + job.name,
                            store_file: "Storing file on LEZ",
+                           store_folder: "Storing folder on LEZ",
                            point_name: "Pointing " + job.name + " at file",
                            point_name_register: "Registering " + job.name + " (step 1 of 2)",
                            point_name_set: "Pointing " + job.name + " at file" }
@@ -9916,6 +9917,10 @@ Item {
                 say("Storing " + Logic.clean(request.filename || "file") + " on LEZ for " + root.appShown(request.app) + " (" + piecesNote + ")…", "waiting")
                 chunkActiveRequest = { id: request.id, kind: "store_file", app: root.appShown(request.app) }
                 chunkProgressTimer.restart()
+            } else if (approve && request.kind === "store_folder") {
+                say("Storing the folder " + Logic.clean(request.folder_name || request.filename || "") + " on LEZ for " + root.appShown(request.app) + " (" + (Logic.clean(request.time_note || "") || Logic.chunkSheetPiecesNote(request.pieces || 1)) + ")…", "waiting")
+                chunkActiveRequest = { id: request.id, kind: "store_folder", app: root.appShown(request.app) }
+                chunkProgressTimer.restart()
             } else if (approve && request.kind === "point_name") {
                 say((request.action === "register_and_set" ? "Registering " : "Pointing ") + Logic.clean(request.display || request.name || "name") + " for " + root.appShown(request.app) + "…", "waiting")
                 chunkActiveRequest = { id: request.id, kind: "point_name", app: root.appShown(request.app) }
@@ -10078,6 +10083,8 @@ Item {
             return root.appShown(request.app) + " names the programs it will ask you to sign for"
         if (request.kind === "store_file")
             return root.appShown(request.app) + " asks to store " + Logic.clean(request.filename || "a file") + " on LEZ"
+        if (request.kind === "store_folder")
+            return root.appShown(request.app) + " asks to store the folder " + Logic.clean(request.folder_name || request.filename || "") + " on LEZ"
         if (request.kind === "point_name")
             return request.action === "register_and_set"
                 ? root.appShown(request.app) + " asks to register " + Logic.clean(request.display || request.name || "a name") + " and point it at a file"
@@ -11364,8 +11371,22 @@ Item {
             Fact { label: "File"; value: sheetBody.kind === "store_file" ? Logic.clean(sheetBody.request.filename || "") : "" }
             Fact { label: "Size"; value: sheetBody.kind === "store_file" ? Logic.formatBytes(sheetBody.request.size) + " · " + (Logic.clean(sheetBody.request.time_note || "") || Logic.chunkSheetPiecesNote(sheetBody.request.pieces || 0)) : "" }
             Fact { label: "Type"; value: sheetBody.kind === "store_file" ? Logic.clean(sheetBody.request.mime || "") : "" }
+            Fact { visible: sheetBody.kind === "store_file" && Logic.chunkCompressNote(sheetBody.request) !== ""; label: "Stored as"; value: sheetBody.kind === "store_file" ? Logic.chunkCompressNote(sheetBody.request) : "" }
             Fact { label: "Estimated fee"; value: sheetBody.kind === "store_file" ? Logic.clean(sheetBody.request.fee_note || "") : "" }
-            Hint { visible: sheetBody.kind === "store_file"; textFormat: Text.PlainText; color: root.ink; text: "Stores the file permanently in public LEZ transactions (up to 8 pieces sent together, then a manifest) and returns its CID. Anyone with the CID can read it." }
+            Hint { visible: sheetBody.kind === "store_file"; textFormat: Text.PlainText; color: root.ink; text: "Stores the file permanently in public LEZ transactions (up to 15 pieces sent together, then a manifest) and returns its CID. Anyone with the CID can read it." }
+        }
+
+        // ChunkTech: store a local folder (its files, then a links list per folder) on LEZ.
+        ColumnLayout {
+            visible: sheetBody.kind === "store_folder"
+            Layout.fillWidth: true
+            spacing: 6
+            Fact { label: "Folder"; value: sheetBody.kind === "store_folder" ? Logic.clean(sheetBody.request.folder_name || sheetBody.request.filename || "") : "" }
+            Fact { label: "Files"; value: sheetBody.kind === "store_folder" ? Logic.chunkFolderFiles(sheetBody.request) : "" }
+            Fact { label: "Size"; value: sheetBody.kind === "store_folder" ? Logic.formatBytes(sheetBody.request.size) + " · " + (Logic.clean(sheetBody.request.time_note || "") || Logic.chunkSheetPiecesNote(sheetBody.request.pieces || 0)) : "" }
+            Fact { visible: sheetBody.kind === "store_folder" && Logic.chunkCompressNote(sheetBody.request) !== ""; label: "Stored as"; value: sheetBody.kind === "store_folder" ? Logic.chunkCompressNote(sheetBody.request) : "" }
+            Fact { label: "Estimated fee"; value: sheetBody.kind === "store_folder" ? Logic.clean(sheetBody.request.fee_note || "") : "" }
+            Hint { visible: sheetBody.kind === "store_folder"; textFormat: Text.PlainText; color: root.ink; text: "Stores every file permanently in public LEZ transactions, one after another, then a links list for each folder, and returns the top folder's CID. Anyone with the CID can read every file in it." }
         }
 
         // ChunkTech: point an LNS name's `cid` text record (registering it for 1 year first if free).
@@ -11435,7 +11456,7 @@ Item {
             Layout.topMargin: 8
             spacing: 10
             Action {
-                label: sheetBody.request !== null && sheetBody.request.checking === true ? "Waiting for the check…" : sheetBody.kind === "connect" ? "Share" : sheetBody.kind === "call" ? "Approve and sign" : sheetBody.kind === "private_call" ? "Approve, prove and send" : sheetBody.kind === "secret" ? "Allow" : sheetBody.kind === "token_source" ? "Show these tokens" : sheetBody.kind === "relayed_call" ? "Approve" : sheetBody.kind === "programs" ? "Allow these programs" : sheetBody.kind === "store_file" ? "Approve and store" : sheetBody.kind === "point_name" ? (sheetBody.request && sheetBody.request.action === "register_and_set" ? "Register and point" : "Approve and point") : "Approve and send"
+                label: sheetBody.request !== null && sheetBody.request.checking === true ? "Waiting for the check…" : sheetBody.kind === "connect" ? "Share" : sheetBody.kind === "call" ? "Approve and sign" : sheetBody.kind === "private_call" ? "Approve, prove and send" : sheetBody.kind === "secret" ? "Allow" : sheetBody.kind === "token_source" ? "Show these tokens" : sheetBody.kind === "relayed_call" ? "Approve" : sheetBody.kind === "programs" ? "Allow these programs" : sheetBody.kind === "store_file" || sheetBody.kind === "store_folder" ? "Approve and store" : sheetBody.kind === "point_name" ? (sheetBody.request && sheetBody.request.action === "register_and_set" ? "Register and point" : "Approve and point") : "Approve and send"
                 strong: true
                 enabledNow: root.appCanApprove()
                 onPressed: root.answerAppRequest(true)
@@ -11447,7 +11468,7 @@ Item {
             }
         }
         WhyLine { visible: !root.appSheetCompact && text !== "" && !root.appBusy; text: root.appApproveWhy() }
-        StatusLine { visible: !root.appSheetCompact && root.appBusy; kind: sheetBody.kind === "call" ? "waiting" : "working"; text: sheetBody.kind === "call" ? "Trying it, then signing and sending it. This waits for its block, up to two minutes…" : sheetBody.kind === "store_file" ? "Starting file upload on LEZ…" : sheetBody.kind === "point_name" ? "Starting name update…" : "Answering it…" }
+        StatusLine { visible: !root.appSheetCompact && root.appBusy; kind: sheetBody.kind === "call" ? "waiting" : "working"; text: sheetBody.kind === "call" ? "Trying it, then signing and sending it. This waits for its block, up to two minutes…" : sheetBody.kind === "store_file" ? "Starting file upload on LEZ…" : sheetBody.kind === "store_folder" ? "Starting folder upload on LEZ…" : sheetBody.kind === "point_name" ? "Starting name update…" : "Answering it…" }
         StatusLine { visible: !root.appSheetCompact && root.appError !== ""; kind: root.appErrorKind; text: root.appError }
     }
 

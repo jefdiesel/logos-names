@@ -2609,10 +2609,10 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes('selectedFile: currentFolder + "/names-wallet-recovery-phrase.txt"'),
   ], [true, true, true, true, false]);
 
-  // Version 0.20.4 in Main.qml and metadata.json.
-  check("Main.qml version 0.20.4", [
-    qml.includes('readonly property string neededModule: "0.20.4"'),
-    qml.includes('readonly property string appVersion: "0.20.4"'),
+  // Version 0.20.5 in Main.qml and metadata.json.
+  check("Main.qml version 0.20.5", [
+    qml.includes('readonly property string neededModule: "0.20.5"'),
+    qml.includes('readonly property string appVersion: "0.20.5"'),
   ], [true, true]);
 }
 
@@ -2654,7 +2654,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   const logicSrc = readFileSync(new URL("./qml/logic.mjs", import.meta.url), "utf8");
   const meta = JSON.parse(readFileSync(new URL("./metadata.json", import.meta.url), "utf8"));
-  check("metadata.json version 0.20.4", [meta.version, meta.dependencies[0].version], ["0.20.4", ">=0.20.4"]);
+  check("metadata.json version 0.20.5", [meta.version, meta.dependencies[0].version], ["0.20.5", ">=0.20.5"]);
   check("Main.qml stops calling it payment address (lezpay:...)", [
     qml.includes("payment address (lezpay:"),
     qml.includes("Your payment address"),
@@ -2686,6 +2686,27 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     L.chunkSheetPiecesNote(1),
     L.chunkSheetPiecesNote(16),
   ], ["0:00", "0:40", "2:05", "1 piece, about 1 min", "16 pieces, about 16 min"]);
+
+  // 0.20.5: the sheet says what compression does, and a folder's files.
+  check("chunkCompressNote & chunkFolderFiles", [
+    L.chunkCompressNote({ compressed: true, compress_note: "compressed: 100.0 KiB → 2.5 KiB" }),
+    L.chunkCompressNote({ compressed: false, compress_note: "compressed: 1 → 1" }),
+    L.chunkCompressNote(null),
+    L.chunkFolderFiles({ file_count: 3, folder_count: 1 }),
+    L.chunkFolderFiles({ file_count: 1, folder_count: 1 }),
+    L.chunkFolderFiles({ file_count: 5, folder_count: 2 }),
+  ], ["compressed: 100.0 KiB → 2.5 KiB", "", "", "3 files", "1 file", "5 files in 2 folders"]);
+  {
+    const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8")
+    check("store_folder has its own sheet, title, button and progress", [
+      qml.includes('visible: sheetBody.kind === "store_folder"'),
+      qml.includes('request.kind === "store_folder")\n            return'),
+      qml.includes('sheetBody.kind === "store_file" || sheetBody.kind === "store_folder" ? "Approve and store"'),
+      qml.includes('approve && request.kind === "store_folder"'),
+      qml.includes('label: "Stored as"'),
+      qml.includes("up to 8 pieces"),
+    ], [true, true, true, true, true, false])
+  }
 
   const storeReq = {
     id: "r-chunk-1",
@@ -2750,8 +2771,8 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes("Logic.chunkProgressLine("),
     qml.includes("Logic.chunkSheetPiecesNote("),
     qml.includes("chunkProgressTimer"),
-    qml.includes('readonly property string neededModule: "0.20.4"'),
-    qml.includes('readonly property string appVersion: "0.20.4"'),
+    qml.includes('readonly property string neededModule: "0.20.5"'),
+    qml.includes('readonly property string appVersion: "0.20.5"'),
     !qml.includes("!value.cli && cliPath === \"\" && !toolAutoTried"),
   ], [true, true, true, true, true, true, true, true, true, true, true]);
 }
@@ -2851,7 +2872,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     modMeta.version,
     Array.isArray(modMeta.dependencies) && modMeta.dependencies.length === 0,
     (appMeta.dependencies || []).some(d => d.name === "delivery_module"),
-  ], ["0.20.4", true, true]);
+  ], ["0.20.5", true, true]);
 
   check("Main.qml removes chat_module completely", [
     qml.includes("chat_module"),
@@ -3567,12 +3588,12 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes("readonly property int sidePad: parent.width < 520 ? 16 : 56"),
   ], [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true]);
 
-  check("0.20.4: version bumped consistently across app, module, and Rust lib", [
+  check("0.20.5: version bumped consistently across app, module, and Rust lib", [
     appMeta.version,
     appMeta.dependencies[0].version,
     modMeta.version,
-    libRs.includes('const MODULE_VERSION: &str = "0.20.4";'),
-  ], ["0.20.4", ">=0.20.4", "0.20.4", true]);
+    libRs.includes('const MODULE_VERSION: &str = "0.20.5";'),
+  ], ["0.20.5", ">=0.20.5", "0.20.5", true]);
 }
 
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");

@@ -2243,7 +2243,7 @@ const WALLET_SDK_VERSION: &str = "1.1";
 /// `get_config` reports it so the Names app can refuse a module from another
 /// release (the app's own metadata asks for at least this at install, but an
 /// older module can still be the one loaded).
-const MODULE_VERSION: &str = "0.20.4";
+const MODULE_VERSION: &str = "0.20.5";
 
 /// How far this computer's clock may run ahead of the chain's before a registration's commitment
 /// is dropped as expired by it (`Commitment::expired_by_local_clock`).
@@ -9742,10 +9742,11 @@ impl NamesModule for Names {
             self.store().room_for(&app, now)?;
             let setup = self.cli_setup()?;
             setup.wallet_ready()?;
-            let default_pub = cli::default_public(&setup)?;
+            // The saved main public account, else a set-up-elsewhere wallet's only one.
+            let default_pub = cli::paying_public(&setup)?;
             let paying = format!("Public/{default_pub}");
-            // The CLI's plan (compressed or not, what is stored, the simulated fee); without one
-            // the sheet shows the uncompressed pieces and an upper bound.
+            // The CLI's plan (compressed or not, what is stored, the fee about and at most);
+            // without one the sheet shows the uncompressed pieces and a rough guess.
             let info = provider_chunk::inspect_file(&path, &mime)?;
             let plan = provider_chunk::run_chunk_plan(&setup, &default_pub, &info);
             let mut request = provider_chunk::store_file_request(&app, &path, &mime, &paying, now, plan.as_ref())?;
@@ -9775,9 +9776,15 @@ impl NamesModule for Names {
             self.store().room_for(&app, now)?;
             let setup = self.cli_setup()?;
             setup.wallet_ready()?;
-            let default_pub = cli::default_public(&setup)?;
+            let default_pub = cli::paying_public(&setup)?;
             let paying = format!("Public/{default_pub}");
             let mut request = provider_chunk::store_folder_request(&app, &path, &paying, now)?;
+            // The CLI's plan for every file and list at once (what compresses, the fee about
+            // and at most); without one the sheet keeps the rough guess.
+            let info = provider_chunk::inspect_folder(&path)?;
+            if let Some(plan) = provider_chunk::ask_folder_plan(&setup, &info) {
+                provider_chunk::apply_folder_plan(&mut request, &plan);
+            }
             let zones = self.zones_now();
             request["zone"] = json!(zones.current_id());
             request["zone_name"] = json!(zones.zone().name);
@@ -24963,6 +24970,9 @@ mod tests {
                echo '{{\"event\":\"piece\",\"piece\":1,\"total\":1,\"sent\":1,\"in_block\":1,\"tx\":\"1111\"}}'\n\
                echo \"{{\\\"event\\\":\\\"done\\\",\\\"cid\\\":\\\"$cid\\\",\\\"hash\\\":\\\"$hex\\\",\\\"total\\\":1,\\\"fee\\\":\\\"2800000\\\"}}\"\n\
                exit 0 ;;\n\
+             *\"chunk plan\"*)\n\
+               echo '{{\"event\":\"plan\",\"files\":[{{\"original_size\":12,\"stored_size\":12,\"compressed\":false}},{{\"original_size\":14,\"stored_size\":11,\"compressed\":true}}],\"total\":4,\"estimated_total_fee\":\"460000\",\"estimated_total_fee_at_most\":\"24000000\"}}'\n\
+               exit 0 ;;\n\
              *) exit 0 ;;\n\
              esac\n",
             argv = argv_log.display(),
@@ -25006,7 +25016,13 @@ mod tests {
         assert_eq!(view["file_count"], 2);
         assert_eq!(view["folder_count"], 2);
         assert_eq!(view["pieces"], 4);
-        assert_eq!(view["fee_estimate"], "11200000");
+        // 0.20.5: the CLI's folder plan (`names chunk plan`): about and at most, compression.
+        assert_eq!(view["fee_estimate"], "460000");
+        assert_eq!(view["fee_note"], "about 460,000 LEZ, at most 24,000,000 LEZ");
+        assert_eq!(view["fee_at_most"], "24000000");
+        assert_eq!(view["compress_note"], "compressed: 26 bytes → 23 bytes (1 of 2 files)");
+        let argv_plan = std::fs::read_to_string(&argv_log).unwrap_or_default();
+        assert!(argv_plan.contains("chunk plan --json --extra-bytes="), "{argv_plan}");
         assert_eq!(view["has_index"], true);
         #[cfg(unix)]
         assert_eq!(view["skipped_symlinks"], 1);

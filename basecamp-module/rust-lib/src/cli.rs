@@ -624,6 +624,28 @@ pub fn default_public(setup: &Setup) -> Result<String, String> {
         .ok_or_else(|| "your wallet has no public account yet; create your wallet first (Create my wallet)".to_owned())
 }
 
+/// The public account a ChunkTech upload pays from: the wallet's saved main one, else, for a
+/// wallet made without `names setup` (a CLI- or script-made wallet whose `names.json` says
+/// `"public": null`), the wallet's only public account. Read-only: `names.json` is not written.
+pub fn paying_public(setup: &Setup) -> Result<String, String> {
+    if let Ok(saved) = default_public(setup) {
+        return Ok(saved);
+    }
+    let none = || "your wallet has no public account yet; create your wallet first (Create my wallet)".to_owned();
+    let accounts = wallet_accounts(setup, registry::Deadline::after(Duration::from_secs(8))).map_err(|_| none())?;
+    let public: Vec<String> = accounts
+        .iter()
+        .filter_map(|account| account.strip_prefix("Public/"))
+        .filter_map(|id| registry::parse_account(id).ok())
+        .map(|id| registry::account_text(&id))
+        .collect();
+    match public.as_slice() {
+        [only] => Ok(only.clone()),
+        [] => Err(none()),
+        _ => Err("your wallet has several public accounts and none is saved as its main one, so it can't tell which pays; this wallet wasn't set up by Names Wallet".to_owned()),
+    }
+}
+
 /// The Names faucet: a little LEZ for a new wallet's public account, so a new
 /// person can hold a name without bridging first. It pays each account once a day.
 pub const FAUCET_URL: &str = "https://lez.buggers.online/faucet";
@@ -3892,6 +3914,26 @@ mod tests {
         assert_eq!(parse_public_balance("  Public/CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk  -5  (default)\n"), Value::Null);
         // A private line is never taken for the public one.
         assert_eq!(parse_public_balance("  Private/yGrPEbP3Go89i1Cy5EDMqtXxUFjKbe6FuA5VNiRfe4Z  1  (default)\n"), Value::Null);
+    }
+
+    /// 0.20.5: a wallet not set up by Names (`"public": null`, as a script-made wallet has)
+    /// pays a ChunkTech upload from its only public account; several: a plain refusal.
+    #[test]
+    fn chunktech_pays_from_the_only_public_account_when_none_is_saved() {
+        let dir = scratch_dir("paying-public");
+        let one = setup(&dir, "echo 'Public/CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk (key 02ab…)'; echo 'Private/yGrPEbP3Go89i1Cy5EDMqtXxUFjKbe6FuA5VNiRfe4Z'");
+        std::fs::write(one.wallet.join("names.json"), r#"{"public":null,"private":null,"names":[]}"#).unwrap();
+        assert!(default_public(&one).is_err());
+        assert_eq!(paying_public(&one).unwrap(), "CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk");
+        // The saved one wins, without asking the CLI.
+        std::fs::write(one.wallet.join("names.json"), r#"{"public":"7wx3U7qMRWopjKXH67t9WpuNiNyB12pXUhB6CNA1LznR"}"#).unwrap();
+        assert_eq!(paying_public(&one).unwrap(), "7wx3U7qMRWopjKXH67t9WpuNiNyB12pXUhB6CNA1LznR");
+        let dir2 = scratch_dir("paying-public-two");
+        let two = setup(&dir2, "echo 'Public/CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk'; echo 'Public/7wx3U7qMRWopjKXH67t9WpuNiNyB12pXUhB6CNA1LznR'");
+        assert!(paying_public(&two).unwrap_err().contains("several public accounts"));
+        let dir3 = scratch_dir("paying-public-none");
+        let none = setup(&dir3, "echo 'Private/yGrPEbP3Go89i1Cy5EDMqtXxUFjKbe6FuA5VNiRfe4Z'");
+        assert!(paying_public(&none).unwrap_err().contains("create your wallet first"));
     }
 
     #[test]

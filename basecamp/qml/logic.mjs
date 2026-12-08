@@ -5263,6 +5263,26 @@ export function chunkSheetPiecesNote(pieces) {
     return n + (n === 1 ? " piece" : " pieces") + ", about " + mins + " min"
 }
 
+/// What compression does to a `store_file` / `store_folder` request, as the module wrote it
+/// (`"compressed: 100.0 KiB → 2.5 KiB"`); `""` when nothing is compressed.
+export function chunkCompressNote(request) {
+    if (!request || typeof request !== "object" || request.compressed !== true)
+        return ""
+    return clean(request.compress_note || "")
+}
+
+/// A `store_folder` request's file count: `"3 files"`, `"5 files in 2 folders"`.
+export function chunkFolderFiles(request) {
+    if (!request || typeof request !== "object")
+        return ""
+    var files = Math.max(0, Math.floor(Number(request.file_count) || 0))
+    var folders = Math.max(0, Math.floor(Number(request.folder_count) || 0))
+    var line = files + (files === 1 ? " file" : " files")
+    if (folders > 1)
+        line += " in " + folders + " folders"
+    return line
+}
+
 /// Estimated remaining seconds: remaining pieces × average seconds per finished piece
 /// (60 s per remaining piece before the first finishes).
 export function chunkEstimateRemaining(inBlock, total, elapsedSec) {
