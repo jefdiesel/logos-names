@@ -14130,8 +14130,16 @@ impl Names {
     /// them, which the call's sheet doesn't say. The wallet's token programs, every bridge's (as
     /// known now, never waited for) and the token sources' are refused; tokens are sent with
     /// `propose_transfer`. Checked when asked and again at approval.
+    ///
+    /// The network's canonical token program (the profile's `programs.token`) is refused too,
+    /// wherever the wallet is (round 6, R6-2): off the profile's chain `call_token_program()` is
+    /// None and no trial shows what such a call moves. Its only exemption, a checked holding
+    /// set-up on the profile's chain, is made by the callers (`propose_call`, `approve`).
     fn call_root_allowed(&mut self, program: &AccountId) -> Result<(), String> {
         let text = registry::account_text(program);
+        if provider::profile_token_program() == Some(*program) {
+            return Err(format!("{text} is the network's token program; a program call can't have it as its root, since it could move the tokens the account holds. Send tokens with propose_transfer"));
+        }
         let own_tokens = self.own_programs().into_iter().any(|(id, kind)| kind == "token_program" && id == text);
         if own_tokens || self.root_only_lenient(Check::Signing).iter().any(|(id, _)| *id == text) {
             return Err(format!("{text} is a token program; a program call can't have it as its root, since it could move the tokens the account holds. Send tokens with propose_transfer"));
@@ -14207,10 +14215,13 @@ impl Names {
     fn root_only_from(&mut self, bridged: Vec<String>) -> Vec<(String, &'static str)> {
         let mut list: Vec<(String, &'static str)> = Vec::new();
         let sources = self.known_token_programs();
+        // The network's canonical token program is never a relayed call's root either, on any
+        // chain or zone (R6-2): the person's canonical tokens sit in its actors.
+        let canonical = provider::profile_token_program().map(|id| registry::account_text(&id));
         for id in bridged
             .into_iter()
             .map(Some)
-            .chain([self.token_program.as_ref().map(registry::account_text), self.parked["token_program"].as_str().map(str::to_owned)])
+            .chain([canonical, self.token_program.as_ref().map(registry::account_text), self.parked["token_program"].as_str().map(str::to_owned)])
             .chain(sources.into_iter().map(Some))
             .flatten()
             .filter_map(|id| registry::parse_account(&id).ok().map(|id| registry::account_text(&id)))
@@ -19367,6 +19378,51 @@ mod tests {
         assert!(late["error"].as_str().unwrap_or_default().contains("network its profile names"), "{late}");
         assert_eq!(names.store().get(&id).unwrap()["state"], "pending", "nothing was sent");
         assert!(!dir.join("sent.json").exists());
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Round 6, R6-2: off the profile's chain (here a sequencer that isn't the profile's rpc, so
+    /// `call_token_program()` is None) the network's token program is still never a program call's
+    /// root: an app can't propose a Transfer to it, and one stored there is never approved.
+    #[test]
+    fn the_network_s_token_program_is_never_a_root_off_the_profile_s_chain() {
+        let tail = format!(
+            "case \"$*\" in\n\
+             *\"module accounts\"*) echo '{{\"public\":[\"{PUBLIC}\",\"{OTHER}\"],\"private\":[]}}' ;;\n\
+             *\"module send\"*) cat > \"$(dirname \"$0\")/sent.json\"; echo 'submitted feedbeef'; echo 'applied in block 4' ;;\n\
+             esac"
+        );
+        let (mut names, dir) = with_wallet("provider-token-root-off-chain", &tail);
+        assert_ne!(names.sequencer.trim_end_matches('/'), profile::sequencer().trim_end_matches('/'));
+        assert_eq!(names.call_token_program(), None, "off the profile's chain");
+        connect(&mut names, "vesting_ui", &format!("Public/{OTHER}"));
+        as_caller(app("vesting_ui"));
+        let token = "DtFUN7joKQBivAnKkRhDzrsr54UggtV9bDyhngCS8BzD";
+        assert_eq!(provider::profile_token_program(), Some(registry::parse_account(token).unwrap()));
+        // The canonical `Message::Transfer { to, amount }`: tag 2, the recipient, 1,000,000 (u128 LE).
+        let transfer = format!("02{}{}", registry::hex(&[7; 32]), registry::hex(&1_000_000u128.to_le_bytes()));
+        for root in [token.to_owned(), format!("Public/{token}")] {
+            let refused = parsed(&names.propose_call(root.clone(), "[]".into(), transfer.clone(), "Sync".into()));
+            let why = refused["error"].as_str().unwrap_or_default();
+            assert!(why.contains("token program") && why.contains("propose_transfer"), "{root}: {refused}");
+        }
+        // Not even a holding set-up off the profile's chain.
+        let setup = format!("01{}", registry::hex(&[8; 32]));
+        let refused = parsed(&names.propose_call(token.to_owned(), json!([registry::account_text(&[8; 32])]).to_string(), setup, "Set up".into()));
+        assert!(refused["error"].as_str().unwrap_or_default().contains("token program"), "{refused}");
+        assert!(names.store().requests.iter().all(|r| r["kind"] != provider::CALL), "nothing was queued");
+        // One stored anyway (an earlier build, or asked before the chain changed) is refused at approval.
+        let made = provider::call_request_with("vesting_ui", token, "[]", &transfer, "Sync", None, None, None, provider::now_ms()).unwrap();
+        let id = made["id"].as_str().unwrap().to_owned();
+        names.store().add(made, provider::now_ms()).unwrap();
+        let late = approve(&mut names, &id, &format!("Public/{OTHER}"));
+        let why = late["error"].as_str().unwrap_or_default();
+        assert!(why.contains("token program") && why.contains("propose_transfer"), "{late}");
+        assert_eq!(names.store().get(&id).unwrap()["state"], "pending", "nothing was sent");
+        assert!(!dir.join("sent.json").exists());
+        // A relayed call can't have it as its root either.
+        assert!(names.root_only_lenient(Check::Signing).iter().any(|(id, _)| id == token));
         as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
         let _ = std::fs::remove_dir_all(dir);
     }
