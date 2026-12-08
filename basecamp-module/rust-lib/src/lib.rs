@@ -2827,6 +2827,36 @@ fn prover_tool_spec() -> Result<prover_download::ProverSpec, String> {
     prover_download::host_spec()
 }
 
+/// Whether `path` is the proving tool this build takes as its own (round 6, R6-1): it can prove
+/// here (`prove`, not `bare`), and it either says its trial reports what a call moves in tokens
+/// (`token_report`, Names 0.21) or is the very file `prover_tool.json` pins (its SHA-256).
+/// names-0.20.3's proving tool can prove but is neither, so the pinned one is offered again; an
+/// unfilled pin matches nothing.
+fn is_current_prover(path: &std::path::Path) -> bool {
+    let Ok(status) = cli::prover_status(path) else { return false };
+    if status["prove"] != true || status["bare"] == true {
+        return false;
+    }
+    status["token_report"] == true || prover_tool_spec().ok().is_some_and(|spec| tool_sha256(path).is_some_and(|sha| sha == spec.sha256))
+}
+
+/// The SHA-256 of the file at `path` as lowercase hex, read in pieces (a proving tool is ~100 MB).
+fn tool_sha256(path: &std::path::Path) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0_u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buf).ok()?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buf[..read]);
+    }
+    Some(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
 /// Why the LEZ 0.4 tool's install failed, in one line, from its log.
 fn lez04_install_problem(log: &str, done: bool) -> String {
     if log.contains("no build for") {
@@ -4346,8 +4376,10 @@ impl Names {
 
     /// The LEZ 0.4.1 proving names tool, installed into Names' own data folder
     /// (`~/.config/logos-names/bin/names-lez04`, never into the plugin/install folder):
-    /// a working LEZ 0.4.1 tool that can already prove is left as it is; otherwise a
-    /// SHA-256-pinned download starts in the background with byte progress.
+    /// a working LEZ 0.4.1 tool that is the current proving tool (`is_current_prover`: it proves
+    /// and reports token changes, or is the pinned file) is left as it is; otherwise (an older
+    /// proving tool too, round 6 R6-1) a SHA-256-pinned download starts in the background with
+    /// byte progress.
     fn install_lez04_tool(&mut self) -> Result<Value, String> {
         let jobs = self.jobs()?;
         let (bin, _) = self.install_dirs()?;
@@ -4364,10 +4396,7 @@ impl Names {
             let path = std::path::Path::new(&set);
             match self.cli_line(path) {
                 Ok(line) if line.contains(&lez04_cli_mark()) => {
-                    let proves = cli::prover_status(path)
-                        .ok()
-                        .is_some_and(|st| st["prove"] == true && st["bare"] != true);
-                    if proves {
+                    if is_current_prover(path) {
                         return Ok(json!({ "installed": true, "path": set, "version": line, "prover": true, "job": null }));
                     }
                 }
@@ -4376,13 +4405,11 @@ impl Names {
                 _ => {}
             }
         }
-        // An already-verified full proving tool in `ours`: adopt it without downloading again.
+        // An already-verified current proving tool in `ours`: adopt it without downloading again.
+        // An older one that proves without the token report is downloaded again (R6-1).
         if ours.is_file() {
             if let Ok(line) = cli::version(&ours) {
-                let proves = line.contains(&lez04_cli_mark())
-                    && cli::prover_status(&ours)
-                        .ok()
-                        .is_some_and(|st| st["prove"] == true && st["bare"] != true);
+                let proves = line.contains(&lez04_cli_mark()) && is_current_prover(&ours);
                 if proves {
                     self.adopt_prover_tool(&ours);
                     return Ok(json!({ "installed": true, "path": ours, "version": line, "prover": true, "job": null }));
@@ -4526,13 +4553,12 @@ impl Names {
         let mut previous: Option<String> = None;
         let mut backup_tag: Option<String> = None;
         if let Some(set) = configured.as_deref() {
-            // Never overwrite a downloaded proving tool with a bare bundled tool.
-            let installed_proves = cli::prover_status(&ours)
-                .ok()
-                .is_some_and(|st| st["prove"] == true && st["bare"] != true);
-            let bundled_proves = cli::prover_status(&part)
-                .ok()
-                .is_some_and(|st| st["prove"] == true && st["bare"] != true);
+            // Never overwrite the current proving tool with one that isn't (a bare bundled tool).
+            // An older proving tool (no token report, not the pinned file: names-0.20.3's) isn't
+            // the current one, so the versions decide, and the sheet offers the pinned download
+            // again (round 6, R6-1).
+            let installed_proves = is_current_prover(&ours);
+            let bundled_proves = is_current_prover(&part);
             if installed_proves && !bundled_proves {
                 let _ = std::fs::remove_file(&part);
                 return Ok(json!({ "installed": false, "kept": set }));
@@ -22018,9 +22044,10 @@ mod tests {
         assert!(!names.set_cli_wallet(wallet03.to_string_lossy().into_owned()), "LEZ 0.3's wallet is refused on LEZ 0.4");
         names.cli_wallet = Some(wallet03.to_string_lossy().into_owned());
         assert!(names.cli_setup().err().unwrap().contains("each network keeps its own wallet"));
-        // A working LEZ 0.4 tool that can prove is set: the one-click install leaves it as it is.
+        // A working LEZ 0.4 tool that can prove and reports token changes (round 6, R6-1) is
+        // set: the one-click install leaves it as it is.
         let proving = config.join("new/names");
-        std::fs::write(&proving, "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'names 0.17.0 (LEZ v0.4.1)'; elif [ \"$1\" = prover-status ]; then echo '{\"run\":true,\"prove\":true,\"bare\":false}'; fi\nexit 0\n").unwrap();
+        std::fs::write(&proving, "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'names 0.17.0 (LEZ v0.4.1)'; elif [ \"$1\" = prover-status ]; then echo '{\"run\":true,\"prove\":true,\"bare\":false,\"token_report\":true}'; fi\nexit 0\n").unwrap();
         std::fs::set_permissions(&proving, std::fs::Permissions::from_mode(0o755)).unwrap();
         names.cli_wallet = Some(lez04_wallet_dir(&config).to_string_lossy().into_owned());
         let install = parsed(&names.cli_install());
@@ -26038,6 +26065,86 @@ mod tests {
         let bare_sha: String = Sha256::digest(bare_newer.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
         let kept = parsed(&names.cli_install_bundled(bundled.to_string_lossy().into_owned(), bare_sha));
         assert_eq!(kept["value"]["installed"], false, "{kept}");
+
+        PROVER_SPEC_TEST.with(|c| *c.borrow_mut() = None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Round 6 (R6-1): a proving tool from before the token report (names-0.20.3's: it proves, but
+    /// says no `token_report` and isn't the pinned file) is not taken as the proving tool: a newer
+    /// bundled tool replaces it (with a backup), and the one-click install downloads the pinned
+    /// one again. One that reports token changes is kept against a bare bundled tool, and the
+    /// one-click install leaves it as it is.
+    #[test]
+    fn an_older_proving_tool_is_downloaded_again_and_a_current_one_is_kept() {
+        use sha2::{Digest, Sha256};
+        use std::os::unix::fs::PermissionsExt;
+        let (mut names, dir) = with_fake_cli("prover-outdated", "exit 0");
+        names.net = Net::Lez04;
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        names.bin_dir = Some(bin.clone());
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let tool = |status: &str, version: &str| {
+            format!("#!/bin/sh\nif [ \"$1\" = \"prover-status\" ]; then echo '{status}'; exit 0; fi\necho 'names {version} (LEZ v0.4.1)'\n")
+        };
+        let put = |path: &std::path::Path, body: &str| -> String {
+            std::fs::write(path, body).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            Sha256::digest(body.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+        };
+        // names-0.20.3's proving tool in the wallet's own folder, in use.
+        let ours = bin.join(LEZ04_TOOL_FILE);
+        put(&ours, &tool(r#"{"run":true,"prove":true,"bare":false}"#, "0.19.18"));
+        names.cli = Some(ours.to_string_lossy().into_owned());
+        // The pinned download: the 0.21 proving tool, which reports token changes.
+        let full_src = dir.join("full-names-lez04");
+        let full_sha = put(&full_src, &tool(r#"{"run":true,"prove":true,"bare":false,"token_report":true}"#, "0.21.0"));
+        PROVER_SPEC_TEST.with(|c| {
+            *c.borrow_mut() = Some(prover_download::ProverSpec {
+                platform: "macos-arm64".into(),
+                url: format!("file://{}", full_src.display()),
+                sha256: full_sha,
+                approx_mb: 100,
+            })
+        });
+        assert!(!is_current_prover(&ours), "it proves, but has no token report and isn't the pinned file");
+        assert!(is_current_prover(&full_src), "the pinned file, which also reports token changes");
+
+        // A newer bundled tool (bare) replaces the older proving tool and keeps a backup.
+        let shipped = dir.join("app");
+        std::fs::create_dir_all(&shipped).unwrap();
+        let bundled = shipped.join(LEZ04_TOOL_FILE);
+        let bare_sha = put(&bundled, &tool(r#"{"run":false,"prove":false,"bare":true,"token_report":true}"#, "0.21.0"));
+        let replaced = parsed(&names.cli_install_bundled(bundled.to_string_lossy().into_owned(), bare_sha));
+        assert_eq!((replaced["value"]["installed"].as_bool(), replaced["value"]["upgraded"].as_bool()), (Some(true), Some(true)), "{replaced}");
+        assert!(bin.join(format!("{LEZ04_TOOL_FILE}.0.19.18-bak")).is_file(), "the older tool is backed up");
+        assert!(!is_current_prover(&ours), "a bare tool is never the proving tool");
+
+        // The one-click install downloads the pinned proving tool and uses it.
+        let install = parsed(&names.cli_install());
+        assert_eq!(install["value"]["installed"], false, "{install}");
+        let job_id = install["value"]["job"]["id"].as_str().unwrap_or_else(|| panic!("a download job: {install}")).to_owned();
+        let mut job_done = Value::Null;
+        for _ in 0..60 {
+            job_done = parsed(&names.job(job_id.clone()));
+            if job_done["value"]["state"] != "running" {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert_eq!((job_done["value"]["state"].as_str(), job_done["value"]["prover"].as_bool()), (Some("done"), Some(true)), "{job_done}");
+        assert_eq!(names.cli.as_deref(), ours.to_str());
+        assert!(is_current_prover(&ours));
+
+        // The current proving tool is kept against a newer bare bundled tool, and asked again the
+        // one-click install leaves it as it is.
+        let bare_newer = put(&bundled, &tool(r#"{"run":false,"prove":false,"bare":true,"token_report":true}"#, "0.22.0"));
+        let kept = parsed(&names.cli_install_bundled(bundled.to_string_lossy().into_owned(), bare_newer));
+        assert_eq!(kept["value"]["installed"], false, "{kept}");
+        assert!(is_current_prover(&ours));
+        let again = parsed(&names.cli_install());
+        assert_eq!((again["value"]["installed"].as_bool(), again["value"]["job"].is_null()), (Some(true), true), "{again}");
 
         PROVER_SPEC_TEST.with(|c| *c.borrow_mut() = None);
         let _ = std::fs::remove_dir_all(dir);

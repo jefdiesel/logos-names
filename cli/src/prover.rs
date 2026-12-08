@@ -210,13 +210,17 @@ pub fn can_prove() -> bool {
 }
 
 /// `names prover-status`: what this build can do on this computer, as JSON (`run`: public
-/// calls are tried first; `prove`: private changes can be proved).
+/// calls are tried first; `prove`: private changes can be proved; `token_report`: a trial run
+/// (`names module estimate`) says what a call moves in the network's token program, Names 0.21,
+/// so the Basecamp module takes this tool as its proving tool, and offers the download again
+/// for an older one that can prove without it).
 pub fn status() -> serde_json::Value {
     let settled = SETTLED.get();
     serde_json::json!({
         "run": settled.is_some_and(|settled| settled.executor.is_ok()),
         "prove": settled.is_some_and(|settled| settled.prover.is_ok()),
         "bare": settled.is_some_and(|settled| settled.bare),
+        "token_report": true,
     })
 }
 
@@ -365,5 +369,17 @@ mod r0vm_version_tests {
         assert_eq!(super::r0vm_series("risc0-r0vm 3.0.5\n"), Some((3, 0)));
         assert_eq!(super::r0vm_series("risc0-r0vm 3.1.0"), Some((3, 1)));
         assert_eq!(super::r0vm_series("garbage"), None);
+    }
+}
+
+#[cfg(test)]
+mod status_tests {
+    /// Names 0.21 round 6 (R6-1): `prover-status` says this tool's trial reports token changes, so
+    /// the Basecamp module tells it from names-0.20.3's proving tool, which can prove without it.
+    #[test]
+    fn prover_status_says_it_reports_token_changes() {
+        let status = super::status();
+        assert_eq!(status["token_report"], true, "{status}");
+        assert!(status["bare"].is_boolean(), "{status}");
     }
 }

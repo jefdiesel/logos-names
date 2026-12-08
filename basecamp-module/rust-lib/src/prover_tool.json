@@ -2,8 +2,8 @@
   "lez_version": "0.4.1",
   "platforms": {
     "macos-arm64": {
-      "url": "https://github.com/jefdiesel/logos-names/releases/download/names-0.20.3/names-lez04-prove-macos-arm64",
-      "sha256": "d7190e71f87c1ddb117b0c8da6af9fb7f5390e6a7febffba0dfd40015118ae01",
+      "url": "https://github.com/jefdiesel/logos-names/releases/download/names-0.21.0/names-lez04-prove-macos-arm64",
+      "sha256": "PENDING_0.21.0_PROVE_SHA",
       "approx_mb": 100
     },
     "linux-x86_64": {

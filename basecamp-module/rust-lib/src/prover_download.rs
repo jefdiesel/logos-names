@@ -262,12 +262,15 @@ mod tests {
 
     #[test]
     fn prover_tool_json_has_the_published_mac_tool_and_refuses_the_unfilled_linux_one() {
-        // macos-arm64 points at the names-0.20.3 release file; linux-x86_64 stays unfilled until a Linux build is published.
+        // macos-arm64 points at the names-0.21.0 release file (the tool with the token report,
+        // round 6 R6-1); linux-x86_64 stays unfilled until a Linux build is published. Until the
+        // release's real SHA-256 replaces "PENDING_0.21.0_PROVE_SHA", this test fails on purpose:
+        // a build with the placeholder can't download the tool.
         let doc: Value = serde_json::from_str(PROVER_TOOL_JSON).expect("prover_tool.json parses");
         assert_eq!(doc["lez_version"], "0.4.1");
         let mac_url = doc["platforms"]["macos-arm64"]["url"].as_str().unwrap();
         let mac_sha = doc["platforms"]["macos-arm64"]["sha256"].as_str().unwrap();
-        assert!(mac_url.starts_with("https://github.com/jefdiesel/logos-names/releases/download/"), "{mac_url}");
+        assert!(mac_url.starts_with("https://github.com/jefdiesel/logos-names/releases/download/names-0.21.0/"), "{mac_url}");
         assert!(mac_sha.len() == 64 && mac_sha.chars().all(|c| c.is_ascii_hexdigit()), "{mac_sha}");
         assert!(spec_from_json(PROVER_TOOL_JSON, "macos-arm64").is_ok());
         assert_eq!(doc["platforms"]["linux-x86_64"]["url"], "@PROVER_URL_linux-x86_64@");
