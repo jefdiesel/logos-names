@@ -1867,7 +1867,7 @@ mod tests {
         assert!(failed(Some(&json!({ "about": "5", "at_most": "9", "simulated": true })), None).1.contains("too old"));
         assert!(failed(Some(&json!({ "simulated": true, "tokens": { "error": "replay failed" } })), None).1.contains("replay failed"));
         assert!(failed(Some(&json!({ "simulated": true, "tokens": { "token_program": TWO, "changes": [] } })), None).1.contains("another token program"));
-        assert!(failed(Some(&trial(json!([]), json!([]), json!([own.clone()])))), None).1.contains("can't read"));
+        assert!(failed(Some(&trial(json!([]), json!([]), json!([own.clone()]))), None).1.contains("can't read"));
         assert!(failed(Some(&trial(json!([{ "account": TWO, "definition": DEF, "before": "x", "after": "1" }]), json!([]), json!([]))), None).1.contains("can't read"));
         assert!(failed(Some(&trial(json!([{ "account": TWO, "definition": DEF, "before": "1", "after": "1", "kind": "nft" }]), json!([]), json!([]))), None).1.contains("can't read"));
     }
