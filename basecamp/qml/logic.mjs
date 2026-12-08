@@ -205,15 +205,20 @@ export function preTicked(request, publisherFailed, hint) {
     var choices = request.choices || []
     var offered = function(account) { return choices.some(function(choice) { return choice.account === account }) }
     var own = typeof hint === "string" && hint !== "" ? hint : ""
-    // An access request: nothing ticked unless an account was named for it; the person picks.
+    // An access request: nothing new ticked unless an account was named for it; the person picks.
     // Named by this app's own screen (the bridge's claim, `hint`): that box. Named by the app
     // itself (`account_hint`): that box only when it is a public account; a private one is never
     // ticked for another app. The person still decides.
     if (request.kind === "connect") {
+        // What the app has, or had until it dropped its own access to ask again (Vest's "Share a
+        // private account"; the module marks it `shared_before`, 0.21.1): ticked again, so adding
+        // one account doesn't lose the others. The person shared those with this app already.
+        var kept = choices.filter(function(choice) { return choice.granted === true || choice.shared_before === true }).map(function(choice) { return choice.account })
+        var plus = function(account) { return kept.indexOf(account) >= 0 ? kept : kept.concat([account]) }
         if (own !== "" && offered(own))
-            return [own]
+            return plus(own)
         var asked = typeof request.account_hint === "string" ? request.account_hint : ""
-        return /^Public\//.test(asked) && offered(asked) ? [asked] : []
+        return /^Public\//.test(asked) && offered(asked) ? plus(asked) : kept
     }
     // The account the app asked about, when it named one and it is offered.
     if (typeof request.account === "string" && offered(request.account))
@@ -443,7 +448,10 @@ export function connectShort(request, hint, preTicked) {
     if (!request || request.kind !== "connect")
         return false
     var named = typeof request.account_hint === "string" || request.adding === true || (typeof hint === "string" && hint !== "")
-    return named && Array.isArray(preTicked) && preTicked.length > 0
+    // Accounts the app had before it dropped its access are ticked again (0.21.1): the full sheet,
+    // so none of them (a private one included) is shared again out of sight under Details.
+    var again = (request.choices || []).some(function(choice) { return choice && choice.shared_before === true })
+    return named && !again && Array.isArray(preTicked) && preTicked.length > 0
 }
 
 // The name to show for app `app` (its module name), cleaned and cut to 40 characters.
@@ -870,6 +878,14 @@ export function setFinality(status) {
     if (isFinite(slot) && isFinite(lib) && slot >= lib && lib > 0)
         FINALITY_HOURS = Math.max(1, Math.round((slot - lib) / 3600))
     return FINALITY_HOURS
+}
+
+/// The full transaction hash an Activity row opens to (its `tx`, or a bridge's `hash`; 0.21.1), or ""
+/// for a row with none (it doesn't open).
+export function activityTx(entry) {
+    var e = entry || {}
+    var text = String(e.tx || e.hash || "").trim()
+    return /^(0x)?[0-9A-Za-z]{8,128}$/.test(text) ? text : ""
 }
 
 export function activityLine(entry, now, account, labelOf, asItWas, finalityHours) {
@@ -1799,7 +1815,8 @@ export function bridgeNetRows(read, own, tokens) {
         var written = "Public/" + String(a.account || "").replace(/^Public\//, "")
         var viewOnly = mine !== null && !a.watched && mine.indexOf(written) < 0
         var title = viewOnly ? "LEZ 0.3 account " + id + ", view only: your LEZ 0.4 wallet can't sign for it" : (a.watched ? "Watched account " : "Public account ") + id
-        return { account: a.account, title: title, found: !!a.found, watched: !!a.watched, viewOnly: viewOnly, copyable: !viewOnly, other: Number(a.other_tokens) || 0, assets: assets }
+        return { account: a.account, title: title, found: !!a.found, watched: !!a.watched, viewOnly: viewOnly, copyable: !viewOnly, other: Number(a.other_tokens) || 0, assets: assets,
+                 canonical: a.found ? canonicalAssets(a.canonical) : [] }
     })
     if (mine === null)
         return rows
@@ -1807,6 +1824,44 @@ export function bridgeNetRows(read, own, tokens) {
     return rows.map(function(row, at) { return { row: row, at: at } })
         .sort(function(x, y) { return rank(x.row) - rank(y.row) || x.at - y.at })
         .map(function(entry) { return entry.row })
+}
+
+/// An account's holding of the network's token program on the LEZ 0.4 card (a `bridge_net_balances`
+/// row's `canonical`, or a private one's `cli_token_holdings` rows; Names 0.21.1, R6-3):
+/// `[{symbol, name, amount, definition, canonical}]`, by the token's own name (its definition
+/// below it), kept apart from the bridged `assets`: Move, Send back and the receive lines read those
+/// by symbol, and a token named like a bridged one must never pass for it.
+export function canonicalAssets(list) {
+    return (Array.isArray(list) ? list : []).filter(function(t) { return t && t.definition }).map(function(t) {
+        var definition = String(t.definition)
+        var name = typeof t.name === "string" ? t.name.trim() : ""
+        var digits = String(t.amount === null || t.amount === undefined ? "0" : t.amount)
+        return { symbol: name !== "" ? name : "Token " + keyShown(definition), name: "Token " + keyShown(definition), amount: grouped(digits),
+                 definition: definition, canonical: true }
+    })
+}
+
+/// The wallet's private accounts on the LEZ 0.4 card (Names 0.21.1), after the public ones: what
+/// this wallet itself knows, since the network can't be asked about a private account. LEZ from
+/// `cli_accounts` ("Not read yet" while its balance is unknown), then each token the names tool
+/// lists for it (`cli_token_holdings`, `holdings`). Blocks shaped as `bridgeNetRows`', marked
+/// `isPrivate` (no faucet, no Copy).
+export function privateNetRows(accounts, holdings) {
+    var held = Array.isArray(holdings) ? holdings : []
+    var rows = []
+    ;(Array.isArray(accounts) ? accounts : []).forEach(function(a) {
+        if (!a || a.kind !== "private" || typeof a.account !== "string" || a.account === "") return
+        var account = /^Private\//.test(a.account) ? a.account : "Private/" + a.account
+        var known = a.balance !== null && a.balance !== undefined
+        var tokens = held.filter(function(h) { return h && h.account_kind === "private" && h.account === account })
+            .map(function(h) { return { definition: h.definition, name: h.name, amount: h.balance } })
+        var label = String(a.label === null || a.label === undefined ? "" : a.label).trim()
+        rows.push({ account: account, title: (label !== "" ? label + " · " : "") + "Private account " + keyShown(account.replace(/^Private\//, "")),
+                    found: true, watched: false, viewOnly: false, copyable: false, isPrivate: true, other: 0,
+                    assets: [{ symbol: "LEZ", name: "Native · only this wallet sees it", amount: known ? grouped(String(a.balance)) : "Not read yet" }],
+                    canonical: canonicalAssets(tokens) })
+    })
+    return rows
 }
 
 /// A token amount in base units shown with its decimals: ("100000000", 6) → "100".
@@ -2417,12 +2472,12 @@ export function handoverRows(names, status, sent) {
     return out
 }
 
-/// Whether the full LEZ 0.4.1 proving tool (SHA-256-pinned, about 100 MB) can be downloaded on
+/// Whether the full LEZ 0.4.1 proving tool (SHA-256-pinned, about 80 MB) can be downloaded on
 /// first use into Names' own data folder. Enabled for apps' private claims on LEZ 0.4.1.
 export const FULL_TOOL_DOWNLOAD = true
 
 /// One-line plain explanation shown when a private claim needs the proving tool installed.
-export const PROVER_DOWNLOAD_REASON = "Private claims are proven on this computer; Names needs a one-time 100 MB tool for that."
+export const PROVER_DOWNLOAD_REASON = "Private claims are proven on this computer; Names needs a one-time 80 MB tool for that."
 
 /// Label for the private account row on a private_call sheet: when a public signer signs and pays
 /// the fee, the private account receives the claim rather than paying from it.

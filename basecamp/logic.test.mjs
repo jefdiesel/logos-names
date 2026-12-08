@@ -283,8 +283,19 @@ check("publisher checking", publisherLine({ status: "checking" }), { text: "Chec
   check("plain access: nothing ticked, checking or not, publisher unavailable or not",
     [preTicked({ ...plain, checking: true }, false, ""), preTicked(plain, false, ""), preTicked({ ...plain, publisher: { status: "unavailable" } }, false, ""), preTicked(plain, false, undefined)],
     [[], [], [], []]);
-  check("plain access: a granted private account isn't ticked either",
-    preTicked({ ...plain, choices: choices.map((c) => ({ ...c, granted: c.account === "Private/8DdTr" })) }, false, ""), []);
+  // 0.21.1 (round 7): what this app was already given, or had until it dropped its own access to
+  // ask again (Vest's "Share a private account": the module marks it `shared_before`), is ticked
+  // again, private too, so adding one account doesn't lose the others. A new private one never is.
+  check("plain access: what the app has or had is ticked again (the person shared it already)",
+    [preTicked({ ...plain, choices: choices.map((c) => ({ ...c, granted: c.account === "Private/8DdTr" })) }, false, ""),
+     preTicked({ ...plain, choices: choices.map((c) => ({ ...c, shared_before: c.account === "Public/AxPX" })) }, false, ""),
+     preTicked({ ...plain, account_hint: "Public/46nzn", choices: choices.map((c) => ({ ...c, shared_before: c.account === "Public/AxPX" })) }, false, ""),
+     preTicked({ ...plain, account_hint: "Private/8DdTr", choices: choices.map((c) => ({ ...c, shared_before: c.account === "Public/AxPX" })) }, false, "")],
+    [["Private/8DdTr"], ["Public/AxPX"], ["Public/AxPX", "Public/46nzn"], ["Public/AxPX"]]);
+  check("re-asking keeps the full sheet (private accounts in view): no hint, or a hint with accounts ticked again",
+    [connectShort(plain, "", ["Public/AxPX"]),
+     connectShort({ ...plain, account_hint: "Public/46nzn", choices: choices.map((c) => ({ ...c, shared_before: c.account === "Private/8DdTr" })) }, "", ["Private/8DdTr", "Public/46nzn"])],
+    [false, false]);
   check("plain access: an account field on it ticks nothing", preTicked({ ...plain, account: "Private/8DdTr" }, false, ""), []);
   check("app's hint: public ticked, private never",
     [preTicked({ ...plain, account_hint: "Public/AxPX" }, false, ""), preTicked({ ...plain, account_hint: "Private/8DdTr" }, false, "")], [["Public/AxPX"], []]);
@@ -2609,10 +2620,10 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes('selectedFile: currentFolder + "/names-wallet-recovery-phrase.txt"'),
   ], [true, true, true, true, false]);
 
-  // Version 0.21.0 in Main.qml and metadata.json.
-  check("Main.qml version 0.21.0", [
-    qml.includes('readonly property string neededModule: "0.21.0"'),
-    qml.includes('readonly property string appVersion: "0.21.0"'),
+  // Version 0.21.1 in Main.qml and metadata.json.
+  check("Main.qml version 0.21.1", [
+    qml.includes('readonly property string neededModule: "0.21.1"'),
+    qml.includes('readonly property string appVersion: "0.21.1"'),
   ], [true, true]);
 }
 
@@ -2654,7 +2665,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   const logicSrc = readFileSync(new URL("./qml/logic.mjs", import.meta.url), "utf8");
   const meta = JSON.parse(readFileSync(new URL("./metadata.json", import.meta.url), "utf8"));
-  check("metadata.json version 0.21.0", [meta.version, meta.dependencies[0].version], ["0.21.0", ">=0.21.0"]);
+  check("metadata.json version 0.21.1", [meta.version, meta.dependencies[0].version], ["0.21.1", ">=0.21.1"]);
   check("Main.qml stops calling it payment address (lezpay:...)", [
     qml.includes("payment address (lezpay:"),
     qml.includes("Your payment address"),
@@ -2771,8 +2782,8 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes("Logic.chunkProgressLine("),
     qml.includes("Logic.chunkSheetPiecesNote("),
     qml.includes("chunkProgressTimer"),
-    qml.includes('readonly property string neededModule: "0.21.0"'),
-    qml.includes('readonly property string appVersion: "0.21.0"'),
+    qml.includes('readonly property string neededModule: "0.21.1"'),
+    qml.includes('readonly property string appVersion: "0.21.1"'),
     !qml.includes("!value.cli && cliPath === \"\" && !toolAutoTried"),
   ], [true, true, true, true, true, true, true, true, true, true, true]);
 }
@@ -2872,7 +2883,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     modMeta.version,
     Array.isArray(modMeta.dependencies) && modMeta.dependencies.length === 0,
     (appMeta.dependencies || []).some(d => d.name === "delivery_module"),
-  ], ["0.21.0", true, true]);
+  ], ["0.21.1", true, true]);
 
   check("Main.qml removes chat_module completely", [
     qml.includes("chat_module"),
@@ -3173,7 +3184,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   check("FULL_TOOL_DOWNLOAD enabled for LEZ 0.4.1 proving tool", L.FULL_TOOL_DOWNLOAD, true);
   check("PROVER_DOWNLOAD_REASON is plain one-line text", [
     L.PROVER_DOWNLOAD_REASON.includes("Private claims are proven on this computer"),
-    L.PROVER_DOWNLOAD_REASON.includes("100 MB"),
+    L.PROVER_DOWNLOAD_REASON.includes("80 MB"),
   ], [true, true]);
 
   check("privateCallAccountLabel switches to Receives into when signer is set", [
@@ -3227,7 +3238,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes("Logic.privateCallAccountLabel(sheetBody.request)"),
     qml.includes("Logic.privateCallNeedsProver(sheetBody.request)"),
     qml.includes("Logic.proverInstallLine("),
-    qml.includes('"Download proving tool (about 100 MB)"'),
+    qml.includes('"Download proving tool (about 80 MB)"'),
     qml.includes('Logic.privateCallNeedsProver(sheetBody.request) ? "Decline" : "Reject"'),
   ], [true, true, true, true, true, true]);
 
@@ -3589,12 +3600,12 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes("readonly property int sidePad: walletFlick.width < 520 ? 16 : 56"),
   ], [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true]);
 
-  check("0.21.0: version bumped consistently across app, module, and Rust lib", [
+  check("0.21.1: version bumped consistently across app, module, and Rust lib", [
     appMeta.version,
     appMeta.dependencies[0].version,
     modMeta.version,
-    libRs.includes('const MODULE_VERSION: &str = "0.21.0";'),
-  ], ["0.21.0", ">=0.21.0", "0.21.0", true]);
+    libRs.includes('const MODULE_VERSION: &str = "0.21.1";'),
+  ], ["0.21.1", ">=0.21.1", "0.21.1", true]);
 }
 
 // Names 0.21 (call_reaches_tokens): a public call that reaches token accounts shows what its trial
@@ -3630,7 +3641,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     [false, failed.token_trial.why, failed.token_trial.why, [], []]);
   check("token call: each account's failed trial has no bullet lines", L.tokenTrialLines(two, [me]), []);
   // Round 6 (R6-1): an old or bare names tool offers the proving tool download on the token sheet.
-  const oldTool = call({ state: "failed", ok: false, signer: me, lines: [], why: "Names needs its updated proving tool (about 100 MB, one time) to show what this call moves.", needs_prover: true });
+  const oldTool = call({ state: "failed", ok: false, signer: me, lines: [], why: "Names needs its updated proving tool (about 80 MB, one time) to show what this call moves.", needs_prover: true });
   check("token call: an old names tool: dim, the download offered, the reason once", [
     L.canApprove({ request: oldTool, chosen: [me], risky: false }),
     L.tokenTrialNeedsProver(oldTool, [me]),
@@ -3650,17 +3661,38 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   check("a call reaching no token accounts is unchanged", [L.tokenTrialProblem(plain, [me]), L.tokenTrialLines(plain), L.canApprove({ request: plain, chosen: [me], risky: false })], ["", [], true]);
   // A claim's trial grows every refresh: the ticks (and the warnings box) don't reset for it.
   check("token call: new trial lines don't untick (tick key)", L.requestTickKey(ready) === L.requestTickKey(call({ state: "ready", ok: true, signer: me, lines: ["Your VESTTEST: 1 → 0"] })), true);
-  // Round 6 (R6-3): a canonical holding as `cli_token_holdings` gives it (the CLI's row) shows
-  // on Assets with no token added by address.
-  const vt = "A8gixPMtAm6AbHRy8KSTVUvTEWPWpA1aw9HKqWujbVzm";
-  const assets = L.walletGroups(null, null, [{ account: me, private: false, definition: vt, name: "VESTTEST", balance: "32581543" }], [], {}, null, false, null);
-  const tokenGroup = assets.find((g) => g.id === "tokens");
-  check("R6-3: a canonical holding shows on Assets", tokenGroup ? tokenGroup.rows.map((r) => [r.definition, r.balance, r.canSend]) : null, [[vt, "32581543", true]]);
+  // R6-3 (0.21.1): on LEZ 0.4 the Assets card is drawn from bridge_net_balances (bridgeNetRows), not
+  // walletGroups (LEZ 0.3 only): the module's canonical holding shows there by the token's name,
+  // apart from the bridged assets (Move, Send back and the receive lines never see it).
+  const vt = "A8gixPChaXwPbMSoC1Pt54pP53Kk3KiXcJacfELubVzm";
+  const main = "Public/4gqTipjNAXS9yS7HBzAHwDwNYK9zmShAFDnfuvdFxwND";
+  const read = { accounts: [{ account: main, found: true, native: "401712869", tokens: [], other_tokens: 0, canonical: [{ definition: vt, name: "VESTTEST", decimals: 0, amount: "39577068" }] }] };
+  const blocks = L.bridgeNetRows(read, [main]);
+  check("R6-3: the canonical holding shows on the 0.4 Assets card by name",
+    blocks[0].canonical.map((t) => [t.symbol, t.name, t.amount, t.definition]), [["VESTTEST", "Token A8gixPCh…bVzm", "39,577,068", vt]]);
+  check("R6-3: it is never among the bridged assets", blocks[0].assets.map((a) => a.symbol), ["LEZ"]);
+  check("R6-3: a token named like a bridged one doesn't pass for it",
+    [L.sendBackSources(L.bridgeNetRows({ accounts: [{ ...read.accounts[0], canonical: [{ definition: vt, name: "wETH", amount: "5" }] }] }, [main]), null).length], [0]);
+  check("R6-3: a name not read yet shows the short definition", L.canonicalAssets([{ definition: vt, name: null, amount: "0" }]).map((t) => [t.symbol, t.amount]), [["Token A8gixPCh…bVzm", "0"]]);
+  check("R6-3: an account not found holds nothing there", L.bridgeNetRows({ accounts: [{ account: main, found: false, canonical: [{ definition: vt, amount: "1" }] }] }, [main])[0].canonical, []);
+  // The wallet's private accounts: LEZ from cli_accounts, tokens from cli_token_holdings; no faucet, no Copy.
+  const priv = "Private/E4nLMPq8tqSZyD9b8ZtKD3GJqXZb6hQpWTjWfKZuFzLY";
+  const accounts = [{ account: main, kind: "public", balance: "401712869" }, { account: priv, kind: "private", balance: "1000", label: "Savings" }, { account: "Private/" + "C".repeat(43), kind: "private", balance: null }];
+  const holdings = [{ account: priv, account_kind: "private", definition: vt, name: "VESTTEST", balance: "1000000" }, { account: main, account_kind: "public", definition: vt, name: "VESTTEST", balance: "39577068" }];
+  const privRows = L.privateNetRows(accounts, holdings);
+  check("private accounts on the 0.4 card: each, after the public ones, with what this wallet knows",
+    privRows.map((r) => [r.account, r.title, r.isPrivate, r.copyable, r.assets.map((a) => a.amount), r.canonical.map((t) => [t.symbol, t.amount])]),
+    [[priv, "Savings · Private account E4nLMPq8…FzLY", true, false, ["1,000"], [["VESTTEST", "1,000,000"]]],
+     ["Private/" + "C".repeat(43), "Private account CCCCCCCC…CCCC", true, false, ["Not read yet"], []]]);
+  check("private accounts: none listed, none shown", [L.privateNetRows(null, null), L.privateNetRows([{ account: main, kind: "public" }], holdings)], [[], []]);
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
-  check("R6-3: Assets asks for holdings once the config names a token program", [
-    qml.includes('tokenProgram = config.token_program ? config.token_program : ""'),
+  check("R6-3: the 0.4 Assets card draws the canonical rows and the private accounts, no faucet for a private one", [
+    qml.includes("model: root.walletTab === \"assets\" ? root.bridgeNetView.shown.concat(root.privateNetBlocks) : []"),
+    qml.includes("model: netAccount.modelData.canonical || []"),
+    qml.includes("!netAccount.modelData.viewOnly && !netAccount.modelData.isPrivate"),
+    qml.includes("Logic.privateNetRows(cliAccounts, tokenHoldings)"),
     qml.includes('askLater("cli_token_holdings", [""]'),
-  ], [true, true]);
+  ], [true, true, true, true, true]);
   check("Main.qml shows the trial lines and why Approve waits", [
     qml.includes("Logic.tokenTrialLines(sheetBody.request, root.appChosen)"),
     qml.includes("Logic.tokenTrialProblem(sheetBody.request, root.appChosen)"),
@@ -3686,6 +3718,25 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes('Layout.preferredWidth: 0; wrapMode: Text.WordWrap; color: root.ink; text: "No name yet.'),
     footer.includes("visible: !root.narrowWindow && root.width >= 760"),
   ], [true, true, true, 2, true, true, true]);
+}
+
+// 0.21.1 (round 7): an Activity row opens to its full transaction hash with Copy; a row with no
+// hash doesn't open; the approval sheet's wait is said honestly; the tool size is the real one.
+{
+  const L = await import("./qml/logic.mjs");
+  const tx = "df1155f40223d8ffbd40f995d19d659e6bc65635319b3889f1473c6970796da8";
+  check("activityTx: tx, a bridge's hash, none, not a hash", [L.activityTx({ kind: "app_call", tx }), L.activityTx({ kind: "bridge", hash: "0x" + "ab".repeat(32) }), L.activityTx({ kind: "pay" }), L.activityTx({ tx: "<b>x</b>" }), L.activityTx(null)],
+    [tx, "0x" + "ab".repeat(32), "", "", ""]);
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  check("Activity row opens to the hash with Copy; sheet wait and tool size honest", [
+    qml.includes("readonly property string tx: Logic.activityTx(act.entry)"),
+    qml.includes('onPressed: root.copy(act.tx, "Transaction hash")'),
+    qml.includes("onClicked: act.open = !act.open"),
+    qml.includes("It waits for its block, usually one to three minutes…"),
+    qml.includes("up to two minutes"),
+    qml.includes("about 100 MB"),
+    JSON.parse(readFileSync(new URL("../basecamp-module/rust-lib/src/prover_tool.json", import.meta.url), "utf8")).platforms["macos-arm64"].approx_mb,
+  ], [true, true, true, true, false, false, 78]);
 }
 
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");

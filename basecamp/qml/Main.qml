@@ -159,9 +159,9 @@ Item {
     property bool configKnown: false   // the names module has answered once
     // The names module this app needs: the same release (metadata.json asks for it
     // at install, but an older module can still be the one Basecamp loaded).
-    readonly property string neededModule: "0.21.0"
+    readonly property string neededModule: "0.21.1"
     // This app's own version, as in basecamp/metadata.json (a module test keeps them equal).
-    readonly property string appVersion: "0.21.0"
+    readonly property string appVersion: "0.21.1"
     property string buildCommit: ""   // the module's build commit (get_config build_commit), "" for a dev build
     property var moduleFeatures: []    // get_config features: what this build of the names module can do
     property real machineMemory: 0     // get_config memory_bytes: this computer's memory (0: unknown)
@@ -1021,6 +1021,9 @@ Item {
     readonly property var bridgeNetBlocks: Logic.bridgeNetRows(bridgeNet ? bridgeNet.read : null, namesNet === "0.4" ? Logic.publicAccounts(cliBalance, cliAccounts) : null, bridgeTokenTable)
     property bool bridgeNetShowEmpty: false   // the wallet's accounts with nothing there, shown one by one
     readonly property var bridgeNetView: Logic.bridgeNetShown(bridgeNetBlocks, bridgeNetShowEmpty, receiveKeepAccounts)
+    // The wallet's private accounts on the Assets card (0.21.1): what this wallet knows of them
+    // (cli_accounts, cli_token_holdings), after the public ones. Not on the bridge test network.
+    readonly property var privateNetBlocks: walletNet === "0.4" && !ethBridgeHere ? Logic.privateNetRows(cliAccounts, tokenHoldings) : []
     // ── The card kept tidy (tidy.mjs; Jef, 21 and 22 Nov: "only show current vault") ──
     // Only the current bridge (the one the LEZ Bridge's config uses for new receives and sends)
     // stays on the card. An older bridge's tokens, receives and withdrawals that still need the
@@ -10787,71 +10790,97 @@ Item {
     }
 
     /// One history entry: what, where, how much, how it stands, when.
-    component ActivityRow: RowLayout {
+    component ActivityRow: ColumnLayout {
         id: act
         property var entry: ({})
         property bool small: false
         // The account whose page shows the row, if any: its own direction and amount.
         property string account: ""
         readonly property var line: Logic.activityLine(act.entry, Math.max(root.clockTick, Date.now()), act.account, root.appShown, false, root.finalityHours)
+        // The row opens to its full transaction hash, with Copy (0.21.1); a row without one doesn't open.
+        readonly property string tx: Logic.activityTx(act.entry)
+        property bool open: false
         Layout.fillWidth: true
         Layout.leftMargin: act.small ? 0 : root.px(6)
         Layout.rightMargin: act.small ? 0 : root.px(6)
         Layout.topMargin: root.px(act.small ? 4 : 6)
         Layout.bottomMargin: root.px(act.small ? 4 : 6)
-        spacing: root.px(10)
-        Text {
-            textFormat: Text.PlainText
-            Layout.preferredWidth: root.px(18)
-            horizontalAlignment: Text.AlignHCenter
-            text: act.line.sign === "+" ? "↓" : act.line.sign === "-" ? "↑" : "⇄"
-            color: act.line.sign === "+" && !act.line.quiet ? root.good : root.dim
-            font.family: root.sans
-            font.pixelSize: root.px(act.small ? 14 : 16)
-        }
-        ColumnLayout {
+        spacing: root.px(4)
+        Item {
             Layout.fillWidth: true
-            spacing: 1
-            Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: act.line.title; elide: Text.ElideRight; color: root.ink; font.family: root.sans; font.pixelSize: root.px(act.small ? 14 : 15) }
-            // The line wraps rather than being cut: its accounts are already shortened, and
-            // cutting its middle took "into Public" out of it (activity-bridge-subtitle-elided-mid-text).
-            Text {
-                Layout.fillWidth: true
-                text: act.line.sub + " · " + act.line.ago
-                textFormat: Text.PlainText
-                wrapMode: Text.Wrap
-                maximumLineCount: 3
-                elide: Text.ElideRight
-                color: root.dim
-                font.family: root.sans
-                font.pixelSize: root.px(12)
+            implicitHeight: actSummary.implicitHeight
+            RowLayout {
+                id: actSummary
+                width: parent.width
+                spacing: root.px(10)
+                Text {
+                    textFormat: Text.PlainText
+                    Layout.preferredWidth: root.px(18)
+                    horizontalAlignment: Text.AlignHCenter
+                    text: act.line.sign === "+" ? "↓" : act.line.sign === "-" ? "↑" : "⇄"
+                    color: act.line.sign === "+" && !act.line.quiet ? root.good : root.dim
+                    font.family: root.sans
+                    font.pixelSize: root.px(act.small ? 14 : 16)
+                }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 1
+                    Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: act.line.title; elide: Text.ElideRight; color: root.ink; font.family: root.sans; font.pixelSize: root.px(act.small ? 14 : 15) }
+                    // The line wraps rather than being cut: its accounts are already shortened, and
+                    // cutting its middle took "into Public" out of it (activity-bridge-subtitle-elided-mid-text).
+                    Text {
+                        Layout.fillWidth: true
+                        text: act.line.sub + " · " + act.line.ago
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        maximumLineCount: 3
+                        elide: Text.ElideRight
+                        color: root.dim
+                        font.family: root.sans
+                        font.pixelSize: root.px(12)
+                    }
+                }
+                ColumnLayout {
+                    spacing: 1
+                    Layout.maximumWidth: root.px(240)
+                    Text {
+                        textFormat: Text.PlainText
+                        Layout.alignment: Qt.AlignRight
+                        visible: act.line.amount !== ""
+                        text: root.walletHidden ? "••••••" : act.line.sign + act.line.amount
+                        color: act.line.sign === "+" && !act.line.quiet ? root.good : root.ink
+                        font.family: root.sans
+                        font.weight: Font.DemiBold
+                        font.pixelSize: root.px(act.small ? 14 : 15)
+                    }
+                    Text {
+                        textFormat: Text.PlainText
+                        Layout.alignment: Qt.AlignRight
+                        Layout.maximumWidth: root.px(240)
+                        visible: act.line.state !== ""
+                        text: act.line.state
+                        wrapMode: Text.WordWrap
+                        horizontalAlignment: Text.AlignRight
+                        color: act.line.tone === "good" ? root.good : act.line.tone === "bad" ? root.alarm : act.line.tone === "warn" ? root.waitTone : root.dim
+                        font.family: root.sans
+                        font.pixelSize: root.px(12)
+                    }
+                }
+            }
+            MouseArea {
+                anchors.fill: parent
+                enabled: act.tx !== ""
+                cursorShape: act.tx !== "" ? Qt.PointingHandCursor : Qt.ArrowCursor
+                onClicked: act.open = !act.open
             }
         }
-        ColumnLayout {
-            spacing: 1
-            Layout.maximumWidth: root.px(240)
-            Text {
-                textFormat: Text.PlainText
-                Layout.alignment: Qt.AlignRight
-                visible: act.line.amount !== ""
-                text: root.walletHidden ? "••••••" : act.line.sign + act.line.amount
-                color: act.line.sign === "+" && !act.line.quiet ? root.good : root.ink
-                font.family: root.sans
-                font.weight: Font.DemiBold
-                font.pixelSize: root.px(act.small ? 14 : 15)
-            }
-            Text {
-                textFormat: Text.PlainText
-                Layout.alignment: Qt.AlignRight
-                Layout.maximumWidth: root.px(240)
-                visible: act.line.state !== ""
-                text: act.line.state
-                wrapMode: Text.WordWrap
-                horizontalAlignment: Text.AlignRight
-                color: act.line.tone === "good" ? root.good : act.line.tone === "bad" ? root.alarm : act.line.tone === "warn" ? root.waitTone : root.dim
-                font.family: root.sans
-                font.pixelSize: root.px(12)
-            }
+        RowLayout {
+            visible: act.open && act.tx !== ""
+            Layout.fillWidth: true
+            Layout.leftMargin: root.px(28)
+            spacing: root.px(10)
+            Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: "Transaction " + act.tx; wrapMode: Text.WrapAnywhere; color: root.ink; font.family: root.mono; font.pixelSize: root.px(12) }
+            Link { text: "Copy"; font.pixelSize: root.px(13); onPressed: root.copy(act.tx, "Transaction hash") }
         }
     }
 
@@ -10896,7 +10925,7 @@ Item {
                         }
                         Text { textFormat: Text.PlainText; text: root.accountShown(choiceRow.modelData.account); color: root.ink; font.family: root.mono; font.pixelSize: root.px(16) }
                         Text { textFormat: Text.PlainText; text: choiceRow.modelData.label; color: root.dim; font.family: root.sans; font.pixelSize: root.px(15); elide: Text.ElideRight; Layout.fillWidth: true }
-                        Text { textFormat: Text.PlainText; visible: !!choiceRow.modelData.granted; text: "Shared with this app"; color: root.faint; font.family: root.sans; font.pixelSize: root.px(14) }
+                        Text { textFormat: Text.PlainText; visible: !!choiceRow.modelData.granted || !!choiceRow.modelData.shared_before; text: choiceRow.modelData.granted ? "Shared with this app" : "Shared with this app before"; color: root.faint; font.family: root.sans; font.pixelSize: root.px(14) }
                     }
                     MouseArea {
                         anchors.fill: parent
@@ -11225,7 +11254,7 @@ Item {
                     spacing: 10
                     Action {
                         visible: Logic.FULL_TOOL_DOWNLOAD
-                        label: tokenProverBox.proverBusy ? "Downloading…" : "Download proving tool (about 100 MB)"
+                        label: tokenProverBox.proverBusy ? "Downloading…" : "Download proving tool (about 80 MB)"
                         strong: true
                         enabledNow: !tokenProverBox.proverBusy && !root.appBusy
                         onPressed: root.installFullTool()
@@ -11284,7 +11313,7 @@ Item {
                     spacing: 10
                     Action {
                         visible: Logic.FULL_TOOL_DOWNLOAD
-                        label: privateCallBox.proverBusy ? "Downloading…" : "Download proving tool (about 100 MB)"
+                        label: privateCallBox.proverBusy ? "Downloading…" : "Download proving tool (about 80 MB)"
                         strong: true
                         enabledNow: !privateCallBox.proverBusy && !root.appBusy
                         onPressed: root.installFullTool()
@@ -11527,7 +11556,7 @@ Item {
             }
         }
         WhyLine { visible: !root.appSheetCompact && text !== "" && !root.appBusy; text: root.appApproveWhy() }
-        StatusLine { visible: !root.appSheetCompact && root.appBusy; kind: sheetBody.kind === "call" ? "waiting" : "working"; text: sheetBody.kind === "call" ? "Trying it, then signing and sending it. This waits for its block, up to two minutes…" : sheetBody.kind === "store_file" ? "Starting file upload on LEZ…" : sheetBody.kind === "store_folder" ? "Starting folder upload on LEZ…" : sheetBody.kind === "point_name" ? "Starting name update…" : "Answering it…" }
+        StatusLine { visible: !root.appSheetCompact && root.appBusy; kind: sheetBody.kind === "call" ? "waiting" : "working"; text: sheetBody.kind === "call" ? "Trying it, then signing and sending it. It waits for its block, usually one to three minutes…" : sheetBody.kind === "store_file" ? "Starting file upload on LEZ…" : sheetBody.kind === "store_folder" ? "Starting folder upload on LEZ…" : sheetBody.kind === "point_name" ? "Starting name update…" : "Answering it…" }
         StatusLine { visible: !root.appSheetCompact && root.appError !== ""; kind: root.appErrorKind; text: root.appError }
     }
 
@@ -12676,7 +12705,7 @@ Item {
                     }
                     Hint {
                         visible: root.cliPath === "" && root.namesNet === "0.4"
-                        text: Logic.FULL_TOOL_DOWNLOAD ? "LEZ 0.4 needs its own names tool. About 100 MB, checked against its SHA-256 before it runs." : "LEZ 0.4 needs its own names tool. It comes with Names: Install puts it in place."
+                        text: Logic.FULL_TOOL_DOWNLOAD ? "LEZ 0.4 needs its own names tool. About 80 MB, checked against its SHA-256 before it runs." : "LEZ 0.4 needs its own names tool. It comes with Names: Install puts it in place."
                     }
                     RowLayout {
                         visible: root.cliPath === ""
@@ -14737,9 +14766,10 @@ Item {
                             font.pixelSize: root.px(15)
                             text: root.cliBalance === undefined ? "Reading your accounts…" : "Your wallet has no public account to check here."
                         }
-                        // One block per public account: native LEZ, then each bridged token.
+                        // One block per public account: native LEZ, then each bridged token, then its holding
+                        // of the network's token program; then the wallet's private accounts.
                         Repeater {
-                            model: root.walletTab === "assets" ? root.bridgeNetView.shown : []
+                            model: root.walletTab === "assets" ? root.bridgeNetView.shown.concat(root.privateNetBlocks) : []
                             ColumnLayout {
                                 id: netAccount
                                 required property var modelData
@@ -14788,12 +14818,38 @@ Item {
                                         }
                                     }
                                 }
+                                // Its holding of the network's token program (0.21.1, R6-3): the token's own name,
+                                // its definition under it. Never a bridged row: no Move here.
+                                Repeater {
+                                    model: netAccount.modelData.canonical || []
+                                    RowLayout {
+                                        id: netToken
+                                        required property var modelData
+                                        Layout.fillWidth: true
+                                        spacing: 12
+                                        ColumnLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 0
+                                            Text { Layout.fillWidth: true; text: netToken.modelData.symbol; textFormat: Text.PlainText; color: root.ink; font.family: root.sans; font.pixelSize: root.px(16); font.weight: Font.DemiBold; elide: Text.ElideRight }
+                                            Text { Layout.fillWidth: true; text: netToken.modelData.name; textFormat: Text.PlainText; color: root.dim; font.family: root.sans; font.pixelSize: root.px(13); wrapMode: Text.WordWrap }
+                                        }
+                                        Text {
+                                            textFormat: Text.PlainText
+                                            text: root.walletHidden ? "••••••" : netToken.modelData.amount
+                                            color: root.ink
+                                            font.family: root.sans
+                                            font.pixelSize: root.px(18)
+                                            font.weight: Font.DemiBold
+                                            horizontalAlignment: Text.AlignRight
+                                        }
+                                    }
+                                }
                                 OlderLine { count: netAccount.split.folded.length; size: 14 }
                                 Hint { visible: netAccount.modelData.other > 0; font.pixelSize: root.px(14); text: "Also holds " + netAccount.modelData.other + (netAccount.modelData.other === 1 ? " other token" : " other tokens") + " that the bridge didn't make. Not shown." }
                                 // Test LEZ from the bridge test network's faucet, for this account.
                                 Action {
                                     readonly property var st: root.faucetState[netAccount.modelData.account] || null
-                                    visible: root.faucetOffered && !netAccount.modelData.watched && !netAccount.modelData.viewOnly
+                                    visible: root.faucetOffered && !netAccount.modelData.watched && !netAccount.modelData.viewOnly && !netAccount.modelData.isPrivate
                                     label: st !== null && st.busy ? "Getting test LEZ…" : "Get " + root.grouped(root.faucetInfo !== null && root.faucetInfo.amount ? root.faucetInfo.amount : "0") + " test LEZ"
                                     enabledNow: !(st !== null && st.busy)
                                     onPressed: root.getTestLez(String(netAccount.modelData.account))

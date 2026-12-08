@@ -1431,7 +1431,7 @@ pub trait NamesModule: Send + 'static {
     /// (for access, one or more separated by commas). Access is given at
     /// once; a transfer starts as a names CLI job (`job` in the value); a
     /// call is tried, signed and sent by the names CLI (`names module send`)
-    /// and the answer waits for its block (up to two minutes). If the wallet
+    /// and the answer waits for its block (usually one to three minutes). If the wallet
     /// is busy the request stays pending and the error says so. Names app only.
     /// Basecamp gives a call 20 s, so a call's answer may not reach the Names app: it then
     /// reads `request_outcome`.
@@ -1941,6 +1941,10 @@ struct Names {
     custom_last: Value,
     /// The last reset of LEZ 0.4 (`reset_at`, seconds) whose reads were dropped here.
     reset_handled: Option<u64>,
+    /// What each app had when it dropped its own access (`drop_access`), and when (ms): its next
+    /// access request ticks those accounts again (Names 0.21.1). In memory only; the person's
+    /// "Remove access" forgets it.
+    dropped_grants: HashMap<String, (Vec<String>, u64)>,
     /// What each CLI said its version is, by path and modification time.
     cli_lines: std::sync::Mutex<HashMap<std::path::PathBuf, (std::time::SystemTime, String)>>,
     /// What each LEZ 0.4 tool said it can do (`cli::prover_status`), by path and modification
@@ -2006,6 +2010,9 @@ fn next_reading() -> u64 {
 
 /// The background reads of the bridge test network's balances (`bridge_net_balances`).
 const BRIDGE_NET_KEY: &str = "bridge-net:";
+/// How long what an app had before it dropped its own access is ticked again on its next access
+/// request (`drop_access`, `shared_before`): long enough for a reconnect, never for good.
+const SHARED_BEFORE_MS: u64 = 30 * 60 * 1000;
 
 /// How long the CLI is given to build or sign a relayed call: nonces from the chain, no proof.
 const PUBLIC_PLAN_PATIENCE: std::time::Duration = std::time::Duration::from_secs(12);
@@ -2205,6 +2212,7 @@ impl Default for Names {
             custom: Value::Null,
             custom_last: Value::Null,
             reset_handled: None,
+            dropped_grants: HashMap::new(),
             cli_lines: Default::default(),
             tool_status: Default::default(),
             sheet_reads: SheetReads::default(),
@@ -2243,7 +2251,7 @@ const WALLET_SDK_VERSION: &str = "1.1";
 /// `get_config` reports it so the Names app can refuse a module from another
 /// release (the app's own metadata asks for at least this at install, but an
 /// older module can still be the one loaded).
-const MODULE_VERSION: &str = "0.21.0";
+const MODULE_VERSION: &str = "0.21.1";
 
 /// How far this computer's clock may run ahead of the chain's before a registration's commitment
 /// is dropped as expired by it (`Commitment::expired_by_local_clock`).
@@ -2840,7 +2848,7 @@ fn is_current_prover(path: &std::path::Path) -> bool {
     status["token_report"] == true || prover_tool_spec().ok().is_some_and(|spec| tool_sha256(path).is_some_and(|sha| sha == spec.sha256))
 }
 
-/// The SHA-256 of the file at `path` as lowercase hex, read in pieces (a proving tool is ~100 MB).
+/// The SHA-256 of the file at `path` as lowercase hex, read in pieces (a proving tool is ~80 MB).
 fn tool_sha256(path: &std::path::Path) -> Option<String> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
@@ -8171,15 +8179,20 @@ impl NamesModule for Names {
             // elsewhere for one run.
             let url = std::env::var("LOGOS_NAMES_BRIDGE_RPC").ok().filter(|url| !url.trim().is_empty()).unwrap_or_else(|| self.lez04_rpc());
             let programs = self.bridge_programs_now();
+            // On the profile's own chain (and only when this read is of it), each account's
+            // holding of the network's canonical token program too (Names 0.21.1, R6-3): Assets
+            // shows the tokens a Vest claim gave, from the same reply as the account's LEZ.
+            let canonical = self.call_token_program().filter(|_| url == self.sequencer);
             let key = format!(
-                "{BRIDGE_NET_KEY}{url}:{}:{}",
+                "{BRIDGE_NET_KEY}{url}:{}:{}:{}",
                 programs.iter().map(registry::account_text).collect::<Vec<_>>().join("+"),
-                accounts.iter().map(registry::account_text).collect::<Vec<_>>().join(",")
+                accounts.iter().map(registry::account_text).collect::<Vec<_>>().join(","),
+                canonical.as_ref().map(registry::account_text).unwrap_or_default()
             );
             let (fetch_url, fetch_dir) = (url.clone(), dir.clone());
             let marked = watched_now.clone();
             let read = self.read_in_background(key, bridge_net::EVERY, move || {
-                let mut read = bridge_net::read(&fetch_url, &programs, &accounts, &fetch_dir, now())?;
+                let mut read = bridge_net::read_with(&fetch_url, &programs, &accounts, canonical, &fetch_dir, now())?;
                 for row in read["accounts"].as_array_mut().into_iter().flatten() {
                     if row["account"].as_str().is_some_and(|account| marked.iter().any(|m| m == account)) {
                         row["watched"] = Value::Bool(true);
@@ -10006,11 +10019,18 @@ impl NamesModule for Names {
         reply((|| {
             let app = asking_app()?;
             let store = self.store();
+            let had = store.granted(&app);
             let revoked = store.revoke(&app);
             store.save();
+            // The app dropped it itself (Vest's "Share a private account" connects again): its next
+            // access request ticks what it had, so adding one account doesn't lose the others.
+            if !had.is_empty() {
+                self.dropped_grants.insert(app, (had, provider::now_ms()));
+            }
             Ok(json!({ "revoked": revoked }))
         })())
     }
+
 
     fn pending_requests(&mut self) -> String {
         if let Err(refused) = only_the_names_app() {
@@ -10071,6 +10091,15 @@ impl NamesModule for Names {
                         let candidate = json!({ "account": account, "account_kind": if account.starts_with("Private/") { "private" } else { "public" }, "pays": false, "label": "shared with this app" });
                         if offered_for(&kind, &candidate) {
                             offered.push(merged(candidate, &json!({ "granted": true })));
+                        }
+                    }
+                }
+                // An access request after the app dropped its own access (0.21.1): what it had is
+                // marked, and the sheet ticks it again (the person can still untick it).
+                if let Some(before) = request["shared_before"].as_array().cloned() {
+                    for choice in offered.iter_mut() {
+                        if before.iter().any(|account| *account == choice["account"]) {
+                            choice["shared_before"] = json!(true);
                         }
                     }
                 }
@@ -10252,6 +10281,8 @@ impl NamesModule for Names {
         let store = self.store();
         let revoked = store.revoke(app.trim());
         store.save();
+        // The person took it back: nothing is ticked again for this app's next request.
+        self.dropped_grants.remove(app.trim());
         // "Remove access" means everything: the NFT capabilities and their waiting requests too.
         let nft = self.nft_revoke(app.trim()).map(|v| v["revoked"] == true).unwrap_or(false);
         reply(Ok(json!({ "revoked": revoked || nft })))
@@ -11729,6 +11760,14 @@ impl Names {
         store
     }
 
+    /// The accounts `app` had when it dropped its own access in the last `SHARED_BEFORE_MS`
+    /// (`drop_access`), for its next access request's sheet; none after the person's "Remove
+    /// access" (`revoke_app`) or once a grant was approved since.
+    fn shared_before(&mut self, app: &str, now: u64) -> Vec<String> {
+        self.dropped_grants.retain(|_, (_, at)| now.saturating_sub(*at) < SHARED_BEFORE_MS);
+        self.dropped_grants.get(app).map(|(accounts, _)| accounts.clone()).unwrap_or_default()
+    }
+
     /// `request_access(_with)`: asks for access (or answers the grant or the waiting request),
     /// with an account the sheet ticks first (`hint`), never one given without the person's tick.
     fn access_asked(&mut self, reason: &str, hint: Option<String>) -> Result<Value, String> {
@@ -11762,10 +11801,15 @@ impl Names {
                 return Err(format!("the Names wallet doesn't hold {hint}, so it can't be added to this app's access"));
             }
         }
+        // What this app had until it dropped its own access: ticked again on the sheet (0.21.1).
+        let shared_before = if adding { Vec::new() } else { self.shared_before(&app, now) };
         let store = self.store();
         let mut request = provider::connect_request(&app, reason, now)?;
         if let Some(hint) = hint {
             request["account_hint"] = json!(hint);
+        }
+        if !shared_before.is_empty() {
+            request["shared_before"] = json!(shared_before);
         }
         if adding {
             // The sheet asks for that one account only; approving it leaves the others as they are.
@@ -11971,6 +12015,7 @@ impl Names {
         let failure = match kind.as_str() {
             provider::CONNECT => {
                 let granted = self.store().grant(&app, &chosen, now)?;
+                self.dropped_grants.remove(&app);
                 outcome["state"] = json!("approved");
                 outcome["granted"] = json!(granted);
                 None
@@ -15748,6 +15793,7 @@ mod tests {
             custom: Value::Null,
             custom_last: Value::Null,
             reset_handled: None,
+            dropped_grants: HashMap::new(),
             cli_lines: Default::default(),
             tool_status: Default::default(),
             sheet_reads: SheetReads::default(),
@@ -18805,6 +18851,41 @@ mod tests {
         // Nothing ran the CLI.
         assert!(!dir.join("jobs").exists() || std::fs::read_dir(dir.join("jobs")).unwrap().count() == 0);
         as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 0.21.1: an app that drops its own access to ask again (Vest's "Share a private account")
+    /// finds what it had marked on its new sheet, for the Names app to tick again; the app itself
+    /// learns nothing from it, and after the person's "Remove access" nothing is marked.
+    #[test]
+    fn an_app_asking_again_after_dropping_its_access_has_what_it_had_marked() {
+        let (mut names, dir) = with_wallet("provider-shared-before", "exit 0");
+        connect(&mut names, "vesting_ui", &format!("Public/{PUBLIC}"));
+        as_caller(app("vesting_ui"));
+        assert_eq!(parsed(&names.drop_access())["value"]["revoked"], true);
+        let asked = parsed(&names.request_access("to claim privately".into()));
+        let id = asked["value"]["request"].as_str().expect("a request").to_owned();
+        assert!(asked["value"].get("shared_before").is_none(), "{asked}");
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let marks = |names: &mut Names| -> Vec<(String, bool)> {
+            let pending = parsed(&names.pending_requests())["value"].clone();
+            pending[0]["choices"].as_array().unwrap().iter().map(|c| (c["account"].as_str().unwrap().to_owned(), c["shared_before"] == true)).collect()
+        };
+        assert_eq!(marks(&mut names), vec![(format!("Public/{PUBLIC}"), true), (format!("Private/{PRIVATE}"), false)]);
+        // Approved: nothing is kept to mark again.
+        assert_eq!(approve(&mut names, &id, &format!("Public/{PUBLIC}"))["value"]["state"], "approved");
+        assert!(names.dropped_grants.is_empty());
+        // Dropped again, then the person's "Remove access": the next request marks nothing.
+        as_caller(app("vesting_ui"));
+        assert_eq!(parsed(&names.drop_access())["value"]["revoked"], true);
+        assert!(!names.dropped_grants.is_empty());
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let _ = parsed(&names.revoke_app("vesting_ui".into()));
+        assert!(names.dropped_grants.is_empty());
+        as_caller(app("vesting_ui"));
+        assert_eq!(parsed(&names.request_access(String::new()))["value"]["state"], "pending");
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        assert_eq!(marks(&mut names), vec![(format!("Public/{PUBLIC}"), false), (format!("Private/{PRIVATE}"), false)]);
         let _ = std::fs::remove_dir_all(dir);
     }
 

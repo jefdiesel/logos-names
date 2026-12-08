@@ -10,7 +10,13 @@
 //!   the token program, each token's definition and its decimals. A holding whose definition the
 //!   Config doesn't list is not a bridged token, whatever its name says;
 //! - the chain is known by its channel (`getChannelId`): a new channel, a lower height on the same
-//!   channel, or the Config gone means the chain was reset, and nothing read before applies.
+//!   channel, or the Config gone means the chain was reset, and nothing read before applies;
+//! - on the network profile's own chain, the same `getAccount` reply also gives the account's
+//!   holding of the network's canonical token program (`programs.token`, Names 0.21.1, R6-3):
+//!   its actor state there is ONE `TokenState::Holding { definition_id, balance }` (Borsh tag 1,
+//!   49 bytes), not the prototype's map. There is no holding PDA: the holding is the account's
+//!   own actor state, the one Vest's `InitializeHolding` sets up. Its token's name is read from
+//!   the definition's `TokenState::Definition { name, .. }` (tag 0) once a chain.
 //!
 //! Nothing here signs or sends. Private accounts are not read (that needs the wallet's LEZ 0.4
 //! viewing keys and LEZ 0.4 code). Every read runs on its own thread, at most every `EVERY`.
@@ -639,6 +645,41 @@ pub fn definition_name_of(url: &str, program: &AccountId, definition: &AccountId
     Ok(decode_definition_name(&bytes))
 }
 
+/// An account's holding under the network's canonical token program (logos-blockchain/lez-programs
+/// `token`, the copy Vest vendors): `TokenState::Holding(TokenHolding { definition_id, balance })`,
+/// Borsh tag 1, the definition's 32 bytes, the balance as a little-endian u128 (49 bytes). `None`
+/// for no state, a definition's own state (tag 0) or bytes that aren't a holding.
+pub fn decode_canonical_holding(bytes: &[u8]) -> Option<(AccountId, u128)> {
+    let mut r = Reader::new(bytes);
+    if r.u8().ok()? != 1 {
+        return None;
+    }
+    let definition = r.id().ok()?;
+    let balance = r.u128().ok()?;
+    r.end().ok()?;
+    Some((definition, balance))
+}
+
+/// A canonical token definition's own name: `TokenState::Definition(TokenDefinition { name,
+/// total_supply, authority })`, Borsh tag 0, the name (u32 length, UTF-8), the supply (u128) and
+/// the authority (`Option<AccountId>`). Cleaned for showing; `None` for bytes that aren't one.
+pub fn decode_canonical_name(bytes: &[u8]) -> Option<String> {
+    let mut r = Reader::new(bytes);
+    if r.u8().ok()? != 0 {
+        return None;
+    }
+    let length = r.u32().ok()?;
+    if length > 64 {
+        return None;
+    }
+    let name = std::str::from_utf8(r.take(length).ok()?).ok()?;
+    r.u128().ok()?;
+    r.option_id().ok()?;
+    r.end().ok()?;
+    let cleaned = crate::text::clean_remote(name, 64);
+    (!cleaned.is_empty()).then_some(cleaned)
+}
+
 /// What an account holds under the token program (`TokenState::Holdings`): amount by
 /// definition. Empty bytes hold nothing; a definition's own state (tag 1) holds nothing.
 pub fn decode_holdings(bytes: &[u8]) -> Result<BTreeMap<AccountId, u128>, String> {
@@ -887,7 +928,20 @@ pub fn reset_seen(dir: &Path, now: u64) -> Option<u64> {
 /// each token says which bridge listed it. Amounts are decimal text in base units. Any failed
 /// request fails the whole read: a balance never read is never shown. Each account is one
 /// request whatever the number of bridges (its reply holds every token program's holdings).
+/// The module reads with [`read_with`]; this is its form off the profile's chain (the tests').
+#[cfg(test)]
 pub fn read(url: &str, programs: &[AccountId], accounts: &[AccountId], dir: &Path, now: u64) -> Result<Value, String> {
+    read_with(url, programs, accounts, None, dir, now)
+}
+
+/// [`read`], with each account's holding of the network's canonical token program `canonical`
+/// too (given only on the network profile's own chain; Names 0.21.1, R6-3). It comes from the
+/// account's same `getAccount` reply, as `canonical: [{definition, name, decimals, amount}]` on
+/// its row (at most one: the canonical program keeps one holding per account), never among the
+/// bridged `tokens`, so the History's marks, Move and the send-backs don't take it for a bridged
+/// token. A state there that isn't a holding is left out, never failing the read; a definition's
+/// name is read once a chain (within `NAMES_PER_READ`), and one not read yet shows with none.
+pub fn read_with(url: &str, programs: &[AccountId], accounts: &[AccountId], canonical: Option<AccountId>, dir: &Path, now: u64) -> Result<Value, String> {
     let deadline = Deadline::after(READ_BUDGET);
     let channel = call(url, "getChannelId", json!([]), deadline)?;
     let channel = channel.as_str().and_then(crate::zones::channel).ok_or("the bridge test network didn't say which chain it is")?;
@@ -1039,6 +1093,15 @@ pub fn read(url: &str, programs: &[AccountId], accounts: &[AccountId], dir: &Pat
     }
     let tokens: Vec<Value> = bridges.iter().flat_map(|bridge| bridge.tokens.iter().cloned()).collect();
 
+    // The canonical token program's definition names read on this chain, kept (a definition's
+    // name never changes once made); `null` for one read without a name.
+    let canonical_text = canonical.map(|id| registry::account_text(&id));
+    let mut canonical_names: serde_json::Map<String, Value> = if same_chain && saved["canonical"]["program"].as_str() == canonical_text.as_deref() {
+        saved["canonical"]["names"].as_object().cloned().unwrap_or_default()
+    } else {
+        serde_json::Map::new()
+    };
+
     let mut rows = Vec::new();
     for (at, account) in accounts.iter().enumerate() {
         if at > 0 {
@@ -1047,7 +1110,7 @@ pub fn read(url: &str, programs: &[AccountId], accounts: &[AccountId], dir: &Pat
         let text = registry::account_text(account);
         let read = call(url, "getAccount", json!([text]), deadline)?;
         if read.is_null() {
-            rows.push(json!({ "account": format!("Public/{text}"), "found": false, "native": "0", "tokens": tokens.iter().map(|t| held_row(t, 0)).collect::<Vec<_>>(), "other_tokens": 0 }));
+            rows.push(json!({ "account": format!("Public/{text}"), "found": false, "native": "0", "tokens": tokens.iter().map(|t| held_row(t, 0)).collect::<Vec<_>>(), "other_tokens": 0, "canonical": [] }));
             continue;
         }
         let native = native_of(&read).map_err(|why| format!("the bridge test network sent an account this version can't read ({why})"))?;
@@ -1073,7 +1136,23 @@ pub fn read(url: &str, programs: &[AccountId], accounts: &[AccountId], dir: &Pat
         // Holdings no configured bridge lists, under any of their token programs.
         let listed: Vec<String> = tokens.iter().filter_map(|t| t["definition"].as_str().map(str::to_owned)).collect();
         let other: usize = held.iter().map(|(_, map)| map.keys().filter(|definition| !listed.contains(&registry::account_text(definition))).count()).sum();
-        rows.push(json!({ "account": format!("Public/{text}"), "found": true, "native": native.to_string(), "tokens": token_rows, "other_tokens": other }));
+        // The account's holding of the network's canonical token program, from this same reply.
+        let mut canonical_rows = Vec::new();
+        if let Some(program) = &canonical {
+            if let Some((definition, amount)) = state_under(&read, program).ok().and_then(|bytes| decode_canonical_holding(&bytes)) {
+                let definition = registry::account_text(&definition);
+                if !canonical_names.contains_key(&definition) && names_left.get() > 0 {
+                    names_left.set(names_left.get() - 1);
+                    if let Ok(found) = call(url, "getAccount", json!([definition]), deadline) {
+                        let name = state_under(&found, program).ok().and_then(|bytes| decode_canonical_name(&bytes));
+                        canonical_names.insert(definition.clone(), json!(name));
+                    }
+                }
+                let name = canonical_names.get(&definition).cloned().unwrap_or(Value::Null);
+                canonical_rows.push(json!({ "definition": definition, "name": name, "decimals": 0, "amount": amount.to_string() }));
+            }
+        }
+        rows.push(json!({ "account": format!("Public/{text}"), "found": true, "native": native.to_string(), "tokens": token_rows, "other_tokens": other, "canonical": canonical_rows }));
     }
 
     let reset_at = if reset {
@@ -1082,7 +1161,7 @@ pub fn read(url: &str, programs: &[AccountId], accounts: &[AccountId], dir: &Pat
         saved["reset_at"].as_u64().filter(|at| same_chain && now.saturating_sub(*at) < RESET_TOLD_S)
     };
     let kept_now: Vec<Value> = bridges.iter().map(|bridge| bridge.saved.clone()).collect();
-    save_state(dir, &json!({ "channel": channel, "height": height, "reset_at": reset_at, "bridges": kept_now }));
+    save_state(dir, &json!({ "channel": channel, "height": height, "reset_at": reset_at, "bridges": kept_now, "canonical": { "program": canonical_text, "names": canonical_names } }));
     let problems: Vec<&str> = bridges.iter().filter_map(|bridge| bridge.problem.as_deref()).collect();
     Ok(json!({
         "network": NAME,
@@ -1099,6 +1178,7 @@ pub fn read(url: &str, programs: &[AccountId], accounts: &[AccountId], dir: &Pat
             "token_problem": bridge.problem,
         })).collect::<Vec<_>>(),
         "tokens": tokens,
+        "canonical_program": canonical_text,
         "token_problem": problems.first().copied(),
         "reset_at": reset_at,
         "accounts": rows,
@@ -1313,6 +1393,76 @@ mod tests {
         assert!(decode_holdings(&definition).unwrap().is_empty(), "a definition holds nothing");
         assert!(decode_holdings(&[0, 1, 0, 0, 0, 1]).is_err(), "short");
         assert!(decode_holdings(&[9]).is_err(), "unknown tag");
+    }
+
+    // Recorded on the public LEZ testnet (LEZ v0.4.1) on 2026-12-08: the main test account's
+    // VESTTEST holding and VESTTEST's definition under the canonical token program.
+    const HOLDER: &str = "4gqTipjNAXS9yS7HBzAHwDwNYK9zmShAFDnfuvdFxwND";
+    const VESTTEST: &str = "A8gixPChaXwPbMSoC1Pt54pP53Kk3KiXcJacfELubVzm";
+    const CANONICAL: &str = "DtFUN7joKQBivAnKkRhDzrsr54UggtV9bDyhngCS8BzD";
+
+    /// Names 0.21.1, R6-3: the canonical token program's live layouts (one holding per account,
+    /// tag 1; a definition, tag 0) are read, and neither is taken for the other or for the
+    /// prototype's.
+    #[test]
+    fn a_canonical_holding_and_its_name_are_read_from_the_live_layout() {
+        let holder = bytes_of(&fixture("canonical-holder.json")["result"]["data"]["actor_states"][CANONICAL]).unwrap();
+        assert_eq!(decode_canonical_holding(&holder), Some((id(VESTTEST), 39_577_068)));
+        let definition = bytes_of(&fixture("canonical-def-vesttest.json")["result"]["data"]["actor_states"][CANONICAL]).unwrap();
+        assert_eq!(decode_canonical_name(&definition).as_deref(), Some("VESTTEST"));
+        assert_eq!(decode_canonical_holding(&definition), None, "a definition holds nothing");
+        assert_eq!(decode_canonical_name(&holder), None, "a holding isn't a definition");
+        assert_eq!(decode_canonical_holding(&[]), None);
+        assert_eq!(decode_canonical_holding(&holder[..48]), None, "short");
+        let mut long = holder.clone();
+        long.push(0);
+        assert_eq!(decode_canonical_holding(&long), None, "long");
+        let prototype = bytes_of(&fixture("owner.json")["result"]["data"]["actor_states"][TOKEN_PROGRAM]).unwrap();
+        assert_eq!(decode_canonical_holding(&prototype), None, "the prototype's holdings map");
+    }
+
+    /// Names 0.21.1, R6-3: on the profile's own chain (no bridge there) a read gives each
+    /// account's canonical holding by its token's name, apart from the bridged tokens; the name
+    /// is read once a chain; without the canonical program there are no such rows.
+    #[test]
+    fn a_read_on_the_profile_s_chain_shows_the_canonical_holding_by_name() {
+        static HEIGHT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(9_825);
+        static NAME_READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let url = registry::stub_rpc(|request| {
+            let account = request["params"][0].as_str().unwrap_or_default().to_owned();
+            let file = match request["method"].as_str().unwrap_or_default() {
+                "getChannelId" => return registry::rpc_ok(json!(CHANNEL)),
+                "getLastBlockId" => return registry::rpc_ok(json!(HEIGHT.load(std::sync::atomic::Ordering::SeqCst))),
+                "getAccount" if account == HOLDER => "canonical-holder.json",
+                "getAccount" if account == VESTTEST => {
+                    NAME_READS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    "canonical-def-vesttest.json"
+                }
+                "getAccount" => "unseen.json",
+                _ => return (403, json!({ "jsonrpc": "2.0", "id": 1, "error": { "code": -32601, "message": "method not served here" } }).to_string()),
+            };
+            (200, fixture(file).to_string())
+        });
+        let dir = scratch("canonical");
+        let read = read_with(&url, &[], &[id(HOLDER), id(UNSEEN)], Some(id(CANONICAL)), &dir, 1_000).expect("reads");
+        let holder = &read["accounts"][0];
+        assert_eq!((holder["found"].as_bool(), holder["native"].as_str()), (Some(true), Some("401712869")));
+        assert_eq!(holder["canonical"], json!([{ "definition": VESTTEST, "name": "VESTTEST", "decimals": 0, "amount": "39577068" }]));
+        assert!(holder["tokens"].as_array().unwrap().is_empty(), "never among the bridged tokens");
+        assert!(read["tokens"].as_array().unwrap().is_empty(), "nor in the token list the History marks");
+        assert_eq!(read["accounts"][1]["canonical"], json!([]), "an unseen account holds nothing");
+        assert_eq!(read["canonical_program"], CANONICAL);
+        assert_eq!(NAME_READS.load(std::sync::atomic::Ordering::SeqCst), 1);
+        // The next read of the same chain keeps the name: the definition isn't asked again.
+        HEIGHT.store(9_830, std::sync::atomic::Ordering::SeqCst);
+        let again = read_with(&url, &[], &[id(HOLDER)], Some(id(CANONICAL)), &dir, 1_030).unwrap();
+        assert_eq!(again["accounts"][0]["canonical"][0]["name"], "VESTTEST");
+        assert_eq!(NAME_READS.load(std::sync::atomic::Ordering::SeqCst), 1);
+        // Off the profile's chain (no canonical program given): the account's LEZ only.
+        let plain = read_with(&url, &[], &[id(HOLDER)], None, &dir, 1_060).unwrap();
+        assert_eq!(plain["accounts"][0]["canonical"], json!([]));
+        assert!(plain["canonical_program"].is_null());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

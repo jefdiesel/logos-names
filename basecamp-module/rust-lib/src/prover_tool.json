@@ -4,12 +4,12 @@
     "macos-arm64": {
       "url": "https://github.com/jefdiesel/logos-names/releases/download/names-0.21.0/names-lez04-prove-macos-arm64",
       "sha256": "7b489718b9bce5e4b311877327f7fd48118f30f3abf27e42067bb4b296d117b9",
-      "approx_mb": 100
+      "approx_mb": 78
     },
     "linux-x86_64": {
       "url": "@PROVER_URL_linux-x86_64@",
       "sha256": "@PROVER_SHA256_linux-x86_64@",
-      "approx_mb": 100
+      "approx_mb": 80
     }
   }
 }

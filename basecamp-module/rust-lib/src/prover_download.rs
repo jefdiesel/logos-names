@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 pub const PROVER_TOOL_JSON: &str = include_str!("prover_tool.json");
 
 /// Plain one-line reason shown on the approval sheet when the installed tool cannot prove.
-pub const PROVER_REASON: &str = "Private claims are proven on this computer; Names needs a one-time 100 MB tool for that.";
+pub const PROVER_REASON: &str = "Private claims are proven on this computer; Names needs a one-time 80 MB tool for that.";
 
 /// File name written inside Names' own data folder (`bin_dir`).
 pub const PROVER_TOOL_FILE: &str = "names-lez04";
@@ -26,7 +26,7 @@ const MAX_DOWNLOAD_BYTES: u64 = 512 * 1024 * 1024;
 /// How often progress lines are appended to the job log (every 1 MB).
 const PROGRESS_STEP_BYTES: u64 = 1_000_000;
 
-/// Download timeout (20 minutes for a ~100 MB binary on a slow link).
+/// Download timeout (20 minutes for a ~80 MB binary on a slow link).
 const DOWNLOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20 * 60);
 
 /// Thread cap for local proving (`RAYON_NUM_THREADS`): half the machine's logical cores, at least 1.

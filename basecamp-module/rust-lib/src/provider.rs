@@ -708,7 +708,7 @@ fn token_label(name: Option<&str>, definition: &str) -> String {
 /// Why a token sheet can't show what a call moves while the names tool in use can't try calls
 /// (a bare build) or tries them without the token report (older than 0.21): the sheet offers the
 /// one-time download of the proving tool then (`needs_prover`).
-pub const TOKEN_TRIAL_NEEDS_PROVER: &str = "Names needs its updated proving tool (about 100 MB, one time) to show what this call moves.";
+pub const TOKEN_TRIAL_NEEDS_PROVER: &str = "Names needs its updated proving tool (about 80 MB, one time) to show what this call moves.";
 
 /// What a call that reaches token accounts moves, for its approval sheet (Names 0.21), from the
 /// wallet's trial run of it with `signer` (`names module estimate`, its `tokens` part:

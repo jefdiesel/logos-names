@@ -164,7 +164,7 @@ balances are 128-bit numbers.
 | `get_config()` | The network part of the Names configuration (`sequencer`, `names_sequencer`, `registry`, `token_program`, `zone`, `names_network`, `module_version`) and `features`, what this build can do. Since 0.17.0 in the usual envelope; earlier versions answered a plain object. | `{sequencer, …}` |
 | `request_status(request_id)` | How your request stands. Only the app that made a request can read it. | a request |
 | `cancel_request(request_id)` | Withdraws your request while it's pending. | a request, `state: "cancelled"` |
-| `drop_access()` | Gives up the access you were given. | `{revoked}` |
+| `drop_access()` | Gives up the access you were given. Asking again within 30 minutes (to share another account, say) shows the person a sheet with the accounts you had ticked again; they can untick them. Nothing of that reaches your app. | `{revoked}` |
 | `request_nft_access`, `granted_nfts`, `nft_membership`, `propose_nft_transfer`, … | NFTs: a capability of their own; see [NFTs](#nfts-lp-0001). | |
 
 ### LNS lookups for any app
@@ -315,7 +315,7 @@ tried. A failed trial's reason is shown once, as the red line under the
 prompt; the trial is run again by itself every 30 seconds. When the person's
 names tool can't try calls (a bare build) or is older than Names 0.21 (its
 trial has no token report), the prompt says `Names needs its updated proving
-tool (about 100 MB, one time) to show what this call moves.` and offers the
+tool (about 80 MB, one time) to show what this call moves.` and offers the
 same one-time download as a private claim (`needs_prover` on the trial); once
 the tool is in place the call is tried again. The module checks the same when
 the call is approved, and the names CLI runs the call once more just before it
@@ -568,7 +568,7 @@ message and pays the fee while `account` receives privately (check `get_config()
 - **On-demand proving tool (LEZ 0.4.1):** `propose_private_call` never blocks waiting for a
   download. If the installed LEZ 0.4.1 tool was shipped without the local prover, the request
   starts immediately in `state: "pending"` with `check: "needs_prover"`. The Names approval sheet
-  explains in one line why a one-time ~100 MB proving tool is needed and offers to download it into
+  explains in one line why a one-time ~80 MB proving tool is needed and offers to download it into
   Names' own data folder (`~/.config/logos-names/bin/names-lez04`, SHA-256 verified before use,
   never into Basecamp's plugin folder). While downloading, `check` is `"downloading_prover"`; once
   verified, the simulation starts automatically (`running` → `ready`). If the person declines, the

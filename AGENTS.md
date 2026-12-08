@@ -24,7 +24,11 @@ zone `52a0e231…1bcb` read from it on 2026-12-01; registry v8 `7UDc3BkL…TB3U`
 canonical token program `DtFUN7jo…8BzD`, the one whose accounts the module's `propose_call` reaches
 since Names 0.21 (`call_reaches_tokens`); it is also the default token program for Assets on the
 profile's own chain in the home zone (never saved; the person's setting wins), the CLI reads it with
-the `canonical` token codec, and it is never a program call's or relayed call's root except the
+the `canonical` token codec; since 0.21.1 the LEZ 0.4 Assets card shows each public account's
+canonical holding by token name from `bridge_net_balances` (`bridge_net::read_with`, the account's
+own actor state under the program: one `Holding`, tag 1, 49 bytes; no PDA), apart from the bridged
+tokens, and the wallet's private accounts after the public ones (LEZ from `cli_accounts`, tokens from
+`cli_token_holdings`), and it is never a program call's or relayed call's root except the
 checked holding set-up; the 0.3-era registry `38jEf…h2gq` is
 in `retired_registries`), `names-test`, `local` (rehearsal chain, 127.0.0.1:3940).
 Module and app 0.16.0 were the first build on this registry; Names 0.19.0 (branch `wallet-019`: the
