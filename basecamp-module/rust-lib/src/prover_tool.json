@@ -3,7 +3,7 @@
   "platforms": {
     "macos-arm64": {
       "url": "https://github.com/jefdiesel/logos-names/releases/download/names-0.21.0/names-lez04-prove-macos-arm64",
-      "sha256": "PENDING_0.21.0_PROVE_SHA",
+      "sha256": "7b489718b9bce5e4b311877327f7fd48118f30f3abf27e42067bb4b296d117b9",
       "approx_mb": 100
     },
     "linux-x86_64": {
