@@ -5099,6 +5099,9 @@ async fn run() -> Result<()> {
         proved_ms: None,
     };
 
+    // The network's canonical token program (the profile's `programs.token`): in the home zone,
+    // `names token` speaks it with the canonical codec (Names 0.21 round 6, R6-3).
+    let canonical_token = if on_home { net.token.as_deref().and_then(|id| parse_account(id.trim()).ok()) } else { None };
     match cli.command {
         Command::Setup { shield } => setup(&mut client, shield).await,
         Command::Chain(command) => {
@@ -5111,11 +5114,11 @@ async fn run() -> Result<()> {
             chain::run(command, Some((name, key)))
         }
         Command::Token(command) => {
-            let tokens = tokens::Tokens::select(cli.token_program, &cli.token_codec)?;
+            let tokens = tokens::Tokens::select_on(cli.token_program, &cli.token_codec, canonical_token)?;
             client.token(&tokens, command).await
         }
         Command::Module(module::Request::Token(request)) => {
-            let tokens = tokens::Tokens::select(cli.token_program, &cli.token_codec)?;
+            let tokens = tokens::Tokens::select_on(cli.token_program, &cli.token_codec, canonical_token)?;
             client.module_token(&tokens, request).await
         }
         Command::Nft(command) => client.nft(nft::program(cli.nft_program)?, command).await,

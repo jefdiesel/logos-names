@@ -3713,7 +3713,7 @@ impl Names {
         // home's sequencer (where names are read) beside them.
         config["names_sequencer"] = config["sequencer"].take();
         config["sequencer"] = json!(self.sequencer);
-        config["token_program"] = json!(self.token_program.as_ref().map(registry::account_text));
+        config["token_program"] = json!(self.token_program_now().as_ref().map(registry::account_text));
         // `lez_chunk` is the program ChunkTech files are written to; `lez_chunk_programs` every
         // program one may be read from (the written one first), for readers of format v2.
         config["lez_chunk"] = if profile::lez_chunk().is_empty() { Value::Null } else { json!(profile::lez_chunk()) };
@@ -6046,7 +6046,7 @@ impl Names {
             .into_iter()
             .chain(retired_registries())
             .any(|program| registry::parse_account(program).is_ok_and(|program| program == *id));
-        if known_registry || Some(*id) == self.program || Some(*id) == self.token_program {
+        if known_registry || Some(*id) == self.program || Some(*id) == self.token_program_now() {
             return Err(format!("that is a program's account, which can't {what}"));
         }
         Ok(())
@@ -9728,7 +9728,7 @@ impl NamesModule for Names {
                     return Err(NOT_CONNECTED.to_owned());
                 }
                 store.room_for(&app, now)?;
-                let program = self.token_program.ok_or("this wallet can't send tokens yet: it has no token program set")?;
+                let program = self.token_program_now().ok_or("this wallet can't send tokens yet: it has no token program set")?;
                 // The app learns only that the token isn't there, not why the wallet couldn't read it.
                 let info = self.token_info_of(&program, &definition).map_err(|_| "this wallet's token program has no such token".to_owned())?;
                 let label = program_registry::label(&registry::account_text(&program));
@@ -13454,9 +13454,18 @@ impl Names {
 
     // ── Tokens ──────────────────────────────────────────────────────────
 
-    /// The token program the token methods use, or why there is none.
+    /// The token program the token methods use: the one the person set, else, on the profile's
+    /// own chain (LEZ 0.4, the home zone, the profile's sequencer: `call_token_program`), the
+    /// network's canonical one (`programs.token`; round 6, R6-3), so Assets shows and sends the
+    /// tokens a public token claim gave without a setting. The default is never saved: only the
+    /// person's own choice is, and it always wins.
+    fn token_program_now(&self) -> Option<AccountId> {
+        self.token_program.or_else(|| self.call_token_program())
+    }
+
+    /// The token program the token methods use (`token_program_now`), or why there is none.
     fn token_program_set(&self) -> Result<AccountId, String> {
-        self.token_program.ok_or_else(|| {
+        self.token_program_now().ok_or_else(|| {
             "no token program is set: enter its program ID under Wallet, Add a token (no token program runs on the public testnet yet)".to_owned()
         })
     }
@@ -13509,11 +13518,20 @@ const SCHEME_PATIENCE: std::time::Duration = std::time::Duration::from_secs(20);
 const SECRET_PATIENCE: std::time::Duration = std::time::Duration::from_secs(60);
 
 impl Names {
-    /// The token programs the wallet reads holdings of: its own and the token sources'.
+    /// The token programs the wallet reads holdings of: its own and the token sources'. Never the
+    /// network's canonical one (round 6, R6-3): these go to the CLI's private-call plan, which
+    /// reads a token program's state and credits in the prototype's layout, and would misread the
+    /// canonical layout (a canonical credit to the account would refuse the call). The canonical
+    /// program stays refused as a root on its own (`call_root_allowed`, `root_only_from`).
     fn known_token_programs(&mut self) -> Vec<String> {
-        let mut programs: Vec<String> = self.token_program.iter().map(registry::account_text).collect();
+        let canonical = provider::profile_token_program().map(|id| registry::account_text(&id));
+        let mut programs: Vec<String> = self.token_program.iter().map(registry::account_text).filter(|id| Some(id) != canonical.as_ref()).collect();
         for source in &self.store().private.token_sources {
             if let Some(program) = source["token_program"].as_str() {
+                let same = |id: &str| registry::parse_account(id).ok().map(|id| registry::account_text(&id));
+                if same(program).is_some_and(|id| Some(&id) == canonical.as_ref()) {
+                    continue;
+                }
                 if !programs.iter().any(|known| known == program) {
                     programs.push(program.to_owned());
                 }
@@ -20706,6 +20724,45 @@ mod tests {
         assert_eq!(again.token_program, None);
         assert!(names.set_token_program(String::new()));
         assert_eq!(names.token_program, None);
+    }
+
+    /// Round 6, R6-3: on the profile's own chain (LEZ 0.4, home zone, the profile's sequencer) the
+    /// token methods use the network's canonical token program when the person set none, so
+    /// Assets shows canonical holdings; the person's own setting always wins, the default is never
+    /// saved, and it is never handed to the private-call plan as a prototype-layout token program.
+    #[test]
+    fn the_network_s_token_program_is_the_default_on_its_own_chain_only() {
+        let (mut names, dir) = with_wallet("token-default", "exit 0");
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let canonical = registry::parse_account("DtFUN7joKQBivAnKkRhDzrsr54UggtV9bDyhngCS8BzD").unwrap();
+        // Off the profile's chain (LEZ 0.3, or another sequencer): none, as before.
+        assert_eq!(names.token_program_now(), None);
+        names.net = Net::Lez04;
+        assert_eq!(names.token_program_now(), None, "a sequencer that isn't the profile's");
+        names.sequencer = profile::sequencer().to_owned();
+        assert!(names.on_home());
+        assert_eq!(names.token_program_now(), Some(canonical));
+        assert_eq!(names.token_program_set(), Ok(canonical));
+        assert_eq!(parsed(&names.get_config())["token_program"], registry::account_text(&canonical));
+        // Never saved: only the person's own choice is.
+        assert_eq!(names.token_program, None);
+        assert!(names.config()["token_program"].is_null(), "{}", names.config());
+        assert!(names.zones_now().home().token_program.is_none());
+        // The person's own setting wins.
+        names.token_program = Some(PROGRAM);
+        assert_eq!(names.token_program_now(), Some(PROGRAM));
+        assert_eq!(parsed(&names.get_config())["token_program"], registry::account_text(&PROGRAM));
+        assert_eq!(names.known_token_programs(), vec![registry::account_text(&PROGRAM)]);
+        // Even set by hand, the canonical program isn't read as a prototype-layout token program
+        // by the private-call plan, and stays refused as a call's root.
+        names.token_program = Some(canonical);
+        assert!(names.known_token_programs().is_empty());
+        assert!(names.call_root_allowed(&canonical).is_err());
+        names.token_program = None;
+        assert!(names.call_root_allowed(&canonical).is_err(), "the default is refused as a root too");
+        // A program's account is never paid: the default one either.
+        assert!(names.not_a_sink(&canonical, "be paid").is_err());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

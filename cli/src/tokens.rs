@@ -313,6 +313,119 @@ impl TokenCodec for BridgeCodec {
     }
 }
 
+/// The network's canonical token program (logos-blockchain/lez-programs `token`, the copy Vest
+/// vendors), which the network profile names as `programs.token` (Names 0.21 round 6, R6-3):
+/// chosen for that program by [`Tokens::select_on`]. Its layouts are not the prototype's: an
+/// account's actor under it holds ONE holding, `TokenState::Holding { definition_id, balance }`
+/// (tag 1), or a definition (tag 0), read with [`crate::public_effects::canonical_holding`] and
+/// [`crate::public_effects::canonical_definition`]; a credit is `Internal::IncreaseBalance
+/// { definition, amount }`.
+///
+/// Its messages follow the canonical `Message` order (`canonical_wire`). Transfer is
+/// `{to, amount}`: the sender's holding knows its token, and `Client::token_send` has checked the
+/// sender holds the chosen one. Create and mint are written as the enum says but are untried
+/// against the program (a new token's supply holding must authorize too, which this create
+/// doesn't arrange): a public one fails in its trial run before anything is sent.
+pub struct CanonicalCodec;
+
+/// The canonical token program's messages, in its order (the tag byte is the variant index).
+mod canonical_wire {
+    use borsh::{BorshDeserialize, BorshSerialize};
+    use lee_core::account::AccountId;
+
+    // Every variant up to the last one written stays, so each tag is its index.
+    #[allow(dead_code)]
+    #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+    pub enum Message {
+        NewDefinition { name: String, total_supply: u128, mint_authority: Option<AccountId>, holding: AccountId },
+        InitializeHolding { definition: AccountId },
+        Transfer { to: AccountId, amount: u128 },
+        Burn { amount: u128 },
+        Mint { definition: AccountId, to: AccountId, amount: u128 },
+    }
+}
+
+/// Longest token name the canonical program takes (`token_core::MAX_NAME_LEN` there).
+const CANONICAL_MAX_NAME_LEN: usize = 64;
+
+/// A canonical definition's mint authority: the `Option<AccountId>` after its name and supply
+/// (`canonical_definition` has checked the layout).
+fn canonical_authority(state: &[u8]) -> Option<AccountId> {
+    let len = usize::try_from(u32::from_le_bytes(<[u8; 4]>::try_from(state.get(1..5)?).ok()?)).ok()?;
+    let rest = state.get(5_usize.checked_add(len)?..)?;
+    if rest.len() == 49 && rest[16] == 1 {
+        return Some(AccountId::new(<[u8; 32]>::try_from(&rest[17..49]).ok()?));
+    }
+    None
+}
+
+impl TokenCodec for CanonicalCodec {
+    fn transfer(&self, _definition: AccountId, from: AccountId, to: AccountId, amount: u128) -> Call {
+        Call {
+            message: borsh::to_vec(&canonical_wire::Message::Transfer { to, amount }).expect("a token message serializes"),
+            roles: vec![Role::Signer(from), Role::Credited(to)],
+        }
+    }
+
+    fn mint(&self, definition: AccountId, authority: AccountId, to: AccountId, amount: u128) -> Call {
+        // Routed as the prototype's: to the definition when it is its own authority, else to the
+        // authority's actor, which forwards it.
+        let mut roles = vec![Role::Signer(authority)];
+        if definition != authority {
+            roles.push(Role::Reached(definition));
+        }
+        roles.push(Role::Credited(to));
+        Call {
+            message: borsh::to_vec(&canonical_wire::Message::Mint { definition, to, amount }).expect("a token message serializes"),
+            roles,
+        }
+    }
+
+    fn create(&self, definition: AccountId, name: &str, supply: u128, authority: Option<AccountId>, supply_to: AccountId) -> Call {
+        let message = canonical_wire::Message::NewDefinition {
+            name: name.to_owned(),
+            total_supply: supply,
+            mint_authority: authority,
+            holding: supply_to,
+        };
+        Call {
+            message: borsh::to_vec(&message).expect("a token message serializes"),
+            roles: vec![Role::Signer(definition), Role::Credited(supply_to)],
+        }
+    }
+
+    fn holdings(&self, state: &[u8]) -> Result<Holdings> {
+        if state.is_empty() {
+            return Ok(Holdings::new());
+        }
+        if let Some((definition, balance)) = crate::public_effects::canonical_holding(state) {
+            return Ok(Holdings::from([(definition, balance)]));
+        }
+        if crate::public_effects::canonical_definition(state).is_some() {
+            return Ok(Holdings::new());
+        }
+        bail!("the account holds state the token program does not write")
+    }
+
+    fn definition(&self, state: &[u8]) -> Option<Definition> {
+        let (name, supply) = crate::public_effects::canonical_definition(state)?;
+        Some(Definition { name, supply, authority: canonical_authority(state) })
+    }
+
+    fn credit(&self, message: &[u8]) -> Option<(AccountId, u128)> {
+        crate::public_effects::increase_balance(message)
+    }
+
+    fn max_name_len(&self) -> usize {
+        CANONICAL_MAX_NAME_LEN
+    }
+
+    fn max_holdings(&self) -> Option<usize> {
+        // One holding per account's actor: a recipient holding another token can't take this one.
+        Some(1)
+    }
+}
+
 /// The cycles a public token transfer is sent with when it can't be tried here first (a bare
 /// build). NOT MEASURED for the bridge's token program: a generous guess (registry calls measure
 /// 20k-180k); `unchecked_limit` triples it. Measure with a dry run of a tool that can run programs
@@ -320,12 +433,16 @@ impl TokenCodec for BridgeCodec {
 pub const UNCHECKED_TOKEN_CYCLES: u64 = 200_000;
 
 /// The codecs `--token-codec` may name.
-pub const CODECS: [&str; 2] = ["prototype", "bridge"];
+pub const CODECS: [&str; 3] = ["prototype", "bridge", "canonical"];
+
+/// `--token-codec`'s default.
+pub const DEFAULT_CODEC: &str = "prototype";
 
 fn codec(name: &str) -> Result<Box<dyn TokenCodec>> {
     match name {
         "prototype" => Ok(Box::new(PrototypeCodec)),
         "bridge" => Ok(Box::new(BridgeCodec)),
+        "canonical" => Ok(Box::new(CanonicalCodec)),
         other => bail!(
             "no token codec called {other}; known: {}",
             CODECS.join(", ")
@@ -363,6 +480,18 @@ impl Tokens {
             program,
             codec: codec(codec_name)?,
         })
+    }
+
+    /// [`Tokens::select`] on a network whose profile names `canonical` as its token program
+    /// (`programs.token`; Names 0.21 round 6, R6-3): that program is spoken with
+    /// [`CanonicalCodec`] unless a codec other than the default was asked for, so `names token
+    /// list` reads the canonical holdings Names Wallet's Assets shows.
+    pub fn select_on(program: Option<AccountId>, codec_name: &str, canonical: Option<AccountId>) -> Result<Self> {
+        let mut tokens = Self::select(program, codec_name)?;
+        if codec_name == DEFAULT_CODEC && canonical == Some(tokens.program) {
+            tokens.codec = Box::new(CanonicalCodec);
+        }
+        Ok(tokens)
     }
 }
 
@@ -1715,7 +1844,79 @@ mod tests {
     #[test]
     fn only_known_codecs_are_chosen() {
         assert!(codec("prototype").is_ok());
+        assert!(codec("canonical").is_ok());
         assert!(codec("official").is_err());
         assert!(Tokens::select(Some(id(9)), "prototype").is_ok());
+    }
+
+    /// A canonical holding as the program writes it: tag 1, the definition, the balance.
+    fn canonical_holding_state(definition: u8, balance: u128) -> Vec<u8> {
+        let mut state = vec![1];
+        state.extend_from_slice(&[definition; 32]);
+        state.extend_from_slice(&balance.to_le_bytes());
+        state
+    }
+
+    /// Names 0.21 round 6 (R6-3): the canonical token program's holdings, definitions, credits
+    /// and transfers, in its own layout.
+    #[test]
+    fn the_canonical_codec_reads_and_writes_the_canonical_layout() {
+        let holding = canonical_holding_state(4, 32_581_543);
+        let held = CanonicalCodec.holdings(&holding).unwrap();
+        assert_eq!(held.into_iter().collect::<Vec<_>>(), vec![(id(4), 32_581_543)]);
+        assert!(CanonicalCodec.holdings(&[]).unwrap().is_empty());
+        assert_eq!(CanonicalCodec.definition(&holding), None);
+        assert!(CanonicalCodec.holdings(&[9, 9, 9]).is_err());
+        // A definition: tag 0, the name (u32 length), the supply, the authority.
+        let mut fixed = vec![0];
+        fixed.extend_from_slice(&8_u32.to_le_bytes());
+        fixed.extend_from_slice(b"VESTTEST");
+        fixed.extend_from_slice(&1_000_u128.to_le_bytes());
+        let mut mintable = fixed.clone();
+        fixed.push(0);
+        mintable.push(1);
+        mintable.extend_from_slice(&[7; 32]);
+        assert_eq!(
+            CanonicalCodec.definition(&mintable),
+            Some(Definition { name: "VESTTEST".into(), supply: 1_000, authority: Some(id(7)) })
+        );
+        assert_eq!(CanonicalCodec.definition(&fixed), Some(Definition { name: "VESTTEST".into(), supply: 1_000, authority: None }));
+        assert!(CanonicalCodec.holdings(&mintable).unwrap().is_empty(), "a definition holds nothing");
+        // Transfer { to, amount }: tag 2, the recipient, the amount (u128 LE); the sender signs.
+        let call = CanonicalCodec.transfer(id(4), id(1), id(2), 1_000_000);
+        let mut want = vec![2];
+        want.extend_from_slice(&[2; 32]);
+        want.extend_from_slice(&1_000_000_u128.to_le_bytes());
+        assert_eq!(call.message, want);
+        assert_eq!(call.roles, vec![Role::Signer(id(1)), Role::Credited(id(2))]);
+        // A credit: Internal::IncreaseBalance { definition, amount } (tag 0).
+        let mut credit = vec![0];
+        credit.extend_from_slice(&[4; 32]);
+        credit.extend_from_slice(&5_u128.to_le_bytes());
+        assert_eq!(CanonicalCodec.credit(&credit), Some((id(4), 5)));
+        // Mint is tag 4 and NewDefinition tag 0, as the canonical enum orders them.
+        assert_eq!(CanonicalCodec.mint(id(4), id(7), id(2), 5).message[0], 4);
+        assert_eq!(CanonicalCodec.create(id(4), "VESTTEST", 1_000, None, id(2)).message[0], 0);
+        assert_eq!(CanonicalCodec.max_holdings(), Some(1));
+        // A recipient holding another token can't take this one; an empty one can be tried.
+        let other = CanonicalCodec.holdings(&canonical_holding_state(5, 1)).unwrap();
+        assert!(check_credit(&other, &id(4), 1, CanonicalCodec.max_holdings(), "Public/x").is_err());
+    }
+
+    /// The network profile's token program is read with the canonical codec; another program,
+    /// or another codec asked for, is not.
+    #[test]
+    fn the_profile_s_token_program_is_spoken_with_the_canonical_codec() {
+        let holding = canonical_holding_state(4, 7);
+        let read = |tokens: &Tokens| tokens.codec.holdings(&holding).ok();
+        let canonical = id(9);
+        let picked = Tokens::select_on(Some(canonical), DEFAULT_CODEC, Some(canonical)).unwrap();
+        assert_eq!(read(&picked), Some(Holdings::from([(id(4), 7)])));
+        let other = Tokens::select_on(Some(id(8)), DEFAULT_CODEC, Some(canonical)).unwrap();
+        assert_ne!(read(&other), Some(Holdings::from([(id(4), 7)])), "another program keeps the prototype codec");
+        let asked = Tokens::select_on(Some(canonical), "bridge", Some(canonical)).unwrap();
+        assert_ne!(read(&asked), Some(Holdings::from([(id(4), 7)])), "a codec asked for is kept");
+        let unnamed = Tokens::select_on(Some(canonical), DEFAULT_CODEC, None).unwrap();
+        assert_ne!(read(&unnamed), Some(Holdings::from([(id(4), 7)])), "a profile without one");
     }
 }
