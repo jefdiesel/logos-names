@@ -1667,32 +1667,32 @@ mod tests {
     }
 
     /// The network's canonical token program and a VESTTEST definition, as on the LEZ v0.4.1 testnet.
-    const TOKEN: &str = "DtFUN7joKQBivAnKkRhDzrsr54UggtV9bDyhngCS8BzD";
+    const TOKEN_PROGRAM: &str = "DtFUN7joKQBivAnKkRhDzrsr54UggtV9bDyhngCS8BzD";
     const DEF: &str = "A8gixPChaXwPbMSoC1Pt54pP53Kk3KiXcJacfELubVzm";
 
     /// Names 0.21 (`call_reaches_tokens`): a call reaches accounts of the network's token program,
     /// in one shape (Vest's token create), and still no other program's but the clock's.
     #[test]
     fn a_call_reaches_the_network_s_token_program_and_no_other() {
-        let token = registry::parse_account(TOKEN).unwrap();
+        let token = registry::parse_account(TOKEN_PROGRAM).unwrap();
         let program = registry::parse_account(ONE).unwrap();
         let seed = [9_u8; 32];
         let own = registry::account_text(&registry::pda(&program, &seed));
         let clock = registry::account_text(&CLOCK_ACCOUNT);
         let clock_prog = registry::account_text(&clock_program());
         let accounts = json!([
-            { "account": "signer", "program": TOKEN },
-            { "account": DEF, "program": TOKEN },
+            { "account": "signer", "program": TOKEN_PROGRAM },
+            { "account": DEF, "program": TOKEN_PROGRAM },
             { "account": own, "seed": registry::hex(&seed) },
-            { "account": own, "seed": registry::hex(&seed), "program": TOKEN },
+            { "account": own, "seed": registry::hex(&seed), "program": TOKEN_PROGRAM },
             { "account": clock, "program": clock_prog },
         ])
         .to_string();
         let made = call_request_with("vesting_ui", ONE, &accounts, "01", "Create a schedule", None, None, Some(&token), 9).unwrap();
-        assert_eq!((made["token_program"].as_str(), made["reaches_tokens"].as_bool()), (Some(TOKEN), Some(true)));
-        assert_eq!(made["accounts"][0], json!({ "account": "signer", "seed": null, "balance": false, "program": TOKEN }));
-        assert_eq!(made["accounts"][1], json!({ "account": DEF, "seed": null, "balance": false, "program": TOKEN }));
-        assert_eq!(made["accounts"][3], json!({ "account": own, "seed": registry::hex(&seed), "balance": false, "program": TOKEN }));
+        assert_eq!((made["token_program"].as_str(), made["reaches_tokens"].as_bool()), (Some(TOKEN_PROGRAM), Some(true)));
+        assert_eq!(made["accounts"][0], json!({ "account": "signer", "seed": null, "balance": false, "program": TOKEN_PROGRAM }));
+        assert_eq!(made["accounts"][1], json!({ "account": DEF, "seed": null, "balance": false, "program": TOKEN_PROGRAM }));
+        assert_eq!(made["accounts"][3], json!({ "account": own, "seed": registry::hex(&seed), "balance": false, "program": TOKEN_PROGRAM }));
         let effects = made["effects"].to_string();
         assert!(effects.contains("may move the tokens the account you choose holds"), "{effects}");
         assert!(effects.contains("can't move the LEZ in the account you choose"), "a token holding is not its LEZ: {effects}");
@@ -1706,7 +1706,7 @@ mod tests {
         assert_eq!((back[3].token, back[3].seed, back[3].program(&program)), (Some(token), Some(seed), token));
         assert!(back[4].reads && back[4].token.is_none());
         // A seed alone is the calling program's own account.
-        let by_seed = call_request_with("app", ONE, &json!([{ "seed": registry::hex(&seed), "program": TOKEN }]).to_string(), "01", "", None, None, Some(&token), 9).unwrap();
+        let by_seed = call_request_with("app", ONE, &json!([{ "seed": registry::hex(&seed), "program": TOKEN_PROGRAM }]).to_string(), "01", "", None, None, Some(&token), 9).unwrap();
         assert_eq!(by_seed["accounts"][0]["account"], own);
         // A stored entry can't be moved to another program or account, nor given a seed.
         let forges: [fn(&mut Value); 5] = [
@@ -1732,12 +1732,12 @@ mod tests {
         }
         // Token accounts in other forms are refused, in plain words.
         for (entry, says) in [
-            (json!({ "account": "signer", "program": TOKEN, "balance": true }), "reached for its tokens"),
-            (json!({ "account": "signer", "program": TOKEN, "seed": registry::hex(&seed) }), "a seed names one of the calling program's own accounts"),
-            (json!({ "account": TWO, "program": TOKEN, "seed": registry::hex(&seed) }), "not the calling program's account for that seed"),
-            (json!({ "account": format!("Private/{TWO}"), "program": TOKEN }), "public accounts only"),
-            (json!({ "program": TOKEN }), "needs \"account\" or \"seed\""),
-            (json!({ "account": TWO, "program": TOKEN, "seed": 5 }), "32 bytes of hex"),
+            (json!({ "account": "signer", "program": TOKEN_PROGRAM, "balance": true }), "reached for its tokens"),
+            (json!({ "account": "signer", "program": TOKEN_PROGRAM, "seed": registry::hex(&seed) }), "a seed names one of the calling program's own accounts"),
+            (json!({ "account": TWO, "program": TOKEN_PROGRAM, "seed": registry::hex(&seed) }), "not the calling program's account for that seed"),
+            (json!({ "account": format!("Private/{TWO}"), "program": TOKEN_PROGRAM }), "public accounts only"),
+            (json!({ "program": TOKEN_PROGRAM }), "needs \"account\" or \"seed\""),
+            (json!({ "account": TWO, "program": TOKEN_PROGRAM, "seed": 5 }), "32 bytes of hex"),
         ] {
             let refused = call_request_with("app", ONE, &json!([entry]).to_string(), "01", "", None, None, Some(&token), 9).unwrap_err();
             assert!(refused.contains(says), "{entry}: {refused}");
@@ -1748,13 +1748,13 @@ mod tests {
     /// holding of a token (`InitializeHolding`), reaching only that token's definition.
     #[test]
     fn the_token_program_is_a_root_only_to_set_up_a_holding() {
-        let token = registry::parse_account(TOKEN).unwrap();
+        let token = registry::parse_account(TOKEN_PROGRAM).unwrap();
         let definition = registry::parse_account(DEF).unwrap();
         let setup = format!("01{}", registry::hex(&definition));
         assert_eq!(holding_setup_of(&registry::unhex(&setup).unwrap()), Some(definition));
         for accounts in [format!("[\"{DEF}\"]"), format!("[\"Public/{DEF}\"]"), format!("[{{\"account\": \"{DEF}\"}}]")] {
-            let made = call_request_with("vesting_ui", TOKEN, &accounts, &setup, "Set up VESTTEST", None, None, Some(&token), 9).unwrap();
-            assert_eq!((made["program"].as_str(), made["token_setup"].as_str(), made["token_program"].as_str()), (Some(TOKEN), Some(DEF), Some(TOKEN)));
+            let made = call_request_with("vesting_ui", TOKEN_PROGRAM, &accounts, &setup, "Set up VESTTEST", None, None, Some(&token), 9).unwrap();
+            assert_eq!((made["program"].as_str(), made["token_setup"].as_str(), made["token_program"].as_str()), (Some(TOKEN_PROGRAM), Some(DEF), Some(TOKEN_PROGRAM)));
             assert_eq!(made["reaches_tokens"], true);
             assert_eq!(made["accounts"], json!([{ "account": DEF, "seed": null, "balance": false }]));
             assert!(made["effects"][0].as_str().unwrap().starts_with("Sets up an empty holding of token"), "{}", made["effects"]);
@@ -1763,18 +1763,18 @@ mod tests {
         }
         // Anything else sent to the token program is refused: as the root it could move tokens.
         let transfer = format!("02{}{}", registry::hex(&registry::parse_account(TWO).unwrap()), "00".repeat(16));
-        let refused = call_request_with("app", TOKEN, &format!("[\"{TWO}\"]"), &transfer, "", None, None, Some(&token), 9).unwrap_err();
+        let refused = call_request_with("app", TOKEN_PROGRAM, &format!("[\"{TWO}\"]"), &transfer, "", None, None, Some(&token), 9).unwrap_err();
         assert_eq!(refused, TOKEN_ROOT_REFUSED);
         for (accounts, instruction) in [
             ("[]".to_owned(), setup.clone()),
             (format!("[\"{TWO}\"]"), setup.clone()),
             (format!("[\"{DEF}\", \"{TWO}\"]"), setup.clone()),
             (format!("[{{\"account\": \"{DEF}\", \"seed\": \"{}\"}}]", "09".repeat(32)), setup.clone()),
-            (format!("[{{\"account\": \"signer\", \"program\": \"{TOKEN}\"}}]"), setup.clone()),
+            (format!("[{{\"account\": \"signer\", \"program\": \"{TOKEN_PROGRAM}\"}}]"), setup.clone()),
             (format!("[\"{DEF}\"]"), format!("{setup}00")),
             (format!("[\"{DEF}\"]"), format!("01{}", registry::hex(&token))),
         ] {
-            assert!(call_request_with("app", TOKEN, &accounts, &instruction, "", None, None, Some(&token), 9).is_err(), "{accounts} {instruction}");
+            assert!(call_request_with("app", TOKEN_PROGRAM, &accounts, &instruction, "", None, None, Some(&token), 9).is_err(), "{accounts} {instruction}");
         }
     }
 
@@ -1782,22 +1782,22 @@ mod tests {
     /// side is the person's, and how much their holding may lose when it is sent.
     #[test]
     fn the_sheet_says_what_the_trial_run_moves() {
-        let token = registry::parse_account(TOKEN).unwrap();
+        let token = registry::parse_account(TOKEN_PROGRAM).unwrap();
         let program = registry::parse_account(ONE).unwrap();
         let seed = [9_u8; 32];
         let own = registry::account_text(&registry::pda(&program, &seed));
         let label = json!({ "text": "Vest", "kind": "deployer", "verified": true, "stale": false, "upgradeable": false });
         let accounts = json!([
-            { "account": "signer", "program": TOKEN },
-            { "account": DEF, "program": TOKEN },
+            { "account": "signer", "program": TOKEN_PROGRAM },
+            { "account": DEF, "program": TOKEN_PROGRAM },
             { "account": own, "seed": registry::hex(&seed) },
-            { "account": own, "seed": registry::hex(&seed), "program": TOKEN },
+            { "account": own, "seed": registry::hex(&seed), "program": TOKEN_PROGRAM },
         ])
         .to_string();
         let made = call_request_with("vesting_ui", ONE, &accounts, "01", "", Some(&label), None, Some(&token), 9).unwrap();
         let signer = format!("Public/{TWO}");
         let trial = |changes: Value, later: Value, unreadable: Value| {
-            json!({ "about": "5", "at_most": "9", "simulated": true, "tokens": { "token_program": TOKEN, "changes": changes, "later": later, "unreadable": unreadable } })
+            json!({ "about": "5", "at_most": "9", "simulated": true, "tokens": { "token_program": TOKEN_PROGRAM, "changes": changes, "later": later, "unreadable": unreadable } })
         };
         // A token create: the person's holding pays, the schedule's new holding receives.
         let create = trial(
