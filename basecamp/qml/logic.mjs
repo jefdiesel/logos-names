@@ -305,7 +305,8 @@ export function tokenTrialProblem(request, chosen) {
 }
 
 /// Names 0.21: what a public call that reaches token accounts moves with the ticked account, for
-/// its sheet: the trial run's lines when it is ready, else one line saying where it stands. Never
+/// its sheet: the trial run's lines when it is ready, one line while it runs, and none when it
+/// failed (its reason is shown once, as the red line: `tokenTrialProblem`; round 6, R6-4). Never
 /// fewer lines than the trial shows.
 export function tokenTrialLines(request, chosen) {
     if (!request || request.kind !== "call" || request.reaches_tokens !== true)
@@ -314,9 +315,19 @@ export function tokenTrialLines(request, chosen) {
     if (!trial || trial.state === "trying")
         return ["The wallet is trying this call to see what it moves…"]
     if (trial.ok !== true)
-        return [String(trial.why || "The wallet's trial run of this call fails, so it can't be sent.")]
+        return []
     var lines = Array.isArray(trial.lines) ? trial.lines.map(function(line) { return String(line) }) : []
     return lines.length > 0 ? lines : ["The trial run moves no tokens."]
+}
+
+/// Names 0.21 round 6 (R6-1): whether the ticked account's trial of a token call failed because
+/// the names tool in use can't try calls or is older than the token report (`needs_prover`): the
+/// sheet then offers the one-time proving tool download private claims use.
+export function tokenTrialNeedsProver(request, chosen) {
+    if (!request || request.kind !== "call" || request.reaches_tokens !== true)
+        return false
+    var trial = tokenTrialFor(request, chosen)
+    return !!trial && trial.ok !== true && trial.needs_prover === true
 }
 
 /// Whether the Add box's failure says the name isn't this wallet's (not registered, or held by

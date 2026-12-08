@@ -705,6 +705,11 @@ fn token_label(name: Option<&str>, definition: &str) -> String {
     }
 }
 
+/// Why a token sheet can't show what a call moves while the names tool in use can't try calls
+/// (a bare build) or tries them without the token report (older than 0.21): the sheet offers the
+/// one-time download of the proving tool then (`needs_prover`).
+pub const TOKEN_TRIAL_NEEDS_PROVER: &str = "Names needs its updated proving tool (about 100 MB, one time) to show what this call moves.";
+
 /// What a call that reaches token accounts moves, for its approval sheet (Names 0.21), from the
 /// wallet's trial run of it with `signer` (`names module estimate`, its `tokens` part:
 /// `{"token_program", "changes": [{"account", "definition", "name", "before", "after", "new"?,
@@ -727,13 +732,15 @@ pub fn token_trial(request: &Value, signer: &str, trial: Option<&Value>, error: 
     if let Some(reason) = trial["revert"].as_str() {
         return not_ok("failed", format!("The wallet's trial run of this call fails, so it can't be sent: {}", clean_text(reason, 200)));
     }
-    if trial["simulated"] != true {
-        return not_ok("failed", "This names tool can't try calls on this computer, so the wallet can't show what this call moves in tokens; it can't be approved.".to_owned());
+    // A bare names tool can't try calls (`simulated: false`), and one older than 0.21 tries them
+    // without the token report: either way the person is offered the one-time download of the
+    // proving tool (`needs_prover`, the button private claims use). Round 6, R6-1.
+    if trial["simulated"] != true || !trial["tokens"].is_object() {
+        let mut shown = not_ok("failed", TOKEN_TRIAL_NEEDS_PROVER.to_owned());
+        shown["needs_prover"] = json!(true);
+        return shown;
     }
     let tokens = &trial["tokens"];
-    if !tokens.is_object() {
-        return not_ok("failed", "The names tool is too old to show what this call moves in tokens. Update Names Wallet (0.21.0 or later), then look again.".to_owned());
-    }
     if let Some(why) = tokens["error"].as_str() {
         return not_ok("failed", format!("The wallet couldn't work out what this call moves in tokens: {}", clean_text(why, 200)));
     }
@@ -1863,8 +1870,16 @@ mod tests {
         assert_eq!(state, "failed");
         assert!(why.contains("fails, so it can't be sent") && why.contains("recipient has no token holding"), "{why}");
         assert!(failed(None, Some("the names CLI took too long")).1.contains("couldn't try this call"));
-        assert!(failed(Some(&json!({ "about": "5", "at_most": "9", "simulated": false })), None).1.contains("can't try calls on this computer"));
-        assert!(failed(Some(&json!({ "about": "5", "at_most": "9", "simulated": true })), None).1.contains("too old"));
+        // A bare tool (no trial) and one older than 0.21 (no token report) both offer the
+        // proving tool's download (round 6, R6-1); no other failure does.
+        for old_tool in [json!({ "about": "5", "at_most": "9", "simulated": false }), json!({ "about": "5", "at_most": "9", "simulated": true })] {
+            assert_eq!(failed(Some(&old_tool), None).1, TOKEN_TRIAL_NEEDS_PROVER);
+            let shown = token_trial(&made, &signer, Some(&old_tool), None);
+            assert_eq!((shown["state"].as_str(), shown["needs_prover"].as_bool()), (Some("failed"), Some(true)), "{shown}");
+        }
+        assert!(!TOKEN_TRIAL_NEEDS_PROVER.contains("look again"));
+        assert_ne!(token_trial(&made, &signer, None, Some("the names CLI took too long"))["needs_prover"], true);
+        assert_ne!(token_trial(&made, &signer, Some(&json!({ "simulated": true, "revert": "no" })), None)["needs_prover"], true);
         assert!(failed(Some(&json!({ "simulated": true, "tokens": { "error": "replay failed" } })), None).1.contains("replay failed"));
         assert!(failed(Some(&json!({ "simulated": true, "tokens": { "token_program": TWO, "changes": [] } })), None).1.contains("another token program"));
         assert!(failed(Some(&trial(json!([]), json!([]), json!([own.clone()]))), None).1.contains("can't read"));

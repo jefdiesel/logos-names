@@ -3625,8 +3625,26 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     [false, ["The wallet is trying this call to see what it moves…"]]);
   check("token call: no trial yet: dim", L.canApprove({ request: call(undefined), chosen: [me], risky: false }), false);
   const failed = call({ state: "failed", ok: false, signer: me, lines: [], why: "The wallet's trial run of this call fails, so it can't be sent: refused: recipient has no token holding; initialize it first" });
-  check("token call: a failed trial: dim, its reason shown", [L.canApprove({ request: failed, chosen: [me], risky: false }), L.approveWhy({ request: failed, chosen: [me], risky: false }), L.tokenTrialLines(failed)],
-    [false, failed.token_trial.why, L.tokenTrialLines(failed, [me])]);
+  // Round 6 (R6-4): the reason is shown once, as the red line (tokenTrialProblem), not again as a bullet.
+  check("token call: a failed trial: dim, its reason shown once", [L.canApprove({ request: failed, chosen: [me], risky: false }), L.approveWhy({ request: failed, chosen: [me], risky: false }), L.tokenTrialProblem(failed, [me]), L.tokenTrialLines(failed, [me]), L.tokenTrialLines(failed)],
+    [false, failed.token_trial.why, failed.token_trial.why, [], []]);
+  check("token call: each account's failed trial has no bullet lines", L.tokenTrialLines(two, [me]), []);
+  // Round 6 (R6-1): an old or bare names tool offers the proving tool download on the token sheet.
+  const oldTool = call({ state: "failed", ok: false, signer: me, lines: [], why: "Names needs its updated proving tool (about 100 MB, one time) to show what this call moves.", needs_prover: true });
+  check("token call: an old names tool: dim, the download offered, the reason once", [
+    L.canApprove({ request: oldTool, chosen: [me], risky: false }),
+    L.tokenTrialNeedsProver(oldTool, [me]),
+    L.tokenTrialProblem(oldTool, [me]),
+    L.tokenTrialLines(oldTool, [me]),
+  ], [false, true, oldTool.token_trial.why, []]);
+  check("token call: no download offered for other failures, a ready trial, or a plain call", [
+    L.tokenTrialNeedsProver(failed, [me]),
+    L.tokenTrialNeedsProver(trying, [me]),
+    L.tokenTrialNeedsProver(ready, [me]),
+    L.tokenTrialNeedsProver(call({ state: "ready", ok: true, signer: me, lines, needs_prover: true }), [me]),
+    L.tokenTrialNeedsProver({ id: "p1", kind: "call", warnings: [], choices: [] }, [me]),
+    L.tokenTrialNeedsProver(null, [me]),
+  ], [false, false, false, false, false, false]);
   check("token call: a ready trial that moves nothing says so", L.tokenTrialLines(call({ state: "ready", ok: true, signer: me, lines: [] }), [me]), ["The trial run moves no tokens."]);
   const plain = { id: "p1", kind: "call", warnings: [], choices: [] };
   check("a call reaching no token accounts is unchanged", [L.tokenTrialProblem(plain, [me]), L.tokenTrialLines(plain), L.canApprove({ request: plain, chosen: [me], risky: false })], ["", [], true]);
@@ -3637,7 +3655,10 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes("Logic.tokenTrialLines(sheetBody.request, root.appChosen)"),
     qml.includes("Logic.tokenTrialProblem(sheetBody.request, root.appChosen)"),
     qml.includes("What it moves (the wallet's trial run)"),
-  ], [true, true, true]);
+    qml.includes("Logic.tokenTrialNeedsProver(sheetBody.request, root.appChosen)"),
+    /id: tokenProverBox[\s\S]{0,1600}onPressed: root\.installFullTool\(\)/.test(qml),
+    qml.includes("then look again"),
+  ], [true, true, true, true, true, false]);
 }
 
 // 0.21 round 5: the Wallet page fits a 390-wide window (R5-2) and the version footer isn't drawn

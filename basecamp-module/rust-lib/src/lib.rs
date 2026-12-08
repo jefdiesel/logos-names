@@ -12235,10 +12235,15 @@ impl Names {
             .map(str::to_owned)
     }
 
-    /// Where the trial run of call `request` signed by `signer` is kept (`served`).
+    /// Where the trial run of call `request` signed by `signer` is kept (`served`). The names tool
+    /// (its path and modification time) is part of it: once the updated proving tool is in place,
+    /// the sheet tries again with it at once instead of showing the old tool's answer for up to
+    /// 30 s (round 6, R6-1).
     fn trial_key(&self, request: &Value, signer: &str, setup: &cli::Setup) -> String {
         let req_id = request["id"].as_str().unwrap_or_default();
-        self.served_key("call_estimate", &format!("{req_id}|{signer}|{}|{}", setup.wallet.display(), setup.sequencer))
+        // The tool's file as it is now: a new download is put at the same path.
+        let tool_stamp = std::fs::metadata(&setup.program).and_then(|meta| meta.modified()).ok();
+        self.served_key("call_estimate", &format!("{req_id}|{signer}|{}|{}|{}|{tool_stamp:?}", setup.wallet.display(), setup.sequencer, setup.program.display()))
     }
 
     /// The trial run of a pending `CALL` request, in the background (`names module estimate`):

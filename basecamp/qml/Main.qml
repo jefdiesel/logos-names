@@ -11202,6 +11202,36 @@ Item {
                 kind: "problem"
                 text: tokenWhy
             }
+            // Round 6 (R6-1): the names tool in use can't try calls, or is older than the token
+            // report: the same one-time proving tool download private claims offer. Once it is in
+            // place the wallet tries the call again by itself.
+            ColumnLayout {
+                id: tokenProverBox
+                readonly property bool proverBusy: root.installJob !== null
+                visible: sheetBody.kind === "call" && Logic.tokenTrialNeedsProver(sheetBody.request, root.appChosen)
+                Layout.fillWidth: true
+                spacing: 8
+                StatusLine {
+                    visible: tokenProverBox.proverBusy
+                    kind: "working"
+                    text: root.installJob && root.installJob.line ? root.installJob.line : "Downloading the proving tool…"
+                }
+                StatusLine {
+                    visible: root.installProblem !== ""
+                    kind: "problem"
+                    text: root.installProblem
+                }
+                RowLayout {
+                    spacing: 10
+                    Action {
+                        visible: Logic.FULL_TOOL_DOWNLOAD
+                        label: tokenProverBox.proverBusy ? "Downloading…" : "Download proving tool (about 100 MB)"
+                        strong: true
+                        enabledNow: !tokenProverBox.proverBusy && !root.appBusy
+                        onPressed: root.installFullTool()
+                    }
+                }
+            }
             Hint {
                 visible: sheetBody.kind === "call" && sheetBody.request.app_summary !== ""
                 textFormat: Text.PlainText
