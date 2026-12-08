@@ -269,8 +269,61 @@ Times are in milliseconds. A decided request stays readable for a day.
     program's account is refused, as is this entry with `seed` or `balance`.
     `get_config` lists the feature `call_reads_clock` in a module that takes
     it.
+  - `{"account": "signer" | "<id>", "program": "<token program>", "seed"?: "<64 hex>"}`
+    (Names 0.21): an account of the **network's canonical token program**, the
+    one in Names' network profile (`programs.token`; on the LEZ v0.4.1 testnet
+    `DtFUN7joKQBivAnKkRhDzrsr54UggtV9bDyhngCS8BzD`). Check `get_config().features` for `"call_reaches_tokens"` first. One shape, three forms:
+    - `{"account": "signer", "program": <token program>}`: the chosen account's
+      own token holding. It signs, so your program may move what that holding
+      has, up to all of it; the prompt says so, and shows what the trial run
+      moves (below).
+    - `{"account": "<id>", "program": <token program>, "seed": "<64 hex>"}` (or
+      the seed alone): one of **your** program's own accounts, its token
+      holding (made if it is new). The seed must derive that account from your
+      program.
+    - `{"account": "<id>", "program": <token program>}`: any other public
+      account's token state, never signed: a token's definition, or a holding
+      your program pays into or reads.
+
+    `balance` is refused on a token entry (write a separate
+    `{"account", "balance": true}` entry for an account's LEZ), as is the chosen
+    account written by its own ID (use `signer`), a seed that isn't your
+    program's, and every other program. Token entries are taken only while the
+    wallet is on the profile's own chain, in its home zone; elsewhere they are
+    refused with the clock's words, as before 0.21.
 - `summary`: what your app says the call does, at most 280 characters. The
   prompt shows it as your own words, unchecked.
+
+**What a token call moves (Names 0.21).** A call that reaches token accounts is
+tried before the prompt can be approved: the module runs it with the account
+the prompt offers first (`names module estimate`, which replays the call and
+reports every token holding it changes). The prompt then says what moves, one
+line per change, in base units:
+
+- `Your VESTTEST: 32,581,543 → 31,581,543` (the chosen account's holding);
+- `Vest's own account 9gWA…X93E receives 1,000,000 VESTTEST (a new holding).`;
+- `Set up a VESTTEST holding on Public/Abcd…wxyz.`;
+- `VESTTEST is token A8gixP…bVzm of the network's token program.` (a token's
+  name is its maker's text, so its ID is said once too).
+
+The call is tried with each public account the prompt offers (the ones the app
+was given first, at most four), and the prompt shows the trial of the account
+ticked. Approve stays dim until that trial has run, while it fails (its reason is shown,
+for example `recipient has no token holding; initialize it first`), when it
+changes token state the wallet can't read, and for an account that wasn't
+tried. The module checks the same when the call is
+approved, and the names CLI runs the call once more just before it signs: it
+sends nothing if the chosen account's holding would lose more than the prompt
+showed.
+
+**Setting up a holding.** An account receives a token of the canonical program
+only into a holding of that token, and holds one token at a time. To set up the
+chosen account's empty holding, call the token program itself:
+`propose_call(<token program>, '["<definition>"]', "01" + <definition as 64 hex>, summary)`,
+that is `InitializeHolding { definition }` (`token_core::Message` variant 1)
+with the definition as the only account. It is the one call whose root may be
+the token program; anything else sent to it is refused, since as the root it
+could move what the account holds.
 
 The prompt does not rely on your summary. It says what the call can do,
 worked out from what it reaches:
@@ -309,7 +362,10 @@ rather than reporting it as failed. The call can only reach your
 program, and the network clock when you listed it: the CLI loads your
 program's bytecode, and the clock's when the call reads it (both from the
 chain). A call that reads the clock needs the names CLI 0.18 or later; the
-module refuses to hand it to an older one, with nothing sent.
+module refuses to hand it to an older one, with nothing sent. A call that
+reaches token accounts needs the names tool Names Wallet 0.21 bundles (its
+`module estimate` reports the token changes); with an older tool the prompt
+can't be approved.
 
 ### Token transfers
 

@@ -2609,10 +2609,10 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes('selectedFile: currentFolder + "/names-wallet-recovery-phrase.txt"'),
   ], [true, true, true, true, false]);
 
-  // Version 0.20.4 in Main.qml and metadata.json.
-  check("Main.qml version 0.20.4", [
-    qml.includes('readonly property string neededModule: "0.20.4"'),
-    qml.includes('readonly property string appVersion: "0.20.4"'),
+  // Version 0.21.0 in Main.qml and metadata.json.
+  check("Main.qml version 0.21.0", [
+    qml.includes('readonly property string neededModule: "0.21.0"'),
+    qml.includes('readonly property string appVersion: "0.21.0"'),
   ], [true, true]);
 }
 
@@ -2654,7 +2654,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   const logicSrc = readFileSync(new URL("./qml/logic.mjs", import.meta.url), "utf8");
   const meta = JSON.parse(readFileSync(new URL("./metadata.json", import.meta.url), "utf8"));
-  check("metadata.json version 0.20.4", [meta.version, meta.dependencies[0].version], ["0.20.4", ">=0.20.4"]);
+  check("metadata.json version 0.21.0", [meta.version, meta.dependencies[0].version], ["0.21.0", ">=0.21.0"]);
   check("Main.qml stops calling it payment address (lezpay:...)", [
     qml.includes("payment address (lezpay:"),
     qml.includes("Your payment address"),
@@ -2750,8 +2750,8 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes("Logic.chunkProgressLine("),
     qml.includes("Logic.chunkSheetPiecesNote("),
     qml.includes("chunkProgressTimer"),
-    qml.includes('readonly property string neededModule: "0.20.4"'),
-    qml.includes('readonly property string appVersion: "0.20.4"'),
+    qml.includes('readonly property string neededModule: "0.21.0"'),
+    qml.includes('readonly property string appVersion: "0.21.0"'),
     !qml.includes("!value.cli && cliPath === \"\" && !toolAutoTried"),
   ], [true, true, true, true, true, true, true, true, true, true, true]);
 }
@@ -2851,7 +2851,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     modMeta.version,
     Array.isArray(modMeta.dependencies) && modMeta.dependencies.length === 0,
     (appMeta.dependencies || []).some(d => d.name === "delivery_module"),
-  ], ["0.20.4", true, true]);
+  ], ["0.21.0", true, true]);
 
   check("Main.qml removes chat_module completely", [
     qml.includes("chat_module"),
@@ -3564,15 +3564,76 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     settingsAccounts.includes("A new private account, usable by apps for private calls (wallet sends and names stay public on LEZ 0.4.1)."),
     qml.includes("readonly property bool narrowWindow: root.width > 0 && root.width < 560"),
     qml.includes("id: narrowNav"),
-    qml.includes("readonly property int sidePad: parent.width < 520 ? 16 : 56"),
+    // 0.21 (R5-2): the wallet page's padding and width follow the Flickable, not its content item.
+    qml.includes("readonly property int sidePad: walletFlick.width < 520 ? 16 : 56"),
   ], [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true]);
 
-  check("0.20.4: version bumped consistently across app, module, and Rust lib", [
+  check("0.21.0: version bumped consistently across app, module, and Rust lib", [
     appMeta.version,
     appMeta.dependencies[0].version,
     modMeta.version,
-    libRs.includes('const MODULE_VERSION: &str = "0.20.4";'),
-  ], ["0.20.4", ">=0.20.4", "0.20.4", true]);
+    libRs.includes('const MODULE_VERSION: &str = "0.21.0";'),
+  ], ["0.21.0", ">=0.21.0", "0.21.0", true]);
+}
+
+// Names 0.21 (call_reaches_tokens): a public call that reaches token accounts shows what its trial
+// run moves, and Approve waits for that run, with the account it ran with.
+{
+  const L = await import("./qml/logic.mjs");
+  const me = "Public/CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk";
+  const other = "Public/7wx3U7qMRWopjKXH67t9WpuNiNyB12pXUhB6CNA1LznR";
+  const lines = ["Your VESTTEST: 32,581,543 → 31,581,543", "Vest's own account 9gWAxx…X93E receives 1,000,000 VESTTEST (a new holding)."];
+  const call = (trial) => ({ id: "t1", kind: "call", reaches_tokens: true, token_trial: trial, warnings: [], choices: [{ account: me, account_kind: "public", granted: true }] });
+  const ready = call({ state: "ready", ok: true, signer: me, lines, why: null });
+  check("token call: ready, the tried account ticked: Approve works", [L.tokenTrialProblem(ready, [me]), L.canApprove({ request: ready, chosen: [me], risky: false })], ["", true]);
+  check("token call: the sheet shows every trial line", L.tokenTrialLines(ready, [me]), lines);
+  check("token call: an account not tried ticked: dim, and says so", [L.canApprove({ request: ready, chosen: [other], risky: false }), L.approveWhy({ request: ready, chosen: [other], risky: false })],
+    [false, "The wallet hasn't tried this call with " + other + ". Choose an account it tried, or reject it."]);
+  // Two accounts given to the app: the trial with the first fails (it isn't the schedule's), the
+  // one with the second is ready; ticking the second approves with its lines.
+  const two = { ...ready, token_trial: { state: "failed", ok: false, signer: me, lines: [], why: "The wallet's trial run of this call fails, so it can't be sent: not the beneficiary" },
+    token_trials: { [me]: { state: "failed", ok: false, signer: me, lines: [], why: "The wallet's trial run of this call fails, so it can't be sent: not the beneficiary" }, [other]: { state: "ready", ok: true, signer: other, lines: ["Your VESTTEST: 5 → 105"] } } };
+  check("token call: each account's own trial decides", [
+    L.canApprove({ request: two, chosen: [me], risky: false }),
+    L.canApprove({ request: two, chosen: [other], risky: false }),
+    L.tokenTrialLines(two, [other]),
+    L.tokenTrialFor(two, [other]).signer,
+  ], [false, true, ["Your VESTTEST: 5 → 105"], other]);
+  const trying = call({ state: "trying", ok: false, signer: me, lines: [], why: "The wallet is trying this call to see what it moves…" });
+  check("token call: while the trial runs: dim", [L.canApprove({ request: trying, chosen: [me], risky: false }), L.tokenTrialLines(trying, [me])],
+    [false, ["The wallet is trying this call to see what it moves…"]]);
+  check("token call: no trial yet: dim", L.canApprove({ request: call(undefined), chosen: [me], risky: false }), false);
+  const failed = call({ state: "failed", ok: false, signer: me, lines: [], why: "The wallet's trial run of this call fails, so it can't be sent: refused: recipient has no token holding; initialize it first" });
+  check("token call: a failed trial: dim, its reason shown", [L.canApprove({ request: failed, chosen: [me], risky: false }), L.approveWhy({ request: failed, chosen: [me], risky: false }), L.tokenTrialLines(failed)],
+    [false, failed.token_trial.why, L.tokenTrialLines(failed, [me])]);
+  check("token call: a ready trial that moves nothing says so", L.tokenTrialLines(call({ state: "ready", ok: true, signer: me, lines: [] }), [me]), ["The trial run moves no tokens."]);
+  const plain = { id: "p1", kind: "call", warnings: [], choices: [] };
+  check("a call reaching no token accounts is unchanged", [L.tokenTrialProblem(plain, [me]), L.tokenTrialLines(plain), L.canApprove({ request: plain, chosen: [me], risky: false })], ["", [], true]);
+  // A claim's trial grows every refresh: the ticks (and the warnings box) don't reset for it.
+  check("token call: new trial lines don't untick (tick key)", L.requestTickKey(ready) === L.requestTickKey(call({ state: "ready", ok: true, signer: me, lines: ["Your VESTTEST: 1 → 0"] })), true);
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  check("Main.qml shows the trial lines and why Approve waits", [
+    qml.includes("Logic.tokenTrialLines(sheetBody.request, root.appChosen)"),
+    qml.includes("Logic.tokenTrialProblem(sheetBody.request, root.appChosen)"),
+    qml.includes("What it moves (the wallet's trial run)"),
+  ], [true, true, true]);
+}
+
+// 0.21 round 5: the Wallet page fits a 390-wide window (R5-2) and the version footer isn't drawn
+// over content on a narrow one (R5-3).
+{
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  const homeCard = qml.slice(qml.indexOf("id: homeAddressCard"), qml.indexOf('RunsOn { net: root.walletNet === "0.4"'));
+  const footer = qml.slice(qml.indexOf("// The app's version, bottom right"), qml.indexOf("// The app's version, bottom right") + 600);
+  check("R5-2/R5-3: wallet column bound to the Flickable, ids wrap, Copy on its own row when narrow, footer hidden", [
+    qml.includes("id: walletFlick"),
+    qml.includes("width: Math.max(0, Math.min(walletFlick.width - sidePad * 2, 860))"),
+    homeCard.includes("columns: root.narrowWindow ? 1 : 2"),
+    (homeCard.match(/wrapMode: TextEdit.WrapAnywhere/g) || []).length,
+    !homeCard.includes("Layout.maximumWidth: Math.max(0, parent.width - homeDetailsLink.implicitWidth - 12)"),
+    qml.includes('Layout.preferredWidth: 0; wrapMode: Text.WordWrap; color: root.ink; text: "No name yet.'),
+    footer.includes("visible: !root.narrowWindow && root.width >= 760"),
+  ], [true, true, true, 2, true, true, true]);
 }
 
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");

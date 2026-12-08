@@ -263,7 +263,60 @@ export function canApprove(s) {
     // A public call whose chosen account can't cover what it moves plus the fee held while it runs.
     if (request.kind === "call" && st.feeShort && st.feeShort.short === true)
         return false
+    // A call that reaches token accounts (Names 0.21): only once its trial run, with the ticked
+    // account, shows what it moves.
+    if (tokenTrialProblem(request, st.chosen) !== "")
+        return false
     return true
+}
+
+/// Names 0.21: the trial run of a token call with the ticked account (`request.token_trials`,
+/// by account), else the one with the account offered first (`request.token_trial`) when that is
+/// the one ticked, else null.
+export function tokenTrialFor(request, chosen) {
+    if (!request || typeof request !== "object")
+        return null
+    var picked = Array.isArray(chosen) && chosen.length > 0 ? String(chosen[0] || "") : ""
+    var trials = request.token_trials && typeof request.token_trials === "object" ? request.token_trials : null
+    if (picked !== "" && trials && trials[picked] && typeof trials[picked] === "object")
+        return trials[picked]
+    var first = request.token_trial && typeof request.token_trial === "object" ? request.token_trial : null
+    if (first && (picked === "" || String(first.signer || "") === picked))
+        return first
+    return null
+}
+
+/// Names 0.21: why a public call that reaches token accounts can't be approved yet with the ticked
+/// account ("" when it can, or when it reaches none). Its sheet shows what the wallet's trial run
+/// with that account moves (`{state, ok, signer, lines, why}`); Approve waits until it ran and
+/// didn't fail.
+export function tokenTrialProblem(request, chosen) {
+    if (!request || request.kind !== "call" || request.reaches_tokens !== true)
+        return ""
+    var trial = tokenTrialFor(request, chosen)
+    var picked = Array.isArray(chosen) && chosen.length > 0 ? String(chosen[0] || "") : ""
+    if (!trial && picked !== "")
+        return "The wallet hasn't tried this call with " + picked + ". Choose an account it tried, or reject it."
+    if (!trial || trial.state === "trying")
+        return "Waiting for the wallet's trial run of this call (it shows what moves)."
+    if (trial.ok !== true)
+        return String(trial.why || "The wallet's trial run doesn't show what this call moves, so it can't be approved.")
+    return ""
+}
+
+/// Names 0.21: what a public call that reaches token accounts moves with the ticked account, for
+/// its sheet: the trial run's lines when it is ready, else one line saying where it stands. Never
+/// fewer lines than the trial shows.
+export function tokenTrialLines(request, chosen) {
+    if (!request || request.kind !== "call" || request.reaches_tokens !== true)
+        return []
+    var trial = tokenTrialFor(request, chosen)
+    if (!trial || trial.state === "trying")
+        return ["The wallet is trying this call to see what it moves…"]
+    if (trial.ok !== true)
+        return [String(trial.why || "The wallet's trial run of this call fails, so it can't be sent.")]
+    var lines = Array.isArray(trial.lines) ? trial.lines.map(function(line) { return String(line) }) : []
+    return lines.length > 0 ? lines : ["The trial run moves no tokens."]
 }
 
 /// Whether the Add box's failure says the name isn't this wallet's (not registered, or held by
@@ -3623,6 +3676,9 @@ export function approveWhy(s) {
             : "Waiting for the wallet's simulation."
     if ((request.kind === "private_call" || request.kind === "relayed_call") && (!request.sheet || request.sheet.refused))
         return request.sheet ? "The wallet refuses this call (see why above)." : "Waiting for the wallet to build it."
+    var tokenWhy = tokenTrialProblem(request, st.chosen)
+    if (tokenWhy !== "")
+        return tokenWhy
     return ""
 }
 

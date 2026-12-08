@@ -31,6 +31,10 @@ pub struct Profile {
     /// any of them, writes go to the first. `programs.lez_chunk` is a list; one string (a
     /// profile saved before format v2) reads as a list of one.
     pub lez_chunk: Vec<String>,
+    /// The network's canonical token program (`programs.token`), "" when the profile names none.
+    /// The one program besides the clock whose accounts a program call may reach
+    /// (`call_reaches_tokens`, Names 0.21).
+    pub token: String,
 }
 
 impl Profile {
@@ -50,6 +54,7 @@ impl Profile {
             lez_version: text_of(&json["lez_version"]),
             nft: text_of(&json["programs"]["nft"]),
             lez_chunk: id_list(&json["programs"]["lez_chunk"]),
+            token: text_of(&json["programs"]["token"]),
             retired_registries: json["programs"]["retired_registries"].as_array().into_iter().flatten().map(text_of).filter(|id| !id.is_empty()).collect(),
         })
     }
@@ -129,6 +134,11 @@ pub fn lez_chunk_programs() -> &'static [String] {
     &profile().lez_chunk
 }
 
+/// The network's canonical token program ("" when the profile names none).
+pub fn token() -> &'static str {
+    &profile().token
+}
+
 /// Registries a saved configuration may still name whose names use an older derivation
 /// and can't be read by this version. They are ignored, and refused as destinations.
 pub fn retired() -> impl Iterator<Item = &'static str> {
@@ -162,5 +172,14 @@ mod tests {
         let list = Profile::parse(r#"{"name":"x","rpc":"http://127.0.0.1:1","programs":{"lez_chunk":["A","","B","A"]}}"#).unwrap();
         assert_eq!(list.lez_chunk, ["A", "B"]);
         assert!(Profile::parse(r#"{"name":"x","rpc":"http://127.0.0.1:1","programs":{"lez_chunk":[]}}"#).unwrap().lez_chunk.is_empty());
+    }
+
+    /// Names 0.21: the testnet profile names the network's canonical token program; a profile
+    /// without one names none.
+    #[test]
+    fn the_profile_names_the_network_s_token_program() {
+        assert_eq!(built_in().token, "DtFUN7joKQBivAnKkRhDzrsr54UggtV9bDyhngCS8BzD");
+        assert_eq!(Profile::parse(r#"{"name":"x","rpc":"http://127.0.0.1:1"}"#).unwrap().token, "");
+        assert_eq!(Profile::parse(r#"{"name":"x","rpc":"http://127.0.0.1:1","programs":{"token":" A "}}"#).unwrap().token, "A");
     }
 }

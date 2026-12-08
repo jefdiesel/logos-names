@@ -2243,7 +2243,7 @@ const WALLET_SDK_VERSION: &str = "1.1";
 /// `get_config` reports it so the Names app can refuse a module from another
 /// release (the app's own metadata asks for at least this at install, but an
 /// older module can still be the one loaded).
-const MODULE_VERSION: &str = "0.20.4";
+const MODULE_VERSION: &str = "0.21.0";
 
 /// How far this computer's clock may run ahead of the chain's before a registration's commitment
 /// is dropped as expired by it (`Commitment::expired_by_local_clock`).
@@ -2256,6 +2256,11 @@ const LOCAL_CLOCK_SLACK_MS: u64 = 24 * 60 * 60 * 1000;
 /// vault releases by proof (`provider_public::burn_check`, privacy `bridge_public_burn`).
 /// `call_reads_clock` (0.18): `propose_call` takes the network clock as a read-only account,
 /// `{"account": <clock account>, "program": <clock program>}`.
+/// `call_reaches_tokens` (0.21): `propose_call` takes accounts of the network's canonical token
+/// program (`programs.token` in the network profile; on its own chain, home zone):
+/// `{"account": "signer" | <id>, "program": <token program>, "seed"?}`, and the token program as
+/// the root only for `InitializeHolding` (a holding set-up); the sheet shows what moves from the
+/// trial run, and Approve waits for it (docs/wallet/PROVIDER-SDK.md, "Program calls").
 /// `address_repair`: `repair_name` exists, every profile the module seals carries the holder's
 /// account and the chat address noted as `app_note` `chat`, and `mine` says which names need it.
 /// `app_name_reads`: other apps' `resolve`/`reverse` run on their own thread, per app.
@@ -2271,7 +2276,7 @@ const LOCAL_CLOCK_SLACK_MS: u64 = 24 * 60 * 60 * 1000;
 /// and one-time proving tool download (`check: "needs_prover"`).
 /// `sent_state`: `propose_call` keeps a submitted transaction whose block confirmation took longer
 /// than the CLI wait in open state `"sent"` with its `tx` hash, polling the chain until `"done"` or `"failed"`.
-const MODULE_FEATURES: [&str; 24] = ["reveal_name", "request_access_with", "file_sha256", "grant_add_account", "app_note", "app_settings", "bundled_tool", "registry_v8", "test_lez_faucet", "bridge_token_send", "burn_opening", "account_import", "network_custom", "call_reads_clock", "address_repair", "app_name_reads", "show_name", "store_file", "store_folder", "point_name", "names_messages", "pending_dismiss", "private_call_signer", "sent_state"];
+const MODULE_FEATURES: [&str; 25] = ["reveal_name", "request_access_with", "file_sha256", "grant_add_account", "app_note", "app_settings", "bundled_tool", "registry_v8", "test_lez_faucet", "bridge_token_send", "burn_opening", "account_import", "network_custom", "call_reads_clock", "call_reaches_tokens", "address_repair", "app_name_reads", "show_name", "store_file", "store_folder", "point_name", "names_messages", "pending_dismiss", "private_call_signer", "sent_state"];
 
 /// What a call that says it is a burn answers when it isn't one to a bridge a burn may go to.
 const NOT_A_BURN_BRIDGE: &str = "the wallet signs a burn only to a bridge whose vault releases by proof (bridge v4 or v5), and this call isn't one to its token program";
@@ -9714,12 +9719,19 @@ impl NamesModule for Names {
             if self.store().granted(&app).is_empty() {
                 return Err(NOT_CONNECTED.to_owned());
             }
+            // The network's token program, whose accounts a call may reach on the profile's own
+            // chain (Names 0.21, `call_reaches_tokens`).
+            let token = self.call_token_program();
             // Checked before the registry is asked, so a bad call costs nothing.
-            provider::call_request(&app, &program_id, &accounts_json, &instruction_hex, &summary, None, None, now)?;
+            let checked = provider::call_request_with(&app, &program_id, &accounts_json, &instruction_hex, &summary, None, None, token.as_ref(), now)?;
             let program = registry::parse_account(program_id.trim().strip_prefix("Public/").unwrap_or(program_id.trim()))?;
-            self.call_root_allowed(&program)?;
+            // A token program is never a call's root (it could move what the account holds),
+            // except the canonical one for a holding set-up, which `call_request_with` checked.
+            if !(checked["token_setup"].is_string() && token == Some(program)) {
+                self.call_root_allowed(&program)?;
+            }
             let label = program_registry::label(&registry::account_text(&program));
-            let mut request = provider::call_request(&app, &program_id, &accounts_json, &instruction_hex, &summary, label.as_ref(), self.program.as_ref(), now)?;
+            let mut request = provider::call_request_with(&app, &program_id, &accounts_json, &instruction_hex, &summary, label.as_ref(), self.program.as_ref(), token.as_ref(), now)?;
             if self.is_listed_nft_program(&program) {
                 if let Some(warnings) = request["warnings"].as_array_mut() {
                     warnings.insert(0, json!(NFT_ROOT_WARNING));
@@ -10079,6 +10091,14 @@ impl NamesModule for Names {
             if view["kind"] == provider::CALL {
                 if let Some(fee) = self.public_call_fee_estimate(view) {
                     view["fee"] = fee;
+                }
+                // What a call that reaches token accounts moves, from the same trial run: Approve
+                // waits for it (Names 0.21).
+                if view["reaches_tokens"] == true {
+                    let trial = self.token_trial_view(view);
+                    view["token_trial"] = trial;
+                    let trials = self.token_trials_view(view);
+                    view["token_trials"] = trials;
                 }
             }
             if view["kind"] == provider_public::PROGRAMS {
@@ -11520,6 +11540,21 @@ struct CallFailure {
     fault: Fault,
 }
 
+/// Accounts one token call is tried with at once for its sheet (`token_trials_view`).
+const MAX_TOKEN_TRIALS: usize = 4;
+
+/// The network's canonical token program a program call may reach (Names 0.21), from where the
+/// wallet is: on LEZ 0.4, in the home zone, through the profile's own sequencer; else none.
+fn token_program_where(net: Net, home: bool, sequencer: &str) -> Option<AccountId> {
+    if net != Net::Lez04 || !home {
+        return None;
+    }
+    if sequencer.trim().trim_end_matches('/') != profile::sequencer().trim().trim_end_matches('/') {
+        return None;
+    }
+    provider::profile_token_program()
+}
+
 /// Where a call's failure came from. Only a fault in this wallet's own setup is told to the
 /// app that asked, in words of its own; anything about the call or the person's money is not.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -11850,9 +11885,13 @@ impl Names {
             self.asked_here(&request)?;
         }
         if kind == provider::CALL {
-            // A token program set (or a bridge read) since it was asked is refused now too.
+            // A token program set (or a bridge read) since it was asked is refused now too. The
+            // canonical one is a root only for the holding set-up it was checked as (Names 0.21).
             let program = registry::parse_account(request["program"].as_str().unwrap_or_default())?;
-            self.call_root_allowed(&program)?;
+            let setup_root = request["token_setup"].is_string() && self.call_token_program() == Some(program);
+            if !setup_root {
+                self.call_root_allowed(&program)?;
+            }
         }
         let chosen: Vec<String> = account
             .split(',')
@@ -11923,7 +11962,11 @@ impl Names {
                 None
             }
             provider::CALL => {
-                let sent = self.provider_call(&request, &chosen[0]);
+                // A call that reaches token accounts is sent only as its trial run showed it, with
+                // the account it was tried with (Names 0.21); nothing is sent otherwise, and the
+                // request stays pending.
+                let limits = if request["reaches_tokens"] == true { Some(self.token_call_checked(&request, &chosen[0])?) } else { None };
+                let sent = self.provider_call(&request, &chosen[0], limits.as_ref());
                 // The History shows each call sent for an app, and why one failed (Names only).
                 let mut line = json!({ "kind": "app_call", "chain": "lez", "app": app, "from": chosen[0], "program": request["program"] });
                 let mut confirmed_call = false;
@@ -12140,17 +12183,117 @@ impl Names {
             if reached.balance && reached.account != provider::SIGNER && account == signer {
                 return Err("this call lists the account you chose by its ID for its LEZ, which the prompt didn't say it may move; reject it, and the app can ask again with \"signer\". Nothing was sent.".to_owned());
             }
+            // The same for its token holding (Names 0.21): only `signer` is said to be movable.
+            if reached.token.is_some() && reached.account != provider::SIGNER && account == signer {
+                return Err("this call lists the account you chose by its ID for its tokens, which the prompt didn't say it may move; reject it, and the app can ask again with \"signer\". Nothing was sent.".to_owned());
+            }
             reads_clock |= reached.reads;
             mentions.push(Mention {
                 account,
                 program: reached.program(&program),
                 seed: reached.seed,
-                pda_program: None,
+                // A token holding behind a seed is the calling program's own account.
+                pda_program: if reached.token.is_some() && reached.seed.is_some() { Some(program) } else { None },
                 signs: !reached.reads && account == signer && reached.seed.is_none(),
             });
         }
+        // A holding set-up (the token program as the root) is sent only as it was checked: that
+        // one instruction, its definition the one other account, never the chosen account.
+        if let Some(definition) = request["token_setup"].as_str() {
+            let definition = registry::parse_account(definition)?;
+            if request["token_program"].as_str() != Some(registry::account_text(&program).as_str())
+                || provider::holding_setup_of(&message) != Some(definition)
+                || mentions.len() != 2
+                || mentions[1].account != definition
+                || definition == signer
+            {
+                return Err("this holding set-up isn't the one the prompt showed; nothing was sent".to_owned());
+            }
+        }
         let change = Change { message, mentions, signer, needs: 0, extra: Value::Null };
         Ok((program, change, reads_clock))
+    }
+
+    /// The account a pending call's trial run signs with: the first public account offered that
+    /// the app was given, else the first public one offered.
+    fn trial_signer(request: &Value) -> Option<String> {
+        request["choices"]
+            .as_array()
+            .and_then(|list| {
+                list.iter()
+                    .find(|c| c["account_kind"] == "public" && c["granted"] == true)
+                    .or_else(|| list.iter().find(|c| c["account_kind"] == "public"))
+                    .and_then(|c| c["account"].as_str())
+            })
+            .map(str::to_owned)
+    }
+
+    /// Where the trial run of call `request` signed by `signer` is kept (`served`).
+    fn trial_key(&self, request: &Value, signer: &str, setup: &cli::Setup) -> String {
+        let req_id = request["id"].as_str().unwrap_or_default();
+        self.served_key("call_estimate", &format!("{req_id}|{signer}|{}|{}", setup.wallet.display(), setup.sequencer))
+    }
+
+    /// The trial run of a pending `CALL` request, in the background (`names module estimate`):
+    /// the account it signs with ([`Self::trial_signer`]) and what is known of it now. The same
+    /// run gives the fee and, for a call that reaches token accounts (Names 0.21), what it moves
+    /// (`tokens`). None when it can't be tried here (another zone, no wallet, a call the wallet
+    /// won't sign).
+    fn call_trial(&self, request: &Value) -> Option<(String, served::Snap)> {
+        let signer = Self::trial_signer(request)?;
+        let snap = self.call_trial_as(request, &signer)?;
+        Some((signer, snap))
+    }
+
+    /// [`Self::call_trial`] signed by `signer`.
+    fn call_trial_as(&self, request: &Value, signer: &str) -> Option<served::Snap> {
+        let setup = self.cli_setup().ok()?;
+        if request["zone_in_use"] == false || setup.wallet_ready().is_err() {
+            return None;
+        }
+        let (program, change, _reads_clock) = Self::build_public_call_change(request, signer).ok()?;
+        let token = request["token_program"].as_str().and_then(|text| registry::parse_account(text).ok());
+        let mut est_setup = setup.clone();
+        est_setup.registry = Some(registry::account_text(&program));
+        let key = self.trial_key(request, signer, &setup);
+        Some(self.served.read(&key, std::time::Duration::from_secs(30), served::Lane::Own("call-estimate".to_owned()), move || {
+            wallet::estimate_public_call(&est_setup, &change, token.as_ref())
+        }))
+    }
+
+    /// What a pending call that reaches token accounts moves, for its sheet (Names 0.21): its
+    /// trial run read by `provider::token_trial`. A call that can't be tried here says why.
+    fn token_trial_view(&self, request: &Value) -> Value {
+        match self.call_trial(request) {
+            Some((signer, snap)) => provider::token_trial(request, &signer, snap.value.as_ref(), snap.error.as_deref()),
+            None => json!({
+                "state": "failed",
+                "ok": false,
+                "signer": Self::trial_signer(request),
+                "lines": [],
+                "why": "The wallet can't try this call here (its zone isn't the one in use, the wallet isn't ready, or it lists the account you'd sign with in a way the wallet won't sign), so it can't show what it moves in tokens.",
+                "limits": [],
+            }),
+        }
+    }
+
+    /// The trial runs of a pending call that reaches token accounts with each public account its
+    /// sheet offers (the app's own first, at most `MAX_TOKEN_TRIALS`), by account: the person may
+    /// tick another account than the first (a claim needs the beneficiary, a create the creator),
+    /// and each is approved only with its own trial (`token_call_checked`).
+    fn token_trials_view(&self, request: &Value) -> Value {
+        let choices = request["choices"].as_array().map(Vec::as_slice).unwrap_or_default();
+        let mut accounts: Vec<&str> = choices.iter().filter(|c| c["account_kind"] == "public" && c["granted"] == true).filter_map(|c| c["account"].as_str()).collect();
+        accounts.extend(choices.iter().filter(|c| c["account_kind"] == "public" && c["granted"] != true).filter_map(|c| c["account"].as_str()));
+        let mut trials = Map::new();
+        for account in accounts.into_iter().take(MAX_TOKEN_TRIALS) {
+            let trial = match self.call_trial_as(request, account) {
+                Some(snap) => provider::token_trial(request, account, snap.value.as_ref(), snap.error.as_deref()),
+                None => json!({ "state": "failed", "ok": false, "signer": account, "lines": [], "why": "The wallet can't try this call with this account, so it can't show what it moves in tokens.", "limits": [] }),
+            };
+            trials.insert(account.to_owned(), trial);
+        }
+        Value::Object(trials)
     }
 
     /// Non-blocking public-call fee estimate for a pending `CALL` request: runs a dry-run
@@ -12161,39 +12304,13 @@ impl Names {
     fn public_call_fee_estimate(&self, request: &Value) -> Option<Value> {
         let instruction_len = request["instruction_len"].as_u64().unwrap_or(0);
         let setup = self.cli_setup().ok()?;
-        if request["zone_in_use"] != false && setup.wallet_ready().is_ok() {
-            let signer = request["choices"]
-                .as_array()
-                .and_then(|list| {
-                    list.iter()
-                        .find(|c| c["account_kind"] == "public" && c["granted"] == true)
-                        .or_else(|| list.iter().find(|c| c["account_kind"] == "public"))
-                        .and_then(|c| c["account"].as_str())
-                })
-                .map(str::to_owned);
-            if let Some(signer) = signer {
-                if let Ok((program, change, _reads_clock)) = Self::build_public_call_change(request, &signer) {
-                    let mut est_setup = setup.clone();
-                    est_setup.registry = Some(registry::account_text(&program));
-                    let req_id = request["id"].as_str().unwrap_or_default();
-                    let key = self.served_key(
-                        "call_estimate",
-                        &format!("{req_id}|{signer}|{}|{}", setup.wallet.display(), setup.sequencer),
-                    );
-                    let snap = self.served.read(
-                        &key,
-                        std::time::Duration::from_secs(30),
-                        served::Lane::Own("call-estimate".to_owned()),
-                        move || wallet::estimate_public_call(&est_setup, &change),
-                    );
-                    if let Some(val) = snap.value {
-                        if val["about"].is_string() && val["at_most"].is_string() {
-                            return Some(val);
-                        }
-                    } else if snap.updating {
-                        return Some(json!({ "estimating": true }));
-                    }
+        if let Some((_signer, snap)) = self.call_trial(request) {
+            if let Some(val) = snap.value {
+                if val["about"].is_string() && val["at_most"].is_string() {
+                    return Some(val);
                 }
+            } else if snap.updating {
+                return Some(json!({ "estimating": true }));
             }
         }
         let key = self.served_key("cli_fee", &format!("{}|{}", setup.wallet.display(), setup.sequencer));
@@ -12209,7 +12326,11 @@ impl Names {
     /// accounts the request reaches. Returns [`wallet::Sent`]: if the CLI
     /// timed out after printing `submitted <hash>`, `confirmed` is `false`
     /// and the request stays in `"sent"` until `provider_refresh` sees it land.
-    fn provider_call(&self, request: &Value, account: &str) -> Result<wallet::Sent, CallFailure> {
+    ///
+    /// `token_limits` (Names 0.21, a call that reaches token accounts): `(token program, [{account,
+    /// most}])` from [`Self::token_call_checked`]; the CLI runs the call again right before it signs
+    /// and sends nothing if a holding would lose more than the sheet showed.
+    fn provider_call(&self, request: &Value, account: &str, token_limits: Option<&(AccountId, Value)>) -> Result<wallet::Sent, CallFailure> {
         let call = CallFailure::call;
         let (program, change, reads_clock) = Self::build_public_call_change(request, account).map_err(call)?;
         // The wallet's own setup: the app may be told so (CallFailure::app_reason).
@@ -12228,7 +12349,36 @@ impl Names {
             }
         }
         setup.registry = Some(registry::account_text(&program));
-        wallet::send_with_fee(&setup, &change).map_err(CallFailure::from_send_error)
+        match token_limits {
+            Some((token, limits)) => wallet::send_with_token_limits(&setup, &change, token, limits).map_err(CallFailure::from_send_error),
+            None => wallet::send_with_fee(&setup, &change).map_err(CallFailure::from_send_error),
+        }
+    }
+
+    /// Before a call that reaches token accounts is approved (Names 0.21): it is for the network's
+    /// token program on the chain the wallet is on, its trial run with the chosen account is the
+    /// one the sheet showed, and that run moved nothing the wallet can't say. Returns the token
+    /// program and the limits the send holds the call to (`provider::token_trial`'s `limits`).
+    /// Refused, nothing is sent and the request stays pending.
+    fn token_call_checked(&self, request: &Value, account: &str) -> Result<(AccountId, Value), String> {
+        let token = self.call_token_program().ok_or("this call reaches accounts of the network's token program, which the wallet takes only on the network its profile names, in the home zone; switch back to it, or reject this")?;
+        if request["token_program"].as_str() != Some(registry::account_text(&token).as_str()) {
+            return Err("the network's token program has changed since this was asked; reject it, and the app can ask again".to_owned());
+        }
+        let setup = self.cli_setup()?;
+        let mut snap = self.served.peek(&self.trial_key(request, account, &setup));
+        // Unit tests read on the spot and keep nothing (`Served::inline`): there it is tried now.
+        if snap.value.is_none() && self.served.inline {
+            snap = self.call_trial_as(request, account).unwrap_or_default();
+        }
+        if snap.value.is_none() {
+            return Err(format!("The wallet tried this call with {} only; choose that account, or wait until the sheet shows what this call moves with {account}.", Self::trial_signer(request).unwrap_or_else(|| "another account".to_owned())));
+        }
+        let shown = provider::token_trial(request, account, snap.value.as_ref(), snap.error.as_deref());
+        if shown["ok"] != true {
+            return Err(shown["why"].as_str().unwrap_or("the wallet's trial run doesn't show what this call moves, so it can't be approved").to_owned());
+        }
+        Ok((token, shown["limits"].clone()))
     }
 
     /// Ends the requests whose payment job has ended. The app that asked is
@@ -13957,6 +14107,15 @@ impl Names {
             }
         }
         own
+    }
+
+    /// The network's canonical token program (`programs.token` in the network profile), when the
+    /// wallet is on the profile's own chain (LEZ 0.4, the profile's sequencer) and in its home
+    /// zone: the one program besides the clock whose accounts a program call may reach (Names
+    /// 0.21, `call_reaches_tokens`). None anywhere else, where token entries stay refused: the
+    /// same ID on another chain or zone may be another program.
+    fn call_token_program(&self) -> Option<AccountId> {
+        token_program_where(self.net, self.on_home(), &self.sequencer)
     }
 
     /// A program call (`propose_call`) may not have a token program as its root (deep review A1):
@@ -19158,6 +19317,50 @@ mod tests {
         let late = approve(&mut names, &id, &format!("Public/{PUBLIC}"));
         assert!(late["error"].as_str().unwrap_or_default().contains("token program"), "{late}");
         assert_eq!(names.store().get(&id).unwrap()["state"], "pending", "nothing was sent");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Names 0.21: the network's token program is reached only on the profile's own chain, in the
+    /// home zone, through its own sequencer.
+    #[test]
+    fn token_accounts_are_reached_only_on_the_profile_s_chain() {
+        let token = registry::parse_account("DtFUN7joKQBivAnKkRhDzrsr54UggtV9bDyhngCS8BzD").unwrap();
+        let rpc = profile::sequencer();
+        assert_eq!(token_program_where(Net::Lez04, true, rpc), Some(token));
+        assert_eq!(token_program_where(Net::Lez04, true, &format!("{rpc}/")), Some(token));
+        assert_eq!(token_program_where(Net::Lez04, false, rpc), None, "another zone");
+        assert_eq!(token_program_where(Net::Lez03, true, rpc), None);
+        assert_eq!(token_program_where(Net::Lez04, true, "http://127.0.0.1:9"), None, "another chain");
+        assert!(MODULE_FEATURES.contains(&"call_reaches_tokens"));
+    }
+
+    /// Names 0.21: off the profile's chain a token entry is refused with the clock's words, as
+    /// before 0.21; a token call queued there and approved elsewhere is never sent, and stays
+    /// pending.
+    #[test]
+    fn a_token_call_is_refused_off_the_profile_s_chain() {
+        let tail = format!(
+            "case \"$*\" in\n\
+             *\"module accounts\"*) echo '{{\"public\":[\"{PUBLIC}\",\"{OTHER}\"],\"private\":[]}}' ;;\n\
+             *\"module send\"*) cat > \"$(dirname \"$0\")/sent.json\"; echo 'submitted feedbeef'; echo 'applied in block 4' ;;\n\
+             esac"
+        );
+        let (mut names, dir) = with_wallet("provider-token-off-chain", &tail);
+        connect(&mut names, "vesting_ui", &format!("Public/{OTHER}"));
+        as_caller(app("vesting_ui"));
+        let token = "DtFUN7joKQBivAnKkRhDzrsr54UggtV9bDyhngCS8BzD";
+        let program = registry::account_text(&[5; 32]);
+        let accounts = json!([{ "account": "signer", "program": token }]).to_string();
+        let refused = parsed(&names.propose_call(program.clone(), accounts.clone(), "00".into(), "Create".into()));
+        assert!(refused["error"].as_str().unwrap_or_default().contains("only one account of another program"), "{refused}");
+        let made = provider::call_request_with("vesting_ui", &program, &accounts, "00", "Create", None, None, Some(&registry::parse_account(token).unwrap()), provider::now_ms()).unwrap();
+        let id = made["id"].as_str().unwrap().to_owned();
+        names.store().add(made, provider::now_ms()).unwrap();
+        let late = approve(&mut names, &id, &format!("Public/{OTHER}"));
+        assert!(late["error"].as_str().unwrap_or_default().contains("network its profile names"), "{late}");
+        assert_eq!(names.store().get(&id).unwrap()["state"], "pending", "nothing was sent");
+        assert!(!dir.join("sent.json").exists());
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
         let _ = std::fs::remove_dir_all(dir);
     }
 

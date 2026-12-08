@@ -62,6 +62,7 @@ pub const CALL: &str = "call";
 pub const INSCRIBE: &str = "inscribe";
 /// A private call, a secret grant and a token source (provider_private.rs).
 pub use crate::provider_private::{PRIVATE_CALL, SECRET, TOKEN_SOURCE};
+use crate::provider_private::grouped;
 
 pub fn now_ms() -> u64 {
     std::time::SystemTime::now()
@@ -267,26 +268,61 @@ pub fn clock_program() -> AccountId {
     crate::deposit::system_program(b"clock")
 }
 
+/// The network's canonical token program, as Names' network profile names it (`programs.token`):
+/// the one program besides the clock whose accounts a program call may reach (Names 0.21,
+/// `call_reaches_tokens`). None when the profile names none. The module offers it only on the
+/// profile's own chain, in its home zone (`call_token_program` in `lib.rs`).
+pub fn profile_token_program() -> Option<AccountId> {
+    let text = crate::profile::token().trim();
+    if text.is_empty() {
+        return None;
+    }
+    registry::parse_account(text).ok().filter(|id| *id != registry::NATIVE_TOKEN && *id != clock_program())
+}
+
+/// `token_core::Message::InitializeHolding`'s Borsh tag in the canonical token program (variant 1
+/// of its append-only `Message`).
+pub const INITIALIZE_HOLDING: u8 = 1;
+
+/// What the app is told when it sends the network's token program anything but a holding set-up.
+pub const TOKEN_ROOT_REFUSED: &str = "a program call has the network's token program as its root only to set up the empty holding of a token on the account you choose (InitializeHolding); anything else sent to it could move the tokens that account holds. Send tokens with propose_transfer";
+
+/// The definition a holding set-up names, when `instruction` is exactly
+/// `borsh(Message::InitializeHolding { definition })`: the tag, then the 32-byte definition.
+pub fn holding_setup_of(instruction: &[u8]) -> Option<AccountId> {
+    if instruction.len() != 33 || instruction[0] != INITIALIZE_HOLDING {
+        return None;
+    }
+    <[u8; 32]>::try_from(&instruction[1..]).ok()
+}
+
 /// One account a call reaches besides the signer's own actor: who it is (an
 /// ID, or `signer` for the account the person chooses), the seed when it is
 /// one of the program's own accounts, whether it is used for its LEZ
-/// balance rather than for the program's data, and whether it is another
+/// balance rather than for the program's data, whether it is another
 /// program's account the call only reads (`reads`: the network clock, the
-/// clock program's data on its account; never signed, never its LEZ).
+/// clock program's data on its account; never signed, never its LEZ), and
+/// whether it is an account of the network's token program (`token`, Names 0.21: the signer's
+/// own holding, the calling program's own holding from a seed, or any other public account's
+/// holding or a token's definition).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reached {
     pub account: String,
     pub seed: Option<[u8; 32]>,
     pub balance: bool,
     pub reads: bool,
+    pub token: Option<AccountId>,
 }
 
 impl Reached {
     /// The program whose state on `account` the call reaches: the native token's for a balance,
-    /// the clock's for a read of the clock, else the call's own program.
+    /// the clock's for a read of the clock, the token program's for a token account, else the
+    /// call's own program.
     pub fn program(&self, call_program: &AccountId) -> AccountId {
         if self.reads {
             clock_program()
+        } else if let Some(token) = self.token {
+            token
         } else if self.balance {
             registry::NATIVE_TOKEN
         } else {
@@ -295,14 +331,63 @@ impl Reached {
     }
 }
 
-/// `{"account": <id>, "program": <id>}`: another program's account. Only the network clock is
-/// taken, and only as that: no seed, no balance, not the signer.
-fn foreign(fields: &Map<String, Value>, program: &AccountId, call_program: &AccountId) -> Result<Reached, String> {
+/// An entry's `seed`: none, or 32 bytes of hex.
+fn seed_of(fields: &Map<String, Value>) -> Result<Option<[u8; 32]>, String> {
+    match fields.get("seed") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => registry::unhex(text)
+            .ok()
+            .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
+            .map(Some)
+            .ok_or_else(|| "a seed is 32 bytes of hex".to_owned()),
+        Some(_) => Err("a seed is 32 bytes of hex".to_owned()),
+    }
+}
+
+/// `{"account": "signer" | <id>, "program": <token program>, "seed"?}`: an account of the
+/// network's token program (Names 0.21). `signer` is the chosen account's own holding: it signs, so
+/// the call may move what it holds, which the trial run shows before approval. A seed names one
+/// of the calling program's own accounts (its holding, made if new); a bare ID is any other
+/// public account's state (a holding, or a token's definition), never signed.
+fn token_account(fields: &Map<String, Value>, token: &AccountId, call_program: &AccountId) -> Result<Reached, String> {
+    if fields.get("balance").and_then(Value::as_bool) == Some(true) {
+        return Err("a token account is reached for its tokens: give it as {\"account\", \"program\"}, with no balance; for its LEZ, write {\"account\": <id>, \"balance\": true}".to_owned());
+    }
+    let seed = seed_of(fields)?;
+    let account = fields.get("account").and_then(Value::as_str).map(str::trim);
+    let entry = |account: String, seed: Option<[u8; 32]>| Reached { account, seed, balance: false, reads: false, token: Some(*token) };
+    match (account, seed) {
+        (Some(SIGNER), None) => Ok(entry(SIGNER.to_owned(), None)),
+        (Some(SIGNER), Some(_)) => Err("\"signer\" is the account you choose; a seed names one of the calling program's own accounts".to_owned()),
+        (Some(text), seed) => {
+            let bare = text.strip_prefix("Public/").unwrap_or(text);
+            if bare.starts_with("Private/") {
+                return Err("a program call reaches public accounts only".to_owned());
+            }
+            let id = registry::parse_account(bare)?;
+            if seed.is_some_and(|seed| registry::pda(call_program, &seed) != id) {
+                return Err(format!("{bare} is not the calling program's account for that seed"));
+            }
+            Ok(entry(registry::account_text(&id), seed))
+        }
+        (None, Some(seed)) => Ok(entry(registry::account_text(&registry::pda(call_program, &seed)), Some(seed))),
+        (None, None) => Err("a token account needs \"account\" or \"seed\"".to_owned()),
+    }
+}
+
+/// `{"account": <id>, "program": <id>}`: another program's account. Taken are the network clock,
+/// only read (no seed, no balance, not the signer), and, when `token_program` is given (the
+/// network's canonical token program, Names 0.21), that program's accounts (`token_account`).
+/// Every other program is refused.
+fn foreign(fields: &Map<String, Value>, program: &AccountId, call_program: &AccountId, token_program: Option<&AccountId>) -> Result<Reached, String> {
     if program == call_program {
         return Err("\"program\" names another program; for this program's data on an account, give the account's ID alone".to_owned());
     }
     if *program == registry::NATIVE_TOKEN {
         return Err("for an account's LEZ, write {\"account\": <id>, \"balance\": true}".to_owned());
+    }
+    if token_program == Some(program) {
+        return token_account(fields, program, call_program);
     }
     if fields.get("seed").is_some() || fields.get("balance").and_then(Value::as_bool) == Some(true) {
         return Err("another program's account is only read: give it as {\"account\", \"program\"}, with no seed or balance".to_owned());
@@ -317,20 +402,21 @@ fn foreign(fields: &Map<String, Value>, program: &AccountId, call_program: &Acco
             registry::account_text(&clock_program())
         ));
     }
-    Ok(Reached { account: registry::account_text(&CLOCK_ACCOUNT), seed: None, balance: false, reads: true })
+    Ok(Reached { account: registry::account_text(&CLOCK_ACCOUNT), seed: None, balance: false, reads: true, token: None })
 }
 
 /// One entry of a call's `accounts_json`: an ID (the program's data on that
 /// account), `{"account", "seed", "balance"}`, or `{"account", "program"}`
-/// (another program's account, read: the network clock only). The account the
-/// person chooses is written `signer`, and only for its balance: its data for
-/// the program is always the call's first actor.
-fn reached(entry: &Value, program: &AccountId) -> Result<Reached, String> {
+/// (another program's account: the network clock, read; or, Names 0.21, an account of the
+/// network's token program, `{"account": "signer" | <id>, "program", "seed"?}`). The account the
+/// person chooses is written `signer`, for its balance or its token holding: its data for the
+/// program is always the call's first actor.
+fn reached(entry: &Value, program: &AccountId, token_program: Option<&AccountId>) -> Result<Reached, String> {
     if let Value::Object(fields) = entry {
         if let Some(other) = fields.get("program") {
             let text = other.as_str().map(str::trim).ok_or("\"program\" is a program ID")?;
             let other = registry::parse_account(text.strip_prefix("Public/").unwrap_or(text))?;
-            return foreign(fields, &other, program);
+            return foreign(fields, &other, program, token_program);
         }
     }
     let (account, seed, balance) = match entry {
@@ -367,17 +453,26 @@ fn reached(entry: &Value, program: &AccountId) -> Result<Reached, String> {
         (None, Some(seed)) => registry::account_text(&registry::pda(program, &seed)),
         (None, None) => return Err("each account object needs \"account\" or \"seed\"".to_owned()),
     };
-    Ok(Reached { account, seed, balance, reads: false })
+    Ok(Reached { account, seed, balance, reads: false, token: None })
 }
 
-/// A request to run `program` with the message `instruction_hex` (the bytes
-/// the program's transaction carries: on LEZ 0.4, `borsh(Message::Instruction(..))`),
-/// signed by the account the person chooses. Its own actor of the program
-/// comes first, then the accounts in `accounts_json`. `label` is what the
-/// program registry said (None without it) and `names_registry` the Names
-/// registry, so a call to it can be called out. The effects are written here
-/// from what the call reaches, not from what the app says it does:
-/// `app_summary` is kept apart and shown as the app's own words.
+/// A call's message, checked: hexadecimal, not empty, at most `MAX_INSTRUCTION` bytes.
+fn checked_instruction(instruction_hex: &str) -> Result<Vec<u8>, String> {
+    if instruction_hex.len() > MAX_INSTRUCTION * 2 + 2 {
+        return Err(format!("the message is at most {MAX_INSTRUCTION} bytes"));
+    }
+    let instruction = registry::unhex(instruction_hex).map_err(|_| "the message is hexadecimal bytes".to_owned())?;
+    if instruction.is_empty() {
+        return Err("the message is empty".to_owned());
+    }
+    if instruction.len() > MAX_INSTRUCTION {
+        return Err(format!("the message is at most {MAX_INSTRUCTION} bytes"));
+    }
+    Ok(instruction)
+}
+
+/// A request to run `program` with the message `instruction_hex`, without the network's token
+/// program (as before Names 0.21): see [`call_request_with`].
 #[allow(clippy::too_many_arguments)]
 pub fn call_request(
     app: &str,
@@ -387,6 +482,32 @@ pub fn call_request(
     summary: &str,
     label: Option<&Value>,
     names_registry: Option<&AccountId>,
+    now: u64,
+) -> Result<Value, String> {
+    call_request_with(app, program_id, accounts_json, instruction_hex, summary, label, names_registry, None, now)
+}
+
+/// A request to run `program` with the message `instruction_hex` (the bytes
+/// the program's transaction carries: on LEZ 0.4, `borsh(Message::Instruction(..))`),
+/// signed by the account the person chooses. Its own actor of the program
+/// comes first, then the accounts in `accounts_json`. `label` is what the
+/// program registry said (None without it) and `names_registry` the Names
+/// registry, so a call to it can be called out. `token_program` is the network's canonical token
+/// program when the wallet is on the profile's chain (Names 0.21): its accounts may be reached,
+/// and it may be the root only to set up a holding ([`holding_setup_request`]). The effects are
+/// written here from what the call reaches, not from what the app says it does:
+/// `app_summary` is kept apart and shown as the app's own words. What a call that reaches token
+/// accounts moves is shown from the wallet's trial run ([`token_trial`]).
+#[allow(clippy::too_many_arguments)]
+pub fn call_request_with(
+    app: &str,
+    program_id: &str,
+    accounts_json: &str,
+    instruction_hex: &str,
+    summary: &str,
+    label: Option<&Value>,
+    names_registry: Option<&AccountId>,
+    token_program: Option<&AccountId>,
     now: u64,
 ) -> Result<Value, String> {
     let program = registry::parse_account(program_id.trim().strip_prefix("Public/").unwrap_or(program_id.trim()))?;
@@ -402,28 +523,36 @@ pub fn call_request(
     if listed.len() > MAX_CALL_ACCOUNTS {
         return Err(format!("a call reaches at most {MAX_CALL_ACCOUNTS} accounts besides the signer's own"));
     }
-    let accounts: Vec<Reached> = listed.iter().map(|entry| reached(entry, &program)).collect::<Result<_, _>>()?;
-    if instruction_hex.len() > MAX_INSTRUCTION * 2 + 2 {
-        return Err(format!("the message is at most {MAX_INSTRUCTION} bytes"));
+    if token_program == Some(&program) {
+        return holding_setup_request(app, &program, listed, instruction_hex, summary, label, now);
     }
-    let instruction = registry::unhex(instruction_hex).map_err(|_| "the message is hexadecimal bytes".to_owned())?;
-    if instruction.is_empty() {
-        return Err("the message is empty".to_owned());
-    }
-    if instruction.len() > MAX_INSTRUCTION {
-        return Err(format!("the message is at most {MAX_INSTRUCTION} bytes"));
-    }
+    let accounts: Vec<Reached> = listed.iter().map(|entry| reached(entry, &program, token_program)).collect::<Result<_, _>>()?;
+    let instruction = checked_instruction(instruction_hex)?;
 
     let label = label_fields(label);
     let program_text = registry::account_text(&program);
     let named = label["text"].as_str().map_or_else(|| short(&program_text), str::to_owned);
+    let reaches_tokens = accounts.iter().any(|reached| reached.token.is_some());
     let mut effects = vec![format!("The account you choose signs. {named} may change the data it keeps for {named} on that account.")];
-    effects.push(if accounts.iter().any(|reached| reached.account == SIGNER) {
+    effects.push(if accounts.iter().any(|reached| reached.account == SIGNER && reached.token.is_none()) {
         format!("{named} may move LEZ out of the account you choose, up to all it holds.")
     } else {
         "It can't move the LEZ in the account you choose; only the fee is paid from it.".to_owned()
     });
-    for reached in accounts.iter().filter(|reached| reached.account != SIGNER) {
+    for reached in &accounts {
+        if reached.token.is_some() {
+            effects.push(if reached.account == SIGNER {
+                format!("{named} may move the tokens the account you choose holds in the network's token program, up to all of them. What this call moves is shown below, from the wallet's trial run.")
+            } else if reached.seed.is_some() {
+                format!("Reaches {named}'s own token holding Public/{} (made if it is new).", reached.account)
+            } else {
+                format!("Reaches the token program's state on Public/{} (a token holding, or a token's definition).", reached.account)
+            });
+            continue;
+        }
+        if reached.account == SIGNER {
+            continue;
+        }
         if reached.reads {
             effects.push("Reads the network clock (the time of the last block). It can't change the clock.".to_owned());
             continue;
@@ -454,6 +583,9 @@ pub fn call_request(
                     if reached.reads {
                         entry["program"] = json!(registry::account_text(&clock_program()));
                     }
+                    if let Some(token) = reached.token {
+                        entry["program"] = json!(registry::account_text(&token));
+                    }
                     entry
                 })
                 .collect::<Vec<_>>(),
@@ -464,13 +596,66 @@ pub fn call_request(
     request.insert("app_summary".into(), json!(clean_text(summary, MAX_TEXT)));
     request.insert("effects".into(), json!(effects));
     request.insert("warnings".into(), json!(warnings));
+    if reaches_tokens {
+        if let Some(token) = token_program {
+            request.insert("token_program".into(), json!(registry::account_text(token)));
+        }
+        request.insert("reaches_tokens".into(), json!(true));
+    }
     // The wallet tries the call and sizes its gas only as it sends it.
     request.insert("gas".into(), Value::Null);
     Ok(Value::Object(request))
 }
 
-/// The accounts a stored call reaches, read back.
+/// The one call whose root may be the network's token program (Names 0.21): `InitializeHolding
+/// { definition }` sent to the chosen account's own actor of it, the token's definition its only
+/// other account (`[<definition>]`). It sets up the chosen account's empty holding of that token,
+/// so the account can receive it; nothing moves. Anything else sent to the token program is
+/// refused ([`TOKEN_ROOT_REFUSED`]): as the root it could move what the account holds.
+fn holding_setup_request(app: &str, token: &AccountId, listed: &[Value], instruction_hex: &str, summary: &str, label: Option<&Value>, now: u64) -> Result<Value, String> {
+    let instruction = checked_instruction(instruction_hex)?;
+    let definition = holding_setup_of(&instruction).ok_or_else(|| TOKEN_ROOT_REFUSED.to_owned())?;
+    if definition == *token || definition == registry::NATIVE_TOKEN || definition == clock_program() {
+        return Err("that is not a token's definition".to_owned());
+    }
+    let definition_text = registry::account_text(&definition);
+    let named = match listed {
+        [Value::String(text)] => Some(text.trim()),
+        [Value::Object(fields)] if fields.len() == 1 => fields.get("account").and_then(Value::as_str).map(str::trim),
+        _ => None,
+    };
+    let named = named.map(|text| text.strip_prefix("Public/").unwrap_or(text)).and_then(|text| registry::parse_account(text).ok());
+    if named != Some(definition) {
+        return Err(format!("setting up a token holding reaches only the token's definition: give the accounts as [\"{definition_text}\"]"));
+    }
+    let label = label_fields(label);
+    let warnings = label_warnings(&label, "token program");
+    let effects = vec![
+        format!("Sets up an empty holding of token {} on the account you choose, so that account can receive it. Nothing moves; only the fee is paid.", short(&definition_text)),
+        "An account holds one token of the network's token program at a time; the wallet's trial run below shows whether the account you choose can take this one.".to_owned(),
+    ];
+    let token_text = registry::account_text(token);
+    let mut request = base(app, CALL, now)?;
+    request.insert("program".into(), json!(token_text));
+    request.insert("program_label".into(), label);
+    request.insert("accounts".into(), json!([{ "account": definition_text, "seed": null, "balance": false }]));
+    request.insert("instruction".into(), json!(registry::hex(&instruction)));
+    request.insert("instruction_len".into(), json!(instruction.len()));
+    request.insert("app_summary".into(), json!(clean_text(summary, MAX_TEXT)));
+    request.insert("effects".into(), json!(effects));
+    request.insert("warnings".into(), json!(warnings));
+    request.insert("token_program".into(), json!(token_text));
+    request.insert("token_setup".into(), json!(definition_text));
+    request.insert("reaches_tokens".into(), json!(true));
+    request.insert("gas".into(), Value::Null);
+    Ok(Value::Object(request))
+}
+
+/// The accounts a stored call reaches, read back. A read of another program's account is taken
+/// back only as the clock's, and a token account only under the token program the request was
+/// made for (`token_program`), its seed again the calling program's.
 pub fn stored_reached(request: &Value) -> Result<Vec<Reached>, String> {
+    let token_program = request["token_program"].as_str();
     request["accounts"]
         .as_array()
         .map(Vec::as_slice)
@@ -484,15 +669,180 @@ pub fn stored_reached(request: &Value) -> Result<Vec<Reached>, String> {
                 None => None,
             };
             let account = entry["account"].as_str().unwrap_or_default().to_owned();
-            // A stored read of another program's account is taken back only as the clock's.
-            let reads = match entry["program"].as_str() {
-                None => false,
-                Some(program) if program == registry::account_text(&clock_program()) && account == registry::account_text(&CLOCK_ACCOUNT) && seed.is_none() && entry["balance"] != true => true,
+            let (reads, token) = match entry["program"].as_str() {
+                None => (false, None),
+                Some(program) if program == registry::account_text(&clock_program()) && account == registry::account_text(&CLOCK_ACCOUNT) && seed.is_none() && entry["balance"] != true => (true, None),
+                Some(program) if Some(program) == token_program && entry["balance"] != true => {
+                    let token = registry::parse_account(program)?;
+                    if account == SIGNER {
+                        if seed.is_some() {
+                            return Err("a stored call reaches an account it may not".to_owned());
+                        }
+                    } else {
+                        let id = registry::parse_account(&account)?;
+                        if let Some(seed) = seed {
+                            let call_program = registry::parse_account(request["program"].as_str().unwrap_or_default())?;
+                            if registry::pda(&call_program, &seed) != id {
+                                return Err("a stored call reaches an account it may not".to_owned());
+                            }
+                        }
+                    }
+                    (false, Some(token))
+                }
                 Some(_) => return Err("a stored call reads an account it may not".to_owned()),
             };
-            Ok(Reached { account, seed, balance: entry["balance"] == true, reads })
+            Ok(Reached { account, seed, balance: entry["balance"] == true, reads, token })
         })
         .collect()
+}
+
+/// A token as a sheet line names it: its name as its definition gives it (the maker's text,
+/// cleaned), else `token <short id>`.
+fn token_label(name: Option<&str>, definition: &str) -> String {
+    match name.map(|name| clean_text(name, 32)).filter(|name| !name.trim().is_empty()) {
+        Some(name) => name,
+        None => format!("token {}", short(definition)),
+    }
+}
+
+/// What a call that reaches token accounts moves, for its approval sheet (Names 0.21), from the
+/// wallet's trial run of it with `signer` (`names module estimate`, its `tokens` part:
+/// `{"token_program", "changes": [{"account", "definition", "name", "before", "after", "new"?,
+/// "kind"?}], "later": [{"account", "definition", "name", "amount"}], "unreadable": [..],
+/// "error"?}`). `trial` is the CLI's answer (None while it runs), `error` why it couldn't run.
+///
+/// `{state: "trying" | "failed" | "ready", ok, signer, lines, why, limits}`: `ok` only when the
+/// trial ran, didn't revert and every token change it made reads; then `lines` say every change
+/// in plain words ("Your VESTTEST: 32,581,543 → 31,581,543"), never fewer than the trial shows,
+/// and `limits` the most each signing account's holding may lose when it is sent (what the trial
+/// showed: the send is refused if it would take more).
+pub fn token_trial(request: &Value, signer: &str, trial: Option<&Value>, error: Option<&str>) -> Value {
+    let not_ok = |state: &str, why: String| json!({ "state": state, "ok": false, "signer": signer, "lines": [], "why": why, "limits": [] });
+    let Some(trial) = trial.filter(|trial| trial["estimating"] != true) else {
+        return match error {
+            Some(why) => not_ok("failed", format!("The wallet couldn't try this call: {}", clean_text(why, 200))),
+            None => not_ok("trying", "The wallet is trying this call to see what it moves…".to_owned()),
+        };
+    };
+    if let Some(reason) = trial["revert"].as_str() {
+        return not_ok("failed", format!("The wallet's trial run of this call fails, so it can't be sent: {}", clean_text(reason, 200)));
+    }
+    if trial["simulated"] != true {
+        return not_ok("failed", "This names tool can't try calls on this computer, so the wallet can't show what this call moves in tokens; it can't be approved.".to_owned());
+    }
+    let tokens = &trial["tokens"];
+    if !tokens.is_object() {
+        return not_ok("failed", "The names tool is too old to show what this call moves in tokens. Update Names Wallet (0.21.0 or later), then look again.".to_owned());
+    }
+    if let Some(why) = tokens["error"].as_str() {
+        return not_ok("failed", format!("The wallet couldn't work out what this call moves in tokens: {}", clean_text(why, 200)));
+    }
+    let program = request["token_program"].as_str().unwrap_or_default();
+    if program.is_empty() || tokens["token_program"].as_str() != Some(program) {
+        return not_ok("failed", "The trial run was of another token program than this call reaches.".to_owned());
+    }
+    if let Some(first) = tokens["unreadable"].as_array().and_then(|list| list.first()) {
+        return not_ok(
+            "failed",
+            format!("The trial run changes token state the wallet can't read (on Public/{}), so it can't show what that moves; it refuses.", short(first.as_str().unwrap_or_default())),
+        );
+    }
+    let signer_id = signer.strip_prefix("Public/").unwrap_or(signer);
+    let program_text = request["program"].as_str().unwrap_or_default();
+    let named = request["program_label"]["text"].as_str().map_or_else(|| short(program_text), str::to_owned);
+    // The calling program's own accounts: the entries it gave with a seed.
+    let own: Vec<&str> = request["accounts"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .filter(|entry| entry["seed"].is_string())
+        .filter_map(|entry| entry["account"].as_str())
+        .collect();
+    let who = |account: &str| {
+        if own.contains(&account) {
+            format!("{named}'s own account {}", short(account))
+        } else {
+            format!("Public/{}", short(account))
+        }
+    };
+    let number = |value: &Value| value.as_str().and_then(|text| text.parse::<u128>().ok());
+    let unreadable = || not_ok("failed", "The trial run gave a token balance the wallet can't read, so it refuses.".to_owned());
+    let mut lines: Vec<String> = Vec::new();
+    let mut named_tokens: Vec<(String, String)> = Vec::new();
+    let mut note = |label: &str, definition: &str| {
+        if !definition.is_empty() && !named_tokens.iter().any(|(_, seen)| seen == definition) {
+            named_tokens.push((label.to_owned(), definition.to_owned()));
+        }
+    };
+    let mut taken: u128 = 0;
+    for row in tokens["changes"].as_array().map(Vec::as_slice).unwrap_or_default() {
+        let account = row["account"].as_str().unwrap_or_default();
+        let definition = row["definition"].as_str().unwrap_or_default();
+        let label = token_label(row["name"].as_str(), definition);
+        let (Some(before), Some(after)) = (number(&row["before"]), number(&row["after"])) else {
+            return unreadable();
+        };
+        note(&label, definition);
+        match row["kind"].as_str().unwrap_or("holding") {
+            "definition" => {
+                lines.push(format!("The {label} supply changes: {} → {}.", grouped(before), grouped(after)));
+                continue;
+            }
+            "holding" => {}
+            _ => return unreadable(),
+        }
+        let new = row["new"] == true;
+        if account == signer_id {
+            taken = taken.saturating_add(before.saturating_sub(after));
+            lines.push(match (new, after) {
+                (true, 0) => format!("Set up a {label} holding on Public/{}.", short(signer_id)),
+                (true, _) => format!("Set up a {label} holding on Public/{}; it receives {} {label}.", short(signer_id), grouped(after)),
+                (false, _) => format!("Your {label}: {} → {}", grouped(before), grouped(after)),
+            });
+            continue;
+        }
+        lines.push(if after > before {
+            format!("{} receives {} {label}{}.", who(account), grouped(after - before), if new { " (a new holding)" } else { "" })
+        } else if before > after {
+            format!("{} pays {} {label}.", who(account), grouped(before - after))
+        } else if new {
+            format!("{} gets an empty {label} holding.", who(account))
+        } else {
+            format!("{}'s {label} doesn't change.", who(account))
+        });
+    }
+    for row in tokens["later"].as_array().map(Vec::as_slice).unwrap_or_default() {
+        let account = row["account"].as_str().unwrap_or_default();
+        let definition = row["definition"].as_str().unwrap_or_default();
+        let label = token_label(row["name"].as_str(), definition);
+        let Some(amount) = number(&row["amount"]) else {
+            return unreadable();
+        };
+        note(&label, definition);
+        lines.push(if account == signer_id {
+            format!("You receive {} {label} later, once your account takes it in.", grouped(amount))
+        } else {
+            format!("{} receives {} {label} later, once that account takes it in.", who(account), grouped(amount))
+        });
+    }
+    if lines.is_empty() {
+        lines.push("The trial run moves no tokens.".to_owned());
+    }
+    // The maker's name is only text: the token's ID is said once, too.
+    for (label, definition) in &named_tokens {
+        if !label.starts_with("token ") {
+            lines.push(format!("{label} is token {} of the network's token program.", short(definition)));
+        }
+    }
+    json!({
+        "state": "ready",
+        "ok": true,
+        "signer": signer,
+        "lines": lines,
+        "why": null,
+        "limits": [{ "account": signer_id, "most": taken.to_string() }],
+    })
 }
 
 /// `abcd…wxyz`.
@@ -1309,5 +1659,211 @@ mod tests {
         assert_eq!(view["error_code"], "fee_reserve");
         assert!(view.get("problem").is_none());
         assert!(!view.to_string().contains("1022660"), "balances must never leak in app_view");
+    }
+
+    /// The network's canonical token program and a VESTTEST definition, as on the LEZ v0.4.1 testnet.
+    const TOKEN: &str = "DtFUN7joKQBivAnKkRhDzrsr54UggtV9bDyhngCS8BzD";
+    const DEF: &str = "A8gixPChaXwPbMSoC1Pt54pP53Kk3KiXcJacfELubVzm";
+
+    /// Names 0.21 (`call_reaches_tokens`): a call reaches accounts of the network's token program,
+    /// in one shape (Vest's token create), and still no other program's but the clock's.
+    #[test]
+    fn a_call_reaches_the_network_s_token_program_and_no_other() {
+        let token = registry::parse_account(TOKEN).unwrap();
+        let program = registry::parse_account(ONE).unwrap();
+        let seed = [9_u8; 32];
+        let own = registry::account_text(&registry::pda(&program, &seed));
+        let clock = registry::account_text(&CLOCK_ACCOUNT);
+        let clock_prog = registry::account_text(&clock_program());
+        let accounts = json!([
+            { "account": "signer", "program": TOKEN },
+            { "account": DEF, "program": TOKEN },
+            { "account": own, "seed": registry::hex(&seed) },
+            { "account": own, "seed": registry::hex(&seed), "program": TOKEN },
+            { "account": clock, "program": clock_prog },
+        ])
+        .to_string();
+        let made = call_request_with("vesting_ui", ONE, &accounts, "01", "Create a schedule", None, None, Some(&token), 9).unwrap();
+        assert_eq!((made["token_program"].as_str(), made["reaches_tokens"].as_bool()), (Some(TOKEN), Some(true)));
+        assert_eq!(made["accounts"][0], json!({ "account": "signer", "seed": null, "balance": false, "program": TOKEN }));
+        assert_eq!(made["accounts"][1], json!({ "account": DEF, "seed": null, "balance": false, "program": TOKEN }));
+        assert_eq!(made["accounts"][3], json!({ "account": own, "seed": registry::hex(&seed), "balance": false, "program": TOKEN }));
+        let effects = made["effects"].to_string();
+        assert!(effects.contains("may move the tokens the account you choose holds"), "{effects}");
+        assert!(effects.contains("can't move the LEZ in the account you choose"), "a token holding is not its LEZ: {effects}");
+        assert!(effects.contains(&format!("own token holding Public/{own}")), "{effects}");
+        assert!(effects.contains(&format!("token program's state on Public/{DEF}")), "{effects}");
+        // Read back as made: the chosen account's holding, the definition, the program's own holding.
+        let back = stored_reached(&made).unwrap();
+        assert_eq!((back[0].account.as_str(), back[0].token, back[0].program(&program)), (SIGNER, Some(token), token));
+        assert_eq!((back[1].token, back[1].seed, back[1].program(&program)), (Some(token), None, token));
+        assert_eq!((back[2].token, back[2].program(&program)), (None, program));
+        assert_eq!((back[3].token, back[3].seed, back[3].program(&program)), (Some(token), Some(seed), token));
+        assert!(back[4].reads && back[4].token.is_none());
+        // A seed alone is the calling program's own account.
+        let by_seed = call_request_with("app", ONE, &json!([{ "seed": registry::hex(&seed), "program": TOKEN }]).to_string(), "01", "", None, None, Some(&token), 9).unwrap();
+        assert_eq!(by_seed["accounts"][0]["account"], own);
+        // A stored entry can't be moved to another program or account, nor given a seed.
+        let forges: [fn(&mut Value); 5] = [
+            |made: &mut Value| made["accounts"][1]["program"] = json!(TWO),
+            |made: &mut Value| made["accounts"][3]["account"] = json!(TWO),
+            |made: &mut Value| made["token_program"] = json!(TWO),
+            |made: &mut Value| made["accounts"][0]["seed"] = json!("09".repeat(32)),
+            |made: &mut Value| made["accounts"][1]["balance"] = json!(true),
+        ];
+        for forge in forges {
+            let mut forged = made.clone();
+            forge(&mut forged);
+            assert!(stored_reached(&forged).is_err(), "{forged}");
+        }
+        // Not given the token program (another chain, a profile without one): refused as before.
+        let refused = call_request_with("app", ONE, &accounts, "01", "", None, None, None, 9).unwrap_err();
+        assert!(refused.starts_with("a call reads only one account of another program: the network clock"), "{refused}");
+        // Any other program's account stays refused, with the same words.
+        let other = registry::account_text(&[7_u8; 32]);
+        for entry in [json!({ "account": "signer", "program": other }), json!({ "account": DEF, "program": other })] {
+            let refused = call_request_with("app", ONE, &json!([entry]).to_string(), "01", "", None, None, Some(&token), 9).unwrap_err();
+            assert!(refused.starts_with("a call reads only one account of another program: the network clock"), "{refused}");
+        }
+        // Token accounts in other forms are refused, in plain words.
+        for (entry, says) in [
+            (json!({ "account": "signer", "program": TOKEN, "balance": true }), "reached for its tokens"),
+            (json!({ "account": "signer", "program": TOKEN, "seed": registry::hex(&seed) }), "a seed names one of the calling program's own accounts"),
+            (json!({ "account": TWO, "program": TOKEN, "seed": registry::hex(&seed) }), "not the calling program's account for that seed"),
+            (json!({ "account": format!("Private/{TWO}"), "program": TOKEN }), "public accounts only"),
+            (json!({ "program": TOKEN }), "needs \"account\" or \"seed\""),
+            (json!({ "account": TWO, "program": TOKEN, "seed": 5 }), "32 bytes of hex"),
+        ] {
+            let refused = call_request_with("app", ONE, &json!([entry]).to_string(), "01", "", None, None, Some(&token), 9).unwrap_err();
+            assert!(refused.contains(says), "{entry}: {refused}");
+        }
+    }
+
+    /// Names 0.21: the token program is a call's root only to set up the chosen account's empty
+    /// holding of a token (`InitializeHolding`), reaching only that token's definition.
+    #[test]
+    fn the_token_program_is_a_root_only_to_set_up_a_holding() {
+        let token = registry::parse_account(TOKEN).unwrap();
+        let definition = registry::parse_account(DEF).unwrap();
+        let setup = format!("01{}", registry::hex(&definition));
+        assert_eq!(holding_setup_of(&registry::unhex(&setup).unwrap()), Some(definition));
+        for accounts in [format!("[\"{DEF}\"]"), format!("[\"Public/{DEF}\"]"), format!("[{{\"account\": \"{DEF}\"}}]")] {
+            let made = call_request_with("vesting_ui", TOKEN, &accounts, &setup, "Set up VESTTEST", None, None, Some(&token), 9).unwrap();
+            assert_eq!((made["program"].as_str(), made["token_setup"].as_str(), made["token_program"].as_str()), (Some(TOKEN), Some(DEF), Some(TOKEN)));
+            assert_eq!(made["reaches_tokens"], true);
+            assert_eq!(made["accounts"], json!([{ "account": DEF, "seed": null, "balance": false }]));
+            assert!(made["effects"][0].as_str().unwrap().starts_with("Sets up an empty holding of token"), "{}", made["effects"]);
+            let back = stored_reached(&made).unwrap();
+            assert_eq!((back.len(), back[0].program(&token), back[0].token), (1, token, None));
+        }
+        // Anything else sent to the token program is refused: as the root it could move tokens.
+        let transfer = format!("02{}{}", registry::hex(&registry::parse_account(TWO).unwrap()), "00".repeat(16));
+        let refused = call_request_with("app", TOKEN, &format!("[\"{TWO}\"]"), &transfer, "", None, None, Some(&token), 9).unwrap_err();
+        assert_eq!(refused, TOKEN_ROOT_REFUSED);
+        for (accounts, instruction) in [
+            ("[]".to_owned(), setup.clone()),
+            (format!("[\"{TWO}\"]"), setup.clone()),
+            (format!("[\"{DEF}\", \"{TWO}\"]"), setup.clone()),
+            (format!("[{{\"account\": \"{DEF}\", \"seed\": \"{}\"}}]", "09".repeat(32)), setup.clone()),
+            (format!("[{{\"account\": \"signer\", \"program\": \"{TOKEN}\"}}]"), setup.clone()),
+            (format!("[\"{DEF}\"]"), format!("{setup}00")),
+            (format!("[\"{DEF}\"]"), format!("01{}", registry::hex(&token))),
+        ] {
+            assert!(call_request_with("app", TOKEN, &accounts, &instruction, "", None, None, Some(&token), 9).is_err(), "{accounts} {instruction}");
+        }
+    }
+
+    /// Names 0.21: the sheet says every token change the trial run shows, in plain words, which
+    /// side is the person's, and how much their holding may lose when it is sent.
+    #[test]
+    fn the_sheet_says_what_the_trial_run_moves() {
+        let token = registry::parse_account(TOKEN).unwrap();
+        let program = registry::parse_account(ONE).unwrap();
+        let seed = [9_u8; 32];
+        let own = registry::account_text(&registry::pda(&program, &seed));
+        let label = json!({ "text": "Vest", "kind": "deployer", "verified": true, "stale": false, "upgradeable": false });
+        let accounts = json!([
+            { "account": "signer", "program": TOKEN },
+            { "account": DEF, "program": TOKEN },
+            { "account": own, "seed": registry::hex(&seed) },
+            { "account": own, "seed": registry::hex(&seed), "program": TOKEN },
+        ])
+        .to_string();
+        let made = call_request_with("vesting_ui", ONE, &accounts, "01", "", Some(&label), None, Some(&token), 9).unwrap();
+        let signer = format!("Public/{TWO}");
+        let trial = |changes: Value, later: Value, unreadable: Value| {
+            json!({ "about": "5", "at_most": "9", "simulated": true, "tokens": { "token_program": TOKEN, "changes": changes, "later": later, "unreadable": unreadable } })
+        };
+        // A token create: the person's holding pays, the schedule's new holding receives.
+        let create = trial(
+            json!([
+                { "account": TWO, "definition": DEF, "name": "VESTTEST", "before": "32581543", "after": "31581543" },
+                { "account": own, "definition": DEF, "name": "VESTTEST", "before": "0", "after": "1000000", "new": true },
+            ]),
+            json!([]),
+            json!([]),
+        );
+        let shown = token_trial(&made, &signer, Some(&create), None);
+        assert_eq!((shown["state"].as_str(), shown["ok"].as_bool(), shown["signer"].as_str()), (Some("ready"), Some(true), Some(signer.as_str())));
+        assert_eq!(
+            shown["lines"],
+            json!([
+                "Your VESTTEST: 32,581,543 → 31,581,543",
+                format!("Vest's own account {} receives 1,000,000 VESTTEST (a new holding).", short(&own)),
+                format!("VESTTEST is token {} of the network's token program.", short(DEF)),
+            ])
+        );
+        assert_eq!(shown["limits"], json!([{ "account": TWO, "most": "1000000" }]));
+        // Never fewer lines than the trial shows: one per change, a credit for later too.
+        let busy = trial(
+            json!([
+                { "account": TWO, "definition": DEF, "name": null, "before": "10", "after": "4" },
+                { "account": ONE, "definition": DEF, "name": null, "before": "7", "after": "1" },
+                { "account": DEF, "definition": DEF, "name": null, "before": "100", "after": "94", "kind": "definition" },
+            ]),
+            json!([{ "account": own, "definition": DEF, "name": null, "amount": "6" }]),
+            json!([]),
+        );
+        let shown = token_trial(&made, &signer, Some(&busy), None);
+        let lines: Vec<&str> = shown["lines"].as_array().unwrap().iter().map(|line| line.as_str().unwrap()).collect();
+        let tok = format!("token {}", short(DEF));
+        assert_eq!(
+            lines,
+            [
+                format!("Your {tok}: 10 → 4"),
+                format!("Public/{} pays 6 {tok}.", short(ONE)),
+                format!("The {tok} supply changes: 100 → 94."),
+                format!("Vest's own account {} receives 6 {tok} later, once that account takes it in.", short(&own)),
+            ]
+        );
+        assert_eq!(shown["limits"][0]["most"], "6");
+        // A claim: the person's holding only receives, so nothing may be taken from it.
+        let claim = trial(json!([{ "account": TWO, "definition": DEF, "name": "VESTTEST", "before": "5", "after": "105" }]), json!([]), json!([]));
+        let shown = token_trial(&made, &signer, Some(&claim), None);
+        assert_eq!((shown["lines"][0].as_str(), shown["limits"][0]["most"].as_str()), (Some("Your VESTTEST: 5 → 105"), Some("0")));
+        // A holding set-up on the chosen account.
+        let setup = trial(json!([{ "account": TWO, "definition": DEF, "name": "VESTTEST", "before": "0", "after": "0", "new": true }]), json!([]), json!([]));
+        assert_eq!(token_trial(&made, &signer, Some(&setup), None)["lines"][0], format!("Set up a VESTTEST holding on Public/{}.", short(TWO)));
+        // Nothing moved is said, not left blank.
+        assert_eq!(token_trial(&made, &signer, Some(&trial(json!([]), json!([]), json!([]))), None)["lines"][0], "The trial run moves no tokens.");
+        // Every trial that doesn't show what moves keeps Approve dim, with its reason.
+        let failed = |trial: Option<&Value>, error: Option<&str>| {
+            let shown = token_trial(&made, &signer, trial, error);
+            assert_eq!((shown["ok"].as_bool(), shown["lines"].as_array().map(Vec::len), shown["limits"].as_array().map(Vec::len)), (Some(false), Some(0), Some(0)), "{shown}");
+            (shown["state"].as_str().unwrap_or_default().to_owned(), shown["why"].as_str().unwrap_or_default().to_owned())
+        };
+        assert_eq!(failed(None, None).0, "trying");
+        assert_eq!(failed(Some(&json!({ "estimating": true })), None).0, "trying");
+        let (state, why) = failed(Some(&json!({ "simulated": true, "revert": "refused: recipient has no token holding; initialize it first" })), None);
+        assert_eq!(state, "failed");
+        assert!(why.contains("fails, so it can't be sent") && why.contains("recipient has no token holding"), "{why}");
+        assert!(failed(None, Some("the names CLI took too long")).1.contains("couldn't try this call"));
+        assert!(failed(Some(&json!({ "about": "5", "at_most": "9", "simulated": false })), None).1.contains("can't try calls on this computer"));
+        assert!(failed(Some(&json!({ "about": "5", "at_most": "9", "simulated": true })), None).1.contains("too old"));
+        assert!(failed(Some(&json!({ "simulated": true, "tokens": { "error": "replay failed" } })), None).1.contains("replay failed"));
+        assert!(failed(Some(&json!({ "simulated": true, "tokens": { "token_program": TWO, "changes": [] } })), None).1.contains("another token program"));
+        assert!(failed(Some(&trial(json!([]), json!([]), json!([own.clone()])))), None).1.contains("can't read"));
+        assert!(failed(Some(&trial(json!([{ "account": TWO, "definition": DEF, "before": "x", "after": "1" }]), json!([]), json!([]))), None).1.contains("can't read"));
+        assert!(failed(Some(&trial(json!([{ "account": TWO, "definition": DEF, "before": "1", "after": "1", "kind": "nft" }]), json!([]), json!([]))), None).1.contains("can't read"));
     }
 }

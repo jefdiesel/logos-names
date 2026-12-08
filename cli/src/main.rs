@@ -998,6 +998,8 @@ mod private_call;
 mod network;
 mod prover;
 mod public_call;
+/// What a public call does to the network's token program's accounts (Names 0.21).
+mod public_effects;
 mod rpc;
 /// App secrets' derivation, one file shared with the Basecamp module (which checks the asks).
 #[path = "../../basecamp-module/rust-lib/src/app_secret.rs"]

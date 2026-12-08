@@ -159,9 +159,9 @@ Item {
     property bool configKnown: false   // the names module has answered once
     // The names module this app needs: the same release (metadata.json asks for it
     // at install, but an older module can still be the one Basecamp loaded).
-    readonly property string neededModule: "0.20.4"
+    readonly property string neededModule: "0.21.0"
     // This app's own version, as in basecamp/metadata.json (a module test keeps them equal).
-    readonly property string appVersion: "0.20.4"
+    readonly property string appVersion: "0.21.0"
     property string buildCommit: ""   // the module's build commit (get_config build_commit), "" for a dev build
     property var moduleFeatures: []    // get_config features: what this build of the names module can do
     property real machineMemory: 0     // get_config memory_bytes: this computer's memory (0: unknown)
@@ -10104,7 +10104,7 @@ Item {
     function readRequestNames(request) {
         if (request === null || request === undefined)
             return
-        var text = JSON.stringify([(request.choices || []).map(function(c) { return c.account }), request.account || "", request.signer || "", request.destination_kind === "account" ? request.destination : "", request.effects || [], request.warnings || []])
+        var text = JSON.stringify([(request.choices || []).map(function(c) { return c.account }), request.account || "", request.signer || "", request.destination_kind === "account" ? request.destination : "", request.effects || [], request.warnings || [], request.token_trial && request.token_trial.signer ? request.token_trial.signer : ""])
         readAccountNames(Logic.accountIdsIn(text))
     }
     function readAccountNames(ids) {
@@ -11165,6 +11165,35 @@ Item {
                     color: root.ink
                     text: "!  " + modelData
                 }
+            }
+            // Names 0.21: a call that reaches token accounts says what it moves, from the wallet's
+            // trial run with the account offered first; Approve waits for it (Logic.tokenTrialProblem).
+            Part {
+                visible: sheetBody.kind === "call" && sheetBody.request.reaches_tokens === true
+                text: "What it moves (the wallet's trial run)"
+            }
+            Fact {
+                readonly property var trial: sheetBody.kind === "call" ? Logic.tokenTrialFor(sheetBody.request, root.appChosen) : null
+                visible: sheetBody.kind === "call" && sheetBody.request.reaches_tokens === true && trial !== null && !!trial.signer
+                label: "Tried with"
+                code: true
+                value: trial !== null && trial.signer ? root.shorten(String(trial.signer)) : ""
+                full: trial !== null && trial.signer ? String(trial.signer) : ""
+            }
+            Repeater {
+                model: sheetBody.kind === "call" ? Logic.tokenTrialLines(sheetBody.request, root.appChosen) : []
+                Hint {
+                    required property string modelData
+                    textFormat: Text.PlainText
+                    color: root.ink
+                    text: "•  " + root.withNames(modelData)
+                }
+            }
+            StatusLine {
+                readonly property string tokenWhy: sheetBody.kind === "call" ? Logic.tokenTrialProblem(sheetBody.request, root.appChosen) : ""
+                visible: tokenWhy !== "" && Logic.tokenTrialFor(sheetBody.request, root.appChosen) !== null && Logic.tokenTrialFor(sheetBody.request, root.appChosen).state !== "trying"
+                kind: "problem"
+                text: tokenWhy
             }
             Hint {
                 visible: sheetBody.kind === "call" && sheetBody.request.app_summary !== ""
@@ -14039,17 +14068,21 @@ Item {
 
         // Wallet: every balance, then Send, Receive, Stake, Add token and Bridge.
         Flickable {
+            id: walletFlick
             visible: root.section === "wallet" && (!root.needsWelcome || root.walletView === "bridge")
             Layout.fillWidth: true
             Layout.fillHeight: true
+            // R5-2 (0.21): the page is as wide as the pane, never wider (at 390 the column ran
+            // off the edge: "Deta", the account ID and Copy cut off).
+            contentWidth: width
             contentHeight: walletPage.implicitHeight + 72
             clip: true
             ColumnLayout {
                 id: walletPage
-                readonly property int sidePad: parent.width < 520 ? 16 : 56
+                readonly property int sidePad: walletFlick.width < 520 ? 16 : 56
                 x: sidePad
-                y: parent.width < 520 ? 20 : 40
-                width: Math.max(0, Math.min(parent.width - sidePad * 2, 860))
+                y: walletFlick.width < 520 ? 20 : 40
+                width: Math.max(0, Math.min(walletFlick.width - sidePad * 2, 860))
                 spacing: 16
 
                 // ── Home: what you hold ──
@@ -14123,7 +14156,8 @@ Item {
                             spacing: 12
                             Text {
                                 textFormat: Text.PlainText
-                                Layout.maximumWidth: Math.max(0, parent.width - homeDetailsLink.implicitWidth - 12)
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
                                 text: Logic.homeAccountSummary(root.walletAddress)
                                 color: root.ink
                                 font.family: root.sans
@@ -14133,6 +14167,7 @@ Item {
                             }
                             Link {
                                 id: homeDetailsLink
+                                Layout.alignment: Qt.AlignTop
                                 text: root.homeAccountDetailsOpen ? "Details ▾" : "Details ▸"
                                 color: root.dim
                                 font.pixelSize: root.px(15)
@@ -14140,17 +14175,19 @@ Item {
                                 Accessible.name: root.homeAccountDetailsOpen ? "Hide account details" : "Account details"
                                 onPressed: root.homeAccountDetailsOpen = !root.homeAccountDetailsOpen
                             }
-                            Item { Layout.fillWidth: true }
                         }
                         ColumnLayout {
                             id: homeAccountDetails
                             visible: root.homeAccountDetailsOpen
                             Layout.fillWidth: true
                             spacing: 8
-                            RowLayout {
+                            // On a narrow window each Copy link has its own row (R5-2).
+                            GridLayout {
                                 Layout.fillWidth: true
-                                spacing: 10
-                                Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: "Your account"; color: root.dim; font.family: root.sans; font.pixelSize: root.px(15); wrapMode: Text.WordWrap }
+                                columns: root.narrowWindow ? 1 : 2
+                                columnSpacing: 10
+                                rowSpacing: 4
+                                Text { textFormat: Text.PlainText; Layout.fillWidth: true; Layout.minimumWidth: 0; text: "Your account"; color: root.dim; font.family: root.sans; font.pixelSize: root.px(15); wrapMode: Text.WordWrap }
                                 Link { text: "Copy"; font.pixelSize: root.px(15); onPressed: root.copy(root.walletAddress, "Your account") }
                             }
                             TextEdit {
@@ -14158,6 +14195,7 @@ Item {
                                 readOnly: true
                                 selectByMouse: true
                                 textFormat: TextEdit.PlainText
+                                Layout.minimumWidth: 0
                                 wrapMode: TextEdit.WrapAnywhere
                                 text: root.walletAddress
                                 color: root.ink
@@ -14172,10 +14210,12 @@ Item {
                                 Layout.fillWidth: true
                                 Layout.topMargin: 4
                                 spacing: 4
-                                RowLayout {
+                                GridLayout {
                                     Layout.fillWidth: true
-                                    spacing: 10
-                                    Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: "Initial key"; color: root.dim; font.family: root.sans; font.pixelSize: root.px(15); wrapMode: Text.WordWrap }
+                                    columns: root.narrowWindow ? 1 : 2
+                                    columnSpacing: 10
+                                    rowSpacing: 4
+                                    Text { textFormat: Text.PlainText; Layout.fillWidth: true; Layout.minimumWidth: 0; text: "Initial key"; color: root.dim; font.family: root.sans; font.pixelSize: root.px(15); wrapMode: Text.WordWrap }
                                     Link { text: "Copy"; font.pixelSize: root.px(15); onPressed: root.copy(root.walletReceive.publicKey, "Initial key") }
                                 }
                                 TextEdit {
@@ -14183,6 +14223,7 @@ Item {
                                     readOnly: true
                                     selectByMouse: true
                                     textFormat: TextEdit.PlainText
+                                    Layout.minimumWidth: 0
                                     wrapMode: TextEdit.WrapAnywhere
                                     text: root.walletReceive.publicKey
                                     color: root.ink
@@ -14248,7 +14289,7 @@ Item {
                         ColumnLayout {
                             Layout.fillWidth: true
                             spacing: 10
-                            Hint { Layout.fillWidth: true; color: root.ink; text: "No name yet. A name lets people pay and message you by it; you don't need one to hold, send or bridge tokens." }
+                            Hint { Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.preferredWidth: 0; wrapMode: Text.WordWrap; color: root.ink; text: "No name yet. A name lets people pay and message you by it; you don't need one to hold, send or bridge tokens." }
                             Flow {
                                 Layout.fillWidth: true
                                 spacing: 14
@@ -20899,8 +20940,10 @@ Item {
         }
     }
 
-    // The app's version, bottom right of the main screen, under any sheet.
+    // The app's version, bottom right of the main screen, under any sheet. Hidden on a narrow
+    // window (R5-3, 0.21): at 700 and 390 it was drawn over the content; Settings says the version.
     Text {
+        visible: !root.narrowWindow && root.width >= 760
         textFormat: Text.PlainText
         anchors.right: parent.right
         anchors.bottom: parent.bottom

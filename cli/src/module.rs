@@ -181,6 +181,40 @@ struct Change {
     spent: String,
     /// The root actor, then every other actor it reaches.
     mentions: Vec<Mention>,
+    /// Names 0.21: the network's token program the call reaches. `estimate` then reports every
+    /// token holding the call changes (`tokens`, `public_effects.rs`).
+    #[serde(default)]
+    token_program: Option<String>,
+    /// Names 0.21: the most each holding may lose (`[{account, most}]`, from the trial run the
+    /// approval sheet showed); `send` runs the call again first and sends nothing past them.
+    #[serde(default)]
+    token_limits: Vec<TokenLimit>,
+}
+
+/// One holding a call may take tokens from, and how many at most (base units, decimal text).
+#[derive(serde::Deserialize)]
+struct TokenLimit {
+    account: String,
+    most: String,
+}
+
+impl Change {
+    /// The token program the change names, if any.
+    fn token_program(&self) -> Result<Option<AccountId>> {
+        self.token_program.as_deref().map(|text| parse_account(text.trim()).map_err(|error| anyhow!(error))).transpose()
+    }
+
+    /// The token limits, read: `(account, most)`.
+    fn token_limits(&self) -> Result<Vec<(String, u128)>> {
+        self.token_limits
+            .iter()
+            .map(|limit| {
+                let account = parse_account(limit.account.trim()).map_err(|error| anyhow!(error))?;
+                let most = limit.most.trim().parse::<u128>().context("a token limit is a whole number")?;
+                Ok((account.to_string(), most))
+            })
+            .collect()
+    }
 }
 
 impl Client {
@@ -536,6 +570,18 @@ impl Client {
             programs.push((clock, self.program_at(clock, "LOGOS_NAMES_CLOCK_ELF", "lez-clock", "the network clock").await?));
         }
         let cycles = cycles + if nft { crate::NFT_CYCLES } else { 0 };
+        // Names 0.21: a call that reaches token accounts is run once more here, right before it is
+        // signed, and sent only if no holding loses more than the approval sheet showed.
+        let limits = change.token_limits()?;
+        if !limits.is_empty() {
+            let token = change.token_program()?.ok_or_else(|| anyhow!("token limits need the token program they are for; nothing was sent"))?;
+            crate::prover::to_run()?;
+            let found = self
+                .public_token_changes(&mentions, &message, &programs, token)
+                .await
+                .map_err(|error| anyhow!("the wallet couldn't run this call again to check what it moves ({error:#}); nothing was sent"))?;
+            crate::public_effects::check_token_limits(&found, &limits)?;
+        }
         self.transact(mentions, message, programs, spent, cycles).await
     }
 
@@ -562,7 +608,18 @@ impl Client {
             programs.push((clock, self.program_at(clock, "LOGOS_NAMES_CLOCK_ELF", "lez-clock", "the network clock").await?));
         }
         let cycles = cycles + if nft { crate::NFT_CYCLES } else { 0 };
-        let estimate = self.estimate_public(mentions, message, programs, spent, cycles).await?;
+        let token = change.token_program()?;
+        let mut estimate = self.estimate_public(mentions.clone(), message.clone(), programs.clone(), spent, cycles).await?;
+        // Names 0.21: what a call that reaches token accounts moves, for the approval sheet. Only
+        // when the call was tried and didn't fail; without a trial the sheet can't be approved.
+        if let Some(token) = token {
+            if estimate["simulated"] == true && estimate.get("revert").is_none() {
+                estimate["tokens"] = match self.public_token_changes(&mentions, &message, &programs, token).await {
+                    Ok(found) => found,
+                    Err(error) => serde_json::json!({ "token_program": token.to_string(), "error": format!("{error:#}") }),
+                };
+            }
+        }
         println!("{estimate}");
         Ok(())
     }

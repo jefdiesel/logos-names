@@ -216,12 +216,24 @@ fn interpret_send_outcome(outcome: cli::RunOutcome) -> Result<Sent, String> {
 /// the CLI printed, never guessed). A change that was refused or reverted is an error: on
 /// LEZ 0.4 a failed transaction is charged, so it isn't one to repeat blindly.
 pub fn send_with_fee(setup: &Setup, change: &Change) -> Result<Sent, String> {
-    send_with_fee_within(setup, change, SEND)
+    send_with_fee_within(setup, change, SEND, None)
 }
 
-fn send_with_fee_within(setup: &Setup, change: &Change, patience: Duration) -> Result<Sent, String> {
-    let input = change_json(change).to_string();
-    let outcome = cli::run_with_input_outcome(setup, request(&["send"]), &input, patience)?;
+/// [`send_with_fee`] for a call that reaches accounts of the network's token program (Names
+/// 0.21): the CLI runs the call again right before it signs, and sends nothing if any holding in
+/// `limits` (`[{account, most}]`, from the trial run the approval sheet showed) would lose more
+/// than `most` of its tokens.
+pub fn send_with_token_limits(setup: &Setup, change: &Change, token_program: &AccountId, limits: &Value) -> Result<Sent, String> {
+    send_with_fee_within(setup, change, SEND, Some((token_program, limits)))
+}
+
+fn send_with_fee_within(setup: &Setup, change: &Change, patience: Duration, tokens: Option<(&AccountId, &Value)>) -> Result<Sent, String> {
+    let mut input = change_json(change);
+    if let Some((program, limits)) = tokens {
+        input["token_program"] = Value::from(registry::account_text(program));
+        input["token_limits"] = limits.clone();
+    }
+    let outcome = cli::run_with_input_outcome(setup, request(&["send"]), &input.to_string(), patience)?;
     interpret_send_outcome(outcome)
 }
 
@@ -234,11 +246,23 @@ pub fn send(setup: &Setup, change: &Change) -> Result<String, String> {
 
 /// Dry-runs `change` via `names module estimate` without signing or sending anything.
 /// Returns the CLI's JSON estimate (`{about, at_most, cycles, limit, spent, simulated, payer?, balance?, covered?, revert?}`).
-pub fn estimate_public_call(setup: &Setup, change: &Change) -> Result<Value, String> {
-    let input = change_json(change).to_string();
-    let out = cli::run_with_input(setup, request(&["estimate"]), &input, LOOK)?;
+///
+/// With `token_program` (Names 0.21: the call reaches that program's accounts), the answer also
+/// has `tokens`: every token holding the trial run changes, before and after (`provider::token_trial`
+/// reads it). A CLI before 0.21 leaves it out, and the sheet then can't be approved.
+pub fn estimate_public_call(setup: &Setup, change: &Change, token_program: Option<&AccountId>) -> Result<Value, String> {
+    let mut input = change_json(change);
+    if let Some(program) = token_program {
+        input["token_program"] = Value::from(registry::account_text(program));
+    }
+    // A token call's trial also replays it and may read the token program's bytecode first.
+    let patience = if token_program.is_some() { TOKEN_TRIAL } else { LOOK };
+    let out = cli::run_with_input(setup, request(&["estimate"]), &input.to_string(), patience)?;
     answer(&out)
 }
+
+/// How long a token call's trial (`estimate` with its token changes) may take.
+const TOKEN_TRIAL: Duration = Duration::from_secs(90);
 
 #[cfg(test)]
 mod tests {
