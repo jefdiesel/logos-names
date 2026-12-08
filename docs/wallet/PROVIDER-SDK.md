@@ -311,10 +311,16 @@ was given first, at most four), and the prompt shows the trial of the account
 ticked. Approve stays dim until that trial has run, while it fails (its reason is shown,
 for example `recipient has no token holding; initialize it first`), when it
 changes token state the wallet can't read, and for an account that wasn't
-tried. The module checks the same when the call is
-approved, and the names CLI runs the call once more just before it signs: it
-sends nothing if the chosen account's holding would lose more than the prompt
-showed.
+tried. A failed trial's reason is shown once, as the red line under the
+prompt; the trial is run again by itself every 30 seconds. When the person's
+names tool can't try calls (a bare build) or is older than Names 0.21 (its
+trial has no token report), the prompt says `Names needs its updated proving
+tool (about 100 MB, one time) to show what this call moves.` and offers the
+same one-time download as a private claim (`needs_prover` on the trial); once
+the tool is in place the call is tried again. The module checks the same when
+the call is approved, and the names CLI runs the call once more just before it
+signs: it sends nothing if the chosen account's holding would lose more than
+the prompt showed.
 
 **Setting up a holding.** An account receives a token of the canonical program
 only into a holding of that token, and holds one token at a time. To set up the
@@ -322,8 +328,11 @@ chosen account's empty holding, call the token program itself:
 `propose_call(<token program>, '["<definition>"]', "01" + <definition as 64 hex>, summary)`,
 that is `InitializeHolding { definition }` (`token_core::Message` variant 1)
 with the definition as the only account. It is the one call whose root may be
-the token program; anything else sent to it is refused, since as the root it
-could move what the account holds.
+the token program, and only on the profile's own chain, in its home zone;
+anything else sent to it is refused, since as the root it could move what the
+account holds. The network's token program is refused as a root everywhere
+else too (another zone, another sequencer, LEZ 0.3), and as a relayed call's
+root (Names 0.21, round 6).
 
 The prompt does not rely on your summary. It says what the call can do,
 worked out from what it reaches:
@@ -377,8 +386,10 @@ ID:
 names("propose_transfer", [demoTokenId, "250", "alice"], function(v) { requestId = v.request; poll.start() })
 ```
 
-- The person's wallet must have a token program set (Names, Tokens). None runs
-  on the public testnet yet; until one does, a token transfer fails with
+- The person's wallet must have a token program: the one set in Names, Tokens,
+  else, on the profile's own chain in its home zone, the network's canonical
+  token program (`programs.token`, Names 0.21). Anywhere else, with none set, a
+  token transfer fails with
   `this wallet can't send tokens yet: it has no token program set`.
 - The token must be one of that program's: the module reads its definition
   when you ask, and a token it can't find fails with
