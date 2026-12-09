@@ -3372,7 +3372,8 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
 
   check("P18: Fact labels wrap cleanly and privateCallBox widens label column", [
     qml.includes("property int labelWidth: 120"),
-    qml.includes("Layout.maximumWidth: fact.labelWidth"),
+    // 0.21.6: the label column holds unless the page is narrow, then the label sits above.
+    qml.includes("Layout.maximumWidth: fact.stacked ? 100000 : fact.labelWidth"),
     qml.includes("wrapMode: Text.WordWrap"),
     qml.includes('label: "Signs and pays the fee"\n                labelWidth: root.sheetLabel'),
   ], [true, true, true, true]);
@@ -3966,6 +3967,28 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     ["Handed to the messaging node", "Sent", "Sent"]);
   const msgRs = readFileSync(new URL("../basecamp-module/rust-lib/src/msg.rs", import.meta.url), "utf8");
   check("module #11: msg_status says whether the messaging module answers", msgRs.includes('"presence": match presence {'), true);
+}
+
+// 0.21.6 #12/#13: narrow pages (700 and 390 px windows) stack what was side by side; a free
+// name's payer can afford it; a taken name says so.
+{
+  const L = await import("./qml/logic.mjs");
+  check("affordableIndex: keeps a payer that can afford it, else the first that can, else stays",
+    [L.affordableIndex(["831016", "391794605"], "1000000", 0), L.affordableIndex(["831016", "391794605"], "1000000", 1), L.affordableIndex(["1", "2"], "1000000", 1), L.affordableIndex([null, "5"], "", 0)],
+    [1, 1, 1, 0]);
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  check("Main.qml #12: narrow pages: margins, Facts stacked, edit tabs and Save wrap, profile form one column, NFT program ID on its own line",
+    [qml.includes("readonly property bool narrowContent: root.width > 0 && contentWidth < 520"),
+     qml.includes("width: Math.max(0, Math.min(parent.width - sidePad * 2, root.tool === \"settings\" ? 1040 : 820))"),
+     qml.includes("property bool stacked: root.narrowContent && labelWidth >= 120"),
+     qml.includes("columns: root.narrowContent || plate.width < 760 ? 1 : 2"),
+     qml.includes("columns: root.narrowContent ? 1 : 100"),
+     qml.includes('Field { id: nftProgramField; Layout.fillWidth: true; Layout.minimumWidth: 0; hint: "NFT program ID"; code: true }'),
+     qml.includes("maximumLineCount: root.narrowContent ? 6 : 3"),
+     qml.includes("property int pad: root.narrowContent ? 14 : 26")],
+    [true, true, true, true, true, true, true, true]);
+  check("Main.qml #13: Taken said plainly; Reading… ends with the answer; an affordable payer first",
+    [qml.includes('text: "Taken: registered to someone else."'), qml.includes('notice === sentence("Reading " + name + "…")'), qml.includes("Logic.affordableIndex(wallet.map(")], [true, true, true]);
 }
 
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");

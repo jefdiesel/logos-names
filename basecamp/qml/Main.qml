@@ -38,6 +38,18 @@ Item {
     readonly property var regQuoted: Logic.quotePrice(registerQuote, registerTerm)
     readonly property var regShortfall: Logic.registerShortfall(
         wallet.length > fromIndex ? wallet[fromIndex].balance : null, regQuoted !== null ? { deposit: regQuoted.total } : deposit, toolNow, feeQuote)
+    // The account that pays for a free name is, at first, one that can afford it (0.21.6: the
+    // first account was picked though it held 831,016 for a 1,000,000 price). Once per name; a
+    // pick the person makes stays.
+    property string payerPickedFor: ""
+    onRegShortfallChanged: {
+        if (missing === "" || payerPickedFor === missing || regQuoted === null || !regShortfall.needed)
+            return
+        payerPickedFor = missing
+        var best = Logic.affordableIndex(wallet.map(function(w) { return w.balance }), regShortfall.needed, fromIndex)
+        if (best !== fromIndex)
+            fromIndex = best
+    }
     property var cliPending: []        // [{name, display, state, registering, failed}]: the CLI's registrations still finishing, or stopped
     property var cliNames: []          // [{name, display, signer: "cli", state, lapsed}]: names the names CLI's wallet holds
     property string cliPath: ""        // the names CLI the module runs, and its wallet folder
@@ -275,6 +287,10 @@ Item {
     function statusPx() { return px(16) }
     readonly property int pageWidth: 680
     readonly property bool narrowWindow: root.width > 0 && root.width < 560
+    /// The page column's width (the window less the sidebar, 260, when it shows) and whether it is
+    /// narrow: true at a 700 px window (about 330 px left) and at 390 (0.21.6 layout round).
+    readonly property real contentWidth: root.width - (narrowWindow ? 0 : 260)
+    readonly property bool narrowContent: root.width > 0 && contentWidth < 520
 
     // Text sizes follow the theme's text size setting (1 where the host's
     // theme has none).
@@ -6443,6 +6459,9 @@ Item {
                 return
             }
             missing = ""
+            // The "Reading <name>…" said while the module was busy ends with the answer (0.21.6).
+            if (noticeKind === "working" && notice === sentence("Reading " + name + "…"))
+                say("", false)
             renewOpen = false
             renewQuote = null
             buyConfirm = false
@@ -11178,7 +11197,8 @@ Item {
                         text: act.line.sub + " · " + act.line.ago
                         textFormat: Text.PlainText
                         wrapMode: Text.Wrap
-                        maximumLineCount: 3
+                        // More lines on a narrow page, so the "ago" at the end isn't cut (0.21.6).
+                        maximumLineCount: root.narrowContent ? 6 : 3
                         elide: Text.ElideRight
                         color: root.dim
                         font.family: root.sans
@@ -12200,7 +12220,8 @@ Item {
 
     component Card: Rectangle {
         default property alias content: cardColumn.data
-        property int pad: 26
+        // Less padding on a narrow page (0.21.6), so what's inside isn't squeezed.
+        property int pad: root.narrowContent ? 14 : 26
         implicitHeight: cardColumn.implicitHeight + 2 * pad
         radius: 12
         color: root.card
@@ -12729,10 +12750,13 @@ Item {
                     }
                     Text {
                         textFormat: Text.PlainText
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        elide: Text.ElideMiddle
                         text: root.shorten(accountRow.modelData.account)
                         color: root.ink
                         font.family: root.mono
-                        font.pixelSize: root.px(17)
+                        font.pixelSize: root.narrowContent ? root.px(14) : root.px(17)
                     }
                     Text {
                         textFormat: Text.PlainText
@@ -12744,19 +12768,18 @@ Item {
                     }
                     Text {
                         textFormat: Text.PlainText
-                        visible: !!accountRow.modelData.name
+                        visible: !!accountRow.modelData.name && !root.narrowContent
                         text: accountRow.modelData.name ? accountRow.modelData.name : ""
                         color: root.dim
                         font.family: root.sans
                         font.pixelSize: root.px(17)
                     }
-                    Item { Layout.fillWidth: true }
                     Text {
                         textFormat: Text.PlainText
                         text: root.grouped(accountRow.modelData.balance)
                         color: root.dim
                         font.family: root.sans
-                        font.pixelSize: root.px(17)
+                        font.pixelSize: root.narrowContent ? root.px(14) : root.px(17)
                     }
                 }
                 MouseArea {
@@ -12774,7 +12797,7 @@ Item {
     }
 
     /// One labelled fact on the plate, with a button to copy the full value.
-    component Fact: RowLayout {
+    component Fact: GridLayout {
         id: fact
         property string label: ""
         property int labelWidth: 120
@@ -12784,43 +12807,58 @@ Item {
         /// A "Show" link beside Copy that writes `full` out in place of `value` (opt-in).
         property bool showable: false
         property bool opened: false
+        /// The label above its value on a narrow page (0.21.6: a 120 px label beside the value
+        /// left it 2-3 characters a line at 700 px). A Fact given a narrower label keeps its row.
+        property bool stacked: root.narrowContent && labelWidth >= 120
         Layout.fillWidth: true
-        spacing: 12
+        columns: stacked ? 1 : 2
+        columnSpacing: 12
+        rowSpacing: 2
         Text {
             textFormat: Text.PlainText
-            Layout.preferredWidth: fact.labelWidth
-            Layout.minimumWidth: fact.labelWidth
-            Layout.maximumWidth: fact.labelWidth
+            Layout.preferredWidth: fact.stacked ? -1 : fact.labelWidth
+            Layout.minimumWidth: fact.stacked ? 0 : fact.labelWidth
+            Layout.maximumWidth: fact.stacked ? 100000 : fact.labelWidth
+            Layout.fillWidth: fact.stacked
             Layout.alignment: Qt.AlignTop
             wrapMode: Text.WordWrap
             text: fact.label
             color: root.dim
             font.family: root.sans
             font.weight: Font.Medium
-            font.pixelSize: root.px(18)
+            font.pixelSize: fact.stacked ? root.px(15) : root.px(18)
         }
-        Text {
+        RowLayout {
             Layout.fillWidth: true
+            Layout.minimumWidth: 0
             Layout.alignment: Qt.AlignTop
-            text: fact.opened && fact.full !== "" ? fact.full : fact.value
-            textFormat: Text.PlainText
-            color: root.ink
-            font.family: fact.code ? root.mono : root.sans
-            font.weight: Font.Medium
-            font.pixelSize: fact.code ? 17 : 18
-            wrapMode: Text.WrapAtWordBoundaryOrAnywhere
-            maximumLineCount: 3
-            elide: Text.ElideRight
-        }
-        Link {
-            visible: fact.showable && fact.full !== ""
-            text: fact.opened ? "Hide" : "Show"
-            onPressed: fact.opened = !fact.opened
-        }
-        Link {
-            visible: fact.full !== ""
-            text: root.copiedWhat === fact.label ? "Copied" : "Copy"
-            onPressed: root.copy(fact.full, fact.label)
+            spacing: 12
+            Text {
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                Layout.alignment: Qt.AlignTop
+                text: fact.opened && fact.full !== "" ? fact.full : fact.value
+                textFormat: Text.PlainText
+                color: root.ink
+                font.family: fact.code ? root.mono : root.sans
+                font.weight: Font.Medium
+                font.pixelSize: fact.code ? 17 : 18
+                wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+                maximumLineCount: 3
+                elide: Text.ElideRight
+            }
+            Link {
+                visible: fact.showable && fact.full !== ""
+                Layout.alignment: Qt.AlignTop
+                text: fact.opened ? "Hide" : "Show"
+                onPressed: fact.opened = !fact.opened
+            }
+            Link {
+                visible: fact.full !== ""
+                Layout.alignment: Qt.AlignTop
+                text: root.copiedWhat === fact.label ? "Copied" : "Copy"
+                onPressed: root.copy(fact.full, fact.label)
+            }
         }
     }
 
@@ -13730,12 +13768,15 @@ Item {
                         Link { text: "Remove"; onPressed: root.nftRemoveProgram(modelData.program) }
                     }
                 }
-                RowLayout {
+                // The program ID gets its own line on a narrow page (0.21.6: squeezed to "NF…" at 700).
+                GridLayout {
                     visible: root.namesNet === "0.4"
                     Layout.fillWidth: true
-                    spacing: 8
-                    Field { id: nftProgramField; Layout.fillWidth: true; hint: "NFT program ID"; code: true }
-                    Field { id: nftProgramLabel; Layout.preferredWidth: root.px(160); hint: "Your name for it" }
+                    columns: root.narrowContent ? 1 : 3
+                    columnSpacing: 8
+                    rowSpacing: 8
+                    Field { id: nftProgramField; Layout.fillWidth: true; Layout.minimumWidth: 0; hint: "NFT program ID"; code: true }
+                    Field { id: nftProgramLabel; Layout.fillWidth: root.narrowContent; Layout.preferredWidth: root.narrowContent ? -1 : root.px(160); hint: "Your name for it" }
                     Action { label: root.nftAdding ? "Checking…" : "Add"; enabledNow: !root.nftAdding && nftProgramField.text.trim() !== ""; onPressed: root.nftAddProgram(nftProgramField.text, nftProgramLabel.text) }
                 }
                 StatusLine { visible: root.nftProgramStatus !== ""; kind: root.nftProgramKind; text: root.nftProgramStatus }
@@ -14134,7 +14175,7 @@ Item {
             readonly property string shortAddr: root.msgStatus && root.msgStatus.address ? Logic.msgShortAddress(root.msgStatus.address) : ""
             ColumnLayout {
                 anchors.fill: parent
-                anchors.margins: 32
+                anchors.margins: root.narrowContent ? 16 : 32
                 spacing: 14
                 RowLayout {
                     Layout.fillWidth: true
@@ -14179,11 +14220,15 @@ Item {
                         x: 14; y: 12
                         width: parent.width - 28
                         spacing: 8
-                        RowLayout {
+                        // The button under the words on a narrow page (0.21.6: "Go to Names" was cut).
+                        GridLayout {
                             Layout.fillWidth: true
-                            spacing: 12
+                            columns: root.narrowContent ? 1 : 2
+                            columnSpacing: 12
+                            rowSpacing: 8
                             ColumnLayout {
                                 Layout.fillWidth: true
+                                Layout.minimumWidth: 0
                                 spacing: 2
                                 Text {
                                     textFormat: Text.PlainText
@@ -14251,7 +14296,7 @@ Item {
                             kind: root.mainNameNoteKind
                             text: root.mainNameNote
                         }
-                        RowLayout {
+                        Flow {
                             visible: messagesScreen.shareAddr !== ""
                             Layout.fillWidth: true
                             spacing: 8
@@ -14274,7 +14319,6 @@ Item {
                                 font.pixelSize: root.px(13)
                                 onPressed: root.copy(messagesScreen.shareAddr, "Messaging address")
                             }
-                            Item { Layout.fillWidth: true }
                         }
                     }
                 }
@@ -14287,9 +14331,12 @@ Item {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     spacing: 20
-                    // Conversations and New chat.
+                    // Conversations and New chat. On a narrow page the list and the open conversation
+                    // take turns (0.21.6: side by side, "Start" and the bubbles were cut).
                     ColumnLayout {
-                        Layout.preferredWidth: 300
+                        visible: !root.narrowContent || root.msgOpenId === ""
+                        Layout.preferredWidth: root.narrowContent ? -1 : 300
+                        Layout.fillWidth: root.narrowContent
                         Layout.fillHeight: true
                         spacing: 10
                         RowLayout {
@@ -14372,12 +14419,14 @@ Item {
                             }
                         }
                     }
-                    Rectangle { Layout.preferredWidth: 1; Layout.fillHeight: true; color: root.line }
+                    Rectangle { visible: !root.narrowContent; Layout.preferredWidth: 1; Layout.fillHeight: true; color: root.line }
                     // The open conversation.
                     ColumnLayout {
+                        visible: !root.narrowContent || root.msgOpenId !== ""
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         spacing: 10
+                        Link { visible: root.narrowContent && root.msgOpenId !== ""; text: "‹ Conversations"; font.pixelSize: root.px(15); onPressed: root.msgOpenId = "" }
                         Hint { visible: root.msgOpenId === ""; textFormat: Text.PlainText; text: "Pick a conversation or enter an LNS name or messaging address." }
                         RowLayout {
                             visible: root.msgOpenConvo !== null
@@ -18322,9 +18371,10 @@ Item {
 
             ColumnLayout {
                 id: home
-                x: 56
-                y: 40
-                width: Math.min(parent.width - 112, 760)
+                readonly property int sidePad: parent.width < 520 ? 16 : 56
+                x: sidePad
+                y: parent.width < 520 ? 20 : 40
+                width: Math.max(0, Math.min(parent.width - sidePad * 2, 760))
                 spacing: 16
 
                 RowLayout {
@@ -18660,10 +18710,13 @@ Item {
 
             ColumnLayout {
                 id: plate
-                x: 56
-                y: 40
-                width: Math.min(parent.width - 112, root.tool === "settings" ? 1040 : 820)
-                spacing: 22
+                // Narrow margins on a narrow page, as the other pages (0.21.6: 56 px each side left
+                // about 180 px for Search, Profile and Settings at 700, and less at 390).
+                readonly property int sidePad: parent.width < 520 ? 16 : 56
+                x: sidePad
+                y: parent.width < 520 ? 20 : 40
+                width: Math.max(0, Math.min(parent.width - sidePad * 2, root.tool === "settings" ? 1040 : 820))
+                spacing: parent.width < 520 ? 16 : 22
 
                 // Which network names are checked on (changed in Settings, Network; switching clears
                 // the result).
@@ -18743,6 +18796,8 @@ Item {
                                     anchors.rightMargin: root.px(14)
                                     spacing: 2
                                     Text {
+                                        width: parent.width
+                                        wrapMode: Text.Wrap
                                         textFormat: Text.PlainText
                                         text: netPick.modelData.version + (netPick.current ? "  ·  in use" : netPick.modelData.retired ? "  ·  retired" : "")
                                         color: root.ink
@@ -20007,19 +20062,29 @@ Item {
                     Layout.fillWidth: true
                     Layout.topMargin: 24
                     spacing: 14
-                    NameLabel {
+                    // The name wraps rather than being cut to "n…" on a narrow page (0.21.6).
+                    Text {
                         Layout.fillWidth: true
-                        name: root.missing
-                        size: 52
-                        weight: Font.DemiBold
+                        Layout.minimumWidth: 0
+                        text: root.missing
+                        textFormat: Text.PlainText
+                        color: root.ink
+                        font.family: root.sans
+                        font.weight: Font.DemiBold
+                        font.pixelSize: root.narrowContent ? 30 : 52
+                        wrapMode: Text.WrapAnywhere
                     }
                     RowLayout {
+                        Layout.fillWidth: true
                         spacing: 10
                         readonly property bool reserved: root.deposit !== null && root.deposit.tier === "locked"
                         readonly property bool underway: root.registerStepOf(root.missing) > 0
-                        Rectangle { width: 10; height: 10; radius: 5; color: parent.reserved ? root.dim : parent.underway ? root.waitTone : root.good }
+                        Rectangle { Layout.alignment: Qt.AlignTop; Layout.topMargin: root.px(7); width: 10; height: 10; radius: 5; color: parent.reserved ? root.dim : parent.underway ? root.waitTone : root.good }
                         Text {
                             textFormat: Text.PlainText
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            wrapMode: Text.WordWrap
                             text: parent.underway ? "Registering privately for you" : parent.reserved ? "Reserved: names of one to four characters and the reserved list are placed by the registry's admin" : "Available"
                             color: parent.underway ? root.waitTone : root.ink
                             font.family: root.sans
@@ -20342,10 +20407,12 @@ Item {
                     RowLayout {
                         visible: root.tool !== "settings"
                         Layout.fillWidth: true
-                        spacing: 22
+                        spacing: root.narrowContent ? 14 : 22
+                        // Smaller on a narrow page, so the name beside it is read in full (0.21.6:
+                        // it was cut to "…" at 700 and 390 px).
                         Avatar {
-                            Layout.preferredWidth: 104
-                            Layout.preferredHeight: 104
+                            Layout.preferredWidth: root.narrowContent ? 64 : 104
+                            Layout.preferredHeight: root.narrowContent ? 64 : 104
                             Layout.alignment: Qt.AlignTop
                             pixels: root.profileAvatar
                             owner: root.record !== null ? root.record.owner_tag : ""
@@ -20354,25 +20421,49 @@ Item {
                         }
                         ColumnLayout {
                             Layout.fillWidth: true
+                            Layout.minimumWidth: 0
                             Layout.alignment: Qt.AlignVCenter
                             spacing: 4
                             Text {
                                 visible: root.profileDisplay !== ""
                                 Layout.fillWidth: true
+                                Layout.minimumWidth: 0
                                 text: root.profileDisplay
                                 textFormat: Text.PlainText
                                 color: root.ink
                                 font.family: root.headingFont
                                 font.weight: Font.DemiBold
-                                font.pixelSize: root.px(44)
+                                font.pixelSize: root.narrowContent ? root.px(28) : root.px(44)
+                                wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+                                maximumLineCount: 2
                                 elide: Text.ElideRight
                             }
-                            NameLabel {
+                            // The name wraps rather than being cut: it is the answer to the search.
+                            Text {
                                 visible: root.profileDisplay === ""
                                 Layout.fillWidth: true
-                                name: root.record !== null ? root.record.name : ""
-                                size: 52
-                                weight: Font.DemiBold
+                                Layout.minimumWidth: 0
+                                text: root.record !== null ? root.record.name : ""
+                                textFormat: Text.PlainText
+                                color: root.ink
+                                font.family: root.sans
+                                font.weight: Font.DemiBold
+                                font.pixelSize: root.narrowContent ? 30 : 52
+                                wrapMode: Text.WrapAnywhere
+                                maximumLineCount: 2
+                                elide: Text.ElideRight
+                            }
+                            // Said plainly (0.21.6): the search's answer for a name someone holds.
+                            Text {
+                                visible: root.record !== null && !root.mine
+                                Layout.fillWidth: true
+                                text: "Taken: registered to someone else."
+                                textFormat: Text.PlainText
+                                wrapMode: Text.WordWrap
+                                color: root.dim
+                                font.family: root.sans
+                                font.weight: Font.Medium
+                                font.pixelSize: root.px(17)
                             }
                             Text {
                                 visible: root.forwardedFrom !== "" && root.record !== null
@@ -20634,8 +20725,9 @@ Item {
                             text: Logic.subnameLabelProblem(buySubnameLabel.text)
                         }
                     }
-                    RowLayout {
+                    Flow {
                         visible: root.tool !== "settings" && root.record !== null && !root.mine
+                        Layout.fillWidth: true
                         spacing: 8
                         Action {
                             label: "Message"
@@ -20675,17 +20767,23 @@ Item {
                             }
                             NameLabel {
                                 Layout.leftMargin: -12
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
                                 name: root.record !== null ? root.record.name : ""
                                 size: 24
                                 weight: Font.DemiBold
                             }
-                            Item { Layout.preferredWidth: 8 }
+                        }
+                        // The edit tabs wrap onto a second line on a narrow page (0.21.6: they ran off
+                        // the right edge at 700 and 390 px, with Save profile).
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: 6
                             Tab { label: "Profile"; current: root.editTab === "profile"; onPressed: root.editTab = "profile" }
                             Tab { label: "Page"; current: root.editTab === "page"; onPressed: root.editTab = "page" }
                             Tab { visible: root.record !== null && !root.record.subname; label: "Subnames"; current: root.editTab === "subnames"; onPressed: root.editTab = "subnames" }
                             Tab { visible: root.record !== null && !root.record.subname; label: "Sell"; current: root.editTab === "sell"; onPressed: root.editTab = "sell" }
                             Tab { label: "Give it up"; current: root.editTab === "giveup"; onPressed: root.editTab = "giveup" }
-                            Item { Layout.fillWidth: true }
                         }
                         Rectangle { Layout.fillWidth: true; height: 1; color: root.line }
 
@@ -20699,26 +20797,35 @@ Item {
                             color: root.ink
                             text: root.record !== null && root.heldPublicly(root.record.name) ? (root.namesNet === "0.4" ? "Saving takes about 60 seconds." : "Saving takes about 30 seconds.") : "Saving takes 5–12 minutes (private name); keep Basecamp open until it's done."
                         }
-                        RowLayout {
+                        // The fields and the preview side by side on a wide page, one above the other
+                        // on a narrow one (0.21.6).
+                        GridLayout {
+                        id: profileForm
                         visible: root.editTab === "profile"
                         Layout.fillWidth: true
-                        spacing: 40
+                        columns: root.narrowContent || plate.width < 760 ? 1 : 2
+                        columnSpacing: 40
+                        rowSpacing: 20
                         ColumnLayout {
                         Layout.fillWidth: true
+                        Layout.minimumWidth: 0
                         Layout.alignment: Qt.AlignTop
                         spacing: 12
 
                         Repeater {
                             model: root.profileFields
-                            RowLayout {
+                            // A field's label above it on a narrow page; beside it otherwise (one row).
+                            GridLayout {
                                 id: profileRow
                                 required property var modelData
                                 visible: profileRow.modelData.key !== "cid" || root.entriesOpen
                                 Layout.fillWidth: true
-                                spacing: 8
+                                columns: root.narrowContent ? 1 : 100
+                                columnSpacing: 8
+                                rowSpacing: 4
                                 Text {
                                     textFormat: Text.PlainText
-                                    Layout.preferredWidth: 110
+                                    Layout.preferredWidth: root.narrowContent ? -1 : 110
                                     Layout.alignment: profileRow.modelData.lines ? Qt.AlignTop : Qt.AlignVCenter
                                     Layout.topMargin: profileRow.modelData.lines ? 12 : 0
                                     text: profileRow.modelData.label
@@ -20758,8 +20865,10 @@ Item {
                                         }
                                     }
                                 }
-                                Row {
+                                Flow {
                                     visible: profileRow.modelData.swatches !== undefined
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
                                     spacing: 8
                                     Repeater {
                                         model: profileRow.modelData.swatches || []
@@ -20824,10 +20933,10 @@ Item {
                             }
                         }
                         Hint { font.pixelSize: root.px(14); text: Logic.actionFeeNote(root.feeQuote, root.toolNow, "change", root.cliHeld && root.namesNet !== "0.4") }
-                        RowLayout {
+                        Flow {
                             Layout.fillWidth: true
                             spacing: 8
-                            Hint { textFormat: Text.PlainText; visible: text !== ""; color: root.ink; font.pixelSize: root.px(15); text: Logic.uncheckedLine(root.toolNow, ["change"]) }
+                            Hint { textFormat: Text.PlainText; visible: text !== ""; width: parent.width; color: root.ink; font.pixelSize: root.px(15); text: Logic.uncheckedLine(root.toolNow, ["change"]) }
                             Action {
                                 label: "Save profile"
                                 strong: true
@@ -20835,7 +20944,6 @@ Item {
                                 enabledNow: Object.keys(root.profileChanges()).length > 0
                                 onPressed: { root.noticeAt = "profile"; root.saveProfile() }
                             }
-                            Item { Layout.fillWidth: true }
                         }
                         StatusLine { visible: root.notice !== "" && root.noticeAt === "profile" && !(root.cliHeld && root.busy); kind: root.noticeKind; text: root.notice }
 

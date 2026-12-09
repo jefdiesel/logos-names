@@ -3248,9 +3248,9 @@ export function bridgeSetupState(s) {
 
 // ── What's new: three lines at the top of Settings after an update (change them with each build) ──
 export const WHATS_NEW = [
-    "Runs on Logos's official LEZ testnet (v0.4.1) with the new LNS registry.",
-    "Choose a term when you register (30 days to permanent) and see its price first.",
-    "Each name has its own NFT that moves with it; subnames, sales and the sites directory too.",
+    "Registering never stalls: step 2 goes out by itself, whichever page is open.",
+    "Receive shows your account with a QR code; Copy says Copied.",
+    "Send sheets show the real network fee; Activity keeps every send's transaction.",
 ]
 
 /// Receive from Ethereum, the deposit step: what to do, in order (owner, 2026-11-16: "this page
@@ -6479,5 +6479,22 @@ export function networkSwitchLine(from, to) {
     return lead + "Switching shows " + name + "'s wallet, names and balances instead of " + networkChoiceName(from) + "'s"
         + (to === "lez-0.3" ? "; Collectibles, Vesting and the bridge from Logos aren't there. " : ". ")
         + "Nothing is moved or sent, and you can switch back here at any time."
+}
+
+/// Which account pays for a registration at first (0.21.6): `current` when it holds `needed`
+/// (decimal text), else the first that does, else `current` (the panel then says what's short).
+export function affordableIndex(balances, needed, current) {
+    var list = Array.isArray(balances) ? balances : []
+    var need = /^[0-9]+$/.test(String(needed || "")) ? String(needed) : ""
+    var cur = Number(current) >= 0 && Number(current) < list.length ? Number(current) : 0
+    if (need === "" || list.length === 0)
+        return cur
+    var can = function(b) { return b !== null && b !== undefined && /^[0-9]+$/.test(String(b)) && atLeast(String(b), need) }
+    if (can(list[cur]))
+        return cur
+    for (var i = 0; i < list.length; i++)
+        if (can(list[i]))
+            return i
+    return cur
 }
 
