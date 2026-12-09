@@ -4257,7 +4257,9 @@ Item {
         }, 60000)
     }
 
+    property string accountUsing: ""      // the account "Pay from this" was pressed on, while it switches
     function useAccount(account) {
+        accountUsing = account
         accountChange("cli_account_use", [account], function(value) {
             say(Logic.accountTitle(value) + " " + Logic.keyShown(String(value.account || "").replace(/^(Public|Private)\//, "")) + " now pays and registers.", false)
         })
@@ -4945,7 +4947,7 @@ Item {
     /// The account a name being paid resolves to, for the review sheet: {name, account, state}
     /// with state "reading", "ok" or "none" (the name takes no public payments), or null.
     property var sendNameAccount: null
-    function resolveSendName(name) {
+    function resolveSendName(name, again) {
         sendNameAccount = { name: name, account: "", state: "reading" }
         askLater("resolve", [name], function(found) {
             if (sendNameAccount === null || sendNameAccount.name !== name)
@@ -4953,7 +4955,12 @@ Item {
             var account = found && found.account ? String(found.account).replace(/^Public\//, "") : ""
             sendNameAccount = { name: name, account: account, state: account !== "" ? "ok" : "none" }
         }, function() {
-            if (sendNameAccount !== null && sendNameAccount.name === name)
+            if (sendNameAccount === null || sendNameAccount.name !== name)
+                return
+            // One more try after 3 s before saying it couldn't be read (a slow first read was common).
+            if (again !== true)
+                againAfter(3000, function() { if (sendNameAccount !== null && sendNameAccount.name === name) resolveSendName(name, true) })
+            else
                 sendNameAccount = { name: name, account: "", state: "unknown" }
         }, 30000)
     }
@@ -19300,7 +19307,7 @@ Item {
                                 Action {
                                     // Choosing and naming accounts need the names program's 0.4 update.
                                     visible: !accountRow.chosen && !root.cliOutdated
-                                    label: "Pay from this"
+                                    label: root.accountsBusy && root.accountUsing === accountRow.modelData.account ? "Switching…" : "Pay from this"
                                     enabledNow: !root.accountsBusy
                                     onPressed: root.useAccount(accountRow.modelData.account)
                                 }
