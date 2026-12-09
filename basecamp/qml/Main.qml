@@ -15540,7 +15540,8 @@ Item {
                                 Action { label: "Watch"; onPressed: root.bridgeNetWatch(bridgeNetWatchField.text, true) }
                             }
                             StatusLine { visible: root.bridgeNetWatchProblem !== ""; kind: Logic.noticeKind(root.bridgeNetWatchProblem, true); text: root.bridgeNetWatchProblem }
-                            StatusLine { visible: root.bridgeNetWatchNote !== "" && root.bridgeNetWatchProblem === ""; kind: /…$/.test(root.bridgeNetWatchNote) ? "working" : ""; text: root.bridgeNetWatchNote }
+                            // "…once it's read" goes away when every watched account has been read.
+                            StatusLine { visible: root.bridgeNetWatchNote !== "" && root.bridgeNetWatchProblem === "" && !(/once it's read/.test(root.bridgeNetWatchNote) && root.bridgeNetView.shown.filter(function(a) { return !!a.watched }).every(function(a) { return a.found === true || a.found === false })); kind: /…$/.test(root.bridgeNetWatchNote) ? "working" : ""; text: root.bridgeNetWatchNote }
                             Repeater {
                                 model: root.bridgeNetView.shown.filter(function(a) { return !!a.watched })
                                 ColumnLayout {
@@ -15555,7 +15556,9 @@ Item {
                                         Link { text: "Stop watching"; color: root.dim; font.pixelSize: root.px(14); onPressed: root.bridgeNetWatch(watchedRow.modelData.account, false) }
                                     }
                                     // Its balance here too, not only on Assets (0.21.6).
-                                    Hint { font.pixelSize: root.px(15); color: root.ink; text: root.walletHidden ? "••••••" : Logic.watchedBalanceLine(watchedRow.modelData) }
+                                    // Read from the live view, not modelData: the row object gets its balance after the
+                                    // first read, and a binding on modelData alone kept "Holds no LEZ." (round 2).
+                                    Hint { font.pixelSize: root.px(15); color: root.ink; text: root.walletHidden ? "••••••" : Logic.watchedBalanceLine(root.bridgeNetView.shown.filter(function(a) { return a.account === watchedRow.modelData.account })[0] || watchedRow.modelData) }
                                 }
                             }
                             // One of the wallet's own accounts kept in the watch list by an earlier

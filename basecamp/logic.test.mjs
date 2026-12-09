@@ -4019,7 +4019,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     ["Permanent", "Held until D5", true, "Lapsed", ""]);
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   check("Main.qml #14/#15: Watch answers every press; terms in the list; Profile's empty state on the page",
-    [qml.includes("Logic.watchOwnLine(account, Logic.publicAccounts(cliBalance, cliAccounts))"), qml.includes("Logic.watchedBalanceLine(watchedRow.modelData)"),
+    [qml.includes("Logic.watchOwnLine(account, Logic.publicAccounts(cliBalance, cliAccounts))"), qml.includes("Logic.watchedBalanceLine(root.bridgeNetView.shown.filter(function(a) { return a.account === watchedRow.modelData.account })[0] || watchedRow.modelData)"),
      qml.includes("Logic.nameTermLine(root.nameTerms[myName.modelData.name], root.dated)"), qml.includes('visible: root.section === "profile" && root.mainName === ""'), qml.includes('say("Register a name first.", true)')],
     [true, true, true, true, false]);
 }
