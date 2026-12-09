@@ -3979,7 +3979,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     [1, 1, 1, 0]);
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   check("Main.qml #12: narrow pages: margins, Facts stacked, edit tabs and Save wrap, profile form one column, NFT program ID on its own line",
-    [qml.includes("readonly property bool narrowContent: root.width > 0 && contentWidth < 520"),
+    [qml.includes("readonly property bool narrowContent: root.width > 0 && pageColumnWidth < 520"),
      qml.includes("width: Math.max(0, Math.min(parent.width - sidePad * 2, root.tool === \"settings\" ? 1040 : 820))"),
      qml.includes("property bool stacked: root.narrowContent && labelWidth >= 120"),
      qml.includes("columns: root.narrowContent || plate.width < 760 ? 1 : 2"),

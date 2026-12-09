@@ -294,8 +294,8 @@ Item {
     readonly property bool narrowWindow: root.width > 0 && root.width < 560
     /// The page column's width (the window less the sidebar, 260, when it shows) and whether it is
     /// narrow: true at a 700 px window (about 330 px left) and at 390 (0.21.6 layout round).
-    readonly property real contentWidth: root.width - (narrowWindow ? 0 : 260)
-    readonly property bool narrowContent: root.width > 0 && contentWidth < 520
+    readonly property real pageColumnWidth: root.width - (narrowWindow ? 0 : 260)
+    readonly property bool narrowContent: root.width > 0 && pageColumnWidth < 520
 
     // Text sizes follow the theme's text size setting (1 where the host's
     // theme has none).
