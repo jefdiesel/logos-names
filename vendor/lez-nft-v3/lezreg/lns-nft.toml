@@ -1,0 +1,32 @@
+# lezreg.toml: what `lezreg publish` registers (LEZ Program Registry).
+# Written by `lezreg init`. Edit freely; bump `version` and rerun `lezreg publish` to
+# record a new release. The commit and the Cargo.lock hash are read at publish time.
+
+[program]
+name = "lns-nft"            # immutable once registered: [a-z0-9][a-z0-9._-]*, at most 32 bytes
+version = "0.3.0"
+label = "jefdiesel"           # free-text author name, shown as UNPROVEN
+description = "LEZ NFTs v3, used by LNS: every LNS name is tied to a 1-of-1 NFT deed that moves with the name; collections, shielded deeds."
+tags = ["nft", "lns"]            # at most 8, [a-z0-9-]
+idl = "lns-nft.idl.json"             # the program's IDL JSON, relative to this file
+
+[source]
+repo = "https://github.com/jefdiesel/logos-names"
+docker_root = "vendor/lez-nft-v3"     # build context, relative to the repository root
+
+# The canonical build (`lezreg build`, `lezreg verify`). risc0-build 3.0.7 builds in
+# risczero/risc0-guest-builder:r0.1.91.1 (pinned by digest).
+[build]
+risc0_build = "3.0.7"
+image_tag = "r0.1.97.0"
+image_digest = "7ae0a27fa72b10fb5c1066005bd949ae43dc4ead8a284f2d6572b99c82ab4468"
+host_rust = "1.97.0"
+manifest_path = "methods/guest/Cargo.toml"   # the guest's Cargo.toml, relative to docker_root
+binary = "lez_nft_guest"
+features = []
+
+[deploy]
+# author = "<account>"   # the proven author (default: the program's header key)
+immutable = false
+program = "7vU4ESwYdZC7TjBV6gmyP9TfLZHYm9qRLce5JcfRx3po"
+# program = "<id>"     # set by `lezreg publish` after the first deploy

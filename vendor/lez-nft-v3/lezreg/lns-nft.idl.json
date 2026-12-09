@@ -1,0 +1,1451 @@
+{
+  "version": "2",
+  "name": "lez_nft",
+  "docs": "lez_nft v3 (LNS name NFTs), program 7vU4ESwYdZC7TjBV6gmyP9TfLZHYm9qRLce5JcfRx3po on the official LEZ v0.4.1 testnet. Source github.com/jefdiesel/logos-names @ 9817c700c7745aa5d16e591aac3cc6e54a023dd6 (vendor/lez-nft-v3: core crate `lez_nft_core`; guest methods/guest is `lee_core::actor_entrypoint!(lez_nft_core::handle)`). The wire message is `borsh(lez_nft_core::Message)`: one tag byte, then the variant's fields; an instruction is `0x00 || instruction tag || fields`.",
+  "messages": [
+    {
+      "name": "Instruction",
+      "tag": 0,
+      "docs": "0: User-initiated instruction, sent as root to `(signer, NFT_PROGRAM)`.\n\nWallet entry point. Field `0` is the `Instruction` enum, so the bytes are `00 || instruction variant index || fields`.",
+      "fields": [
+        {
+          "name": "0",
+          "type": {
+            "defined": "Instruction"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Effect",
+      "tag": 1,
+      "docs": "1: Internal state-transition message, sent only from another actor of\n`NFT_PROGRAM`.\n\nInternal: accepted only from another actor of this program. Listed so explorers can decode inner sync messages.",
+      "fields": [
+        {
+          "name": "0",
+          "type": {
+            "defined": "Effect"
+          }
+        }
+      ]
+    },
+    {
+      "name": "AuthoritySync",
+      "tag": 2,
+      "docs": "2: Authority lifecycle call, sent to `(token_pda, NFT_PROGRAM)` by a\nlinked authority's `authority_actor` (e.g. LNS `names_core` settings).\n\nField `0` is the `AuthorityOp` enum. LNS sends this from its settings PDA (names_core::nft::NftAuthoritySyncMessage writes the same 0x02 || op bytes; LNS's NftAuthorityOp is AuthorityOp without SetFrozen).",
+      "fields": [
+        {
+          "name": "0",
+          "type": {
+            "defined": "AuthorityOp"
+          }
+        }
+      ]
+    },
+    {
+      "name": "ReadState",
+      "tag": 3,
+      "docs": "3: Read-only state query (e.g. LP-0001 gate reading `PrivateDeed` at\n`deed_pda`); replies to `input.from` with [`StateReply`], returning any\nlent grant."
+    },
+    {
+      "name": "RequireHolder",
+      "tag": 4,
+      "docs": "4: Read-only holder check against `(token_pda, NFT_PROGRAM)`: succeeds\niff the token exists, `record.owner == tag`, `!record.frozen`, and (when\n`now` is `Some(t)`) `t < record.expires` with a bounded timestamp window.",
+      "fields": [
+        {
+          "name": "tag",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "docs": "Rust type: `OwnerTag`."
+        },
+        {
+          "name": "now",
+          "type": {
+            "option": "u64"
+          }
+        }
+      ]
+    }
+  ],
+  "state_types": [
+    "NftRecord",
+    "CollectionRecord",
+    "Config",
+    "PrivateDeed"
+  ],
+  "events": [
+    {
+      "name": "CollectionCreated",
+      "selector": "15a861408655c84c",
+      "type": {
+        "defined": "CollectionCreated"
+      }
+    },
+    {
+      "name": "Minted",
+      "selector": "75d05b12b5016f70",
+      "type": {
+        "defined": "Minted"
+      }
+    },
+    {
+      "name": "Transferred",
+      "selector": "94548dac51a00eb1",
+      "type": {
+        "defined": "Transferred"
+      }
+    },
+    {
+      "name": "Burned",
+      "selector": "c933600ddbf5a509",
+      "type": {
+        "defined": "Burned"
+      }
+    },
+    {
+      "name": "Shielded",
+      "selector": "6c97d94483fed984",
+      "type": {
+        "defined": "Shielded"
+      }
+    },
+    {
+      "name": "Unshielded",
+      "selector": "fabcc2010dc1dd4a",
+      "type": {
+        "defined": "Unshielded"
+      }
+    },
+    {
+      "name": "ExpiryUpdated",
+      "selector": "bd8d39958066d18d",
+      "type": {
+        "defined": "ExpiryUpdated"
+      }
+    },
+    {
+      "name": "FrozenUpdated",
+      "selector": "531e7d8ddbc30fb1",
+      "type": {
+        "defined": "FrozenUpdated"
+      }
+    },
+    {
+      "name": "Configured",
+      "selector": "0487458043bad2ea",
+      "type": {
+        "defined": "Configured"
+      }
+    }
+  ],
+  "types": [
+    {
+      "name": "Instruction",
+      "kind": "enum",
+      "docs": "User-initiated instructions (sent wrapped in [`Message::Instruction`] to\n`(signer, NFT_PROGRAM)`).",
+      "variants": [
+        {
+          "name": "CreateCollection",
+          "docs": "0: Opens a collection, signed by its creator.\nPublic actors to declare: `(collection_pda, NFT)`, `(config_pda, NFT)`.",
+          "fields": [
+            {
+              "name": "collection_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `CollectionId`."
+            },
+            {
+              "name": "payee",
+              "type": {
+                "option": {
+                  "defined": "Payee"
+                }
+              }
+            },
+            {
+              "name": "price",
+              "type": "u128"
+            },
+            {
+              "name": "supply",
+              "type": "u32"
+            },
+            {
+              "name": "content",
+              "type": {
+                "vec": "u8"
+              }
+            }
+          ]
+        },
+        {
+          "name": "MintFromCollection",
+          "docs": "1: Mints the collection's next token, serial `serial`, to the signer or\n`owner`. If `price > 0`, the transaction must also authorize\n`(signer, NATIVE_TOKEN_PROGRAM_ID)` so the root can transfer `price` to\n`payee.account(payee_opening)`.",
+          "fields": [
+            {
+              "name": "collection_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `CollectionId`."
+            },
+            {
+              "name": "serial",
+              "type": "u32"
+            },
+            {
+              "name": "price",
+              "type": "u128"
+            },
+            {
+              "name": "payee",
+              "type": {
+                "option": {
+                  "defined": "Payee"
+                }
+              }
+            },
+            {
+              "name": "payee_opening",
+              "type": {
+                "option": {
+                  "array": [
+                    "u8",
+                    32
+                  ]
+                }
+              }
+            },
+            {
+              "name": "owner",
+              "type": {
+                "option": {
+                  "array": [
+                    "u8",
+                    32
+                  ]
+                }
+              },
+              "docs": "Rust type: `Option<OwnerTag>`."
+            }
+          ]
+        },
+        {
+          "name": "Mint",
+          "docs": "2: Mints a one-off unlinked token to the signer or `owner`.",
+          "fields": [
+            {
+              "name": "token_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `TokenId`."
+            },
+            {
+              "name": "owner",
+              "type": {
+                "option": {
+                  "array": [
+                    "u8",
+                    32
+                  ]
+                }
+              },
+              "docs": "Rust type: `Option<OwnerTag>`."
+            },
+            {
+              "name": "content",
+              "type": {
+                "vec": "u8"
+              }
+            },
+            {
+              "name": "sealed",
+              "type": {
+                "vec": "u8"
+              }
+            }
+          ]
+        },
+        {
+          "name": "Transfer",
+          "docs": "3: Transfers a token to `new_owner`.\n- For unlinked tokens: `linked_target` MUST be `None`. `sealed`, if\n`Some`, replaces the sealed content key.\n- For linked tokens: `linked_target` MUST be `Some(linked.target)` (so a\nprivate signer can compute `linked_owner_tag` inside the proof without\nrevealing its `AccountId`), `now` MUST be `Some(t)` with\n`t < record.expires`, and `(token_pda, NFT)` synchronously notifies\n`(linked.record_actor, linked.program)` with [`RegistryTransferHook`].\nRefused if `shielded` or `frozen`.",
+          "fields": [
+            {
+              "name": "token_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `TokenId`."
+            },
+            {
+              "name": "new_owner",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `OwnerTag`."
+            },
+            {
+              "name": "sealed",
+              "type": {
+                "option": {
+                  "vec": "u8"
+                }
+              }
+            },
+            {
+              "name": "now",
+              "type": {
+                "option": "u64"
+              }
+            },
+            {
+              "name": "linked_target",
+              "type": {
+                "option": {
+                  "array": [
+                    "u8",
+                    32
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "name": "Burn",
+          "docs": "4: Destroys an unlinked, unshielded, unfrozen token.\nRefused on linked tokens (must be burned via `AuthorityOp::Burn`).",
+          "fields": [
+            {
+              "name": "token_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `TokenId`."
+            }
+          ]
+        },
+        {
+          "name": "Shield",
+          "docs": "5: Shields an unlinked token into the holder's private LP-0001 deed PDA\n`deed_account = deed_address(NFT, token_id, npk, vpk)`.\nRefused on linked tokens (must go through `AuthorityOp::Shield`).",
+          "fields": [
+            {
+              "name": "token_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `TokenId`."
+            },
+            {
+              "name": "deed_account",
+              "type": "account_id"
+            }
+          ]
+        },
+        {
+          "name": "Unshield",
+          "docs": "6: Unshields an unlinked token, clearing `deed_account` and unlocking\ntransfer/burn.\nRefused on linked tokens (must go through `AuthorityOp::Unshield`).",
+          "fields": [
+            {
+              "name": "token_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `TokenId`."
+            },
+            {
+              "name": "deed_account",
+              "type": "account_id"
+            }
+          ]
+        },
+        {
+          "name": "Configure",
+          "docs": "7: Initializes or updates [`Config`] at `config_address(NFT)`.\nOn first call, `signer` must equal `admin`. Subsequent calls require\n`signer == existing.admin`.",
+          "fields": [
+            {
+              "name": "admin",
+              "type": "account_id"
+            },
+            {
+              "name": "authorities",
+              "type": {
+                "vec": {
+                  "defined": "AuthorizedProgram"
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "AuthorityOp",
+      "kind": "enum",
+      "docs": "Authority-only operations sent wrapped in [`Message::AuthoritySync`] to\n`(token_pda, NFT_PROGRAM)` by `linked.authority_actor` under `linked.program`.",
+      "variants": [
+        {
+          "name": "Mint",
+          "docs": "0: Mints a linked token into collection `(lns_collection_id(linked.program), 0)`.\nVerified against [`Config`] at `config_address(NFT)` (callers must declare\n`(config_address(NFT), NFT)`).",
+          "fields": [
+            {
+              "name": "token_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `TokenId`."
+            },
+            {
+              "name": "owner",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `OwnerTag`."
+            },
+            {
+              "name": "linked",
+              "type": {
+                "defined": "LinkedAuthority"
+              }
+            },
+            {
+              "name": "content",
+              "type": {
+                "vec": "u8"
+              }
+            },
+            {
+              "name": "expires",
+              "type": "u64"
+            }
+          ]
+        },
+        {
+          "name": "Transfer",
+          "docs": "1: Mirrors a registry-initiated transfer/sale onto `NftRecord`.\nRefused if `shielded` or `frozen`. Clears `sealed`. No callback.",
+          "fields": [
+            {
+              "name": "token_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `TokenId`."
+            },
+            {
+              "name": "new_owner",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `OwnerTag`."
+            }
+          ]
+        },
+        {
+          "name": "Burn",
+          "docs": "2: Burns a linked token (on Release, Claim overwrite, or re-registration\nafter lapse). Allowed even if `frozen` or `shielded` so lapsed names\nalways burn cleanly (stale `PrivateDeed` expires naturally at `deed.expires`).",
+          "fields": [
+            {
+              "name": "token_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `TokenId`."
+            }
+          ]
+        },
+        {
+          "name": "SetExpiry",
+          "docs": "3: Mirrors a renewal / expiry change from the registry.\nAllowed while `shielded` (holder may optionally have the registry send `RefreshShielded` later).",
+          "fields": [
+            {
+              "name": "token_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `TokenId`."
+            },
+            {
+              "name": "expires",
+              "type": "u64"
+            }
+          ]
+        },
+        {
+          "name": "Shield",
+          "docs": "4: Mirrors `registry::ShieldDeed`: flips `shielded = true`, syncs `expires`,\nand writes [`PrivateDeed`] to private PDA `deed_account` via `private_seed_grant`.\nPassing `deed_account` (rather than raw `npk`/`vpk`) avoids publishing the\nholder's viewing/nullifier public keys across the public boundary.",
+          "fields": [
+            {
+              "name": "token_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `TokenId`."
+            },
+            {
+              "name": "deed_account",
+              "type": "account_id"
+            },
+            {
+              "name": "expires",
+              "type": "u64"
+            }
+          ]
+        },
+        {
+          "name": "Unshield",
+          "docs": "5: Mirrors `registry::UnshieldDeed`: flips `shielded = false` and clears\n`PrivateDeed` in the stored private PDA `record.deed_account`.",
+          "fields": [
+            {
+              "name": "token_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `TokenId`."
+            }
+          ]
+        },
+        {
+          "name": "RefreshShielded",
+          "docs": "6: Mirrors `registry::RefreshShieldedDeed`: updates `record.expires` and\n`PrivateDeed.expires` in `record.deed_account` while `shielded == true`.",
+          "fields": [
+            {
+              "name": "token_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `TokenId`."
+            },
+            {
+              "name": "expires",
+              "type": "u64"
+            }
+          ]
+        },
+        {
+          "name": "SetFrozen",
+          "docs": "7: Explicitly freezes or unfreezes a linked token without changing `expires`.",
+          "fields": [
+            {
+              "name": "token_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `TokenId`."
+            },
+            {
+              "name": "frozen",
+              "type": "bool"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Effect",
+      "kind": "enum",
+      "docs": "Internal actor-to-actor effects (sent only by `NFT_PROGRAM` to its own PDAs).",
+      "variants": [
+        {
+          "name": "CreateCollection",
+          "docs": "0: Writes a new collection; refused if the account is occupied.",
+          "fields": [
+            {
+              "name": "0",
+              "type": {
+                "defined": "CollectionRecord"
+              }
+            }
+          ]
+        },
+        {
+          "name": "Sell",
+          "docs": "1: Counts one more token sold; refused unless next serial, not sold out,\nand price + payee hash match.",
+          "fields": [
+            {
+              "name": "collection_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `CollectionId`."
+            },
+            {
+              "name": "serial",
+              "type": "u32"
+            },
+            {
+              "name": "price",
+              "type": "u128"
+            },
+            {
+              "name": "payee",
+              "type": {
+                "option": {
+                  "array": [
+                    "u8",
+                    32
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "name": "Mint",
+          "docs": "2: Writes a new unlinked token; refused if occupied.",
+          "fields": [
+            {
+              "name": "0",
+              "type": {
+                "defined": "NftRecord"
+              }
+            }
+          ]
+        },
+        {
+          "name": "Transfer",
+          "docs": "3: Transfers a token; verifies owner, `!shielded`, `!frozen`, and if\nlinked verifies `linked_target`, `now < expires`, bounds timestamp window,\nand emits [`RegistryTransferHook`].",
+          "fields": [
+            {
+              "name": "token_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `TokenId`."
+            },
+            {
+              "name": "signer",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `OwnerTag`."
+            },
+            {
+              "name": "linked_target",
+              "type": {
+                "option": {
+                  "array": [
+                    "u8",
+                    32
+                  ]
+                }
+              }
+            },
+            {
+              "name": "new_owner",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `OwnerTag`."
+            },
+            {
+              "name": "sealed",
+              "type": {
+                "option": {
+                  "vec": "u8"
+                }
+              }
+            },
+            {
+              "name": "now",
+              "type": {
+                "option": "u64"
+              }
+            }
+          ]
+        },
+        {
+          "name": "Burn",
+          "docs": "4: Empties an unlinked, unshielded, unfrozen token.",
+          "fields": [
+            {
+              "name": "token_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `TokenId`."
+            },
+            {
+              "name": "signer",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `OwnerTag`."
+            }
+          ]
+        },
+        {
+          "name": "Shield",
+          "docs": "5: Shields an unlinked token and writes its private deed PDA.",
+          "fields": [
+            {
+              "name": "token_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `TokenId`."
+            },
+            {
+              "name": "signer",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `OwnerTag`."
+            },
+            {
+              "name": "deed_account",
+              "type": "account_id"
+            }
+          ]
+        },
+        {
+          "name": "Unshield",
+          "docs": "6: Unshields an unlinked token and clears its private deed PDA.",
+          "fields": [
+            {
+              "name": "token_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `TokenId`."
+            },
+            {
+              "name": "signer",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `OwnerTag`."
+            },
+            {
+              "name": "deed_account",
+              "type": "account_id"
+            }
+          ]
+        },
+        {
+          "name": "WriteDeed",
+          "docs": "7: Writes a fresh [`PrivateDeed`] into a seeded private PDA (`deed_pda`).",
+          "fields": [
+            {
+              "name": "0",
+              "type": {
+                "defined": "PrivateDeed"
+              }
+            }
+          ]
+        },
+        {
+          "name": "UpdateDeed",
+          "docs": "8: Updates an existing [`PrivateDeed`] in `deed_pda`.",
+          "fields": [
+            {
+              "name": "0",
+              "type": {
+                "defined": "PrivateDeed"
+              }
+            }
+          ]
+        },
+        {
+          "name": "ClearDeed",
+          "docs": "9: Clears an existing [`PrivateDeed`] in `deed_pda`.",
+          "fields": [
+            {
+              "name": "token_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `TokenId`."
+            }
+          ]
+        },
+        {
+          "name": "Configure",
+          "docs": "10: Initializes or updates [`Config`] at `config_address(NFT)`.",
+          "fields": [
+            {
+              "name": "caller",
+              "type": "account_id"
+            },
+            {
+              "name": "admin",
+              "type": "account_id"
+            },
+            {
+              "name": "authorities",
+              "type": {
+                "vec": {
+                  "defined": "AuthorizedProgram"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "name": "RequireAuthority",
+          "docs": "11: Asserts `program` is registered in [`Config`] and `collection_id`\nmatches any pinned collection for that authority.",
+          "fields": [
+            {
+              "name": "program",
+              "type": "account_id"
+            },
+            {
+              "name": "collection_id",
+              "type": {
+                "option": {
+                  "array": [
+                    "u8",
+                    32
+                  ]
+                }
+              },
+              "docs": "Rust type: `Option<CollectionId>`."
+            }
+          ]
+        },
+        {
+          "name": "RequireCollectionUnreserved",
+          "docs": "12: Asserts `collection_id` is not reserved by any authority in [`Config`].",
+          "fields": [
+            {
+              "name": "collection_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `CollectionId`."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "NftRecord",
+      "kind": "struct",
+      "docs": "A minted token stored at [`token_address`].",
+      "fields": [
+        {
+          "name": "version",
+          "type": "u8"
+        },
+        {
+          "name": "token_id",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "docs": "Rust type: `TokenId`."
+        },
+        {
+          "name": "owner",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "docs": "Unified `OwnerTag`: `linked_owner_tag(&linked.target, account)` when\n`linked.is_some()`, else `owner_tag(&token_id, account)`.\nRust type: `OwnerTag`."
+        },
+        {
+          "name": "collection",
+          "type": {
+            "option": {
+              "defined": "CollectionSerial"
+            }
+          },
+          "docs": "The collection it was minted from and its serial (0 for authority-minted\ndeeds, 1..=supply for collection mints); `None` for a one-off.\nRust type: `Option<(CollectionId, u32)>`."
+        },
+        {
+          "name": "content",
+          "type": {
+            "vec": "u8"
+          },
+          "docs": "The token's own content (JSON metadata by convention, or ciphertext when\n`sealed` is non-empty). Empty for ordinary collection tokens."
+        },
+        {
+          "name": "sealed",
+          "type": {
+            "vec": "u8"
+          },
+          "docs": "The content key sealed to authorized readers; empty when unsealed."
+        },
+        {
+          "name": "linked",
+          "type": {
+            "option": {
+              "defined": "LinkedAuthority"
+            }
+          },
+          "docs": "Present when this token is coupled to an external authority (e.g. LNS)."
+        },
+        {
+          "name": "shielded",
+          "type": "bool",
+          "docs": "`true` while custody is mirrored in a private LP-0001 [`PrivateDeed`] PDA."
+        },
+        {
+          "name": "expires",
+          "type": "u64",
+          "docs": "Expiry timestamp in ms (`u64::MAX` for non-expiring / permanent tokens).\nWhen `now >= expires`, linked transfers are refused (frozen during/after grace)."
+        },
+        {
+          "name": "frozen",
+          "type": "bool",
+          "docs": "Explicit authority freeze flag (independent of `expires`)."
+        },
+        {
+          "name": "deed_account",
+          "type": {
+            "option": "account_id"
+          },
+          "docs": "The private LP-0001 deed PDA while `shielded`, so a later unshield or\nrefresh needs no account from the caller; `None` otherwise."
+        }
+      ]
+    },
+    {
+      "name": "CollectionRecord",
+      "kind": "struct",
+      "docs": "A collection on sale, stored at [`collection_address`].",
+      "fields": [
+        {
+          "name": "version",
+          "type": "u8"
+        },
+        {
+          "name": "collection_id",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "docs": "Rust type: `CollectionId`."
+        },
+        {
+          "name": "creator",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "docs": "The creator's tag, `SHA-256(CREATOR_TAG_DOMAIN || collection_id || account)`.\nRust type: `OwnerTag`."
+        },
+        {
+          "name": "payee",
+          "type": {
+            "option": {
+              "defined": "Payee"
+            }
+          },
+          "docs": "Who payments go to; `None` when the collection is free."
+        },
+        {
+          "name": "price",
+          "type": "u128"
+        },
+        {
+          "name": "supply",
+          "type": "u32"
+        },
+        {
+          "name": "minted",
+          "type": "u32"
+        },
+        {
+          "name": "content",
+          "type": {
+            "vec": "u8"
+          },
+          "docs": "Shared by every token in the collection: JSON by convention."
+        }
+      ]
+    },
+    {
+      "name": "Config",
+      "kind": "struct",
+      "docs": "Program-level configuration stored at [`config_address`].",
+      "fields": [
+        {
+          "name": "version",
+          "type": "u8"
+        },
+        {
+          "name": "admin",
+          "type": "account_id"
+        },
+        {
+          "name": "authorities",
+          "type": {
+            "vec": {
+              "defined": "AuthorizedProgram"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "PrivateDeed",
+      "kind": "struct",
+      "docs": "Private deed stored inside a private PDA (`deed_address`) for LP-0001\nzero-knowledge collection membership proofs via [`Message::ReadState`].",
+      "fields": [
+        {
+          "name": "version",
+          "type": "u8"
+        },
+        {
+          "name": "collection_id",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "docs": "Rust type: `CollectionId`."
+        },
+        {
+          "name": "token_id",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "docs": "Rust type: `TokenId`."
+        },
+        {
+          "name": "expires",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "Payee",
+      "kind": "enum",
+      "docs": "Who a collection's sales pay.",
+      "variants": [
+        {
+          "name": "Public",
+          "docs": "0: A public account receiving native token credits.",
+          "fields": [
+            {
+              "name": "0",
+              "type": "account_id"
+            }
+          ]
+        },
+        {
+          "name": "Private",
+          "docs": "1: A private account's receiving keys. Each payment may target either\nthe canonical regular private account or a blinded address under `opening`.",
+          "fields": [
+            {
+              "name": "npk",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              }
+            },
+            {
+              "name": "vpk",
+              "type": {
+                "vec": "u8"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "LinkedAuthority",
+      "kind": "struct",
+      "docs": "Binding between an [`NftRecord`] and its authoritative registry record.\n\nByte-for-byte the registry's `names_core::nft::LinkedAuthority` (top-level\nLNS names only; subnames have no NFTs).",
+      "fields": [
+        {
+          "name": "program",
+          "type": "account_id",
+          "docs": "Authoritative registry program ID (e.g. LNS `names_core`)."
+        },
+        {
+          "name": "authority_actor",
+          "type": "account_id",
+          "docs": "The only actor of `program` that may send [`Message::AuthoritySync`]\nfor this token (the registry's `settings_address(&program)`)."
+        },
+        {
+          "name": "target",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "docs": "The name's `slot_id`: hashed into `linked_owner_tag`, and echoed back as\n`id` in [`RegistryTransferHook`]."
+        },
+        {
+          "name": "record_actor",
+          "type": "account_id",
+          "docs": "Registry record PDA (`record_address(&program, &target)`) that receives\n[`RegistryTransferHook`] on an NFT-side transfer."
+        }
+      ]
+    },
+    {
+      "name": "AuthorizedProgram",
+      "kind": "struct",
+      "docs": "One authorized external program permitted to mint linked tokens via\n[`AuthorityOp::Mint`].",
+      "fields": [
+        {
+          "name": "program",
+          "type": "account_id",
+          "docs": "Program account ID allowed to send `AuthorityOp::Mint`."
+        },
+        {
+          "name": "collection_id",
+          "type": {
+            "option": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          "docs": "If `Some(cid)`, tokens minted by this program MUST carry\n`collection == Some((cid, _))`, and ordinary `CreateCollection` cannot\nclaim `cid` (preventing spoofed LP-0001 collection deeds).\nRust type: `Option<CollectionId>`."
+        }
+      ]
+    },
+    {
+      "name": "CollectionCreated",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "collection_id",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "docs": "Rust type: `CollectionId`."
+        }
+      ]
+    },
+    {
+      "name": "Minted",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "token_id",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "docs": "Rust type: `TokenId`."
+        }
+      ]
+    },
+    {
+      "name": "Transferred",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "token_id",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "docs": "Rust type: `TokenId`."
+        }
+      ]
+    },
+    {
+      "name": "Burned",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "token_id",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "docs": "Rust type: `TokenId`."
+        }
+      ]
+    },
+    {
+      "name": "Shielded",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "token_id",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "docs": "Rust type: `TokenId`."
+        }
+      ]
+    },
+    {
+      "name": "Unshielded",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "token_id",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "docs": "Rust type: `TokenId`."
+        }
+      ]
+    },
+    {
+      "name": "ExpiryUpdated",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "token_id",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "docs": "Rust type: `TokenId`."
+        },
+        {
+          "name": "expires",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "FrozenUpdated",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "token_id",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "docs": "Rust type: `TokenId`."
+        },
+        {
+          "name": "frozen",
+          "type": "bool"
+        }
+      ]
+    },
+    {
+      "name": "Configured",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "admin",
+          "type": "account_id"
+        }
+      ]
+    },
+    {
+      "name": "CollectionSerial",
+      "kind": "struct",
+      "docs": "Not a Rust type: the tuple `(CollectionId, u32)` of `NftRecord.collection`, written as a two-field struct (Borsh encodes a tuple and a struct the same way: the fields in order). Field names are the tuple positions.",
+      "fields": [
+        {
+          "name": "0",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "docs": "collection_id"
+        },
+        {
+          "name": "1",
+          "type": "u32",
+          "docs": "serial (0 for an authority-minted deed, 1..=supply for collection mints)"
+        }
+      ]
+    }
+  ],
+  "notes": {
+    "source": "github.com/jefdiesel/logos-names @ 9817c700c7745aa5d16e591aac3cc6e54a023dd6",
+    "wire": [
+      "Message bytes are plain Borsh of lez_nft_core::Message (lee_core::program::run_actor -> borsh::from_slice; trailing bytes refused). Enum tags are u8 variant indexes in source order; integers little-endian; Vec = u32 LE length + items; Option = 0x00 | 0x01 + value; [u8; N] raw; AccountId = 32 raw bytes.",
+      "Messages are the 5 top-level Message variants. The 8 wallet instructions are variants of the `Instruction` type (message tag 0), the 8 authority operations of `AuthorityOp` (tag 2), the 13 internal effects of `Effect` (tag 1).",
+      "Tuple variants have positional field names \"0\": Message::Instruction/Effect/AuthoritySync, Payee::Public(AccountId), Effect::CreateCollection(CollectionRecord), Effect::Mint(NftRecord), Effect::WriteDeed(PrivateDeed), Effect::UpdateDeed(PrivateDeed).",
+      "NftRecord.collection is Option<(CollectionId, u32)>; the tuple is written as the synthetic struct CollectionSerial {\"0\", \"1\"} (same Borsh bytes).",
+      "Type aliases TokenId, CollectionId, OwnerTag, NameId ([u8; 32]) are written as [u8; 32]; each such field's docs end with its Rust type."
+    ],
+    "state": "state_types: NftRecord at the token PDA (primary), CollectionRecord at the collection PDA, Config at the config PDA, PrivateDeed in a private deed PDA. Empty actor state = absent (burned tokens and cleared deeds are empty).",
+    "events": "Event selector = first 8 bytes of sha256('lez_nft::<EventName>'), payload = borsh(struct).",
+    "not_expressed": [
+      "Authorization and actors per call (SPEL IDL v2 has no accounts); see `actors` below.",
+      "Payee::Private.vpk must be exactly 1184 bytes (ML-KEM-768 viewing key, lee_core ViewingPublicKey::LEN); content <= 10 KiB, sealed <= 8 KiB, supply 1..=1,000,000, Config.authorities <= 32.",
+      "Calls with now: Some(t) are valid only in a block with timestamp in [t, t + 10 min).",
+      "Linked (LNS) tokens: Transfer needs linked_target = Some(linked.target) and now = Some(t); Burn/Shield/Unshield instructions are refused (AuthorityOp only)."
+    ],
+    "actors": {
+      "_how": "LEZ v0.4 has no per-instruction account list: the root message goes to one actor and the transaction declares every actor the cascade touches. PDAs (public, under lez_nft): token = sha256('lez-nft/v3/token/' || token_id), collection = sha256('lez-nft/v3/collection/' || collection_id), config = sha256('lez-nft/v3/config'); private deed PDA = for_private_pda(lez_nft, sha256('lez-nft/v3/deed/' || token_id), npk, vpk). Serial token id = sha256('lez-nft/v3/serial/' || collection_id || serial u32 LE).",
+      "Instruction::CreateCollection": [
+        "receiver = (signer, lez_nft) with the signer's grant; must be the transaction's root message (`input.from.is_none()`)",
+        "config PDA [RequireCollectionUnreserved]",
+        "collection PDA [CreateCollection]"
+      ],
+      "Instruction::MintFromCollection": [
+        "receiver = (signer, lez_nft) with the signer's grant; must be the transaction's root message (`input.from.is_none()`)",
+        "collection PDA [Sell]",
+        "token PDA of serial_token_id(collection_id, serial) [Mint]",
+        "if price > 0: signer's native balance (must be granted in the tx) and the payee account's native balance (payee.account(payee_opening); a private payee is a private account)"
+      ],
+      "Instruction::Mint": [
+        "receiver = (signer, lez_nft) with the signer's grant; must be the transaction's root message (`input.from.is_none()`)",
+        "token PDA [Mint]"
+      ],
+      "Instruction::Transfer": [
+        "receiver = (signer, lez_nft) with the signer's grant; must be the transaction's root message (`input.from.is_none()`)",
+        "token PDA [Transfer]",
+        "linked token: also (linked.record_actor, linked.program) = the LNS record PDA, which gets NftTransferHook and cascades to LNS settings, page and listing PDAs (see the LNS IDL)"
+      ],
+      "Instruction::Burn": [
+        "receiver = (signer, lez_nft) with the signer's grant; must be the transaction's root message (`input.from.is_none()`)",
+        "token PDA [Burn] (unlinked tokens only)"
+      ],
+      "Instruction::Shield": [
+        "receiver = (signer, lez_nft) with the signer's grant; must be the transaction's root message (`input.from.is_none()`)",
+        "token PDA [Shield]",
+        "private deed PDA deed_account [WriteDeed] (unlinked tokens only)"
+      ],
+      "Instruction::Unshield": [
+        "receiver = (signer, lez_nft) with the signer's grant; must be the transaction's root message (`input.from.is_none()`)",
+        "token PDA [Unshield]",
+        "private deed PDA deed_account [ClearDeed]"
+      ],
+      "Instruction::Configure": [
+        "receiver = (signer, lez_nft) with the signer's grant; must be the transaction's root message (`input.from.is_none()`)",
+        "config PDA [Configure] (first call: signer == admin; later: signer == stored admin)"
+      ],
+      "Message::Effect": [
+        "sent only by another actor of lez_nft (`from_own_program`)"
+      ],
+      "Message::AuthoritySync": [
+        "receiver = token PDA; sender must be (linked.authority_actor, linked.program) (for LNS: the LNS settings PDA). Mint also touches the config PDA (RequireAuthority); Shield/Unshield/RefreshShielded touch the private deed PDA."
+      ],
+      "Message::ReadState": [
+        "any receiver actor of lez_nft; sender required (the reply goes to input.from with StateReply{state}, returning any lent grant)"
+      ],
+      "Message::RequireHolder": [
+        "receiver = token PDA; read-only; any sender"
+      ]
+    }
+  }
+}
