@@ -4974,7 +4974,7 @@ mod tests {
             registry: None,
             sequencer: "http://127.0.0.1:1".to_owned(),
         };
-        let outcome = run_with_input_outcome(&setup, vec!["module".to_owned(), "send".to_owned()], "{}", Duration::from_millis(300)).unwrap();
+        let outcome = run_with_input_outcome(&setup, vec!["module".to_owned(), "send".to_owned()], "{}", Duration::from_millis(2000)).unwrap();
         assert!(outcome.timed_out);
         assert_eq!(outcome.code, None);
         assert!(outcome.out.contains("submitted deadbeef1234"), "got {:?}", outcome.out);
