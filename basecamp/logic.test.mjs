@@ -3991,6 +3991,29 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     [qml.includes('text: "Taken: registered to someone else."'), qml.includes('notice === sentence("Reading " + name + "…")'), qml.includes("Logic.affordableIndex(wallet.map(")], [true, true, true]);
 }
 
+// 0.21.6 #14/#15: Watch refuses the wallet's own account with a reason and shows a watched
+// account's balance; the Names list shows each name's term; Profile with no name says so on top.
+{
+  const L = await import("./qml/logic.mjs");
+  const own = ["Public/4J7bBasYNCYsBH9CH3wTF6DRuC6apgAqB7YJXsATEZ75"];
+  check("watchOwnLine: own account (with or without Public/) is said and not kept; another is fine",
+    [L.watchOwnLine("4J7bBasYNCYsBH9CH3wTF6DRuC6apgAqB7YJXsATEZ75", own).startsWith("That's one of your own accounts"), L.watchOwnLine("7tMze4k9NfRgHEqoUhDrPKX8p2Lw7HYhZPYCZuCwQXTo", own)], [true, ""]);
+  check("ownWatched: the wallet's own accounts left in the watch list, to take off",
+    L.ownWatched(["4J7bBasYNCYsBH9CH3wTF6DRuC6apgAqB7YJXsATEZ75", "7tMze4k9NfRgHEqoUhDrPKX8p2Lw7HYhZPYCZuCwQXTo"], own), ["4J7bBasYNCYsBH9CH3wTF6DRuC6apgAqB7YJXsATEZ75"]);
+  check("watchedBalanceLine: LEZ and tokens; not found; unread",
+    [L.watchedBalanceLine({ found: true, assets: [{ symbol: "LEZ", amount: "393,599,653" }], canonical: [{}] }), L.watchedBalanceLine({ found: false, assets: [] }).startsWith("Nothing here yet"), L.watchedBalanceLine(null)],
+    ["Holds 393,599,653 LEZ and 1 token.", true, "Not read yet."]);
+  const dated = (ms) => "D" + ms;
+  check("nameTermLine: permanent, held until, grace, lapsed, unread",
+    [L.nameTermLine({ never: true }, dated), L.nameTermLine({ expires: 5 }, dated), L.nameTermLine({ in_grace: true, expires: 5 }, dated).startsWith("In its 30-day grace"), L.nameTermLine({ lapsed: true }, dated), L.nameTermLine(null, dated)],
+    ["Permanent", "Held until D5", true, "Lapsed", ""]);
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  check("Main.qml #14/#15: Watch answers every press; terms in the list; Profile's empty state on the page",
+    [qml.includes("Logic.watchOwnLine(account, Logic.publicAccounts(cliBalance, cliAccounts))"), qml.includes("Logic.watchedBalanceLine(watchedRow.modelData)"),
+     qml.includes("Logic.nameTermLine(root.nameTerms[myName.modelData.name], root.dated)"), qml.includes('visible: root.section === "profile" && root.mainName === ""'), qml.includes('say("Register a name first.", true)')],
+    [true, true, true, true, false]);
+}
+
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
 process.exit(failures ? 1 : 0);
 

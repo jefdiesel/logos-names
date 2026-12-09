@@ -6498,3 +6498,44 @@ export function affordableIndex(balances, needed, current) {
     return cur
 }
 
+/// Watch, for one of this wallet's own public accounts (`own`: ["Public/…"]): why it isn't kept
+/// (it is on Assets already), or "" for another account (0.21.6).
+export function watchOwnLine(account, own) {
+    var id = String(account || "").trim().replace(/^Public\//, "")
+    var list = (Array.isArray(own) ? own : []).map(function(a) { return String(a).replace(/^Public\//, "") })
+    return id !== "" && list.indexOf(id) >= 0 ? "That's one of your own accounts: Assets already shows it, so there's nothing to watch." : ""
+}
+
+/// The wallet's own accounts found in the watch list (`watched`, as `bridge_net_balances` says it).
+export function ownWatched(watched, own) {
+    var list = (Array.isArray(own) ? own : []).map(function(a) { return String(a).replace(/^Public\//, "") })
+    return (Array.isArray(watched) ? watched : []).filter(function(w) { return list.indexOf(String(w).replace(/^Public\//, "")) >= 0 })
+}
+
+/// A watched account's balance on the Watch tab: "Holds 393,599,653 LEZ" (and how many tokens),
+/// or "Not read yet" / "Nothing here yet".
+export function watchedBalanceLine(row) {
+    var assets = row && Array.isArray(row.assets) ? row.assets : []
+    if (!row || (!row.found && assets.length === 0))
+        return row && row.found === false ? "Nothing here yet: the chain has no such account, or it holds nothing." : "Not read yet."
+    var lez = assets.filter(function(a) { return a.symbol === "LEZ" })[0]
+    var others = assets.length - (lez ? 1 : 0) + (Array.isArray(row.canonical) ? row.canonical.length : 0)
+    return "Holds " + (lez ? lez.amount + " LEZ" : "no LEZ") + (others > 0 ? " and " + others + (others === 1 ? " token" : " tokens") : "") + "."
+}
+
+/// A name's term in the Names list: "Permanent", "Held until 9 December 2027", "In its 30-day
+/// grace period", "Lapsed", or "" while unread. `dated` turns the chain's time into a date.
+export function nameTermLine(term, dated) {
+    if (!term)
+        return ""
+    if (term.never)
+        return "Permanent"
+    if (term.in_grace)
+        return "In its 30-day grace period: renew it before it can be taken"
+    if (term.lapsed)
+        return "Lapsed"
+    if (term.expires === null || term.expires === undefined || term.expires === "")
+        return ""
+    return "Held until " + (typeof dated === "function" ? dated(term.expires) : String(term.expires))
+}
+

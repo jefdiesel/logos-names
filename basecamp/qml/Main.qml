@@ -197,6 +197,7 @@ Item {
     /// Which public account each name this wallet holds is paid at (`resolve`'s `account`), so
     /// an account row can be titled by its name: {name: "base58 id"}. Each name is looked up once.
     property var nameAccounts: ({})
+    property var nameTerms: ({})          // name → {never, expires, lapsed, in_grace} from resolve, for the Names list
     onAllMineChanged: loadNameAccounts()
     function loadNameAccounts() {
         allMine.slice(0, 12).forEach(function(entry) {
@@ -208,6 +209,10 @@ Item {
                 var next = Object.assign({}, nameAccounts)
                 next[name] = found && found.account ? String(found.account).replace(/^Public\//, "") : ""
                 nameAccounts = next
+                // Its term, for the Names list: held until when, or permanent (0.21.6).
+                var terms = Object.assign({}, nameTerms)
+                terms[name] = found ? { never: !!found.never, expires: found.expires, lapsed: !!found.lapsed, in_grace: !!found.in_grace } : null
+                nameTerms = terms
             }, function() {})
         })
     }
@@ -3977,17 +3982,30 @@ Item {
         var problem = on ? Logic.publicIdProblem(account) : ""
         if (problem !== "") {
             bridgeNetWatchProblem = problem
+            bridgeNetWatchNote = ""
             return
         }
+        // One of this wallet's own accounts is already on Assets: said, and not kept (0.21.6:
+        // it was taken silently and couldn't be removed).
+        var own = on ? Logic.watchOwnLine(account, Logic.publicAccounts(cliBalance, cliAccounts)) : ""
+        if (own !== "") {
+            bridgeNetWatchProblem = ""
+            bridgeNetWatchNote = own
+            return
+        }
+        bridgeNetWatchNote = on ? "Adding it…" : "Removing it…"
         askLater("bridge_net_watch", [String(account).trim(), on], function() {
             bridgeNetWatchProblem = ""
+            bridgeNetWatchNote = on ? "Watching it. Its balance shows below once it's read." : "Not watched any more."
             if (on)
                 bridgeNetWatchField.text = ""
             loadBridgeNet()
         }, function(message) {
+            bridgeNetWatchNote = ""
             bridgeNetWatchProblem = sentence(message)
         })
     }
+    property string bridgeNetWatchNote: ""   // the last Watch press's plain answer
 
     /// Switches the names network, and with it the Wallet, to `net` ("0.3" or "0.4", our own:
     /// also from a custom network). The module keeps each network's settings apart; everything
@@ -7583,8 +7601,13 @@ Item {
 
     /// Opens Profile: the edit screen for your main name.
     function openProfile() {
+        // No name yet: the Profile page says so at its top, with the way to get one (0.21.6:
+        // a red line at the bottom of the Names page, below the fold).
         if (mainName === "") {
-            say("Register a name first.", true)
+            go("profile")
+            record = null
+            missing = ""
+            tool = ""
             return
         }
         show(mainName)
@@ -15479,15 +15502,34 @@ Item {
                                 Action { label: "Watch"; onPressed: root.bridgeNetWatch(bridgeNetWatchField.text, true) }
                             }
                             StatusLine { visible: root.bridgeNetWatchProblem !== ""; kind: Logic.noticeKind(root.bridgeNetWatchProblem, true); text: root.bridgeNetWatchProblem }
+                            StatusLine { visible: root.bridgeNetWatchNote !== "" && root.bridgeNetWatchProblem === ""; kind: /…$/.test(root.bridgeNetWatchNote) ? "working" : ""; text: root.bridgeNetWatchNote }
                             Repeater {
                                 model: root.bridgeNetView.shown.filter(function(a) { return !!a.watched })
-                                RowLayout {
+                                ColumnLayout {
                                     id: watchedRow
                                     required property var modelData
                                     Layout.fillWidth: true
+                                    spacing: 2
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 12
+                                        Text { textFormat: Text.PlainText; Layout.fillWidth: true; Layout.minimumWidth: 0; wrapMode: Text.WrapAnywhere; text: watchedRow.modelData.title; color: root.ink; font.family: root.sans; font.pixelSize: root.px(16) }
+                                        Link { text: "Stop watching"; color: root.dim; font.pixelSize: root.px(14); onPressed: root.bridgeNetWatch(watchedRow.modelData.account, false) }
+                                    }
+                                    // Its balance here too, not only on Assets (0.21.6).
+                                    Hint { font.pixelSize: root.px(15); color: root.ink; text: root.walletHidden ? "••••••" : Logic.watchedBalanceLine(watchedRow.modelData) }
+                                }
+                            }
+                            // One of the wallet's own accounts kept in the watch list by an earlier
+                            // version: it shows on Assets, and can be taken off the list here.
+                            Repeater {
+                                model: Logic.ownWatched(root.bridgeNet ? root.bridgeNet.watched : [], Logic.publicAccounts(root.cliBalance, root.cliAccounts))
+                                RowLayout {
+                                    required property var modelData
+                                    Layout.fillWidth: true
                                     spacing: 12
-                                    Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: watchedRow.modelData.title; color: root.ink; font.family: root.sans; font.pixelSize: root.px(16) }
-                                    Link { text: "Stop watching"; color: root.dim; font.pixelSize: root.px(14); onPressed: root.bridgeNetWatch(watchedRow.modelData.account, false) }
+                                    Hint { Layout.minimumWidth: 0; font.pixelSize: root.px(15); text: Logic.keyShown(String(modelData).replace(/^Public\//, "")) + " is one of your own accounts, so it shows on Assets." }
+                                    Link { text: "Take it off the list"; color: root.dim; font.pixelSize: root.px(14); onPressed: root.bridgeNetWatch(modelData, false) }
                                 }
                             }
                         }
@@ -16574,7 +16616,8 @@ Item {
                                 required property var modelData
                                 Layout.fillWidth: true
                                 spacing: 4
-                            RowLayout {
+                            // Wraps on a narrow page rather than running off the edge (0.21.6).
+                            Flow {
                                 Layout.fillWidth: true
                                 spacing: 14
                                 Text { textFormat: Text.PlainText; text: myName.modelData.name; color: root.ink; font.family: root.sans; font.pixelSize: root.px(22); font.weight: Font.Bold }
@@ -16588,12 +16631,13 @@ Item {
                                 }
                                 Text {
                                     textFormat: Text.PlainText
-                                    Layout.fillWidth: true
+                                    visible: text !== ""
+                                    width: Math.min(implicitWidth, parent.width)
                                     text: myName.modelData.state || ""
                                     color: myName.modelData.lapsed ? root.alarm : root.dim
                                     font.family: root.sans
                                     font.pixelSize: root.px(14)
-                                    elide: Text.ElideRight
+                                    wrapMode: Text.WordWrap
                                 }
                                 Link { visible: myName.modelData["private"] !== false && root.namesNet !== "0.4"; text: "Make public…"; font.pixelSize: root.px(15); onPressed: { root.go("settings"); root.loadAccounts() } }
                                 Link { visible: root.namesNet === "0.4" && !root.addressRepair && !myName.modelData.account; text: root.publishAsk === myName.modelData.name ? "Publishing…" : "Let people pay it"; font.pixelSize: root.px(15); onPressed: { if (root.publishAsk === myName.modelData.name) return; root.publishAsk = myName.modelData.name; root.publishAccount(myName.modelData.name, myName.modelData.owner || "") } }
@@ -16602,6 +16646,13 @@ Item {
                                 Link { text: root.copiedWhat === "Your name" ? "Copied" : "Copy"; font.pixelSize: root.px(15); onPressed: root.copy(myName.modelData.name, "Your name") }
                                 Link { text: "Transfer…"; font.pixelSize: root.px(15); onPressed: root.openTransfer(myName.modelData.name) }
                             }
+                                // Held until when, or permanent, in the list (0.21.6: only on the name's page).
+                                Hint {
+                                    readonly property string term: Logic.nameTermLine(root.nameTerms[myName.modelData.name], root.dated)
+                                    visible: term !== ""
+                                    font.pixelSize: root.px(14)
+                                    text: term
+                                }
                                 StatusLine {
                                     visible: !!(root.registerResults[myName.modelData.name])
                                     kind: root.registerResults[myName.modelData.name] ? root.registerResults[myName.modelData.name].kind : "done"
@@ -18721,6 +18772,18 @@ Item {
                 // Which network names are checked on (changed in Settings, Network; switching clears
                 // the result).
                 RunsOn { visible: root.section === "search" || root.section === "profile"; prefix: "LNS names and profiles: checked on" }
+                Card {
+                    visible: root.section === "profile" && root.mainName === ""
+                    Layout.fillWidth: true
+                    Text { textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.WordWrap; text: "Register a name first"; color: root.ink; font.family: root.sans; font.pixelSize: root.px(20); font.weight: Font.DemiBold }
+                    Hint { text: "Your profile belongs to a name: its picture, bio and colour show wherever the name does. Register one, then edit it here." }
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: 12
+                        Action { label: "Register a name"; strong: true; onPressed: root.openRegister() }
+                        Action { visible: root.allMine.length > 0; label: "Choose a main name"; onPressed: root.openWallet("names") }
+                    }
+                }
 
                 // Search: check any name.
                 ColumnLayout {
