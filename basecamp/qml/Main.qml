@@ -19253,16 +19253,19 @@ Item {
                         spacing: 8
                         // The bridge in use: its name, vault, its four words (the bridge page shows the same).
                         Hint { textFormat: Text.PlainText; color: root.ink; text: Logic.bridgeActiveLine(root.bridgeList) }
-                        Text {
-                            textFormat: Text.PlainText
-                            visible: text !== ""
-                            Layout.fillWidth: true
-                            text: root.bridgeList !== null && root.bridgeList.active_row && root.bridgeList.active_row.words_text ? String(root.bridgeList.active_row.words_text) : ""
-                            color: root.ink
-                            font.family: root.sans
-                            font.pixelSize: root.px(24)
-                            font.weight: Font.Bold
-                            wrapMode: Text.WordWrap
+                        // The bridge's public fingerprint, labelled and at normal size: never mistaken
+                        // for words of a recovery phrase (0.21.6).
+                        Fact {
+                            readonly property string words: root.bridgeList !== null && root.bridgeList.active_row && root.bridgeList.active_row.words_text ? String(root.bridgeList.active_row.words_text) : ""
+                            visible: words !== ""
+                            labelWidth: root.narrowWindow ? 90 : 120
+                            label: "Check words"
+                            value: words
+                        }
+                        Hint {
+                            visible: root.bridgeList !== null && !!root.bridgeList.active_row && !!root.bridgeList.active_row.words_text
+                            font.pixelSize: root.px(14)
+                            text: "The bridge's check words: they match the bridge's web page. They're public, not a secret and not a recovery phrase."
                         }
                         Hint { font.pixelSize: root.px(15); text: "Deposits and sends already made stay on their own bridge." }
                         // The others: Use, and Remove for one added here.

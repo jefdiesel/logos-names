@@ -3944,6 +3944,14 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     [true, true, true, false]);
 }
 
+// 0.21.6 #8: Settings → Bridge labels the bridge's check words, at normal size.
+{
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  check("Main.qml #8: check words labelled, not 24 px bold",
+    [qml.includes('label: "Check words"'), qml.includes("The bridge's check words: they match the bridge's web page."),
+     /active_row\.words_text\) : ""\n\s*color: root\.ink\n\s*font\.family: root\.sans\n\s*font\.pixelSize: root\.px\(24\)/.test(qml)], [true, true, false]);
+}
+
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
 process.exit(failures ? 1 : 0);
 
