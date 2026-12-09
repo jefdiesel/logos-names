@@ -157,9 +157,11 @@ builds on GitHub Actions (`.github/workflows/lns-repro-images.yml`, a `repro/**`
 ## Names Wallet notes (0.21.6)
 
 - Activity (`basecamp-module/rust-lib/src/activity.rs`): the first balance read of an account in a
-  module run only sets its mark (`NOTED_THIS_RUN`), and a read begun before an entry was made moves
-  no mark: money that came while Names was closed is not listed as arriving now. A LEZ job's
-  transaction is read from its log (`cli::job_tx_hash`) when it settles.
+  module run (`NOTED_THIS_RUN`) tells a rise only against a baseline kept in this folder
+  (`activity-seen.json`: when each mark was last confirmed), as one "Arrived while Names was
+  closed" row (`while_closed`, `since`); with no baseline (fresh or copied profile) it only sets
+  the mark. A read begun before an entry was made moves no mark. A LEZ job's transaction is read
+  from its log (`cli::job_tx_hash`) when it settles.
 - The Receive QR code is made in the app (`basecamp/qml/qr.mjs`, byte mode, level M), not by a
   module; it encodes `lez:<account id>` (`?token=<definition>` for an added token).
 

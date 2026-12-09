@@ -29,6 +29,32 @@ fn balances_file(dir: &Path) -> std::path::PathBuf {
     dir.join("activity-balances.json")
 }
 
+/// When each balance mark was last confirmed by a read (`{dir, at: {key: seconds}}`): the
+/// baseline for money that arrived while Names was closed. Kept with the folder it was written
+/// in: a profile copied elsewhere has no baseline (0.21.6).
+fn seen_file(dir: &Path) -> std::path::PathBuf {
+    dir.join("activity-seen.json")
+}
+
+/// The times kept in `seen_file`, when they were written in this folder; else none.
+fn seen_times(dir: &Path) -> (Map<String, Value>, bool) {
+    let kept = load(&seen_file(dir));
+    let here = dir.display().to_string();
+    if kept.get("dir").and_then(Value::as_str) == Some(here.as_str()) {
+        (kept.get("at").and_then(Value::as_object).cloned().unwrap_or_default(), true)
+    } else {
+        (Map::new(), false)
+    }
+}
+
+fn save_seen_times(dir: &Path, times: &Map<String, Value>) {
+    save(&seen_file(dir), &json!({ "dir": dir.display().to_string(), "at": times }).as_object().cloned().unwrap_or_default());
+}
+
+/// How stale a mark's "last seen" time may get while it is read again unchanged, before it is
+/// written anew (each read would otherwise write the file).
+const SEEN_REFRESH_S: u64 = 300;
+
 /// What a file of ours holds. One that is there but can't be read is never written over:
 /// it is set aside as `<file>.corrupt-<time>` and an empty one started; `damaged` tells.
 /// The module's record of Logos Blockchain sends (`chain-sent.json`) is read this way too.
@@ -545,12 +571,24 @@ pub fn move_marks(dir: &Path, chain: &str, from: &str, to: &str) {
         }
     }
     save(&balances_file(dir), &seen);
+    // The marks' last-seen times move with them.
+    let (mut times, ours) = seen_times(dir);
+    if ours {
+        let keys: Vec<String> = times.keys().filter(|key| key.starts_with(&old)).cloned().collect();
+        for key in keys {
+            if let Some(time) = times.remove(&key) {
+                times.insert(format!("{new}{}", &key[old.len()..]), time);
+            }
+        }
+        save_seen_times(dir, &times);
+    }
 }
 
 /// The balance marks this run of the module has noted (or moved), by folder and key. The first
-/// read of an account in a run only sets its mark: a rise against a mark from an earlier run (a
-/// copied profile, money that came while Names was closed) is never told as money that arrived
-/// now (0.21.6: "Arrived +388,941,953" for a whole balance against a mark two days old).
+/// read of an account in a run is never told as money that arrived now (0.21.6: "Arrived
+/// +388,941,953" for a whole balance against a copied profile's two-day-old mark): with a
+/// baseline kept in this folder (`seen_file`) a rise is told as "arrived while Names was closed",
+/// with its window; without one (a fresh or copied profile) it only sets the mark.
 static NOTED_THIS_RUN: std::sync::Mutex<std::collections::BTreeSet<String>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
 
 /// Whether `key` is noted for the first time in this run (it is remembered from now on).
@@ -566,6 +604,8 @@ fn noted_this_run(dir: &Path, key: &str) -> bool {
 fn note(dir: &Path, at: u64, chain: &str, scope: &str, zone: Option<&str>, balances: &[(String, u128)]) -> Vec<String> {
     let mut seen = load(&balances_file(dir));
     let mut all = load(&file(dir));
+    let (mut times, ours) = seen_times(dir);
+    let mut times_changed = !ours;
     let mut added = Vec::new();
     let mut marks_changed = false;
     let mut entries_changed = false;
@@ -575,7 +615,17 @@ fn note(dir: &Path, at: u64, chain: &str, scope: &str, zone: Option<&str>, balan
         let Some((before, rise)) = rise(&all, &seen, &touching, at, chain, &key, account, *balance) else {
             continue;
         };
-        let rise = if first_this_run(dir, &key) { None } else { rise };
+        // The first read in a run: a rise is money that came while Names was closed, told so with
+        // its window, only against a baseline this folder kept (when the mark was last seen).
+        let last_seen = times.get(&key).and_then(Value::as_u64);
+        let (rise, closed_since) = if first_this_run(dir, &key) {
+            match (before, last_seen) {
+                (Some(_), Some(since)) => (rise, Some(since)),
+                _ => (None, None),
+            }
+        } else {
+            (rise, None)
+        };
         if let Some((rise, certain)) = rise {
             let rise = rise.to_string();
             let mut id = format!("{at}-arrived");
@@ -589,6 +639,10 @@ fn note(dir: &Path, at: u64, chain: &str, scope: &str, zone: Option<&str>, balan
             } else {
                 entry["amount"] = Value::Null;
                 entry["at_least"] = Value::from(rise);
+            }
+            if let Some(since) = closed_since {
+                entry["while_closed"] = Value::Bool(true);
+                entry["since"] = Value::from(since);
             }
             all.insert(id.clone(), entry);
             added.push(id);
@@ -608,7 +662,14 @@ fn note(dir: &Path, at: u64, chain: &str, scope: &str, zone: Option<&str>, balan
                 }
             }
         }
-        if before != Some(*balance) {
+        // The mark is confirmed now: its last-seen time follows (written at most every few
+        // minutes while the balance stays the same).
+        let changed = before != Some(*balance);
+        if changed || last_seen.is_none_or(|since| at > since && at - since >= SEEN_REFRESH_S) {
+            times.insert(key.clone(), Value::from(at.max(last_seen.unwrap_or(0))));
+            times_changed = true;
+        }
+        if changed {
             marks_changed = true;
             seen.insert(key, Value::from(balance.to_string()));
         }
@@ -623,7 +684,17 @@ fn note(dir: &Path, at: u64, chain: &str, scope: &str, zone: Option<&str>, balan
     if marks_changed {
         save(&balances_file(dir), &seen);
     }
+    if times_changed {
+        save_seen_times(dir, &times);
+    }
     added
+}
+
+/// Forgets which marks this run noted in `dir`: the next reads are a new session's (tests).
+#[cfg(test)]
+fn new_session(dir: &Path) {
+    let prefix = format!("{}|", dir.display());
+    NOTED_THIS_RUN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|key| !key.starts_with(&prefix));
 }
 
 /// Deduplicates native LEZ arrivals that were recorded both under zone Home (`chain: "lez"`)
@@ -1271,5 +1342,57 @@ mod tests {
         assert!(note(&d, 3, &[("Public/A", 948_000)]).is_empty(), "{:?}", arrivals(&d));
         assert_eq!(note(&d, 4, &[("Public/A", 948_100)]).len(), 1, "a rise after it is still told");
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// Jef, 0.21.6: money that arrives while Names is closed gets one row, told so, with the
+    /// window; a fresh profile tells nothing on its first read.
+    #[test]
+    fn a_fresh_profile_tells_nothing_on_its_first_read() {
+        let d = dir("closed-fresh");
+        assert!(note(&d, 1_000, &[("Public/N", 5_000)]).is_empty());
+        new_session(&d);
+        // The next session has the baseline: nothing changed, nothing told.
+        assert!(note(&d, 9_000, &[("Public/N", 5_000)]).is_empty(), "{:?}", arrivals(&d));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn money_that_came_while_names_was_closed_is_one_labelled_row() {
+        let d = dir("closed-rise");
+        assert!(note(&d, 1_000, &[("Public/C", 100)]).is_empty());
+        new_session(&d);
+        let told = note(&d, 90_000, &[("Public/C", 350)]);
+        assert_eq!(told.len(), 1, "{:?}", arrivals(&d));
+        let row = &arrivals(&d)[0];
+        assert_eq!((row["amount"].as_str(), row["while_closed"].as_bool(), row["since"].as_u64(), row["at"].as_u64()), (Some("250"), Some(true), Some(1_000), Some(90_000)));
+        // Within the session a rise is told as before, without the label.
+        assert_eq!(note(&d, 90_100, &[("Public/C", 360)]).len(), 1);
+        assert!(arrivals(&d)[0]["while_closed"].is_null());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_rise_a_logged_receive_explains_is_no_extra_row() {
+        let d = dir("closed-explained");
+        assert!(note(&d, 1_000, &[("Private/P", 100)]).is_empty());
+        new_session(&d);
+        add(&d, 5_000, json!({ "kind": "receive", "chain": "lez", "received": { "Private/P": "400" }, "state": "done" }));
+        assert!(note(&d, 9_000, &[("Private/P", 500)]).is_empty(), "{:?}", arrivals(&d));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_copied_profile_has_no_baseline() {
+        // Marks with no last-seen times (an older version, or a profile from before this rule).
+        let d = dir("closed-copied");
+        std::fs::write(balances_file(&d), format!("{{\"lez@{SEQ}:Public/X\":\"0\"}}")).unwrap();
+        assert!(note(&d, 9_000, &[("Public/X", 177_945_305)]).is_empty(), "{:?}", arrivals(&d));
+        // Times written in another folder (the profile was copied): no baseline either.
+        let e = dir("closed-copied-2");
+        std::fs::write(balances_file(&e), format!("{{\"lez@{SEQ}:Public/X\":\"0\"}}")).unwrap();
+        std::fs::write(seen_file(&e), format!("{{\"dir\":\"/elsewhere\",\"at\":{{\"lez@{SEQ}:Public/X\":1000}}}}")).unwrap();
+        assert!(note(&e, 9_000, &[("Public/X", 177_945_305)]).is_empty(), "{:?}", arrivals(&e));
+        let _ = std::fs::remove_dir_all(d);
+        let _ = std::fs::remove_dir_all(e);
     }
 }

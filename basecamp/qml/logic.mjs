@@ -1006,8 +1006,12 @@ export function activityLine(entry, now, account, labelOf, asItWas, finalityHour
         sign = "+"
         break
     case "arrived":
-        title = "Arrived"
+        // Seen on the first read after Names was opened, against the balance last seen before it
+        // was closed (0.21.6): told as such, with the window, never as money that came just now.
+        title = e.while_closed ? "Arrived while Names was closed" : "Arrived"
         sub = "in " + whoShown(e.to) + (e.chain === "logos" ? " on the Logos Blockchain" : e.chain === "lez-0.4" ? " on the LEZ testnet" : " on LEZ")
+        if (e.while_closed && e.since)
+            sub += " · between " + whenShown(e.since) + " and " + whenShown(e.at)
         // On the bridge test network a token's rise is told in its own units.
         if (e.chain === "lez-0.4" && e.token) {
             var units = e.amount ? e.amount : e.at_least
@@ -6557,5 +6561,16 @@ export function unfinishedResults(results) {
 export function busyLine(pending) {
     var what = pending && pending.what ? String(pending.what) : pending && pending.name ? "the change to " + String(pending.name) : "another change"
     return "Wait a moment: " + what + " is still being confirmed (it can take a few minutes). Press again once it ends."
+}
+
+/// A time of the history for a sentence, in local time: "9 Dec 11:47" (`at` in seconds or ms).
+export function whenShown(at) {
+    var n = Number(at)
+    if (!(n > 0))
+        return ""
+    var d = new Date(n < 1e12 ? n * 1000 : n)
+    var months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    var two = function(v) { return (v < 10 ? "0" : "") + v }
+    return d.getDate() + " " + months[d.getMonth()] + " " + two(d.getHours()) + ":" + two(d.getMinutes())
 }
 

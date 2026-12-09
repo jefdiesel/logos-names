@@ -90,10 +90,24 @@ right after the first send, so the whole difference since 7 Dec (the accounts we
 between) was logged as arriving "5 min ago": 390,790,173 − (2,852,652 − 1,004,432) = 388,941,953
 and 178,945,305 − (0 + 1,000,000) = 177,945,305. The money did arrive, but days earlier.
 
-- activity.rs:550: the first balance read of an account in a module run only sets its mark
-  (`NOTED_THIS_RUN`), as the task asked. Trade-off: money that arrives while Names is closed is
-  no longer listed as an "Arrived" row (the balance is right). Moving a mark noted this run
-  (`move_marks`, activity.rs:537) keeps it noted.
+- **Jef's choice (follow-up commit): money that arrives while Names is closed gets one honest row.**
+  The module keeps when each balance mark was last confirmed, in `activity-seen.json` next to
+  activity.json (`{dir, at: {mark key: seconds}}`, refreshed on a change or at most every 5 min
+  while unchanged; moved with the marks by `move_marks`). The first read of an account in a module
+  run (`NOTED_THIS_RUN`):
+  - with a mark and a last-seen time written in this same folder: a rise the logged entries since
+    then don't explain is one `arrived` row with `while_closed: true` and `since` (the last-seen
+    time); the app titles it "Arrived while Names was closed" and adds "between 9 Dec 11:47 and
+    10 Dec 09:02" (local time, `Logic.whenShown`);
+  - with no mark, or no last-seen time, or times written in another folder (a fresh profile, a
+    profile from an older version, a copied profile such as the test round's): nothing is told,
+    the mark is only set. The test round's case gives no row.
+  - Decreases nothing explains: no row (as before). Within a session, rises are told as before.
+  - Tests (activity.rs, uncompiled): `a_fresh_profile_tells_nothing_on_its_first_read`,
+    `money_that_came_while_names_was_closed_is_one_labelled_row`,
+    `a_rise_a_logged_receive_explains_is_no_extra_row`, `a_copied_profile_has_no_baseline`
+    (plus `the_first_read_in_a_run_against_an_older_mark_is_no_arrival`). App line: logic.mjs
+    `activityLine` case "arrived"; node checks in logic.test.mjs.
 - activity.rs:444: a read begun before an entry was made moves no mark (a re-read noted after a
   send was logged could otherwise count the send against a balance that didn't show it yet, and
   the next read took a payment to one's own account for money that arrived). Only an `at` in
@@ -232,8 +246,6 @@ updated. AGENTS.md has a short note on the Activity rule and the in-app QR.
   `change` / `change_name`), the static `Mutex<BTreeSet>` in activity.rs, the backfill loop in
   `settle_entries`, `peer::Presence` match in msg.rs. Run `cargo test` in rust-lib: new tests are
   in activity.rs and cli.rs.
-- Item 5's first-read rule hides arrivals that happen while Names is closed. If that's not wanted,
-  the alternative is to keep the row but label it "while Names was closed".
 - The hash backfill (item 4) loads and saves activity.json once per old row, once ever (it marks
   `hash_read`); fine for the 500-row cap, but it could batch.
 - `PUBLIC_TRANSFER_UNITS` (554) is one measurement; if the testnet's message size for a transfer

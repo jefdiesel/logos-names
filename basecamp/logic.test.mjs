@@ -3902,8 +3902,8 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     ["5eac9543579224457bf057d301bf31f54d51a3616c62becacbf89fb4bb12c886", ""]);
   const libRs = readFileSync(new URL("../basecamp-module/rust-lib/src/lib.rs", import.meta.url), "utf8");
   const actRs = readFileSync(new URL("../basecamp-module/rust-lib/src/activity.rs", import.meta.url), "utf8");
-  check("module #4/#5: jobs' hashes recorded, saves logged, first read in a run and reads older than an entry move no arrival",
-    [libRs.includes("cli::job_tx_hash(&log)"), libRs.includes('self.change_name_logged(&name, "name_profile"'), actRs.includes("let rise = if first_this_run(dir, &key) { None } else { rise };"), actRs.includes('"name_profile" | "name_text" | "name_page"')],
+  check("module #4/#5: jobs' hashes recorded, saves logged, the first read in a run is never a plain arrival, reads older than an entry move no mark",
+    [libRs.includes("cli::job_tx_hash(&log)"), libRs.includes('self.change_name_logged(&name, "name_profile"'), actRs.includes("let (rise, closed_since) = if first_this_run(dir, &key) {"), actRs.includes('"name_profile" | "name_text" | "name_page"')],
     [true, true, true, true]);
 }
 
@@ -4033,6 +4033,24 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   check("Main.qml #16/#17: no 'Leave these blank' over filled fields; wallet files offered only where used; say(working) clears finished lines",
     [qml.includes("Leave these blank"), qml.includes('Hint { text: root.namesNet === "0.4" ? "Not used on this chain'), /if \(how === "working"\)\n\s*clearFinishedLines\(\)/.test(qml)],
     [false, true, true]);
+}
+
+// 0.21.6 #5 (Jef's choice): money that came while Names was closed is one row, told so, with its
+// window; the module keeps the baseline (activity-seen.json, with the folder it was written in).
+{
+  const L = await import("./qml/logic.mjs");
+  const since = Math.floor(new Date(2026, 11, 9, 11, 47).getTime() / 1000), at = Math.floor(new Date(2026, 11, 10, 9, 2).getTime() / 1000);
+  const row = L.activityLine({ kind: "arrived", chain: "lez", zone: "lez-0.4.1", to: "Public/4gqTipjNAXS9yS7HBzAHwDwNYK9zmShAFDnfuvdFxwND", amount: "250", state: "arrived", while_closed: true, since, at }, Date.now(), "", undefined, false, 12);
+  check("activityLine: arrived while closed is labelled, with the window in local time",
+    [row.title, row.sub.includes("between 9 Dec 11:47 and 10 Dec 09:02"), row.amount, row.sign], ["Arrived while Names was closed", true, "250", "+"]);
+  const plain = L.activityLine({ kind: "arrived", chain: "lez", to: "Public/A", amount: "5", state: "arrived", at }, Date.now(), "", undefined, false, 12);
+  check("activityLine: an ordinary arrival keeps its title, no window", [plain.title, plain.sub.includes("between")], ["Arrived", false]);
+  check("whenShown: seconds or ms, nothing for none", [L.whenShown(since), L.whenShown(since * 1000), L.whenShown(0)], ["9 Dec 11:47", "9 Dec 11:47", ""]);
+  const actRs = readFileSync(new URL("../basecamp-module/rust-lib/src/activity.rs", import.meta.url), "utf8");
+  check("module #5: baseline kept per folder; first read in a session tells a rise only against it",
+    [actRs.includes('dir.join("activity-seen.json")'), actRs.includes("(Some(_), Some(since)) => (rise, Some(since)),"), actRs.includes('entry["while_closed"] = Value::Bool(true);'),
+     actRs.includes("fn a_copied_profile_has_no_baseline()"), actRs.includes("fn a_rise_a_logged_receive_explains_is_no_extra_row()")],
+    [true, true, true, true, true]);
 }
 
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
