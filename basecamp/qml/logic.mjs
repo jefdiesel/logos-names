@@ -1195,11 +1195,14 @@ function accountSide(e, kind, page) {
 
 /// One line on a name in My names while its two-step registration is under way,
 /// and the result after the reveal lands or fails.
-export function registerProgressLine(item, clock, result) {
+export function registerProgressLine(item, clock, result, now) {
     if (result && typeof result === "object" && result.text)
         return String(result.text)
     if (!item || typeof item !== "object")
         return ""
+    // More than a minute past its time: step 2 is still being tried, so don't leave a stale time up.
+    if (item.ready_at && typeof now === "number" && now > Number(item.ready_at) + 60000)
+        return "Step 1 of 2 sent. Step 2 is due: the wallet is busy and keeps trying by itself. Keep Names open."
     var at = item.ready_at ? (typeof clock === "function" ? String(clock(Number(item.ready_at))) : "") : ""
     return at !== "" ? "Step 1 of 2 sent. Finishing at " + at + ". Keep Names open." : "Step 1 of 2 sent. Finishing soon. Keep Names open."
 }

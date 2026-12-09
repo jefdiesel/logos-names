@@ -500,6 +500,9 @@ Item {
         var text = String(message).trim()
         if (text === "")
             return ""
+        // The sequencer refusing a second change while one from the same account waits (round 2).
+        if (/nonce \d+ is already pending|is already pending/i.test(text))
+            return "Your account has another change waiting for its block (about a minute). Nothing more was sent: try again once it has landed"
         var first = text.split(" ")[0]
         if (!/\.lez\b/i.test(first) && !isKnownName(first))
             text = text.charAt(0).toUpperCase() + text.substr(1)
@@ -6490,6 +6493,11 @@ Item {
                 page = null
                 tool = ""
                 missing = normalized(name)
+                // The "Reading <name>…" line ends here too, and the register panel needs the fee (round 2).
+                if (noticeKind === "working" && notice === sentence("Reading " + name + "…"))
+                    say("", false)
+                if (feeQuote === null)
+                    loadFee()
                 deposit = null
                 if (missing !== "") {
                     loadDeposit(missing)
@@ -16736,7 +16744,7 @@ Item {
                                 readonly property var res: root.registerResults[pendingNameRow.modelData.name] || null
                                 readonly property var info: Logic.pendingRowSummary(pendingNameRow.modelData, {
                                     // the live step/countdown line, exactly as before 0.19.19, for a registration still in progress
-                                    pendingLineFn: function (e) { return Logic.registerProgressLine(e, root.clock, pendingNameRow.res) },
+                                    pendingLineFn: function (e) { return Logic.registerProgressLine(e, root.clock, pendingNameRow.res, root.clockTick) },
                                     clock: root.clock,
                                     result: pendingNameRow.res,
                                     refused: !!root.revealRefused[pendingNameRow.modelData.name],

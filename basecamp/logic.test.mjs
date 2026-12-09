@@ -4053,6 +4053,21 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     [true, true, true, true, true]);
 }
 
+// Round 2 rechecks: an overdue step 2 says it is still being tried.
+{
+  const L = await import("./qml/logic.mjs");
+  const item = { ready_at: 1000000 };
+  check("registerProgressLine: overdue step 2", [
+    L.registerProgressLine(item, () => "14:21", null, 1000000 + 120000),
+    L.registerProgressLine(item, () => "14:21", null, 1000000 - 1000),
+    L.registerProgressLine(item, () => "14:21", null),
+  ], [
+    "Step 1 of 2 sent. Step 2 is due: the wallet is busy and keeps trying by itself. Keep Names open.",
+    "Step 1 of 2 sent. Finishing at 14:21. Keep Names open.",
+    "Step 1 of 2 sent. Finishing at 14:21. Keep Names open.",
+  ]);
+}
+
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
 process.exit(failures ? 1 : 0);
 
