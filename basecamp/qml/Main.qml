@@ -4322,6 +4322,9 @@ Item {
         }, function(message) {
             feeQuoteAt = 0
             console.log("names_ui: fee:", message)
+            // A busy wallet: read it again while a free name's register panel is open (round 2).
+            if (missing !== "" && feeQuote === null)
+                againAfter(5000, function() { if (missing !== "" && feeQuote === null) loadFee() })
         }, 30000)
     }
 
@@ -19315,7 +19318,7 @@ Item {
                                 Action {
                                     // Choosing and naming accounts need the names program's 0.4 update.
                                     visible: !accountRow.chosen && !root.cliOutdated
-                                    label: root.accountsBusy && root.accountUsing === accountRow.modelData.account ? "Switching…" : "Pay from this"
+                                    label: root.accountUsing === accountRow.modelData.account && root.accountsError === "" ? "Switching…" : "Pay from this"
                                     enabledNow: !root.accountsBusy
                                     onPressed: root.useAccount(accountRow.modelData.account)
                                 }
@@ -19701,7 +19704,7 @@ Item {
                             required property var modelData
                             Layout.fillWidth: true
                             spacing: 12
-                            Text { textFormat: Text.PlainText; Layout.preferredWidth: 200; text: root.appShown(grantRow.modelData.app); color: root.ink; font.family: root.sans; font.pixelSize: root.px(17); elide: Text.ElideRight }
+                            Text { textFormat: Text.PlainText; Layout.fillWidth: true; Layout.maximumWidth: 200; Layout.minimumWidth: 0; text: root.appShown(grantRow.modelData.app); color: root.ink; font.family: root.sans; font.pixelSize: root.px(17); elide: Text.ElideRight }
                             Text {
                                 textFormat: Text.PlainText
                                 Layout.fillWidth: true
@@ -19722,7 +19725,7 @@ Item {
                             required property var modelData
                             Layout.fillWidth: true
                             spacing: 12
-                            Text { Layout.preferredWidth: 200; text: root.appShown(nftGrantRow.modelData.app); textFormat: Text.PlainText; color: root.ink; font.family: root.sans; font.pixelSize: root.px(17); elide: Text.ElideRight }
+                            Text { Layout.fillWidth: true; Layout.maximumWidth: 200; Layout.minimumWidth: 0; text: root.appShown(nftGrantRow.modelData.app); textFormat: Text.PlainText; color: root.ink; font.family: root.sans; font.pixelSize: root.px(17); elide: Text.ElideRight }
                             Text { Layout.fillWidth: true; text: Nft.capabilityTitle(nftGrantRow.modelData); textFormat: Text.PlainText; color: root.dim; font.family: root.sans; font.pixelSize: root.px(14); wrapMode: Text.Wrap }
                             Action { label: "Remove"; onPressed: root.nftRevokeCapability(nftGrantRow.modelData.app, nftGrantRow.modelData.capability) }
                         }
