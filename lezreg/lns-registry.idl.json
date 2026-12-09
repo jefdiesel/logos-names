@@ -1,0 +1,3732 @@
+{
+  "version": "2",
+  "name": "logos_names",
+  "docs": "LNS (Logos Names) registry v8, program 7UDc3BkLYFtZnzrztiui4zZidXAcGYg1LVGbk3xqTB3U on the official LEZ v0.4.1 testnet. Source github.com/jefdiesel/logos-names @ 9817c700c7745aa5d16e591aac3cc6e54a023dd6 (core crate `names_core`, core/src/*.rs; guest methods/guest is `lee_core::actor_entrypoint!(names_core::handle)`). The wire message is `borsh(names_core::Message)`: one tag byte for the Message variant, then its fields; an instruction is therefore `0x00 || instruction tag || fields`.",
+  "messages": [
+    {
+      "name": "Instruction",
+      "tag": 0,
+      "docs": "`0x00`: User/admin instruction sent to the signer's own registry actor.\n\nWallet entry point. Send as the root message to the signer's own actor (signer, LNS) with the signer's grant. Field `0` is the `Instruction` enum (see types), so the bytes are `00 || instruction variant index || fields`.",
+      "fields": [
+        {
+          "name": "0",
+          "type": {
+            "defined": "Instruction"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Effect",
+      "tag": 1,
+      "docs": "`0x01`: Internal self-effect sent between actors of this program.\n\nInternal: accepted only from another actor of this program (`input.from_own_program()`). Listed so explorers can decode inner sync messages.",
+      "fields": [
+        {
+          "name": "0",
+          "type": {
+            "defined": "Effect"
+          }
+        }
+      ]
+    },
+    {
+      "name": "RequireHolder",
+      "tag": 2,
+      "docs": "`0x02`: Read-only ownership check on a record actor, callable by any program.",
+      "fields": [
+        {
+          "name": "tag",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "docs": "Rust type: `OwnerTag`."
+        }
+      ]
+    },
+    {
+      "name": "NftTransferHook",
+      "tag": 3,
+      "docs": "`0x03`: Cross-program lockstep hook sent by `(nft_token_address, settings.nft_program)`\nto `(record_address(program, &id), program)` on a plain NFT-side transfer.",
+      "fields": [
+        {
+          "name": "id",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "docs": "Rust type: `NameId`."
+        },
+        {
+          "name": "token_id",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        },
+        {
+          "name": "expected_old_owner",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "docs": "Rust type: `OwnerTag`."
+        },
+        {
+          "name": "new_owner",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "docs": "Rust type: `OwnerTag`."
+        },
+        {
+          "name": "now",
+          "type": "u64"
+        }
+      ]
+    }
+  ],
+  "state_types": [
+    "NameRecord",
+    "SubnameRecord",
+    "Settings",
+    "Commitment",
+    "Page",
+    "PrimaryName",
+    "MarketBucket",
+    "SiteBucket",
+    "SiteDirHeader"
+  ],
+  "events": [
+    {
+      "name": "Registered",
+      "selector": "e87848390f741b1a",
+      "type": {
+        "defined": "Registered"
+      }
+    },
+    {
+      "name": "Claimed",
+      "selector": "b04995efabf61acb",
+      "type": {
+        "defined": "Claimed"
+      }
+    },
+    {
+      "name": "Renewed",
+      "selector": "c0a35e0e73dbcc59",
+      "type": {
+        "defined": "Renewed"
+      }
+    },
+    {
+      "name": "Transferred",
+      "selector": "b78a6f5ae756bf67",
+      "type": {
+        "defined": "Transferred"
+      }
+    },
+    {
+      "name": "Released",
+      "selector": "3d2e60d8d0ed2a9a",
+      "type": {
+        "defined": "Released"
+      }
+    },
+    {
+      "name": "SubnameCreated",
+      "selector": "7b80b0b1f0475b9b",
+      "type": {
+        "defined": "SubnameCreated"
+      }
+    },
+    {
+      "name": "SubnameBought",
+      "selector": "595848447e4845e4",
+      "type": {
+        "defined": "SubnameBought"
+      }
+    },
+    {
+      "name": "SubnameRevoked",
+      "selector": "0ae082460869dffa",
+      "type": {
+        "defined": "SubnameRevoked"
+      }
+    },
+    {
+      "name": "SubnameTransferred",
+      "selector": "19bdb475eb4bb5cc",
+      "type": {
+        "defined": "SubnameTransferred"
+      }
+    },
+    {
+      "name": "SubnameReleased",
+      "selector": "4e6ce53fc8f49f57",
+      "type": {
+        "defined": "SubnameReleased"
+      }
+    },
+    {
+      "name": "Listed",
+      "selector": "fcee007aa6cae86e",
+      "type": {
+        "defined": "Listed"
+      }
+    },
+    {
+      "name": "ListingCancelled",
+      "selector": "559083e9bec26f90",
+      "type": {
+        "defined": "ListingCancelled"
+      }
+    },
+    {
+      "name": "Sold",
+      "selector": "842c4faad89b46c6",
+      "type": {
+        "defined": "Sold"
+      }
+    },
+    {
+      "name": "SiteListed",
+      "selector": "aa87f112e58e6e08",
+      "type": {
+        "defined": "SiteListed"
+      }
+    },
+    {
+      "name": "SiteUnlisted",
+      "selector": "7370c4641bf5b31c",
+      "type": {
+        "defined": "SiteUnlisted"
+      }
+    }
+  ],
+  "types": [
+    {
+      "name": "Instruction",
+      "kind": "enum",
+      "variants": [
+        {
+          "name": "Register",
+          "docs": "`0x00`: Reveal a commitment and register a top-level name (fresh or past grace).\nIn fee mode, `fee` covers `base_price + rerelease_premium` (if in the 21-day\nre-release window); mints a tied 1-of-1 NFT (and burns any lapsed predecessor's NFT).",
+          "fields": [
+            {
+              "name": "id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `NameId`."
+            },
+            {
+              "name": "sealed",
+              "type": {
+                "vec": "u8"
+              }
+            },
+            {
+              "name": "term",
+              "type": "u8"
+            },
+            {
+              "name": "fee",
+              "type": "u128"
+            },
+            {
+              "name": "treasury",
+              "type": {
+                "option": "account_id"
+              }
+            },
+            {
+              "name": "now",
+              "type": "u64"
+            },
+            {
+              "name": "secret",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              }
+            },
+            {
+              "name": "deposit",
+              "type": "bool"
+            },
+            {
+              "name": "length",
+              "type": {
+                "defined": "LengthProof"
+              }
+            },
+            {
+              "name": "price_tier",
+              "type": "u8"
+            }
+          ]
+        },
+        {
+          "name": "Renew",
+          "docs": "`0x01`: Extend a top-level name (`id` = `slot_id`) that is active or in grace.\nClears any dead listing if renewing out of grace, refreshes site/listing expiry,\nand mirrors the new expiry to the tied NFT.",
+          "fields": [
+            {
+              "name": "id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `NameId`."
+            },
+            {
+              "name": "term",
+              "type": "u8"
+            },
+            {
+              "name": "fee",
+              "type": "u128"
+            },
+            {
+              "name": "treasury",
+              "type": {
+                "option": "account_id"
+              }
+            },
+            {
+              "name": "now",
+              "type": "u64"
+            }
+          ]
+        },
+        {
+          "name": "SetRecord",
+          "docs": "`0x02`: Replace a top-level name's sealed profile, optionally updating its\n[`SiteBucket`] directory entry (`SiteDirOp::Keep` touches no directory actor).",
+          "fields": [
+            {
+              "name": "id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `NameId`."
+            },
+            {
+              "name": "sealed",
+              "type": {
+                "vec": "u8"
+              }
+            },
+            {
+              "name": "site_dir",
+              "type": {
+                "defined": "SiteDirOp"
+              }
+            }
+          ]
+        },
+        {
+          "name": "SetPage",
+          "docs": "`0x03`: Write or clear a top-level name's sealed page, optionally updating\nits [`SiteBucket`] directory entry.",
+          "fields": [
+            {
+              "name": "id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `NameId`."
+            },
+            {
+              "name": "sealed",
+              "type": {
+                "vec": "u8"
+              }
+            },
+            {
+              "name": "site_dir",
+              "type": {
+                "defined": "SiteDirOp"
+              }
+            }
+          ]
+        },
+        {
+          "name": "Transfer",
+          "docs": "`0x04`: Plain transfer of an active, unshielded top-level name (0 protocol fee).\nEmpties profile and page, clears subname sales, listing, and site directory entry,\nadvances `generation`, and syncs ownership to the tied NFT.",
+          "fields": [
+            {
+              "name": "id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `NameId`."
+            },
+            {
+              "name": "new_owner",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `OwnerTag`."
+            },
+            {
+              "name": "now",
+              "type": "u64"
+            }
+          ]
+        },
+        {
+          "name": "Release",
+          "docs": "`0x05`: Release an unshielded top-level name, emptying its record and page,\nremoving any listing and site directory entry, burning its tied NFT, and\nrefunding any deposit.",
+          "fields": [
+            {
+              "name": "id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `NameId`."
+            },
+            {
+              "name": "refund",
+              "type": "u128"
+            }
+          ]
+        },
+        {
+          "name": "SetPrimary",
+          "docs": "`0x06`: Publish or clear the signer's reverse record (top-level or `label.parent`).",
+          "fields": [
+            {
+              "name": "name",
+              "type": "string"
+            }
+          ]
+        },
+        {
+          "name": "Configure",
+          "docs": "`0x07`: Create or update registry settings. Initial call must be signed by the\nprogram's own account and permanently binds `nft_program`; later calls require\n`settings.admin` and must pass the same `nft_program`.",
+          "fields": [
+            {
+              "name": "admin",
+              "type": "account_id"
+            },
+            {
+              "name": "treasury",
+              "type": "account_id"
+            },
+            {
+              "name": "prices",
+              "type": {
+                "array": [
+                  {
+                    "array": [
+                      "u128",
+                      4
+                    ]
+                  },
+                  3
+                ]
+              }
+            },
+            {
+              "name": "mode",
+              "type": "u8"
+            },
+            {
+              "name": "deposits",
+              "type": {
+                "array": [
+                  "u128",
+                  2
+                ]
+              }
+            },
+            {
+              "name": "claims_root",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              }
+            },
+            {
+              "name": "claims_until",
+              "type": "u64"
+            },
+            {
+              "name": "claims_program",
+              "type": "account_id"
+            },
+            {
+              "name": "premium_start",
+              "type": "u128"
+            },
+            {
+              "name": "nft_program",
+              "type": "account_id"
+            }
+          ]
+        },
+        {
+          "name": "Commit",
+          "docs": "`0x08`: Private commitment (10-minute clock window, 15-minute minimum wait).",
+          "fields": [
+            {
+              "name": "commitment",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              }
+            },
+            {
+              "name": "now",
+              "type": "u64"
+            }
+          ]
+        },
+        {
+          "name": "Claim",
+          "docs": "`0x09`: Legacy snapshot claim into `tiered_id(&id, price_tier)` (permanent).\nBurns any overwritten unclaimed registration's NFT and clears its listing/site entry.",
+          "fields": [
+            {
+              "name": "id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `NameId`."
+            },
+            {
+              "name": "sealed",
+              "type": {
+                "vec": "u8"
+              }
+            },
+            {
+              "name": "now",
+              "type": "u64"
+            },
+            {
+              "name": "proof",
+              "type": {
+                "vec": {
+                  "array": [
+                    "u8",
+                    32
+                  ]
+                }
+              },
+              "docs": "Rust type: `ClaimProof`."
+            },
+            {
+              "name": "price_tier",
+              "type": "u8"
+            }
+          ]
+        },
+        {
+          "name": "CommitPublic",
+          "docs": "`0x0a`: Public fast commitment (1-minute clock window, 5-minute minimum wait).",
+          "fields": [
+            {
+              "name": "commitment",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              }
+            },
+            {
+              "name": "now",
+              "type": "u64"
+            }
+          ]
+        },
+        {
+          "name": "SetPrice",
+          "docs": "`0x0b`: Update one cell of `settings.prices[price_tier][term]` (admin only).",
+          "fields": [
+            {
+              "name": "price_tier",
+              "type": "u8"
+            },
+            {
+              "name": "term",
+              "type": "u8"
+            },
+            {
+              "name": "price",
+              "type": "u128"
+            }
+          ]
+        },
+        {
+          "name": "SetSubnameSale",
+          "docs": "`0x0c`: Enable or disable primary subname sales on a parent name.",
+          "fields": [
+            {
+              "name": "id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `NameId`."
+            },
+            {
+              "name": "sale",
+              "type": {
+                "option": {
+                  "defined": "SubnameSale"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "name": "CreateSubname",
+          "docs": "`0x0d`: Create a one-level subname (`label.parent`) by the parent's holder.",
+          "fields": [
+            {
+              "name": "parent_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `NameId`."
+            },
+            {
+              "name": "sub_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `NameId`."
+            },
+            {
+              "name": "owner",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `OwnerTag`."
+            },
+            {
+              "name": "revocable",
+              "type": "bool"
+            },
+            {
+              "name": "sealed",
+              "type": {
+                "vec": "u8"
+              }
+            },
+            {
+              "name": "now",
+              "type": "u64"
+            }
+          ]
+        },
+        {
+          "name": "RevokeSubname",
+          "docs": "`0x0e`: Revoke a revocable subname by the parent's holder.",
+          "fields": [
+            {
+              "name": "parent_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `NameId`."
+            },
+            {
+              "name": "sub_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `NameId`."
+            },
+            {
+              "name": "now",
+              "type": "u64"
+            }
+          ]
+        },
+        {
+          "name": "BuySubname",
+          "docs": "`0x0f`: Buy a permanent subname from a parent with subname sales enabled (commit-reveal).",
+          "fields": [
+            {
+              "name": "parent_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `NameId`."
+            },
+            {
+              "name": "sub_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `NameId`."
+            },
+            {
+              "name": "sealed",
+              "type": {
+                "vec": "u8"
+              }
+            },
+            {
+              "name": "price",
+              "type": "u128"
+            },
+            {
+              "name": "payout",
+              "type": {
+                "option": "account_id"
+              }
+            },
+            {
+              "name": "now",
+              "type": "u64"
+            },
+            {
+              "name": "secret",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "SetSubnameRecord",
+          "docs": "`0x10`: Replace a subname's sealed profile.",
+          "fields": [
+            {
+              "name": "parent_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `NameId`."
+            },
+            {
+              "name": "sub_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `NameId`."
+            },
+            {
+              "name": "sealed",
+              "type": {
+                "vec": "u8"
+              }
+            },
+            {
+              "name": "now",
+              "type": {
+                "option": "u64"
+              }
+            }
+          ]
+        },
+        {
+          "name": "SetSubnamePage",
+          "docs": "`0x11`: Write or clear a subname's sealed page.",
+          "fields": [
+            {
+              "name": "parent_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `NameId`."
+            },
+            {
+              "name": "sub_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `NameId`."
+            },
+            {
+              "name": "sealed",
+              "type": {
+                "vec": "u8"
+              }
+            },
+            {
+              "name": "now",
+              "type": {
+                "option": "u64"
+              }
+            }
+          ]
+        },
+        {
+          "name": "TransferSubname",
+          "docs": "`0x12`: Transfer a subname to a new owner.",
+          "fields": [
+            {
+              "name": "parent_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `NameId`."
+            },
+            {
+              "name": "sub_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `NameId`."
+            },
+            {
+              "name": "new_owner",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `OwnerTag`."
+            },
+            {
+              "name": "now",
+              "type": {
+                "option": "u64"
+              }
+            }
+          ]
+        },
+        {
+          "name": "ReleaseSubname",
+          "docs": "`0x13`: Release a subname.",
+          "fields": [
+            {
+              "name": "parent_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `NameId`."
+            },
+            {
+              "name": "sub_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `NameId`."
+            },
+            {
+              "name": "now",
+              "type": {
+                "option": "u64"
+              }
+            }
+          ]
+        },
+        {
+          "name": "SetPremium",
+          "docs": "`0x14`: Update `settings.premium_start` (day-0 re-release premium; `0` disables). Admin only.",
+          "fields": [
+            {
+              "name": "premium_start",
+              "type": "u128"
+            }
+          ]
+        },
+        {
+          "name": "List",
+          "docs": "`0x15`: List an active, unshielded top-level name for atomic resale.\n`pay_to` must be an admitted public account. If `display_name` is `Some`,\npublishes the listing into `MarketBucket(bucket_of(&id))`; if `None`, it\nis an unlisted OTC listing touching no market bucket.",
+          "fields": [
+            {
+              "name": "id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `NameId`."
+            },
+            {
+              "name": "price",
+              "type": "u128"
+            },
+            {
+              "name": "pay_to",
+              "type": "account_id"
+            },
+            {
+              "name": "expires_at",
+              "type": {
+                "option": "u64"
+              }
+            },
+            {
+              "name": "now",
+              "type": "u64"
+            },
+            {
+              "name": "display_name",
+              "type": {
+                "option": "string"
+              }
+            }
+          ]
+        },
+        {
+          "name": "Cancel",
+          "docs": "`0x16`: Cancel an active (or in-grace) secondary-sale listing on a top-level name.",
+          "fields": [
+            {
+              "name": "id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `NameId`."
+            }
+          ]
+        },
+        {
+          "name": "Buy",
+          "docs": "`0x17`: Atomically buy a listed top-level name, splitting `price` into\n97.5% to `pay_to` and 2.5% (`div_ceil(40)`) to `treasury`, transferring\nboth `NameRecord` and the tied NFT in one transaction.",
+          "fields": [
+            {
+              "name": "id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `NameId`."
+            },
+            {
+              "name": "price",
+              "type": "u128"
+            },
+            {
+              "name": "pay_to",
+              "type": "account_id"
+            },
+            {
+              "name": "treasury",
+              "type": "account_id"
+            },
+            {
+              "name": "expected_nonce",
+              "type": "u64"
+            },
+            {
+              "name": "now",
+              "type": "u64"
+            }
+          ]
+        },
+        {
+          "name": "ShieldDeed",
+          "docs": "`0x18`: Opt-in LP-0001 shielding of an active, unlisted top-level name's\ntied NFT into the private PDA `deed_account`. Refused while claims are open\nfor unclaimed names. Blocks transfer/list/buy/release until unshielded.",
+          "fields": [
+            {
+              "name": "id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `NameId`."
+            },
+            {
+              "name": "deed_account",
+              "type": "account_id"
+            },
+            {
+              "name": "now",
+              "type": "u64"
+            }
+          ]
+        },
+        {
+          "name": "UnshieldDeed",
+          "docs": "`0x19`: Unshield a top-level name's tied NFT from its private LP-0001 deed PDA.",
+          "fields": [
+            {
+              "name": "id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `NameId`."
+            }
+          ]
+        },
+        {
+          "name": "RefreshShieldedDeed",
+          "docs": "`0x1a`: Refresh `PrivateDeed.expires` after renewing a shielded top-level name.",
+          "fields": [
+            {
+              "name": "id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `NameId`."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Effect",
+      "kind": "enum",
+      "variants": [
+        {
+          "name": "Register",
+          "docs": "On the record: register a fresh or past-grace name, compute re-release\npremium elapsed time, clean up any lapsed market/site entries, and forward\nprice validation + NFT burn/mint to settings.",
+          "fields": [
+            {
+              "name": "id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `NameId`."
+            },
+            {
+              "name": "owner",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `OwnerTag`."
+            },
+            {
+              "name": "now",
+              "type": "u64"
+            },
+            {
+              "name": "expires",
+              "type": "u64"
+            },
+            {
+              "name": "sealed",
+              "type": {
+                "vec": "u8"
+              }
+            },
+            {
+              "name": "price_tier",
+              "type": "u8"
+            },
+            {
+              "name": "generation",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              }
+            },
+            {
+              "name": "token_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              }
+            },
+            {
+              "name": "fee",
+              "type": "u128"
+            },
+            {
+              "name": "treasury",
+              "type": {
+                "option": "account_id"
+              }
+            },
+            {
+              "name": "term",
+              "type": "u8"
+            },
+            {
+              "name": "deposit",
+              "type": "bool"
+            },
+            {
+              "name": "shortlist_tier",
+              "type": "u8"
+            }
+          ]
+        },
+        {
+          "name": "Renew",
+          "docs": "On the record: extend expiry, clear dead listing if renewing out of grace,\nrefresh active listing/site expiry, and forward `RequirePrice` + `SetExpiry`.",
+          "fields": [
+            {
+              "name": "id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `NameId`."
+            },
+            {
+              "name": "payer",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `OwnerTag`."
+            },
+            {
+              "name": "treasury",
+              "type": {
+                "option": "account_id"
+              }
+            },
+            {
+              "name": "term",
+              "type": "u8"
+            },
+            {
+              "name": "fee",
+              "type": "u128"
+            },
+            {
+              "name": "now",
+              "type": "u64"
+            }
+          ]
+        },
+        {
+          "name": "RequirePrice",
+          "docs": "On settings: verify shortlist lock, mode, treasury, base price + optional\n21-day re-release premium.",
+          "fields": [
+            {
+              "name": "id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `NameId`."
+            },
+            {
+              "name": "payer",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `OwnerTag`."
+            },
+            {
+              "name": "treasury",
+              "type": {
+                "option": "account_id"
+              }
+            },
+            {
+              "name": "term",
+              "type": "u8"
+            },
+            {
+              "name": "fee",
+              "type": "u128"
+            },
+            {
+              "name": "deposit",
+              "type": "bool"
+            },
+            {
+              "name": "shortlist_tier",
+              "type": "u8"
+            },
+            {
+              "name": "price_tier",
+              "type": "u8"
+            },
+            {
+              "name": "premium_elapsed",
+              "type": {
+                "option": "u64"
+              }
+            }
+          ]
+        },
+        {
+          "name": "WriteSettings",
+          "docs": "On settings: write initial or updated settings (`nft_program` immutable once set).",
+          "fields": [
+            {
+              "name": "signer",
+              "type": "account_id"
+            },
+            {
+              "name": "by_program",
+              "type": "bool"
+            },
+            {
+              "name": "admin",
+              "type": "account_id"
+            },
+            {
+              "name": "treasury",
+              "type": "account_id"
+            },
+            {
+              "name": "prices",
+              "type": {
+                "array": [
+                  {
+                    "array": [
+                      "u128",
+                      4
+                    ]
+                  },
+                  3
+                ]
+              }
+            },
+            {
+              "name": "mode",
+              "type": "u8"
+            },
+            {
+              "name": "deposits",
+              "type": {
+                "array": [
+                  "u128",
+                  2
+                ]
+              }
+            },
+            {
+              "name": "claims_root",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              }
+            },
+            {
+              "name": "claims_until",
+              "type": "u64"
+            },
+            {
+              "name": "claims_program",
+              "type": "account_id"
+            },
+            {
+              "name": "premium_start",
+              "type": "u128"
+            },
+            {
+              "name": "nft_program",
+              "type": "account_id"
+            }
+          ]
+        },
+        {
+          "name": "SetPrice",
+          "docs": "On settings: update one cell of `prices` (admin only).",
+          "fields": [
+            {
+              "name": "signer",
+              "type": "account_id"
+            },
+            {
+              "name": "price_tier",
+              "type": "u8"
+            },
+            {
+              "name": "term",
+              "type": "u8"
+            },
+            {
+              "name": "price",
+              "type": "u128"
+            }
+          ]
+        },
+        {
+          "name": "SetPremium",
+          "docs": "On settings: update `premium_start` (admin only).",
+          "fields": [
+            {
+              "name": "signer",
+              "type": "account_id"
+            },
+            {
+              "name": "premium_start",
+              "type": "u128"
+            }
+          ]
+        },
+        {
+          "name": "RequireTreasury",
+          "docs": "On settings: verify `treasury == settings.treasury` (for `Buy`).",
+          "fields": [
+            {
+              "name": "treasury",
+              "type": "account_id"
+            }
+          ]
+        },
+        {
+          "name": "RequireNftTokenSender",
+          "docs": "On settings: verify `from` is `(nft_token_address(settings.nft_program, token_id), settings.nft_program)`.",
+          "fields": [
+            {
+              "name": "from",
+              "type": {
+                "defined": "Actor"
+              }
+            },
+            {
+              "name": "token_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "SyncNft",
+          "docs": "On settings: forward `NftAuthorityOp` to `settings.nft_program` (refused if unconfigured).",
+          "fields": [
+            {
+              "name": "op",
+              "type": {
+                "defined": "NftAuthorityOp"
+              }
+            }
+          ]
+        },
+        {
+          "name": "ShieldNft",
+          "docs": "On settings: verify claims window allows shielding, then forward `NftAuthorityOp::Shield`.",
+          "fields": [
+            {
+              "name": "token_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              }
+            },
+            {
+              "name": "deed_account",
+              "type": "account_id"
+            },
+            {
+              "name": "expires",
+              "type": "u64"
+            },
+            {
+              "name": "claimed",
+              "type": "bool"
+            },
+            {
+              "name": "now",
+              "type": "u64"
+            }
+          ]
+        },
+        {
+          "name": "RequireClaim",
+          "docs": "On settings: verify legacy claim proof and claims window.",
+          "fields": [
+            {
+              "name": "id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `NameId`."
+            },
+            {
+              "name": "holder",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `OwnerTag`."
+            },
+            {
+              "name": "now",
+              "type": "u64"
+            },
+            {
+              "name": "proof",
+              "type": {
+                "vec": {
+                  "array": [
+                    "u8",
+                    32
+                  ]
+                }
+              },
+              "docs": "Rust type: `ClaimProof`."
+            }
+          ]
+        },
+        {
+          "name": "Claim",
+          "docs": "On the record: claim a name permanently, burning any overwritten unclaimed NFT\nand cleaning up stale market/site entries.",
+          "fields": [
+            {
+              "name": "id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `NameId`."
+            },
+            {
+              "name": "owner",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `OwnerTag`."
+            },
+            {
+              "name": "sealed",
+              "type": {
+                "vec": "u8"
+              }
+            },
+            {
+              "name": "price_tier",
+              "type": "u8"
+            },
+            {
+              "name": "generation",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              }
+            },
+            {
+              "name": "token_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Seal",
+          "docs": "On the record: replace `sealed` and apply `site_dir`.",
+          "fields": [
+            {
+              "name": "id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `NameId`."
+            },
+            {
+              "name": "signer",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `OwnerTag`."
+            },
+            {
+              "name": "sealed",
+              "type": {
+                "vec": "u8"
+              }
+            },
+            {
+              "name": "site_dir",
+              "type": {
+                "defined": "SiteDirOp"
+              }
+            }
+          ]
+        },
+        {
+          "name": "Transfer",
+          "docs": "On the record: transfer active, unshielded name; clear sealed, subname_sale,\nlisting, site_listed; bump generation; sync NFT `Transfer`.",
+          "fields": [
+            {
+              "name": "id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `NameId`."
+            },
+            {
+              "name": "signer",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `OwnerTag`."
+            },
+            {
+              "name": "new_owner",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `OwnerTag`."
+            },
+            {
+              "name": "now",
+              "type": "u64"
+            }
+          ]
+        },
+        {
+          "name": "Remove",
+          "docs": "On the record: release unshielded name; clean up listing & site_listed; burn NFT.",
+          "fields": [
+            {
+              "name": "id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `NameId`."
+            },
+            {
+              "name": "signer",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `OwnerTag`."
+            }
+          ]
+        },
+        {
+          "name": "RequireOwner",
+          "docs": "On the record: verify owner and optionally apply `site_dir` (for `SetPage`).",
+          "fields": [
+            {
+              "name": "id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `NameId`."
+            },
+            {
+              "name": "signer",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `OwnerTag`."
+            },
+            {
+              "name": "site_dir",
+              "type": {
+                "defined": "SiteDirOp"
+              }
+            }
+          ]
+        },
+        {
+          "name": "List",
+          "docs": "On the record: create or update a secondary-sale listing.",
+          "fields": [
+            {
+              "name": "id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `NameId`."
+            },
+            {
+              "name": "signer",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `OwnerTag`."
+            },
+            {
+              "name": "price",
+              "type": "u128"
+            },
+            {
+              "name": "pay_to",
+              "type": "account_id"
+            },
+            {
+              "name": "expires_at",
+              "type": {
+                "option": "u64"
+              }
+            },
+            {
+              "name": "now",
+              "type": "u64"
+            },
+            {
+              "name": "display_name",
+              "type": {
+                "option": "string"
+              }
+            }
+          ]
+        },
+        {
+          "name": "CancelListing",
+          "docs": "On the record: cancel an active or in-grace listing.",
+          "fields": [
+            {
+              "name": "id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `NameId`."
+            },
+            {
+              "name": "signer",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `OwnerTag`."
+            }
+          ]
+        },
+        {
+          "name": "Buy",
+          "docs": "On the record: execute an atomic secondary purchase and sync NFT `Transfer`.",
+          "fields": [
+            {
+              "name": "id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `NameId`."
+            },
+            {
+              "name": "buyer",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `OwnerTag`."
+            },
+            {
+              "name": "price",
+              "type": "u128"
+            },
+            {
+              "name": "pay_to",
+              "type": "account_id"
+            },
+            {
+              "name": "expected_nonce",
+              "type": "u64"
+            },
+            {
+              "name": "now",
+              "type": "u64"
+            }
+          ]
+        },
+        {
+          "name": "ShieldDeed",
+          "docs": "On the record: mark `nft_shielded = true` and forward `ShieldNft` to settings.",
+          "fields": [
+            {
+              "name": "signer",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `OwnerTag`."
+            },
+            {
+              "name": "deed_account",
+              "type": "account_id"
+            },
+            {
+              "name": "now",
+              "type": "u64"
+            }
+          ]
+        },
+        {
+          "name": "UnshieldDeed",
+          "docs": "On the record: mark `nft_shielded = false` and forward `Unshield` to settings.",
+          "fields": [
+            {
+              "name": "signer",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `OwnerTag`."
+            }
+          ]
+        },
+        {
+          "name": "RefreshShieldedDeed",
+          "docs": "On the record: forward `RefreshShielded` with current `record.expires` to settings.",
+          "fields": [
+            {
+              "name": "signer",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `OwnerTag`."
+            }
+          ]
+        },
+        {
+          "name": "UpsertListing",
+          "docs": "On a `MarketBucket` PDA: insert or update a listing (with lazy expiry pruning).",
+          "fields": [
+            {
+              "name": "entry",
+              "type": {
+                "defined": "MarketEntry"
+              }
+            },
+            {
+              "name": "now",
+              "type": "u64"
+            }
+          ]
+        },
+        {
+          "name": "RemoveListing",
+          "docs": "On a `MarketBucket` PDA: idempotently remove a listing.",
+          "fields": [
+            {
+              "name": "id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `NameId`."
+            }
+          ]
+        },
+        {
+          "name": "RefreshListingExpiry",
+          "docs": "On a `MarketBucket` PDA: refresh `name_expires` on an active listing after `Renew`.",
+          "fields": [
+            {
+              "name": "id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `NameId`."
+            },
+            {
+              "name": "name_expires",
+              "type": "u64"
+            }
+          ]
+        },
+        {
+          "name": "UpsertSite",
+          "docs": "On a `SiteBucket` PDA: insert or update a site entry (with lazy post-grace pruning).",
+          "fields": [
+            {
+              "name": "entry",
+              "type": {
+                "defined": "SiteEntry"
+              }
+            },
+            {
+              "name": "page",
+              "type": "u16"
+            },
+            {
+              "name": "now",
+              "type": "u64"
+            }
+          ]
+        },
+        {
+          "name": "RemoveSite",
+          "docs": "On a `SiteBucket` PDA: idempotently remove a site entry and decrement `SiteDirHeader`.",
+          "fields": [
+            {
+              "name": "id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `NameId`."
+            }
+          ]
+        },
+        {
+          "name": "RefreshSiteExpiry",
+          "docs": "On a `SiteBucket` PDA: refresh `name_expires` on a listed site after `Renew`.",
+          "fields": [
+            {
+              "name": "id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `NameId`."
+            },
+            {
+              "name": "new_expires",
+              "type": "u64"
+            }
+          ]
+        },
+        {
+          "name": "RecordSiteUpsert",
+          "docs": "On `SiteDirHeader`: validate `page <= active_page[bucket]`, update `total_listed`,\nand advance `active_page[bucket]` when the frontier page hits 32 entries.",
+          "fields": [
+            {
+              "name": "bucket_index",
+              "type": "u8"
+            },
+            {
+              "name": "page",
+              "type": "u16"
+            },
+            {
+              "name": "page_full",
+              "type": "bool"
+            },
+            {
+              "name": "added",
+              "type": "u32"
+            },
+            {
+              "name": "pruned",
+              "type": "u32"
+            }
+          ]
+        },
+        {
+          "name": "DecrementSiteCount",
+          "docs": "On `SiteDirHeader`: decrement `total_listed`.",
+          "fields": [
+            {
+              "name": "count",
+              "type": "u32"
+            }
+          ]
+        },
+        {
+          "name": "WritePage",
+          "docs": "On a page account (top-level or subname); empty empties it.",
+          "fields": [
+            {
+              "name": "sealed",
+              "type": {
+                "vec": "u8"
+              }
+            }
+          ]
+        },
+        {
+          "name": "WritePrimary",
+          "docs": "On the signer's own account.",
+          "fields": [
+            {
+              "name": "name",
+              "type": "string"
+            }
+          ]
+        },
+        {
+          "name": "Commit",
+          "docs": "On a commitment account.",
+          "fields": [
+            {
+              "name": "now",
+              "type": "u64"
+            },
+            {
+              "name": "public",
+              "type": "bool"
+            }
+          ]
+        },
+        {
+          "name": "Reveal",
+          "docs": "On a commitment account.",
+          "fields": [
+            {
+              "name": "now",
+              "type": "u64"
+            }
+          ]
+        },
+        {
+          "name": "SetSubnameSale",
+          "docs": "On the parent record: update `subname_sale`.",
+          "fields": [
+            {
+              "name": "signer",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `OwnerTag`."
+            },
+            {
+              "name": "sale",
+              "type": {
+                "option": {
+                  "defined": "SubnameSale"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "name": "AuthorizeCreateSubname",
+          "docs": "On the parent record: authorize `CreateSubname`.",
+          "fields": [
+            {
+              "name": "signer",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `OwnerTag`."
+            },
+            {
+              "name": "parent_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `NameId`."
+            },
+            {
+              "name": "sub_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `NameId`."
+            },
+            {
+              "name": "owner",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `OwnerTag`."
+            },
+            {
+              "name": "revocable",
+              "type": "bool"
+            },
+            {
+              "name": "sealed",
+              "type": {
+                "vec": "u8"
+              }
+            },
+            {
+              "name": "now",
+              "type": "u64"
+            }
+          ]
+        },
+        {
+          "name": "AuthorizeBuySubname",
+          "docs": "On the parent record: authorize `BuySubname`.",
+          "fields": [
+            {
+              "name": "parent_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `NameId`."
+            },
+            {
+              "name": "sub_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `NameId`."
+            },
+            {
+              "name": "owner",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `OwnerTag`."
+            },
+            {
+              "name": "sealed",
+              "type": {
+                "vec": "u8"
+              }
+            },
+            {
+              "name": "price",
+              "type": "u128"
+            },
+            {
+              "name": "payout",
+              "type": {
+                "option": "account_id"
+              }
+            },
+            {
+              "name": "now",
+              "type": "u64"
+            }
+          ]
+        },
+        {
+          "name": "RequireParentOwner",
+          "docs": "On the parent record: verify owner & parent not past grace (for `RevokeSubname`).",
+          "fields": [
+            {
+              "name": "signer",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `OwnerTag`."
+            },
+            {
+              "name": "now",
+              "type": "u64"
+            }
+          ]
+        },
+        {
+          "name": "VerifyParentForSubname",
+          "docs": "On the parent record: verify parent liveness and forward its `generation` to subname.",
+          "fields": [
+            {
+              "name": "parent_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `NameId`."
+            },
+            {
+              "name": "sub_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `NameId`."
+            },
+            {
+              "name": "now",
+              "type": "u64"
+            }
+          ]
+        },
+        {
+          "name": "WriteSubname",
+          "docs": "On the subname record: write a new subname.",
+          "fields": [
+            {
+              "name": "owner",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `OwnerTag`."
+            },
+            {
+              "name": "kind",
+              "type": {
+                "defined": "SubnameKind"
+              }
+            },
+            {
+              "name": "current_parent_generation",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              }
+            },
+            {
+              "name": "sealed",
+              "type": {
+                "vec": "u8"
+              }
+            }
+          ]
+        },
+        {
+          "name": "RevokeSubname",
+          "docs": "On the subname record: revoke a revocable subname.",
+          "fields": []
+        },
+        {
+          "name": "RequireSubnameParentGeneration",
+          "docs": "On the subname record: check revocable subname's `parent_generation`.",
+          "fields": [
+            {
+              "name": "parent_generation",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "SubnameSeal",
+          "docs": "On the subname record: replace `sealed`.",
+          "fields": [
+            {
+              "name": "signer",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `OwnerTag`."
+            },
+            {
+              "name": "sealed",
+              "type": {
+                "vec": "u8"
+              }
+            },
+            {
+              "name": "require_permanent",
+              "type": "bool"
+            }
+          ]
+        },
+        {
+          "name": "SubnameTransfer",
+          "docs": "On the subname record: transfer ownership and clear `sealed`.",
+          "fields": [
+            {
+              "name": "signer",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `OwnerTag`."
+            },
+            {
+              "name": "new_owner",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `OwnerTag`."
+            },
+            {
+              "name": "require_permanent",
+              "type": "bool"
+            }
+          ]
+        },
+        {
+          "name": "SubnameRemove",
+          "docs": "On the subname record: empty it.",
+          "fields": [
+            {
+              "name": "signer",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `OwnerTag`."
+            },
+            {
+              "name": "require_permanent",
+              "type": "bool"
+            }
+          ]
+        },
+        {
+          "name": "SubnameRequireOwner",
+          "docs": "On the subname record: verify owner (for `SetSubnamePage`).",
+          "fields": [
+            {
+              "name": "signer",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `OwnerTag`."
+            },
+            {
+              "name": "require_permanent",
+              "type": "bool"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "NameRecord",
+      "kind": "struct",
+      "docs": "A registered top-level name (v8), stored at [`record_address`].",
+      "fields": [
+        {
+          "name": "version",
+          "type": "u8"
+        },
+        {
+          "name": "owner",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "docs": "The tag of the account that may change, transfer, list, or release the name.\nRust type: `OwnerTag`."
+        },
+        {
+          "name": "expires",
+          "type": "u64",
+          "docs": "Expiry in milliseconds since Unix epoch (`u64::MAX` for permanent/claimed/deposit)."
+        },
+        {
+          "name": "sealed",
+          "type": {
+            "vec": "u8"
+          }
+        },
+        {
+          "name": "claimed",
+          "type": "bool",
+          "docs": "Carried over from an earlier chain by [`Instruction::Claim`]."
+        },
+        {
+          "name": "price_tier",
+          "type": "u8",
+          "docs": "Length-based pricing tier (`0`, `1`, or `2`), bound into `slot_id` via [`tiered_id`]."
+        },
+        {
+          "name": "generation",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "docs": "Unique hold generation token. Advances on `Register`, `Claim`, `Transfer`,\n`Buy`, and `NftTransferHook`; revocable subnames bind to this value."
+        },
+        {
+          "name": "subname_sale",
+          "type": {
+            "option": {
+              "defined": "SubnameSale"
+            }
+          },
+          "docs": "Public subname sale settings for this parent; cleared on transfer/sale/release."
+        },
+        {
+          "name": "nft_token_id",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "docs": "Tied 1-of-1 NFT token ID in `settings.nft_program`, derived on `Register`/`Claim`."
+        },
+        {
+          "name": "nft_shielded",
+          "type": "bool",
+          "docs": "True while custody of the tied NFT is shielded inside a private LP-0001 deed PDA."
+        },
+        {
+          "name": "listing",
+          "type": {
+            "option": {
+              "defined": "Listing"
+            }
+          },
+          "docs": "Active secondary resale listing; `None` when not for sale."
+        },
+        {
+          "name": "listing_nonce",
+          "type": "u64",
+          "docs": "Strictly monotonic counter incremented on every `List` to defeat front-running."
+        },
+        {
+          "name": "site_listed",
+          "type": {
+            "option": "u16"
+          },
+          "docs": "Sites directory page index if currently listed in `SiteBucket(bucket_of(&slot_id), page)`."
+        }
+      ]
+    },
+    {
+      "name": "SubnameRecord",
+      "kind": "struct",
+      "docs": "A registered one-level subname (`label.parent`), stored at [`subname_record_address`].\nSubnames have no tied NFTs and are not listed in `SiteBucket` in v8.",
+      "fields": [
+        {
+          "name": "version",
+          "type": "u8"
+        },
+        {
+          "name": "owner",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "docs": "Rust type: `OwnerTag`."
+        },
+        {
+          "name": "kind",
+          "type": {
+            "defined": "SubnameKind"
+          }
+        },
+        {
+          "name": "sealed",
+          "type": {
+            "vec": "u8"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Settings",
+      "kind": "struct",
+      "docs": "The registry's settings (v8), stored at [`settings_address`].",
+      "fields": [
+        {
+          "name": "version",
+          "type": "u8"
+        },
+        {
+          "name": "admin",
+          "type": "account_id",
+          "docs": "The account that may update settings, prices, and re-release premium."
+        },
+        {
+          "name": "treasury",
+          "type": "account_id",
+          "docs": "The account that receives registration/renewal fees, re-release premiums,\nand the fixed 2.5% secondary-sale fee."
+        },
+        {
+          "name": "prices",
+          "type": {
+            "array": [
+              {
+                "array": [
+                  "u128",
+                  4
+                ]
+              },
+              3
+            ]
+          },
+          "docs": "Admin-adjustable LEZ price table `[price_tier][term]` in native token base units."
+        },
+        {
+          "name": "mode",
+          "type": "u8",
+          "docs": "[`MODE_FEE`] or [`MODE_DEPOSIT`]."
+        },
+        {
+          "name": "deposits",
+          "type": {
+            "array": [
+              "u128",
+              2
+            ]
+          },
+          "docs": "Deposits for normal and three-character names when in [`MODE_DEPOSIT`]."
+        },
+        {
+          "name": "claims_root",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "docs": "Root of the legacy claims list; all zeros when claims are disabled."
+        },
+        {
+          "name": "claims_until",
+          "type": "u64",
+          "docs": "Claims cutoff timestamp in milliseconds since Unix epoch."
+        },
+        {
+          "name": "claims_program",
+          "type": "account_id",
+          "docs": "Earlier-chain registry program ID for legacy claims."
+        },
+        {
+          "name": "premium_start",
+          "type": "u128",
+          "docs": "Day-0 re-release premium after a lapsed name's 30-day grace period ends\n(halving daily over 21 days to 0). `0` disables the premium."
+        },
+        {
+          "name": "nft_program",
+          "type": "account_id",
+          "docs": "Our standalone `lez_nft` v3 program ID, bound once on initial `Configure`\nand immutable thereafter."
+        }
+      ]
+    },
+    {
+      "name": "Commitment",
+      "kind": "struct",
+      "docs": "A commitment to register a top-level name or buy a subname.",
+      "fields": [
+        {
+          "name": "version",
+          "type": "u8"
+        },
+        {
+          "name": "made",
+          "type": "u64"
+        },
+        {
+          "name": "public",
+          "type": "bool"
+        }
+      ]
+    },
+    {
+      "name": "Page",
+      "kind": "struct",
+      "docs": "A name's sealed on-chain page.",
+      "fields": [
+        {
+          "name": "version",
+          "type": "u8"
+        },
+        {
+          "name": "sealed",
+          "type": {
+            "vec": "u8"
+          }
+        }
+      ]
+    },
+    {
+      "name": "PrimaryName",
+      "kind": "struct",
+      "docs": "The opt-in reverse record on an account.",
+      "fields": [
+        {
+          "name": "version",
+          "type": "u8"
+        },
+        {
+          "name": "name",
+          "type": "string"
+        }
+      ]
+    },
+    {
+      "name": "MarketBucket",
+      "kind": "struct",
+      "docs": "One of the 16 deterministic public marketplace directory PDAs.",
+      "fields": [
+        {
+          "name": "version",
+          "type": "u8"
+        },
+        {
+          "name": "entries",
+          "type": {
+            "vec": {
+              "defined": "MarketEntry"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "SiteBucket",
+      "kind": "struct",
+      "docs": "One paginated bucket PDA in the sites directory (`SiteBucket(bucket, page)`).",
+      "fields": [
+        {
+          "name": "version",
+          "type": "u8"
+        },
+        {
+          "name": "entries",
+          "type": {
+            "vec": {
+              "defined": "SiteEntry"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "SiteDirHeader",
+      "kind": "struct",
+      "docs": "Single metadata PDA tracking the active write page per bucket and approximate live count.",
+      "fields": [
+        {
+          "name": "version",
+          "type": "u8"
+        },
+        {
+          "name": "active_page",
+          "type": {
+            "array": [
+              "u16",
+              16
+            ]
+          },
+          "docs": "Current frontier write page per bucket (`0..16`). Callers may only upsert\ninto pages `<= active_page[bucket]`, preventing pagination griefing."
+        },
+        {
+          "name": "total_listed",
+          "type": "u32",
+          "docs": "Approximate count of live entries across all buckets (updated on upsert, prune, remove)."
+        }
+      ]
+    },
+    {
+      "name": "SubnameSale",
+      "kind": "struct",
+      "docs": "Subname primary sales settings stored on a parent name's record.",
+      "fields": [
+        {
+          "name": "price",
+          "type": "u128",
+          "docs": "Price in native token base units to buy any free subname of this parent.\n`0` allows anyone to claim free permanent subnames (gas only)."
+        },
+        {
+          "name": "payout",
+          "type": "account_id",
+          "docs": "Public account receiving the native-token payment in the same transaction.\nIgnored when `price == 0`."
+        }
+      ]
+    },
+    {
+      "name": "SubnameKind",
+      "kind": "enum",
+      "docs": "Whether a subname is permanent or revocable by its parent's holder.",
+      "variants": [
+        {
+          "name": "Permanent",
+          "docs": "Independent of the parent once created or bought; never expires and cannot be revoked.",
+          "fields": []
+        },
+        {
+          "name": "Revocable",
+          "docs": "Controlled by the parent's holder and bound to `parent_generation`.",
+          "fields": [
+            {
+              "name": "parent_generation",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Listing",
+      "kind": "struct",
+      "docs": "Active secondary-sale listing stored on a top-level [`crate::NameRecord`].",
+      "fields": [
+        {
+          "name": "price",
+          "type": "u128",
+          "docs": "Fixed sale price in native token base units (`>= MIN_SALE_PRICE`)."
+        },
+        {
+          "name": "pay_to",
+          "type": "account_id",
+          "docs": "Public account receiving 97.5% (`price - fee`) in the atomic `Buy` tx.\nA private seller uses a fresh, unlinked admitted public account."
+        },
+        {
+          "name": "expires_at",
+          "type": {
+            "option": "u64"
+          },
+          "docs": "Optional listing expiry in ms since Unix epoch (`None` = until name expiry)."
+        },
+        {
+          "name": "nonce",
+          "type": "u64",
+          "docs": "Monotonic nonce copied from `NameRecord.listing_nonce` on `List`;\n`Buy` commits to this value to prevent price-change / relist front-running."
+        },
+        {
+          "name": "in_market",
+          "type": "bool",
+          "docs": "True iff this listing was published to `MarketBucket` (`display_name.is_some()`)."
+        }
+      ]
+    },
+    {
+      "name": "MarketEntry",
+      "kind": "struct",
+      "docs": "One public marketplace directory entry inside a [`MarketBucket`].",
+      "fields": [
+        {
+          "name": "id",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "docs": "Top-level name's `slot_id`.\nRust type: `NameId`."
+        },
+        {
+          "name": "price",
+          "type": "u128"
+        },
+        {
+          "name": "pay_to",
+          "type": "account_id"
+        },
+        {
+          "name": "expires_at",
+          "type": {
+            "option": "u64"
+          }
+        },
+        {
+          "name": "name_expires",
+          "type": "u64",
+          "docs": "Mirror of `NameRecord.expires` (`u64::MAX` for permanent/claimed/deposit)."
+        },
+        {
+          "name": "price_tier",
+          "type": "u8"
+        },
+        {
+          "name": "nonce",
+          "type": "u64"
+        },
+        {
+          "name": "nft_token_id",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        },
+        {
+          "name": "display_name",
+          "type": {
+            "option": "string"
+          },
+          "docs": "Optional plaintext top-level name (`<= 32` bytes). Clients MUST verify\n`tiered_id(Argon2id(name), price_tier) == id` locally and drop spoofs."
+        }
+      ]
+    },
+    {
+      "name": "SiteEntry",
+      "kind": "struct",
+      "docs": "One entry in a [`SiteBucket`] page.",
+      "fields": [
+        {
+          "name": "id",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "docs": "Top-level name's `slot_id`.\nRust type: `NameId`."
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "docs": "Plaintext top-level name (`<= 32` bytes, passes [`crate::validate_label`]).\nClients MUST verify `tiered_id(Argon2id(name), tier) == id` locally and drop spoofs."
+        },
+        {
+          "name": "title",
+          "type": "string",
+          "docs": "Optional short site title (`<= 64` bytes, no ASCII control characters)."
+        },
+        {
+          "name": "updated_at",
+          "type": "u64",
+          "docs": "Last listed/updated timestamp in ms (bounded window)."
+        },
+        {
+          "name": "name_expires",
+          "type": "u64",
+          "docs": "Mirror of `NameRecord.expires` (`u64::MAX` for permanent/claimed/deposit)."
+        }
+      ]
+    },
+    {
+      "name": "SiteDirOp",
+      "kind": "enum",
+      "docs": "Directory update operation attached to [`crate::Instruction::SetRecord`] and\n[`crate::Instruction::SetPage`].",
+      "variants": [
+        {
+          "name": "Keep",
+          "docs": "`0x00`: Leave the sites directory untouched (zero extra actors or gas).",
+          "fields": []
+        },
+        {
+          "name": "Upsert",
+          "docs": "`0x01`: Add or update the name's entry in `SiteBucket(bucket_of(&id), page)`.",
+          "fields": [
+            {
+              "name": "name",
+              "type": "string"
+            },
+            {
+              "name": "title",
+              "type": "string"
+            },
+            {
+              "name": "page",
+              "type": "u16"
+            },
+            {
+              "name": "now",
+              "type": "u64"
+            }
+          ]
+        },
+        {
+          "name": "Remove",
+          "docs": "`0x02`: Remove the name's entry from its current `SiteBucket` page (no-op if unlisted).",
+          "fields": []
+        }
+      ]
+    },
+    {
+      "name": "Leaf",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "id",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        },
+        {
+          "name": "tier",
+          "type": "u8"
+        }
+      ]
+    },
+    {
+      "name": "Membership",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "index",
+          "type": "u32"
+        },
+        {
+          "name": "tier",
+          "type": "u8"
+        },
+        {
+          "name": "path",
+          "type": {
+            "vec": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "NonMembership",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "left",
+          "type": {
+            "defined": "Leaf"
+          }
+        },
+        {
+          "name": "left_path",
+          "type": {
+            "vec": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          }
+        },
+        {
+          "name": "right",
+          "type": {
+            "defined": "Leaf"
+          }
+        },
+        {
+          "name": "right_path",
+          "type": {
+            "vec": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          }
+        },
+        {
+          "name": "left_index",
+          "type": "u32",
+          "docs": "Index of `left`; `right` is at `left_index + 1`."
+        }
+      ]
+    },
+    {
+      "name": "LengthProof",
+      "kind": "enum",
+      "variants": [
+        {
+          "name": "Membership",
+          "fields": [
+            {
+              "name": "0",
+              "type": {
+                "defined": "Membership"
+              }
+            }
+          ]
+        },
+        {
+          "name": "NonMembership",
+          "fields": [
+            {
+              "name": "0",
+              "type": {
+                "defined": "NonMembership"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "LinkedAuthority",
+      "kind": "struct",
+      "docs": "Metadata telling `lez_nft` v3 which registry and actors control a tied name NFT.",
+      "fields": [
+        {
+          "name": "program",
+          "type": "account_id",
+          "docs": "The LNS registry program ID."
+        },
+        {
+          "name": "authority_actor",
+          "type": "account_id",
+          "docs": "The single registry actor authorized to send `AuthoritySync` operations\n(`settings_address(&program)`)."
+        },
+        {
+          "name": "target",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "docs": "The top-level name's `slot_id`. Both programs compute the identical\n`owner_tag(&target, account)` so split ownership is impossible, and\n`lez_nft` echoes `target` back as `id` in `Message::NftTransferHook`.\nRust type: `NameId`."
+        },
+        {
+          "name": "record_actor",
+          "type": "account_id",
+          "docs": "The name's record PDA (`record_address(&program, &target)`), which\nreceives `Message::NftTransferHook` on NFT-initiated transfers."
+        }
+      ]
+    },
+    {
+      "name": "NftAuthorityOp",
+      "kind": "enum",
+      "docs": "Cross-program operations emitted by `names_core` (`settings_address`) to\n`lez_nft` v3 (`nft_token_address(nft_program, &token_id)`), wrapped in\n[`NftAuthoritySyncMessage`] (`lez_nft::Message::AuthoritySync`, tag `0x02`).",
+      "variants": [
+        {
+          "name": "Mint",
+          "docs": "`0x00`: Mint a new tied 1-of-1 name NFT (`Register` or `Claim`).",
+          "fields": [
+            {
+              "name": "token_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              }
+            },
+            {
+              "name": "owner",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `OwnerTag`."
+            },
+            {
+              "name": "linked",
+              "type": {
+                "defined": "LinkedAuthority"
+              }
+            },
+            {
+              "name": "content",
+              "type": {
+                "vec": "u8"
+              }
+            },
+            {
+              "name": "expires",
+              "type": "u64"
+            }
+          ]
+        },
+        {
+          "name": "Transfer",
+          "docs": "`0x01`: Mirror a registry-initiated ownership change (`Transfer` or `Buy`).",
+          "fields": [
+            {
+              "name": "token_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              }
+            },
+            {
+              "name": "new_owner",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `OwnerTag`."
+            }
+          ]
+        },
+        {
+          "name": "Burn",
+          "docs": "`0x02`: Burn a tied name NFT (`Release`, `Claim` overwrite, or lapsed re-registration).",
+          "fields": [
+            {
+              "name": "token_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "SetExpiry",
+          "docs": "`0x03`: Mirror an updated expiry timestamp (`Renew`).",
+          "fields": [
+            {
+              "name": "token_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              }
+            },
+            {
+              "name": "expires",
+              "type": "u64"
+            }
+          ]
+        },
+        {
+          "name": "Shield",
+          "docs": "`0x04`: Shield custody into the holder's private LP-0001 deed PDA (`deed_account`).",
+          "fields": [
+            {
+              "name": "token_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              }
+            },
+            {
+              "name": "deed_account",
+              "type": "account_id"
+            },
+            {
+              "name": "expires",
+              "type": "u64"
+            }
+          ]
+        },
+        {
+          "name": "Unshield",
+          "docs": "`0x05`: Unshield custody from the stored private deed PDA back to the public token record.",
+          "fields": [
+            {
+              "name": "token_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "RefreshShielded",
+          "docs": "`0x06`: Refresh `PrivateDeed.expires` after renewing a shielded name.",
+          "fields": [
+            {
+              "name": "token_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              }
+            },
+            {
+              "name": "expires",
+              "type": "u64"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Actor",
+      "kind": "struct",
+      "docs": "lee_core::account::Actor (LEZ v0.4.1, lee/state_machine/core/src/account.rs:195): an account and the program whose actor state it is.",
+      "fields": [
+        {
+          "name": "account_id",
+          "type": "account_id"
+        },
+        {
+          "name": "program_account_id",
+          "type": "account_id"
+        }
+      ]
+    },
+    {
+      "name": "Registered",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "id",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "docs": "Rust type: `NameId`."
+        },
+        {
+          "name": "expires",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "Claimed",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "id",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "docs": "Rust type: `NameId`."
+        }
+      ]
+    },
+    {
+      "name": "Renewed",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "id",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "docs": "Rust type: `NameId`."
+        },
+        {
+          "name": "expires",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "Transferred",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "id",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "docs": "Rust type: `NameId`."
+        }
+      ]
+    },
+    {
+      "name": "Released",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "id",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "docs": "Rust type: `NameId`."
+        }
+      ]
+    },
+    {
+      "name": "SubnameCreated",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "sub_id",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "docs": "Rust type: `NameId`."
+        },
+        {
+          "name": "revocable",
+          "type": "bool"
+        }
+      ]
+    },
+    {
+      "name": "SubnameBought",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "sub_id",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "docs": "Rust type: `NameId`."
+        }
+      ]
+    },
+    {
+      "name": "SubnameRevoked",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "sub_id",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "docs": "Rust type: `NameId`."
+        }
+      ]
+    },
+    {
+      "name": "SubnameTransferred",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "sub_id",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "docs": "Rust type: `NameId`."
+        }
+      ]
+    },
+    {
+      "name": "SubnameReleased",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "sub_id",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "docs": "Rust type: `NameId`."
+        }
+      ]
+    },
+    {
+      "name": "Listed",
+      "kind": "struct",
+      "docs": "Emitted when a top-level name is listed (or re-listed) for secondary sale.",
+      "fields": [
+        {
+          "name": "id",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "docs": "Rust type: `NameId`."
+        },
+        {
+          "name": "price",
+          "type": "u128"
+        },
+        {
+          "name": "expires_at",
+          "type": {
+            "option": "u64"
+          }
+        },
+        {
+          "name": "nonce",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "ListingCancelled",
+      "kind": "struct",
+      "docs": "Emitted when a secondary-sale listing is cancelled.",
+      "fields": [
+        {
+          "name": "id",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "docs": "Rust type: `NameId`."
+        }
+      ]
+    },
+    {
+      "name": "Sold",
+      "kind": "struct",
+      "docs": "Emitted when a top-level name is sold atomically via [`Instruction::Buy`].",
+      "fields": [
+        {
+          "name": "id",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "docs": "Rust type: `NameId`."
+        },
+        {
+          "name": "price",
+          "type": "u128"
+        },
+        {
+          "name": "fee",
+          "type": "u128"
+        }
+      ]
+    },
+    {
+      "name": "SiteListed",
+      "kind": "struct",
+      "docs": "Emitted when a top-level site is added or updated in the sites directory.",
+      "fields": [
+        {
+          "name": "id",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "docs": "Rust type: `NameId`."
+        },
+        {
+          "name": "updated_at",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "SiteUnlisted",
+      "kind": "struct",
+      "docs": "Emitted when a top-level site is removed from the sites directory.",
+      "fields": [
+        {
+          "name": "id",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "docs": "Rust type: `NameId`."
+        }
+      ]
+    }
+  ],
+  "notes": {
+    "source": "github.com/jefdiesel/logos-names @ 9817c700c7745aa5d16e591aac3cc6e54a023dd6",
+    "wire": [
+      "Message bytes are plain Borsh of names_core::Message (lee_core::program::run_actor -> borsh::from_slice; trailing bytes are refused). Enum tags are u8 variant indexes in source order; integers little-endian; Vec/String = u32 LE length + items; Option = 0x00 | 0x01 + value; [u8; N] raw; AccountId = 32 raw bytes.",
+      "Messages are the 4 top-level Message variants. The 27 wallet instructions are variants of the `Instruction` type, reached through message `Instruction` (tag 0); the 46 internal effects through message `Effect` (tag 1). Call listings that show only `messages[]` will show the envelope; a wallet must descend into types.Instruction to label a call.",
+      "Tuple variants and tuple fields have positional field names \"0\", \"1\" (the Rust tuple index): Message::Instruction(Instruction), Message::Effect(Effect), LengthProof::Membership(Membership), LengthProof::NonMembership(NonMembership). Borsh is unaffected by the names.",
+      "Type aliases NameId, OwnerTag ([u8; 32]) and ClaimProof (Vec<[u8; 32]>) are written as their underlying types; each such field's docs end with its Rust type (an OwnerTag is a hash, not an account id).",
+      "Actor (lee_core) is included because Effect::RequireNftTokenSender carries one."
+    ],
+    "state": "state_types lists every actor-state layout this program writes, primary first. Which one an account holds depends on its PDA (see actors._how). An empty actor state means 'absent' (released names, cleared pages and primary names are written as empty state, not as a zeroed struct). The deposit PDA holds only a native balance (no LNS state). PrimaryName lives in the signer's own account's LNS actor state.",
+    "events": "Event selector = first 8 bytes of sha256('logos_names::<EventName>'), payload = borsh(struct). Transferred is also emitted by NftTransferHook.",
+    "not_expressed": [
+      "Authorization (who must sign, receiver actor, from_own_program checks) and the actor list of each call: SPEL IDL v2 has no accounts; see `actors` below.",
+      "Timestamp validity windows: calls with `now` are only valid in a block with timestamp in [now, now + 10 min) (TIME_WINDOW_MS); CommitPublic uses [now, now + 1 min); the reveal of a public commitment 10 min. Commit age before reveal: >= 15 min private / >= 5 min public, <= 24 h.",
+      "Value constraints checked in code: term 0..=3 (30d, 1y, 5y, permanent), price_tier 0..=2, mode 0 (fee) or 1 (deposit), sealed <= 12 KiB (record) / 80 KiB (page), names 1-32 chars a-z0-9- (subname total <= 62, no '--'), site title <= 64 bytes, List/Buy price >= 40.",
+      "Derived ids: the on-chain id is slot_id = tiered_id(base_id, price_tier) (Register/Claim take the base id plus price_tier; every later call takes slot_id). base_id comes from Argon2id of the name client-side."
+    ],
+    "actors": {
+      "_how": "LEZ v0.4 has no per-instruction account list: a transaction sends one root message to one actor and declares every actor the cascade of sync messages touches. Below: the root receiver, then the actors the cascade reaches (all public PDAs of LNS unless marked), from `instruct`/`apply` in core/src/lib.rs and the actor lists the names CLI declares (cli/src/main.rs, cli/src/v8.rs). PDA seeds: record = sha256('logos-names/v5/name/' || slot_id), page = sha256('logos-names/v5/page/' || slot_id), deposit = sha256('logos-names/v5/deposit/' || slot_id), commitment = sha256('logos-names/v5/commit/' || commitment), settings = sha256('logos-names/v5/config'), subname record = sha256('logos-names/v7/subname/' || parent_id || sub_id), subname page = sha256('logos-names/v7/subpage/' || parent_id || sub_id), market bucket b = sha256('logos-names/v8/market/' || b), site bucket (b, page) = sha256('logos-names/v8/sites/' || b || page u16 LE), site header = sha256('logos-names/v8/sites-meta'); bucket b = id[0] & 0x0f. NFT token = lez_nft PDA sha256('lez-nft/v3/token/' || token_id) under settings.nft_program; NFT config = sha256('lez-nft/v3/config') under nft_program. 'native balance of X' = actor (X, native token program); paying needs the signer's native balance grant (`with_lent_grant`).",
+      "Instruction::Register": [
+        "receiver = (signer, LNS) with the signer's grant (the instruction is sent to the signer's own actor of the registry; `instruct` asserts `input.is_authorized()`)",
+        "commitment PDA of commitment(tiered_id(id, price_tier), owner_tag, secret) [Reveal]",
+        "record PDA of slot_id [Register]",
+        "page PDA of slot_id [WritePage]",
+        "settings PDA [RequirePrice, SyncNft]",
+        "NFT token PDA of the new token_id (mint) [AuthoritySync Mint]",
+        "NFT config PDA [RequireAuthority]",
+        "if overwriting a lapsed name: NFT token PDA of the old token (burn); market bucket if it was listed in the market; site bucket + site header if it was in the sites directory",
+        "if fee > 0: signer's native balance (writable, granted) and the payee's native balance: settings.treasury in fee mode, or the deposit PDA's native balance when deposit = true"
+      ],
+      "Instruction::Renew": [
+        "receiver = (signer, LNS) with the signer's grant (the instruction is sent to the signer's own actor of the registry; `instruct` asserts `input.is_authorized()`)",
+        "record PDA [Renew]",
+        "settings PDA [RequirePrice, SyncNft SetExpiry]",
+        "NFT token PDA [SetExpiry]",
+        "market bucket if listed in the market [RefreshListingExpiry]; site bucket if in the sites directory [RefreshSiteExpiry] (no header)",
+        "if fee > 0: signer's native balance (granted) and treasury's native balance"
+      ],
+      "Instruction::SetRecord": [
+        "receiver = (signer, LNS) with the signer's grant (the instruction is sent to the signer's own actor of the registry; `instruct` asserts `input.is_authorized()`)",
+        "record PDA [Seal]",
+        "if site_dir is Upsert/Remove (and the name is listed, for Remove): site bucket (bucket_of(id), page) + site header"
+      ],
+      "Instruction::SetPage": [
+        "receiver = (signer, LNS) with the signer's grant (the instruction is sent to the signer's own actor of the registry; `instruct` asserts `input.is_authorized()`)",
+        "record PDA [RequireOwner]",
+        "page PDA [WritePage]",
+        "site bucket + site header as for SetRecord"
+      ],
+      "Instruction::Transfer": [
+        "receiver = (signer, LNS) with the signer's grant (the instruction is sent to the signer's own actor of the registry; `instruct` asserts `input.is_authorized()`)",
+        "record PDA [Transfer]",
+        "page PDA [WritePage]",
+        "settings PDA [SyncNft]",
+        "NFT token PDA [Transfer]",
+        "market bucket / site bucket + header if the name was listed"
+      ],
+      "Instruction::Release": [
+        "receiver = (signer, LNS) with the signer's grant (the instruction is sent to the signer's own actor of the registry; `instruct` asserts `input.is_authorized()`)",
+        "record PDA [Remove]",
+        "page PDA [WritePage]",
+        "settings PDA [SyncNft]",
+        "NFT token PDA [Burn]",
+        "market bucket / site bucket + header if listed",
+        "if refund > 0: deposit PDA's native balance (custody transfer, PDA seed) and the signer's native balance"
+      ],
+      "Instruction::SetPrimary": [
+        "receiver = (signer, LNS) with the signer's grant (the instruction is sent to the signer's own actor of the registry; `instruct` asserts `input.is_authorized()`); writes PrimaryName into the signer's own actor state. No other actor."
+      ],
+      "Instruction::Configure": [
+        "receiver = (signer, LNS) with the signer's grant (the instruction is sent to the signer's own actor of the registry; `instruct` asserts `input.is_authorized()`)",
+        "settings PDA [WriteSettings]. First call: the signer must be the program's own account (by_program); later calls: settings.admin."
+      ],
+      "Instruction::Commit": [
+        "receiver = (signer, LNS) with the signer's grant (the instruction is sent to the signer's own actor of the registry; `instruct` asserts `input.is_authorized()`)",
+        "commitment PDA [Commit]"
+      ],
+      "Instruction::Claim": [
+        "receiver = (signer, LNS) with the signer's grant (the instruction is sent to the signer's own actor of the registry; `instruct` asserts `input.is_authorized()`)",
+        "settings PDA [RequireClaim, SyncNft]",
+        "record PDA of tiered_id(id, price_tier) [Claim]",
+        "page PDA [WritePage]",
+        "NFT token PDA of the new token (mint), NFT config PDA",
+        "if overwriting an unclaimed registration: its NFT token PDA (burn), market bucket / site bucket + header if listed"
+      ],
+      "Instruction::CommitPublic": [
+        "receiver = (signer, LNS) with the signer's grant (the instruction is sent to the signer's own actor of the registry; `instruct` asserts `input.is_authorized()`)",
+        "commitment PDA [Commit]"
+      ],
+      "Instruction::SetPrice": [
+        "receiver = (signer, LNS) with the signer's grant (the instruction is sent to the signer's own actor of the registry; `instruct` asserts `input.is_authorized()`)",
+        "settings PDA [SetPrice] (signer must be settings.admin)"
+      ],
+      "Instruction::SetSubnameSale": [
+        "receiver = (signer, LNS) with the signer's grant (the instruction is sent to the signer's own actor of the registry; `instruct` asserts `input.is_authorized()`)",
+        "parent record PDA [SetSubnameSale]"
+      ],
+      "Instruction::CreateSubname": [
+        "receiver = (signer, LNS) with the signer's grant (the instruction is sent to the signer's own actor of the registry; `instruct` asserts `input.is_authorized()`)",
+        "parent record PDA [AuthorizeCreateSubname]",
+        "subname record PDA [WriteSubname]",
+        "subname page PDA [WritePage]"
+      ],
+      "Instruction::RevokeSubname": [
+        "receiver = (signer, LNS) with the signer's grant (the instruction is sent to the signer's own actor of the registry; `instruct` asserts `input.is_authorized()`)",
+        "parent record PDA [RequireParentOwner]",
+        "subname record PDA [RevokeSubname]",
+        "subname page PDA [WritePage]"
+      ],
+      "Instruction::BuySubname": [
+        "receiver = (signer, LNS) with the signer's grant (the instruction is sent to the signer's own actor of the registry; `instruct` asserts `input.is_authorized()`)",
+        "commitment PDA of subname_commitment(parent_id, sub_id, owner_tag, secret) [Reveal]",
+        "parent record PDA [AuthorizeBuySubname]",
+        "subname record PDA",
+        "subname page PDA",
+        "if price > 0: signer's native balance (granted) and payout's native balance"
+      ],
+      "Instruction::SetSubnameRecord": [
+        "receiver = (signer, LNS) with the signer's grant (the instruction is sent to the signer's own actor of the registry; `instruct` asserts `input.is_authorized()`)",
+        "subname record PDA [SubnameSeal]",
+        "if now is Some (revocable subname): parent record PDA [VerifyParentForSubname]"
+      ],
+      "Instruction::SetSubnamePage": [
+        "receiver = (signer, LNS) with the signer's grant (the instruction is sent to the signer's own actor of the registry; `instruct` asserts `input.is_authorized()`)",
+        "subname record PDA [SubnameRequireOwner]",
+        "subname page PDA [WritePage]",
+        "if now is Some: parent record PDA"
+      ],
+      "Instruction::TransferSubname": [
+        "receiver = (signer, LNS) with the signer's grant (the instruction is sent to the signer's own actor of the registry; `instruct` asserts `input.is_authorized()`)",
+        "subname record PDA [SubnameTransfer]",
+        "subname page PDA [WritePage]",
+        "if now is Some: parent record PDA"
+      ],
+      "Instruction::ReleaseSubname": [
+        "receiver = (signer, LNS) with the signer's grant (the instruction is sent to the signer's own actor of the registry; `instruct` asserts `input.is_authorized()`)",
+        "subname record PDA [SubnameRemove]",
+        "subname page PDA [WritePage]",
+        "if now is Some: parent record PDA"
+      ],
+      "Instruction::SetPremium": [
+        "receiver = (signer, LNS) with the signer's grant (the instruction is sent to the signer's own actor of the registry; `instruct` asserts `input.is_authorized()`)",
+        "settings PDA [SetPremium] (signer must be settings.admin)"
+      ],
+      "Instruction::List": [
+        "receiver = (signer, LNS) with the signer's grant (the instruction is sent to the signer's own actor of the registry; `instruct` asserts `input.is_authorized()`)",
+        "record PDA [List]",
+        "if display_name is Some: market bucket (bucket_of(id)) [UpsertListing]"
+      ],
+      "Instruction::Cancel": [
+        "receiver = (signer, LNS) with the signer's grant (the instruction is sent to the signer's own actor of the registry; `instruct` asserts `input.is_authorized()`)",
+        "record PDA [CancelListing]",
+        "market bucket if the listing is in the market"
+      ],
+      "Instruction::Buy": [
+        "receiver = (signer, LNS) with the signer's grant (the instruction is sent to the signer's own actor of the registry; `instruct` asserts `input.is_authorized()`)",
+        "settings PDA [RequireTreasury, SyncNft]",
+        "record PDA [Buy]",
+        "page PDA [WritePage]",
+        "NFT token PDA [Transfer]",
+        "market bucket / site bucket + header if listed",
+        "signer's native balance (granted), pay_to's native balance, treasury's native balance (pay_to == treasury: one transfer of price)"
+      ],
+      "Instruction::ShieldDeed": [
+        "receiver = (signer, LNS) with the signer's grant (the instruction is sent to the signer's own actor of the registry; `instruct` asserts `input.is_authorized()`)",
+        "record PDA [ShieldDeed]",
+        "settings PDA [ShieldNft]",
+        "NFT token PDA [Shield]",
+        "the private deed PDA `deed_account` (lez_nft WriteDeed). From guest code only: the names CLI (cli/src/v8.rs) declares only signer, record, settings and NFT token for this call, so whether the deed PDA must also be declared is unconfirmed"
+      ],
+      "Instruction::UnshieldDeed": [
+        "receiver = (signer, LNS) with the signer's grant (the instruction is sent to the signer's own actor of the registry; `instruct` asserts `input.is_authorized()`)",
+        "record PDA",
+        "settings PDA",
+        "NFT token PDA [Unshield]",
+        "the stored private deed PDA (ClearDeed); from guest code only, not declared by the names CLI (unconfirmed)"
+      ],
+      "Instruction::RefreshShieldedDeed": [
+        "receiver = (signer, LNS) with the signer's grant (the instruction is sent to the signer's own actor of the registry; `instruct` asserts `input.is_authorized()`)",
+        "record PDA",
+        "settings PDA",
+        "NFT token PDA [RefreshShielded]",
+        "the stored private deed PDA (UpdateDeed); from guest code only, not declared by the names CLI (unconfirmed)"
+      ],
+      "Message::Effect": [
+        "sent only by another actor of LNS (`handle` asserts `input.from_own_program()`); never by a wallet. The actor each effect targets is in its docs ('On the record', 'On settings', ...)."
+      ],
+      "Message::RequireHolder": [
+        "receiver = a name's record PDA (any sender, any program); read-only; fails unless record.owner == tag"
+      ],
+      "Message::NftTransferHook": [
+        "receiver must be record_address(LNS, id); sender must be (nft_token_address(settings.nft_program, token_id), settings.nft_program) (checked via Effect::RequireNftTokenSender on the settings PDA)",
+        "cascade: settings PDA [RequireNftTokenSender], page PDA [WritePage], market bucket if listed in the market, site bucket + site header if in the sites directory (RemoveSite -> DecrementSiteCount)"
+      ]
+    }
+  }
+}
