@@ -2623,9 +2623,9 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   ], [true, true, true, true, false]);
 
   // Version 0.21.2 in Main.qml and metadata.json.
-  check("Main.qml version: app 0.21.3, module 0.21.2", [
+  check("Main.qml version: app 0.21.4, module 0.21.2", [
     qml.includes('readonly property string neededModule: "0.21.2"'),
-    qml.includes('readonly property string appVersion: "0.21.3"'),
+    qml.includes('readonly property string appVersion: "0.21.4"'),
   ], [true, true]);
 }
 
@@ -2667,7 +2667,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   const logicSrc = readFileSync(new URL("./qml/logic.mjs", import.meta.url), "utf8");
   const meta = JSON.parse(readFileSync(new URL("./metadata.json", import.meta.url), "utf8"));
-  check("metadata.json version 0.21.3 (app only; module 0.21.2)", [meta.version, meta.dependencies[0].version], ["0.21.3", ">=0.21.2"]);
+  check("metadata.json version 0.21.4 (app only; module 0.21.2)", [meta.version, meta.dependencies[0].version], ["0.21.4", ">=0.21.2"]);
   check("Main.qml stops calling it payment address (lezpay:...)", [
     qml.includes("payment address (lezpay:"),
     qml.includes("Your payment address"),
@@ -2785,7 +2785,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes("Logic.chunkSheetPiecesNote("),
     qml.includes("chunkProgressTimer"),
     qml.includes('readonly property string neededModule: "0.21.2"'),
-    qml.includes('readonly property string appVersion: "0.21.3"'),
+    qml.includes('readonly property string appVersion: "0.21.4"'),
     !qml.includes("!value.cli && cliPath === \"\" && !toolAutoTried"),
   ], [true, true, true, true, true, true, true, true, true, true, true]);
 }
@@ -3371,8 +3371,15 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes("property int labelWidth: 120"),
     qml.includes("Layout.maximumWidth: fact.labelWidth"),
     qml.includes("wrapMode: Text.WordWrap"),
-    qml.includes('label: "Signs and pays the fee"\n                labelWidth: root.px(195)'),
+    qml.includes('label: "Signs and pays the fee"\n                labelWidth: root.sheetLabel'),
   ], [true, true, true, true]);
+  // Round 10: the approval sheet at 390 px: narrow margins and label column, buttons that wrap.
+  check("round 10: the approval sheet fits a 390 px window", [
+    qml.includes("readonly property int sheetLabel: sheetNarrow ? px(96) : px(195)"),
+    qml.includes("pad: root.sheetNarrow ? 14 : 26"),
+    (qml.slice(qml.indexOf("component ApproveBody"), qml.indexOf("component ", qml.indexOf("component ApproveBody") + 10)).match(/labelWidth: root\.px\(195\)/g) || []).length,
+    (qml.slice(qml.indexOf("component ApproveBody"), qml.indexOf("component ", qml.indexOf("component ApproveBody") + 10)).match(/Flow \{/g) || []).length >= 4,
+  ], [true, true, 0, true]);
 
   // 0.20.2 fixes: N1 (simulated public call fee + funding check + fee_reserve), N2 (app_private_call activity), P10 (proof time wording).
   const callShort = L.callFeeShortfall(
@@ -3602,13 +3609,13 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes("readonly property int sidePad: walletFlick.width < 520 ? 16 : 56"),
   ], [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true]);
 
-  // 0.21.3 is an app-only release (round 9 layout fixes): the module stays 0.21.2.
-  check("0.21.3: app 0.21.3, module and Rust lib 0.21.2", [
+  // 0.21.3 and 0.21.4 are app-only releases (round 9 and 10 layout fixes): the module stays 0.21.2.
+  check("0.21.4: app 0.21.4, module and Rust lib 0.21.2", [
     appMeta.version,
     appMeta.dependencies[0].version,
     modMeta.version,
     libRs.includes('const MODULE_VERSION: &str = "0.21.2";'),
-  ], ["0.21.3", ">=0.21.2", "0.21.2", true]);
+  ], ["0.21.4", ">=0.21.2", "0.21.2", true]);
 }
 
 // Names 0.21 (call_reaches_tokens): a public call that reaches token accounts shows what its trial

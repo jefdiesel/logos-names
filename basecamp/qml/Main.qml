@@ -161,7 +161,7 @@ Item {
     // at install, but an older module can still be the one Basecamp loaded).
     readonly property string neededModule: "0.21.2"
     // This app's own version, as in basecamp/metadata.json (a module test keeps them equal).
-    readonly property string appVersion: "0.21.3"
+    readonly property string appVersion: "0.21.4"
     property string buildCommit: ""   // the module's build commit (get_config build_commit), "" for a dev build
     property var moduleFeatures: []    // get_config features: what this build of the names module can do
     property real machineMemory: 0     // get_config memory_bytes: this computer's memory (0: unknown)
@@ -9720,6 +9720,10 @@ Item {
     // The short sheet: what is approved in a few words, one line of who and which account, one
     // warning line with its tick when one is required, Approve / Not now; every other fact the
     // sheet has stays under Details. For the bridge's claim flow and the other one-step asks.
+    // Round 10: below about 560 px of app width the approval sheet uses narrow margins and a
+    // narrower label column, so a 390 px window shows every line in full.
+    readonly property bool sheetNarrow: width < 560
+    readonly property int sheetLabel: sheetNarrow ? px(96) : px(195)
     readonly property bool appSheetCompact: appRequest !== null && ["relayed_call", "programs", "secret", "connect"].indexOf(appRequest.kind) >= 0
         && (appRequest.kind !== "connect" || appConnectShort) && appRequest.zone_in_use !== false
     // This app's own claim screen is what asked (the bridge, for the file being claimed).
@@ -11147,7 +11151,7 @@ Item {
                             Layout.fillWidth: true
                             Layout.alignment: Qt.AlignVCenter
                             spacing: 1
-                            Text { Layout.fillWidth: true; textFormat: Text.PlainText; text: root.accountShown(choiceRow.modelData.account); elide: Text.ElideMiddle; color: root.ink; font.family: root.mono; font.pixelSize: root.px(16) }
+                            Text { Layout.fillWidth: true; textFormat: Text.PlainText; text: root.accountShown(choiceRow.modelData.account); wrapMode: Text.WrapAnywhere; maximumLineCount: 2; color: root.ink; font.family: root.mono; font.pixelSize: root.px(16) }
                             Text {
                                 Layout.fillWidth: true
                                 textFormat: Text.PlainText
@@ -11235,8 +11239,9 @@ Item {
             textFormat: Text.PlainText
             text: burnSheet !== null && (burnSheet.warnings || []).length > 0 ? String(burnSheet.warnings[0]) : ""
         }
-        RowLayout {
+        Flow {
             visible: root.appSheetCompact
+            Layout.fillWidth: true
             spacing: 10
             Action {
                 label: root.appBusy ? "Answering…" : sheetBody.request !== null && sheetBody.request.checking === true ? "Waiting for the check…" : "Approve"
@@ -11484,7 +11489,8 @@ Item {
                     kind: "problem"
                     text: root.installProblem
                 }
-                RowLayout {
+                Flow {
+                    Layout.fillWidth: true
                     spacing: 10
                     Action {
                         visible: Logic.FULL_TOOL_DOWNLOAD
@@ -11513,16 +11519,16 @@ Item {
             readonly property var sheet: sheetBody.kind === "private_call" && sheetBody.request.sheet ? sheetBody.request.sheet : null
             readonly property bool needsProver: Logic.privateCallNeedsProver(sheetBody.request)
             readonly property bool proverBusy: root.installJob !== null || (sheetBody.kind === "private_call" && (sheetBody.request.check === "downloading_prover" || sheetBody.request.prover_installing === true))
-            Fact { visible: root.zoneFact(sheetBody.request) !== ""; label: "Zone"; labelWidth: root.px(195); value: root.zoneFact(sheetBody.request) }
+            Fact { visible: root.zoneFact(sheetBody.request) !== ""; label: "Zone"; labelWidth: root.sheetLabel; value: root.zoneFact(sheetBody.request) }
             Fact {
                 visible: sheetBody.kind === "private_call" && !!sheetBody.request.signer
                 label: "Signs and pays the fee"
-                labelWidth: root.px(195)
+                labelWidth: root.sheetLabel
                 code: true
                 value: sheetBody.kind === "private_call" && sheetBody.request.signer ? root.accountShown(sheetBody.request.signer) : ""
                 full: sheetBody.kind === "private_call" && sheetBody.request.signer ? sheetBody.request.signer : ""
             }
-            Fact { label: Logic.privateCallAccountLabel(sheetBody.request); labelWidth: root.px(195); code: true; value: sheetBody.kind === "private_call" ? root.accountShort(sheetBody.request.account) : ""; full: sheetBody.kind === "private_call" ? sheetBody.request.account : "" }
+            Fact { label: Logic.privateCallAccountLabel(sheetBody.request); labelWidth: root.sheetLabel; code: true; value: sheetBody.kind === "private_call" ? root.accountShort(sheetBody.request.account) : ""; full: sheetBody.kind === "private_call" ? sheetBody.request.account : "" }
             ColumnLayout {
                 visible: privateCallBox.needsProver
                 Layout.fillWidth: true
@@ -11543,7 +11549,8 @@ Item {
                     kind: "problem"
                     text: root.installProblem
                 }
-                RowLayout {
+                Flow {
+                    Layout.fillWidth: true
                     spacing: 10
                     Action {
                         visible: Logic.FULL_TOOL_DOWNLOAD
@@ -11576,7 +11583,7 @@ Item {
                 Fact {
                     required property var modelData
                     label: "Program"
-                    labelWidth: root.px(195)
+                    labelWidth: root.sheetLabel
                     value: (modelData.label && modelData.label.text ? modelData.label.text + " · " : "") + root.shorten(modelData.program) + " · " + root.programStatus(modelData.label)
                            + (modelData.new_for_app ? " · new for this app" : "")
                 }
@@ -11595,7 +11602,7 @@ Item {
                 model: parent.sheet ? parent.sheet.warnings : []
                 Hint { required property string modelData; textFormat: Text.PlainText; color: root.ink; text: "!  " + modelData }
             }
-            Fact { label: "Data"; labelWidth: root.px(195); value: sheetBody.kind === "private_call" ? sheetBody.request.message_len + " bytes, proven, not published" : "" }
+            Fact { label: "Data"; labelWidth: root.sheetLabel; value: sheetBody.kind === "private_call" ? sheetBody.request.message_len + " bytes, proven, not published" : "" }
             Hint { visible: sheetBody.kind === "private_call"; textFormat: Text.PlainText; color: root.ink; text: sheetBody.kind === "private_call" ? sheetBody.request.prove_expect : "" }
             Hint { visible: sheetBody.kind === "private_call" && root.proofWarning !== ""; color: root.ink; text: root.proofWarning }
             Hint {
@@ -11773,8 +11780,9 @@ Item {
             }
             StatusLine { visible: root.zoneNoteBad; kind: "problem"; text: root.zoneNote }
         }
-        RowLayout {
+        Flow {
             visible: !root.appSheetCompact
+            Layout.fillWidth: true
             Layout.topMargin: 8
             spacing: 10
             Action {
@@ -12063,7 +12071,8 @@ Item {
 
     component Card: Rectangle {
         default property alias content: cardColumn.data
-        implicitHeight: cardColumn.implicitHeight + 52
+        property int pad: 26
+        implicitHeight: cardColumn.implicitHeight + 2 * pad
         radius: 12
         color: root.card
         border.width: 1
@@ -12071,7 +12080,7 @@ Item {
         ColumnLayout {
             id: cardColumn
             anchors.fill: parent
-            anchors.margins: 26
+            anchors.margins: parent.pad
             spacing: 14
         }
     }
@@ -15181,7 +15190,7 @@ Item {
                                             required property var modelData
                                             Layout.fillWidth: true
                                             spacing: 4
-                                            Text { Layout.fillWidth: true; text: slotRow.modelData.title + " · " + root.grouped(slotRow.modelData.lez) + " LEZ"; textFormat: Text.PlainText; elide: Text.ElideRight; color: root.ink; font.family: root.sans; font.pixelSize: root.px(15); font.weight: Font.DemiBold }
+                                            Text { Layout.fillWidth: true; text: slotRow.modelData.title + " · " + root.grouped(slotRow.modelData.lez) + " LEZ"; textFormat: Text.PlainText; wrapMode: Text.Wrap; color: root.ink; font.family: root.sans; font.pixelSize: root.px(15); font.weight: Font.DemiBold }
                                             Text { Layout.fillWidth: true; text: slotRow.modelData.line; textFormat: Text.PlainText; wrapMode: Text.Wrap; color: root.dim; font.family: root.sans; font.pixelSize: root.px(14) }
                                             Action {
                                                 visible: slotRow.modelData.can !== ""
@@ -21460,7 +21469,8 @@ Item {
             boundsBehavior: Flickable.StopAtBounds
             Card {
                 id: requestCard
-                width: Math.min(appSheet.width - root.px(64), root.px(760))
+                width: Math.min(appSheet.width - (root.sheetNarrow ? root.px(16) : root.px(64)), root.px(760))
+                pad: root.sheetNarrow ? 14 : 26
                 x: (appSheet.width - width) / 2
                 y: Math.max(root.px(32), (appSheet.height - implicitHeight) / 2)
                 ApproveBody {}
@@ -21478,7 +21488,8 @@ Item {
         color: Qt.rgba(root.slate.r, root.slate.g, root.slate.b, 0.94)
         MouseArea { anchors.fill: parent; hoverEnabled: true; onWheel: function(wheel) { wheel.accepted = true } }
         Card {
-            width: Math.min(failureSheet.width - root.px(64), root.px(760))
+            width: Math.min(failureSheet.width - (root.sheetNarrow ? root.px(16) : root.px(64)), root.px(760))
+            pad: root.sheetNarrow ? 14 : 26
             x: (failureSheet.width - width) / 2
             y: Math.max(root.px(32), (failureSheet.height - implicitHeight) / 2)
             ColumnLayout {
