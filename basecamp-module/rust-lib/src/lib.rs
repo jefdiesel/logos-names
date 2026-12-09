@@ -20087,8 +20087,13 @@ mod tests {
             names.queue_own(request, now).unwrap().as_str().unwrap().to_owned()
         };
         let (waiting, done, rejected) = (make(&mut names, [1; 32]), make(&mut names, [2; 32]), make(&mut names, [3; 32]));
-        names.store().get_mut(&done).unwrap()["state"] = json!("done");
-        names.store().get_mut(&rejected).unwrap()["state"] = json!("rejected");
+        // Decided now, as the real approve/reject paths stamp it (without `decided` the store's sweep
+        // drops a decided request at once).
+        for (id, state) in [(&done, "done"), (&rejected, "rejected")] {
+            let request = names.store().get_mut(id).unwrap();
+            request["state"] = json!(state);
+            request["decided"] = json!(now);
+        }
         let key = names.tokens_added_key();
         let _ = save_tokens_added(&key, &[]);
         for (definition, request) in [([1; 32], json!(waiting)), ([2; 32], json!(done)), ([3; 32], json!(rejected)), ([4; 32], Value::Null)] {
