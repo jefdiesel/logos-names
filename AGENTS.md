@@ -29,7 +29,14 @@ canonical holding by token name from `bridge_net_balances` (`bridge_net::read_wi
 own actor state under the program: one `Holding`, tag 1, 49 bytes; no PDA), apart from the bridged
 tokens, and the wallet's private accounts after the public ones (LEZ from `cli_accounts`, tokens from
 `cli_token_holdings`), and it is never a program call's or relayed call's root except the
-checked holding set-up; the 0.3-era registry `38jEf…h2gq` is
+checked holding set-up; since 0.21.2 Assets has "Add a token" (paste a token address; module
+`token_info`, `token_slots`, `add_token`, `token_new_account`, `tokens_added`, `forget_token`, feature
+`add_token`, profile chain and home zone only; docs/wallet/PROVIDER-SDK.md, "Methods for the Names
+app"): the wallet's own set-up and new-account funding go through the normal approval sheet as
+requests of `names_ui` with `own` and one pinned `account`; added tokens are kept in
+`<config>/tokens-added.json` per token program, sequencer and wallet folder; a LEZ 0.4 reset is
+said only when two balance reads in a row agree and the height fell more than 32 blocks
+(`bridge_net::RESET_MARGIN_BLOCKS`); the 0.3-era registry `38jEf…h2gq` is
 in `retired_registries`), `names-test`, `local` (rehearsal chain, 127.0.0.1:3940).
 Module and app 0.16.0 were the first build on this registry; Names 0.19.0 (branch `wallet-019`: the
 0.18.x wallet merged with this port) is the first release of the full wallet on it.
@@ -148,6 +155,12 @@ Never on a small internal disk: a build machine with room, or Colab; Docker gues
 builds on GitHub Actions (`.github/workflows/lns-repro-images.yml`, a `repro/**` branch).
 
 ## JS tests
+
+Basecamp app logic (the vesting test's `lidl` check already fails, not from 0.21.2):
+
+```
+node basecamp/logic.test.mjs
+```
 
 ```
 node --test gateway/public/app/lez-tx.test.mjs gateway/public/app/claims.test.mjs resolver/names.test.js

@@ -664,6 +664,12 @@ pub fn decode_canonical_holding(bytes: &[u8]) -> Option<(AccountId, u128)> {
 /// total_supply, authority })`, Borsh tag 0, the name (u32 length, UTF-8), the supply (u128) and
 /// the authority (`Option<AccountId>`). Cleaned for showing; `None` for bytes that aren't one.
 pub fn decode_canonical_name(bytes: &[u8]) -> Option<String> {
+    decode_canonical_definition(bytes).and_then(|(name, _, _)| name)
+}
+
+/// A canonical token definition in full: its name (cleaned; `None` for an empty one), its total
+/// supply and who may mint more (`None`: a fixed supply). `None` for bytes that aren't one.
+pub fn decode_canonical_definition(bytes: &[u8]) -> Option<(Option<String>, u128, Option<AccountId>)> {
     let mut r = Reader::new(bytes);
     if r.u8().ok()? != 0 {
         return None;
@@ -673,11 +679,122 @@ pub fn decode_canonical_name(bytes: &[u8]) -> Option<String> {
         return None;
     }
     let name = std::str::from_utf8(r.take(length).ok()?).ok()?;
-    r.u128().ok()?;
-    r.option_id().ok()?;
+    let supply = r.u128().ok()?;
+    let authority = r.option_id().ok()?;
     r.end().ok()?;
     let cleaned = crate::text::clean_remote(name, 64);
-    (!cleaned.is_empty()).then_some(cleaned)
+    Some(((!cleaned.is_empty()).then_some(cleaned), supply, authority))
+}
+
+// ── "Add a token" (Names 0.21.2): a token of the network's token program, by its address ──
+//
+// The canonical token program keeps ONE token state per account: a token's definition account
+// (`TokenState::Definition`, tag 0) or an account's holding of one token (`TokenState::Holding`,
+// tag 1). A transfer credits only an existing holding of the same token, the holding is set up
+// by the account itself (`InitializeHolding`), and nothing resets it: an account can receive one
+// token of that program, ever.
+
+/// What the network's token program keeps on one account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Slot {
+    /// The chain has never seen the account.
+    Unseen,
+    /// Nothing under the token program: it can be set up for any one token.
+    Free,
+    /// A holding of this token (definition), with this balance.
+    Holds(AccountId, u128),
+    /// The account is itself a token's definition: it can't hold a token.
+    Definition,
+    /// A state there this version can't read: nothing is offered for it.
+    Unreadable,
+}
+
+/// The token program's slot on an account, from its `getAccount` result (`null`: never seen).
+pub fn slot_of(reply: &Value, program: &AccountId) -> Slot {
+    if reply.is_null() {
+        return Slot::Unseen;
+    }
+    match state_under(reply, program) {
+        Ok(bytes) if bytes.is_empty() => Slot::Free,
+        Ok(bytes) => match (decode_canonical_holding(&bytes), decode_canonical_definition(&bytes)) {
+            (Some((definition, amount)), _) => Slot::Holds(definition, amount),
+            (None, Some(_)) => Slot::Definition,
+            (None, None) => Slot::Unreadable,
+        },
+        Err(_) => Slot::Unreadable,
+    }
+}
+
+/// The programs with state on an account (its `getAccount` result), the native token left out,
+/// and the account's own key left out too: every used account carries a 33-byte
+/// `SigningKeyState` (key type 0x00, then 32 bytes) under the chain's key program (seen as
+/// `4bfm5whU…ypry` on the LEZ v0.4.1 testnet), which says nothing of what the account is for.
+pub fn programs_on(reply: &Value) -> Vec<String> {
+    let native = registry::account_text(&registry::NATIVE_TOKEN);
+    reply["data"]["actor_states"]
+        .as_object()
+        .map(|states| {
+            states
+                .iter()
+                .filter(|(program, state)| {
+                    let bytes = bytes_of(state).unwrap_or_default();
+                    **program != native && !bytes.is_empty() && !(bytes.len() == 33 && bytes[0] == 0)
+                })
+                .map(|(program, _)| program.clone())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// What `definition` is, from its `getAccount` result `reply`, for "Add a token": `{definition,
+/// program, name, supply, authority}` when it is a token of the network's token program
+/// `program`, else why not, in plain words (which program's data it holds, if any). `bridged`:
+/// the bridges' token programs, said by that name.
+pub fn canonical_token(reply: &Value, program: &AccountId, definition: &AccountId, bridged: &[String]) -> Result<Value, String> {
+    let text = registry::account_text(definition);
+    match slot_of(reply, program) {
+        Slot::Definition => {
+            let bytes = state_under(reply, program)?;
+            let (name, supply, authority) = decode_canonical_definition(&bytes).ok_or("that token's data can't be read by this version")?;
+            Ok(json!({
+                "definition": text,
+                "program": registry::account_text(program),
+                "name": name,
+                "supply": supply.to_string(),
+                "authority": authority.map(|id| registry::account_text(&id)),
+            }))
+        }
+        Slot::Unseen => Err("Nothing is at that address on this network. Check that it is the token's address.".to_owned()),
+        Slot::Holds(token, _) => Err(format!(
+            "That is an account holding a token, not a token's address. The token it holds is at {}.",
+            registry::account_text(&token)
+        )),
+        Slot::Unreadable => Err("The network's token program keeps data there that this version can't read, so it isn't added.".to_owned()),
+        Slot::Free => {
+            let others = programs_on(reply);
+            let program_text = registry::account_text(program);
+            let others: Vec<String> = others.into_iter().filter(|other| *other != program_text).collect();
+            if let Some(bridge) = others.iter().find(|other| bridged.contains(other)) {
+                return Err(format!(
+                    "That is a token of a bridge's token program ({}), not of the network's token program. Bridged tokens show on Assets by themselves.",
+                    crate::provider::short(bridge)
+                ));
+            }
+            Err(match others.as_slice() {
+                [] => "That address isn't a token: it's an account with no token data.".to_owned(),
+                [one] => format!("That address isn't a token of the network's token program: it holds data of program {} only.", crate::provider::short(one)),
+                many => format!(
+                    "That address isn't a token of the network's token program: it holds data of programs {}.",
+                    many.iter().map(|id| crate::provider::short(id)).collect::<Vec<_>>().join(", ")
+                ),
+            })
+        }
+    }
+}
+
+/// One `getAccount` at `url` (its result: `null` for an account the chain has never seen).
+pub fn get_account(url: &str, account: &AccountId, deadline: Deadline) -> Result<Value, String> {
+    registry::rpc(url, "getAccount", json!([registry::account_text(account)]), deadline)
 }
 
 /// What an account holds under the token program (`TokenState::Holdings`): amount by
@@ -897,14 +1014,27 @@ pub fn mark_reset(dir: &Path, channel: &str, height: u64, now: u64) {
     save_state(dir, &json!({ "channel": channel, "height": height, "reset_at": now, "bridges": [] }));
 }
 
-/// Whether the chain read now (`channel`, `height`) is not the one `saved` last saw: another
-/// channel, or a lower height on the same one.
+/// How far the height must fall below the highest one seen on the same chain before it counts as
+/// a reset (Names 0.21.2, round 8 C3): a lagging node behind the endpoint, or two reads finishing
+/// out of order, answer a few blocks lower; a chain started again from a new genesis falls to near
+/// zero. On a young chain, half its height.
+pub const RESET_MARGIN_BLOCKS: u64 = 32;
+
+/// Whether `height` is far enough below `before` (the highest seen on the same chain) to be a
+/// reset ([`RESET_MARGIN_BLOCKS`]); a few blocks lower is a lagging answer, not a reset.
+pub fn height_dropped(before: u64, height: u64) -> bool {
+    height < before && before - height > RESET_MARGIN_BLOCKS.min(before / 2)
+}
+
+/// Whether the chain read now (`channel`, `height`) looks reset from the one `saved` last saw: a
+/// height well below the last on the same channel ([`height_dropped`]). One such read is only a
+/// suspicion; `read_with` says a reset only when the next read agrees (round 8 C3).
 pub fn was_reset(saved: &Value, channel: &str, height: u64) -> bool {
     match saved["channel"].as_str() {
         // Another chain (0.19.2: the rc3 chain's state read on the LEZ testnet, or any network
         // change) is a fresh start, never a reset: only the same chain going lower is one.
         Some(before) if before != channel => false,
-        Some(_) => saved["height"].as_u64().is_some_and(|before| height < before),
+        Some(_) => saved["height"].as_u64().is_some_and(|before| height_dropped(before, height)),
         None => false,
     }
 }
@@ -947,7 +1077,14 @@ pub fn read_with(url: &str, programs: &[AccountId], accounts: &[AccountId], cano
     let channel = channel.as_str().and_then(crate::zones::channel).ok_or("the bridge test network didn't say which chain it is")?;
     let height = call(url, "getLastBlockId", json!([]), deadline)?.as_u64().ok_or("the bridge test network gave no block height")?;
     let saved = load_state(dir);
-    let mut reset = was_reset(&saved, &channel, height);
+    // A reset is said only when two reads in a row see it the same way (Names 0.21.2, round 8 C3:
+    // one lagging or empty answer put a false "the testnet was reset" banner on Assets and would
+    // have refused approvals made before it). The first such read is kept as `suspect` (its cause),
+    // the highest height seen stays the one compared with, and nothing kept is dropped yet.
+    let suspected = |cause: &str| saved["suspect"].as_str() == Some(cause) && saved["channel"].as_str() == Some(channel.as_str());
+    let dropped = was_reset(&saved, &channel, height);
+    let mut reset = dropped && suspected("height");
+    let mut suspect: Option<&str> = (dropped && !reset).then_some("height");
     let same_chain = !reset && saved["channel"].as_str() == Some(channel.as_str());
     if reset || saved["channel"].as_str().is_some_and(|before| before != channel) {
         // Nothing kept from before the reset (or from another chain) is used: the relayed-call
@@ -1037,7 +1174,11 @@ pub fn read_with(url: &str, programs: &[AccountId], accounts: &[AccountId], cano
                             Bridge { program, present: true, token_program, tokens: list, problem: None, saved: cached }
                         }
                         None => {
-                            let saved = json!({ "read_at": 0, "program": text, "bridge": true, "token_program": null, "list": [], "problem": problem });
+                            // A read that failed says nothing of whether the bridge is there: what
+                            // was known stands (null: unknown). Saved as present, a bridge that was
+                            // never on this chain later read as "gone", a false reset (round 8 C3).
+                            let known = if same_chain && cached["bridge"].is_boolean() { cached["bridge"].clone() } else { Value::Null };
+                            let saved = json!({ "read_at": 0, "program": text, "bridge": known, "token_program": null, "list": [], "problem": problem });
                             Bridge { program, present: true, token_program: None, tokens: Vec::new(), problem: Some(problem), saved }
                         }
                     };
@@ -1045,8 +1186,16 @@ pub fn read_with(url: &str, programs: &[AccountId], accounts: &[AccountId], cano
                     continue;
                 }
             };
-            if config.is_none() {
-                // The bridge was there on this chain and is gone: a reset by another name.
+            if config.is_none() && same_chain && cached["bridge"] == true && !suspected("config") {
+                // The bridge was there on this chain and reads as gone: one empty answer is only a
+                // suspicion (round 8 C3). What was kept stands until the next read agrees.
+                suspect = Some("config");
+                let token_program = cached["token_program"].as_str().and_then(|id| registry::parse_account(id).ok());
+                let list = cached["list"].as_array().cloned().unwrap_or_default();
+                Bridge { program, present: true, token_program, tokens: list, problem: None, saved: cached }
+            } else if config.is_none() {
+                // The bridge was there on this chain and is gone, twice in a row: a reset by
+                // another name.
                 if same_chain && cached["bridge"] == true {
                     reset = true;
                 }
@@ -1161,7 +1310,13 @@ pub fn read_with(url: &str, programs: &[AccountId], accounts: &[AccountId], cano
         saved["reset_at"].as_u64().filter(|at| same_chain && now.saturating_sub(*at) < RESET_TOLD_S)
     };
     let kept_now: Vec<Value> = bridges.iter().map(|bridge| bridge.saved.clone()).collect();
-    save_state(dir, &json!({ "channel": channel, "height": height, "reset_at": reset_at, "bridges": kept_now, "canonical": { "program": canonical_text, "names": canonical_names } }));
+    // A suspected reset keeps the highest height seen, so the next read is compared with it.
+    let suspect = suspect.filter(|_| !reset);
+    let kept_height = match (suspect, saved["height"].as_u64()) {
+        (Some(_), Some(before)) if same_chain => before.max(height),
+        _ => height,
+    };
+    save_state(dir, &json!({ "channel": channel, "height": kept_height, "suspect": suspect, "reset_at": reset_at, "bridges": kept_now, "canonical": { "program": canonical_text, "names": canonical_names } }));
     let problems: Vec<&str> = bridges.iter().filter_map(|bridge| bridge.problem.as_deref()).collect();
     Ok(json!({
         "network": NAME,
@@ -1421,6 +1576,50 @@ mod tests {
         assert_eq!(decode_canonical_holding(&prototype), None, "the prototype's holdings map");
     }
 
+    /// Names 0.21.2, "Add a token": a token's address is read as a definition of the network's
+    /// token program (name, supply, authority); a holder's address, an unseen one, a plain account
+    /// and another program's account are refused in plain words; each account's slot is told.
+    #[test]
+    fn a_token_address_and_each_account_s_slot_are_read() {
+        let canonical = id(CANONICAL);
+        let def_reply = fixture("canonical-def-vesttest.json")["result"].clone();
+        let holder_reply = fixture("canonical-holder.json")["result"].clone();
+        let info = canonical_token(&def_reply, &canonical, &id(VESTTEST), &[]).expect("a token");
+        assert_eq!((info["name"].as_str(), info["definition"].as_str(), info["program"].as_str()), (Some("VESTTEST"), Some(VESTTEST), Some(CANONICAL)));
+        assert!(info["supply"].as_str().unwrap().parse::<u128>().unwrap() > 0, "{info}");
+        assert!(info["authority"].is_null(), "a fixed supply: {info}");
+        let held = canonical_token(&holder_reply, &canonical, &id(HOLDER), &[]).unwrap_err();
+        assert!(held.contains(VESTTEST) && held.contains("not a token's address"), "{held}");
+        assert!(canonical_token(&Value::Null, &canonical, &id(UNSEEN), &[]).unwrap_err().contains("Nothing is at that address"));
+        // A plain account (only LEZ): no token data.
+        let plain = json!({ "nonce": 0, "data": { "actor_states": { "11111111111111111111111111111111": [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] } } });
+        assert!(canonical_token(&plain, &canonical, &[5; 32], &[]).unwrap_err().contains("no token data"));
+        // A real used account also carries its key (33 bytes, 0x00 first) under the key program:
+        // still "no token data", never "holds data of program 4bfm5w…".
+        let mut keyed = holder_reply.clone();
+        keyed["data"]["actor_states"].as_object_mut().unwrap().remove(CANONICAL);
+        let why = canonical_token(&keyed, &canonical, &id(HOLDER), &[]).unwrap_err();
+        assert!(why.contains("no token data"), "{why}");
+        // A bridged token's definition: said as such.
+        let bridged = fixture("def-weth.json")["result"].clone();
+        let why = canonical_token(&bridged, &canonical, &[6; 32], &[TOKEN_PROGRAM.to_owned()]).unwrap_err();
+        assert!(why.contains("bridge's token program"), "{why}");
+        // Another program's data: named.
+        let why = canonical_token(&bridged, &canonical, &[6; 32], &[]).unwrap_err();
+        assert!(why.contains("holds data of program"), "{why}");
+        // Slots.
+        assert_eq!(slot_of(&holder_reply, &canonical), Slot::Holds(id(VESTTEST), 39_577_068));
+        assert_eq!(slot_of(&def_reply, &canonical), Slot::Definition);
+        assert_eq!(slot_of(&Value::Null, &canonical), Slot::Unseen);
+        assert_eq!(slot_of(&plain, &canonical), Slot::Free);
+        let mut states = serde_json::Map::new();
+        states.insert(CANONICAL.to_owned(), json!([1, 2, 3]));
+        let odd = json!({ "data": { "actor_states": states } });
+        assert_eq!(slot_of(&odd, &canonical), Slot::Unreadable);
+        assert_eq!(programs_on(&plain), Vec::<String>::new());
+        assert_eq!(programs_on(&holder_reply), vec![CANONICAL.to_owned()], "the key state is left out");
+    }
+
     /// Names 0.21.1, R6-3: on the profile's own chain (no bridge there) a read gives each
     /// account's canonical holding by its token's name, apart from the bridged tokens; the name
     /// is read once a chain; without the canonical program there are no such rows.
@@ -1542,8 +1741,17 @@ mod tests {
         // The same chain, later: no reset.
         HEIGHT.store(600, std::sync::atomic::Ordering::SeqCst);
         assert!(read(&first, &[id(DEFAULT_BRIDGE_PROGRAM)], &[id(OWNER)], &dir, 1_100).unwrap()["reset_at"].is_null());
-        // The same channel, a lower height: reset, and told for a day.
+        // A few blocks lower (a lagging node): no reset, nothing suspected.
+        HEIGHT.store(590, std::sync::atomic::Ordering::SeqCst);
+        assert!(read(&first, &[id(DEFAULT_BRIDGE_PROGRAM)], &[id(OWNER)], &dir, 1_150).unwrap()["reset_at"].is_null());
+        assert!(load_state(&dir)["suspect"].is_null());
+        // The same channel, far lower: suspected on the first read (round 8 C3), a reset when the
+        // next read agrees, and told for a day.
         HEIGHT.store(3, std::sync::atomic::Ordering::SeqCst);
+        assert!(read(&first, &[id(DEFAULT_BRIDGE_PROGRAM)], &[id(OWNER)], &dir, 1_190).unwrap()["reset_at"].is_null());
+        assert_eq!((load_state(&dir)["suspect"].as_str(), load_state(&dir)["height"].as_u64()), (Some("height"), Some(590)));
+        assert_eq!(reset_seen(&dir, 1_190), None, "a suspicion isn't told");
+        HEIGHT.store(5, std::sync::atomic::Ordering::SeqCst);
         assert_eq!(read(&first, &[id(DEFAULT_BRIDGE_PROGRAM)], &[id(OWNER)], &dir, 1_200).unwrap()["reset_at"].as_u64(), Some(1_200));
         HEIGHT.store(9, std::sync::atomic::Ordering::SeqCst);
         assert_eq!(read(&first, &[id(DEFAULT_BRIDGE_PROGRAM)], &[id(OWNER)], &dir, 1_300).unwrap()["reset_at"].as_u64(), Some(1_200));
@@ -1571,11 +1779,49 @@ mod tests {
         read(&with, &[id(DEFAULT_BRIDGE_PROGRAM)], &[id(OWNER)], &dir, 1_000).unwrap();
         HEIGHT.store(20, std::sync::atomic::Ordering::SeqCst);
         let without = network(CHANNEL, &HEIGHT, false);
-        // The token list is kept for an hour; past it the Config is read again and is gone.
-        let read = read(&without, &[id(DEFAULT_BRIDGE_PROGRAM)], &[id(OWNER)], &dir, 1_000 + TOKENS_FRESH_S).unwrap();
-        assert_eq!((read["bridge"].as_bool(), read["reset_at"].as_u64()), (Some(false), Some(1_000 + TOKENS_FRESH_S)));
+        // The token list is kept for an hour; past it the Config is read again and is gone. One
+        // read that finds it gone is only a suspicion (round 8 C3): the bridge's tokens still show.
+        let once = read(&without, &[id(DEFAULT_BRIDGE_PROGRAM)], &[id(OWNER)], &dir, 1_000 + TOKENS_FRESH_S).unwrap();
+        assert_eq!((once["bridge"].as_bool(), once["reset_at"].as_u64()), (Some(true), None), "{once}");
+        assert_eq!(load_state(&dir)["suspect"], "config");
+        // The next read agrees: a reset.
+        let read = read(&without, &[id(DEFAULT_BRIDGE_PROGRAM)], &[id(OWNER)], &dir, 1_030 + TOKENS_FRESH_S).unwrap();
+        assert_eq!((read["bridge"].as_bool(), read["reset_at"].as_u64()), (Some(false), Some(1_030 + TOKENS_FRESH_S)));
         assert_eq!(read["accounts"][0]["native"], "23786858");
         assert!(read["accounts"][0]["tokens"].as_array().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Round 8 C3: on a chain with no bridge (the official testnet), one failed read of a bridge's
+    /// Config never records the bridge as there, so the good reads after it see no "loss" and say no
+    /// reset.
+    #[test]
+    fn a_failed_config_read_on_a_chain_without_the_bridge_is_never_a_reset() {
+        static HEIGHT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(10_000);
+        static FAILS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+        let url = registry::stub_rpc(|request| {
+            let account = request["params"][0].as_str().unwrap_or_default().to_owned();
+            match request["method"].as_str().unwrap_or_default() {
+                "getChannelId" => registry::rpc_ok(json!(CHANNEL)),
+                "getLastBlockId" => registry::rpc_ok(json!(HEIGHT.fetch_add(3, std::sync::atomic::Ordering::SeqCst))),
+                "getAccount" if account == "HugSoWM7Hp1eXMqknfCewWNMoraweLG3HkezfNGtqKf3" && FAILS.load(std::sync::atomic::Ordering::SeqCst) > 0 => {
+                    FAILS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                    (502, "bad gateway".to_owned())
+                }
+                "getAccount" if account == OWNER => (200, fixture("owner.json").to_string()),
+                _ => (200, fixture("unseen.json").to_string()),
+            }
+        });
+        let dir = scratch("failed-config");
+        let first = read(&url, &[id(DEFAULT_BRIDGE_PROGRAM)], &[id(OWNER)], &dir, 1_000).unwrap();
+        assert!(first["reset_at"].is_null(), "{first}");
+        assert_ne!(load_state(&dir)["bridges"][0]["bridge"], true, "a failed read never records the bridge as there: {}", load_state(&dir));
+        for at in [1_030, 1_060, 1_090] {
+            let again = read(&url, &[id(DEFAULT_BRIDGE_PROGRAM)], &[id(OWNER)], &dir, at).unwrap();
+            assert!(again["reset_at"].is_null(), "no reset at {at}: {again}");
+            assert_eq!(again["bridge"], false);
+        }
+        assert_eq!(reset_seen(&dir, 1_100), None);
         let _ = std::fs::remove_dir_all(dir);
     }
 

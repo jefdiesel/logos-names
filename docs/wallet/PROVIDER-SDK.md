@@ -322,6 +322,29 @@ the call is approved, and the names CLI runs the call once more just before it
 signs: it sends nothing if the chosen account's holding would lose more than
 the prompt showed.
 
+A call that reads the network clock (a vesting claim accrues by the second)
+moves a little more or less by the time its block comes than in the trial, so
+its amounts are said with "about" (`Your VESTTEST: 5 → about 105`) and a last
+line says why (Names 0.21.2). After it is sent, the History's line for the call
+says what the trial moved for the signer (`+499,278 VESTTEST · on LEZ, …`).
+
+**Known limit (round 8 C8).** The send-time re-check bounds only what the
+signer's own holding loses. Credits to other accounts are not compared with the
+trial: if your program's state changed between the trial and the send, the
+same bounded amount could land in another of the call's listed accounts than
+the prompt named. The amount is bounded; the destination is not. Checking the
+whole change set at send time is planned.
+
+**When an approved call answers (Names 0.21.2).** The module answers one call
+at a time, so an approved call used to hold your `request_status` until its
+block came (one to three minutes; your app kept saying "Waiting for you to
+approve"). Now the approval answers about 5 seconds after the call is
+submitted: a call not yet in a block is `sent`, with its `tx`, and moves to
+`done` or `failed` once the chain shows it. So expect `sent` from an approved
+call more often than `done`, and keep polling while it is `sent` (a copy of
+`NamesWalletSDK.mjs` older than `sent_state` takes `sent` as final; it still
+has the `tx`). Nothing is cut short before the call is submitted.
+
 **Setting up a holding.** An account receives a token of the canonical program
 only into a holding of that token, and holds one token at a time. To set up the
 chosen account's empty holding, call the token program itself:
@@ -1140,6 +1163,12 @@ gets `only the Names app can do this`.
 | `token_source_holdings()` | `[{token_program, app, holdings: [{account, account_kind, definition, name, symbol, decimals, origin, balance}], updating, error}]` |
 | `cli_token_send_source(token_program, definition, amount, to, from_private, to_public)` | a token send job, as `cli_token_send`, for a token source's token |
 | `remove_token_source(token_program)` | `{removed}` |
+| `token_info(definition)` (0.21.2, `add_token`) | what the token at that address is: `{definition, program, name, supply, authority, short}`, read now from the chain; refused in plain words when it isn't a token of the network's token program (which program's data is there, if any), or off the profile's chain |
+| `token_slots(definition, accounts)` | each of `accounts` (JSON list of `Public/<id>`; empty: the wallet's public accounts) and its slot for that token: `{read: {token, accounts: [{account, slot, amount, other, other_name, native}]}, updating, error, fee, fund}`; `slot` is `holds_this`, `free`, `holds_other`, `definition`, `unseen` or `unreadable`; read in the background (`read` null until in); `fee` `{about, at_most}` of a set-up, `fund` what `token_new_account` sends |
+| `add_token(definition, account)` | the account already holds it: added to the list at once (`{state: "added"}`); free with LEZ: the wallet's own set-up request for the approval sheet (`{state: "pending", request}`); anything else refused in one sentence |
+| `token_new_account(definition, from)` | makes a new public account named after the token and queues the wallet's own request to send it `fund` LEZ (three times a typical call's fee held at most; what is left stays there) from `from` (paid by its initial key): `{account, amount, request}`; once done, `add_token(definition, account)` |
+| `tokens_added()` / `forget_token(definition)` | `[{definition, name, account, state, request}]`, `state` `ready` or `setting_up`, kept per wallet and network; `forget_token` only takes it off the list |
+| (in `pending_requests`) the wallet's own requests | `app: "names_ui"` with `own` (`token_setup`, `token_fund`), `title`, and `account`, the one account the person picked: `choices` is that account only, there is no publisher check, and `approve_request` takes only it. A funding transfer may come from any of the wallet's public accounts (not only the main one) |
 | (in `pending_requests`) a private call's `sheet` | `{lines, public_changes, privacy, programs, warnings, refusals, refused, digest}`; Approve works only when `check` is `ready` and `refused` is false |
 
 ## Worked example: a tip jar

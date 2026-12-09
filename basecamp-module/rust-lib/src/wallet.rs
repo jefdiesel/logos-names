@@ -219,21 +219,35 @@ pub fn send_with_fee(setup: &Setup, change: &Change) -> Result<Sent, String> {
     send_with_fee_within(setup, change, SEND, None)
 }
 
-/// [`send_with_fee`] for a call that reaches accounts of the network's token program (Names
-/// 0.21): the CLI runs the call again right before it signs, and sends nothing if any holding in
-/// `limits` (`[{account, most}]`, from the trial run the approval sheet showed) would lose more
-/// than `most` of its tokens.
-pub fn send_with_token_limits(setup: &Setup, change: &Change, token_program: &AccountId, limits: &Value) -> Result<Sent, String> {
-    send_with_fee_within(setup, change, SEND, Some((token_program, limits)))
+/// How long an app's approved program call waits for its block once it is submitted, before the
+/// approval answers (Names 0.21.2, round 8 C6). The module answers one call at a time, so the app
+/// that asked couldn't hear "sending" until the block came (one to three minutes). After this the
+/// call is `sent`, with its hash, and followed on the chain. Before it is submitted nothing is cut
+/// short (the usual `SEND` limit holds).
+pub const APP_CALL_WAIT: Duration = Duration::from_secs(5);
+
+/// [`send_with_fee`] for an app's approved call: it answers [`APP_CALL_WAIT`] after the CLI has
+/// submitted it (a call not yet in a block comes back `confirmed: false`). With `tokens` (a call
+/// that reaches accounts of the network's token program, Names 0.21: the token program and
+/// `[{account, most}]` from the trial run the sheet showed), the CLI runs the call again right
+/// before it signs and sends nothing if a holding would lose more than `most`.
+pub fn send_app_call(setup: &Setup, change: &Change, tokens: Option<(&AccountId, &Value)>) -> Result<Sent, String> {
+    let outcome = cli::run_send_outcome(setup, request(&["send"]), &send_input(change, tokens).to_string(), SEND, APP_CALL_WAIT)?;
+    interpret_send_outcome(outcome)
 }
 
-fn send_with_fee_within(setup: &Setup, change: &Change, patience: Duration, tokens: Option<(&AccountId, &Value)>) -> Result<Sent, String> {
+/// What `names module send` reads: the change, and a token call's limits.
+fn send_input(change: &Change, tokens: Option<(&AccountId, &Value)>) -> Value {
     let mut input = change_json(change);
     if let Some((program, limits)) = tokens {
         input["token_program"] = Value::from(registry::account_text(program));
         input["token_limits"] = limits.clone();
     }
-    let outcome = cli::run_with_input_outcome(setup, request(&["send"]), &input.to_string(), patience)?;
+    input
+}
+
+fn send_with_fee_within(setup: &Setup, change: &Change, patience: Duration, tokens: Option<(&AccountId, &Value)>) -> Result<Sent, String> {
+    let outcome = cli::run_with_input_outcome(setup, request(&["send"]), &send_input(change, tokens).to_string(), patience)?;
     interpret_send_outcome(outcome)
 }
 

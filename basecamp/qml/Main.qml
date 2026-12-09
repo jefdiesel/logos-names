@@ -159,9 +159,9 @@ Item {
     property bool configKnown: false   // the names module has answered once
     // The names module this app needs: the same release (metadata.json asks for it
     // at install, but an older module can still be the one Basecamp loaded).
-    readonly property string neededModule: "0.21.1"
+    readonly property string neededModule: "0.21.2"
     // This app's own version, as in basecamp/metadata.json (a module test keeps them equal).
-    readonly property string appVersion: "0.21.1"
+    readonly property string appVersion: "0.21.2"
     property string buildCommit: ""   // the module's build commit (get_config build_commit), "" for a dev build
     property var moduleFeatures: []    // get_config features: what this build of the names module can do
     property real machineMemory: 0     // get_config memory_bytes: this computer's memory (0: unknown)
@@ -1168,6 +1168,7 @@ Item {
         askLater("bridge_net_balances", [asked], onNet(function(value) {
             bridgeNet = value
             bridgeNetProblem = ""
+            loadAddedTokens()
             // A reset this read saw first (the module dropped its reads): everything read again.
             var resetAt = value && value.read && value.read.reset_at && Number(value.read.reset_at) > Date.now() / 1000 - 3600 ? Number(value.read.reset_at) : 0
             if (resetAt > resetSeenAt) {
@@ -1188,6 +1189,190 @@ Item {
     }
 
     property string bridgeNetWatchProblem: ""
+
+    // ── Add a token (Names 0.21.2): receive a token of the network's token program by its address ──
+    // The network's token program keeps one token per account, and an account receives a token only
+    // once it is set up for it (one approval, signed by that account, never undone). The person
+    // pastes the token's address, checks it, then picks an account: one that already holds it is
+    // just added to the list; a free one is set up through the approval sheet; if none is free, a
+    // new account is made, funded from an account they pick, then set up. Module: token_info,
+    // token_slots, add_token, token_new_account, tokens_added, forget_token.
+    readonly property bool tokAddHere: moduleFeatures.indexOf("add_token") >= 0 && walletNet === "0.4" && !ethBridgeHere
+    property var addedTokens: []           // tokens_added: [{definition, name, account, state, request}]
+    property double addedTokensAt: 0
+    readonly property var addedTokenView: Logic.addedTokenRows(addedTokens, bridgeNetBlocks)
+    property bool tokAddOpen: false
+    property string tokAddText: ""       // the address as checked
+    property bool tokAddChecking: false
+    property var tokAddInfo: null        // token_info's value
+    property string tokAddProblem: ""
+    property var tokAddSlots: null       // token_slots' value
+    property string tokAddBusy: ""       // the account (or "new") whose press is on its way
+    property string tokAddLine: ""       // how the last press ended, in one line
+    property string tokAddKind: ""
+    property string tokAddFrom: ""       // the account a new account is funded from
+    property var tokAddFollow: null      // {id, kind: "fund"|"setup", account, name}: a request followed until it ends
+    property int tokAddPolls: 0          // reads of the slots asked again since the last Check (at most 40)
+    readonly property var tokAddRowsNow: Logic.addTokenRows(tokAddSlots, cliAccounts, tokAddInfo)
+    readonly property var tokAddFundersNow: Logic.addTokenFunders(tokAddRowsNow, tokAddSlots ? tokAddSlots.fund : "")
+
+    function loadAddedTokens(force) {
+        if (!tokAddHere || (force !== true && Date.now() - addedTokensAt < 20000))
+            return
+        addedTokensAt = Date.now()
+        askLater("tokens_added", [], function(value) {
+            addedTokens = Array.isArray(value) ? value : []
+        }, function(message) {
+            addedTokensAt = 0
+            console.log("names_ui: tokens_added:", message)
+        })
+    }
+    function tokAddReset() {
+        tokAddInfo = null
+        tokAddSlots = null
+        tokAddProblem = ""
+        tokAddLine = ""
+        tokAddKind = ""
+        tokAddFrom = ""
+    }
+    /// Check: what the pasted address is (token_info), then every public account's slot for it.
+    function tokAddCheck(text) {
+        var address = String(text || "").trim()
+        tokAddReset()
+        if (address === "") {
+            tokAddProblem = "Paste the token's address first."
+            return
+        }
+        tokAddText = address
+        tokAddPolls = 0
+        tokAddChecking = true
+        askLater("token_info", [address], function(value) {
+            tokAddChecking = false
+            tokAddInfo = value
+            loadTokenSlots()
+        }, function(message) {
+            tokAddChecking = false
+            tokAddProblem = sentence(message)
+        }, 20000)
+    }
+    /// The accounts' slots for the checked token, read in the background: asked again until read.
+    function loadTokenSlots() {
+        if (tokAddInfo === null)
+            return
+        var asked = JSON.stringify(Logic.publicAccounts(cliBalance, cliAccounts))
+        askLater("token_slots", [tokAddInfo.definition, asked], function(value) {
+            tokAddSlots = value
+            if (value && (value.read === null || value.read === undefined || value.updating === true || value.fund === null) && tokAddPolls < 40) {
+                tokAddPolls = tokAddPolls + 1
+                tokAddSlotsSoon.restart()
+            }
+            if (value && value.error && (value.read === null || value.read === undefined))
+                tokAddProblem = sentence(String(value.error))
+        }, function(message) {
+            tokAddProblem = sentence(message)
+        }, 20000)
+    }
+    Timer { id: tokAddSlotsSoon; interval: 1500; onTriggered: root.loadTokenSlots() }
+    /// "Set up to receive" or "Add to my list" on one account: the token checked, or `definition`
+    /// (`name`) when a funded new account is set up for the token it was made for.
+    function tokAddTo(account, definition, shownName) {
+        var token = typeof definition === "string" && definition !== "" ? definition : tokAddInfo !== null ? String(tokAddInfo.definition) : ""
+        if (token === "" || tokAddBusy !== "")
+            return
+        var name = typeof shownName === "string" && shownName !== "" ? shownName : Logic.addTokenName(tokAddInfo)
+        tokAddBusy = account
+        tokAddLine = "Checking " + Logic.idShort(account) + "…"
+        tokAddKind = "working"
+        askLater("add_token", [token, account], function(value) {
+            tokAddBusy = ""
+            if (value && value.state === "added") {
+                tokAddLine = name + " is on your list. " + Logic.keyShown(account) + " receives it."
+                tokAddKind = ""
+                loadAddedTokens(true)
+                loadBridgeNet(true)
+                return
+            }
+            tokAddLine = "Approve the set-up in the sheet: " + Logic.idShort(account) + " pays a small network fee."
+            tokAddKind = "waiting"
+            tokAddFollow = { id: String(value.request), kind: "setup", account: account, name: name, definition: token }
+            loadAddedTokens(true)
+            loadAppRequests()
+        }, function(message) {
+            tokAddBusy = ""
+            tokAddLine = sentence(message)
+            tokAddKind = Logic.noticeKind(tokAddLine, true)
+        }, 30000)
+    }
+    /// "Make a new account for <TOKEN>": made, funded from `tokAddFrom` through the sheet, then set up.
+    function tokAddNewAccount() {
+        if (tokAddInfo === null || tokAddBusy !== "" || tokAddFrom === "")
+            return
+        var name = Logic.addTokenName(tokAddInfo)
+        tokAddBusy = "new"
+        tokAddLine = "Making a new account for " + name + "…"
+        tokAddKind = "working"
+        askLater("token_new_account", [tokAddInfo.definition, tokAddFrom], function(value) {
+            tokAddBusy = ""
+            tokAddLine = "Made " + Logic.keyShown(String(value.account)) + ". Approve sending it " + grouped(String(value.amount)) + " LEZ for its set-up fee in the sheet."
+            tokAddKind = "waiting"
+            tokAddFollow = { id: String(value.request), kind: "fund", account: String(value.account), name: name, definition: String(tokAddInfo.definition) }
+            loadAccounts()
+            loadAppRequests()
+        }, function(message) {
+            tokAddBusy = ""
+            tokAddLine = sentence(message)
+            tokAddKind = Logic.noticeKind(tokAddLine, true)
+        }, 60000)
+    }
+    function forgetAddedToken(definition) {
+        askLater("forget_token", [definition], function(value) {
+            addedTokens = Array.isArray(value) ? value : []
+            say("Taken off your list. The account stays set up for it.", false)
+        }, function(message) {
+            say(message, true)
+        })
+    }
+    // The funding or set-up followed until it ends; a funded new account is then set up.
+    Timer {
+        interval: 4000
+        repeat: true
+        running: root.tokAddFollow !== null
+        onTriggered: {
+            var f = root.tokAddFollow
+            if (f === null)
+                return
+            root.askLater("request_outcome", [f.id], function(outcome) {
+                if (root.tokAddFollow === null || root.tokAddFollow.id !== f.id || !outcome)
+                    return
+                var state = String(outcome.state || "")
+                if (state === "pending")
+                    return
+                if (state === "running" || state === "sent") {
+                    root.tokAddLine = f.kind === "fund" ? "Sending LEZ to the new account… one block, about 60 seconds." : "Setting up " + Logic.idShort(f.account) + "… one block, about 60 seconds."
+                    root.tokAddKind = "working"
+                    return
+                }
+                root.tokAddFollow = null
+                if (state === "done" && f.kind === "fund") {
+                    root.loadBridgeNet(true)
+                    // The token it was made for, whatever was checked since.
+                    root.tokAddTo(f.account, f.definition, f.name)
+                    return
+                }
+                if (state === "done") {
+                    root.tokAddLine = "Set up. " + Logic.keyShown(f.account) + " can now receive " + f.name + "; it's on your list."
+                    root.tokAddKind = ""
+                    root.loadAddedTokens(true)
+                    root.loadBridgeNet(true)
+                    root.loadTokenSlots()
+                    return
+                }
+                root.tokAddLine = state === "rejected" ? "Not approved. Nothing was sent." : state === "expired" ? "Nobody answered the sheet in 10 minutes. Nothing was sent." : root.sentence(outcome.problem || outcome.error || "It didn't go through.")
+                root.tokAddKind = state === "rejected" || state === "expired" ? "" : "problem"
+                root.loadAddedTokens(true)
+            }, function() {}, 15000)
+        }
+    }
 
     // ── Claim a bridge deposit: names_ui calls the lez_bridge module itself (rfp-022
     //    modules/NAMES-EMBED.md, Part A). The module proposes to the names module as the app
@@ -9889,7 +10074,13 @@ Item {
                 loadAppGrants()
                 return
             }
-            if (approve && appIsToken(request))
+            if (approve && appIsOwn(request) && request.kind === "transfer")
+                say("Sending " + grouped(request.amount) + " LEZ to your new account for " + Logic.clean(String(request.for_token_name || "the token")) + ". One block, about 60 seconds; then it is set up.", "waiting")
+            else if (approve && appIsOwn(request) && request.kind === "call")
+                say(value && value.state === "sent" ? "Sent; waiting for its block (about 60 seconds)…" : "Set up: " + accountShort(request.account) + " can now receive " + Logic.clean(String(request.token_name || "the token")) + ".", value && value.state === "sent" ? "waiting" : false)
+            else if (!approve && appIsOwn(request))
+                say("Not approved. Nothing was sent.", false)
+            else if (approve && appIsToken(request))
                 say("Sending " + appSends(request) + " to " + request.destination + " for " + root.appShown(request.app) + ". "
                     + (Logic.tokenSendProves(/^Private\//.test(chosen[0] || ""), request.destination) ? "It's proven on this computer first: 7-12 minutes." : (namesNet === "0.4" ? "One block, about 60 seconds." : "One block, about 30 seconds.")), "waiting")
             else if (approve && request.kind === "transfer")
@@ -10070,6 +10261,9 @@ Item {
     function appRequestTitle(request) {
         if (request === null)
             return ""
+        // This wallet's own request (Add a token): its own words.
+        if (appIsOwn(request) && request.title)
+            return Logic.clean(String(request.title))
         if (request.kind === "connect")
             return root.appShown(request.app) + " wants to see your accounts"
         if (request.kind === "transfer")
@@ -10143,7 +10337,15 @@ Item {
     }
 
     /// What the program registry says about a call's program, in words.
+    /// Whether `request` is this wallet's own (Add a token: setting up an account to receive a token,
+    /// or funding a new account for one), not another app's.
+    function appIsOwn(request) {
+        return request !== null && request !== undefined && request.app === "names_ui" && typeof request.own === "string"
+    }
+
     function programStatus(label) {
+        if (label && label.registry === false && label.text === "the network's token program")
+            return "The network's own token program, named by its network profile"
         if (!label || !label.registry)
             return "Unknown: the Program Registry isn't installed"
         if (label.stale)
@@ -10900,12 +11102,15 @@ Item {
         spacing: 8
             Repeater {
                 model: Logic.sheetChoices(choicesBox.request, choicesBox.request !== null && choicesBox.request.app === "lez_bridge" ? root.bridgeHintAccount : "")
+                // Round 8 C5: the account on its own line (cut short, never past the border), what
+                // it is and "Shared with this app (before)" wrapped under it; the row as tall as that.
                 Rectangle {
                     id: choiceRow
                     required property var modelData
                     readonly property bool ticked: root.appChosen.indexOf(modelData.account) >= 0
+                    readonly property string mark: modelData.granted ? "Shared with this app" : modelData.shared_before ? "Shared with this app before" : ""
                     Layout.fillWidth: true
-                    implicitHeight: root.px(44)
+                    implicitHeight: Math.max(root.px(44), choiceLines.implicitHeight + root.px(16))
                     radius: 6
                     color: ticked ? root.raised : "transparent"
                     border.width: 1
@@ -10918,14 +11123,30 @@ Item {
                         Rectangle {
                             Layout.preferredWidth: 18
                             Layout.preferredHeight: 18
+                            Layout.alignment: Qt.AlignVCenter
                             radius: choicesBox.kind === "connect" ? 4 : 9
                             color: choiceRow.ticked ? root.brass : "transparent"
                             border.width: 2
                             border.color: choiceRow.ticked ? root.brass : root.dim
+                            // A ticked box says so with a mark, not only a fill.
+                            Text { anchors.centerIn: parent; visible: choiceRow.ticked && choicesBox.kind === "connect"; text: "✓"; textFormat: Text.PlainText; color: root.slate; font.family: root.sans; font.pixelSize: root.px(13); font.weight: Font.Bold }
                         }
-                        Text { textFormat: Text.PlainText; text: root.accountShown(choiceRow.modelData.account); color: root.ink; font.family: root.mono; font.pixelSize: root.px(16) }
-                        Text { textFormat: Text.PlainText; text: choiceRow.modelData.label; color: root.dim; font.family: root.sans; font.pixelSize: root.px(15); elide: Text.ElideRight; Layout.fillWidth: true }
-                        Text { textFormat: Text.PlainText; visible: !!choiceRow.modelData.granted || !!choiceRow.modelData.shared_before; text: choiceRow.modelData.granted ? "Shared with this app" : "Shared with this app before"; color: root.faint; font.family: root.sans; font.pixelSize: root.px(14) }
+                        ColumnLayout {
+                            id: choiceLines
+                            Layout.fillWidth: true
+                            Layout.alignment: Qt.AlignVCenter
+                            spacing: 1
+                            Text { Layout.fillWidth: true; textFormat: Text.PlainText; text: root.accountShown(choiceRow.modelData.account); elide: Text.ElideRight; color: root.ink; font.family: root.mono; font.pixelSize: root.px(16) }
+                            Text {
+                                Layout.fillWidth: true
+                                textFormat: Text.PlainText
+                                text: String(choiceRow.modelData.label || "") + (choiceRow.mark !== "" ? " · " + choiceRow.mark : "")
+                                wrapMode: Text.Wrap
+                                color: root.dim
+                                font.family: root.sans
+                                font.pixelSize: root.px(14)
+                            }
+                        }
                     }
                     MouseArea {
                         anchors.fill: parent
@@ -11041,7 +11262,7 @@ Item {
         }
         Hint {
             font.pixelSize: root.px(15)
-            text: sheetBody.request === null ? "" : "Asked by the app " + root.appWho(sheetBody.request.app) + ", as Basecamp names it. "
+            text: sheetBody.request === null ? "" : (root.appIsOwn(sheetBody.request) ? "Asked here, in Names Wallet (Add a token). " : "Asked by the app " + root.appWho(sheetBody.request.app) + ", as Basecamp names it. ")
                 + root.appExpiresIn(sheetBody.request) + (root.appRequests.length > 1 ? " " + (root.appRequests.length - 1) + " more waiting." : "")
         }
         // Who publishes the app, checked against its LNS name by the Program Registry.
@@ -11134,8 +11355,9 @@ Item {
             Fact {
                 label: "To"
                 code: sheetBody.kind === "transfer" && sheetBody.request.destination_kind === "account"
-                value: sheetBody.kind !== "transfer" ? "" : sheetBody.request.destination_kind === "name" ? sheetBody.request.destination + " (a name)" : (Logic.namedAccount(sheetBody.request.destination, root.shownAccountNames) || sheetBody.request.destination)
-                full: sheetBody.kind === "transfer" ? sheetBody.request.destination : ""
+                value: sheetBody.kind !== "transfer" ? "" : root.appIsOwn(sheetBody.request) && sheetBody.request.for_account ? "Your new account " + root.accountShort(String(sheetBody.request.for_account)) + " (for " + Logic.clean(String(sheetBody.request.for_token_name || "the token")) + ")"
+                    : sheetBody.request.destination_kind === "name" ? sheetBody.request.destination + " (a name)" : (Logic.namedAccount(sheetBody.request.destination, root.shownAccountNames) || sheetBody.request.destination)
+                full: sheetBody.kind !== "transfer" ? "" : root.appIsOwn(sheetBody.request) && sheetBody.request.for_account ? String(sheetBody.request.for_account) : sheetBody.request.destination
             }
             Fact {
                 label: "Network fee"
@@ -11227,7 +11449,8 @@ Item {
             }
             StatusLine {
                 readonly property string tokenWhy: sheetBody.kind === "call" ? Logic.tokenTrialProblem(sheetBody.request, root.appChosen) : ""
-                visible: tokenWhy !== "" && Logic.tokenTrialFor(sheetBody.request, root.appChosen) !== null && Logic.tokenTrialFor(sheetBody.request, root.appChosen).state !== "trying"
+                // Round 8 C10: not while the proving tool downloads (it read as if the download failed).
+                visible: tokenWhy !== "" && root.installJob === null && Logic.tokenTrialFor(sheetBody.request, root.appChosen) !== null && Logic.tokenTrialFor(sheetBody.request, root.appChosen).state !== "trying"
                 kind: "problem"
                 text: tokenWhy
             }
@@ -12937,16 +13160,19 @@ Item {
 
         // ── Collectibles page
         Flickable {
+            id: nftFlick
             visible: root.section === "collectibles" && !root.needsWelcome && root.nftItem === null
             Layout.fillWidth: true
             Layout.fillHeight: true
+            contentWidth: width
             contentHeight: nftPage.implicitHeight + 72
             clip: true
             ColumnLayout {
                 id: nftPage
-                x: 32
-                y: 32
-                width: Math.min(parent.width - 64, 680)
+                readonly property int sidePad: nftFlick.width < 520 ? 16 : 32
+                x: sidePad
+                y: nftFlick.width < 520 ? 20 : 32
+                width: Math.max(0, Math.min(nftFlick.width - sidePad * 2, 680))
                 spacing: 10
                 PageHeader { title: "Collectibles"; net: root.namesNet; onBack: root.openWallet("home") }
                 StatusLine { visible: root.namesNet !== "0.4"; kind: ""; text: "Collectibles work on LEZ 0.4. Switch to it in Settings → Network to see them." }
@@ -13384,13 +13610,15 @@ Item {
             visible: root.section === "collectibles" && !root.needsWelcome && root.nftItem !== null
             Layout.fillWidth: true
             Layout.fillHeight: true
+            contentWidth: width
             contentHeight: nftItemPage.implicitHeight + 72
             clip: true
             ColumnLayout {
                 id: nftItemPage
-                x: 32
-                y: 32
-                width: Math.min(parent.width - 64, 680)
+                readonly property int sidePad: nftItemFlick.width < 520 ? 16 : 32
+                x: sidePad
+                y: nftItemFlick.width < 520 ? 20 : 32
+                width: Math.max(0, Math.min(nftItemFlick.width - sidePad * 2, 680))
                 spacing: 10
                 readonly property var row: root.nftItemRow
                 readonly property bool deed: root.nftItemIsDeed
@@ -13596,16 +13824,19 @@ Item {
 
         // ── Vesting page: schedules made in Vest that pay you (Claimable now, Unvested, Finished)
         Flickable {
+            id: vestFlick
             visible: root.section === "vesting" && !root.needsWelcome
             Layout.fillWidth: true
             Layout.fillHeight: true
+            contentWidth: width
             contentHeight: vestPage.implicitHeight + 72
             clip: true
             ColumnLayout {
                 id: vestPage
-                x: 32
-                y: 32
-                width: Math.min(parent.width - 64, root.pageWidth)
+                readonly property int sidePad: vestFlick.width < 520 ? 16 : 32
+                x: sidePad
+                y: vestFlick.width < 520 ? 20 : 32
+                width: Math.max(0, Math.min(vestFlick.width - sidePad * 2, root.pageWidth))
                 spacing: 10
                 PageHeader { title: "Vesting"; net: root.namesNet; onBack: root.openWallet("home") }
                 Hint { text: "Schedules made in Vest that pay your accounts. They show here by themselves; claiming happens in Vest." }
@@ -13689,16 +13920,21 @@ Item {
 
         // Activity: everything the Wallet sent or saw arrive.
         Flickable {
+            id: activityFlick
             visible: root.section === "activity" && !root.needsWelcome
             Layout.fillWidth: true
             Layout.fillHeight: true
+            // Round 8 C4: as wide as the pane, never wider (the column bound to the content item's
+            // width stayed 680 px, so below ~1000 px amounts and chips were cut off).
+            contentWidth: width
             contentHeight: activityPage.implicitHeight + 72
             clip: true
             ColumnLayout {
                 id: activityPage
-                x: 32
-                y: 32
-                width: Math.min(parent.width - 64, 680)
+                readonly property int sidePad: activityFlick.width < 520 ? 16 : 32
+                x: sidePad
+                y: activityFlick.width < 520 ? 20 : 32
+                width: Math.max(0, Math.min(activityFlick.width - sidePad * 2, 680))
                 spacing: 8
                 RowLayout {
                     Layout.fillWidth: true
@@ -13707,7 +13943,8 @@ Item {
                     Link { text: "Refresh"; color: root.faint; font.pixelSize: root.px(15); onPressed: { root.loadActivity(); root.loadCliBalance(); root.loadChain() } }
                 }
                 Hint { font.pixelSize: root.px(14); text: "What this app sent on the Logos Blockchain and LEZ, followed until it settles, and money seen arriving. Kept on this computer: neither chain is asked for history." }
-                Row {
+                Flow {
+                    Layout.fillWidth: true
                     spacing: 8
                     Repeater {
                         model: [{ key: "", label: "All" }, { key: "logos", label: "Logos Blockchain" }, { key: "lez", label: "LEZ" }, { key: "bridge", label: "Bridges" }].concat(root.activityHasEarlier ? [{ key: "earlier", label: "Earlier network (our test network)" }] : [])
@@ -14859,6 +15096,136 @@ Item {
                                     visible: st !== null && st.line !== "" && !netAccount.modelData.watched
                                     kind: st !== null ? st.kind : ""
                                     text: st !== null ? st.line : ""
+                                }
+                            }
+                        }
+                        // ── Tokens you added, and Add a token (Names 0.21.2) ──
+                        ColumnLayout {
+                            visible: root.walletTab === "assets" && root.tokAddHere
+                            Layout.fillWidth: true
+                            Layout.topMargin: 6
+                            spacing: 10
+                            Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: root.line }
+                            Part { visible: root.addedTokenView.length > 0; Layout.topMargin: 0; text: "Tokens you added" }
+                            Repeater {
+                                model: root.addedTokenView
+                                ColumnLayout {
+                                    id: addedRow
+                                    required property var modelData
+                                    Layout.fillWidth: true
+                                    spacing: 2
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 12
+                                        Text { Layout.fillWidth: true; text: addedRow.modelData.name; textFormat: Text.PlainText; elide: Text.ElideRight; color: root.ink; font.family: root.sans; font.pixelSize: root.px(16); font.weight: Font.DemiBold }
+                                        Text { text: root.walletHidden ? "••••••" : root.grouped(addedRow.modelData.amount); textFormat: Text.PlainText; color: root.ink; font.family: root.sans; font.pixelSize: root.px(18); font.weight: Font.DemiBold }
+                                    }
+                                    Text { Layout.fillWidth: true; text: addedRow.modelData.receive; textFormat: Text.PlainText; wrapMode: Text.Wrap; color: root.dim; font.family: root.sans; font.pixelSize: root.px(13) }
+                                    Flow {
+                                        Layout.fillWidth: true
+                                        spacing: 14
+                                        Link { visible: addedRow.modelData.state === "ready"; text: "Copy receive address"; font.pixelSize: root.px(14); onPressed: root.copy(addedRow.modelData.account, "Receive address for " + addedRow.modelData.name) }
+                                        Link { text: "Copy token address"; color: root.dim; font.pixelSize: root.px(14); onPressed: root.copy(addedRow.modelData.definition, "Token address") }
+                                        Link { text: "Remove from list"; color: root.dim; font.pixelSize: root.px(14); onPressed: { root.say("Taking it off your list…", "working"); root.forgetAddedToken(addedRow.modelData.definition) } }
+                                    }
+                                }
+                            }
+                            Link { visible: !root.tokAddOpen; text: "Add a token"; font.pixelSize: root.px(16); onPressed: { root.tokAddOpen = true; root.tokAddReset() } }
+                            ColumnLayout {
+                                visible: root.tokAddOpen
+                                Layout.fillWidth: true
+                                spacing: 10
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Part { Layout.topMargin: 0; Layout.fillWidth: true; text: "Add a token" }
+                                    Link { text: "Close"; color: root.dim; font.pixelSize: root.px(14); onPressed: { root.tokAddOpen = false; root.tokAddReset() } }
+                                }
+                                Hint { font.pixelSize: root.px(15); text: "To receive a token on this network, one of your accounts is set up for it once. Paste the token's address to start." }
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 10
+                                    Field { id: tokAddField; Layout.fillWidth: true; size: 15; code: true; hint: "Add a token: paste its token address"; onAccepted: root.tokAddCheck(tokAddField.text) }
+                                    Action { label: root.tokAddChecking ? "Checking…" : "Check"; enabledNow: !root.tokAddChecking; onPressed: root.tokAddCheck(tokAddField.text) }
+                                }
+                                StatusLine { visible: root.tokAddChecking; kind: "working"; text: "Checking the address on the network…" }
+                                StatusLine { visible: root.tokAddProblem !== ""; kind: "problem"; text: root.tokAddProblem }
+                                ColumnLayout {
+                                    visible: root.tokAddInfo !== null
+                                    Layout.fillWidth: true
+                                    spacing: 8
+                                    Text { Layout.fillWidth: true; text: Logic.addTokenSummary(root.tokAddInfo); textFormat: Text.PlainText; wrapMode: Text.Wrap; color: root.ink; font.family: root.sans; font.pixelSize: root.px(17); font.weight: Font.DemiBold }
+                                    // The technical detail, in Logos' own words.
+                                    Text { Layout.fillWidth: true; text: root.tokAddInfo !== null ? "definition account " + root.tokAddInfo.definition : ""; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere; color: root.faint; font.family: root.mono; font.pixelSize: root.px(12) }
+                                    Hint {
+                                        visible: root.tokAddSlots !== null && !!root.tokAddSlots.fee
+                                        font.pixelSize: root.px(14)
+                                        text: root.tokAddSlots !== null && root.tokAddSlots.fee ? "Set-up fee: about " + root.grouped(String(root.tokAddSlots.fee.about)) + " LEZ (at most " + root.grouped(String(root.tokAddSlots.fee.at_most)) + "), paid by the account set up." : ""
+                                    }
+                                    Hint { color: root.ink; font.pixelSize: root.px(15); text: "Choose the account that will receive it:" }
+                                    StatusLine { visible: root.tokAddRowsNow.length === 0 && root.tokAddProblem === ""; kind: "working"; text: "Reading what your accounts hold…" }
+                                    Repeater {
+                                        model: root.tokAddRowsNow
+                                        ColumnLayout {
+                                            id: slotRow
+                                            required property var modelData
+                                            Layout.fillWidth: true
+                                            spacing: 4
+                                            Text { Layout.fillWidth: true; text: slotRow.modelData.title + " · " + root.grouped(slotRow.modelData.lez) + " LEZ"; textFormat: Text.PlainText; elide: Text.ElideRight; color: root.ink; font.family: root.sans; font.pixelSize: root.px(15); font.weight: Font.DemiBold }
+                                            Text { Layout.fillWidth: true; text: slotRow.modelData.line; textFormat: Text.PlainText; wrapMode: Text.Wrap; color: root.dim; font.family: root.sans; font.pixelSize: root.px(14) }
+                                            Action {
+                                                visible: slotRow.modelData.can !== ""
+                                                strong: slotRow.modelData.can === "set_up"
+                                                label: root.tokAddBusy === slotRow.modelData.account ? "Checking…" : slotRow.modelData.can === "add" ? "Add to my list" : "Set up to receive " + Logic.addTokenName(root.tokAddInfo)
+                                                enabledNow: root.tokAddBusy === "" && root.tokAddFollow === null
+                                                onPressed: root.tokAddTo(slotRow.modelData.account)
+                                            }
+                                        }
+                                    }
+                                    // None can take it: a new account, funded from one the person picks.
+                                    ColumnLayout {
+                                        visible: Logic.addTokenNeedsNew(root.tokAddRowsNow)
+                                        Layout.fillWidth: true
+                                        spacing: 8
+                                        Hint {
+                                            color: root.ink
+                                            font.pixelSize: root.px(15)
+                                            text: "None of your accounts can take " + Logic.addTokenName(root.tokAddInfo) + ". Make a new account for it"
+                                                + (root.tokAddSlots !== null && root.tokAddSlots.fund ? ": it is sent " + root.grouped(String(root.tokAddSlots.fund)) + " LEZ for its set-up fee from the account you pick." : ".")
+                                        }
+                                        StatusLine { visible: root.tokAddSlots !== null && !root.tokAddSlots.fund; kind: "working"; text: "Reading the network's fees…" }
+                                        Hint { visible: root.tokAddSlots !== null && !!root.tokAddSlots.fund && root.tokAddFundersNow.length === 0; font.pixelSize: root.px(14); text: "None of your public accounts holds enough LEZ to send that. Get some LEZ first." }
+                                        Repeater {
+                                            model: root.tokAddFundersNow
+                                            Rectangle {
+                                                id: funderRow
+                                                required property var modelData
+                                                readonly property bool picked: root.tokAddFrom === modelData.account
+                                                Layout.fillWidth: true
+                                                implicitHeight: funderText.implicitHeight + root.px(16)
+                                                radius: 6
+                                                color: picked ? root.raised : "transparent"
+                                                border.width: 1
+                                                border.color: picked ? root.brass : root.line
+                                                RowLayout {
+                                                    anchors.fill: parent
+                                                    anchors.leftMargin: 12
+                                                    anchors.rightMargin: 12
+                                                    spacing: 10
+                                                    Rectangle { Layout.preferredWidth: 16; Layout.preferredHeight: 16; radius: 8; color: funderRow.picked ? root.brass : "transparent"; border.width: 2; border.color: funderRow.picked ? root.brass : root.dim }
+                                                    Text { id: funderText; Layout.fillWidth: true; text: "From " + funderRow.modelData.title + " · " + root.grouped(funderRow.modelData.lez) + " LEZ"; textFormat: Text.PlainText; wrapMode: Text.Wrap; color: root.ink; font.family: root.sans; font.pixelSize: root.px(15) }
+                                                }
+                                                MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.tokAddFrom = funderRow.modelData.account }
+                                            }
+                                        }
+                                        Action {
+                                            label: root.tokAddBusy === "new" ? "Making the account…" : "Make a new account for " + Logic.addTokenName(root.tokAddInfo)
+                                            strong: true
+                                            enabledNow: root.tokAddFrom !== "" && root.tokAddBusy === "" && root.tokAddFollow === null
+                                            onPressed: root.tokAddNewAccount()
+                                        }
+                                        WhyLine { visible: root.tokAddFrom === "" && root.tokAddFundersNow.length > 0; text: "Pick the account that sends the LEZ." }
+                                    }
+                                    StatusLine { visible: root.tokAddLine !== ""; kind: root.tokAddKind; text: root.tokAddLine }
                                 }
                             }
                         }

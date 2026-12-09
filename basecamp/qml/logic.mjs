@@ -411,7 +411,10 @@ export function requestTickKey(request) {
         return ""
     var publisher = request.publisher && typeof request.publisher === "object" ? String(request.publisher.status || "") : ""
     var warnings = requestWarnings(request, false)
-    return [request.id, publisher, request.checking === true ? "checking" : "", warnings.length, warnings.join("\u241E")].join("|")
+    // The accounts offered too (round 8 C2): one the wallet lists a moment later (a non-main public
+    // account) changes the key, so an untouched sheet is ticked again and ticks it if it should be.
+    var offered = (Array.isArray(request.choices) ? request.choices : []).map(function(c) { return c && c.account ? String(c.account) + (c.shared_before ? "*" : "") : "" }).join(",")
+    return [request.id, publisher, request.checking === true ? "checking" : "", warnings.length, warnings.join("\u241E"), offered].join("|")
 }
 
 // What the sheet does with the ticks when a read of the requests comes back. `last`: what they
@@ -907,7 +910,14 @@ export function activityLine(entry, now, account, labelOf, asItWas, finalityHour
     case "bridge": title = "Bridge to LEZ"; sub = "from " + whoShown(e.from) + " into " + whoShown(e.to); break
     case "pay": title = "Paid " + (e.name || "a name"); sub = "on LEZ"; break
     case "app_call": title = (e.state === "failed" ? "Couldn't send for " : "Sent for ") + (e.app ? (typeof labelOf === "function" ? labelOf(e.app) : clean(e.app)) : "an app")
-        sub = e.state === "failed" ? bridgeText(callProblemShown(e.problem).plain, 240) : "on LEZ, signed by " + whoShown(e.from) + (e.tx ? " · " + idShort(clean(e.tx)) : ""); sign = ""; break
+        // The wallet's own set-up of an account to receive a token (Names 0.21.2, Add a token).
+        if (e.app === "names_ui" && e.token_setup)
+            title = (e.state === "failed" ? "Couldn't set up to receive " : "Set up to receive ") + clean(e.token_name || ("token " + idShort(e.token_setup)))
+        sub = e.state === "failed" ? bridgeText(callProblemShown(e.problem).plain, 240) : "on LEZ, signed by " + whoShown(e.from) + (e.tx ? " · " + idShort(clean(e.tx)) : "")
+        // What its trial run moved for the signer, in each token's own units (round 8 C9).
+        if (e.state !== "failed" && activityTokenMoves(e.tokens) !== "")
+            sub = activityTokenMoves(e.tokens) + " · " + sub
+        sign = ""; break
     case "app_private_call": title = (e.state === "failed" ? "Couldn't send privately for " : "Private call for ") + (e.app ? (typeof labelOf === "function" ? labelOf(e.app) : clean(e.app)) : "an app")
         sub = e.state === "failed"
             ? bridgeText(callProblemShown(e.problem).plain, 240)
@@ -1838,6 +1848,112 @@ export function canonicalAssets(list) {
         var digits = String(t.amount === null || t.amount === undefined ? "0" : t.amount)
         return { symbol: name !== "" ? name : "Token " + keyShown(definition), name: "Token " + keyShown(definition), amount: grouped(digits),
                  definition: definition, canonical: true }
+    })
+}
+
+/// The tokens an app call moved for the account that signed it, as its History line says them:
+/// "+499,278 VESTTEST" ("about" when the call read the network clock), "" for none (round 8 C9).
+export function activityTokenMoves(moves) {
+    return (Array.isArray(moves) ? moves : []).filter(function(m) { return m && /^[+-][0-9]+$/.test(String(m.change || "")) }).map(function(m) {
+        var change = String(m.change)
+        return (m.about === true ? "about " : "") + change.charAt(0) + grouped(change.substr(1)) + " " + clean(m.token || "token")
+    }).join(", ")
+}
+
+// ── Add a token (Names 0.21.2): a token of the network's token program, by its address ──
+
+/// A token as "Add a token" names it: its own name, else "token <short address>".
+export function addTokenName(info) {
+    var name = info && typeof info.name === "string" ? clean(info.name).trim() : ""
+    // At most 24 characters: it goes into button labels ("Set up to receive …") at 390 px.
+    if (name.length > 24)
+        name = name.substr(0, 23) + "…"
+    return name !== "" ? name : "token " + idShort(info && info.definition ? String(info.definition) : "")
+}
+
+/// What "Add a token" says the token is, once checked: "VESTTEST · supply 1,000,000 · address A8gixP…bVzm".
+export function addTokenSummary(info) {
+    if (!info || !info.definition)
+        return ""
+    var supply = /^[0-9]+$/.test(String(info.supply || "")) ? " · supply " + grouped(String(info.supply)) : ""
+    return addTokenName(info) + supply + " · address " + idShort(String(info.definition)) + (info.authority ? " · more can be made" : " · fixed supply")
+}
+
+/// The person's public accounts on the "Add a token" screen, from `token_slots`' read: each with its
+/// nickname, what it holds for this token, and what can be done there (`can`): "add" (already
+/// holds it: just add it to the list, no send), "set_up" (free, with LEZ for the fee: one approval)
+/// or "" (with `line` saying why, in one sentence).
+export function addTokenRows(slots, cliAccounts, info) {
+    var read = slots && slots.read && Array.isArray(slots.read.accounts) ? slots.read.accounts : []
+    var name = addTokenName(info || (slots && slots.read ? slots.read.token : null))
+    var labels = {}
+    ;(Array.isArray(cliAccounts) ? cliAccounts : []).forEach(function(a) { if (a && a.account && a.label) labels[String(a.account)] = clean(String(a.label)) })
+    return read.map(function(r) {
+        var account = String(r.account || "")
+        var label = labels[account] || ""
+        var title = (label !== "" ? label + " · " : "") + "Public " + idShort(account)
+        var lez = /^[0-9]+$/.test(String(r.native || "")) ? String(r.native) : "0"
+        var row = { account: account, title: title, slot: String(r.slot || ""), can: "", line: "", lez: lez }
+        switch (row.slot) {
+        case "holds_this":
+            row.can = "add"
+            row.line = "Already holds " + name + (r.amount ? ": " + grouped(String(r.amount)) : "") + ". Adding it sends nothing."
+            break
+        case "free":
+            if (lez === "0") {
+                row.line = "No LEZ here to pay the set-up fee."
+            } else {
+                row.can = "set_up"
+                row.line = "Free: it can be set up to receive " + name + " (one approval, a small network fee)."
+            }
+            break
+        case "holds_other":
+            row.line = "Holds " + (r.other_name ? clean(String(r.other_name)) : "token " + idShort(String(r.other || ""))) + ": an account can hold only one token of the network's token program."
+            break
+        case "definition":
+            row.line = "This is a token's own address, so it can't hold tokens."
+            break
+        case "unseen":
+            row.line = "Not on the network yet: no LEZ to pay the set-up fee."
+            break
+        default:
+            row.line = "Holds token data this version can't read."
+        }
+        return row
+    })
+}
+
+/// Whether none of the rows can take the token (each holds another, or has no LEZ): "Make a new
+/// account for <TOKEN>" is offered then.
+export function addTokenNeedsNew(rows) {
+    return Array.isArray(rows) && rows.length > 0 && !rows.some(function(r) { return r.can === "add" || r.can === "set_up" })
+}
+
+/// The public accounts a new account for a token can be funded from: those holding at least
+/// `fund` LEZ (decimal text) plus a little for the send's own fee, most LEZ first.
+export function addTokenFunders(rows, fund) {
+    var need = /^[0-9]+$/.test(String(fund || "")) ? String(fund) : ""
+    if (need === "")
+        return []
+    return (Array.isArray(rows) ? rows : []).filter(function(r) { return r && atLeast(String(r.lez || "0"), need) && String(r.lez) !== need })
+        .slice().sort(function(a, b) {
+            var x = String(a.lez), y = String(b.lez)
+            return x === y ? 0 : atLeast(x, y) ? -1 : 1
+        })
+}
+
+/// The added tokens on the LEZ 0.4 Assets card (`tokens_added`), each with the account that
+/// receives it, its balance there from the card's read (0 until it holds some), and whether its
+/// set-up is still on its way: [{definition, name, account, state, amount, receive}].
+export function addedTokenRows(added, blocks) {
+    var rows = Array.isArray(blocks) ? blocks : []
+    return (Array.isArray(added) ? added : []).filter(function(t) { return t && t.definition && t.account }).map(function(t) {
+        var block = rows.filter(function(b) { return b && b.account === t.account })[0]
+        var held = block && Array.isArray(block.canonical) ? block.canonical.filter(function(c) { return c && c.definition === t.definition })[0] : null
+        var name = typeof t.name === "string" && clean(t.name).trim() !== "" ? clean(t.name).trim() : "token " + idShort(String(t.definition))
+        return { definition: String(t.definition), name: name, account: String(t.account), state: t.state === "setting_up" ? "setting_up" : "ready",
+                 amount: held ? String(held.amount) : "0", shown: !!held,
+                 receive: t.state === "setting_up" ? "Being set up to receive it: waiting for your approval or its block." : "Receives " + name + " at " + keyShown(String(t.account)) + "." }
     })
 }
 

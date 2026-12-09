@@ -1130,6 +1130,53 @@ pub trait NamesModule: Send + 'static {
     /// `watched_tokens` does. Kept on this device, per token program.
     fn watch_token(&mut self, definition: String, watch: bool) -> String;
 
+    // ── Add a token (Names 0.21.2): a token of the network's token program, by its address ──
+    //
+    // On LEZ 0.4.1 the network's token program (the profile's `programs.token`) keeps ONE token
+    // state per account, and a transfer credits only an account already set up for that token
+    // (its "holding", set up once by the account itself, never undone). These read the chain
+    // directly (the profile's sequencer, home zone only) and send only through the approval
+    // sheet, as the Names app's own requests (`pending_requests`, app `names_ui`, `own`).
+    // Names app only.
+
+    /// What the token at `definition` (its address: the token's definition account, base58) is:
+    /// `{definition, program, name, supply, authority}`, read now from the chain (a few seconds).
+    /// Refused in plain words when it isn't a token of the network's token program (which
+    /// program's data is there, if any), or off the profile's chain.
+    fn token_info(&mut self, definition: String) -> String;
+
+    /// Each of `accounts` (a JSON list of `Public/<id>`; empty: the wallet's public accounts as last
+    /// read) and its slot for the token `definition`: `{read: {token, accounts: [{account, slot,
+    /// amount, other, other_name, native}]}, updating, error, fee, fund}`. `slot` is `holds_this`
+    /// (already holds it: just added, no send), `free` (can be set up: one approval), `holds_other`
+    /// (holds another token of the program: can't), `definition` (is a token's own address),
+    /// `unseen` (never on chain: no LEZ for the fee) or `unreadable`. Read in the background:
+    /// `read` is null until the first read ends. `fee` is the set-up's fee `{about, at_most}` from
+    /// the chain's fees (null until read), `fund` what `token_new_account` would send (decimal).
+    fn token_slots(&mut self, definition: String, accounts: String) -> String;
+
+    /// Adds the token `definition` to the wallet's list for `account` (`Public/<id>`, one of the
+    /// wallet's): if the account already holds it, at once (`{state: "added"}`); if its slot is
+    /// free and it has LEZ for the fee, as a set-up request for the approval sheet (`{state:
+    /// "pending", request}`), the token joining the list once it is done. Refused, in one sentence,
+    /// for an account that holds another token or can't pay the fee. Kept per wallet and network.
+    fn add_token(&mut self, definition: String, account: String) -> String;
+
+    /// For a wallet whose accounts all hold other tokens: makes a new public account (named after
+    /// the token) and asks, on the approval sheet, to send it `fund` LEZ from `from` (`Public/<id>`,
+    /// one of the wallet's), enough for the set-up fee. `{account, amount, request}`; once that send
+    /// is done, `add_token(definition, account)` sets it up. Refused while a wallet job runs.
+    fn token_new_account(&mut self, definition: String, from: String) -> String;
+
+    /// The tokens added to this wallet on this network: `[{definition, name, account, state,
+    /// request}]`, `state` `ready` (set up: the account receives it), or `setting_up` (its set-up
+    /// waits for approval or its block). A set-up rejected, expired or failed leaves the list.
+    fn tokens_added(&mut self) -> String;
+
+    /// Takes the token `definition` off the wallet's list (nothing on chain changes: the account
+    /// stays set up for it). Gives the list as `tokens_added` does.
+    fn forget_token(&mut self, definition: String) -> String;
+
     /// Sends `amount` (base units, decimal text up to 2^128 - 1) of the token
     /// `definition` (its definition's account ID) to `to`: a name, a public
     /// account written `Public/<id>`, or one of the wallet's own
@@ -1431,7 +1478,8 @@ pub trait NamesModule: Send + 'static {
     /// (for access, one or more separated by commas). Access is given at
     /// once; a transfer starts as a names CLI job (`job` in the value); a
     /// call is tried, signed and sent by the names CLI (`names module send`)
-    /// and the answer waits for its block (usually one to three minutes). If the wallet
+    /// and the answer comes about 5 s after the call is submitted (`wallet::APP_CALL_WAIT`, 0.21.2):
+    /// one not yet in its block is `sent`, with its hash, and followed on the chain. If the wallet
     /// is busy the request stays pending and the error says so. Names app only.
     /// Basecamp gives a call 20 s, so a call's answer may not reach the Names app: it then
     /// reads `request_outcome`.
@@ -2251,7 +2299,7 @@ const WALLET_SDK_VERSION: &str = "1.1";
 /// `get_config` reports it so the Names app can refuse a module from another
 /// release (the app's own metadata asks for at least this at install, but an
 /// older module can still be the one loaded).
-const MODULE_VERSION: &str = "0.21.1";
+const MODULE_VERSION: &str = "0.21.2";
 
 /// How far this computer's clock may run ahead of the chain's before a registration's commitment
 /// is dropped as expired by it (`Commitment::expired_by_local_clock`).
@@ -2284,7 +2332,9 @@ const LOCAL_CLOCK_SLACK_MS: u64 = 24 * 60 * 60 * 1000;
 /// and one-time proving tool download (`check: "needs_prover"`).
 /// `sent_state`: `propose_call` keeps a submitted transaction whose block confirmation took longer
 /// than the CLI wait in open state `"sent"` with its `tx` hash, polling the chain until `"done"` or `"failed"`.
-const MODULE_FEATURES: [&str; 25] = ["reveal_name", "request_access_with", "file_sha256", "grant_add_account", "app_note", "app_settings", "bundled_tool", "registry_v8", "test_lez_faucet", "bridge_token_send", "burn_opening", "account_import", "network_custom", "call_reads_clock", "call_reaches_tokens", "address_repair", "app_name_reads", "show_name", "store_file", "store_folder", "point_name", "names_messages", "pending_dismiss", "private_call_signer", "sent_state"];
+/// `add_token` (0.21.2): the Names app's "Add a token" (`token_info`, `token_slots`, `add_token`,
+/// `token_new_account`, `tokens_added`, `forget_token`); Names app only.
+const MODULE_FEATURES: [&str; 26] = ["reveal_name", "request_access_with", "file_sha256", "grant_add_account", "app_note", "app_settings", "bundled_tool", "registry_v8", "test_lez_faucet", "bridge_token_send", "burn_opening", "account_import", "network_custom", "call_reads_clock", "call_reaches_tokens", "address_repair", "app_name_reads", "show_name", "store_file", "store_folder", "point_name", "names_messages", "pending_dismiss", "private_call_signer", "sent_state", "add_token"];
 
 /// What a call that says it is a burn answers when it isn't one to a bridge a burn may go to.
 const NOT_A_BURN_BRIDGE: &str = "the wallet signs a burn only to a bridge whose vault releases by proof (bridge v4 or v5), and this call isn't one to its token program";
@@ -3472,7 +3522,9 @@ impl Names {
                 }
             }
         }
-        let reset = before.filter(|before| height < *before);
+        // Well below it (`bridge_net::height_dropped`): a few blocks lower is a lagging node behind
+        // the RPC, not a reset (Names 0.21.2, round 8 C3).
+        let reset = before.filter(|before| bridge_net::height_dropped(*before, height));
         let in_use = self.net == Net::Lez04 && (self.expected_chain().as_deref() == Some(wanted.as_str()) || self.zones.home().channel.as_deref() == Some(wanted.as_str()));
         // No bridge listed is the built-in list, as an empty `bridge_programs` setting is.
         let builtin_bridges = || bridge_net::DEFAULT_BRIDGE_PROGRAMS.iter().map(|id| id.to_string()).collect::<Vec<_>>();
@@ -9059,6 +9111,168 @@ impl NamesModule for Names {
         })())
     }
 
+    fn token_info(&mut self, definition: String) -> String {
+        if let Err(refused) = only_the_names_app() {
+            return reply(Err(refused));
+        }
+        reply((|| {
+            let (url, program) = self.added_token_chain()?;
+            let definition = token_address(&definition)?;
+            let deadline = registry::Deadline::after(TOKEN_READ_WAIT);
+            let found = bridge_net::get_account(&url, &definition, deadline).map_err(|why| format!("Couldn't read that address from the network just now ({}). Try again.", why.trim_end_matches('.')))?;
+            let mut info = bridge_net::canonical_token(&found, &program, &definition, &self.bridged_token_programs())?;
+            info["short"] = json!(provider::short(&registry::account_text(&definition)));
+            Ok(info)
+        })())
+    }
+
+    fn token_slots(&mut self, definition: String, accounts: String) -> String {
+        if let Err(refused) = only_the_names_app() {
+            return reply(Err(refused));
+        }
+        reply((|| {
+            let (url, program) = self.added_token_chain()?;
+            let definition = token_address(&definition)?;
+            let (mut asked, _) = bridge_net::accounts_asked(&accounts)?;
+            if asked.is_empty() {
+                asked = self.publics_read_lately();
+            }
+            asked.truncate(bridge_net::MAX_ACCOUNTS);
+            let bridged = self.bridged_token_programs();
+            let key = format!(
+                "{TOKEN_SLOTS_KEY}{url}:{}:{}",
+                registry::account_text(&definition),
+                asked.iter().map(registry::account_text).collect::<Vec<_>>().join(",")
+            );
+            let read = self.read_in_background(key, std::time::Duration::from_secs(10), move || read_token_slots(&url, &program, &definition, &asked, &bridged));
+            let fee = self.setup_fee_now();
+            let fund = fee.as_ref().and_then(|fee| fee["at_most"].as_str()).and_then(|text| text.parse::<u128>().ok()).map(|at_most| fund_for_setup(at_most).to_string());
+            Ok(json!({ "read": read["value"], "updating": read["updating"], "error": read["error"], "fee": fee, "fund": fund }))
+        })())
+    }
+
+    fn add_token(&mut self, definition: String, account: String) -> String {
+        if let Err(refused) = only_the_names_app() {
+            return reply(Err(refused));
+        }
+        reply((|| {
+            let (url, program) = self.added_token_chain()?;
+            let definition = token_address(&definition)?;
+            let (private, id) = provider::account_ref(&account)?;
+            if private {
+                return Err("Only a public account can receive tokens on this network.".to_owned());
+            }
+            let written = provider::account_written(false, &id);
+            if !self.publics_read_lately().contains(&id) && !self.held()?.public.contains(&id) {
+                return Err(format!("{written} isn't an account of this wallet."));
+            }
+            let def_text = registry::account_text(&definition);
+            // Already waiting for the person (or its block): that request, not a second one.
+            if let Some(entry) = self.tokens_added_now().into_iter().find(|entry| entry["definition"] == def_text.as_str() && entry["account"] == written.as_str() && entry["state"] == "setting_up") {
+                return Ok(json!({ "state": "pending", "request": entry["request"], "account": written, "name": entry["name"] }));
+            }
+            let deadline = registry::Deadline::after(TOKEN_READ_WAIT);
+            let read = |id: &AccountId| bridge_net::get_account(&url, id, deadline).map_err(|why| format!("Couldn't read the network just now ({}). Try again.", why.trim_end_matches('.')));
+            let info = bridge_net::canonical_token(&read(&definition)?, &program, &definition, &self.bridged_token_programs())?;
+            let name = info["name"].as_str().unwrap_or_default().to_owned();
+            let shown = if name.is_empty() { format!("token {}", provider::short(&def_text)) } else { name.clone() };
+            let found = read(&id)?;
+            let at = provider::short(&registry::account_text(&id));
+            match bridge_net::slot_of(&found, &program) {
+                bridge_net::Slot::Holds(held, _) if held == definition => {
+                    save_token_added(&self.tokens_added_key(), json!({ "definition": def_text, "name": info["name"], "account": written, "request": null }))?;
+                    self.refresh_reads(TOKEN_SLOTS_KEY);
+                    Ok(json!({ "state": "added", "account": written, "name": info["name"] }))
+                }
+                bridge_net::Slot::Holds(other, _) => Err(format!(
+                    "{at} already holds another token ({}). An account can hold only one token of the network's token program; choose another account or make a new one.",
+                    provider::short(&registry::account_text(&other))
+                )),
+                bridge_net::Slot::Definition => Err(format!("{at} is a token's own address, so it can't receive tokens.")),
+                bridge_net::Slot::Unreadable => Err(format!("The network's token program keeps data on {at} that this version can't read; choose another account.")),
+                bridge_net::Slot::Unseen => Err(format!("{at} has no LEZ yet to pay the set-up fee. Send it some LEZ first, or make a new account for {shown}.")),
+                bridge_net::Slot::Free if bridge_net::native_of(&found).unwrap_or(0) == 0 => Err(format!("{at} has no LEZ to pay the set-up fee. Send it some LEZ first, or make a new account for {shown}.")),
+                bridge_net::Slot::Free => {
+                    let now = provider::now_ms();
+                    let request = provider::own_token_setup_request(NAMES_APP, &program, &definition, &name, &written, now)?;
+                    let request_id = self.queue_own(request, now)?;
+                    save_token_added(&self.tokens_added_key(), json!({ "definition": def_text, "name": info["name"], "account": written, "request": request_id }))?;
+                    self.refresh_reads(TOKEN_SLOTS_KEY);
+                    Ok(json!({ "state": "pending", "request": request_id, "account": written, "name": info["name"] }))
+                }
+            }
+        })())
+    }
+
+    fn token_new_account(&mut self, definition: String, from: String) -> String {
+        if let Err(refused) = only_the_names_app() {
+            return reply(Err(refused));
+        }
+        reply((|| {
+            let (url, program) = self.added_token_chain()?;
+            let definition = token_address(&definition)?;
+            let (private, from_id) = provider::account_ref(&from)?;
+            if private {
+                return Err("On this network a new account is funded from a public account.".to_owned());
+            }
+            let from_written = provider::account_written(false, &from_id);
+            if !self.held()?.public.contains(&from_id) {
+                return Err(format!("{from_written} isn't an account of this wallet."));
+            }
+            let deadline = registry::Deadline::after(TOKEN_READ_WAIT);
+            let found = bridge_net::get_account(&url, &definition, deadline).map_err(|why| format!("Couldn't read the network just now ({}). Try again.", why.trim_end_matches('.')))?;
+            let info = bridge_net::canonical_token(&found, &program, &definition, &self.bridged_token_programs())?;
+            let name = info["name"].as_str().unwrap_or_default().to_owned();
+            let at_most = self
+                .setup_fee_now()
+                .and_then(|fee| fee["at_most"].as_str().and_then(|text| text.parse::<u128>().ok()))
+                .ok_or("Reading the network's fees first; press again in a moment.")?;
+            let amount = fund_for_setup(at_most);
+            let setup = self.cli_setup()?;
+            self.no_job_running()?;
+            let label: String = if name.is_empty() { "Token".to_owned() } else { name.chars().filter(|c| c.is_alphanumeric() || *c == ' ' || *c == '-').take(30).collect() };
+            let made = cli::run_account_new(&setup, "public", if label.trim().is_empty() { "Token" } else { label.trim() })?;
+            self.forget_balances();
+            let account = made["account"].as_str().ok_or("the new account wasn't given back")?.to_owned();
+            let key = made["public_key"].as_str().unwrap_or_default().to_owned();
+            // The new account is paid by its initial key (a public account the chain hasn't seen
+            // is credited only with it), and that key must be the new account's.
+            let derived = pay_address::parse_initial_key(&key).map_err(|_| "the new account's key wasn't given back, so it can't be funded; it is in your accounts, and can be funded from Send".to_owned())?;
+            if provider::account_written(false, &derived.account) != account {
+                return Err("the new account's key doesn't match it, so nothing was sent; it is in your accounts".to_owned());
+            }
+            let now = provider::now_ms();
+            let request = provider::own_token_fund_request(NAMES_APP, &from_written, &key, &account, amount, &definition, &name, now)?;
+            let request_id = self.queue_own(request, now)?;
+            Ok(json!({ "account": account, "amount": amount.to_string(), "request": request_id, "name": info["name"] }))
+        })())
+    }
+
+    fn tokens_added(&mut self) -> String {
+        if let Err(refused) = only_the_names_app() {
+            return reply(Err(refused));
+        }
+        reply((|| {
+            self.added_token_chain()?;
+            Ok(Value::from(self.tokens_added_now()))
+        })())
+    }
+
+    fn forget_token(&mut self, definition: String) -> String {
+        if let Err(refused) = only_the_names_app() {
+            return reply(Err(refused));
+        }
+        reply((|| {
+            self.added_token_chain()?;
+            let definition = registry::account_text(&token_address(&definition)?);
+            let key = self.tokens_added_key();
+            let mut list = tokens_added_saved(&key);
+            list.retain(|entry| entry["definition"] != definition.as_str());
+            save_tokens_added(&key, &list)?;
+            Ok(Value::from(self.tokens_added_now()))
+        })())
+    }
+
     fn cli_token_send(&mut self, definition: String, amount: String, to: String, from_private: bool, to_public: bool) -> String {
         if let Err(refused) = only_the_names_app() {
             return reply(Err(refused));
@@ -10095,8 +10309,18 @@ impl NamesModule for Names {
                     }
                 }
                 // An access request after the app dropped its own access (0.21.1): what it had is
-                // marked, and the sheet ticks it again (the person can still untick it).
+                // marked, and the sheet ticks it again (the person can still untick it). One the
+                // background read of the wallet's accounts hasn't listed yet is offered now, as a
+                // shared one is: otherwise its row came later and was never ticked (round 8 C2).
                 if let Some(before) = request["shared_before"].as_array().cloned() {
+                    for account in before.iter().filter_map(Value::as_str) {
+                        if !offered.iter().any(|choice| choice["account"] == account) {
+                            let candidate = json!({ "account": account, "account_kind": kind_of(account), "pays": false, "label": "shared with this app before", "granted": false });
+                            if offered_for(&kind, &candidate) {
+                                offered.push(candidate);
+                            }
+                        }
+                    }
                     for choice in offered.iter_mut() {
                         if before.iter().any(|account| *account == choice["account"]) {
                             choice["shared_before"] = json!(true);
@@ -10123,6 +10347,10 @@ impl NamesModule for Names {
                 request["choices"] = Value::from(offered);
                 request["granted"] = json!(granted);
                 request["publisher"] = publishers.get(&app).cloned().unwrap_or(Value::Null);
+                // The Names app's own request (Add a token): only the account the person picked.
+                if let Some(pinned) = provider::own_pinned(&request, NAMES_APP).map(str::to_owned) {
+                    request["choices"] = json!([{ "account": pinned, "account_kind": "public", "pays": true, "label": "the account you picked", "granted": true }]);
+                }
                 if kind == provider::PRIVATE_CALL || kind == provider::SECRET {
                     let account = request["account"].clone();
                     request["choices"] = json!([{ "account": account, "account_kind": "private", "pays": false, "label": "the account the app asked for", "granted": true }]);
@@ -11839,7 +12067,8 @@ impl Names {
     /// registry module isn't installed or couldn't say, `{status: "checking"}` while it is being
     /// asked, or null for Basecamp itself. An answer is kept for a minute per app.
     fn publisher_of(&mut self, app: &str) -> Value {
-        if app == "host" {
+        // The host, and the Names app's own requests (Add a token): nobody to check.
+        if app == "host" || app == NAMES_APP {
             return Value::Null;
         }
         let now = now();
@@ -11864,6 +12093,10 @@ impl Names {
     /// or a program it names (its call's, its declaration's, its token's). Nothing is approved
     /// until those answers are back (M-2): one may be a warning the sheet doesn't show yet.
     fn still_checking(&mut self, request: &Value) -> Option<String> {
+        // The Names app's own request is for the network's token program its profile names.
+        if provider::own_pinned(request, NAMES_APP).is_some() {
+            return None;
+        }
         let app = request["app"].as_str().unwrap_or_default().to_owned();
         if self.publisher_of(&app)["status"] == "checking" {
             return Some(format!("who publishes {app}"));
@@ -11871,6 +12104,97 @@ impl Names {
         let mut programs: Vec<&str> = request["programs"].as_array().map(Vec::as_slice).unwrap_or_default().iter().filter_map(Value::as_str).collect();
         programs.extend(["program", "token_program"].iter().filter_map(|key| request[*key].as_str()));
         programs.into_iter().find(|program| program_registry::label_state(program) == Looked::Checking).map(|program| format!("program {program}"))
+    }
+
+    /// Where "Add a token" reads and sends (Names 0.21.2): the profile's own chain, in the home
+    /// zone, and its canonical token program; refused anywhere else, where that ID may be another
+    /// program.
+    fn added_token_chain(&self) -> Result<(String, AccountId), String> {
+        let program = self.call_token_program().ok_or("Adding a token works on the LEZ testnet the Names network profile names, in its home zone. Switch to it in Settings, Network.")?;
+        Ok((self.sequencer.clone(), program))
+    }
+
+    /// The bridges' token programs as known now (never waited for), said by that name.
+    fn bridged_token_programs(&self) -> Vec<String> {
+        self.bridge_tokens_kept().unwrap_or_else(|_| bridge_net::KNOWN_TOKEN_PROGRAMS.iter().map(|id| (*id).to_owned()).collect())
+    }
+
+    /// The fee of setting an account up to receive a token, from the chain's fees now (`cli_fee`,
+    /// kept 30 s, read in the background): `{about, at_most}`, or None until read.
+    fn setup_fee_now(&self) -> Option<Value> {
+        let setup = self.cli_setup().ok()?;
+        let key = self.served_key("cli_fee", &format!("{}|{}", setup.wallet.display(), setup.sequencer));
+        let snap = self.served.read(&key, std::time::Duration::from_secs(30), served::Lane::Cli, move || cli::run_fee(&setup));
+        public_call_fee_from_quote(snap.value.as_ref()?, SETUP_MESSAGE_LEN)
+    }
+
+    /// Where this wallet's added tokens are kept: per network (the token program on its sequencer)
+    /// and per wallet folder.
+    fn tokens_added_key(&self) -> String {
+        let wallet = self.cli_setup().map(|setup| setup.wallet.display().to_string()).unwrap_or_default();
+        let program = self.call_token_program().map(|id| registry::account_text(&id)).unwrap_or_default();
+        format!("{program}@{}|{wallet}", self.sequencer.trim_end_matches('/'))
+    }
+
+    /// The added tokens as they stand: each set-up request read back (done: ready; waiting or
+    /// sent: setting up; rejected, expired, cancelled or failed: taken off the list).
+    fn tokens_added_now(&mut self) -> Vec<Value> {
+        let key = self.tokens_added_key();
+        let saved = tokens_added_saved(&key);
+        let store = self.store();
+        let mut kept = Vec::new();
+        let mut changed = false;
+        for mut entry in saved {
+            let state = match entry["request"].as_str() {
+                None => "ready",
+                Some(id) => match store.get(id).map(|request| request["state"].as_str().unwrap_or_default().to_owned()) {
+                    // Long decided and no longer kept: it was set up or not; the card's read says.
+                    None => "ready",
+                    Some(state) if state == "done" => "ready",
+                    Some(state) if matches!(state.as_str(), "pending" | "running" | "sent") => "setting_up",
+                    Some(_) => {
+                        changed = true;
+                        continue;
+                    }
+                },
+            };
+            if state == "ready" && entry["request"].is_string() {
+                entry["request"] = Value::Null;
+                changed = true;
+            }
+            entry["state"] = json!(state);
+            kept.push(entry);
+        }
+        if changed {
+            let stored: Vec<Value> = kept
+                .iter()
+                .map(|entry| {
+                    let mut entry = entry.clone();
+                    if let Some(fields) = entry.as_object_mut() {
+                        fields.remove("state");
+                    }
+                    entry
+                })
+                .collect();
+            let _ = save_tokens_added(&key, &stored);
+        }
+        kept
+    }
+
+    /// Puts the Names app's own request (`provider::own_token_*`) with the others waiting for the
+    /// person, for the zone in use, as `queue` does for an app's; gives its id. It needs no grant:
+    /// it is the wallet's own, and offers only the account the person picked.
+    fn queue_own(&mut self, mut request: Value, now: u64) -> Result<Value, String> {
+        let zones = self.zones_now();
+        request["zone"] = json!(zones.current_id());
+        request["zone_name"] = json!(zones.zone().name);
+        request["zone_channel"] = json!(zones.zone().channel);
+        request["network"] = json!(self.net.id());
+        let id = request["id"].clone();
+        let store = self.store();
+        store.add(request, now)?;
+        store.save();
+        Ok(id)
     }
 
     fn queue(&mut self, app: &str, mut request: Value, now: u64) -> Result<Value, String> {
@@ -11982,6 +12306,13 @@ impl Names {
         if kind != provider::CONNECT && chosen.len() != 1 {
             return Err("choose one account".to_owned());
         }
+        // The Names app's own request (Add a token) uses only the account the person picked.
+        let pinned = provider::own_pinned(&request, NAMES_APP).map(str::to_owned);
+        if let Some(pinned) = &pinned {
+            if chosen[0] != *pinned {
+                return Err(format!("this request only uses {pinned}"));
+            }
+        }
         // A request to add an account is checked again now: only that account, and only while
         // the app still has the access it is added to (taken back since, it can ask again).
         if request["adding"] == true {
@@ -12002,14 +12333,16 @@ impl Names {
         }
         // Checked against the wallet itself, not a list read earlier: a call
         // must be signed by an account the CLI's wallet holds now.
-        let others = if kind == provider::TRANSFER { Vec::new() } else { self.held().map(|held| held.public).unwrap_or_default() };
+        let others = if kind == provider::TRANSFER && pinned.is_none() { Vec::new() } else { self.held().map(|held| held.public).unwrap_or_default() };
         let choices = self.wallet_choices(&others);
         let offered: Vec<&Value> = choices.iter().filter(|choice| offered_for(&kind, choice)).collect();
-        if kind == provider::CALL && !others.iter().any(|id| provider::account_written(false, id) == chosen[0]) {
+        if (kind == provider::CALL || pinned.is_some()) && !others.iter().any(|id| provider::account_written(false, id) == chosen[0]) {
             return Err(format!("{} isn't an account the names wallet can sign with now", chosen[0]));
         }
-        if let Some(stray) = chosen.iter().find(|wanted| !offered.iter().any(|choice| choice["account"] == wanted.as_str())) {
-            return Err(format!("{stray} isn't one of the accounts this request can use"));
+        if pinned.is_none() {
+            if let Some(stray) = chosen.iter().find(|wanted| !offered.iter().any(|choice| choice["account"] == wanted.as_str())) {
+                return Err(format!("{stray} isn't one of the accounts this request can use"));
+            }
         }
         let mut outcome = json!({ "decided": now, "account": if kind == provider::CONNECT { Value::Null } else { json!(chosen[0]) } });
         let failure = match kind.as_str() {
@@ -12043,10 +12376,20 @@ impl Names {
                 // A call that reaches token accounts is sent only as its trial run showed it, with
                 // the account it was tried with (Names 0.21); nothing is sent otherwise, and the
                 // request stays pending.
-                let limits = if request["reaches_tokens"] == true { Some(self.token_call_checked(&request, &chosen[0])?) } else { None };
+                let checked = if request["reaches_tokens"] == true { Some(self.token_call_checked(&request, &chosen[0])?) } else { None };
+                let moves = checked.as_ref().map(|(_, _, moves)| moves.clone()).filter(|moves| moves.as_array().is_some_and(|list| !list.is_empty()));
+                let limits = checked.map(|(token, limits, _)| (token, limits));
                 let sent = self.provider_call(&request, &chosen[0], limits.as_ref());
-                // The History shows each call sent for an app, and why one failed (Names only).
+                // The History shows each call sent for an app, and why one failed (Names only),
+                // with the tokens its trial run moved for the signer (round 8 C9).
                 let mut line = json!({ "kind": "app_call", "chain": "lez", "app": app, "from": chosen[0], "program": request["program"] });
+                if let Some(moves) = moves {
+                    line["tokens"] = moves;
+                }
+                if let Some(token) = request["token_setup"].as_str() {
+                    line["token_setup"] = json!(token);
+                    line["token_name"] = request["token_name"].clone();
+                }
                 let mut confirmed_call = false;
                 let mut keep_activity_id = false;
                 let failure = match sent {
@@ -12139,8 +12482,10 @@ impl Names {
             return Err(PRIVATE_OFF_04.to_owned());
         }
         // The sends below pay from the wallet's main account of that kind: an approval for any
-        // other account is refused, never paid from the main one instead.
-        {
+        // other account is refused, never paid from the main one instead. The Names app's own
+        // funding of a new account (Add a token) pays from the public account the person picked.
+        let own_from = !private && provider::own_pinned(request, NAMES_APP) == Some(provider::account_written(false, &chosen).as_str());
+        if !own_from {
             let setup = self.cli_setup()?;
             let main = if private { cli::default_private(&setup)? } else { cli::default_public(&setup)? };
             if registry::parse_account(&main).ok() != Some(chosen) {
@@ -12432,10 +12777,11 @@ impl Names {
             }
         }
         setup.registry = Some(registry::account_text(&program));
-        match token_limits {
-            Some((token, limits)) => wallet::send_with_token_limits(&setup, &change, token, limits).map_err(CallFailure::from_send_error),
-            None => wallet::send_with_fee(&setup, &change).map_err(CallFailure::from_send_error),
-        }
+        // Sent, the answer goes back shortly after the transaction is in the sequencer's hands
+        // (`wallet::APP_CALL_WAIT`), not when its block comes: the module answers one call at a time,
+        // so a two-minute wait kept the app that asked on "Waiting for you to approve" (round 8 C6).
+        // A call still waiting for its block is `sent`, and `provider_refresh` follows it.
+        wallet::send_app_call(&setup, &change, token_limits.map(|(token, limits)| (token, limits))).map_err(CallFailure::from_send_error)
     }
 
     /// Before a call that reaches token accounts is approved (Names 0.21): it is for the network's
@@ -12443,7 +12789,7 @@ impl Names {
     /// one the sheet showed, and that run moved nothing the wallet can't say. Returns the token
     /// program and the limits the send holds the call to (`provider::token_trial`'s `limits`).
     /// Refused, nothing is sent and the request stays pending.
-    fn token_call_checked(&self, request: &Value, account: &str) -> Result<(AccountId, Value), String> {
+    fn token_call_checked(&self, request: &Value, account: &str) -> Result<(AccountId, Value, Value), String> {
         let token = self.call_token_program().ok_or("this call reaches accounts of the network's token program, which the wallet takes only on the network its profile names, in the home zone; switch back to it, or reject this")?;
         if request["token_program"].as_str() != Some(registry::account_text(&token).as_str()) {
             return Err("the network's token program has changed since this was asked; reject it, and the app can ask again".to_owned());
@@ -12461,7 +12807,7 @@ impl Names {
         if shown["ok"] != true {
             return Err(shown["why"].as_str().unwrap_or("the wallet's trial run doesn't show what this call moves, so it can't be approved").to_owned());
         }
-        Ok((token, shown["limits"].clone()))
+        Ok((token, shown["limits"].clone(), shown["moves"].clone()))
     }
 
     /// Ends the requests whose payment job has ended. The app that asked is
@@ -15098,6 +15444,100 @@ fn is_board_key(key: &str) -> bool {
 const MAX_WATCHED_TOKENS: usize = 64;
 
 /// The tokens added by address for `program`: `[{definition, name}]`.
+/// Background reads of "Add a token"'s account slots (`token_slots`).
+const TOKEN_SLOTS_KEY: &str = "token-slots:";
+/// How long a token read for "Add a token" may take (a few `getAccount`s).
+const TOKEN_READ_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+/// A holding set-up's message: the tag and the definition's 32 bytes.
+const SETUP_MESSAGE_LEN: u64 = 33;
+/// At most this many tokens are kept as added, per wallet and network.
+const MAX_ADDED_TOKENS: usize = 64;
+
+/// A token's address as the person pastes it: a bare base58 ID (or `Public/<id>`).
+fn token_address(text: &str) -> Result<AccountId, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("Paste the token's address first.".to_owned());
+    }
+    registry::bare_account(text.strip_prefix("Public/").unwrap_or(text)).map_err(|_| "That isn't a token address: it's a 32-byte ID in base58 (letters and digits).".to_owned())
+}
+
+/// What a new account is sent for its set-up fee (`token_new_account`): three times the fee held
+/// at most at the chain's fees now (a typical call's gas limit; the set-up's own is sized only when
+/// it is tried, and fees may rise before it is sent). What is left stays in the new account.
+fn fund_for_setup(at_most: u128) -> u128 {
+    at_most.saturating_mul(3).max(1)
+}
+
+/// Reads the token `definition` and each of `accounts`' slot under the network's token program
+/// `program` at `url` (`token_slots`): `{token, accounts: [{account, slot, amount, other,
+/// other_name, native}]}`. Another token's name is read at most 4 times a read.
+fn read_token_slots(url: &str, program: &AccountId, definition: &AccountId, accounts: &[AccountId], bridged: &[String]) -> Result<Value, String> {
+    let deadline = registry::Deadline::after(std::time::Duration::from_secs(25));
+    let token = bridge_net::canonical_token(&bridge_net::get_account(url, definition, deadline)?, program, definition, bridged)?;
+    let mut names: Map<String, Value> = Map::new();
+    let mut rows = Vec::new();
+    for account in accounts {
+        let found = bridge_net::get_account(url, account, deadline)?;
+        let native = if found.is_null() { 0 } else { bridge_net::native_of(&found).unwrap_or(0) };
+        let (slot, amount, other) = match bridge_net::slot_of(&found, program) {
+            bridge_net::Slot::Holds(held, amount) if held == *definition => ("holds_this", Some(amount), None),
+            bridge_net::Slot::Holds(held, amount) => ("holds_other", Some(amount), Some(registry::account_text(&held))),
+            bridge_net::Slot::Free => ("free", None, None),
+            bridge_net::Slot::Definition => ("definition", None, None),
+            bridge_net::Slot::Unseen => ("unseen", None, None),
+            bridge_net::Slot::Unreadable => ("unreadable", None, None),
+        };
+        if let Some(other) = &other {
+            if !names.contains_key(other) && names.len() < 4 {
+                let name = registry::parse_account(other)
+                    .ok()
+                    .and_then(|id| bridge_net::get_account(url, &id, deadline).ok().map(|reply| (id, reply)))
+                    .and_then(|(id, reply)| bridge_net::canonical_token(&reply, program, &id, &[]).ok())
+                    .map_or(Value::Null, |info| info["name"].clone());
+                names.insert(other.clone(), name);
+            }
+        }
+        let other_name = other.as_ref().and_then(|other| names.get(other).cloned()).unwrap_or(Value::Null);
+        rows.push(json!({
+            "account": provider::account_written(false, account),
+            "slot": slot,
+            "amount": amount.map(|amount| amount.to_string()),
+            "other": other,
+            "other_name": other_name,
+            "native": native.to_string(),
+        }));
+    }
+    Ok(json!({ "token": token, "accounts": rows }))
+}
+
+/// The added tokens kept under `key` (`tokens-added.json`): `[{definition, name, account, request}]`.
+fn tokens_added_saved(key: &str) -> Vec<Value> {
+    let all = config_dir().map(|dir| load_object(&dir.join("tokens-added.json"))).unwrap_or_default();
+    all.get(key).and_then(Value::as_array).cloned().unwrap_or_default()
+}
+
+fn save_tokens_added(key: &str, list: &[Value]) -> Result<(), String> {
+    let dir = config_dir().ok_or("there is no config folder to keep the token list in")?;
+    let path = dir.join("tokens-added.json");
+    let mut all = load_object(&path);
+    all.insert(key.to_owned(), Value::from(list.to_vec()));
+    save_object(&path, &all);
+    Ok(())
+}
+
+/// Adds `entry` (`{definition, name, account, request}`) to the list under `key`, in place of
+/// one for the same token on the same account (the same token on two accounts is two entries).
+fn save_token_added(key: &str, entry: Value) -> Result<(), String> {
+    let mut list = tokens_added_saved(key);
+    list.retain(|kept| !(kept["definition"] == entry["definition"] && kept["account"] == entry["account"]));
+    if list.len() >= MAX_ADDED_TOKENS {
+        return Err(format!("The wallet keeps at most {MAX_ADDED_TOKENS} added tokens: remove one first."));
+    }
+    list.push(entry);
+    save_tokens_added(key, &list)
+}
+
 fn tokens_watched(program: &AccountId) -> Vec<Value> {
     let all = config_dir().map(|dir| load_object(&dir.join("tokens-watched.json"))).unwrap_or_default();
     all.get(&registry::account_text(program)).and_then(Value::as_array).cloned().unwrap_or_default()
@@ -19480,6 +19920,7 @@ mod tests {
         assert_eq!(token_program_where(Net::Lez03, true, rpc), None);
         assert_eq!(token_program_where(Net::Lez04, true, "http://127.0.0.1:9"), None, "another chain");
         assert!(MODULE_FEATURES.contains(&"call_reaches_tokens"));
+        assert!(MODULE_FEATURES.contains(&"add_token"), "Names 0.21.2: Add a token");
     }
 
     /// Names 0.21: off the profile's chain a token entry is refused with the clock's words, as
@@ -19554,6 +19995,141 @@ mod tests {
         // A relayed call can't have it as its root either.
         assert!(names.root_only_lenient(Check::Signing).iter().any(|(id, _)| id == token));
         as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // ── Add a token (Names 0.21.2) ──────────────────────────────────────
+
+    /// A pasted token address is read as a base58 ID; a new account is sent twice the fee held.
+    #[test]
+    fn a_token_address_is_read_and_a_new_account_is_funded_for_its_fee() {
+        let id = "A8gixPChaXwPbMSoC1Pt54pP53Kk3KiXcJacfELubVzm";
+        assert_eq!(token_address(id), registry::parse_account(id));
+        assert_eq!(token_address(&format!(" Public/{id} ")), registry::parse_account(id));
+        assert!(token_address("").unwrap_err().contains("Paste"));
+        assert!(token_address("not an id").unwrap_err().contains("isn't a token address"));
+        assert_eq!((fund_for_setup(1_200), fund_for_setup(0)), (3_600, 1));
+    }
+
+    /// Off the network profile's chain (another sequencer here), "Add a token" refuses in plain
+    /// words and sends nothing; another app can't use it at all.
+    #[test]
+    fn adding_a_token_works_only_on_the_profile_s_chain_and_for_the_names_app() {
+        let (mut names, dir) = with_wallet("add-token-off-chain", "exit 0");
+        let token = "A8gixPChaXwPbMSoC1Pt54pP53Kk3KiXcJacfELubVzm";
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        for answer in [
+            parsed(&names.token_info(token.into())),
+            parsed(&names.token_slots(token.into(), String::new())),
+            parsed(&names.add_token(token.into(), format!("Public/{PUBLIC}"))),
+            parsed(&names.token_new_account(token.into(), format!("Public/{PUBLIC}"))),
+            parsed(&names.tokens_added()),
+        ] {
+            assert!(answer["error"].as_str().unwrap_or_default().contains("Settings, Network"), "{answer}");
+        }
+        assert!(names.store().requests.is_empty(), "nothing was asked");
+        as_caller(app("vesting_ui"));
+        assert!(parsed(&names.add_token(token.into(), format!("Public/{PUBLIC}")))["error"].as_str().unwrap_or_default().contains("only the Names app"));
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The Names app's own set-up request shows on the normal sheet with only the account picked,
+    /// no publisher check, and is approved only with that account. Its funding of a new account
+    /// pays from the public account picked, which needn't be the main one.
+    #[test]
+    fn the_names_app_s_own_token_requests_use_only_the_account_picked() {
+        let tail = format!(
+            "case \"$*\" in\n\
+             *\"module accounts\"*) echo '{{\"public\":[\"{PUBLIC}\",\"{OTHER}\"],\"private\":[]}}' ;;\n\
+             esac"
+        );
+        let (mut names, dir) = with_wallet("add-token-own", &tail);
+        // A stand-in sequencer: every account is unseen, so a new one is paid by its key alone.
+        names.sequencer = registry::stub_rpc(|request| registry::rpc_ok(if request["method"] == "getLastBlockId" { json!(7) } else { Value::Null }));
+        let token = registry::parse_account("DtFUN7joKQBivAnKkRhDzrsr54UggtV9bDyhngCS8BzD").unwrap();
+        let definition = registry::parse_account("A8gixPChaXwPbMSoC1Pt54pP53Kk3KiXcJacfELubVzm").unwrap();
+        let now = provider::now_ms();
+        let setup = provider::own_token_setup_request(NAMES_APP, &token, &definition, "VESTTEST", &format!("Public/{OTHER}"), now).unwrap();
+        let id = names.queue_own(setup, now).unwrap().as_str().unwrap().to_owned();
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let pending = parsed(&names.pending_requests())["value"].clone();
+        let shown = pending.as_array().unwrap().iter().find(|r| r["id"] == id.as_str()).expect("on the sheet").clone();
+        assert_eq!(shown["choices"], json!([{ "account": format!("Public/{OTHER}"), "account_kind": "public", "pays": true, "label": "the account you picked", "granted": true }]));
+        assert!(shown["publisher"].is_null(), "no publisher to check for the wallet's own request");
+        assert_eq!(shown["title"], "Set up to receive VESTTEST");
+        assert!(names.still_checking(&shown).is_none());
+        // Off the profile's chain (this stand-in) it is never sent; it stays pending.
+        let off = approve(&mut names, &id, &format!("Public/{OTHER}"));
+        assert!(off["error"].is_string(), "{off}");
+        assert_eq!(names.store().get(&id).unwrap()["state"], "pending");
+        // Funding a new account: pinned to the non-main public account picked.
+        let key = "00c3b6b9fdc006ef7f069b42b876fdea0dd30acfbc5d004097bf8606bc05c25392";
+        let new_account = provider::account_written(false, &pay_address::parse_initial_key(key).unwrap().account);
+        let fund = provider::own_token_fund_request(NAMES_APP, &format!("Public/{OTHER}"), key, &new_account, 2_400, &definition, "VESTTEST", now).unwrap();
+        let fund_id = names.queue_own(fund, now).unwrap().as_str().unwrap().to_owned();
+        let refused = approve(&mut names, &fund_id, &format!("Public/{PUBLIC}"));
+        assert!(refused["error"].as_str().unwrap_or_default().contains("only uses"), "{refused}");
+        let started = approve(&mut names, &fund_id, &format!("Public/{OTHER}"));
+        assert!(!started.to_string().contains("main public account"), "the picked account pays, not only the main one: {started}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The added tokens follow their set-up request: waiting or sent is "setting up", done is
+    /// "ready", rejected leaves the list; one already held is ready at once.
+    #[test]
+    fn added_tokens_follow_their_set_up_request() {
+        let (mut names, dir) = with_wallet("add-token-list", "exit 0");
+        let token = registry::parse_account("DtFUN7joKQBivAnKkRhDzrsr54UggtV9bDyhngCS8BzD").unwrap();
+        let now = provider::now_ms();
+        let make = |names: &mut Names, definition: [u8; 32]| {
+            let request = provider::own_token_setup_request(NAMES_APP, &token, &definition, "", &format!("Public/{OTHER}"), now).unwrap();
+            names.queue_own(request, now).unwrap().as_str().unwrap().to_owned()
+        };
+        let (waiting, done, rejected) = (make(&mut names, [1; 32]), make(&mut names, [2; 32]), make(&mut names, [3; 32]));
+        names.store().get_mut(&done).unwrap()["state"] = json!("done");
+        names.store().get_mut(&rejected).unwrap()["state"] = json!("rejected");
+        let key = names.tokens_added_key();
+        let _ = save_tokens_added(&key, &[]);
+        for (definition, request) in [([1; 32], json!(waiting)), ([2; 32], json!(done)), ([3; 32], json!(rejected)), ([4; 32], Value::Null)] {
+            save_token_added(&key, json!({ "definition": registry::account_text(&definition), "name": null, "account": format!("Public/{OTHER}"), "request": request })).unwrap();
+        }
+        let list = names.tokens_added_now();
+        let states: Vec<(String, String)> = list.iter().map(|e| (e["definition"].as_str().unwrap().to_owned(), e["state"].as_str().unwrap().to_owned())).collect();
+        assert_eq!(
+            states,
+            vec![
+                (registry::account_text(&[1; 32]), "setting_up".to_owned()),
+                (registry::account_text(&[2; 32]), "ready".to_owned()),
+                (registry::account_text(&[4; 32]), "ready".to_owned()),
+            ]
+        );
+        // What was settled is kept as settled.
+        assert_eq!(tokens_added_saved(&key).len(), 3);
+        assert!(tokens_added_saved(&key).iter().all(|e| e.get("state").is_none()));
+        let _ = save_tokens_added(&key, &[]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Round 8 C2: an app asking again after dropping its access has the non-main public account it
+    /// had offered and marked at once, before the background read of the wallet's accounts lists
+    /// it, so the sheet ticks it.
+    #[test]
+    fn a_shared_before_account_is_offered_before_the_account_list_is_read() {
+        let tail = format!(
+            "case \"$*\" in\n\
+             *\"module accounts\"*) echo '{{\"public\":[\"{PUBLIC}\",\"{OTHER}\"],\"private\":[]}}' ;;\n\
+             esac"
+        );
+        let (mut names, dir) = with_wallet("shared-before-other", &tail);
+        connect(&mut names, "vesting_ui", &format!("Public/{OTHER}"));
+        as_caller(app("vesting_ui"));
+        assert_eq!(parsed(&names.drop_access())["value"]["revoked"], true);
+        assert_eq!(parsed(&names.request_access("to claim".into()))["value"]["state"], "pending");
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let pending = parsed(&names.pending_requests())["value"].clone();
+        let other = pending[0]["choices"].as_array().unwrap().iter().find(|c| c["account"] == format!("Public/{OTHER}").as_str()).cloned();
+        assert_eq!(other.as_ref().map(|c| c["shared_before"] == true), Some(true), "{pending}");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -22014,6 +22590,10 @@ mod tests {
         assert_eq!(parsed(&names.network_custom(url.clone(), chain.clone(), url.clone(), true))["success"], true);
         HEIGHT.store(1200, std::sync::atomic::Ordering::SeqCst);
         assert!(parsed(&names.network_custom(url.clone(), chain.clone(), url.clone(), false))["value"]["reset"].is_null(), "higher is no reset");
+        // A few blocks lower (a lagging node behind the RPC): no reset (round 8 C3).
+        HEIGHT.store(890, std::sync::atomic::Ordering::SeqCst);
+        assert!(parsed(&names.network_custom(url.clone(), chain.clone(), url.clone(), false))["value"]["reset"].is_null(), "a lagging answer is no reset");
+        assert_eq!(bridge_net::reset_seen(&config, now()), None);
         // The chain is started again with the same id.
         HEIGHT.store(12, std::sync::atomic::Ordering::SeqCst);
         names.read_cache.insert(("record".into(), "jef".into()), ("cached".into(), std::time::Instant::now()));

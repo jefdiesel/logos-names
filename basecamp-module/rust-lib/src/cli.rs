@@ -2746,6 +2746,91 @@ pub fn run_with_input_outcome(setup: &Setup, command: Vec<String>, input: &str, 
     feed_outcome(setup.command(command), &setup.program, input, patience, None)
 }
 
+/// [`run_with_input_outcome`] for `names module send` of an app's approved call (Names 0.21.2,
+/// round 8 C6): it stops waiting `after` once the CLI has printed `submitted <hash>` (the
+/// transaction is with the sequencer; the caller follows it on the chain), and at most
+/// `patience` in all. Nothing is stopped before it is submitted, short of `patience`. Stopped
+/// after submitting, the outcome is `timed_out` with the hash in `out`.
+pub fn run_send_outcome(setup: &Setup, command: Vec<String>, input: &str, patience: Duration, after: Duration) -> Result<RunOutcome, String> {
+    crate::served::blocking("cli::feed");
+    let mut process = setup.command(command);
+    if !input.is_empty() {
+        process.stdin(Stdio::piped());
+    }
+    process.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut tries = 0;
+    let mut child = loop {
+        match process.spawn() {
+            Ok(child) => break child,
+            Err(error) if error.raw_os_error() == Some(26) && tries < 5 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(error) => return Err(format!("could not run the names CLI at {}: {error}", setup.program.display())),
+        }
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        let input = input.to_owned();
+        std::thread::spawn(move || {
+            let _ = std::io::Write::write_all(&mut stdin, input.as_bytes());
+        });
+    }
+    // Standard output is read line by line, to see `submitted <hash>` as it comes.
+    let submitted: std::sync::Arc<Mutex<Option<Instant>>> = std::sync::Arc::new(Mutex::new(None));
+    let seen = std::sync::Arc::clone(&submitted);
+    let out = child.stdout.take().map(|stream| {
+        std::thread::spawn(move || {
+            use std::io::BufRead;
+            let mut reader = std::io::BufReader::new(stream);
+            let (mut text, mut line) = (String::new(), String::new());
+            while reader.read_line(&mut line).is_ok_and(|read| read > 0) {
+                if line.trim().starts_with("submitted ") {
+                    if let Ok(mut at) = seen.lock() {
+                        at.get_or_insert_with(Instant::now);
+                    }
+                }
+                text.push_str(&line);
+                line.clear();
+            }
+            text
+        })
+    });
+    let err = child.stderr.take().map(|mut stream| {
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            let _ = stream.read_to_string(&mut text);
+            text
+        })
+    });
+    let started = Instant::now();
+    let waited = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Ok(WaitOutcome::Exited(status.code())),
+            Ok(None) => {
+                let sent_at = submitted.lock().ok().and_then(|at| *at);
+                if sent_at.is_some_and(|at| at.elapsed() >= after) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break Ok(WaitOutcome::TimedOut("sent; the wallet stopped waiting for its block and follows it on the chain".to_owned()));
+                }
+                if started.elapsed() >= patience {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break Ok(WaitOutcome::TimedOut(format!("the names CLI took more than {} s and was stopped", patience.as_secs())));
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            Err(error) => break Err(format!("lost track of the names CLI: {error}")),
+        }
+    };
+    let out = out.map(|thread| thread.join().unwrap_or_default()).unwrap_or_default();
+    let err = err.map(|thread| thread.join().unwrap_or_default()).unwrap_or_default();
+    match waited? {
+        WaitOutcome::Exited(code) => Ok(RunOutcome { code, out, err, timed_out: false, timeout_message: None }),
+        WaitOutcome::TimedOut(message) => Ok(RunOutcome { code: None, out, err, timed_out: true, timeout_message: Some(message) }),
+    }
+}
+
 /// Why the CLI failed, in its own words; a CLI older than the command asked of it
 /// (clap's "unrecognized subcommand", whose last line only points at --help) says so.
 pub fn failure(err: &str, out: &str) -> String {
@@ -4894,6 +4979,19 @@ mod tests {
         assert_eq!(outcome.code, None);
         assert!(outcome.out.contains("submitted deadbeef1234"), "got {:?}", outcome.out);
         assert!(outcome.timeout_message.as_deref().is_some_and(|m| m.contains("took more than")));
+
+        // Round 8 C6: an app's call stops waiting shortly after it is submitted, never before.
+        let began = Instant::now();
+        let outcome = run_send_outcome(&setup, vec!["module".to_owned(), "send".to_owned()], "{}", Duration::from_secs(60), Duration::from_millis(300)).unwrap();
+        assert!(outcome.timed_out && outcome.out.contains("submitted deadbeef1234"), "{outcome:?}");
+        assert!(began.elapsed() < Duration::from_secs(4), "stopped soon after submitting, not at the 5 s sleep's end");
+        let quiet = dir.join("quiet-send.sh");
+        std::fs::write(&quiet, "#!/bin/sh\nsleep 1\necho 'submitted cafe'\necho 'applied in block 9'\n").unwrap();
+        std::fs::set_permissions(&quiet, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let quiet_setup = Setup { program: quiet, wallet: dir.clone(), registry: None, sequencer: "http://127.0.0.1:1".to_owned() };
+        // A CLI slow to submit isn't stopped by `after`; one that finishes in time ends on its own.
+        let outcome = run_send_outcome(&quiet_setup, vec!["module".to_owned(), "send".to_owned()], "{}", Duration::from_secs(60), Duration::from_secs(5)).unwrap();
+        assert!(!outcome.timed_out && outcome.code == Some(0) && outcome.out.contains("applied in block 9"), "{outcome:?}");
 
         let _ = std::fs::remove_dir_all(dir);
     }

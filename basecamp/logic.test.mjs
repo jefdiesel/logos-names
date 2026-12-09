@@ -1589,7 +1589,9 @@ import { inscribeTitle, inscribeChoice, inscribeFirstChoice, inscribeFee, inscri
   // +1 on 0.19.9: ChunkTech upload progress (2 s, only while a store_file request runs).
   // +2 on 0.19.18: Names Messages (the Turn on job check, 2 s while it runs; the unread badge, 15 s, off Messages).
   // +1 on 0.20.1: appActiveTimer (4 s, only while an approved private_call or "sent" call is still running/confirming).
-  check("wallet-next: no new timer", (qml.match(/^\s*Timer \{/gm) || []).length, 57);
+  // +2 on 0.21.2 (Add a token): the accounts' slots read again (1.5 s, one-shot, only until the read
+  // is in) and the set-up or funding followed (4 s, only while one of those requests is open).
+  check("wallet-next: no new timer", (qml.match(/^\s*Timer \{/gm) || []).length, 59);
   check("address step: the box is always shown, nothing pre-filled", [/Field \{ id: sbCodeField; Layout\.fillWidth: true; size: 15; code: true;/.test(qml), /Send to " \+ root\.sbSaved/.test(qml), /\(used before\)/.test(qml)], [true, false, false]);
   check("address step: the button is the tick's", /Action \{ label: root\.sbAsking \? "Getting it ready…" : Logic\.ADDRESS_CONTINUE; strong: true; enabledNow: sbAddressStep\.a\.canContinue; onPressed: root\.sbContinue\(\) \}/.test(qml), true);
   check("address step: the plan refuses an unticked or other value, and says so", /if \(!sbTicked \|\| sbCheck\.key !== Logic\.addressBoxKey\(sbCodeInput\)\) \{\s*\n\s*sbError = /.test(qml), true);
@@ -2620,10 +2622,10 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes('selectedFile: currentFolder + "/names-wallet-recovery-phrase.txt"'),
   ], [true, true, true, true, false]);
 
-  // Version 0.21.1 in Main.qml and metadata.json.
-  check("Main.qml version 0.21.1", [
-    qml.includes('readonly property string neededModule: "0.21.1"'),
-    qml.includes('readonly property string appVersion: "0.21.1"'),
+  // Version 0.21.2 in Main.qml and metadata.json.
+  check("Main.qml version 0.21.2", [
+    qml.includes('readonly property string neededModule: "0.21.2"'),
+    qml.includes('readonly property string appVersion: "0.21.2"'),
   ], [true, true]);
 }
 
@@ -2665,7 +2667,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   const logicSrc = readFileSync(new URL("./qml/logic.mjs", import.meta.url), "utf8");
   const meta = JSON.parse(readFileSync(new URL("./metadata.json", import.meta.url), "utf8"));
-  check("metadata.json version 0.21.1", [meta.version, meta.dependencies[0].version], ["0.21.1", ">=0.21.1"]);
+  check("metadata.json version 0.21.2", [meta.version, meta.dependencies[0].version], ["0.21.2", ">=0.21.2"]);
   check("Main.qml stops calling it payment address (lezpay:...)", [
     qml.includes("payment address (lezpay:"),
     qml.includes("Your payment address"),
@@ -2782,8 +2784,8 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes("Logic.chunkProgressLine("),
     qml.includes("Logic.chunkSheetPiecesNote("),
     qml.includes("chunkProgressTimer"),
-    qml.includes('readonly property string neededModule: "0.21.1"'),
-    qml.includes('readonly property string appVersion: "0.21.1"'),
+    qml.includes('readonly property string neededModule: "0.21.2"'),
+    qml.includes('readonly property string appVersion: "0.21.2"'),
     !qml.includes("!value.cli && cliPath === \"\" && !toolAutoTried"),
   ], [true, true, true, true, true, true, true, true, true, true, true]);
 }
@@ -2883,7 +2885,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     modMeta.version,
     Array.isArray(modMeta.dependencies) && modMeta.dependencies.length === 0,
     (appMeta.dependencies || []).some(d => d.name === "delivery_module"),
-  ], ["0.21.1", true, true]);
+  ], ["0.21.2", true, true]);
 
   check("Main.qml removes chat_module completely", [
     qml.includes("chat_module"),
@@ -3600,12 +3602,12 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes("readonly property int sidePad: walletFlick.width < 520 ? 16 : 56"),
   ], [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true]);
 
-  check("0.21.1: version bumped consistently across app, module, and Rust lib", [
+  check("0.21.2: version bumped consistently across app, module, and Rust lib", [
     appMeta.version,
     appMeta.dependencies[0].version,
     modMeta.version,
-    libRs.includes('const MODULE_VERSION: &str = "0.21.1";'),
-  ], ["0.21.1", ">=0.21.1", "0.21.1", true]);
+    libRs.includes('const MODULE_VERSION: &str = "0.21.2";'),
+  ], ["0.21.2", ">=0.21.2", "0.21.2", true]);
 }
 
 // Names 0.21 (call_reaches_tokens): a public call that reaches token accounts shows what its trial
@@ -3737,6 +3739,61 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes("about 100 MB"),
     JSON.parse(readFileSync(new URL("../basecamp-module/rust-lib/src/prover_tool.json", import.meta.url), "utf8")).platforms["macos-arm64"].approx_mb,
   ], [true, true, true, true, false, false, 78]);
+}
+
+// Names 0.21.2: Add a token, the History's token moves, and round 8's sheet and page fixes.
+{
+  const L = await import("./qml/logic.mjs");
+  const DEF = "A8gixPChaXwPbMSoC1Pt54pP53Kk3KiXcJacfELubVzm";
+  const info = { definition: DEF, name: "VESTTEST", supply: "1000000000", authority: null };
+  check("addTokenName / addTokenSummary", [L.addTokenName(info), L.addTokenName({ definition: DEF, name: "" }), L.addTokenName({ definition: DEF, name: "X".repeat(64) }).length, L.addTokenSummary(info), L.addTokenSummary(null)],
+    ["VESTTEST", "token A8gixP…bVzm", 24, "VESTTEST · supply 1,000,000,000 · address A8gixP…bVzm · fixed supply", ""]);
+  const slots = { read: { token: info, accounts: [
+    { account: "Public/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", slot: "holds_this", amount: "500", native: "10" },
+    { account: "Public/BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB", slot: "free", native: "4000" },
+    { account: "Public/CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC", slot: "free", native: "0" },
+    { account: "Public/DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD", slot: "holds_other", other: "EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE", other_name: "DEMO", native: "9000" },
+    { account: "Public/FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF", slot: "unseen", native: "0" },
+  ] }, fund: "2400" };
+  const rows = L.addTokenRows(slots, [{ account: "Public/BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB", kind: "public", label: "Savings" }], info);
+  check("addTokenRows: what each account can do, in one sentence", rows.map(r => [r.can, r.title.split(" · ")[0]]),
+    [["add", "Public AAAAAA…AAAA"], ["set_up", "Savings"], ["", "Public CCCCCC…CCCC"], ["", "Public DDDDDD…DDDD"], ["", "Public FFFFFF…FFFF"]]);
+  check("addTokenRows: lines", [rows[0].line, rows[3].line, rows[2].line, rows.every(r => !/initiali[sz]e/i.test(r.line))],
+    ["Already holds VESTTEST: 500. Adding it sends nothing.", "Holds DEMO: an account can hold only one token of the network's token program.", "No LEZ here to pay the set-up fee.", true]);
+  check("addTokenNeedsNew: only when no account can take it", [L.addTokenNeedsNew(rows), L.addTokenNeedsNew(rows.slice(2)), L.addTokenNeedsNew([])], [false, true, false]);
+  check("addTokenFunders: accounts with more than the fund, most first", L.addTokenFunders(rows, "2400").map(r => r.lez), ["9000", "4000"]);
+  check("addTokenFunders: none before the fee is read", L.addTokenFunders(rows, null), []);
+  const added = L.addedTokenRows(
+    [{ definition: DEF, name: "VESTTEST", account: "Public/BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB", state: "ready" },
+     { definition: "EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE", name: null, account: "Public/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", state: "setting_up" }],
+    [{ account: "Public/BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB", canonical: [{ definition: DEF, amount: "1,234" }] }]);
+  check("addedTokenRows: amount from the card's read, 0 until held; receive address said", added.map(r => [r.name, r.amount, r.state, r.receive]),
+    [["VESTTEST", "1,234", "ready", "Receives VESTTEST at Public/BBBBBBBB…BBBB."], ["token EEEEEE…EEEE", "0", "setting_up", "Being set up to receive it: waiting for your approval or its block."]]);
+  // Round 8 C9: an app call's History line says the tokens its trial run moved for the signer.
+  check("activityTokenMoves", [L.activityTokenMoves([{ token: "VESTTEST", change: "+499278", about: true }, { token: "DEMO", change: "-5" }]), L.activityTokenMoves(null), L.activityTokenMoves([{ token: "X", change: "lots" }])],
+    ["about +499,278 VESTTEST, -5 DEMO", "", ""]);
+  const call = L.activityLine({ kind: "app_call", app: "vesting_ui", state: "done", from: "Public/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", tokens: [{ token: "VESTTEST", change: "+1000000" }] }, Date.now(), "", undefined, false, 12);
+  check("activityLine app_call shows the token moves first", call.sub.indexOf("+1,000,000 VESTTEST · on LEZ"), 0);
+  const setup = L.activityLine({ kind: "app_call", app: "names_ui", state: "done", from: "Public/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", token_setup: DEF, token_name: "VESTTEST" }, Date.now(), "", undefined, false, 12);
+  check("activityLine: the wallet's own set-up says what it was", setup.title, "Set up to receive VESTTEST");
+  // Round 8 C2: the tick key changes when an account joins the offered choices, so an untouched
+  // sheet ticks a "Shared with this app before" account that arrived late.
+  const req = { id: "r1", kind: "connect", choices: [{ account: "Public/A", granted: false }], publisher: null };
+  const later = Object.assign({}, req, { choices: req.choices.concat([{ account: "Public/B", shared_before: true }]) });
+  const first = L.tickStep(null, req, false, false);
+  const step = L.tickStep({ key: first.key, id: "r1", warnings: first.warnings }, later, false, false);
+  check("requestTickKey follows the offered accounts; an untouched sheet is ticked again", [L.requestTickKey(req) !== L.requestTickKey(later), step.action, L.preTicked(later, false, "")], [true, "reset", ["Public/B"]]);
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  check("Main.qml: Add a token wired, pages as wide as the pane, sheet rows wrap, tool line hidden while downloading", [
+    qml.includes('askLater("token_info"'), qml.includes('askLater("token_slots"'), qml.includes('askLater("add_token"'), qml.includes('askLater("token_new_account"'), qml.includes('askLater("tokens_added"'),
+    qml.includes('hint: "Add a token: paste its token address"'), qml.includes('"Set up to receive " + Logic.addTokenName(root.tokAddInfo)'),
+    qml.includes('moduleFeatures.indexOf("add_token") >= 0'),
+    /initiali[sz]e holding/i.test(qml),
+    qml.includes("width: Math.max(0, Math.min(activityFlick.width - sidePad * 2, 680))"),
+    qml.includes("width: Math.min(parent.width - 64"),
+    qml.includes("implicitHeight: Math.max(root.px(44), choiceLines.implicitHeight + root.px(16))"),
+    qml.includes('visible: tokenWhy !== "" && root.installJob === null'),
+  ], [true, true, true, true, true, true, true, true, false, true, false, true, true]);
 }
 
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");

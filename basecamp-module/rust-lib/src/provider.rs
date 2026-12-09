@@ -651,6 +651,86 @@ fn holding_setup_request(app: &str, token: &AccountId, listed: &[Value], instruc
     Ok(Value::Object(request))
 }
 
+// ── The Names app's own requests (Names 0.21.2, "Add a token") ──
+//
+// Setting up an account to receive a token, and funding a new account for one, are the Names
+// app's own sends. They go through the same pending requests and the same approval sheet as an
+// app's (the trial run, the fee, Approve), as the app `names_ui`, with `own` saying which and
+// `account` the one account the sheet offers (the person picked it on the Add a token screen).
+
+/// `own` on the Names app's request to set up an account to receive a token.
+pub const OWN_TOKEN_SETUP: &str = "token_setup";
+/// `own` on the Names app's request to fund a new account for a token.
+pub const OWN_TOKEN_FUND: &str = "token_fund";
+
+/// The Names app's own request to set up `account` (`Public/<id>`) to receive the token
+/// `definition` of the network's token program `token` (`InitializeHolding`, checked exactly as an
+/// app's set-up is). `name` is the token's own name, for the sheet.
+pub fn own_token_setup_request(app: &str, token: &AccountId, definition: &AccountId, name: &str, account: &str, now: u64) -> Result<Value, String> {
+    let (private, id) = account_ref(account)?;
+    if private {
+        return Err("only a public account can be set up to receive a token".to_owned());
+    }
+    if id == *definition {
+        return Err("that account is the token's own address".to_owned());
+    }
+    let mut message = vec![INITIALIZE_HOLDING];
+    message.extend_from_slice(definition);
+    let listed = [json!(registry::account_text(definition))];
+    let request = holding_setup_request(app, token, &listed, &registry::hex(&message), "", None, now)?;
+    let mut request = request.as_object().cloned().ok_or("a set-up request")?;
+    let shown = token_label(Some(name).filter(|name| !name.trim().is_empty()), &registry::account_text(definition));
+    let at = short(&registry::account_text(&id));
+    request.insert("own".into(), json!(OWN_TOKEN_SETUP));
+    request.insert("account".into(), json!(account_written(false, &id)));
+    request.insert("token_name".into(), json!(shown));
+    request.insert("title".into(), json!(format!("Set up to receive {shown}")));
+    // The network's own token program, named by the profile: no Program Registry warning.
+    request.insert("program_label".into(), json!({ "registry": false, "text": "the network's token program", "kind": null, "verified": null, "stale": null, "upgradeable": null }));
+    request.insert("warnings".into(), json!([]));
+    request.insert(
+        "effects".into(),
+        json!([
+            format!("Sets up account {at} to receive {shown}. Nothing moves; only the network fee is paid, from that account."),
+            format!("An account can receive only one token of the network's token program, and this can't be undone: after this, {at} can receive {shown} and no other token."),
+        ]),
+    );
+    Ok(Value::Object(request))
+}
+
+/// The Names app's own request to send `amount` LEZ from `from` (`Public/<id>`, picked on the Add
+/// a token screen) to a new account of the wallet, by its initial key `key` (66 hex: a public
+/// account the chain hasn't seen is credited only with its key), so it can pay the fee of setting
+/// itself up to receive the token `definition` (`name`). `new_account` is that account.
+#[allow(clippy::too_many_arguments)]
+pub fn own_token_fund_request(app: &str, from: &str, key: &str, new_account: &str, amount: u128, definition: &AccountId, name: &str, now: u64) -> Result<Value, String> {
+    let (private, _) = account_ref(from)?;
+    if private {
+        return Err("on LEZ 0.4 a new account is funded from a public account".to_owned());
+    }
+    if amount == 0 {
+        return Err("nothing to send".to_owned());
+    }
+    let request = transfer_request(app, ASSET, &amount.to_string(), key, now)?;
+    let mut request = request.as_object().cloned().ok_or("a transfer request")?;
+    let shown = token_label(Some(name).filter(|name| !name.trim().is_empty()), &registry::account_text(definition));
+    request.insert("own".into(), json!(OWN_TOKEN_FUND));
+    request.insert("account".into(), json!(from.trim()));
+    request.insert("for_account".into(), json!(new_account));
+    request.insert("for_token".into(), json!(registry::account_text(definition)));
+    request.insert("for_token_name".into(), json!(shown));
+    request.insert("title".into(), json!(format!("Send {} LEZ to your new account for {shown}", grouped(amount))));
+    Ok(Value::Object(request))
+}
+
+/// The one account a Names app's own request may use (`own`, `account`), or None for an app's.
+pub fn own_pinned<'a>(request: &'a Value, names_app: &str) -> Option<&'a str> {
+    if request["app"] != names_app || !request["own"].is_string() {
+        return None;
+    }
+    request["account"].as_str()
+}
+
 /// The accounts a stored call reaches, read back. A read of another program's account is taken
 /// back only as the clock's, and a token account only under the token program the request was
 /// made for (`token_program`), its seed again the calling program's.
@@ -775,6 +855,14 @@ pub fn token_trial(request: &Value, signer: &str, trial: Option<&Value>, error: 
     };
     let number = |value: &Value| value.as_str().and_then(|text| text.parse::<u128>().ok());
     let unreadable = || not_ok("failed", "The trial run gave a token balance the wallet can't read, so it refuses.".to_owned());
+    // A call that reads the network clock (a vesting claim accrues by the second) moves a little
+    // more or less by the time its block comes than in the trial: its amounts are said as "about"
+    // (Names 0.21.2, round 8 C7).
+    let clock = registry::account_text(&clock_program());
+    let timed = request["accounts"].as_array().is_some_and(|list| list.iter().any(|entry| entry["program"] == clock.as_str()));
+    let about = if timed { "about " } else { "" };
+    // What the signer's own holdings gain or lose, for the History's line (round 8 C9).
+    let mut moves: Vec<Value> = Vec::new();
     let mut lines: Vec<String> = Vec::new();
     let mut named_tokens: Vec<(String, String)> = Vec::new();
     let mut note = |label: &str, definition: &str| {
@@ -802,17 +890,21 @@ pub fn token_trial(request: &Value, signer: &str, trial: Option<&Value>, error: 
         let new = row["new"] == true;
         if account == signer_id {
             taken = taken.saturating_add(before.saturating_sub(after));
+            if after != before {
+                let change = if after > before { format!("+{}", after - before) } else { format!("-{}", before - after) };
+                moves.push(json!({ "token": label, "definition": definition, "change": change, "about": timed }));
+            }
             lines.push(match (new, after) {
                 (true, 0) => format!("Set up a {label} holding on Public/{}.", short(signer_id)),
-                (true, _) => format!("Set up a {label} holding on Public/{}; it receives {} {label}.", short(signer_id), grouped(after)),
-                (false, _) => format!("Your {label}: {} → {}", grouped(before), grouped(after)),
+                (true, _) => format!("Set up a {label} holding on Public/{}; it receives {about}{} {label}.", short(signer_id), grouped(after)),
+                (false, _) => format!("Your {label}: {} → {about}{}", grouped(before), grouped(after)),
             });
             continue;
         }
         lines.push(if after > before {
-            format!("{} receives {} {label}{}.", who(account), grouped(after - before), if new { " (a new holding)" } else { "" })
+            format!("{} receives {about}{} {label}{}.", who(account), grouped(after - before), if new { " (a new holding)" } else { "" })
         } else if before > after {
-            format!("{} pays {} {label}.", who(account), grouped(before - after))
+            format!("{} pays {about}{} {label}.", who(account), grouped(before - after))
         } else if new {
             format!("{} gets an empty {label} holding.", who(account))
         } else {
@@ -828,13 +920,15 @@ pub fn token_trial(request: &Value, signer: &str, trial: Option<&Value>, error: 
         };
         note(&label, definition);
         lines.push(if account == signer_id {
-            format!("You receive {} {label} later, once your account takes it in.", grouped(amount))
+            format!("You receive {about}{} {label} later, once your account takes it in.", grouped(amount))
         } else {
-            format!("{} receives {} {label} later, once that account takes it in.", who(account), grouped(amount))
+            format!("{} receives {about}{} {label} later, once that account takes it in.", who(account), grouped(amount))
         });
     }
     if lines.is_empty() {
         lines.push("The trial run moves no tokens.".to_owned());
+    } else if timed {
+        lines.push("It reads the network clock, so the amounts are as of the trial run; the block may move a little more or less.".to_owned());
     }
     // The maker's name is only text: the token's ID is said once, too.
     for (label, definition) in &named_tokens {
@@ -849,6 +943,7 @@ pub fn token_trial(request: &Value, signer: &str, trial: Option<&Value>, error: 
         "lines": lines,
         "why": null,
         "limits": [{ "account": signer_id, "most": taken.to_string() }],
+        "moves": moves,
     })
 }
 
@@ -1785,6 +1880,36 @@ mod tests {
         }
     }
 
+    /// Names 0.21.2: the Names app's own set-up and funding requests: the set-up is exactly the
+    /// checked holding set-up, pinned to the account picked, with plain words and no Program
+    /// Registry noise; the funding pays the new account by its initial key.
+    #[test]
+    fn the_names_app_s_own_token_requests_are_pinned_and_plain() {
+        let token = registry::parse_account(TOKEN_PROGRAM).unwrap();
+        let definition = registry::parse_account(DEF).unwrap();
+        let account = format!("Public/{TWO}");
+        let setup = own_token_setup_request("names_ui", &token, &definition, "VESTTEST", &account, 9).unwrap();
+        assert_eq!((setup["kind"].as_str(), setup["app"].as_str(), setup["own"].as_str()), (Some(CALL), Some("names_ui"), Some(OWN_TOKEN_SETUP)));
+        assert_eq!((setup["account"].as_str(), setup["token_setup"].as_str(), setup["title"].as_str()), (Some(account.as_str()), Some(DEF), Some("Set up to receive VESTTEST")));
+        assert_eq!(holding_setup_of(&registry::unhex(setup["instruction"].as_str().unwrap()).unwrap()), Some(definition));
+        assert_eq!(setup["warnings"], json!([]));
+        assert!(setup["effects"][1].as_str().unwrap().contains("can't be undone"));
+        assert!(!setup.to_string().to_lowercase().contains("initialize"), "never 'initialize' in what the sheet shows: {setup}");
+        assert_eq!(own_pinned(&setup, "names_ui"), Some(account.as_str()));
+        assert_eq!(own_pinned(&setup, "vesting_ui"), None);
+        assert!(own_token_setup_request("names_ui", &token, &definition, "", &format!("Private/{TWO}"), 9).is_err());
+        assert!(own_token_setup_request("names_ui", &token, &definition, "", &format!("Public/{DEF}"), 9).is_err());
+        // Read back as the module sends it: the token program as root, the definition its one account.
+        let reached = stored_reached(&setup).unwrap();
+        assert_eq!((reached.len(), reached[0].account.as_str(), reached[0].token), (1, DEF, None));
+        let key = format!("00{}", "ab".repeat(32));
+        let fund = own_token_fund_request("names_ui", &account, &key, &format!("Public/{ONE}"), 2_500, &definition, "VESTTEST", 9).unwrap();
+        assert_eq!((fund["kind"].as_str(), fund["own"].as_str(), fund["account"].as_str()), (Some(TRANSFER), Some(OWN_TOKEN_FUND), Some(account.as_str())));
+        assert_eq!((fund["amount"].as_str(), fund["asset_kind"].as_str(), fund["destination"].as_str()), (Some("2500"), Some(NATIVE), Some(key.as_str())));
+        assert_eq!(fund["title"], "Send 2,500 LEZ to your new account for VESTTEST");
+        assert!(own_token_fund_request("names_ui", &account, &key, "x", 0, &definition, "", 9).is_err());
+    }
+
     /// Names 0.21: the sheet says every token change the trial run shows, in plain words, which
     /// side is the person's, and how much their holding may lose when it is sent.
     #[test]
@@ -1853,6 +1978,19 @@ mod tests {
         let claim = trial(json!([{ "account": TWO, "definition": DEF, "name": "VESTTEST", "before": "5", "after": "105" }]), json!([]), json!([]));
         let shown = token_trial(&made, &signer, Some(&claim), None);
         assert_eq!((shown["lines"][0].as_str(), shown["limits"][0]["most"].as_str()), (Some("Your VESTTEST: 5 → 105"), Some("0")));
+        assert_eq!(shown["moves"], json!([{ "token": "VESTTEST", "definition": DEF, "change": "+100", "about": false }]));
+        // The same claim by a call that reads the network clock (vesting accrues by the second):
+        // its amounts are "about" (Names 0.21.2, round 8 C7), and the History's move says so too.
+        let timed_accounts = json!([
+            { "account": "signer", "program": TOKEN_PROGRAM },
+            { "account": registry::account_text(&CLOCK_ACCOUNT), "program": registry::account_text(&clock_program()) },
+        ])
+        .to_string();
+        let timed = call_request_with("vesting_ui", ONE, &timed_accounts, "01", "", Some(&label), None, Some(&token), 9).unwrap();
+        let shown = token_trial(&timed, &signer, Some(&claim), None);
+        assert_eq!(shown["lines"][0], "Your VESTTEST: 5 → about 105");
+        assert!(shown["lines"].as_array().unwrap().iter().any(|line| line.as_str().unwrap_or_default().contains("network clock")), "{shown}");
+        assert_eq!(shown["moves"][0]["about"], true);
         // A holding set-up on the chosen account.
         let setup = trial(json!([{ "account": TWO, "definition": DEF, "name": "VESTTEST", "before": "0", "after": "0", "new": true }]), json!([]), json!([]));
         assert_eq!(token_trial(&made, &signer, Some(&setup), None)["lines"][0], format!("Set up a VESTTEST holding on Public/{}.", short(TWO)));
