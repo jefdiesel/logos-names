@@ -229,11 +229,8 @@ mod tests {
     use super::*;
     use std::path::Path;
 
-    fn dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("names-prover-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+    fn dir(tag: &str) -> crate::test_support::TempDir {
+        crate::test_support::TempDir::new(&format!("prover-{tag}"))
     }
 
     /// A stand-in r0vm that reports this build's own risc0 version (so it counts as usable).

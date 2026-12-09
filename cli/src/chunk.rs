@@ -1879,9 +1879,8 @@ mod tests {
 
     #[test]
     fn state_file_roundtrips_and_refuses_mismatched_file() {
-        let dir = std::env::temp_dir().join(format!("names-chunk-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let path = dir.join("upload.lezchunk.json");
+        let dir = crate::test_support::TempDir::new("chunk");
+        let path = dir.join("state").join("upload.lezchunk.json");
 
         let mut state = load_state(&path, SAMPLE_HEX, DEFAULT_PIECE_SIZE, V2_PROGRAM).unwrap();
         assert!(state.sent.is_empty());
@@ -1911,8 +1910,6 @@ mod tests {
         std::fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
         let fresh = load_state(&path, SAMPLE_HEX, DEFAULT_PIECE_SIZE, V2_PROGRAM).unwrap();
         assert_eq!(fresh.program.as_deref(), Some(V2_PROGRAM));
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

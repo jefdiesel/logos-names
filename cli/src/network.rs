@@ -362,17 +362,15 @@ mod tests {
 
     #[test]
     fn a_users_profile_wins_over_the_built_in_one_and_a_path_is_read() {
-        let dir = std::env::temp_dir().join(format!("names-network-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_support::TempDir::new("network");
         let mine = BUILT_IN[0].1.replace("https://testnet.lez.logos.co", "http://127.0.0.1:9");
         std::fs::write(dir.join("lez-testnet.json"), &mine).unwrap();
-        assert_eq!(Network::find(Some("lez-testnet"), Some(&dir)).unwrap().rpc, "http://127.0.0.1:9");
-        assert_eq!(Network::find(None, Some(&dir)).unwrap().rpc, "http://127.0.0.1:9");
-        assert_eq!(Network::find(Some("local"), Some(&dir)).unwrap().rpc, "http://127.0.0.1:3940");
+        assert_eq!(Network::find(Some("lez-testnet"), Some(dir.path())).unwrap().rpc, "http://127.0.0.1:9");
+        assert_eq!(Network::find(None, Some(dir.path())).unwrap().rpc, "http://127.0.0.1:9");
+        assert_eq!(Network::find(Some("local"), Some(dir.path())).unwrap().rpc, "http://127.0.0.1:3940");
         let path = dir.join("lez-testnet.json");
         assert_eq!(Network::find(Some(path.to_str().unwrap()), None).unwrap().rpc, "http://127.0.0.1:9");
-        assert!(Network::find(Some("nowhere"), Some(&dir)).unwrap_err().to_string().starts_with("there is no network called nowhere"));
-        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(Network::find(Some("nowhere"), Some(dir.path())).unwrap_err().to_string().starts_with("there is no network called nowhere"));
     }
 
     #[test]

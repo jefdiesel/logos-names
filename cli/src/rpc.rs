@@ -100,8 +100,11 @@ impl Pacer {
     /// Takes a turn and says how long to wait for it (zero while the burst lasts). A turn is
     /// reserved even when it has to be waited for, so callers queue in order.
     fn reserve(&self) -> Duration {
+        self.reserve_at(Instant::now())
+    }
+
+    fn reserve_at(&self, now: Instant) -> Duration {
         let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let now = Instant::now();
         let (tokens, at) = *state;
         let tokens = (tokens + now.duration_since(at).as_secs_f64() * PACE_PER_SECOND).min(PACE_BURST) - 1.0;
         *state = (tokens, now);
@@ -111,7 +114,11 @@ impl Pacer {
 
 impl Pacer {
     fn new() -> Self {
-        Self { state: Mutex::new((PACE_BURST, Instant::now())) }
+        Self::new_at(Instant::now())
+    }
+
+    fn new_at(now: Instant) -> Self {
+        Self { state: Mutex::new((PACE_BURST, now)) }
     }
 }
 
@@ -484,21 +491,53 @@ pub fn post(url: &str, body: &serde_json::Value) -> Result<String> {
 mod tests {
     use super::*;
     use std::io::{Read as _, Write as _};
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
     use anyhow::anyhow;
-    use std::sync::atomic::AtomicUsize;
 
     const QUICK: Backoff = Backoff { first: Duration::from_millis(1), cap: Duration::from_millis(5) };
 
+    struct FakeRpc {
+        url: String,
+        addr: std::net::SocketAddr,
+        count: Arc<AtomicUsize>,
+        stop: Arc<AtomicBool>,
+        thread: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl FakeRpc {
+        fn count(&self) -> usize {
+            self.count.load(Ordering::SeqCst)
+        }
+    }
+
+    impl Drop for FakeRpc {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::SeqCst);
+            let _ = std::net::TcpStream::connect(self.addr);
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+        }
+    }
+
     /// A fake sequencer on 127.0.0.1: answers each request with the next of `answers`
     /// (status, extra headers, body), repeating the last; counts the requests.
-    fn fake_rpc(answers: Vec<(u16, &'static str, &'static str)>) -> (String, Arc<AtomicUsize>) {
+    /// Stopped and joined on drop so no server threads outlive the test.
+    fn fake_rpc(answers: Vec<(u16, &'static str, &'static str)>) -> FakeRpc {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
+        let addr = listener.local_addr().unwrap();
+        let url = format!("http://{addr}");
         let count = Arc::new(AtomicUsize::new(0));
         let counted = count.clone();
-        std::thread::spawn(move || {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        let thread = std::thread::spawn(move || {
             for stream in listener.incoming() {
+                if stopped.load(Ordering::SeqCst) {
+                    return;
+                }
                 let Ok(mut stream) = stream else { return };
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
                 // One request per connection: read the head and the body it announces.
                 let mut seen = Vec::new();
                 let mut buf = [0u8; 4096];
@@ -519,6 +558,9 @@ mod tests {
                         }
                     }
                 }
+                if seen.is_empty() && stopped.load(Ordering::SeqCst) {
+                    return;
+                }
                 let at = counted.fetch_add(1, Ordering::SeqCst);
                 let (status, headers, body) = answers[at.min(answers.len() - 1)];
                 // Answer to the request's own id, as a sequencer does.
@@ -534,7 +576,7 @@ mod tests {
                 let _ = stream.write_all(reply.as_bytes());
             }
         });
-        (url, count)
+        FakeRpc { url, addr, count, stop, thread: Some(thread) }
     }
 
     const LIMITED: (u16, &str, &str) = (429, "Retry-After: 10\r\n", r#"{"jsonrpc":"2.0","id":0,"error":{"code":-32005,"message":"rate limited; slow down"}}"#);
@@ -542,19 +584,19 @@ mod tests {
 
     #[tokio::test]
     async fn a_429_twice_then_an_answer_succeeds() {
-        let (url, count) = fake_rpc(vec![LIMITED, LIMITED, BLOCK_7]);
-        let rpc = Rpc::new(&url, None).unwrap().with_backoff(QUICK);
+        let server = fake_rpc(vec![LIMITED, LIMITED, BLOCK_7]);
+        let rpc = Rpc::new(&server.url, None).unwrap().with_backoff(QUICK);
         let last = wallet::WalletSequencerClient::get_last_block_id(&rpc).await.unwrap();
-        assert_eq!((last, count.load(Ordering::SeqCst)), (7, 3));
+        assert_eq!((last, server.count()), (7, 3));
     }
 
     #[tokio::test]
     async fn always_429_fails_plainly_after_the_cap() {
-        let (url, count) = fake_rpc(vec![LIMITED]);
-        let rpc = Rpc::new(&url, None).unwrap().with_backoff(QUICK);
+        let server = fake_rpc(vec![LIMITED]);
+        let rpc = Rpc::new(&server.url, None).unwrap().with_backoff(QUICK);
         let error = wallet::WalletSequencerClient::get_last_block_id(&rpc).await.unwrap_err();
         assert_eq!(error.to_string(), BUSY);
-        assert_eq!(count.load(Ordering::SeqCst), 1 + RETRIES as usize);
+        assert_eq!(server.count(), 1 + RETRIES as usize);
         // The last 429's Retry-After (10) was read off the HTTP answer; the waits held it to
         // QUICK's cap, or this test would take 40 s.
         assert_eq!(rpc.retry_after.load(Ordering::Relaxed), 10 + 1);
@@ -574,26 +616,27 @@ mod tests {
 
     #[test]
     fn the_pacer_lets_a_burst_of_8_through_then_4_a_second() {
-        let pacer = Pacer::new();
+        let now = Instant::now();
+        let pacer = Pacer::new_at(now);
         for _ in 0..8 {
-            assert_eq!(pacer.reserve(), Duration::ZERO);
+            assert_eq!(pacer.reserve_at(now), Duration::ZERO);
         }
-        let (ninth, tenth) = (pacer.reserve(), pacer.reserve());
+        let (ninth, tenth) = (pacer.reserve_at(now), pacer.reserve_at(now));
         assert!(ninth > Duration::from_millis(240) && ninth <= Duration::from_millis(250), "{ninth:?}");
         assert!(tenth > Duration::from_millis(490) && tenth <= Duration::from_millis(500), "{tenth:?}");
     }
 
     #[tokio::test]
     async fn a_minus_32005_with_200_is_tried_again_and_other_errors_are_not() {
-        let (url, count) = fake_rpc(vec![(200, "", r#"{"jsonrpc":"2.0","id":0,"error":{"code":-32005,"message":"rate limited; slow down"}}"#), BLOCK_7]);
-        let rpc = Rpc::new(&url, None).unwrap().with_backoff(QUICK);
+        let server = fake_rpc(vec![(200, "", r#"{"jsonrpc":"2.0","id":0,"error":{"code":-32005,"message":"rate limited; slow down"}}"#), BLOCK_7]);
+        let rpc = Rpc::new(&server.url, None).unwrap().with_backoff(QUICK);
         assert_eq!(wallet::WalletSequencerClient::get_last_block_id(&rpc).await.unwrap(), 7);
-        assert_eq!(count.load(Ordering::SeqCst), 2);
+        assert_eq!(server.count(), 2);
 
-        let (url, count) = fake_rpc(vec![(500, "", "boom"), BLOCK_7]);
-        let rpc = Rpc::new(&url, None).unwrap().with_backoff(QUICK);
+        let server = fake_rpc(vec![(500, "", "boom"), BLOCK_7]);
+        let rpc = Rpc::new(&server.url, None).unwrap().with_backoff(QUICK);
         assert!(wallet::WalletSequencerClient::get_last_block_id(&rpc).await.is_err());
-        assert_eq!(count.load(Ordering::SeqCst), 1, "a 500 is not tried again");
+        assert_eq!(server.count(), 1, "a 500 is not tried again");
     }
 
     #[test]
@@ -615,25 +658,25 @@ mod tests {
 
     #[test]
     fn plain_calls_are_tried_again_too() {
-        let (url, count) = fake_rpc(vec![LIMITED, LIMITED, BLOCK_7]);
+        let server = fake_rpc(vec![LIMITED, LIMITED, BLOCK_7]);
         let mut tries = 0;
-        let text = post_with(&url, QUICK, || {
+        let text = post_with(&server.url, QUICK, || {
             tries += 1;
-            let mut response = ureq::post(&url).config().http_status_as_error(false).build().send("{}")?;
+            let mut response = ureq::post(&server.url).config().http_status_as_error(false).build().send("{}")?;
             Ok((response.status().as_u16(), retry_after_of(response.headers()), response.body_mut().read_to_string()?))
         })
         .unwrap();
         assert!(text.contains("\"result\":7"));
-        assert_eq!((tries, count.load(Ordering::SeqCst)), (3, 3));
+        assert_eq!((tries, server.count()), (3, 3));
 
-        let (url, count) = fake_rpc(vec![LIMITED]);
-        let error = post_with(&url, QUICK, || {
-            let mut response = ureq::post(&url).config().http_status_as_error(false).build().send("{}")?;
+        let server = fake_rpc(vec![LIMITED]);
+        let error = post_with(&server.url, QUICK, || {
+            let mut response = ureq::post(&server.url).config().http_status_as_error(false).build().send("{}")?;
             Ok((response.status().as_u16(), retry_after_of(response.headers()), response.body_mut().read_to_string()?))
         })
         .unwrap_err();
         assert_eq!(format!("{error:#}"), BUSY);
-        assert_eq!(count.load(Ordering::SeqCst), 1 + RETRIES as usize);
+        assert_eq!(server.count(), 1 + RETRIES as usize);
     }
 
     #[test]

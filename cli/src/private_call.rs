@@ -1367,8 +1367,7 @@ mod tests {
     fn a_wallet_restored_from_its_phrase_derives_the_same_values() {
         use sequencer_service_rpc::SequencerClient;
         use wallet::WalletCore;
-        let root = std::env::temp_dir().join(format!("names-app-secret-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = crate::test_support::TempDir::new("app-secret");
         let open = |name: &str| {
             let dir = root.join(name);
             std::fs::create_dir_all(&dir).unwrap();
@@ -1438,7 +1437,6 @@ mod tests {
         assert!(index.is_some(), "it carries its old wallet's index");
         original.storage_mut().key_chain_mut().add_imported_private_account(chain, index, account);
         assert_eq!(account_secret(&original, true, other_private), Ok(AccountSecret::Imported));
-        let _ = std::fs::remove_dir_all(root);
     }
 
     /// Review 2026-11-18 (imported-secrets): an account's values never change with key-tree
@@ -1450,8 +1448,7 @@ mod tests {
     fn a_same_phrase_key_stays_a_phrase_account_and_a_pinned_scheme_holds() {
         use sequencer_service_rpc::SequencerClient;
         use wallet::WalletCore;
-        let root = std::env::temp_dir().join(format!("names-pin-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = crate::test_support::TempDir::new("pin");
         let open = |name: &str| {
             let dir = root.join(name);
             std::fs::create_dir_all(&dir).unwrap();
@@ -1497,7 +1494,6 @@ mod tests {
         assert_eq!(values_of(&restored, false, foreign_id, Some(crate::app_secret::SCHEME_IMPORTED)), pinned);
         assert_eq!(values_of(&restored, false, foreign_id, Some(crate::app_secret::SCHEME_PHRASE)).1, crate::app_secret::values(foreign.value(), foreign_id.value(), &ask));
         assert!(account_secret_pinned(&restored, false, foreign_id, Some("other")).is_err());
-        let _ = std::fs::remove_dir_all(root);
     }
 
     /// The shared classification (`scheme_classify.rs`, byte-identical in the bridge's CLI) against
@@ -1511,9 +1507,7 @@ mod tests {
         use wallet::WalletCore;
         const PHRASE: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../basecamp-module/rust-lib/testdata/scheme-classify-v1.json");
-        let dir = std::env::temp_dir().join(format!("names-classify-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_support::TempDir::new("classify");
         std::fs::write(dir.join("wallet_config.json"), serde_json::to_vec(&wallet::config::WalletConfig::default()).unwrap()).unwrap();
         let (mut w, _) = WalletCore::<SequencerClient>::new_init_storage(dir.join("wallet_config.json"), dir.join("storage.json"), None, "").unwrap();
         w.restore_storage(&PHRASE.parse().unwrap());
@@ -1586,7 +1580,6 @@ mod tests {
         assert_eq!((scheme_of(0), scheme_of(1), scheme_of(2)), ("phrase".into(), "imported".into(), "phrase".into()));
         assert_eq!((scheme_of(3), scheme_of(4), scheme_of(5)), ("phrase".into(), "imported".into(), "phrase".into()));
         assert_eq!(foreign_scheme, "imported");
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// `R` from a wallet restored from the public BIP-39 test phrase is the Python generator's
@@ -1596,8 +1589,7 @@ mod tests {
         use sequencer_service_rpc::SequencerClient;
         use wallet::WalletCore;
         let doc: serde_json::Value = serde_json::from_str(include_str!("../../basecamp-module/rust-lib/testdata/app-secret-imported-v1.json")).unwrap();
-        let root = std::env::temp_dir().join(format!("names-imported-root-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = crate::test_support::TempDir::new("imported-root");
         for case in doc["roots"].as_array().unwrap() {
             let dir = root.join(case["name"].as_str().unwrap().replace(' ', "-"));
             std::fs::create_dir_all(&dir).unwrap();
@@ -1606,7 +1598,6 @@ mod tests {
             w.restore_storage(&case["phrase"].as_str().unwrap().parse().unwrap());
             assert_eq!(format!("0x{}", hex::encode(imported_root(&w).unwrap())), case["root"].as_str().unwrap(), "{}", case["name"]);
         }
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -1686,9 +1677,7 @@ mod tests {
 
     #[test]
     fn checked_call_accepts_public_signer_and_authorizes_false_and_token_programs() {
-        let dir = std::env::temp_dir().join(format!("names-privcall-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_support::TempDir::new("privcall");
         let cfg = dir.join("wallet_config.json");
         let storage = dir.join("storage.json");
         std::fs::write(&cfg, serde_json::to_vec(&wallet::config::WalletConfig::default()).unwrap()).unwrap();
@@ -1777,8 +1766,6 @@ mod tests {
             ..no_signer
         };
         assert!(client.checked_call(&bad_actor).is_err());
-
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

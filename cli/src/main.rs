@@ -221,6 +221,29 @@ fn download_shortlist(path: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
+/// Reads and verifies a locked-name list from `path`. When `drop_on_mismatch` is true (a
+/// downloaded cache copy, not `NAMES_SHORTLIST`), a wrong or damaged file is removed so the
+/// next try downloads it again.
+fn load_shortlist_file(path: &std::path::Path, drop_on_mismatch: bool) -> Result<shortlist::ShortList> {
+    let bytes = std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
+    if bytes.len() % 33 != 0 {
+        bail!("{} is not a locked-name list", path.display());
+    }
+    let leaves = bytes
+        .chunks_exact(33)
+        .map(|chunk| shortlist::Leaf { id: chunk[..32].try_into().expect("32 bytes"), tier: chunk[32] })
+        .collect();
+    let list = shortlist::ShortList::from_sorted_leaves(leaves).map_err(|reason| anyhow!("{reason}"))?;
+    if list.root() != names_core::SHORTLIST_ROOT {
+        // A wrong or damaged file: drop the cached copy so the next try downloads it again.
+        if drop_on_mismatch {
+            let _ = std::fs::remove_file(path);
+        }
+        bail!("{} is not the list the registry program commits to (its root differs)", path.display());
+    }
+    Ok(list)
+}
+
 /// The locked-name list, read once: downloaded the first time a registration needs it, and
 /// refused unless it rebuilds to the root the registry program has built in.
 fn short_list() -> Result<&'static shortlist::ShortList> {
@@ -234,23 +257,7 @@ fn short_list() -> Result<&'static shortlist::ShortList> {
                 }
                 download_shortlist(&path)?;
             }
-            let bytes = std::fs::read(&path).with_context(|| format!("cannot read {}", path.display()))?;
-            if bytes.len() % 33 != 0 {
-                bail!("{} is not a locked-name list", path.display());
-            }
-            let leaves = bytes
-                .chunks_exact(33)
-                .map(|chunk| shortlist::Leaf { id: chunk[..32].try_into().expect("32 bytes"), tier: chunk[32] })
-                .collect();
-            let list = shortlist::ShortList::from_sorted_leaves(leaves).map_err(|reason| anyhow!("{reason}"))?;
-            if list.root() != names_core::SHORTLIST_ROOT {
-                // A wrong or damaged file: drop the cached copy so the next try downloads it again.
-                if std::env::var_os("NAMES_SHORTLIST").is_none() {
-                    let _ = std::fs::remove_file(&path);
-                }
-                bail!("{} is not the list the registry program commits to (its root differs)", path.display());
-            }
-            Ok(list)
+            load_shortlist_file(&path, std::env::var_os("NAMES_SHORTLIST").is_none())
         };
         load().map_err(|error| format!("{error:#}"))
     })
@@ -271,12 +278,15 @@ fn complete_account(profile: &mut Profile, holder: AccountId, holder_private: bo
     true
 }
 
-fn length_proof(id: &NameId) -> Result<(LengthProof, u8)> {
-    let list = short_list()?;
+fn length_proof_with(list: &shortlist::ShortList, id: &NameId) -> Result<(LengthProof, u8)> {
     let proof = list.prove(id).map_err(|reason| anyhow!("no length proof: {reason}"))?;
     let tier = shortlist::verify(&names_core::SHORTLIST_ROOT, id, &proof)
         .map_err(|reason| anyhow!("the length proof does not hold: {reason}"))?;
     Ok((proof, tier))
+}
+
+fn length_proof(id: &NameId) -> Result<(LengthProof, u8)> {
+    length_proof_with(short_list()?, id)
 }
 
 fn register_log(name: &str) -> Result<PathBuf> {
@@ -3531,27 +3541,36 @@ fn serve_page(name: &str, page: Option<&PageContent>, card: &str, port: u16, no_
 /// in a private account's new state ("Received new acc Account { ... }"), which means
 /// nothing to someone using `names` and would spoil JSON printed on stdout.
 fn quietly<T>(run: impl FnOnce() -> T) -> T {
-    use std::io::Write as _;
-    use std::os::fd::AsRawFd as _;
-    let _ = std::io::stdout().flush();
-    let Ok(null) = std::fs::OpenOptions::new().write(true).open("/dev/null") else {
-        return run();
-    };
-    // SAFETY: plain descriptor calls; stdout is put back before this returns.
-    let saved = unsafe { libc::dup(libc::STDOUT_FILENO) };
-    if saved < 0 || unsafe { libc::dup2(null.as_raw_fd(), libc::STDOUT_FILENO) } < 0 {
-        if saved >= 0 {
-            unsafe { libc::close(saved) };
+    // Under `cargo test`, libtest already captures per-thread stdout; dup2 on the process-global
+    // STDOUT_FILENO races with parallel tests and can permanently redirect stdout to /dev/null.
+    #[cfg(test)]
+    {
+        run()
+    }
+    #[cfg(not(test))]
+    {
+        use std::io::Write as _;
+        use std::os::fd::AsRawFd as _;
+        let _ = std::io::stdout().flush();
+        let Ok(null) = std::fs::OpenOptions::new().write(true).open("/dev/null") else {
+            return run();
+        };
+        // SAFETY: plain descriptor calls; stdout is put back before this returns.
+        let saved = unsafe { libc::dup(libc::STDOUT_FILENO) };
+        if saved < 0 || unsafe { libc::dup2(null.as_raw_fd(), libc::STDOUT_FILENO) } < 0 {
+            if saved >= 0 {
+                unsafe { libc::close(saved) };
+            }
+            return run();
         }
-        return run();
+        let result = run();
+        let _ = std::io::stdout().flush();
+        unsafe {
+            libc::dup2(saved, libc::STDOUT_FILENO);
+            libc::close(saved);
+        }
+        result
     }
-    let result = run();
-    let _ = std::io::stdout().flush();
-    unsafe {
-        libc::dup2(saved, libc::STDOUT_FILENO);
-        libc::close(saved);
-    }
-    result
 }
 
 /// Runs the LEZ wallet's command line with `args`, as its own `wallet` binary would: the
@@ -5848,15 +5867,65 @@ async fn run() -> Result<()> {
 }
 
 #[cfg(test)]
+pub(crate) mod test_support {
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    /// A per-test temporary directory with a unique path, removed on drop.
+    pub(crate) struct TempDir {
+        path: PathBuf,
+    }
+
+    impl TempDir {
+        pub(crate) fn new(label: &str) -> Self {
+            let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "names-test-{label}-{}-{seq}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).expect("create test temp dir");
+            Self { path }
+        }
+
+        pub(crate) fn path(&self) -> &Path {
+            &self.path
+        }
+    }
+
+    impl AsRef<Path> for TempDir {
+        fn as_ref(&self) -> &Path {
+            &self.path
+        }
+    }
+
+    impl std::ops::Deref for TempDir {
+        type Target = Path;
+
+        fn deref(&self) -> &Path {
+            &self.path
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
+#[cfg(test)]
 mod shortlist_tests {
     /// The list shipped in the CLI is the one the program's root commits to, and it
     /// sorts names into the right tiers.
     #[test]
     fn the_published_list_matches_the_program() {
-        // The repository's copy, as CI and the e2e run use it (NAMES_SHORTLIST).
-        // SAFETY: set before any thread reads the environment in this test binary's tests.
-        unsafe { std::env::set_var("NAMES_SHORTLIST", concat!(env!("CARGO_MANIFEST_DIR"), "/../shortlist/shortlist.bin")) };
-        let list = super::short_list().expect("the list loads");
+        // The repository's copy, loaded directly by path so this test never mutates
+        // the process environment or populates the global shortlist OnceLock.
+        let path = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../shortlist/shortlist.bin"));
+        let list = super::load_shortlist_file(path, false).expect("the list loads");
         assert_eq!(list.root(), names_core::SHORTLIST_ROOT);
         // 1-4 characters and the reserved list are locked; anything else is a normal name.
         for (name, tier) in [
@@ -5869,7 +5938,7 @@ mod shortlist_tests {
             ("logosappstore", names_core::TIER_LOCKED),
             ("walletci", names_core::TIER_NORMAL),
         ] {
-            let (_, got) = super::length_proof(&names_seal::derive(name).id).expect("a proof");
+            let (_, got) = super::length_proof_with(&list, &names_seal::derive(name).id).expect("a proof");
             assert_eq!(got, tier, "{name}");
         }
     }
@@ -6555,9 +6624,7 @@ mod wallet_storage_tests {
     /// a move to private saved over it in between.
     #[test]
     fn processes_that_each_make_an_account_get_their_own_and_keep_each_others() {
-        let dir = std::env::temp_dir().join(format!("names-wallet-storage-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_support::TempDir::new("wallet-storage");
         std::fs::write(dir.join("wallet_config.json"), serde_json::to_vec(&wallet::config::WalletConfig::default()).unwrap()).unwrap();
         let (first, _) = WalletCore::<SequencerClient>::new_init_storage(dir.join("wallet_config.json"), dir.join("storage.json"), None, "").unwrap();
         first.store_persistent_data().unwrap();
@@ -6577,7 +6644,6 @@ mod wallet_storage_tests {
         let saved = saved_private(&dir);
         assert!(made.iter().all(|id| saved.contains(id)), "every account made is still in the wallet: {made:?} vs {saved:?}");
         assert_eq!(saved.len(), before + 4);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// An imported account's key survives a process that loaded the wallet before the import and
@@ -6585,9 +6651,7 @@ mod wallet_storage_tests {
     /// made again from the phrase).
     #[test]
     fn an_imported_key_survives_a_stale_process_saving_after_the_import() {
-        let dir = std::env::temp_dir().join(format!("names-wallet-import-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_support::TempDir::new("wallet-import");
         std::fs::write(dir.join("wallet_config.json"), serde_json::to_vec(&wallet::config::WalletConfig::default()).unwrap()).unwrap();
         let (first, _) = WalletCore::<SequencerClient>::new_init_storage(dir.join("wallet_config.json"), dir.join("storage.json"), None, "").unwrap();
         first.store_persistent_data().unwrap();
@@ -6604,7 +6668,6 @@ mod wallet_storage_tests {
         let after = wallet_at(&dir);
         assert!(after.get_account_initial_key(id).is_some(), "the imported key is still in the wallet");
         assert!(after.storage().key_chain().public_account_ids().any(|(found, at)| found == id && at.is_none()), "still as imported");
-        let _ = std::fs::remove_dir_all(dir);
     }
 }
 

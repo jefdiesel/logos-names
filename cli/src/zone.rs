@@ -442,11 +442,8 @@ mod tests {
     const B: &str = "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2";
     const C: &str = "b2c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3";
 
-    fn dir(label: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("names-zone-test-{}-{label}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+    fn dir(label: &str) -> crate::test_support::TempDir {
+        crate::test_support::TempDir::new(&format!("zone-{label}"))
     }
 
     /// A stand-in for the network: each address serves one chain, or doesn't answer.
@@ -529,7 +526,6 @@ mod tests {
         assert!(said.starts_with("Removed Third. Its wallet folder stays in"), "{said}");
         assert!(zones::wallet_dir(&dir, C).is_dir());
         assert_eq!((zones.len(), zones.current_id().as_str()), (2, B));
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -550,7 +546,6 @@ mod tests {
         let said = does(&dir, &mut zones, ZoneCommand::Sequencer { zone: "home".into(), url: "http://127.0.0.1:3931".into(), other_chain: true }).unwrap();
         assert!(said.contains(&format!("another chain (channel {B})")), "{said}");
         assert_eq!(zones.home().channel.as_deref(), Some(B));
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -588,7 +583,6 @@ mod tests {
         does(&dir, &mut zones, ZoneCommand::Sequencer { zone: "home".into(), url: "https://home.two".into(), other_chain: false }).unwrap();
         save(&dir, &zones, RPC).unwrap();
         assert_eq!(applied(&dir, RPC, false, Some("home")).unwrap().unwrap().sequencer.as_deref(), Some("https://home.two"));
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -602,6 +596,5 @@ mod tests {
         assert!(listed.contains("(no wallet there yet)"), "{listed}");
         let json: Value = serde_json::from_str(&does(&dir, &mut zones, ZoneCommand::List { json: true }).unwrap()).unwrap();
         assert_eq!((json["current"].as_str(), json["zones"][1]["id"].as_str(), json["zones"][1]["has_wallet"].as_bool()), (Some("home"), Some(B), Some(false)));
-        let _ = std::fs::remove_dir_all(dir);
     }
 }
