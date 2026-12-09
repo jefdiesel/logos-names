@@ -3852,6 +3852,29 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     [qml.includes("if (message === moduleNoAnswer && pending === job) {"), qml.includes("Logic.changeFollowStep(job, Date.now())"), qml.includes("Logic.changeDoneLine(")], [true, true, true]);
 }
 
+// 0.21.6 #3/#10: every LEZ send sheet shows the network fee the same way, realistic (4,432 was
+// paid at a base fee of 8, the sheet had said about 8,000), and a name's sheet its account.
+{
+  const L = await import("./qml/logic.mjs");
+  const quote = { base_fee_exec: 8, public_transfer: { about: "8000", at_most: "18000" }, private_transfer: { about: "900", at_most: "1200" } };
+  check("sendFeeLine: public, from the chain's base fee (4,432 at 8), with the ceiling",
+    L.sendFeeLine(quote, false), "about 4,432, at most 18,000. It comes on top of the amount.");
+  check("sendFeeLine: no base fee falls back to the quote's estimate; private keeps the proof's estimate; no quote is \"\"",
+    [L.sendFeeLine({ public_transfer: { about: "8000", at_most: "18000" } }, false), L.sendFeeLine(quote, true), L.sendFeeLine(null, false)],
+    ["about 8,000, at most 18,000. It comes on top of the amount.", "about 900 (at most 1,200 if fees climb before it lands)", ""]);
+  check("sendFeeLine: a ceiling below the estimate isn't shown", L.sendFeeLine({ base_fee_exec: 100, public_transfer: { about: "1", at_most: "2000" } }, false), "about 55,400. It comes on top of the amount.");
+  check("sendNameAccountLine: the account a name pays, or why not",
+    [L.sendNameAccountLine({ name: "jefdiesel", account: "7tMz", state: "ok" }), L.sendNameAccountLine({ name: "x", state: "reading" }), L.sendNameAccountLine({ name: "x", state: "none" }).startsWith("None: x takes no public payments")],
+    ["Public/7tMz", "Reading x…", true]);
+  check("jobProblem: a nonce already pending is said plainly",
+    L.jobProblem({ problem: "The payment didn't go through: the sequencer did not accept the transfer", log_tail: "Error: ...\nRefused by the mempool: Account 4gqT nonce 39 is already pending" }, "It didn't go through"),
+    "Another payment from this account is still waiting for its block, so the chain refused this one. Nothing was sent. Try again in a minute.");
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  check("Main.qml #3: one fee line on both sheets, the row never hidden while reading, the name's account shown, a review starts clean",
+    [(qml.match(/Logic\.sendFeeLine\(/g) || []).length, qml.includes('label: "Its account"'), qml.includes('"Reading the chain\'s fees…" : ""'), /function sendReview\(\) \{[\s\S]{0,300}say\("", false\)\n\s*loadFee\(\)/.test(qml)],
+    [2, true, true, true]);
+}
+
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
 process.exit(failures ? 1 : 0);
 

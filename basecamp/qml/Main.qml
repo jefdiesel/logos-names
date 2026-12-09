@@ -4796,6 +4796,12 @@ Item {
     function sendReview() {
         if (sendProblem() !== "" || sendToResolved() === "" || sendAmount.text.trim() === "")
             return
+        // A new review starts clean: the last send's red or green line doesn't stay under it (0.21.6).
+        say("", false)
+        loadFee()
+        sendNameAccount = null
+        if (sendKind !== "chain" && sendToName())
+            resolveSendName(sendToResolved())
         if (sendKind === "chain") {
             chainCheck()
             sendReviewing = true
@@ -4845,12 +4851,29 @@ Item {
         return sendKind === "token" ? "Proved on this computer first: 7-12 minutes." : "Proved on this computer first: usually 5–12 minutes."
     }
 
-    /// The fee, in one line ("" while unknown).
+    /// The fee, in one line, the same on every LEZ send sheet (Logic.sendFeeLine): shown while
+    /// it is read too, so a sheet never leaves the fee out (0.21.6).
     function sendFee() {
         if (sendKind === "chain")
             return Logic.chainFeeLine(chainPlan)
-        var estimate = Logic.feeEstimate(feeQuote, !sendUsesPublic())
-        return estimate === "" ? "" : estimate
+        var estimate = Logic.sendFeeLine(feeQuote, !sendUsesPublic())
+        return estimate !== "" ? estimate : cliPath !== "" ? "Reading the chain's fees…" : ""
+    }
+
+    /// The account a name being paid resolves to, for the review sheet: {name, account, state}
+    /// with state "reading", "ok" or "none" (the name takes no public payments), or null.
+    property var sendNameAccount: null
+    function resolveSendName(name) {
+        sendNameAccount = { name: name, account: "", state: "reading" }
+        askLater("resolve", [name], function(found) {
+            if (sendNameAccount === null || sendNameAccount.name !== name)
+                return
+            var account = found && found.account ? String(found.account).replace(/^Public\//, "") : ""
+            sendNameAccount = { name: name, account: account, state: account !== "" ? "ok" : "none" }
+        }, function() {
+            if (sendNameAccount !== null && sendNameAccount.name === name)
+                sendNameAccount = { name: name, account: "", state: "unknown" }
+        }, 30000)
     }
 
     /// What is being sent right now, in one line, or "".
@@ -7812,7 +7835,7 @@ Item {
             boardJob = null
             if (value.state === "done") {
                 var paid = Logic.feePaid(value.fee)
-                say(job.label + " done." + (paid !== "" ? " " + paid : ""), false)
+                say(Logic.changeDoneLine(job.label + " done." + (paid !== "" ? " " + paid : ""), value.tx || value.hash || ""), false)
                 if (job.after)
                     job.after()
                 boardLoad()
@@ -11443,7 +11466,8 @@ Item {
                     // A token transfer runs the token program: its gas is sized when it's tried.
                     if (root.appIsToken(sheetBody.request) && !Logic.tokenSendProves(fromPrivate, sheetBody.request.destination))
                         return "Sized when it's tried, just before sending"
-                    var estimate = Logic.feeEstimate(root.feeQuote, fromPrivate || sheetBody.request.destination_kind === "name")
+                    // The same line as Wallet → Send (Logic.sendFeeLine): on LEZ 0.4 a name is paid publicly too.
+                    var estimate = Logic.sendFeeLine(root.feeQuote, fromPrivate || (sheetBody.request.destination_kind === "name" && root.namesNet !== "0.4"))
                     return estimate !== "" ? estimate : "Reading the chain's fees…"
                 }
             }
@@ -15813,6 +15837,14 @@ Item {
                                 ? (root.chainPlan.name ? root.chainPlan.name + " · " : "") + Logic.keyShown(root.chainPlan.to)
                                 : Logic.recipientReviewLabel(sendTo.text, { acceptBarePublic: true })
                         }
+                        // A name: the account it pays, read from the name (0.21.6).
+                        Fact {
+                            visible: root.sendKind !== "chain" && root.sendNameAccount !== null
+                            label: "Its account"
+                            code: root.sendNameAccount !== null && root.sendNameAccount.state === "ok"
+                            value: root.sendNameAccount === null ? "" : Logic.sendNameAccountLine(root.sendNameAccount)
+                            full: root.sendNameAccount !== null && root.sendNameAccount.state === "ok" ? "Public/" + root.sendNameAccount.account : ""
+                        }
                         Fact { visible: root.zonesMany && root.sendKind !== "chain"; label: "Zone"; value: root.zoneName }
                         Fact { label: "Amount"; value: root.grouped(root.sendDigits()) + (root.sendKind === "chain" ? "" : " " + root.sendTitle) }
                         Fact {
@@ -15820,7 +15852,7 @@ Item {
                             value: root.sendKind === "chain" ? "Your node's key " + Logic.keyShown(root.chainFrom)
                                 : !root.sendUsesPublic() ? "Your private account" : "Your public account"
                         }
-                        Fact { visible: root.sendFee() !== ""; label: "Fee"; value: root.sendFee() }
+                        Fact { visible: root.sendFee() !== ""; label: "Network fee"; value: root.sendFee() }
                         Hint { font.pixelSize: root.px(16); text: root.sendSeen() }
                         Hint { font.pixelSize: root.px(16); text: root.sendTakes() + " It can't be undone." }
                         RowLayout {

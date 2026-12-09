@@ -141,6 +141,10 @@ export function feePaid(fee) {
 export function jobProblem(job, lead) {
     var value = job || {}
     // The module's problem and the CLI's log carry the chain's own words: cleaned before they show.
+    // Another send from the same account still waiting for its block: the mempool refuses the
+    // next one ("nonce 39 is already pending"). Said plainly, with what to do (0.21.6).
+    if (/nonce \d+ is already pending/i.test(String(value.problem || "") + "\n" + String(value.log_tail || "")))
+        return "Another payment from this account is still waiting for its block, so the chain refused this one. Nothing was sent. Try again in a minute."
     if (value.problem)
         return clean(value.problem)
     var lines = String(value.log_tail || "").split("\n").map(function(line) { return clean(line).trim() }).filter(function(line) { return line !== "" })
@@ -6410,4 +6414,17 @@ export function sendFeeLine(quote, fromPrivate) {
     if (most !== "" && Number(most) < Number(about))
         most = ""
     return "about " + groupDigits(about) + (most !== "" && most !== about ? ", at most " + groupDigits(most) : "") + ". It comes on top of the amount."
+}
+
+/// The "Its account" line on a send sheet for a name (`it`: {name, account, state}).
+export function sendNameAccountLine(it) {
+    if (!it)
+        return ""
+    if (it.state === "ok")
+        return "Public/" + String(it.account)
+    if (it.state === "none")
+        return "None: " + String(it.name) + " takes no public payments, so this can't be sent."
+    if (it.state === "unknown")
+        return "Couldn't read it just now; the payment reads it again when it is sent."
+    return "Reading " + String(it.name) + "…"
 }
