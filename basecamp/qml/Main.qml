@@ -530,6 +530,18 @@ Item {
         noticeKind = Logic.noticeKind(notice, how)
         if (at !== undefined)
             noticeAt = at
+        // A new action starting clears the last ones' finished lines, so an old red or green line
+        // never sits under the next thing (0.21.6: "nwtest5337 is yours." stayed under its row).
+        if (how === "working")
+            clearFinishedLines()
+    }
+    function clearFinishedLines() {
+        var kept = Logic.unfinishedResults(registerResults)
+        if (Object.keys(kept).length !== Object.keys(registerResults).length)
+            registerResults = kept
+        if (mainNameNote !== "" && mainNameNoteKind !== "working")
+            mainNameNote = ""
+        bridgeNetWatchNote = ""
     }
     property string noticeKind: ""
     // Which control the notice belongs to ("register", "profile", "page", "release",
@@ -19849,9 +19861,12 @@ Item {
                         }
                     }
                     Part { text: "Wallet files" }
-                    Hint { text: "Not used on this chain: your names program's own wallet signs for your names." }
+                    // On LEZ 0.4 there is nothing to set here, so nothing is offered (0.21.6: it said
+                    // "not used" and still showed two fields and a button).
+                    Hint { text: root.namesNet === "0.4" ? "Not used on this chain: your names program's own wallet signs for your names. Nothing to set here." : "The LEZ wallet the names module signs with, by its two files." }
                     Field {
                         id: walletConfigField
+                        visible: root.namesNet !== "0.4"
                         Layout.fillWidth: true
                         size: 17
                         text: root.walletConfig
@@ -19859,17 +19874,21 @@ Item {
                     }
                     Field {
                         id: walletStorageField
+                        visible: root.namesNet !== "0.4"
                         Layout.fillWidth: true
                         size: 17
                         text: root.walletStorage
                         hint: "Path of storage.json"
                     }
                     Action {
+                        visible: root.namesNet !== "0.4"
                         label: "Use this wallet"
                         onPressed: root.saveWalletFiles(walletConfigField.text.trim(), walletStorageField.text.trim())
                     }
                     Part { text: "names CLI" }
-                    Hint { text: "The bundled names tool is used by default, with no path to type. Leave these blank unless you want to use another tool or wallet folder." }
+                    // Says what the fields hold: the tool and wallet folder in use (0.21.6: "Leave these
+                    // blank" above two filled fields).
+                    Hint { text: root.cliPath !== "" ? "In use now: the tool and wallet folder below (the bundled tool unless you chose another). Change them only to use another tool or wallet folder, then press Use this CLI." : "The bundled names tool is used by default, with no path to type. Fill these in only to use another tool or wallet folder." }
                     StatusLine { visible: root.cliSetAside !== "" && root.cliPath === "" && root.installJob === null; kind: ""; text: root.sentence(root.cliSetAside) }
                     StatusLine { visible: root.proofWarning !== ""; kind: Logic.noticeKind(root.proofWarning, true); text: root.proofWarning }
                     Field {

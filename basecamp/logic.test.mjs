@@ -4014,6 +4014,17 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     [true, true, true, true, false]);
 }
 
+// 0.21.6 #16/#17: Advanced says what its fields hold; a new action clears the last finished lines.
+{
+  const L = await import("./qml/logic.mjs");
+  check("unfinishedResults: a finished 'is yours.' goes when the next action starts; a problem stays",
+    L.unfinishedResults({ a: { kind: "done", text: "a is yours." }, b: { kind: "problem", text: "b: didn't land" } }), { b: { kind: "problem", text: "b: didn't land" } });
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  check("Main.qml #16/#17: no 'Leave these blank' over filled fields; wallet files offered only where used; say(working) clears finished lines",
+    [qml.includes("Leave these blank"), qml.includes('Hint { text: root.namesNet === "0.4" ? "Not used on this chain'), /if \(how === "working"\)\n\s*clearFinishedLines\(\)/.test(qml)],
+    [false, true, true]);
+}
+
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
 process.exit(failures ? 1 : 0);
 

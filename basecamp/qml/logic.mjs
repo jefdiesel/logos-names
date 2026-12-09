@@ -6539,3 +6539,15 @@ export function nameTermLine(term, dated) {
     return "Held until " + (typeof dated === "function" ? dated(term.expires) : String(term.expires))
 }
 
+/// The registration results still worth showing once another action starts: a problem stays
+/// (it has its own Retry or Dismiss), a finished "is yours." goes (0.21.6).
+export function unfinishedResults(results) {
+    var out = {}
+    var all = results && typeof results === "object" ? results : {}
+    Object.keys(all).forEach(function(name) {
+        if (all[name] && all[name].kind !== "done")
+            out[name] = all[name]
+    })
+    return out
+}
+
