@@ -161,7 +161,7 @@ Item {
     // at install, but an older module can still be the one Basecamp loaded).
     readonly property string neededModule: "0.21.2"
     // This app's own version, as in basecamp/metadata.json (a module test keeps them equal).
-    readonly property string appVersion: "0.21.4"
+    readonly property string appVersion: "0.21.5"
     property string buildCommit: ""   // the module's build commit (get_config build_commit), "" for a dev build
     property var moduleFeatures: []    // get_config features: what this build of the names module can do
     property real machineMemory: 0     // get_config memory_bytes: this computer's memory (0: unknown)
@@ -12556,6 +12556,10 @@ Item {
     /// The heading of one part of the edit panel.
     component Part: Text {
         Layout.topMargin: 10
+        // Round 11: a heading wraps instead of fixing its column's width (it made the approval
+        // sheet 342 px wide in a 273 px card at 390).
+        Layout.fillWidth: true
+        wrapMode: Text.WordWrap
         textFormat: Text.PlainText
         color: root.ink
         font.family: root.sans
