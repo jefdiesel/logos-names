@@ -4060,6 +4060,7 @@ Item {
         // one click went to the retired LEZ 0.3 with no word).
         if (id === networkChoice) {
             netConfirm = ""
+            customOpen = false
             return
         }
         netConfirm = id
@@ -4168,6 +4169,9 @@ Item {
         // other network's (MF-2), and the module's reveal_name can't start one anyway.
         myNames = []
         pendingNames = []
+        commitFollow = null
+        registerWaiting = ""
+        nameTerms = ({})
         revealing = false
         tokenHoldings = null
         walletAccount = null
@@ -4768,9 +4772,9 @@ Item {
 
     /// LEZ 0.4: Receive for the public account, or for a token added with "Add a token"
     /// (`definition`): the account in full, Copy, and a QR code of `lez:<id>` (`?token=<definition>`).
-    property string receiveToken: ""
+    property string receive04Token: ""
     function openReceive04(definition) {
-        receiveToken = String(definition || "")
+        receive04Token = String(definition || "")
         receiveKind = "lez"
         say("", false)
         go("wallet")
@@ -4778,7 +4782,7 @@ Item {
     }
     /// The tokens added with "Add a token" that an account of this wallet is set up for.
     readonly property var receiveTokens: (addedTokens || []).filter(function(t) { return t && t.account && t.definition && (!t.state || t.state === "ready" || t.state === "held") })
-    readonly property var receiveTokenRow: receiveTokens.filter(function(t) { return t.definition === receiveToken })[0] || null
+    readonly property var receiveTokenRow: receiveTokens.filter(function(t) { return t.definition === receive04Token })[0] || null
     readonly property string receiveAccount04: receiveTokenRow !== null ? "Public/" + String(receiveTokenRow.account).replace(/^Public\//, "") : walletAddress
     readonly property string receiveQrText: Qr.receiveText(receiveAccount04, receiveTokenRow !== null ? receiveTokenRow.definition : "")
     readonly property var receiveQr: receiveQrText !== "" ? Qr.qrRows(receiveQrText) : null
@@ -6532,8 +6536,11 @@ Item {
     /// `settled()` says it shows. Sending is not success: a change can still be
     /// refused, so nothing is reported as done before it is read back.
     function change(method, args, name, settled, done) {
-        if (busy)
+        // Another change still being confirmed: said, not a silent press (0.21.6).
+        if (busy) {
+            say(Logic.busyLine(pending), "waiting")
             return
+        }
         if (holderOf(name) === "" && cliHolds(name)) {
             cliChange(method, args, name, settled, done)
             return
@@ -6887,7 +6894,10 @@ Item {
         }
         pending = null
         loadWallet(false)
-        read(job.name)
+        // Read back only when that name is still the one on screen: minutes later the person may
+        // be elsewhere, and reading would replace what they look at (0.21.6).
+        if ((record !== null && record.name === job.name) || missing === job.name)
+            read(job.name)
         // A registration's end is said on the page (its Register panel is gone by then).
         if (job.kind === "register")
             noticeAt = ""
@@ -6922,11 +6932,22 @@ Item {
         var name = nameArg !== undefined ? String(nameArg) : missing
         var owner = ownerArg !== undefined ? String(ownerArg) : (wallet.length > fromIndex ? wallet[fromIndex].account : "")
         var term = termArg !== undefined ? String(termArg) : String(registerTerm || "1y")
-        if (busy || name === "" || owner === "")
+        if (name === "" || owner === "")
             return
         // A commit that got no answer is looked for, never sent again (it may have landed).
         if (commitFollow !== null && commitFollow.name === name)
             return
+        if (busy) {
+            // Another change is still being confirmed: a retry waits its turn and is never dropped;
+            // a press is told why nothing started.
+            if (nameArg !== undefined) {
+                registerWaiting = name
+                againWhenFree("register_name:" + name, function() { registerName(name, owner, term) })
+            } else
+                say(Logic.busyLine(pending), "waiting", "register")
+            return
+        }
+        registerWaiting = name
         pending = { name: name, sent: false }
         say("Asking the wallet to sign…", "working")
         // On LEZ 0.4 private payments are off: a name is registered public-only, with no private
@@ -6936,6 +6957,7 @@ Item {
         // Registry v8: a paid term (30d, 1y, 5y, permanent) chosen on the Register panel.
         askLater("register_with_term", [String(name), String(owner), namesNet === "0.4" ? "" : "auto", term], function(value) {
             pending = null
+            registerWaiting = ""
             registerRetries = 0
             // The Register panel goes away with the name chosen: said on the page.
             say("Step 1 of 2 sent for " + name + " (" + Logic.termLabel(term) + "). A public commit waits 5 minutes; step 2 then goes out by itself while Names is open. Names shows it.", "waiting", "")
@@ -6951,10 +6973,11 @@ Item {
             if (how === "retry" && registerRetries < 24) {
                 registerRetries += 1
                 say("Waiting for the chain's next block (one a minute) before sending step 1 of 2 for " + name + "…", "working")
-                againWhenFree("register_name", function() { registerName(name, owner, term) })
+                againWhenFree("register_name:" + name, function() { registerName(name, owner, term) })
                 return
             }
             registerRetries = 0
+            registerWaiting = ""
             // No answer in time: it may have been sent. Never sent again; the registrations are
             // read until it shows (then its reveal goes out by itself), or for 12 minutes.
             if (how === "follow") {
@@ -6967,6 +6990,7 @@ Item {
         }, 180000)
     }
     property var commitFollow: null    // {name, at}: a commit the wallet didn't answer, looked for in the registrations
+    property string registerWaiting: "" // a name whose step 1 is being sent or waits its turn (the next block, another change)
     // While a commit is looked for or a registration is under way, the registrations are read
     // every 20 s: the reveal timer needs them, and a missed read must not stall a registration.
     Timer {
@@ -7131,13 +7155,15 @@ Item {
         say(what + " copied.", false)
         // The Copy link pressed says "Copied" for a moment, where the person is looking (0.21.6).
         copiedWhat = what
+        copiedText = String(text)
         copiedClear.restart()
     }
     property string copiedWhat: ""   // what was copied last, for its Copy link's "Copied" (a moment)
+    property string copiedText: ""   // and its text, where several rows share a label
     Timer {
         id: copiedClear
         interval: 2500
-        onTriggered: root.copiedWhat = ""
+        onTriggered: { root.copiedWhat = ""; root.copiedText = "" }
     }
 
     /// Copies the new wallet's recovery phrase, and clears the clipboard 60 s later if it still holds it.
@@ -15565,7 +15591,7 @@ Item {
                                         Layout.fillWidth: true
                                         spacing: 10
                                         Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: (walletAcctRow.modelData.label ? walletAcctRow.modelData.label + " · " : "") + walletAcctRow.modelData.account; color: root.ink; font.family: root.mono; font.pixelSize: root.px(14); elide: Text.ElideMiddle }
-                                        Link { visible: !walletAcctRow.isPriv; text: root.copiedWhat === "Your account" ? "Copied" : "Copy"; color: root.ink; font.pixelSize: root.px(14); onPressed: root.copy(walletAcctRow.modelData.account, "Your account") }
+                                        Link { visible: !walletAcctRow.isPriv; text: root.copiedWhat === "Your account" && root.copiedText === walletAcctRow.modelData.account ? "Copied" : "Copy"; color: root.ink; font.pixelSize: root.px(14); onPressed: root.copy(walletAcctRow.modelData.account, "Your account") }
                                         Link { visible: walletAcctRow.initKey !== ""; text: "Copy initial key"; color: root.dim; font.pixelSize: root.px(14); onPressed: root.copy(walletAcctRow.initKey, "Initial key") }
                                     }
                                     RowLayout {
@@ -16191,10 +16217,10 @@ Item {
                             visible: root.receiveTokens.length > 0
                             Layout.fillWidth: true
                             spacing: 6
-                            Tab { label: "LEZ"; current: root.receiveTokenRow === null; onPressed: root.receiveToken = "" }
+                            Tab { label: "LEZ"; current: root.receiveTokenRow === null; onPressed: root.receive04Token = "" }
                             Repeater {
                                 model: root.receiveTokens
-                                Tab { required property var modelData; label: Logic.tokenShown(modelData.name); current: root.receiveToken === modelData.definition; onPressed: root.receiveToken = modelData.definition }
+                                Tab { required property var modelData; label: Logic.tokenShown(modelData.name); current: root.receive04Token === modelData.definition; onPressed: root.receive04Token = modelData.definition }
                             }
                         }
                         Part { Layout.topMargin: 0; text: root.receiveTokenRow !== null ? "Your " + Logic.tokenShown(root.receiveTokenRow.name) + " account" : "Your account" }
@@ -16612,7 +16638,15 @@ Item {
                             kind: root.mainNameNoteKind
                             text: root.mainNameNote
                         }
-                        Hint { visible: root.allMine.length === 0 && root.cliPending.length === 0 && root.pendingNames.length === 0 && root.commitFollow === null; text: root.cliKnown ? "None yet." : "Reading your names…" }
+                        Hint { visible: root.allMine.length === 0 && root.cliPending.length === 0 && root.pendingNames.length === 0 && root.commitFollow === null && root.registerWaiting === ""; text: root.cliKnown ? "None yet." : "Reading your names…" }
+                        // Step 1 still being sent (or waiting for the next block or another change).
+                        ColumnLayout {
+                            visible: root.registerWaiting !== "" && (root.commitFollow === null || root.commitFollow.name !== root.registerWaiting)
+                            Layout.fillWidth: true
+                            spacing: 4
+                            Text { textFormat: Text.PlainText; Layout.fillWidth: true; elide: Text.ElideRight; text: root.registerWaiting; color: root.ink; font.family: root.sans; font.pixelSize: root.px(22); font.weight: Font.Bold }
+                            StatusLine { kind: "working"; text: "Sending step 1 of 2 (it waits for the chain's next block, or for another change to finish). Keep Names open." }
+                        }
                         // A commit the wallet didn't answer yet: looked for here until it shows (0.21.6).
                         ColumnLayout {
                             visible: root.commitFollow !== null && !root.pendingNames.some(function(p) { return root.commitFollow !== null && p.name === root.commitFollow.name })
@@ -20451,15 +20485,16 @@ Item {
                         Hint { font.pixelSize: root.px(14); text: Logic.actionFeeNote(root.feeQuote, root.toolNow, "register", false) }
                         Action {
                             readonly property bool followed: root.commitFollow !== null && root.commitFollow.name === root.missing
-                            label: root.busy ? "Sending step 1 of 2…" : followed ? "Step 1 of 2 sent…" : "Register " + root.missing + " publicly (" + Logic.termLabel(root.registerTerm) + ")"
+                            readonly property bool sending: root.registerWaiting !== "" && root.registerWaiting === root.missing
+                            label: sending ? "Sending step 1 of 2…" : followed ? "Step 1 of 2 sent…" : "Register " + root.missing + " publicly (" + Logic.termLabel(root.registerTerm) + ")"
                             strong: true
                             changes: true
-                            enabledNow: !followed && !root.quoteLoading && root.deposit !== null && root.deposit.tier !== "locked" && root.deposit.mode !== "unconfigured" && root.regShortfall.enough && !(root.registerQuote !== null && root.registerQuote.in_grace === true)
+                            enabledNow: !followed && !sending && !root.quoteLoading && root.deposit !== null && root.deposit.tier !== "locked" && root.deposit.mode !== "unconfigured" && root.regShortfall.enough && !(root.registerQuote !== null && root.registerQuote.in_grace === true)
                             onPressed: { root.noticeAt = "register"; root.registerName() }
                         }
                         StatusLine { visible: root.notice !== "" && root.noticeAt === "register"; kind: root.noticeKind; text: root.notice }
                         Hint {
-                            visible: root.busy && root.pending !== null && root.pending.name === root.missing && !root.pending.sent
+                            visible: root.registerWaiting !== "" && root.registerWaiting === root.missing
                             font.pixelSize: root.px(14)
                             text: "You can leave this page: it carries on, and Names lists it."
                         }

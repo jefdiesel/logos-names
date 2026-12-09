@@ -3843,17 +3843,24 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   check("changeDoneLine: the result with its transaction when known",
     [L.changeDoneLine("Saved the profile of jef.", "a".repeat(64)), L.changeDoneLine("Saved.", ""), L.changeDoneLine("Saved.", "not-a-hash")],
     ["Saved the profile of jef. Transaction aaaaaaaa…aaaaaa, in Activity.", "Saved.", "Saved."]);
+  check("busyLine: says what is still being confirmed",
+    [L.busyLine({ what: "the profile of jef" }), L.busyLine({ name: "alice" }).includes("the change to alice"), L.busyLine(null).includes("another change")],
+    ["Wait a moment: the profile of jef is still being confirmed (it can take a few minutes). Press again once it ends.", true, true]);
   check("changeFollowLine: a waiting line, never the red no-answer one", /No answer|may still be working/.test(L.changeFollowLine("the profile of jef")), false);
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   check("Main.qml #1: the commit carries its name, account and term; no answer is followed; the registrations are read at open and every 20 s",
     [qml.includes("function registerName(nameArg, ownerArg, termArg)"),
-     qml.includes('againWhenFree("register_name", function() { registerName(name, owner, term) })'),
+     qml.includes('againWhenFree("register_name:" + name, function() { registerName(name, owner, term) })'),
      qml.includes("var still = missing === name"),
      qml.includes("commitFollow = { name: name, at: Date.now() }"),
      qml.includes("running: root.bridgeReady && Logic.pendingReadDue(root.commitFollow, root.pendingNames)"),
      /loadWallet\(false\)\n(\s*\/\/[^\n]*\n)+\s*loadMine\(\)/.test(qml)], [true, true, false, true, true, true]);
   check("Main.qml #2: a change with no answer is followed, then ends with its result",
     [qml.includes("if (message === moduleNoAnswer && pending === job) {"), qml.includes("Logic.changeFollowStep(job, Date.now())"), qml.includes("Logic.changeDoneLine(")], [true, true, true]);
+  check("Main.qml #1/#2: a retry while another change is followed waits its turn; a press says why; the read-back doesn't replace another page",
+    [qml.includes('againWhenFree("register_name:" + name, function() { registerName(name, owner, term) })\n            } else\n                say(Logic.busyLine(pending), "waiting", "register")'),
+     qml.includes("if ((record !== null && record.name === job.name) || missing === job.name)\n            read(job.name)"),
+     /function change\(method, args, name, settled, done\) \{\n[^\n]*\n\s*if \(busy\) \{\n\s*say\(Logic\.busyLine\(pending\), "waiting"\)/.test(qml)], [true, true, true]);
 }
 
 // 0.21.6 #3/#10: every LEZ send sheet shows the network fee the same way, realistic (4,432 was
@@ -3866,6 +3873,8 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   check("sendFeeLine: no base fee falls back to the quote's estimate; private keeps the proof's estimate; no quote is \"\"",
     [L.sendFeeLine({ public_transfer: { about: "8000", at_most: "18000" } }, false), L.sendFeeLine(quote, true), L.sendFeeLine(null, false)],
     ["about 8,000, at most 18,000. It comes on top of the amount.", "about 900 (at most 1,200 if fees climb before it lands)", ""]);
+  check("sendFeeLine: billed bytes at the storage base fee when the quote gives it",
+    L.sendFeeLine({ base_fee_exec: 8, base_fee_stor: 10, public_transfer: { about: "8000", at_most: "18000" } }, false), "about 5,540, at most 18,000. It comes on top of the amount.");
   check("sendFeeLine: a ceiling below the estimate isn't shown", L.sendFeeLine({ base_fee_exec: 100, public_transfer: { about: "1", at_most: "2000" } }, false), "about 55,400. It comes on top of the amount.");
   check("sendNameAccountLine: the account a name pays, or why not",
     [L.sendNameAccountLine({ name: "jefdiesel", account: "7tMz", state: "ok" }), L.sendNameAccountLine({ name: "x", state: "reading" }), L.sendNameAccountLine({ name: "x", state: "none" }).startsWith("None: x takes no public payments")],

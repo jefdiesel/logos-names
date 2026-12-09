@@ -188,6 +188,9 @@ fn received(entry: &Value, account: &str) -> Option<u128> {
     number(&entry["received"][account])
 }
 
+/// Above this an entry's `at` is milliseconds, not seconds (seconds reach it in the year 5138).
+const SECONDS_BOUND: u64 = 100_000_000_000;
+
 /// How long a bridge in a block may wait to arrive on LEZ (it takes about 12 hours); past
 /// this it is `expired`, shown as overdue.
 pub const BRIDGE_WAIT_S: u64 = 2 * 24 * 3600;
@@ -442,8 +445,9 @@ fn rise(
         return None;
     }
     // A read begun before an entry was made can't show what that entry did: it moves no mark
-    // (0.21.6, a re-read noted after a send was logged).
-    if touching.iter().any(|id| all[id]["at"].as_u64().is_some_and(|made| made > at)) {
+    // (0.21.6, a re-read noted after a send was logged). Only an `at` in seconds is compared: an
+    // entry kept in milliseconds (the re-sign rows) would otherwise hold the mark for good.
+    if touching.iter().any(|id| all[id]["at"].as_u64().is_some_and(|made| made > at && made < SECONDS_BOUND)) {
         return None;
     }
     let before = seen.get(key).and_then(Value::as_str).and_then(|text| text.parse::<u128>().ok());
@@ -1243,6 +1247,18 @@ mod tests {
         // The next read shows the send: nothing arrived.
         assert!(note(&d, 6, &[("Public/X", 989), ("Public/Y", 60)]).is_empty(), "{:?}", arrivals(&d));
         assert!(note(&d, 7, &[("Public/X", 989), ("Public/Y", 60)]).is_empty(), "{:?}", arrivals(&d));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// 0.21.6: an entry kept with its time in milliseconds (a re-sign row) isn't taken for one
+    /// made after the read: the account's mark still moves.
+    #[test]
+    fn an_entry_in_milliseconds_never_holds_a_mark() {
+        let d = dir("ms-entry");
+        assert!(note(&d, 1, &[("Public/R", 100)]).is_empty());
+        add(&d, 1_796_835_002_618, json!({ "kind": "resign", "chain": "lez", "from": "Public/R", "state": "done" }));
+        assert!(note(&d, 2, &[("Public/R", 100)]).is_empty());
+        assert_eq!(note(&d, 3, &[("Public/R", 150)]).len(), 1, "{:?}", arrivals(&d));
         let _ = std::fs::remove_dir_all(d);
     }
 

@@ -29,6 +29,10 @@ not compiled and the QML is not rendered.** A brace/paren/bracket balance check 
   through. The Names tab lists a followed commit with its line (Main.qml:16616); once pending,
   the existing row shows "Step 1 of 2 sent. Finishing at HH:MM. Keep Names open."
 - Commit call patience 180 s (was 30 s), so a slow-but-normal block usually answers.
+- A retry (next block, or another change still being confirmed) is keyed by name and never
+  dropped: while `busy` it waits its turn. `registerWaiting` keeps the button on "Sending step 1
+  of 2…" and lists the name in the Names tab until the commit answers. A press while another
+  change is confirmed says why (`Logic.busyLine`), as `change()` now does too.
 
 ### 2. "No answer from the wallet yet" for normal slow sends
 
@@ -41,13 +45,18 @@ not compiled and the QML is not rendered.** A brace/paren/bracket balance check 
   Activity."), or a plain "No sign of … after 12 minutes" line.
 - The registration commit: see item 1 (followed, ends in the Names row).
 - Paid jobs (`boardCheckJob`, Main.qml:7938) end with their transaction too when the job gives it.
+- When a followed change ends, the name is read back only if it is still on screen, so a late
+  result never replaces the page the person moved to.
+- Side effect to know: `busy` can now last up to 12 minutes for a save the wallet didn't answer;
+  other changes are refused meanwhile with a plain "Wait a moment: … is still being confirmed".
 
 ## MEDIUM
 
 ### 3. Send LEZ fee lines
 
-- One fee line for both sheets, `Logic.sendFeeLine` (logic.mjs:6431): about = the chain's base fee
-  × 554 (`PUBLIC_TRANSFER_UNITS`: 4,432 paid at base 8 on 9 Dec, account and name sends alike),
+- One fee line for both sheets, `Logic.sendFeeLine` (logic.mjs:6431): about = the storage base fee
+  (the execution one if a quote lacks it) × 554 billed bytes (`PUBLIC_TRANSFER_UNITS`: 4,432 paid at
+  base 8 on 9 Dec, account and name sends alike; the transfer's gas limit was 0, so it is bytes),
   plus the quote's "at most", "It comes on top of the amount." Wallet Send uses it
   (`sendFee()`, Main.qml:4934) and the app request sheet too (Main.qml:11571).
 - The Public/… sheet had no fee because `feeQuote` hadn't been read: Review now calls `loadFee()`
@@ -87,7 +96,9 @@ and 178,945,305 − (0 + 1,000,000) = 177,945,305. The money did arrive, but day
   (`move_marks`, activity.rs:537) keeps it noted.
 - activity.rs:444: a read begun before an entry was made moves no mark (a re-read noted after a
   send was logged could otherwise count the send against a balance that didn't show it yet, and
-  the next read took a payment to one's own account for money that arrived).
+  the next read took a payment to one's own account for money that arrived). Only an `at` in
+  seconds is compared: the re-sign rows are kept in milliseconds (lib.rs `resign`), and one would
+  otherwise hold its account's mark for good (test `an_entry_in_milliseconds_never_holds_a_mark`).
 - Tests: activity.rs:1223, 1237, 1251 (uncompiled).
 
 ### 6. Receive with a QR code
@@ -223,5 +234,9 @@ updated. AGENTS.md has a short note on the Activity rule and the in-app QR.
   in activity.rs and cli.rs.
 - Item 5's first-read rule hides arrivals that happen while Names is closed. If that's not wanted,
   the alternative is to keep the row but label it "while Names was closed".
+- The hash backfill (item 4) loads and saves activity.json once per old row, once ever (it marks
+  `hash_read`); fine for the 500-row cap, but it could batch.
+- `PUBLIC_TRANSFER_UNITS` (554) is one measurement; if the testnet's message size for a transfer
+  changes, so does the estimate. The quote's "at most" stays as the CLI gives it.
 - QML: the Fact change (RowLayout → GridLayout) touches every sheet; the profile form rows became
   GridLayouts. Render 1280, 700 and 390 before release.

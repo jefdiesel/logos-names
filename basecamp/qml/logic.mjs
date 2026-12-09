@@ -6420,8 +6420,9 @@ export function changeDoneLine(done, tx) {
     return /^(0x)?[0-9a-fA-F]{16,128}$/.test(hash) ? line + " Transaction " + hash.slice(0, 8) + "…" + hash.slice(-6) + ", in Activity." : line
 }
 
-/// What a public LEZ transfer runs, in fee units per unit of the chain's base fee: 4,432 paid at a
-/// base fee of 8 on the LEZ testnet (9 Dec 2026, Send LEZ to an account and to a name alike).
+/// What a public LEZ transfer is billed, in bytes at the chain's storage base fee: 4,432 paid at a
+/// base fee of 8 on the LEZ testnet (9 Dec 2026, Send LEZ to an account and to a name alike); the
+/// native transfer runs no program gas (its gas limit was 0), so 554 = message + 440 billed bytes.
 export const PUBLIC_TRANSFER_UNITS = 554
 
 /// The network fee line for a LEZ send, the same on every send sheet: realistic ("about 4,432"),
@@ -6433,7 +6434,8 @@ export function sendFeeLine(quote, fromPrivate) {
         return ""
     if (fromPrivate)
         return feeEstimate(quote, true)
-    var base = Number(quote.base_fee_exec)
+    // Billed bytes, at the storage base fee (the execution one when a quote doesn't give it).
+    var base = Number(quote.base_fee_stor) > 0 ? Number(quote.base_fee_stor) : Number(quote.base_fee_exec)
     var est = quote.public_transfer || {}
     var most = /^\d+$/.test(String(est.at_most)) ? String(est.at_most) : ""
     var about = base > 0 && isFinite(base) ? String(Math.ceil(PUBLIC_TRANSFER_UNITS * base)) : (/^\d+$/.test(String(est.about)) ? String(est.about) : "")
@@ -6549,5 +6551,11 @@ export function unfinishedResults(results) {
             out[name] = all[name]
     })
     return out
+}
+
+/// Why a press started nothing while another change is still being confirmed (`pending`).
+export function busyLine(pending) {
+    var what = pending && pending.what ? String(pending.what) : pending && pending.name ? "the change to " + String(pending.name) : "another change"
+    return "Wait a moment: " + what + " is still being confirmed (it can take a few minutes). Press again once it ends."
 }
 
