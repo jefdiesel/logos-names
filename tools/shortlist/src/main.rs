@@ -332,7 +332,13 @@ mod tests {
         assert!(names.iter().all(|(_, t)| *t == TIER_LOCKED)); // 1–4 all locked (min length 5)
         let mut seen = std::collections::HashSet::new();
         for (n, t) in &names {
-            names_core::validate_name(n).unwrap();
+            // The core has refused "--" since the 0.4 rules; such short names are locked here and
+            // can't be registered anyway. Every other short name must be a valid name.
+            if n.contains("--") {
+                assert!(names_core::validate_name(n).is_err(), "{n}");
+            } else {
+                names_core::validate_name(n).unwrap();
+            }
             assert_eq!(*t, TIER_LOCKED);
             assert!(n.len() >= 1 && n.len() <= 4);
             assert!(seen.insert(n.clone()));

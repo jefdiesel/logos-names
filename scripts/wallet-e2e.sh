@@ -158,7 +158,7 @@ deploy_program() { # elf -> header id (the program's account ID)
 say "wallets: import the funded local-test account, make the others"
 new_wallet "$MAIN"
 new_wallet "$OWNER"
-F=$(N wallet account import public --private-key "$LOCAL_TEST_KEY" | id_of Public)
+F=$(N wallet account import public --secret "$LOCAL_TEST_KEY" | id_of Public)
 [ -n "$F" ] || fail "import of the local-test key"
 B=$(new_public "$MAIN")   # receives a plain transfer, then tokens
 R=$(new_public "$OWNER")  # registers the name, and is published as its public account

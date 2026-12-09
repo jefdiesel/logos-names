@@ -37,7 +37,7 @@ cat > "$MAIN/wallet_config.json" <<EOF
   "seq_poll_timeout": "12s", "seq_tx_poll_max_blocks": 5, "sequencer": { "sequencer_addr": "$RPC/" } }
 EOF
 N wallet check-health > /dev/null
-F=$(N wallet account import public --private-key "$LOCAL_TEST_KEY" | id_of Public)
+F=$(N wallet account import public --secret "$LOCAL_TEST_KEY" | id_of Public)
 [ -n "$F" ] || fail "import"
 pub() { N wallet account get --account-id "Public/$1" | sed -nE 's/^Balance ([0-9]+).*/\1/p'; }
 priv() { N wallet account get --account-id "Private/$1" | sed -nE 's/^Balance ([0-9]+).*/\1/p'; }

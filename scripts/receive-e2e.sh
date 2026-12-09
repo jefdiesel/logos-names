@@ -81,8 +81,8 @@ clean() { grep -vE '^(Stored|Transaction data)' | cut -c1-220; }
 priv() { R wallet account get --account-id "Private/$1" | sed -nE 's/^Balance ([0-9]+).*/\1/p'; }
 
 say "1. R: P to receive (empty), Q funded from a public account"
-F=$(S wallet account import public --private-key "$LOCAL_TEST_KEY" | id_of Public)
-FR=$(R wallet account import public --private-key "$LOCAL_TEST_KEY" | id_of Public)
+F=$(S wallet account import public --secret "$LOCAL_TEST_KEY" | id_of Public)
+FR=$(R wallet account import public --secret "$LOCAL_TEST_KEY" | id_of Public)
 [ -n "$F" ] && [ "$F" = "$FR" ] || fail "import"
 P=$(R wallet account new private | id_of Private); Q=$(R wallet account new private | id_of Private)
 [ -n "$P" ] && [ -n "$Q" ] || fail "new private accounts"

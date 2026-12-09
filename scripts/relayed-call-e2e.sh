@@ -78,7 +78,7 @@ new_wallet $MAIN; new_wallet $PAYW; new_wallet $CW
 N() { LEE_WALLET_HOME_DIR=$MAIN "$NAMES" "$@"; }
 P() { LEE_WALLET_HOME_DIR=$PAYW "$NAMES" "$@"; }
 C() { LEE_WALLET_HOME_DIR=$CW "$NAMES" "$@"; }
-F=$(N wallet account import public --private-key "$LOCAL_TEST_KEY" | id_of Public)
+F=$(N wallet account import public --secret "$LOCAL_TEST_KEY" | id_of Public)
 say "deploy and configure the Names registry"
 size=$(wc -c < "$NAMES_ELF" | tr -d " "); count=$(( (size + SEGMENT - 1) / SEGMENT ))
 REG=$(N wallet account new public | id_of Public); segs=()

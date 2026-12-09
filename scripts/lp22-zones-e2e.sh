@@ -246,7 +246,7 @@ def funder(wallet, url):
     rc, out, err = cli(wallet, url, "wallet", "check-health")
     if rc != 0:
         abort(f"wallet check-health in {wallet}: {err[-300:]}")
-    rc, out, err = cli(wallet, url, "wallet", "account", "import", "public", "--private-key", LOCAL_TEST_KEY)
+    rc, out, err = cli(wallet, url, "wallet", "account", "import", "public", "--secret", LOCAL_TEST_KEY)
     found = re.search(r"Public/([1-9A-HJ-NP-Za-km-z]{32,44})", out)
     if not found:
         abort(f"import of the local-test key: {err[-300:]}")
