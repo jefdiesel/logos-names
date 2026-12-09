@@ -3928,6 +3928,22 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     [true, true, true, true, false, true]);
 }
 
+// 0.21.6 #7: the retired LEZ 0.3 is shown as retired; every built-in switch is asked first with
+// what changes; the footer names the network in use.
+{
+  const L = await import("./qml/logic.mjs");
+  check("NETWORK_CHOICES: LEZ 0.3 is marked retired, LEZ 0.4.1 is not", L.NETWORK_CHOICES.map((c) => !!c.retired), [false, true, false]);
+  check("networkSwitchLine: to the retired one says so and what goes away; back says nothing is moved",
+    [L.networkSwitchLine("lez-0.4", "lez-0.3").startsWith("LEZ 0.3 is retired"), L.networkSwitchLine("lez-0.4", "lez-0.3").includes("Collectibles, Vesting and the bridge from Logos aren't there"),
+     L.networkSwitchLine("lez-0.3", "lez-0.4")],
+    [true, true, "Switching shows LEZ 0.4.1's wallet, names and balances instead of LEZ 0.3's. Nothing is moved or sent, and you can switch back here at any time."]);
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  check("Main.qml #7: a pick asks first, Switch / Stay, the footer follows the network",
+    [qml.includes("netConfirm = id"), qml.includes('label: "Switch to " + Logic.networkChoiceName(root.netConfirm)'), qml.includes('return "LEZ 0.3 · old testnet"'),
+     /pickNetwork\(id\) \{[\s\S]{0,700}setWalletNet\(/.test(qml)],
+    [true, true, true, false]);
+}
+
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
 process.exit(failures ? 1 : 0);
 

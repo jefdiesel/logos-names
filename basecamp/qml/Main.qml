@@ -4010,6 +4010,20 @@ Item {
             }
             return
         }
+        // A built-in network is switched to only once the person has read what changes (0.21.6:
+        // one click went to the retired LEZ 0.3 with no word).
+        if (id === networkChoice) {
+            netConfirm = ""
+            return
+        }
+        netConfirm = id
+    }
+    property string netConfirm: ""   // the built-in network asked for, waiting for "Switch"
+    function confirmNetwork() {
+        var id = netConfirm
+        netConfirm = ""
+        if (id === "")
+            return
         customOpen = false
         customFound = null
         setWalletNet(id === "lez-0.3" ? "0.3" : "0.4")
@@ -7378,6 +7392,11 @@ Item {
     function networkName() {
         if (zonesMany && zoneName !== "")
             return zoneName
+        // The network in use as Settings names it (0.21.6: the footer said LEZ testnet on LEZ 0.3).
+        if (networkChoice === "custom" && networkShownName !== "")
+            return networkShownName
+        if (namesNet === "0.3")
+            return "LEZ 0.3 · old testnet"
         return /testnet/.test(sequencer) ? "LEZ testnet" : /127\.0\.0\.1|localhost/.test(sequencer) ? "Local chain" : "LEZ"
     }
 
@@ -18704,7 +18723,7 @@ Item {
                                 color: current ? root.raised : netPickArea.containsMouse ? root.hover : "transparent"
                                 border.width: 1
                                 border.color: current || open ? root.ink : root.line
-                                opacity: (root.netSwitching || root.customSwitching) && !current ? 0.5 : 1
+                                opacity: ((root.netSwitching || root.customSwitching) && !current) || (modelData.retired && !current) ? 0.55 : 1
                                 Accessible.role: Accessible.RadioButton
                                 Accessible.name: modelData.version
                                 Accessible.checked: current
@@ -18718,7 +18737,7 @@ Item {
                                     spacing: 2
                                     Text {
                                         textFormat: Text.PlainText
-                                        text: netPick.modelData.version + (netPick.current ? "  ·  in use" : "")
+                                        text: netPick.modelData.version + (netPick.current ? "  ·  in use" : netPick.modelData.retired ? "  ·  retired" : "")
                                         color: root.ink
                                         font.family: root.sans
                                         font.pixelSize: root.px(16)
@@ -18744,6 +18763,19 @@ Item {
                                     enabled: !root.netSwitching && !root.customSwitching
                                     onClicked: root.pickNetwork(netPick.modelData.id)
                                 }
+                            }
+                        }
+                        // Asked before switching: what changes, in plain words (0.21.6).
+                        ColumnLayout {
+                            visible: root.netConfirm !== ""
+                            Layout.fillWidth: true
+                            spacing: 8
+                            Hint { color: root.ink; text: Logic.networkSwitchLine(root.networkChoice, root.netConfirm) }
+                            Flow {
+                                Layout.fillWidth: true
+                                spacing: 12
+                                Action { label: "Switch to " + Logic.networkChoiceName(root.netConfirm); strong: root.netConfirm !== "lez-0.3"; enabledNow: !root.netSwitching; onPressed: root.confirmNetwork() }
+                                Action { label: "Stay on " + Logic.networkChoiceName(root.networkChoice); strong: root.netConfirm === "lez-0.3"; onPressed: root.netConfirm = "" }
                             }
                         }
                         StatusLine {

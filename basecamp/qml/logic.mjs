@@ -1473,7 +1473,7 @@ export var NET_04 = { id: "0.4", version: "LEZ 0.4.1", name: "LEZ testnet" }
 /// The three choices in Settings, Network: `id` is get_config's `network_choice`.
 export const NETWORK_CHOICES = [
     { id: "lez-0.4", version: "LEZ 0.4.1 · LEZ testnet", note: "Logos's LEZ testnet (testnet.lez.logos.co, 60 s blocks), the default: public names, and LEZ bridged from Logos." },
-    { id: "lez-0.3", version: "LEZ 0.3 · old testnet", note: "The LEZ 0.3 testnet, retired: the public testnet now runs LEZ 0.4.1." },
+    { id: "lez-0.3", version: "LEZ 0.3 · old testnet", retired: true, note: "Retired: the public testnet now runs LEZ 0.4.1. Only to look at names and balances kept there." },
     { id: "custom", version: "Custom network", note: "A LEZ 0.4 chain by its RPC URL and chain id: one that isn't built in, or ours after a reset." }
 ]
 
@@ -6446,4 +6446,20 @@ export function chainNodeDown(error) {
     return /blockchain_module isn't loaded|Logos Blockchain node isn't running/i.test(text)
 }
 export const CHAIN_NODE_DOWN_LINE = "Your Logos Blockchain node isn't running, so there's nothing to bridge from yet. Start it in Basecamp's Blockchain app, then press Refresh."
+
+/// A network choice's short name (Settings, Network): "LEZ 0.4.1", "LEZ 0.3", "the custom network".
+export function networkChoiceName(id) {
+    return id === "lez-0.3" ? "LEZ 0.3" : id === "custom" ? "the custom network" : "LEZ 0.4.1"
+}
+
+/// What switching from network `from` to `to` changes, said before it is done (0.21.6).
+export function networkSwitchLine(from, to) {
+    var name = networkChoiceName(to)
+    var lead = to === "lez-0.3"
+        ? "LEZ 0.3 is retired: nothing new happens there, and the public testnet now runs LEZ 0.4.1. "
+        : ""
+    return lead + "Switching shows " + name + "'s wallet, names and balances instead of " + networkChoiceName(from) + "'s"
+        + (to === "lez-0.3" ? "; Collectibles, Vesting and the bridge from Logos aren't there. " : ". ")
+        + "Nothing is moved or sent, and you can switch back here at any time."
+}
 
