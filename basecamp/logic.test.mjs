@@ -920,8 +920,8 @@ import { inscribeTitle, inscribeChoice, inscribeFirstChoice, inscribeFee, inscri
   // The shipped LEZ 0.4 tool that can't try a call first: one line with the most it can cost.
   const { uncheckedLine, FULL_TOOL_DOWNLOAD, BUNDLED_TOOL } = await import("./qml/logic.mjs");
   const bare = { bare: true, unchecked_max_fee: { commit: "626778", register: "4455000", change: "1770930" } };
-  check("unchecked register", uncheckedLine(bare, ["commit", "register"]), "This computer can't check the call first. If the network refuses it, the fee (at most 5.08M) is still paid.");
-  check("unchecked change", uncheckedLine(bare, ["change"]), "This computer can't check the call first. If the network refuses it, the fee (at most 1.77M) is still paid.");
+  check("unchecked register", uncheckedLine(bare, ["commit", "register"]), "This computer can't check the call first. If the network refuses it, its fee is still paid.");
+  check("unchecked change", uncheckedLine(bare, ["change"]), "This computer can't check the call first. If the network refuses it, its fee is still paid.");
   check("a tool that checks", uncheckedLine({ bare: false }, ["change"]), "");
   check("no tool status", uncheckedLine(null, ["change"]), "");
   check("download on for LEZ 0.4.1 proving tool", FULL_TOOL_DOWNLOAD, true);
@@ -1591,7 +1591,8 @@ import { inscribeTitle, inscribeChoice, inscribeFirstChoice, inscribeFee, inscri
   // +1 on 0.20.1: appActiveTimer (4 s, only while an approved private_call or "sent" call is still running/confirming).
   // +2 on 0.21.2 (Add a token): the accounts' slots read again (1.5 s, one-shot, only until the read
   // is in) and the set-up or funding followed (4 s, only while one of those requests is open).
-  check("wallet-next: no new timer", (qml.match(/^\s*Timer \{/gm) || []).length, 59);
+  // 0.21.6 adds one: the registrations are read every 20 s while one is under way or looked for.
+  check("wallet-next: no new timer", (qml.match(/^\s*Timer \{/gm) || []).length, 60);
   check("address step: the box is always shown, nothing pre-filled", [/Field \{ id: sbCodeField; Layout\.fillWidth: true; size: 15; code: true;/.test(qml), /Send to " \+ root\.sbSaved/.test(qml), /\(used before\)/.test(qml)], [true, false, false]);
   check("address step: the button is the tick's", /Action \{ label: root\.sbAsking \? "Getting it ready…" : Logic\.ADDRESS_CONTINUE; strong: true; enabledNow: sbAddressStep\.a\.canContinue; onPressed: root\.sbContinue\(\) \}/.test(qml), true);
   check("address step: the plan refuses an unticked or other value, and says so", /if \(!sbTicked \|\| sbCheck\.key !== Logic\.addressBoxKey\(sbCodeInput\)\) \{\s*\n\s*sbError = /.test(qml), true);
@@ -2353,7 +2354,7 @@ check("nameNftOf: a v8 resolve answer's nft, in the card's shape", [
 
   check("actionFeeNote: a public registration, from the chain's base fee and both steps' cycles",
     actionFeeNote({ base_fee_exec: 8, public_transfer: { about: "4088", at_most: "6464000" } }, { unchecked_max_fee: { register: "38080000" } }, "register", false),
-    "Network fee: about 1,604,000, for both steps.");
+    "Network fee: about 2,349,000, for both steps.");
   check("actionFeeNote: a deed claim", actionFeeNote({ base_fee_exec: 8 }, null, "deed", false), "Network fee: about 1,229,000.");
   check("actionFeeNote never shows the tool's cap as a fee", actionFeeNote(null, { unchecked_max_fee: { register: "38080000" } }, "register", false), "Plus a network fee.");
   check("actionFeeNote: a private call uses the private estimate",
@@ -2606,7 +2607,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   check("Main.qml #12 public registration timing text", [
     qml.includes("From a public account (5-min commit wait)"),
     qml.includes("Public commits wait 5 minutes, then reveal within 1 minute."),
-    qml.includes("A public commit waits 5 minutes; the reveal then goes out by itself while Names is open."),
+    qml.includes("A public commit waits 5 minutes; step 2 then goes out by itself while Names is open."),
   ], [true, true, true]);
 
   // #13: tokenSend passes toPublic on LEZ 0.4 for LNS names.
@@ -3807,6 +3808,48 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes("implicitHeight: Math.max(root.px(44), choiceLines.implicitHeight + root.px(16))"),
     qml.includes('visible: tokenWhy !== "" && root.installJob === null'),
   ], [true, true, true, true, true, true, true, true, false, true, false, true, true]);
+}
+
+// 0.21.6 (first Names Wallet test round) #1/#2: a registration whose commit got no answer is
+// looked for in the registrations, never sent again; a slow change is followed until it lands.
+{
+  const L = await import("./qml/logic.mjs");
+  const busy = "busy", none = "none";
+  check("commitFailure: busy is asked again, no answer is followed, else it failed",
+    [L.commitFailure(busy, busy, none), L.commitFailure(none, busy, none), L.commitFailure("refused", busy, none)], ["retry", "follow", "fail"]);
+  const follow = { name: "nwtest5337", at: 1000 };
+  check("commitFollowState: found once it is a registration under way or a name held; lost after 12 min",
+    [L.commitFollowState(follow, [{ name: "nwtest5337" }], [], 2000),
+     L.commitFollowState(follow, [], [{ name: "nwtest5337" }], 2000),
+     L.commitFollowState(follow, [{ name: "other" }], [], 1000 + 60000),
+     L.commitFollowState(follow, [], [], 1000 + L.COMMIT_FOLLOW_MS),
+     L.commitFollowState(null, [], [], 0)], ["found", "found", "waiting", "lost", "none"]);
+  check("pendingReadDue: while a commit is looked for or a registration is under way (the reveal timer needs the list)",
+    [L.pendingReadDue(follow, []), L.pendingReadDue(null, [{ name: "a" }]), L.pendingReadDue(null, []), L.pendingReadDue(null, null)], [true, true, false, false]);
+  check("commitFollowLine: plain, says it carries on and what to do if it never shows",
+    [L.commitFollowLine(follow, "waiting").includes("continues by itself"), L.commitFollowLine(follow, "lost").includes("register it again"), /No answer/.test(L.commitFollowLine(follow, "waiting"))], [true, true, false]);
+  const asked = 100000;
+  check("changeFollowStep: an answered change is read every tick for 40 tries",
+    [L.changeFollowStep({ tries: 3 }, 0), L.changeFollowStep({ tries: 40 }, 0), L.changeFollowStep(null, 0)], ["read", "over", "over"]);
+  check("changeFollowStep: one with no answer is read every 15 s for 12 minutes",
+    [L.changeFollowStep({ unanswered: true, asked, lastRead: asked }, asked + 5000),
+     L.changeFollowStep({ unanswered: true, asked, lastRead: asked }, asked + 15000),
+     L.changeFollowStep({ unanswered: true, asked, lastRead: asked + 600000, tries: 99 }, asked + 610000),
+     L.changeFollowStep({ unanswered: true, asked, lastRead: asked }, asked + L.CHANGE_FOLLOW_MS)], ["wait", "read", "wait", "over"]);
+  check("changeDoneLine: the result with its transaction when known",
+    [L.changeDoneLine("Saved the profile of jef.", "a".repeat(64)), L.changeDoneLine("Saved.", ""), L.changeDoneLine("Saved.", "not-a-hash")],
+    ["Saved the profile of jef. Transaction aaaaaaaa…aaaaaa, in Activity.", "Saved.", "Saved."]);
+  check("changeFollowLine: a waiting line, never the red no-answer one", /No answer|may still be working/.test(L.changeFollowLine("the profile of jef")), false);
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  check("Main.qml #1: the commit carries its name, account and term; no answer is followed; the registrations are read at open and every 20 s",
+    [qml.includes("function registerName(nameArg, ownerArg, termArg)"),
+     qml.includes('againWhenFree("register_name", function() { registerName(name, owner, term) })'),
+     qml.includes("var still = missing === name"),
+     qml.includes("commitFollow = { name: name, at: Date.now() }"),
+     qml.includes("running: root.bridgeReady && Logic.pendingReadDue(root.commitFollow, root.pendingNames)"),
+     /loadWallet\(false\)\n(\s*\/\/[^\n]*\n)+\s*loadMine\(\)/.test(qml)], [true, true, false, true, true, true]);
+  check("Main.qml #2: a change with no answer is followed, then ends with its result",
+    [qml.includes("if (message === moduleNoAnswer && pending === job) {"), qml.includes("Logic.changeFollowStep(job, Date.now())"), qml.includes("Logic.changeDoneLine(")], [true, true, true]);
 }
 
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");

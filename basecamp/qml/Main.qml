@@ -592,6 +592,9 @@ Item {
             bridgeKey = config.bridge_key ? config.bridge_key : ""
             bridgeNode = config.bridge_node && config.bridge_node !== defaultBridgeNode ? config.bridge_node : ""
             loadWallet(false)
+            // The registrations under way are the module's own: read at once, whatever the wallet
+            // read does, so a reveal due is never missed after Names opens (0.21.6).
+            loadMine()
             loadCliMine()
             loadCliBalance()
             loadCliStatus()
@@ -5926,6 +5929,18 @@ Item {
                     if (held)
                         publishAfterRegister(held.name, held.owner)
                 })
+            // A commit whose answer didn't come: once it shows, its reveal goes out as any other.
+            if (commitFollow !== null) {
+                var followed = Logic.commitFollowState(commitFollow, pendingNames, myNames, Date.now())
+                if (followed === "found") {
+                    if (notice === sentence(Logic.commitFollowLine(commitFollow, "waiting")))
+                        say("Step 1 of 2 for " + commitFollow.name + " is on the chain. Step 2 goes out by itself; Names shows when it finishes.", "waiting", "")
+                    commitFollow = null
+                } else if (followed === "lost") {
+                    say(Logic.commitFollowLine(commitFollow, "lost"), true)
+                    commitFollow = null
+                }
+            }
             if (pendingNames.length > 0)
                 revealTimer.start()
             // A name of this wallet that isn't an address as it should be (handed to it, or
@@ -6419,7 +6434,8 @@ Item {
             cliChange(method, args, name, settled, done)
             return
         }
-        var job = { name: name, settled: settled, done: done, sent: false, tries: 0 }
+        var what = method === "set_profile" ? "the profile of " + name : method === "set_page" ? "the page of " + name : "the change to " + name
+        var job = { name: name, settled: settled, done: done, sent: false, tries: 0, asked: Date.now(), unanswered: false, lastRead: 0, what: what }
         pending = job
         say("Asking the wallet to sign…", "working")
         askLater(method, args, function(value) {
@@ -6427,9 +6443,18 @@ Item {
             job.result = value
             say("Sent. Waiting for it to be confirmed.", "waiting")
         }, function(message) {
+            // No answer in time is a slow block, not a failure (1-8 minutes in the first test
+            // round): it is followed on the chain until it shows, and ends in a plain result (0.21.6).
+            if (message === moduleNoAnswer && pending === job) {
+                job.sent = true
+                job.unanswered = true
+                job.lastRead = Date.now()
+                say(Logic.changeFollowLine(what), "waiting")
+                return
+            }
             pending = null
             say(message, true)
-        })
+        }, 90000)
     }
 
     /// The same change for a name the names CLI holds: the module starts the
@@ -6735,26 +6760,38 @@ Item {
         var job = pending
         if (job.cli || !job.sent)
             return
+        // An answered change is read back every tick (40 tries); one the wallet didn't answer
+        // (still working on it) every 15 s for up to 12 minutes (Logic.changeFollowStep, 0.21.6).
+        var step = Logic.changeFollowStep(job, Date.now())
+        if (step === "wait")
+            return
         var settled = false
-        try {
-            settled = job.settled()
-        } catch (error) {
-            // A failed read is not an answer; the next tick asks again. A busy one doesn't count
-            // against the tries: the module was on another call, nothing was read.
-            if (waitAgain(error.message))
+        if (step === "read") {
+            if (job.unanswered)
+                job.lastRead = Date.now()
+            try {
+                settled = job.settled()
+            } catch (error) {
+                // A failed read is not an answer; the next tick asks again. A busy one doesn't count
+                // against the tries: the module was on another call, nothing was read.
+                if (waitAgain(error.message))
+                    return
+            }
+            job.tries += 1
+            if (!settled && Logic.changeFollowStep(job, Date.now()) !== "over")
                 return
         }
-        job.tries += 1
-        if (!settled && job.tries < 40)
-            return
         pending = null
         loadWallet(false)
         read(job.name)
         // A registration's end is said on the page (its Register panel is gone by then).
         if (job.kind === "register")
             noticeAt = ""
-        if (settled)
-            say(typeof job.done === "function" ? job.done(job.result) : job.done, false)
+        if (settled) {
+            say(Logic.changeDoneLine(typeof job.done === "function" ? job.done(job.result) : job.done, job.result && job.result.tx ? job.result.tx : ""), false)
+            loadActivity()
+        } else if (job.unanswered)
+            say("No sign of " + job.what + " on the chain after 12 minutes, so it most likely didn't go through. Look in Activity, then try again.", true)
         else
             say("That was sent but has not taken effect, so it may have been refused. Check the name and try again.", true)
     }
@@ -6774,12 +6811,17 @@ Item {
            + (public_ ? ", then moves to its own public account (about 10 more minutes)." : "."))
     }
 
-    /// Sends the commitment. The reveal follows by itself (see revealDue).
-    function registerName() {
-        var name = missing
-        var owner = wallet[fromIndex].account
-        var term = String(registerTerm || "1y")
-        if (busy)
+    /// Sends the commitment. The reveal follows by itself (see revealDue). The name, account and
+    /// term are taken when Register is pressed and carried along, so leaving the page while it
+    /// waits for the next block doesn't stop it (0.21.6).
+    function registerName(nameArg, ownerArg, termArg) {
+        var name = nameArg !== undefined ? String(nameArg) : missing
+        var owner = ownerArg !== undefined ? String(ownerArg) : (wallet.length > fromIndex ? wallet[fromIndex].account : "")
+        var term = termArg !== undefined ? String(termArg) : String(registerTerm || "1y")
+        if (busy || name === "" || owner === "")
+            return
+        // A commit that got no answer is looked for, never sent again (it may have landed).
+        if (commitFollow !== null && commitFollow.name === name)
             return
         pending = { name: name, sent: false }
         say("Asking the wallet to sign…", "working")
@@ -6792,31 +6834,48 @@ Item {
             pending = null
             registerRetries = 0
             // The Register panel goes away with the name chosen: said on the page.
-            say("Committed publicly (" + Logic.termLabel(term) + "). A public commit waits 5 minutes; the reveal then goes out by itself while Names is open.", "waiting", "")
-            missing = ""
+            say("Step 1 of 2 sent for " + name + " (" + Logic.termLabel(term) + "). A public commit waits 5 minutes; step 2 then goes out by itself while Names is open. Names shows it.", "waiting", "")
+            if (missing === name)
+                missing = ""
             loadMine()
         }, function(message) {
             pending = null
+            var how = Logic.commitFailure(message, moduleBusy, moduleNoAnswer)
             // Late in the block cycle the module waits for the next block (busy, nothing sent):
-            // asked again in a few seconds, not said as a failure (0.19.5).
-            if (message === moduleBusy && registerRetries < 24) {
+            // asked again in a few seconds, not said as a failure (0.19.5). The same name, account
+            // and term, whichever page is open now (0.21.6: leaving Search stopped it silently).
+            if (how === "retry" && registerRetries < 24) {
                 registerRetries += 1
-                say("Waiting for the chain's next block (one a minute) before sending…", "working")
-                // Only the same name, account and term: if the person moved on, nothing is sent.
-                againWhenFree("register_name", function() {
-                    var still = missing === name && String(registerTerm || "1y") === term && wallet[fromIndex] && wallet[fromIndex].account === owner
-                    if (still)
-                        registerName()
-                    else {
-                        registerRetries = 0
-                        say("", false)
-                    }
-                })
+                say("Waiting for the chain's next block (one a minute) before sending step 1 of 2 for " + name + "…", "working")
+                againWhenFree("register_name", function() { registerName(name, owner, term) })
                 return
             }
             registerRetries = 0
+            // No answer in time: it may have been sent. Never sent again; the registrations are
+            // read until it shows (then its reveal goes out by itself), or for 12 minutes.
+            if (how === "follow") {
+                commitFollow = { name: name, at: Date.now() }
+                say(Logic.commitFollowLine(commitFollow, "waiting"), "waiting")
+                loadMine()
+                return
+            }
             say(message, true)
-        })
+        }, 180000)
+    }
+    property var commitFollow: null    // {name, at}: a commit the wallet didn't answer, looked for in the registrations
+    // While a commit is looked for or a registration is under way, the registrations are read
+    // every 20 s: the reveal timer needs them, and a missed read must not stall a registration.
+    Timer {
+        interval: Logic.PENDING_READ_MS
+        repeat: true
+        running: root.bridgeReady && Logic.pendingReadDue(root.commitFollow, root.pendingNames)
+        onTriggered: {
+            root.loadMine()
+            if (root.commitFollow !== null && Logic.commitFollowState(root.commitFollow, root.pendingNames, root.myNames, Date.now()) === "lost") {
+                root.say(Logic.commitFollowLine(root.commitFollow, "lost"), true)
+                root.commitFollow = null
+            }
+        }
     }
     property int registerRetries: 0
 
@@ -16296,7 +16355,15 @@ Item {
                             kind: root.mainNameNoteKind
                             text: root.mainNameNote
                         }
-                        Hint { visible: root.allMine.length === 0 && root.cliPending.length === 0 && root.pendingNames.length === 0; text: root.cliKnown ? "None yet." : "Reading your names…" }
+                        Hint { visible: root.allMine.length === 0 && root.cliPending.length === 0 && root.pendingNames.length === 0 && root.commitFollow === null; text: root.cliKnown ? "None yet." : "Reading your names…" }
+                        // A commit the wallet didn't answer yet: looked for here until it shows (0.21.6).
+                        ColumnLayout {
+                            visible: root.commitFollow !== null && !root.pendingNames.some(function(p) { return root.commitFollow !== null && p.name === root.commitFollow.name })
+                            Layout.fillWidth: true
+                            spacing: 4
+                            Text { textFormat: Text.PlainText; Layout.fillWidth: true; elide: Text.ElideRight; text: root.commitFollow !== null ? root.commitFollow.name : ""; color: root.ink; font.family: root.sans; font.pixelSize: root.px(22); font.weight: Font.Bold }
+                            StatusLine { kind: "waiting"; text: root.commitFollow !== null ? Logic.commitFollowLine(root.commitFollow, "waiting") : "" }
+                        }
                         Repeater {
                             model: root.allMine
                             ColumnLayout {
@@ -20066,13 +20133,19 @@ Item {
                         Hint { textFormat: Text.PlainText; visible: text !== ""; color: root.ink; font.pixelSize: root.px(15); text: Logic.uncheckedLine(root.toolNow, ["commit", "register"]) }
                         Hint { font.pixelSize: root.px(14); text: Logic.actionFeeNote(root.feeQuote, root.toolNow, "register", false) }
                         Action {
-                            label: root.busy ? "Starting…" : "Register " + root.missing + " publicly (" + Logic.termLabel(root.registerTerm) + ")"
+                            readonly property bool followed: root.commitFollow !== null && root.commitFollow.name === root.missing
+                            label: root.busy ? "Sending step 1 of 2…" : followed ? "Step 1 of 2 sent…" : "Register " + root.missing + " publicly (" + Logic.termLabel(root.registerTerm) + ")"
                             strong: true
                             changes: true
-                            enabledNow: !root.quoteLoading && root.deposit !== null && root.deposit.tier !== "locked" && root.deposit.mode !== "unconfigured" && root.regShortfall.enough && !(root.registerQuote !== null && root.registerQuote.in_grace === true)
+                            enabledNow: !followed && !root.quoteLoading && root.deposit !== null && root.deposit.tier !== "locked" && root.deposit.mode !== "unconfigured" && root.regShortfall.enough && !(root.registerQuote !== null && root.registerQuote.in_grace === true)
                             onPressed: { root.noticeAt = "register"; root.registerName() }
                         }
                         StatusLine { visible: root.notice !== "" && root.noticeAt === "register"; kind: root.noticeKind; text: root.notice }
+                        Hint {
+                            visible: root.busy && root.pending !== null && root.pending.name === root.missing && !root.pending.sent
+                            font.pixelSize: root.px(14)
+                            text: "You can leave this page: it carries on, and Names lists it."
+                        }
                     }
                     }
                     ColumnLayout {

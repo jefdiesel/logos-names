@@ -1320,9 +1320,11 @@ export function failedNameLine(entry) {
     return "Registration stopped before it finished. Open it to try again."
 }
 
-/// About how many cycles each kind of registry call runs on LEZ 0.4, as measured on 24 Nov
-/// (a register is both steps: the commit, 23,214, and the reveal, 177,257).
-export const CALL_CYCLES = { register: 200500, commit: 23300, deed: 153600, transfer: 52000, change: 52000, release: 52000 }
+/// About how many fee units (paid ÷ the chain's base fee) each kind of registry call costs on LEZ
+/// 0.4. Measured on 24 Nov, and for registering again on 9 Dec 2026 with registry v8, whose reveal
+/// also makes the name's NFT: commit 230,088 + reveal 2,118,576 paid at a base fee of 8 (the
+/// panel had said about 1,604,000).
+export const CALL_CYCLES = { register: 293600, commit: 28800, deed: 153600, transfer: 52000, change: 52000, release: 52000 }
 
 /// Fee estimate line shown before a button that sends (never says "free"): the chain's base
 /// fee now times what the call runs (`CALL_CYCLES`), for a public call; a private one uses the
@@ -2633,16 +2635,13 @@ export function proverInstallLine(log, progress) {
 }
 
 /// The one line said before a public call when the LEZ 0.4 tool can't try it here first
-/// (`cli_status().tool.bare`): `fee`, the most it can be charged (digits), or "".
+/// (`cli_status().tool.bare`), or "". `kinds` is kept for the callers; no cap is shown.
 export function uncheckedLine(tool, kinds) {
     if (!tool || tool.bare !== true)
         return ""
-    var caps = tool.unchecked_max_fee || {}
-    var total = 0
-    for (var i = 0; i < kinds.length; i++)
-        total += Number(caps[kinds[i]] || 0)
-    return "This computer can't check the call first. If the network refuses it, the fee"
-        + (total > 0 ? " (at most " + shortAmount(total) + ")" : "") + " is still paid."
+    // The cap is a safety limit, never the fee: one realistic figure is shown, beside the button
+    // (actionFeeNote), not the cap (0.21.6: "at most 48.94M" for a 2.35M registration).
+    return "This computer can't check the call first. If the network refuses it, its fee is still paid."
 }
 
 /// An amount for one line: 1440624 as "1.44M", 636156 as "636,156".
@@ -6307,4 +6306,108 @@ export function activeAppRequestUpdate(outcome, active) {
     if (state === "failed")
         return { done: true, refresh: true, notice: "Couldn't finish for " + who + ": " + bridgeText(outcome.problem || outcome.error || "it didn't finish", 240), tone: true }
     return { done: true, refresh: false, notice: "", tone: false }
+}
+
+// ── 0.21.6: first test round of the Names Wallet ─────────────────────────────────────────
+
+/// What to do when the commit call of a public registration fails with `message`: "retry" (the
+/// module was busy: nothing was sent, ask again), "follow" (no answer in time: it may have been
+/// sent, so the registrations are read until it shows; it is never sent again), or "fail".
+export function commitFailure(message, busy, noAnswer) {
+    if (message === busy)
+        return "retry"
+    if (message === noAnswer)
+        return "follow"
+    return "fail"
+}
+
+/// How long a commit whose answer didn't come is looked for in the module's registrations
+/// before saying it didn't show (a slow block took 1-8 minutes in the first test round).
+export const COMMIT_FOLLOW_MS = 12 * 60 * 1000
+
+/// Where a commit whose answer didn't come (`follow`: {name, at}) stands, from the module's
+/// lists: "found" once the name is a registration under way (`pendingNames`) or a name held
+/// (`myNames`); "waiting" until `limitMs` after it was asked; then "lost". "none" without one.
+export function commitFollowState(follow, pendingNames, myNames, now, limitMs) {
+    if (!follow || !follow.name)
+        return "none"
+    var name = String(follow.name)
+    var has = function(list) { return (Array.isArray(list) ? list : []).some(function(e) { return e && e.name === name }) }
+    if (has(pendingNames) || has(myNames))
+        return "found"
+    var limit = Number(limitMs) > 0 ? Number(limitMs) : COMMIT_FOLLOW_MS
+    return Number(now) - Number(follow.at || 0) >= limit ? "lost" : "waiting"
+}
+
+/// The line for a commit still being looked for (said under Register and in Names).
+export function commitFollowLine(follow, state) {
+    var name = follow && follow.name ? String(follow.name) : "the name"
+    if (state === "lost")
+        return "Step 1 of 2 for " + name + " hasn't shown on the chain after 12 minutes, so it most likely didn't go through. Look in Activity, then register it again."
+    return "Step 1 of 2 for " + name + " was handed to the wallet; the chain is slow to answer. Checking every 20 seconds: it continues by itself once it shows. Keep Names open."
+}
+
+/// How often the registrations are read while one is under way or being looked for.
+export const PENDING_READ_MS = 20000
+
+/// Whether the registrations are to be read again now: while a commit is looked for, or a
+/// registration is under way (its reveal must go out even if a read failed or was missed).
+export function pendingReadDue(follow, pendingNames) {
+    return !!(follow && follow.name) || (Array.isArray(pendingNames) && pendingNames.length > 0)
+}
+
+/// How long a change that got no answer (the wallet still working: 1-8 minutes in the first
+/// test round) is still followed on the chain, and how often it is read back.
+export const CHANGE_FOLLOW_MS = 12 * 60 * 1000
+export const CHANGE_FOLLOW_EVERY_MS = 15000
+
+/// Whether a change still being followed (`job`: {asked, unanswered, lastRead, tries}) is to be
+/// read back now: an answered one every poll (1.5 s) up to 40 tries, one with no answer every
+/// `CHANGE_FOLLOW_EVERY_MS` up to `CHANGE_FOLLOW_MS` after it was asked. "read", "wait" or "over".
+export function changeFollowStep(job, now) {
+    if (!job)
+        return "over"
+    if (job.unanswered) {
+        if (Number(now) - Number(job.asked || 0) >= CHANGE_FOLLOW_MS)
+            return "over"
+        return Number(now) - Number(job.lastRead || 0) >= CHANGE_FOLLOW_EVERY_MS ? "read" : "wait"
+    }
+    return Number(job.tries || 0) >= 40 ? "over" : "read"
+}
+
+/// The waiting line for a change the wallet hasn't answered yet (never the red no-answer line).
+export function changeFollowLine(what) {
+    var thing = String(what || "the change")
+    return "Sent " + thing + " to the wallet. The chain is slow right now (up to a few minutes); this shows when it lands. You can keep using Names."
+}
+
+/// A change's end, said with its transaction when it is known: "Saved the profile of jef. (Transaction 1a2b3c4d…9f8e)".
+export function changeDoneLine(done, tx) {
+    var line = String(done || "Done.")
+    var hash = String(tx || "").trim()
+    return /^(0x)?[0-9a-fA-F]{16,128}$/.test(hash) ? line + " Transaction " + hash.slice(0, 8) + "…" + hash.slice(-6) + ", in Activity." : line
+}
+
+/// What a public LEZ transfer runs, in fee units per unit of the chain's base fee: 4,432 paid at a
+/// base fee of 8 on the LEZ testnet (9 Dec 2026, Send LEZ to an account and to a name alike).
+export const PUBLIC_TRANSFER_UNITS = 554
+
+/// The network fee line for a LEZ send, the same on every send sheet: realistic ("about 4,432"),
+/// from the chain's base fee now times what a public transfer runs, with the quote's ceiling held
+/// while it runs; a private one keeps the quote's estimate (paid inside the proof). "" while there
+/// is no quote.
+export function sendFeeLine(quote, fromPrivate) {
+    if (!quote)
+        return ""
+    if (fromPrivate)
+        return feeEstimate(quote, true)
+    var base = Number(quote.base_fee_exec)
+    var est = quote.public_transfer || {}
+    var most = /^\d+$/.test(String(est.at_most)) ? String(est.at_most) : ""
+    var about = base > 0 && isFinite(base) ? String(Math.ceil(PUBLIC_TRANSFER_UNITS * base)) : (/^\d+$/.test(String(est.about)) ? String(est.about) : "")
+    if (about === "")
+        return ""
+    if (most !== "" && Number(most) < Number(about))
+        most = ""
+    return "about " + groupDigits(about) + (most !== "" && most !== about ? ", at most " + groupDigits(most) : "") + ". It comes on top of the amount."
 }
