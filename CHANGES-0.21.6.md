@@ -1,7 +1,7 @@
 # Names 0.21.6: first Names Wallet test round
 
 App 0.21.6 and module 0.21.6 (the module changed: Activity, saves, Messages). Branch names-0216,
-on top of 0.21.5 (71ec8fa). Line numbers are as of the last commit on this branch.
+on top of 0.21.5 (71ec8fa). Line numbers were taken before the last review commit and may be off by up to about 30 lines; the function and property names quoted beside them are exact.
 
 Checks run here: `node basecamp/logic.test.mjs` ALL PASS (new checks for every item below), and
 the other node tests in basecamp/ pass except `vesting.test.mjs`'s `lidl` check, which already
