@@ -18802,6 +18802,9 @@ Item {
             visible: (root.section === "search" || root.section === "profile" || root.section === "settings") && !root.welcomeCovers
             Layout.fillWidth: true
             Layout.fillHeight: true
+            // The content is as wide as the window: without this the content item took its width
+            // from the page's children, so Settings laid out ~700 px wide in a 390 px window.
+            contentWidth: width
             contentHeight: plate.implicitHeight + 72
             clip: true
 
@@ -19180,13 +19183,13 @@ Item {
                             readonly property bool isAnon: modelData.name === root.anonName
                             Layout.fillWidth: true
                             spacing: 4
-                            RowLayout {
+                            // Wraps on a narrow window (see the accounts rows below).
+                            Flow {
                                 Layout.fillWidth: true
-                                Layout.preferredHeight: 44
                                 spacing: 12
                                 Text {
                                     textFormat: Text.PlainText
-                                    Layout.preferredWidth: 200
+                                    width: Math.min(implicitWidth, 260)
                                     text: nameRow.modelData.name
                                     color: root.ink
                                     font.family: root.sans
@@ -19266,11 +19269,12 @@ Item {
                             readonly property bool empty: accountRow.modelData.balance === "0"
                             Layout.fillWidth: true
                             spacing: 4
-                            RowLayout {
+                            // Wraps on a narrow window (a RowLayout of fixed-width parts set the Settings
+                            // page's minimum width to ~670 px).
+                            Flow {
                                 Layout.fillWidth: true
-                                Layout.preferredHeight: 40
                                 spacing: 12
-                                Text { textFormat: Text.PlainText; Layout.preferredWidth: 170; text: accountRow.modelData.npk && root.namesByNpk[accountRow.modelData.npk] ? root.namesByNpk[accountRow.modelData.npk].join(", ") : Logic.accountTitle(accountRow.modelData); color: root.ink; font.family: root.sans; font.pixelSize: root.px(17); elide: Text.ElideRight }
+                                Text { textFormat: Text.PlainText; width: Math.min(implicitWidth, 260); text: accountRow.modelData.npk && root.namesByNpk[accountRow.modelData.npk] ? root.namesByNpk[accountRow.modelData.npk].join(", ") : Logic.accountTitle(accountRow.modelData); color: root.ink; font.family: root.sans; font.pixelSize: root.px(17); elide: Text.ElideRight }
                                 Text {
                                     textFormat: Text.PlainText
                                     text: root.accountShort(accountRow.modelData.account)
@@ -19367,8 +19371,9 @@ Item {
                         text: root.cliAccounts === null ? "These are the two accounts the names tool for " + (root.namesNet === "0.4" ? "LEZ 0.4" : "LEZ 0.3") + " pays from. That tool is too old to show every account, or to make or name more."
                             : "The names tool for " + (root.namesNet === "0.4" ? "LEZ 0.4" : "LEZ 0.3") + " is too old to make, name or choose accounts."
                     }
-                    RowLayout {
+                    Flow {
                         visible: root.accountNewKind === "" && root.cliPath !== "" && !root.cliOld
+                        Layout.fillWidth: true
                         spacing: 10
                         Action { label: "+  New private account"; enabledNow: !root.accountsBusy; onPressed: { root.accountNewKind = "private"; newAccountField.text = "" } }
                         Action { label: "+  New public account"; enabledNow: !root.accountsBusy; onPressed: { root.accountNewKind = "public"; newAccountField.text = "" } }
@@ -19526,8 +19531,9 @@ Item {
                     Part { text: "Backup" }
                     Hint { textFormat: Text.PlainText; color: root.ink; text: Logic.backupLastLine(root.backupStatus !== null ? root.backupStatus.last : null, root.backupWhen) }
                     Hint { textFormat: Text.PlainText; visible: Logic.backupUncoveredLine(root.backupStatus) !== ""; color: root.ink; text: Logic.backupUncoveredLine(root.backupStatus) }
-                    RowLayout {
+                    Flow {
                         visible: root.backupMode === ""
+                        Layout.fillWidth: true
                         spacing: 14
                         Action { label: "Back up now"; strong: true; onPressed: root.openBackup("make") }
                         Link { text: "Restore from a backup file"; font.pixelSize: root.px(15); onPressed: root.openBackup("restore") }
