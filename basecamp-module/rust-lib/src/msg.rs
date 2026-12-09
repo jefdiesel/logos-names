@@ -1247,6 +1247,8 @@ impl Messenger {
             "turned_on": turned_on,
             "unread_total": unread_total,
             "error": st.last_error,
+            // Whether Basecamp's messaging module answers at all, so "Offline" can say why (0.21.6).
+            "presence": match presence { peer::Presence::Up => "up", peer::Presence::Down => "down", peer::Presence::Unknown => "unknown" },
         }))
     }
 

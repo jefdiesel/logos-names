@@ -14159,6 +14159,13 @@ Item {
                     }
                 }
                 RunsOn { net: "messages" }
+                // Offline, said with why and what to do (0.21.6).
+                StatusLine {
+                    visible: Logic.msgOfflineLine(root.msgStatus) !== ""
+                    Layout.fillWidth: true
+                    kind: ""
+                    text: Logic.msgOfflineLine(root.msgStatus)
+                }
                 // Top switch card: Turn on messages for the main name, or link to Names if none yet.
                 Rectangle {
                     Layout.fillWidth: true
@@ -14445,7 +14452,7 @@ Item {
                                 id: bubbleRow
                                 required property var modelData
                                 readonly property bool own: modelData.direction === "out"
-                                readonly property var info: Logic.msgStateInfo(modelData)
+                                readonly property var info: Logic.msgStateInfo(modelData, messagesScreen.netInfo.state)
                                 width: ListView.view.width
                                 height: bubble.height
                                 Rectangle {

@@ -3952,6 +3952,22 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
      /active_row\.words_text\) : ""\n\s*color: root\.ink\n\s*font\.family: root\.sans\n\s*font\.pixelSize: root\.px\(24\)/.test(qml)], [true, true, false]);
 }
 
+// 0.21.6 #11: Messages says why it is offline and what to do; a sent message doesn't say Sent
+// while the header says Offline.
+{
+  const L = await import("./qml/logic.mjs");
+  check("msgOfflineLine: module not running, the node's error, not connected yet; nothing when online",
+    [L.msgOfflineLine({ state: "offline", presence: "down" }).startsWith("Basecamp's messaging module (delivery_module) isn't running"),
+     L.msgOfflineLine({ state: "offline", presence: "up", error: "no peers." }).startsWith("The messaging node stopped: no peers. It tries again"),
+     L.msgOfflineLine({ state: "offline" }).startsWith("The messaging node isn't connected"),
+     L.msgOfflineLine({ state: "online" }), L.msgOfflineLine(null)], [true, true, true, "", ""]);
+  check("msgStateInfo: sent while offline says the node has it; online says Sent",
+    [L.msgStateInfo({ direction: "out", state: "sent" }, "offline").label, L.msgStateInfo({ direction: "out", state: "sent" }, "online").label, L.msgStateInfo({ direction: "out", state: "sent" }).label],
+    ["Handed to the messaging node", "Sent", "Sent"]);
+  const msgRs = readFileSync(new URL("../basecamp-module/rust-lib/src/msg.rs", import.meta.url), "utf8");
+  check("module #11: msg_status says whether the messaging module answers", msgRs.includes('"presence": match presence {'), true);
+}
+
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
 process.exit(failures ? 1 : 0);
 

@@ -5644,6 +5644,20 @@ export function msgNetworkState(status) {
     return { state: "connecting", label: "Connecting…", kind: "busy" }
 }
 
+/// Why Messages is offline and what to do, in one plain line ("" unless offline): Basecamp's
+/// messaging module not running (`presence` down), the node's own error, or not connected yet.
+export function msgOfflineLine(status) {
+    var st = status && typeof status === "object" ? status : {}
+    if (String(st.state || "").toLowerCase() !== "offline")
+        return ""
+    if (st.presence === "down")
+        return "Basecamp's messaging module (delivery_module) isn't running, so nothing can be sent or received. Restart Basecamp; if it stays offline, reinstall Names in Basecamp's Apps, which brings it."
+    var why = clean(st.error || "").trim()
+    if (why !== "")
+        return "The messaging node stopped: " + why.replace(/[.!?]+$/, "") + ". It tries again by itself; what you write waits and goes out once it's online."
+    return "The messaging node isn't connected to the network yet. It keeps trying by itself; what you write waits and goes out once it's online."
+}
+
 /// Short readable fingerprint for a 64-hex messaging address ("abcd1234…ef567890").
 export function msgShortAddress(addr) {
     var s = clean(addr || "").replace(/^msg:/i, "").replace(/^k:/i, "").toLowerCase()
@@ -5792,9 +5806,13 @@ export function msgConvoTarget(convo) {
 }
 
 /// Delivery / verification mark for one message bubble.
-export function msgStateInfo(msg) {
+export function msgStateInfo(msg, netState) {
     var m = msg && typeof msg === "object" ? msg : {}
     if (m.direction === "out") {
+        // Sent while the header says Offline would contradict it: the node took it, and it is
+        // said so until the network is back (0.21.6). Without `netState`, as before.
+        if (m.state === "sent" && netState !== undefined && netState !== "online")
+            return { mark: "✓", label: "Handed to the messaging node", failed: false, waiting: false, unverified: false, reason: "" }
         if (m.state === "sent")
             return { mark: "✓", label: "Sent", failed: false, waiting: false, unverified: false, reason: "" }
         if (m.state === "failed")
