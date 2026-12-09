@@ -154,6 +154,15 @@ last two need `../lez-nft` on the same LEZ tag), rebuild the `lez-tx.js` bundle,
 Never on a small internal disk: a build machine with room, or Colab; Docker guest
 builds on GitHub Actions (`.github/workflows/lns-repro-images.yml`, a `repro/**` branch).
 
+## Names Wallet notes (0.21.6)
+
+- Activity (`basecamp-module/rust-lib/src/activity.rs`): the first balance read of an account in a
+  module run only sets its mark (`NOTED_THIS_RUN`), and a read begun before an entry was made moves
+  no mark: money that came while Names was closed is not listed as arriving now. A LEZ job's
+  transaction is read from its log (`cli::job_tx_hash`) when it settles.
+- The Receive QR code is made in the app (`basecamp/qml/qr.mjs`, byte mode, level M), not by a
+  module; it encodes `lez:<account id>` (`?token=<definition>` for an added token).
+
 ## JS tests
 
 Basecamp app logic (the vesting test's `lidl` check already fails, not from 0.21.2):
