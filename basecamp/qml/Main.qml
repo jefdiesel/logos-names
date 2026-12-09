@@ -161,7 +161,7 @@ Item {
     // at install, but an older module can still be the one Basecamp loaded).
     readonly property string neededModule: "0.21.2"
     // This app's own version, as in basecamp/metadata.json (a module test keeps them equal).
-    readonly property string appVersion: "0.21.2"
+    readonly property string appVersion: "0.21.3"
     property string buildCommit: ""   // the module's build commit (get_config build_commit), "" for a dev build
     property var moduleFeatures: []    // get_config features: what this build of the names module can do
     property real machineMemory: 0     // get_config memory_bytes: this computer's memory (0: unknown)
@@ -1213,7 +1213,7 @@ Item {
     property string tokAddFrom: ""       // the account a new account is funded from
     property var tokAddFollow: null      // {id, kind: "fund"|"setup", account, name}: a request followed until it ends
     property int tokAddPolls: 0          // reads of the slots asked again since the last Check (at most 40)
-    readonly property var tokAddRowsNow: Logic.addTokenRows(tokAddSlots, cliAccounts, tokAddInfo)
+    readonly property var tokAddRowsNow: Logic.addTokenRows(tokAddSlots, cliAccounts, tokAddInfo, addedTokens)
     readonly property var tokAddFundersNow: Logic.addTokenFunders(tokAddRowsNow, tokAddSlots ? tokAddSlots.fund : "")
 
     function loadAddedTokens(force) {
@@ -1290,6 +1290,7 @@ Item {
                 tokAddKind = ""
                 loadAddedTokens(true)
                 loadBridgeNet(true)
+                loadTokenSlots()
                 return
             }
             tokAddLine = "Approve the set-up in the sheet: " + Logic.idShort(account) + " pays a small network fee."
@@ -10589,8 +10590,10 @@ Item {
         readonly property bool live: enabledNow && !(changes && root.busy)
         readonly property color fill: tint
         signal pressed()
-        implicitWidth: actionText.implicitWidth + 28
-        implicitHeight: 38
+        // Never wider than the space it is given (a long label wraps to two lines instead of
+        // pushing the whole card wider at 390 px).
+        implicitWidth: parent && parent.width > 0 ? Math.min(actionText.implicitWidth + 28, parent.width) : actionText.implicitWidth + 28
+        implicitHeight: Math.max(38, actionText.implicitHeight + 16)
         radius: 6
         color: !live ? "transparent" : strong ? (actionArea.containsMouse ? Qt.lighter(fill, 1.08) : fill) : (actionArea.containsMouse ? root.raised : "transparent")
         border.width: strong && live ? 0 : 1
@@ -10602,7 +10605,15 @@ Item {
         Text {
             textFormat: Text.PlainText
             id: actionText
-            anchors.centerIn: parent
+            anchors.verticalCenter: parent.verticalCenter
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.leftMargin: 14
+            anchors.rightMargin: 14
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.WordWrap
+            maximumLineCount: 2
+            elide: Text.ElideRight
             text: action.label
             color: action.strong && action.live ? root.slate : root.ink
             font.family: root.sans
@@ -11136,7 +11147,7 @@ Item {
                             Layout.fillWidth: true
                             Layout.alignment: Qt.AlignVCenter
                             spacing: 1
-                            Text { Layout.fillWidth: true; textFormat: Text.PlainText; text: root.accountShown(choiceRow.modelData.account); elide: Text.ElideRight; color: root.ink; font.family: root.mono; font.pixelSize: root.px(16) }
+                            Text { Layout.fillWidth: true; textFormat: Text.PlainText; text: root.accountShown(choiceRow.modelData.account); elide: Text.ElideMiddle; color: root.ink; font.family: root.mono; font.pixelSize: root.px(16) }
                             Text {
                                 Layout.fillWidth: true
                                 textFormat: Text.PlainText

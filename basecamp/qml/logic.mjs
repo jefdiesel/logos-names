@@ -1883,9 +1883,13 @@ export function addTokenSummary(info) {
 /// nickname, what it holds for this token, and what can be done there (`can`): "add" (already
 /// holds it: just add it to the list, no send), "set_up" (free, with LEZ for the fee: one approval)
 /// or "" (with `line` saying why, in one sentence).
-export function addTokenRows(slots, cliAccounts, info) {
+export function addTokenRows(slots, cliAccounts, info, added) {
     var read = slots && slots.read && Array.isArray(slots.read.accounts) ? slots.read.accounts : []
     var name = addTokenName(info || (slots && slots.read ? slots.read.token : null))
+    var token = info && info.definition ? String(info.definition) : slots && slots.read && slots.read.token && slots.read.token.definition ? String(slots.read.token.definition) : ""
+    // Accounts already on the person's list for this token (`tokens_added`): nothing more to do there.
+    var listed = {}
+    ;(Array.isArray(added) ? added : []).forEach(function(t) { if (t && t.account && String(t.definition) === token) listed[String(t.account)] = t.state === "setting_up" ? "setting_up" : "ready" })
     var labels = {}
     ;(Array.isArray(cliAccounts) ? cliAccounts : []).forEach(function(a) { if (a && a.account && a.label) labels[String(a.account)] = clean(String(a.label)) })
     return read.map(function(r) {
@@ -1894,6 +1898,12 @@ export function addTokenRows(slots, cliAccounts, info) {
         var title = (label !== "" ? label + " · " : "") + "Public " + idShort(account)
         var lez = /^[0-9]+$/.test(String(r.native || "")) ? String(r.native) : "0"
         var row = { account: account, title: title, slot: String(r.slot || ""), can: "", line: "", lez: lez }
+        if (token !== "" && listed[account]) {
+            row.listed = true
+            row.line = listed[account] === "setting_up" ? "Being set up to receive " + name + ": waiting for your approval or its block."
+                : "On your list" + (row.slot === "holds_this" && r.amount ? ": holds " + grouped(String(r.amount)) + " " + name : "") + "."
+            return row
+        }
         switch (row.slot) {
         case "holds_this":
             row.can = "add"
@@ -1926,7 +1936,7 @@ export function addTokenRows(slots, cliAccounts, info) {
 /// Whether none of the rows can take the token (each holds another, or has no LEZ): "Make a new
 /// account for <TOKEN>" is offered then.
 export function addTokenNeedsNew(rows) {
-    return Array.isArray(rows) && rows.length > 0 && !rows.some(function(r) { return r.can === "add" || r.can === "set_up" })
+    return Array.isArray(rows) && rows.length > 0 && !rows.some(function(r) { return r.can === "add" || r.can === "set_up" || r.listed === true })
 }
 
 /// The public accounts a new account for a token can be funded from: those holding at least

@@ -2623,9 +2623,9 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   ], [true, true, true, true, false]);
 
   // Version 0.21.2 in Main.qml and metadata.json.
-  check("Main.qml version 0.21.2", [
+  check("Main.qml version: app 0.21.3, module 0.21.2", [
     qml.includes('readonly property string neededModule: "0.21.2"'),
-    qml.includes('readonly property string appVersion: "0.21.2"'),
+    qml.includes('readonly property string appVersion: "0.21.3"'),
   ], [true, true]);
 }
 
@@ -2667,7 +2667,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   const logicSrc = readFileSync(new URL("./qml/logic.mjs", import.meta.url), "utf8");
   const meta = JSON.parse(readFileSync(new URL("./metadata.json", import.meta.url), "utf8"));
-  check("metadata.json version 0.21.2", [meta.version, meta.dependencies[0].version], ["0.21.2", ">=0.21.2"]);
+  check("metadata.json version 0.21.3 (app only; module 0.21.2)", [meta.version, meta.dependencies[0].version], ["0.21.3", ">=0.21.2"]);
   check("Main.qml stops calling it payment address (lezpay:...)", [
     qml.includes("payment address (lezpay:"),
     qml.includes("Your payment address"),
@@ -2785,7 +2785,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes("Logic.chunkSheetPiecesNote("),
     qml.includes("chunkProgressTimer"),
     qml.includes('readonly property string neededModule: "0.21.2"'),
-    qml.includes('readonly property string appVersion: "0.21.2"'),
+    qml.includes('readonly property string appVersion: "0.21.3"'),
     !qml.includes("!value.cli && cliPath === \"\" && !toolAutoTried"),
   ], [true, true, true, true, true, true, true, true, true, true, true]);
 }
@@ -3602,12 +3602,13 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes("readonly property int sidePad: walletFlick.width < 520 ? 16 : 56"),
   ], [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true]);
 
-  check("0.21.2: version bumped consistently across app, module, and Rust lib", [
+  // 0.21.3 is an app-only release (round 9 layout fixes): the module stays 0.21.2.
+  check("0.21.3: app 0.21.3, module and Rust lib 0.21.2", [
     appMeta.version,
     appMeta.dependencies[0].version,
     modMeta.version,
     libRs.includes('const MODULE_VERSION: &str = "0.21.2";'),
-  ], ["0.21.2", ">=0.21.2", "0.21.2", true]);
+  ], ["0.21.3", ">=0.21.2", "0.21.2", true]);
 }
 
 // Names 0.21 (call_reaches_tokens): a public call that reaches token accounts shows what its trial
@@ -3760,6 +3761,10 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     [["add", "Public AAAAAA…AAAA"], ["set_up", "Savings"], ["", "Public CCCCCC…CCCC"], ["", "Public DDDDDD…DDDD"], ["", "Public FFFFFF…FFFF"]]);
   check("addTokenRows: lines", [rows[0].line, rows[3].line, rows[2].line, rows.every(r => !/initiali[sz]e/i.test(r.line))],
     ["Already holds VESTTEST: 500. Adding it sends nothing.", "Holds DEMO: an account can hold only one token of the network's token program.", "No LEZ here to pay the set-up fee.", true]);
+  const listedRows = L.addTokenRows(slots, [], info, [{ definition: DEF, account: "Public/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", state: "ready" }, { definition: DEF, account: "Public/BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB", state: "setting_up" }, { definition: "EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE", account: "Public/CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC", state: "ready" }]);
+  check("addTokenRows: accounts already on the list offer nothing more (round 9 T1)", listedRows.slice(0, 3).map(r => [r.can, r.line]),
+    [["", "On your list: holds 500 VESTTEST."], ["", "Being set up to receive VESTTEST: waiting for your approval or its block."], ["", "No LEZ here to pay the set-up fee."]]);
+  check("addTokenNeedsNew: not when the token is already on the list", L.addTokenNeedsNew([listedRows[0], listedRows[2]]), false);
   check("addTokenNeedsNew: only when no account can take it", [L.addTokenNeedsNew(rows), L.addTokenNeedsNew(rows.slice(2)), L.addTokenNeedsNew([])], [false, true, false]);
   check("addTokenFunders: accounts with more than the fund, most first", L.addTokenFunders(rows, "2400").map(r => r.lez), ["9000", "4000"]);
   check("addTokenFunders: none before the fee is read", L.addTokenFunders(rows, null), []);
