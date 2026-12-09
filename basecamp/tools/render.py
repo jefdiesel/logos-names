@@ -279,6 +279,17 @@ BRIDGE = r"""
             if (method === "board_likes") return ok(["jef/0"])
             if (method === "dm_names") return ok({ c1: "ada" })
             if (method === "chat_names") return ok({ aaa1: "ada", bbb2: "hopper" })
+            // Names Messages v1 (msg_*), when a scenario gives `msg`: {status, conversations, messages}.
+            if (mock.msg) {
+                if (method === "msg_status") return ok(mock.msg.status || null)
+                if (method === "msg_conversations") return ok(mock.msg.conversations || [])
+                if (method === "msg_read") {
+                    var msgCid = String(args[0] || "")
+                    var msgConvo = (mock.msg.conversations || []).filter(function(c) { return c.id === msgCid })[0] || null
+                    return ok({ conversation: msgConvo, messages: (mock.msg.messages || {})[msgCid] || [] })
+                }
+                if (method === "msg_mark_read") return ok({ conversation_id: String(args[0] || ""), unread: 0 })
+            }
             if (method === "spell_check") return ok(/teh|recieve/.test(args[0]) ? [{ word: "recieve", suggestions: ["receive"] }, { word: "teh", suggestions: ["the", "ten", "tea"] }] : [])
             if (method === "set_main_name") return ok(args[0])
             if (method === "board_follow") return ok(args[1] ? [] : ["ada", args[0]])
@@ -571,8 +582,9 @@ SCENARIOS = {
     "home-reply": 'root.boardReply("Jef0x")',
     "anon-off": 'root.anonOn = true',
     "poster": 'root.show("linus")',
-    "messages": 'root.section = "messages"; root.chatLoad(); root.chatOpen("c1")',
-    "group": 'root.section = "messages"; root.chatLoad(); Qt.callLater(function() { root.chatOpen("g1") })',
+    "messages": 'root.go("messages"); root.msgLoad(); root.msgOpen("d:ada")',
+    # "group" deleted: group chat (chat_module's group_v1 / list_group_members / New group) was removed
+    # when Main.qml replaced chat_module with 1-to-1 Names Messages v1 (msg_*).
     "spelling": 'boardComposer.text = "I recieve teh posts"; root.boardSpellCheck()',
     "profile-tab": 'root.openProfile()',
     "settings-tab": 'root.section = "settings"',
@@ -656,7 +668,9 @@ SCENARIOS = {
     "get-tokens-confirm": 'root.openGetTokens(); bridgeAmountField.text = "5000000"; root.bridgeRun(false); Qt.callLater(function() { Qt.callLater(function() { root.bridgeConfirm = true }) })',
     "get-tokens-sent": 'root.openGetTokens(); bridgeAmountField.text = "5000000"; root.bridgeRun(false); Qt.callLater(function() { Qt.callLater(function() { root.bridgeRun(true) }) })',
     "get-tokens-error": 'root.openGetTokens(); bridgeAmountField.text = "999999999"; root.bridgeRun(false)',
-    "get-tokens-badkey": 'root.openGetTokens(); bridgeKeyField.text = "not a key"; bridgeAmountField.text = "5"; root.bridgeRun(false)',
+    # "get-tokens-badkey" deleted: bridgeKeyField no longer exists in Main.qml; the Bridge screen now
+    # picks the source key from the Logos Blockchain node's usable keys (chainUsable PickRow), so a
+    # user cannot type an invalid key.
     "get-tokens-nowallet": 'root.openGetTokens()',
     "get-tokens-move": 'root.openGetTokens(); Qt.callLater(function() { root.moveToPrivate() })',
     # The Welcome steps, from nothing installed to picking a name.
@@ -847,6 +861,53 @@ MOCKS = {
     "inscribe-fake": {"inscription": {"publisher": {"status": "mismatch", "publisher": "jef", "module": "testimonial_ui", "version": "0.2.0"},
                                       "text": "Line one of a longer testimonial.\nLine two, with a very long unbroken word: " + "x" * 300}},
     "inscribe-fake-chosen": {"inscription": {"publisher": {"status": "mismatch", "publisher": "jef", "module": "testimonial_ui", "version": "0.2.0"}}},
+    "messages": {"msg": {
+        "status": {
+            "state": "online",
+            "address": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+            "short_address": "d75a9801\u2026f707511a",
+            "share_address": "msg:d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+            "main_name": "jef",
+            "main_msg": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+            "main_checking": False,
+            "turned_on": True,
+            "unread_total": 1,
+            "cleared_main_name": None,
+            "error": None,
+        },
+        "conversations": [
+            {"id": "d:ada", "peer_name": "ada", "name": "ada",
+             "peer_address": "a1b2c3d4000000000000000000000000000000000000000000000000e5f6a7b8",
+             "address": "a1b2c3d4000000000000000000000000000000000000000000000000e5f6a7b8",
+             "short_address": "a1b2c3d4\u2026e5f6a7b8", "pinned": True, "address_changed": False, "changed_to": None,
+             "unread": 0, "message_count": 3, "last_text": "nice. how long did the post take?",
+             "preview": "nice. how long did the post take?", "last_activity_ms": "@AGO:120@",
+             "unverified_count": 0, "pq": True},
+            {"id": "d:hopper", "peer_name": "hopper", "name": "hopper",
+             "peer_address": "1122334499999999999999999999999999999999999999999999999955667788",
+             "address": "1122334499999999999999999999999999999999999999999999999955667788",
+             "short_address": "11223344\u202655667788", "pinned": True, "address_changed": False, "changed_to": None,
+             "unread": 1, "message_count": 1, "last_text": "Office hours: Tuesdays.",
+             "preview": "Office hours: Tuesdays.", "last_activity_ms": "@AGO:7200@",
+             "unverified_count": 0, "pq": True},
+        ],
+        "messages": {
+            "d:ada": [
+                {"id": "m-1", "conversation_id": "d:ada", "direction": "in", "from": "ada",
+                 "from_key": "a1b2c3d4000000000000000000000000000000000000000000000000e5f6a7b8",
+                 "text": "hey, saw your post on the board", "ts": "@AGO:300@", "version": 2,
+                 "verified": True, "state": "received", "error": None},
+                {"id": "m-2", "conversation_id": "d:ada", "direction": "out", "from": "jef",
+                 "from_key": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+                 "text": "thanks! it's all made privately as a name", "ts": "@AGO:180@", "version": 2,
+                 "verified": True, "state": "sent", "error": None},
+                {"id": "m-3", "conversation_id": "d:ada", "direction": "in", "from": "ada",
+                 "from_key": "a1b2c3d4000000000000000000000000000000000000000000000000e5f6a7b8",
+                 "text": "nice. how long did the post take?", "ts": "@AGO:120@", "version": 2,
+                 "verified": True, "state": "received", "error": None},
+            ],
+        },
+    }},
 }
 
 MOCKS["wallet-net04-many-open"] = MOCKS["wallet-net04-many"]
