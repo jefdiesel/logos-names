@@ -3875,6 +3875,25 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     [2, true, true, true]);
 }
 
+// 0.21.6 #4/#5: profile, entry and page saves are listed with their fee and transaction; a
+// payment's row opens on its hash (the module reads it from the job's log).
+{
+  const L = await import("./qml/logic.mjs");
+  const at = Math.floor(Date.now() / 1000) - 60;
+  const prof = L.activityLine({ kind: "name_profile", chain: "lez", zone: "lez-0.4.1", from: "Public/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", name: "nwtest5337", hash: "ab".repeat(32), fee: { paid: "52000" }, state: "done", at }, Date.now(), "", undefined, false, 12);
+  check("activityLine: a profile save is listed with its fee, on LEZ 0.4", [prof.title, prof.amount, prof.sign, prof.state, prof.sub.includes("fee 52,000")], ["Saved the profile of nwtest5337", "52,000", "-", "Done", false]);
+  const entry = L.activityLine({ kind: "name_text", chain: "lez", name: "jef", key: "bio", fee: { paid: "9" }, state: "done", at }, Date.now(), "", undefined, false, 12);
+  check("activityLine: an entry save names its key", [entry.title, entry.sub.startsWith("on LEZ 0.3, bio")], ["Saved an entry on jef", true]);
+  check("activityTx: a payment row opens on the hash the module recorded",
+    [L.activityTx({ kind: "pay_account", hash: "5eac9543579224457bf057d301bf31f54d51a3616c62becacbf89fb4bb12c886" }), L.activityTx({ kind: "pay" })],
+    ["5eac9543579224457bf057d301bf31f54d51a3616c62becacbf89fb4bb12c886", ""]);
+  const libRs = readFileSync(new URL("../basecamp-module/rust-lib/src/lib.rs", import.meta.url), "utf8");
+  const actRs = readFileSync(new URL("../basecamp-module/rust-lib/src/activity.rs", import.meta.url), "utf8");
+  check("module #4/#5: jobs' hashes recorded, saves logged, first read in a run and reads older than an entry move no arrival",
+    [libRs.includes("cli::job_tx_hash(&log)"), libRs.includes('self.change_name_logged(&name, "name_profile"'), actRs.includes("let rise = if first_this_run(dir, &key) { None } else { rise };"), actRs.includes('"name_profile" | "name_text" | "name_page"')],
+    [true, true, true, true]);
+}
+
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
 process.exit(failures ? 1 : 0);
 

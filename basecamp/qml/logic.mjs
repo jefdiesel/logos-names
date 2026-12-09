@@ -963,6 +963,16 @@ export function activityLine(entry, now, account, labelOf, asItWas, finalityHour
     // Names did this by itself: the name had no account to be paid at (handed to this wallet,
     // or registered before Names wrote it), so its profile now points at its holder.
     case "address_repair": title = (e.name || "A name") + " now points at your account"; sub = "on LEZ, done by Names: people can pay and message it" + (e.from ? ", from " + whoShown(e.from) : ""); sign = ""; break
+    // A name's profile, one entry, or its page saved (0.21.6): only the fee leaves the payer.
+    case "name_profile":
+    case "name_text":
+    case "name_page":
+        title = (kind === "name_profile" ? "Saved the profile of " : kind === "name_page" ? "Published the page of " : "Saved an entry on ") + (e.name || "a name")
+        sub = "on LEZ" + (kind === "name_text" && e.key ? ", " + clean(e.key) : "") + (e.from ? " · from " + whoShown(e.from) : "")
+        var saveFee = e.fee && typeof e.fee === "object" ? e.fee.paid : e.fee
+        amount = saveFee ? grouped(saveFee) : ""
+        sign = saveFee ? "-" : ""
+        break
     case "name_commit":
         title = "Committed " + (e.name || "a name")
         sub = "on LEZ, step 1 of 2" + (e.from ? " · from " + whoShown(e.from) : "")
@@ -1044,7 +1054,7 @@ export function activityLine(entry, now, account, labelOf, asItWas, finalityHour
     }
     // A LEZ job's fee is {about, at_most, paid}; a Logos Blockchain send's is the paid fee itself.
     var fee = e.fee && typeof e.fee === "object" ? e.fee.paid : e.fee
-    if (fee && kind !== "split" && kind !== "name_commit" && e.state !== "sending")
+    if (fee && kind !== "split" && kind !== "name_commit" && !/^name_(profile|text|page)$/.test(kind) && e.state !== "sending")
         sub += " · fee " + grouped(fee)
     // Money came in only once it landed; a failed or unknown change moved nothing known.
     if ((sign === "+" && !landedIn(e)) || e.state === "failed" || e.state === "unknown")

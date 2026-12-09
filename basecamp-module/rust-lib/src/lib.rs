@@ -5587,6 +5587,51 @@ impl Names {
         })())
     }
 
+    /// [`Self::change`], with the change kept in the Wallet's Activity once it is sent (0.21.6:
+    /// profile, entry and page saves weren't listed): `{kind, chain, from, name, key?, hash, fee,
+    /// state}`. Only its fee leaves the payer (`activity::effect`).
+    fn change_logged(&self, name: &str, kind: &str, key: Option<&str>, build: impl FnOnce(&Registry, &[AccountId]) -> Result<Change, String>) -> String {
+        reply((|| {
+            self.names_here()?;
+            let registry = self.registry()?;
+            let held = self.held()?;
+            let change = build(&registry, &held.public)?;
+            let sent = self.send(&registry, &held, name, &change)?;
+            let mut entry = json!({
+                "kind": kind,
+                "chain": "lez",
+                "from": format!("Public/{}", sent["signer"].as_str().unwrap_or_default()),
+                "name": name,
+                "hash": sent["tx"],
+                "fee": sent["tx_fee"],
+                "state": "done",
+            });
+            if let Some(key) = key {
+                entry["key"] = json!(key);
+            }
+            self.log_activity(entry);
+            Ok(sent)
+        })())
+    }
+
+    /// [`Self::change_name`], kept in the Activity (`change_logged`).
+    fn change_name_logged(
+        &mut self,
+        typed: &str,
+        kind: &str,
+        key: Option<&str>,
+        build: impl FnOnce(&Registry, &str, &Derived, &[AccountId]) -> Result<Change, String>,
+    ) -> String {
+        self.forget_reads(typed);
+        match registry::parse_name(typed) {
+            Ok(name) => {
+                let derived = self.derived(&name);
+                self.change_logged(&name, kind, key, |registry, held| build(registry, &name, &derived, held))
+            }
+            Err(error) => reply(Err(error)),
+        }
+    }
+
     /// The same, for a change to a name a person typed.
     fn change_name(
         &mut self,
@@ -6269,6 +6314,13 @@ impl Names {
                                 "state": match state["state"].as_str() { Some("done") => "done", Some("unknown") => "unknown", _ => "failed" },
                                 "fee": cli::parse_fee(&log),
                             });
+                            // Its transaction, so the row opens and shows it (0.21.6: pay and
+                            // pay_account rows had none). Kept for a failed one too: it may be charged.
+                            if entry["hash"].is_null() && entry["tx"].is_null() {
+                                if let Some(hash) = cli::job_tx_hash(&log) {
+                                    settled["hash"] = json!(hash);
+                                }
+                            }
                             // A receive that claimed nothing is told apart from one that did.
                             if entry["kind"] == "receive" && cli::claimed_nothing(&log) {
                                 settled["claimed"] = json!(false);
@@ -6324,6 +6376,21 @@ impl Names {
             }
             if settled.is_object() {
                 activity::update(dir, &id, &settled);
+            }
+        }
+        // Rows settled by an earlier version without their transaction: read once from their
+        // job's log while it is still kept (0.21.6), and marked so the log isn't read again.
+        if let Ok(jobs) = self.jobs() {
+            for entry in activity::all(dir).into_iter().filter(|entry| {
+                entry["chain"] == "lez" && entry["hash"].is_null() && entry["tx"].is_null() && entry["hash_read"].is_null()
+                    && entry["job"].is_string() && matches!(entry["state"].as_str(), Some("done" | "failed" | "partial"))
+            }) {
+                let (Some(id), Some(job)) = (entry["id"].as_str(), entry["job"].as_str()) else { continue };
+                let mut fields = json!({ "hash_read": true });
+                if let Some(hash) = cli::job_tx_hash(&jobs.whole_log(job)) {
+                    fields["hash"] = json!(hash);
+                }
+                activity::update(dir, id, &fields);
             }
         }
     }
@@ -7302,7 +7369,8 @@ impl NamesModule for Names {
         if let Err(refused) = only_the_names_app() {
             return reply(Err(refused));
         }
-        self.change_name(&name, |registry, name, derived, held| {
+        let entry_key = key.trim().to_owned();
+        self.change_name_logged(&name, "name_text", Some(entry_key.as_str()), |registry, name, derived, held| {
             registry.set_text(name, derived, held, key.trim(), &value)
         })
     }
@@ -7316,7 +7384,7 @@ impl NamesModule for Names {
             Ok(entries) => entries,
             Err(error) => return reply(Err(error)),
         };
-        self.change_name(&name, |registry, name, derived, held| {
+        self.change_name_logged(&name, "name_profile", None, |registry, name, derived, held| {
             registry.set_profile(name, derived, held, entries, replace)
         })
     }
@@ -7325,7 +7393,7 @@ impl NamesModule for Names {
         if let Err(refused) = only_the_names_app() {
             return reply(Err(refused));
         }
-        self.change_name(&name, |registry, name, derived, held| {
+        self.change_name_logged(&name, "name_page", None, |registry, name, derived, held| {
             registry.set_page(name, derived, held, content_type.trim(), body.as_bytes())
         })
     }

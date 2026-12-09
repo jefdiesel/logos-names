@@ -259,7 +259,8 @@ fn effect(entry: &Value, account: &str) -> (i128, bool) {
     let kind = entry["kind"].as_str().unwrap_or_default();
     // A split pays itself; a token send moves a token, not the native one; a transfer moves a name;
     // a name commitment and app calls pay only their transaction fee.
-    let native = !matches!(kind, "split" | "token_send" | "transfer" | "receive_privately" | "name_commit" | "app_call" | "app_private_call");
+    // A name's profile, entry or page saved (0.21.6) pays only its fee too.
+    let native = !matches!(kind, "split" | "token_send" | "transfer" | "receive_privately" | "name_commit" | "app_call" | "app_private_call" | "name_profile" | "name_text" | "name_page");
     let amount = number(&entry["amount"]);
     let mut certain = state != "unknown" && (amount.is_some() || !native || !(to || from));
     let mut delta: i128 = 0;
@@ -440,6 +441,11 @@ fn rise(
     if touching.iter().any(|id| in_flight(&all[id], account, at)) {
         return None;
     }
+    // A read begun before an entry was made can't show what that entry did: it moves no mark
+    // (0.21.6, a re-read noted after a send was logged).
+    if touching.iter().any(|id| all[id]["at"].as_u64().is_some_and(|made| made > at)) {
+        return None;
+    }
     let before = seen.get(key).and_then(Value::as_str).and_then(|text| text.parse::<u128>().ok());
     let Some(mark) = before else { return Some((None, None)) };
     let mut expected = i128::try_from(mark).unwrap_or(i128::MAX);
@@ -525,10 +531,32 @@ pub fn move_marks(dir: &Path, chain: &str, from: &str, to: &str) {
     }
     for key in moved {
         if let Some(mark) = seen.remove(&key) {
-            seen.insert(format!("{new}{}", &key[old.len()..]), mark);
+            let to = format!("{new}{}", &key[old.len()..]);
+            // A mark noted in this run carries on where it moves: the next read there isn't a
+            // first one. One from an earlier run stays one.
+            if noted_this_run(dir, &key) {
+                first_this_run(dir, &to);
+            }
+            seen.insert(to, mark);
         }
     }
     save(&balances_file(dir), &seen);
+}
+
+/// The balance marks this run of the module has noted (or moved), by folder and key. The first
+/// read of an account in a run only sets its mark: a rise against a mark from an earlier run (a
+/// copied profile, money that came while Names was closed) is never told as money that arrived
+/// now (0.21.6: "Arrived +388,941,953" for a whole balance against a mark two days old).
+static NOTED_THIS_RUN: std::sync::Mutex<std::collections::BTreeSet<String>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// Whether `key` is noted for the first time in this run (it is remembered from now on).
+fn first_this_run(dir: &Path, key: &str) -> bool {
+    NOTED_THIS_RUN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(format!("{}|{key}", dir.display()))
+}
+
+/// Whether `key` was noted in this run.
+fn noted_this_run(dir: &Path, key: &str) -> bool {
+    NOTED_THIS_RUN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(&format!("{}|{key}", dir.display()))
 }
 
 fn note(dir: &Path, at: u64, chain: &str, scope: &str, zone: Option<&str>, balances: &[(String, u128)]) -> Vec<String> {
@@ -543,6 +571,7 @@ fn note(dir: &Path, at: u64, chain: &str, scope: &str, zone: Option<&str>, balan
         let Some((before, rise)) = rise(&all, &seen, &touching, at, chain, &key, account, *balance) else {
             continue;
         };
+        let rise = if first_this_run(dir, &key) { None } else { rise };
         if let Some((rise, certain)) = rise {
             let rise = rise.to_string();
             let mut id = format!("{at}-arrived");
@@ -1184,6 +1213,47 @@ mod tests {
         assert!(!involves(&rows[0], "Public/Other"));
         // Balance dropped by exactly the fee paid -> no bogus arrival.
         assert!(note(&d, 3, &[("Public/P", 1_747_412)]).is_empty(), "{:?}", arrivals(&d));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// 0.21.6, first Names Wallet test round: a profile copied from two days earlier held marks
+    /// of 2,852,652 and 0; the first whole read after a send logged "Arrived +388,941,953" and
+    /// "+177,945,305", whole balances. The first read of an account in a run only sets its mark.
+    #[test]
+    fn the_first_read_in_a_run_against_an_older_mark_is_no_arrival() {
+        let d = dir("first-in-run");
+        std::fs::write(balances_file(&d), format!("{{\"lez@{SEQ}:Public/X\":\"0\"}}")).unwrap();
+        assert!(note(&d, 1, &[("Public/X", 177_945_305)]).is_empty(), "{:?}", arrivals(&d));
+        // From then on a rise is money that arrived, as before.
+        assert_eq!(note(&d, 2, &[("Public/X", 177_945_355)]).len(), 1);
+        assert_eq!(arrivals(&d)[0]["amount"], "50");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// 0.21.6: a balance read begun before a send was logged, noted after it, counted the send
+    /// against a balance that didn't show it yet; the next read then took the payment to the
+    /// wallet's own other account for money that arrived. Such a read moves no mark.
+    #[test]
+    fn a_read_begun_before_an_entry_was_made_moves_no_mark() {
+        let d = dir("read-before-entry");
+        assert!(note(&d, 1, &[("Public/X", 1_000), ("Public/Y", 50)]).is_empty());
+        add(&d, 5, json!({ "kind": "pay_account", "chain": "lez", "from": "Public/X", "to": "Public/Y", "amount": "10", "fee": { "paid": "1" }, "state": "done" }));
+        // Read at 3 (before the send), noted now: what it says is older than the send.
+        assert!(note(&d, 3, &[("Public/X", 1_000), ("Public/Y", 50)]).is_empty());
+        // The next read shows the send: nothing arrived.
+        assert!(note(&d, 6, &[("Public/X", 989), ("Public/Y", 60)]).is_empty(), "{:?}", arrivals(&d));
+        assert!(note(&d, 7, &[("Public/X", 989), ("Public/Y", 60)]).is_empty(), "{:?}", arrivals(&d));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// 0.21.6: a name's profile, entry or page saved pays only its fee: no arrival after it.
+    #[test]
+    fn a_profile_save_pays_only_its_fee() {
+        let d = dir("profile-save");
+        note(&d, 1, &[("Public/A", 1_000_000)]);
+        add(&d, 2, json!({ "kind": "name_profile", "chain": "lez", "from": "Public/A", "name": "alice", "hash": "ab", "fee": { "paid": "52000" }, "state": "done" }));
+        assert!(note(&d, 3, &[("Public/A", 948_000)]).is_empty(), "{:?}", arrivals(&d));
+        assert_eq!(note(&d, 4, &[("Public/A", 948_100)]).len(), 1, "a rise after it is still told");
         let _ = std::fs::remove_dir_all(d);
     }
 }

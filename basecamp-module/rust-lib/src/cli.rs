@@ -1340,6 +1340,18 @@ pub fn parse_left(log: &str) -> Vec<(String, u128)> {
         .collect()
 }
 
+/// The transaction a finished job sent, from its log: the last `submitted <hash>` (names CLI) or
+/// `Transaction hash is <hash>` (the LEZ wallet's transfer) line whose hash is 64 hex characters,
+/// lower case. Not `submitted deposit …` (a Logos Blockchain deposit, told on its own).
+pub fn job_tx_hash(log: &str) -> Option<String> {
+    log.lines().rev().find_map(|line| {
+        let line = line.trim();
+        let hash = line.strip_prefix("submitted ").or_else(|| line.strip_prefix("Transaction hash is "))?.trim();
+        let hash = hash.strip_prefix("0x").unwrap_or(hash);
+        (hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())).then(|| hash.to_ascii_lowercase())
+    })
+}
+
 /// The fee lines a CLI run printed (`cli/src/fees.rs` in the names CLI): `{about, at_most,
 /// paid}`, decimal text, or null if it printed none. A run that sent several changes
 /// prints one estimate and one fee paid for each; they are added up. `paid` is null
@@ -3611,6 +3623,19 @@ mod tests {
         std::fs::remove_file(dir.join(STORAGE_FILE)).unwrap();
         assert!(wallet_changed(&dir), "a wallet gone is a change too");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 0.21.6: a sent payment's row had no hash (pay/pay_account), so it couldn't be opened.
+    #[test]
+    fn a_jobs_transaction_is_read_from_either_log_form() {
+        let a = "5eac9543579224457bf057d301bf31f54d51a3616c62becacbf89fb4bb12c886";
+        let b = "7609691696824aaae33d2282723e4f37d54147540e354593a2c271b9aa790a21";
+        assert_eq!(job_tx_hash(&format!("Transaction hash is {a}\nTransaction is included in block 11175\nfee paid: 4432\n")).as_deref(), Some(a));
+        assert_eq!(job_tx_hash(&format!("paying 1000000 to jefdiesel\nsubmitted {b}\npaid in block 11179\nfee paid: 4432\n")).as_deref(), Some(b));
+        assert_eq!(job_tx_hash(&format!("submitted {}\n", a.to_uppercase())).as_deref(), Some(a));
+        assert_eq!(job_tx_hash("submitted deposit 9F3A00\n"), None);
+        assert_eq!(job_tx_hash("submitted ab\nError: refused\n"), None);
+        assert_eq!(job_tx_hash(""), None);
     }
 
     #[test]
