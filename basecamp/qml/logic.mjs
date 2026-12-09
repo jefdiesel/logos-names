@@ -1472,7 +1472,7 @@ export var NET_04 = { id: "0.4", version: "LEZ 0.4.1", name: "LEZ testnet" }
 
 /// The three choices in Settings, Network: `id` is get_config's `network_choice`.
 export const NETWORK_CHOICES = [
-    { id: "lez-0.4", version: "LEZ 0.4.1 · LEZ testnet", note: "Logos's LEZ testnet (testnet.lez.logos.co, 60 s blocks), the default: public names and Get LEZ from Logos." },
+    { id: "lez-0.4", version: "LEZ 0.4.1 · LEZ testnet", note: "Logos's LEZ testnet (testnet.lez.logos.co, 60 s blocks), the default: public names, and LEZ bridged from Logos." },
     { id: "lez-0.3", version: "LEZ 0.3 · old testnet", note: "The LEZ 0.3 testnet, retired: the public testnet now runs LEZ 0.4.1." },
     { id: "custom", version: "Custom network", note: "A LEZ 0.4 chain by its RPC URL and chain id: one that isn't built in, or ours after a reset." }
 ]
@@ -6438,3 +6438,12 @@ export function sendNameAccountLine(it) {
         return "Couldn't read it just now; the payment reads it again when it is sent."
     return "Reading " + String(it.name) + "…"
 }
+
+/// Whether the node's read failed because Basecamp's Logos Blockchain node isn't running (the
+/// module's `NOT_LOADED`/`HELD`): not an error the person made, said plainly with the one step.
+export function chainNodeDown(error) {
+    var text = String(error || "")
+    return /blockchain_module isn't loaded|Logos Blockchain node isn't running/i.test(text)
+}
+export const CHAIN_NODE_DOWN_LINE = "Your Logos Blockchain node isn't running, so there's nothing to bridge from yet. Start it in Basecamp's Blockchain app, then press Refresh."
+

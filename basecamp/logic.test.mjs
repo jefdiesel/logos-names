@@ -1591,8 +1591,9 @@ import { inscribeTitle, inscribeChoice, inscribeFirstChoice, inscribeFee, inscri
   // +1 on 0.20.1: appActiveTimer (4 s, only while an approved private_call or "sent" call is still running/confirming).
   // +2 on 0.21.2 (Add a token): the accounts' slots read again (1.5 s, one-shot, only until the read
   // is in) and the set-up or funding followed (4 s, only while one of those requests is open).
-  // 0.21.6 adds one: the registrations are read every 20 s while one is under way or looked for.
-  check("wallet-next: no new timer", (qml.match(/^\s*Timer \{/gm) || []).length, 60);
+  // 0.21.6 adds two: the registrations are read every 20 s while one is under way or looked for,
+  // and a Copy link says "Copied" for a moment.
+  check("wallet-next: no new timer", (qml.match(/^\s*Timer \{/gm) || []).length, 61);
   check("address step: the box is always shown, nothing pre-filled", [/Field \{ id: sbCodeField; Layout\.fillWidth: true; size: 15; code: true;/.test(qml), /Send to " \+ root\.sbSaved/.test(qml), /\(used before\)/.test(qml)], [true, false, false]);
   check("address step: the button is the tick's", /Action \{ label: root\.sbAsking \? "Getting it ready…" : Logic\.ADDRESS_CONTINUE; strong: true; enabledNow: sbAddressStep\.a\.canContinue; onPressed: root\.sbContinue\(\) \}/.test(qml), true);
   check("address step: the plan refuses an unticked or other value, and says so", /if \(!sbTicked \|\| sbCheck\.key !== Logic\.addressBoxKey\(sbCodeInput\)\) \{\s*\n\s*sbError = /.test(qml), true);
@@ -2563,10 +2564,11 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   // Main.qml static checks for 0.19.5 Bridge from Logos & LEZ 0.4 Send fixes.
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   check("Main.qml 0.19.5 Bridge from Logos & Send checks", [
-    qml.includes('text: "Bridge from Logos"'),
+    // 0.21.6: named for what it is (it bridges; it isn't a faucet).
+    qml.includes('text: "Bridge LEZ from Logos"'),
     qml.includes('"Show the plan"'),
     qml.includes('"Deposit"'),
-    qml.includes('label: "Get LEZ"'),
+    qml.includes('label: "Bridge LEZ from Logos"'),
     qml.includes('visible: root.walletTab === "bridge" && !root.ethBridgeHere'),
     qml.includes('Logic.activityLine(act.entry, Math.max(root.clockTick, Date.now()), act.account, root.appShown, false, root.finalityHours)'),
     qml.includes('visible: root.sendKind !== "chain" && root.namesNet !== "0.4" && root.sendToName() && !root.sendFromPrivate'),
@@ -3892,6 +3894,38 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   check("module #4/#5: jobs' hashes recorded, saves logged, first read in a run and reads older than an entry move no arrival",
     [libRs.includes("cli::job_tx_hash(&log)"), libRs.includes('self.change_name_logged(&name, "name_profile"'), actRs.includes("let rise = if first_this_run(dir, &key) { None } else { rise };"), actRs.includes('"name_profile" | "name_text" | "name_page"')],
     [true, true, true, true]);
+}
+
+// 0.21.6 #6: Receive on LEZ 0.4 has the account in full, Copy that says "Copied", and a QR code
+// made in the app (qr.mjs, checked module for module against qrcode-generator 2.0.4 when written).
+{
+  const Q = await import("./qml/qr.mjs");
+  const { createHash } = await import("node:crypto");
+  const id = "4gqTipjNAXS9yS7HBzAHwDwNYK9zmShAFDnfuvdFxwND", def = "DtFUN7joXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX8BzD";
+  check("receiveText: lez:<account id>, ?token=<definition> for an added token, nothing for a non-account",
+    [Q.receiveText("Public/" + id, ""), Q.receiveText(id, def), Q.receiveText("Private/x", ""), Q.receiveText(id, "nope")],
+    ["lez:" + id, "lez:" + id + "?token=" + def, "", "lez:" + id]);
+  const q = Q.qrRows("lez:" + id);
+  const finder = ["1111111", "1000001", "1011101", "1011101", "1011101", "1000001", "1111111"];
+  check("qrRows: version 4 (33 modules), square, the three finder patterns",
+    [q.version, q.size, q.rows.length, q.rows.every((r) => r.length === 33),
+     finder.every((f, i) => q.rows[i].slice(0, 7) === f && q.rows[i].slice(26) === f && q.rows[26 + i].slice(0, 7) === f)],
+    [4, 33, 33, true, true]);
+  check("qrRows: the pinned code of the account (same as qrcode-generator 2.0.4, mask 2)",
+    [q.mask, createHash("sha256").update(q.rows.join("\n")).digest("hex")], [2, "34466f75b9d2e694c456d86de4947dbd502b9aaf42eb9707750179f399b1a037"]);
+  const big = Q.qrRows("x".repeat(300));
+  check("qrRows: a longer text takes a version with version bits (13), and nothing past version 40",
+    [big.version, createHash("sha256").update(big.rows.join("\n")).digest("hex"), Q.qrRows("x".repeat(3000))],
+    [13, "a6c4c99a50e77d18b6ddfdcbd85fffbd3b4da81e4eabc96b030a3f559d2b7fbb", null]);
+  const L = await import("./qml/logic.mjs");
+  check("chainNodeDown: the module's node-not-running answers, not other errors",
+    [L.chainNodeDown("Basecamp's Logos Blockchain node isn't running (blockchain_module isn't loaded). Start it in Basecamp's Blockchain app, then try again. Nothing was sent."), L.chainNodeDown("the node refused the key")], [true, false]);
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  check("Main.qml #6/#9: Receive reachable from the Wallet home with a QR; Copy says Copied; Get LEZ named for what it is; node down in neutral",
+    [qml.includes('import "qr.mjs" as Qr'), qml.includes('label: "Receive"\n                                onPressed: root.openReceive04("")'),
+     qml.includes("rows: root.receiveQr !== null ? root.receiveQr.rows : []"), qml.includes('text: root.copiedWhat === fact.label ? "Copied" : "Copy"'),
+     /label: "Get LEZ"|text: "Get LEZ"/.test(qml), qml.includes('kind: Logic.chainNodeDown(root.chainError) ? "" : "problem"')],
+    [true, true, true, true, false, true]);
 }
 
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");

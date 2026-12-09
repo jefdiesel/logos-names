@@ -23,6 +23,7 @@ import "relayline.mjs" as RelayLine
 import "nft.mjs" as Nft
 import "vesting.mjs" as Vesting
 import "tidy.mjs" as Tidy
+import "qr.mjs" as Qr
 
 Item {
     id: root
@@ -4705,6 +4706,23 @@ Item {
         walletView = "receive"
     }
 
+    /// LEZ 0.4: Receive for the public account, or for a token added with "Add a token"
+    /// (`definition`): the account in full, Copy, and a QR code of `lez:<id>` (`?token=<definition>`).
+    property string receiveToken: ""
+    function openReceive04(definition) {
+        receiveToken = String(definition || "")
+        receiveKind = "lez"
+        say("", false)
+        go("wallet")
+        walletView = "receive"
+    }
+    /// The tokens added with "Add a token" that an account of this wallet is set up for.
+    readonly property var receiveTokens: (addedTokens || []).filter(function(t) { return t && t.account && t.definition && (!t.state || t.state === "ready" || t.state === "held") })
+    readonly property var receiveTokenRow: receiveTokens.filter(function(t) { return t.definition === receiveToken })[0] || null
+    readonly property string receiveAccount04: receiveTokenRow !== null ? "Public/" + String(receiveTokenRow.account).replace(/^Public\//, "") : walletAddress
+    readonly property string receiveQrText: Qr.receiveText(receiveAccount04, receiveTokenRow !== null ? receiveTokenRow.definition : "")
+    readonly property var receiveQr: receiveQrText !== "" ? Qr.qrRows(receiveQrText) : null
+
     property bool sendFromOpen: false      // Send's From list is open
 
     function sendRowIsCurrent(row) {
@@ -7048,6 +7066,15 @@ Item {
         clipboard.selectAll()
         clipboard.copy()
         say(what + " copied.", false)
+        // The Copy link pressed says "Copied" for a moment, where the person is looking (0.21.6).
+        copiedWhat = what
+        copiedClear.restart()
+    }
+    property string copiedWhat: ""   // what was copied last, for its Copy link's "Copied" (a moment)
+    Timer {
+        id: copiedClear
+        interval: 2500
+        onTriggered: root.copiedWhat = ""
     }
 
     /// Copies the new wallet's recovery phrase, and clears the clipboard 60 s later if it still holds it.
@@ -11179,7 +11206,7 @@ Item {
             Layout.leftMargin: root.px(28)
             spacing: root.px(10)
             Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: "Transaction " + act.tx; wrapMode: Text.WrapAnywhere; color: root.ink; font.family: root.mono; font.pixelSize: root.px(12) }
-            Link { text: "Copy"; font.pixelSize: root.px(13); onPressed: root.copy(act.tx, "Transaction hash") }
+            Link { text: root.copiedWhat === "Transaction hash" ? "Copied" : "Copy"; font.pixelSize: root.px(13); onPressed: root.copy(act.tx, "Transaction hash") }
         }
     }
 
@@ -12773,7 +12800,7 @@ Item {
         }
         Link {
             visible: fact.full !== ""
-            text: "Copy"
+            text: root.copiedWhat === fact.label ? "Copied" : "Copy"
             onPressed: root.copy(fact.full, fact.label)
         }
     }
@@ -13095,7 +13122,7 @@ Item {
                                 font.pixelSize: root.px(13)
                                 elide: Text.ElideRight
                             }
-                            Link { text: "Copy"; font.pixelSize: root.px(14); onPressed: root.copy("curl -fsSL https://logos-names.wrapit.workers.dev/install.sh | sh && names setup", "The command") }
+                            Link { text: root.copiedWhat === "The command" ? "Copied" : "Copy"; font.pixelSize: root.px(14); onPressed: root.copy("curl -fsSL https://logos-names.wrapit.workers.dev/install.sh | sh && names setup", "The command") }
                         }
                         Link { text: "I've installed it"; font.pixelSize: root.px(14); onPressed: root.loadConfig() }
                     }
@@ -13188,7 +13215,7 @@ Item {
                         font.pixelSize: root.px(16)
                         text: root.ethBridgeHere
                             ? ("Test LEZ comes from the network's faucet: “Get " + (root.faucetInfo !== null && root.faucetInfo.amount ? root.grouped(root.faucetInfo.amount) : "10,000,000") + " test LEZ” beside each public account in your wallet. Bridged Sepolia tokens arrive with Receive from Ethereum.")
-                            : "Get test LEZ from the faucet at nameswallet.app/lns, or bridge LOGOS from your Logos Blockchain node in Wallet → Get LEZ."
+                            : "Get test LEZ from the faucet at nameswallet.app/lns, or bridge LOGOS from your Logos Blockchain node in Wallet → Bridge LEZ from Logos."
                     }
                     Action {
                         visible: root.namesNet === "0.3" && root.hasCliWallet && !root.canShield && !root.hasPrivateFunds && !root.faucetSent
@@ -13680,7 +13707,7 @@ Item {
                             Text { text: (modelData.label || "NFT program") + " · " + Nft.idShown(modelData.program); color: root.ink; font.family: root.sans; font.pixelSize: root.px(17); textFormat: Text.PlainText }
                             Text { text: modelData.registry && modelData.registry.registry ? (modelData.registry.verified ? "Source verified (Program Registry)" : "Source not verified (Program Registry)") : "The Program Registry isn't installed: its source is unknown."; textFormat: Text.PlainText; color: modelData.registry && modelData.registry.verified ? root.good : root.dim; font.family: root.sans; font.pixelSize: root.px(15) }
                         }
-                        Link { text: "Copy"; onPressed: root.copy(modelData.program, "program ID") }
+                        Link { text: root.copiedWhat === "program ID" ? "Copied" : "Copy"; onPressed: root.copy(modelData.program, "program ID") }
                         Link { text: "Remove"; onPressed: root.nftRemoveProgram(modelData.program) }
                     }
                 }
@@ -14217,7 +14244,7 @@ Item {
                                 font.pixelSize: root.px(13)
                             }
                             Link {
-                                text: "Copy"
+                                text: root.copiedWhat === "Messaging address" ? "Copied" : "Copy"
                                 font.pixelSize: root.px(13)
                                 onPressed: root.copy(messagesScreen.shareAddr, "Messaging address")
                             }
@@ -14612,7 +14639,7 @@ Item {
                                 columnSpacing: 10
                                 rowSpacing: 4
                                 Text { textFormat: Text.PlainText; Layout.fillWidth: true; Layout.minimumWidth: 0; text: "Your account"; color: root.dim; font.family: root.sans; font.pixelSize: root.px(15); wrapMode: Text.WordWrap }
-                                Link { text: "Copy"; font.pixelSize: root.px(15); onPressed: root.copy(root.walletAddress, "Your account") }
+                                Link { text: root.copiedWhat === "Your account" ? "Copied" : "Copy"; font.pixelSize: root.px(15); onPressed: root.copy(root.walletAddress, "Your account") }
                             }
                             TextEdit {
                                 Layout.fillWidth: true
@@ -14640,7 +14667,7 @@ Item {
                                     columnSpacing: 10
                                     rowSpacing: 4
                                     Text { textFormat: Text.PlainText; Layout.fillWidth: true; Layout.minimumWidth: 0; text: "Initial key"; color: root.dim; font.family: root.sans; font.pixelSize: root.px(15); wrapMode: Text.WordWrap }
-                                    Link { text: "Copy"; font.pixelSize: root.px(15); onPressed: root.copy(root.walletReceive.publicKey, "Initial key") }
+                                    Link { text: root.copiedWhat === "Initial key" ? "Copied" : "Copy"; font.pixelSize: root.px(15); onPressed: root.copy(root.walletReceive.publicKey, "Initial key") }
                                 }
                                 TextEdit {
                                     Layout.fillWidth: true
@@ -14673,9 +14700,15 @@ Item {
                                 strong: !root.getLezPrimary
                                 onPressed: root.openSend({ kind: "lez", title: "LEZ", definition: "", fromPrivate: false }, "")
                             }
+                            // Receive: the account in full, Copy and a QR code (0.21.6).
+                            Action {
+                                label: "Receive"
+                                onPressed: root.openReceive04("")
+                            }
+                            // Not a faucet: it bridges LOGOS from the Logos Blockchain node (0.21.6, was "Get LEZ").
                             Action {
                                 visible: root.getLezPrimary
-                                label: "Get LEZ"
+                                label: "Bridge LEZ from Logos"
                                 strong: true
                                 onPressed: root.openGetTokens()
                             }
@@ -14683,7 +14716,7 @@ Item {
                                 visible: !root.getLezPrimary
                                 height: 38
                                 verticalAlignment: Text.AlignVCenter
-                                text: "Get LEZ"
+                                text: "Bridge LEZ from Logos"
                                 font.pixelSize: root.px(16)
                                 onPressed: root.openGetTokens()
                             }
@@ -14746,7 +14779,7 @@ Item {
                             RowLayout {
                                 Layout.fillWidth: true
                                 spacing: 10
-                                Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: "Bridge from Logos"; color: root.ink; font.family: root.sans; font.pixelSize: root.px(20); font.weight: Font.DemiBold }
+                                Text { textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.WordWrap; text: "Bridge LEZ from Logos"; color: root.ink; font.family: root.sans; font.pixelSize: root.px(20); font.weight: Font.DemiBold }
                                 Link {
                                     text: root.chainReading ? "Refreshing…" : "Refresh"
                                     font.pixelSize: root.px(14)
@@ -14759,10 +14792,12 @@ Item {
                                 kind: "working"
                                 text: "Reading your Logos Blockchain node's keys…"
                             }
+                            // The node not running isn't an error before anything was asked: said plainly, in
+                            // neutral, with the one step to fix it (0.21.6).
                             StatusLine {
                                 visible: !root.chainReading && root.chainError !== ""
-                                kind: "problem"
-                                text: root.chainError
+                                kind: Logic.chainNodeDown(root.chainError) ? "" : "problem"
+                                text: Logic.chainNodeDown(root.chainError) ? Logic.CHAIN_NODE_DOWN_LINE : root.chainError
                             }
                             Hint {
                                 visible: !root.chainReading && root.chainError === "" && Array.isArray(root.chainAccounts) && root.chainAccounts.length === 0
@@ -14846,8 +14881,10 @@ Item {
                                 Action {
                                     label: root.bridgeBusy && !root.bridgeDepositing ? "Checking…" : "Show the plan"
                                     strong: !(root.bridgePlanReady() && root.bridgePlanFor === root.bridgeAsked().join("|"))
-                                    enabledNow: !root.bridgeBusy && root.bridgeSplitHash === "" && root.cliPublic !== null && root.bridgeFrom !== "" && /^[0-9]+$/.test(root.bridgeAsked()[0])
-                                    onPressed: { root.bridgeReview = false; root.bridgeRun(false) }
+                                    // Pressable once an amount is typed: what is still missing (a node key, the
+                                    // wallet) is said on press, never a silent grey button (0.21.6).
+                                    enabledNow: !root.bridgeBusy && root.bridgeSplitHash === "" && bridgeTabAmountField.text.trim() !== ""
+                                    onPressed: { root.bridgeReview = false; if (root.cliPublic === null) { root.bridgeError = "Your LEZ wallet isn't read yet: see above, then press Show the plan again." } else root.bridgeRun(false) }
                                 }
                                 Action {
                                     visible: root.bridgePlanReady() && root.bridgePlanFor === root.bridgeAsked().join("|") && root.bridgeSplitHash === ""
@@ -15399,7 +15436,7 @@ Item {
                                         Layout.fillWidth: true
                                         spacing: 10
                                         Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: (walletAcctRow.modelData.label ? walletAcctRow.modelData.label + " · " : "") + walletAcctRow.modelData.account; color: root.ink; font.family: root.mono; font.pixelSize: root.px(14); elide: Text.ElideMiddle }
-                                        Link { visible: !walletAcctRow.isPriv; text: "Copy"; color: root.ink; font.pixelSize: root.px(14); onPressed: root.copy(walletAcctRow.modelData.account, "Your account") }
+                                        Link { visible: !walletAcctRow.isPriv; text: root.copiedWhat === "Your account" ? "Copied" : "Copy"; color: root.ink; font.pixelSize: root.px(14); onPressed: root.copy(walletAcctRow.modelData.account, "Your account") }
                                         Link { visible: walletAcctRow.initKey !== ""; text: "Copy initial key"; color: root.dim; font.pixelSize: root.px(14); onPressed: root.copy(walletAcctRow.initKey, "Initial key") }
                                     }
                                     RowLayout {
@@ -16016,6 +16053,65 @@ Item {
                     spacing: 14
                     PageHeader { title: root.receiveKind === "chain" ? "Receive on the Logos Blockchain" : "Receive LEZ and tokens"; net: root.receiveKind === "chain" ? "chain" : root.namesNet; onBack: root.walletView = "home" }
 
+                    // LEZ 0.4: the public account (or a token's account) in full, Copy, and a QR code.
+                    Card {
+                        id: receive04
+                        visible: root.receiveKind !== "chain" && root.walletNet === "0.4" && root.receiveAccount04 !== ""
+                        Layout.fillWidth: true
+                        Flow {
+                            visible: root.receiveTokens.length > 0
+                            Layout.fillWidth: true
+                            spacing: 6
+                            Tab { label: "LEZ"; current: root.receiveTokenRow === null; onPressed: root.receiveToken = "" }
+                            Repeater {
+                                model: root.receiveTokens
+                                Tab { required property var modelData; label: Logic.tokenShown(modelData.name); current: root.receiveToken === modelData.definition; onPressed: root.receiveToken = modelData.definition }
+                            }
+                        }
+                        Part { Layout.topMargin: 0; text: root.receiveTokenRow !== null ? "Your " + Logic.tokenShown(root.receiveTokenRow.name) + " account" : "Your account" }
+                        TextEdit {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            readOnly: true
+                            selectByMouse: true
+                            textFormat: TextEdit.PlainText
+                            wrapMode: TextEdit.WrapAnywhere
+                            text: root.receiveAccount04
+                            color: root.ink
+                            selectionColor: root.brass
+                            selectedTextColor: root.slate
+                            font.family: root.mono
+                            font.pixelSize: root.px(16)
+                        }
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: 14
+                            Action { label: root.copiedWhat === "Your account" ? "Copied" : "Copy"; strong: true; onPressed: root.copy(root.receiveAccount04, "Your account") }
+                            Action { visible: root.receiveQrText !== ""; label: root.copiedWhat === "The payment code" ? "Copied" : "Copy the code"; onPressed: root.copy(root.receiveQrText, "The payment code") }
+                        }
+                        Hint { visible: root.copiedWhat === "Your account" || root.copiedWhat === "The payment code"; color: root.good; font.pixelSize: root.px(15); text: "Copied. Paste it where you're asked for your address." }
+                        QrCode {
+                            visible: root.receiveQr !== null
+                            Layout.topMargin: 4
+                            rows: root.receiveQr !== null ? root.receiveQr.rows : []
+                            side: Math.max(root.px(120), Math.min(root.px(200), receive04.width - root.px(8)))
+                        }
+                        Hint {
+                            font.pixelSize: root.px(15)
+                            text: root.receiveTokenRow !== null
+                                ? "The code says " + root.receiveQrText + ": this account, for " + Logic.tokenShown(root.receiveTokenRow.name) + " only. It's set up to receive it; anyone can see what it receives."
+                                : "The code says " + root.receiveQrText + ". Anyone can pay this account LEZ, and anyone can see what it receives."
+                        }
+                        ColumnLayout {
+                            visible: root.receiveTokenRow === null && root.walletReceive.publicKey !== ""
+                            Layout.fillWidth: true
+                            spacing: 4
+                            Part { Layout.topMargin: 6; text: "Initial key (only for the first payment to a new account)" }
+                            Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: root.walletReceive.publicKey; color: root.ink; font.family: root.mono; font.pixelSize: root.px(14); wrapMode: Text.WrapAnywhere }
+                            Link { text: root.copiedWhat === "Initial key" ? "Copied" : "Copy"; onPressed: root.copy(root.walletReceive.publicKey, "Initial key") }
+                        }
+                    }
+
                     Card {
                         visible: root.receiveKind !== "chain"
                         Layout.fillWidth: true
@@ -16027,7 +16123,7 @@ Item {
                                 spacing: 14
                                 Text { textFormat: Text.PlainText; text: modelData.name; color: root.ink; font.family: root.sans; font.pixelSize: root.px(26); font.weight: Font.Bold }
                                 Text { textFormat: Text.PlainText; visible: modelData.name === root.mainName; text: "main"; color: root.dim; font.family: root.sans; font.pixelSize: root.px(14) }
-                                Link { text: "Copy"; onPressed: root.copy(modelData.name, "Your name") }
+                                Link { text: root.copiedWhat === "Your name" ? "Copied" : "Copy"; onPressed: root.copy(modelData.name, "Your name") }
                             }
                         }
                         Hint {
@@ -16045,7 +16141,7 @@ Item {
                             : ({ shortAddress: "", paymentAddress: "", publicKey: "" })
                         readonly property string receivingKey: root.cliPublic !== null ? Logic.publicReceivingKey(root.cliAccounts, root.cliPublic.account, root.cliPublic.balance) : ""
                         readonly property string shownKey: receiveInfo.publicKey !== "" ? receiveInfo.publicKey : receivingKey
-                        visible: root.receiveKind !== "chain" && root.cliPublic !== null
+                        visible: root.receiveKind !== "chain" && root.cliPublic !== null && !receive04.visible
                         Layout.fillWidth: true
                         Part { Layout.topMargin: 0; text: "Your account" }
                         Text {
@@ -16057,7 +16153,7 @@ Item {
                             font.pixelSize: root.px(16)
                             wrapMode: Text.WrapAnywhere
                         }
-                        Link { text: "Copy"; onPressed: root.copy("Public/" + root.cliPublic.account, "Your account") }
+                        Link { text: root.copiedWhat === "Your account" ? "Copied" : "Copy"; onPressed: root.copy("Public/" + root.cliPublic.account, "Your account") }
                         ColumnLayout {
                             visible: receivePublicCard.shownKey !== ""
                             Layout.fillWidth: true
@@ -16072,7 +16168,7 @@ Item {
                                 font.pixelSize: root.px(14)
                                 wrapMode: Text.WrapAnywhere
                             }
-                            Link { text: "Copy"; onPressed: root.copy(receivePublicCard.shownKey, "Initial key") }
+                            Link { text: root.copiedWhat === "Initial key" ? "Copied" : "Copy"; onPressed: root.copy(receivePublicCard.shownKey, "Initial key") }
                         }
                         Hint { font.pixelSize: root.px(15); text: "For apps, exchanges and the bridge. Anyone can see what it receives." }
                     }
@@ -16096,7 +16192,7 @@ Item {
                             }
                             RowLayout {
                                 spacing: 14
-                                Link { text: "Copy"; onPressed: root.copy(keyCard.modelData.key, "Your Logos Blockchain key") }
+                                Link { text: root.copiedWhat === "Your Logos Blockchain key" ? "Copied" : "Copy"; onPressed: root.copy(keyCard.modelData.key, "Your Logos Blockchain key") }
                                 Link {
                                     visible: root.mainName !== "" && keyCard.index === 0
                                     text: "Let people pay " + root.mainName + " here"
@@ -16428,7 +16524,7 @@ Item {
                                 Link { visible: root.namesNet === "0.4" && !root.addressRepair && !myName.modelData.account; text: root.publishAsk === myName.modelData.name ? "Publishing…" : "Let people pay it"; font.pixelSize: root.px(15); onPressed: { if (root.publishAsk === myName.modelData.name) return; root.publishAsk = myName.modelData.name; root.publishAccount(myName.modelData.name, myName.modelData.owner || "") } }
                                 Link { visible: !myName.modelData.lapsed && myName.modelData.name !== root.mainName && myName.modelData.name !== root.anonName; text: root.mainNameSetting === myName.modelData.name ? "Working…" : "Make main"; font.pixelSize: root.px(15); onPressed: root.setMain(myName.modelData.name) }
                                 Link { text: "Open"; font.pixelSize: root.px(15); onPressed: { root.go("search"); root.show(myName.modelData.name) } }
-                                Link { text: "Copy"; font.pixelSize: root.px(15); onPressed: root.copy(myName.modelData.name, "Your name") }
+                                Link { text: root.copiedWhat === "Your name" ? "Copied" : "Copy"; font.pixelSize: root.px(15); onPressed: root.copy(myName.modelData.name, "Your name") }
                                 Link { text: "Transfer…"; font.pixelSize: root.px(15); onPressed: root.openTransfer(myName.modelData.name) }
                             }
                                 StatusLine {
@@ -18990,7 +19086,7 @@ Item {
                                 Text { textFormat: Text.PlainText; visible: accountRow.chosen; text: "Pays"; color: root.brass; font.family: root.sans; font.weight: Font.DemiBold; font.pixelSize: root.px(15) }
                                 Item { Layout.fillWidth: true }
                                 // The full ID, as `Public/<id>` (shown shortened beside it).
-                                Link { text: "Copy"; color: root.dim; font.pixelSize: root.px(14); onPressed: root.copy(accountRow.modelData.account, "The full account ID") }
+                                Link { text: root.copiedWhat === "The full account ID" ? "Copied" : "Copy"; color: root.dim; font.pixelSize: root.px(14); onPressed: root.copy(accountRow.modelData.account, "The full account ID") }
                                 Action {
                                     // Choosing and naming accounts need the names program's 0.4 update.
                                     visible: !accountRow.chosen && !root.cliOutdated
@@ -19031,7 +19127,7 @@ Item {
                                 font.pixelSize: root.px(14)
                                 text: root.namesNet === "0.4"
                                     ? (accountRow.isPrivate ? "Wallet sends and names are public on LEZ 0.4.1; apps can still use this private account for private calls."
-                                       : "This account is empty, so it can't pay fees. Get test LEZ at nameswallet.app/lns, bridge LOGOS in Wallet → Get LEZ, or choose a funded account.")
+                                       : "This account is empty, so it can't pay fees. Get test LEZ at nameswallet.app/lns, bridge LOGOS in Wallet → Bridge LEZ from Logos, or choose a funded account.")
                                     : (accountRow.isPrivate ? "This account is empty, so payments and new names can't come from it until tokens are moved in. Pay into it from another account, or choose a funded one."
                                        : "This account is empty, so it can't pay fees. Get tokens into it, or choose a funded one.")
                             }
@@ -19116,8 +19212,8 @@ Item {
                     }
                     Part { text: "Bridge" }
                     StatusLine { visible: root.bridgeListAsking && root.bridgeList === null; kind: "working"; text: "Reading the bridges…" }
-                    Hint { visible: !root.bridgeListAsking && root.bridgeConfig !== null && !root.bridgeChoosable; text: root.ethBridgeHere ? "Update the LEZ Bridge to choose the bridge here (Wallet → Receive from Ethereum offers the update)." : "The Ethereum bridge is for a custom bridge network. On LEZ 0.4.1, Logos → LEZ bridging is in Wallet → Get LEZ." }
-                    Hint { visible: !root.bridgeListAsking && root.bridgeConfig === null && root.bridgeListError === ""; text: root.ethBridgeHere ? "The LEZ Bridge isn't running. It comes with Names: Wallet → Receive from Ethereum sets it up." : "The Ethereum bridge is for a custom bridge network. On LEZ 0.4.1, Logos → LEZ bridging is in Wallet → Get LEZ." }
+                    Hint { visible: !root.bridgeListAsking && root.bridgeConfig !== null && !root.bridgeChoosable; text: root.ethBridgeHere ? "Update the LEZ Bridge to choose the bridge here (Wallet → Receive from Ethereum offers the update)." : "The Ethereum bridge is for a custom bridge network. On LEZ 0.4.1, Logos → LEZ bridging is in Wallet → Bridge LEZ from Logos." }
+                    Hint { visible: !root.bridgeListAsking && root.bridgeConfig === null && root.bridgeListError === ""; text: root.ethBridgeHere ? "The LEZ Bridge isn't running. It comes with Names: Wallet → Receive from Ethereum sets it up." : "The Ethereum bridge is for a custom bridge network. On LEZ 0.4.1, Logos → LEZ bridging is in Wallet → Bridge LEZ from Logos." }
                     StatusLine { visible: root.bridgeListError !== ""; kind: Logic.noticeKind(root.bridgeListError, true); text: root.bridgeListError; actionLabel: "Try again"; onAct: root.loadBridges() }
                     ColumnLayout {
                         visible: root.bridgeChoosable && root.bridgeList !== null
@@ -19256,7 +19352,7 @@ Item {
                         RowLayout {
                             spacing: 14
                             Link { text: "Choose where"; font.pixelSize: root.px(15); onPressed: root.chooseBackupWhere() }
-                            Link { text: "Copy"; font.pixelSize: root.px(15); onPressed: root.copy(root.backupWhere !== "" ? root.backupWhere : String(root.backupStatus !== null && root.backupStatus.folder ? root.backupStatus.folder : ""), "The folder") }
+                            Link { text: root.copiedWhat === "The folder" ? "Copied" : "Copy"; font.pixelSize: root.px(15); onPressed: root.copy(root.backupWhere !== "" ? root.backupWhere : String(root.backupStatus !== null && root.backupStatus.folder ? root.backupStatus.folder : ""), "The folder") }
                         }
                         RowLayout {
                             spacing: 14
@@ -19280,7 +19376,7 @@ Item {
                         RowLayout {
                             spacing: 14
                             Hint { Layout.fillWidth: false; font.pixelSize: root.px(15); text: root.backupMade !== null ? root.backupMade.file : "" }
-                            Link { text: "Copy"; font.pixelSize: root.px(15); onPressed: root.copy(root.backupMade.file, "The path") }
+                            Link { text: root.copiedWhat === "The path" ? "Copied" : "Copy"; font.pixelSize: root.px(15); onPressed: root.copy(root.backupMade.file, "The path") }
                         }
                         Hint { font.pixelSize: root.px(15); text: "Keep it somewhere else too (a USB stick, another computer). Without the password it can't be opened." }
                         Link { text: root.backupDetails ? "Details ▾" : "Details ▸"; color: root.dim; font.pixelSize: root.px(15); onPressed: root.backupDetails = !root.backupDetails }
@@ -19360,7 +19456,7 @@ Item {
                     StatusLine { visible: root.backupError !== ""; kind: Logic.noticeKind(root.backupError, true); text: root.backupError }
 
                     Part { text: "Logos Blockchain bridge" }
-                    Hint { text: "Moving LOGOS from your Logos Blockchain node into LEZ is in the Wallet (Get LEZ). LEZ → Logos withdrawals are disabled by LEZ; deposits credit once the Logos block is final (about " + root.finalityHours + " hours)." }
+                    Hint { text: "Moving LOGOS from your Logos Blockchain node into LEZ is in the Wallet (Bridge LEZ from Logos). LEZ → Logos withdrawals are disabled by LEZ; deposits credit once the Logos block is final (about " + root.finalityHours + " hours)." }
                     Action {
                         label: "Open the bridge"
                         enabledNow: root.cliPath !== ""
@@ -21496,7 +21592,7 @@ Item {
                                     elide: Text.ElideMiddle
                                 }
                                 Link {
-                                    text: "Copy"
+                                    text: root.copiedWhat === "Link" ? "Copied" : "Copy"
                                     font.pixelSize: root.px(16)
                                     onPressed: root.copy(root.pageLink, "Link")
                                 }
