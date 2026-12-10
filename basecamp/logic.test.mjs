@@ -2628,8 +2628,8 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
 
   // Version 0.21.2 in Main.qml and metadata.json.
   check("Main.qml version: app 0.21.7, module 0.21.7", [
-    qml.includes('readonly property string neededModule: "0.21.10"'),
-    qml.includes('readonly property string appVersion: "0.21.11"'),
+    qml.includes('readonly property string neededModule: "0.21.12"'),
+    qml.includes('readonly property string appVersion: "0.21.12"'),
   ], [true, true]);
 }
 
@@ -2671,7 +2671,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   const logicSrc = readFileSync(new URL("./qml/logic.mjs", import.meta.url), "utf8");
   const meta = JSON.parse(readFileSync(new URL("./metadata.json", import.meta.url), "utf8"));
-  check("metadata.json version 0.21.11 (module 0.21.10)", [meta.version, meta.dependencies[0].version], ["0.21.11", ">=0.21.10"]);
+  check("metadata.json version 0.21.12 (module 0.21.12)", [meta.version, meta.dependencies[0].version], ["0.21.12", ">=0.21.12"]);
   check("Main.qml stops calling it payment address (lezpay:...)", [
     qml.includes("payment address (lezpay:"),
     qml.includes("Your payment address"),
@@ -2788,8 +2788,8 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes("Logic.chunkProgressLine("),
     qml.includes("Logic.chunkSheetPiecesNote("),
     qml.includes("chunkProgressTimer"),
-    qml.includes('readonly property string neededModule: "0.21.10"'),
-    qml.includes('readonly property string appVersion: "0.21.11"'),
+    qml.includes('readonly property string neededModule: "0.21.12"'),
+    qml.includes('readonly property string appVersion: "0.21.12"'),
     !qml.includes("!value.cli && cliPath === \"\" && !toolAutoTried"),
   ], [true, true, true, true, true, true, true, true, true, true, true]);
 }
@@ -2889,7 +2889,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     modMeta.version,
     Array.isArray(modMeta.dependencies) && modMeta.dependencies.length === 0,
     (appMeta.dependencies || []).some(d => d.name === "delivery_module"),
-  ], ["0.21.10", true, true]);
+  ], ["0.21.12", true, true]);
 
   check("Main.qml removes chat_module completely", [
     qml.includes("chat_module"),
@@ -3618,12 +3618,12 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   // 0.21.3 to 0.21.5 were app-only releases; 0.21.6 (first Names Wallet test round) changes the
   // module too (Activity hashes and arrivals, profile saves logged, Messages presence).
   // 0.21.8 and 0.21.9 were app-only; 0.21.10 changes the module too (rollback not an arrival).
-  check("0.21.11: app 0.21.11, module and Rust lib 0.21.10", [
+  check("0.21.12: app, module and Rust lib 0.21.12", [
     appMeta.version,
     appMeta.dependencies[0].version,
     modMeta.version,
-    libRs.includes('const MODULE_VERSION: &str = "0.21.10";'),
-  ], ["0.21.11", ">=0.21.10", "0.21.10", true]);
+    libRs.includes('const MODULE_VERSION: &str = "0.21.12";'),
+  ], ["0.21.12", ">=0.21.12", "0.21.12", true]);
 }
 
 // Names 0.21 (call_reaches_tokens): a public call that reaches token accounts shows what its trial
@@ -4152,6 +4152,23 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
 {
   const L = await import("./qml/logic.mjs");
   check("commitFailure: pending nonce retries", [L.commitFailure("nonce 65 is already pending", "", ""), L.commitFailure("Your account has another change waiting for its block (about a minute). Nothing more was sent: try again once it has landed", "", "")], ["retry", "retry"]);
+}
+
+// 0.21.12: a stopped CLI is a timeout for a reveal; such a try isn't shown as a red refusal.
+{
+  const L = await import("./qml/logic.mjs");
+  check("revealRetrySoon: stopped CLI", L.revealRetrySoon("The names CLI took more than 20 s and was stopped. Open it to register again."), true);
+  const e = { kind: "name_reveal", chain: "lez", name: "reight", state: "failed", charge: "fee", problem: "could not reach the sequencer: it didn't answer within 15 s", at: 1 };
+  const line = L.activityLine(e, Date.now(), "", undefined, false, 12);
+  check("activityLine: timed-out reveal state", [line.state, line.tone], ["No answer · tried again", "warn"]);
+}
+
+// 0.21.12: a reverted commit has its row.
+{
+  const L = await import("./qml/logic.mjs");
+  const e = { kind: "name_commit", chain: "lez", name: "reight", state: "failed", from: "Public/4gqTipjNAXS9yS7HBzAHwDwNYK9zmShAFDnfuvdFxwND", problem: "x was included in block 9 but reverted", at: 1 };
+  const line = L.activityLine(e, Date.now(), "", undefined, false, 12);
+  check("activityLine: reverted commit", [line.title, /fee was charged/.test(line.sub)], ["Step 1 for reight reverted on chain", true]);
 }
 
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");

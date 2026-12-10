@@ -2299,7 +2299,7 @@ const WALLET_SDK_VERSION: &str = "1.1";
 /// `get_config` reports it so the Names app can refuse a module from another
 /// release (the app's own metadata asks for at least this at install, but an
 /// older module can still be the one loaded).
-const MODULE_VERSION: &str = "0.21.10";
+const MODULE_VERSION: &str = "0.21.12";
 
 /// How far this computer's clock may run ahead of the chain's before a registration's commitment
 /// is dropped as expired by it (`Commitment::expired_by_local_clock`).
@@ -5906,7 +5906,27 @@ impl Names {
         let secret: [u8; 32] = registry::fresh_bytes()?;
         let (change, made) = registry.commit(&name, &derived, &owner, &secret, term)?;
         let reveal_fee_max = self.cli_setup().ok().map_or(0, |setup| self.reveal_max_fee(&setup));
-        let sent = self.send_with_reserve(&registry, &held, &name, &change, Some(reveal_fee_max))?;
+        let sent = match self.send_with_reserve(&registry, &held, &name, &change, Some(reveal_fee_max)) {
+            Ok(sent) => sent,
+            Err(why) => {
+                // Included but reverted: its fee was charged, so the History says so (0.21.12:
+                // round 8's reverted commit took a fee with no row while the line said "look in
+                // Activity for any fee").
+                if why.contains("but reverted") {
+                    let hash = why.split_whitespace().find(|word| word.len() == 64 && word.bytes().all(|b| b.is_ascii_hexdigit()));
+                    self.log_activity(json!({
+                        "kind": "name_commit",
+                        "chain": "lez",
+                        "from": format!("Public/{}", registry::account_text(&owner)),
+                        "name": name,
+                        "hash": hash,
+                        "state": "failed",
+                        "problem": why,
+                    }));
+                }
+                return Err(why);
+            }
+        };
         self.log_activity(json!({
             "kind": "name_commit",
             "chain": "lez",
