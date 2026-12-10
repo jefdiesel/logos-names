@@ -186,7 +186,7 @@ Item {
     // at install, but an older module can still be the one Basecamp loaded).
     readonly property string neededModule: "0.21.10"
     // This app's own version, as in basecamp/metadata.json (a module test keeps them equal).
-    readonly property string appVersion: "0.21.10"
+    readonly property string appVersion: "0.21.11"
     property string buildCommit: ""   // the module's build commit (get_config build_commit), "" for a dev build
     property var moduleFeatures: []    // get_config features: what this build of the names module can do
     property real machineMemory: 0     // get_config memory_bytes: this computer's memory (0: unknown)
@@ -210,7 +210,13 @@ Item {
     /// an account row can be titled by its name: {name: "base58 id"}. Each name is looked up once.
     property var nameAccounts: ({})
     property var nameTerms: ({})          // name → {never, expires, lapsed, in_grace} from resolve, for the Names list
-    onAllMineChanged: loadNameAccounts()
+    onAllMineChanged: {
+        loadNameAccounts()
+        // A name Search shows as free that this wallet now holds is read again (0.21.11: Search kept
+        // "Available" and a live Register for a name just registered, which would pay a commit fee).
+        if (missing !== "" && allMine.some(function(n) { return n.name === missing }))
+            read(missing)
+    }
     function loadNameAccounts() {
         allMine.slice(0, 12).forEach(function(entry) {
             var name = String(entry.name || "")
@@ -7048,7 +7054,12 @@ Item {
             if (how === "retry" && registerRetries < 90) {
                 registerRetries += 1
                 say("Waiting for the chain's next block (one a minute) before sending step 1 of 2 for " + name + "…", "working")
-                againWhenFree("register_name:" + name, function() { registerName(name, owner, term) })
+                // The account's last change still pending: asked again in 15 s, not at once, so
+                // the tries span its block (0.21.11).
+                if (/already pending|another change waiting for its block/i.test(String(message)))
+                    againAfter(15000, function() { registerName(name, owner, term) })
+                else
+                    againWhenFree("register_name:" + name, function() { registerName(name, owner, term) })
                 return
             }
             registerRetries = 0
@@ -19399,10 +19410,13 @@ Item {
                         visible: root.payingNote !== ""
                         kind: "done"
                         text: root.payingNote
-                        onTextChanged: if (text !== "") Qt.callLater(function() {
-                            var y = payingLine.mapToItem(plateFlick.contentItem, 0, 0).y - root.px(80)
-                            if (y < plateFlick.contentY)
-                                plateFlick.contentY = Math.max(0, y)
+                        // Brought into view once the line and the re-sorted list are laid out (0.21.11: the first
+                        // press measured too early and sent the page to the top).
+                        onTextChanged: if (text !== "") root.againAfter(150, function() {
+                            var top = payingLine.mapToItem(plateFlick.contentItem, 0, 0).y
+                            var inView = top >= plateFlick.contentY && top + payingLine.height <= plateFlick.contentY + plateFlick.height
+                            if (top > 0 && !inView)
+                                plateFlick.contentY = Math.max(0, Math.min(top - root.px(80), plateFlick.contentHeight - plateFlick.height))
                         })
                     }
                     Repeater {
@@ -20566,7 +20580,7 @@ Item {
                             label: root.busy ? "Starting…" : "Register " + root.missing + " (" + Logic.termLabel(root.registerTerm) + ")"
                             strong: true
                             changes: true
-                            enabledNow: !root.quoteLoading && root.deposit !== null && root.deposit.tier !== "locked" && root.deposit.mode !== "unconfigured" && root.cliBalance !== null && root.cliBalance !== undefined && root.cliCanPay() && !(root.registerQuote !== null && root.registerQuote.in_grace === true)
+                            enabledNow: !root.allMine.some(function(n) { return n.name === root.missing }) && !root.quoteLoading && root.deposit !== null && root.deposit.tier !== "locked" && root.deposit.mode !== "unconfigured" && root.cliBalance !== null && root.cliBalance !== undefined && root.cliCanPay() && !(root.registerQuote !== null && root.registerQuote.in_grace === true)
                             onPressed: { root.noticeAt = "register"; root.registerPrivately() }
                         }
                         StatusLine { visible: root.notice !== "" && root.noticeAt === "register" && root.cliPath !== "" && !root.publicRegisterOpen && root.namesNet !== "0.4"; kind: root.noticeKind; text: root.notice }
@@ -20655,7 +20669,7 @@ Item {
                             label: sending ? "Sending step 1 of 2…" : followed ? "Step 1 of 2 sent…" : "Register " + root.missing + " publicly (" + Logic.termLabel(root.registerTerm) + ")"
                             strong: true
                             changes: true
-                            enabledNow: !followed && !sending && !root.quoteLoading && root.deposit !== null && root.deposit.tier !== "locked" && root.deposit.mode !== "unconfigured" && root.regShortfall.enough && !(root.registerQuote !== null && root.registerQuote.in_grace === true)
+                            enabledNow: !followed && !sending && !root.allMine.some(function(n) { return n.name === root.missing }) && !root.quoteLoading && root.deposit !== null && root.deposit.tier !== "locked" && root.deposit.mode !== "unconfigured" && root.regShortfall.enough && !(root.registerQuote !== null && root.registerQuote.in_grace === true)
                             onPressed: { root.noticeAt = "register"; root.registerName() }
                         }
                         StatusLine { visible: root.notice !== "" && root.noticeAt === "register"; kind: root.noticeKind; text: root.notice }

@@ -2629,7 +2629,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   // Version 0.21.2 in Main.qml and metadata.json.
   check("Main.qml version: app 0.21.7, module 0.21.7", [
     qml.includes('readonly property string neededModule: "0.21.10"'),
-    qml.includes('readonly property string appVersion: "0.21.10"'),
+    qml.includes('readonly property string appVersion: "0.21.11"'),
   ], [true, true]);
 }
 
@@ -2671,7 +2671,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   const logicSrc = readFileSync(new URL("./qml/logic.mjs", import.meta.url), "utf8");
   const meta = JSON.parse(readFileSync(new URL("./metadata.json", import.meta.url), "utf8"));
-  check("metadata.json version 0.21.10 (module 0.21.10)", [meta.version, meta.dependencies[0].version], ["0.21.10", ">=0.21.10"]);
+  check("metadata.json version 0.21.11 (module 0.21.10)", [meta.version, meta.dependencies[0].version], ["0.21.11", ">=0.21.10"]);
   check("Main.qml stops calling it payment address (lezpay:...)", [
     qml.includes("payment address (lezpay:"),
     qml.includes("Your payment address"),
@@ -2789,7 +2789,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes("Logic.chunkSheetPiecesNote("),
     qml.includes("chunkProgressTimer"),
     qml.includes('readonly property string neededModule: "0.21.10"'),
-    qml.includes('readonly property string appVersion: "0.21.10"'),
+    qml.includes('readonly property string appVersion: "0.21.11"'),
     !qml.includes("!value.cli && cliPath === \"\" && !toolAutoTried"),
   ], [true, true, true, true, true, true, true, true, true, true, true]);
 }
@@ -3618,12 +3618,12 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   // 0.21.3 to 0.21.5 were app-only releases; 0.21.6 (first Names Wallet test round) changes the
   // module too (Activity hashes and arrivals, profile saves logged, Messages presence).
   // 0.21.8 and 0.21.9 were app-only; 0.21.10 changes the module too (rollback not an arrival).
-  check("0.21.10: app, module and Rust lib 0.21.10", [
+  check("0.21.11: app 0.21.11, module and Rust lib 0.21.10", [
     appMeta.version,
     appMeta.dependencies[0].version,
     modMeta.version,
     libRs.includes('const MODULE_VERSION: &str = "0.21.10";'),
-  ], ["0.21.10", ">=0.21.10", "0.21.10", true]);
+  ], ["0.21.11", ">=0.21.10", "0.21.10", true]);
 }
 
 // Names 0.21 (call_reaches_tokens): a public call that reaches token accounts shows what its trial
@@ -4146,6 +4146,12 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   const r = { kind: "name_reveal", chain: "lez", name: "rsix", state: "failed", charge: "fee", problem: "the registry refused it: commitment expired", at: 1 };
   check("activityLine: reveal timeout vs refusal", [L.activityLine(e, Date.now(), "", undefined, false, 12).title, L.activityLine(r, Date.now(), "", undefined, false, 12).title],
     ["Step 2 for rsix: no answer from the network", "Reveal refused for rsix"]);
+}
+
+// 0.21.11: a commit refused because the account's last change is still pending is asked again.
+{
+  const L = await import("./qml/logic.mjs");
+  check("commitFailure: pending nonce retries", [L.commitFailure("nonce 65 is already pending", "", ""), L.commitFailure("Your account has another change waiting for its block (about a minute). Nothing more was sent: try again once it has landed", "", "")], ["retry", "retry"]);
 }
 
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");

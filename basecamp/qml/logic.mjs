@@ -6387,7 +6387,10 @@ export function activeAppRequestUpdate(outcome, active) {
 /// sent, so the registrations are read until it shows; it is never sent again), or "fail".
 export function commitFailure(message, busy, noAnswer) {
     var m = String(message || "")
-    if (m === busy || /\bbusy\b|still working/i.test(m))
+    // The account's previous change still waiting for its block ("nonce … is already pending",
+    // or the sentence it's shown as): nothing was sent, so it is asked again (0.21.11: a Send that
+    // got in first dropped the Register as "wasn't registered").
+    if (m === busy || /\bbusy\b|still working|already pending|another change waiting for its block/i.test(m))
         return "retry"
     // A call that timed out may still have been sent: looked for, never sent again (0.21.7:
     // "async callMethod timed out" was taken as a failure and the registration vanished).
