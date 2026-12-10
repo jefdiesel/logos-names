@@ -9351,13 +9351,25 @@ impl NamesModule for Names {
         if let Err(refused) = only_the_names_app() {
             return reply(Err(refused));
         }
+        let mut log_definition = definition.trim().to_owned();
         let out = reply((|| {
             if self.net == Net::Lez04 && token_send_is_private(&to, from_private, to_public) {
                 return Err(PRIVATE_OFF_04.to_owned());
             }
             // Checked before the CLI is looked for, so bad input fails the same way every time.
-            let program = self.token_program_set()?;
-            let command = cli::token_send_args(&program, &definition, &amount, &to, from_private, to_public)?;
+            let (explicit_program, def_part) = provider::transfer_asset_program(&definition)?;
+            log_definition = def_part.trim().to_owned();
+            let program = match explicit_program {
+                Some(wanted) => {
+                    let allowed = self.transfer_token_programs()?;
+                    if !allowed.contains(&wanted) {
+                        return Err("that token program isn't one this wallet sends tokens for".to_owned());
+                    }
+                    wanted
+                }
+                None => self.token_program_set()?,
+            };
+            let command = cli::token_send_args(&program, def_part, &amount, &to, from_private, to_public)?;
             self.wallet_job("token_send", |setup| {
                 // The account it comes from must exist before anything runs.
                 if from_private {
@@ -9371,7 +9383,7 @@ impl NamesModule for Names {
         let from = self.cli_setup().ok().and_then(|setup| {
             if from_private { cli::default_private(&setup).ok().map(|id| format!("Private/{id}")) } else { cli::default_public(&setup).ok().map(|id| format!("Public/{id}")) }
         });
-        self.log_started(&out, json!({ "kind": "token_send", "chain": "lez", "from": from, "to": to.trim(), "amount": cli::amount_text(&amount).ok(), "token": definition.trim() }));
+        self.log_started(&out, json!({ "kind": "token_send", "chain": "lez", "from": from, "to": to.trim(), "amount": cli::amount_text(&amount).ok(), "token": log_definition }));
         out
     }
 
@@ -10006,7 +10018,11 @@ impl NamesModule for Names {
         reply((|| {
             let app = asking_app()?;
             let now = provider::now_ms();
-            let mut request = provider::transfer_request(&app, &asset, &amount, &destination, now)?;
+            let (explicit_program, asset_part) = provider::transfer_asset_program(&asset)?;
+            let mut request = provider::transfer_request(&app, asset_part, &amount, &destination, now)?;
+            if explicit_program.is_some() && provider::token_of(&request).is_none() {
+                return Err("a token program can only be named with a token's definition ID, not LEZ".to_owned());
+            }
             // A name is paid on home, where names are kept; sinks (empty or program accounts) are refused early.
             match cli::pay_to(request["destination"].as_str().unwrap_or_default()) {
                 Ok(cli::PayTo::Name(_)) if !self.on_home() => {
@@ -10029,9 +10045,29 @@ impl NamesModule for Names {
                     return Err(NOT_CONNECTED.to_owned());
                 }
                 store.room_for(&app, now)?;
-                let program = self.token_program_now().ok_or("this wallet can't send tokens yet: it has no token program set")?;
-                // The app learns only that the token isn't there, not why the wallet couldn't read it.
-                let info = self.token_info_of(&program, &definition).map_err(|_| "this wallet's token program has no such token".to_owned())?;
+                let allowed = self.transfer_token_programs().map_err(|_| "this wallet can't send tokens yet: it has no token program set".to_owned())?;
+                // If the caller named a token program, only the current one or a legacy one (or
+                // the person's own configured program) is accepted; anything else is refused now.
+                // Otherwise check allowed programs in order (current first, then legacy).
+                let (program, info) = match explicit_program {
+                    Some(wanted) => {
+                        if !allowed.contains(&wanted) {
+                            return Err("that token program isn't one this wallet sends tokens for".to_owned());
+                        }
+                        let info = self.token_info_of(&wanted, &definition).map_err(|_| "this wallet's token program has no such token".to_owned())?;
+                        (wanted, info)
+                    }
+                    None => {
+                        let mut found = None;
+                        for candidate in allowed {
+                            if let Ok(info) = self.token_info_of(&candidate, &definition) {
+                                found = Some((candidate, info));
+                                break;
+                            }
+                        }
+                        found.ok_or("this wallet's token program has no such token")?
+                    }
+                };
                 let label = program_registry::label(&registry::account_text(&program));
                 provider::add_token(&mut request, info["name"].as_str(), &program, label.as_ref());
             }
@@ -12570,11 +12606,14 @@ impl Names {
         let amount = request["amount"].as_str().unwrap_or_default().to_owned();
         let destination = request["destination"].as_str().unwrap_or_default().to_owned();
         if let Some(definition) = provider::token_of(request) {
-            // The prompt named one token program; nothing is sent with another.
-            let program = self.token_program_set()?;
-            if request["token_program"] != registry::account_text(&program).as_str() {
-                return Err("the token program has changed since this was asked; reject it, and the app can ask again".to_owned());
-            }
+            // The prompt named one token program; nothing is sent with another. Accepts the
+            // person's own token_program setting, or on the profile's own chain and home zone
+            // (`call_token_program`), the current canonical program or an older one (Names 0.22).
+            let allowed = self.transfer_token_programs()?;
+            let program = allowed
+                .into_iter()
+                .find(|id| request["token_program"].as_str() == Some(registry::account_text(id).as_str()))
+                .ok_or("the token program has changed since this was asked; reject it, and the app can ask again")?;
             let command = cli::token_send_args(&program, &registry::account_text(&definition), &amount, &destination, private, false)?;
             return self.wallet_job("token_send", |_| Ok(command));
         }
@@ -13936,6 +13975,18 @@ impl Names {
         self.token_program_now().ok_or_else(|| {
             "no token program is set: enter its program ID under Wallet, Add a token (no token program runs on the public testnet yet)".to_owned()
         })
+    }
+
+    /// The token programs a token transfer may use (Names 0.22): if the person set their own
+    /// `token_program`, only that one (keeps its current behaviour); else, on the profile's own
+    /// chain and home zone (`call_token_program`), the current canonical token program followed
+    /// by the profile's older ones (`programs.legacy_tokens`). Anywhere else, none.
+    fn transfer_token_programs(&self) -> Result<Vec<AccountId>, String> {
+        if let Some(program) = self.token_program {
+            return Ok(vec![program]);
+        }
+        let current = self.token_program_set()?;
+        Ok(provider::reachable_token_programs(Some(&current)))
     }
 
     /// The wallet's tokens and pending credits as last read, `{value:
@@ -21830,6 +21881,83 @@ mod tests {
         assert_eq!(parsed(&names.request_status(again))["value"]["state"], "pending");
         program_registry::LABEL.with(|label| *label.borrow_mut() = None);
         as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Names 0.22: sending a token of an older token program (`programs.legacy_tokens`, here
+    /// DtFUN7) carries that program in the transfer request and sends with it at approval, only
+    /// where `call_token_program()` is Some; an unknown program is refused when asked and at
+    /// approval, a legacy send off the profile's chain is refused, and the person's own
+    /// `token_program` setting keeps its current behaviour.
+    #[test]
+    fn older_token_program_transfers_are_accepted_only_on_the_profile_s_chain() {
+        let legacy = "DtFUN7joKQBivAnKkRhDzrsr54UggtV9bDyhngCS8BzD";
+        let unknown = registry::account_text(&[9; 32]);
+        let def = registry::account_text(&DEMO);
+        let tail = format!(
+            "case \"$*\" in\n\
+             *\"--version\"*) echo 'names 0.22.0 (LEZ v0.4.1)' ;;\n\
+             *\"--token-program={legacy}\"*) case \"$*\" in *\"module token info\"*) echo '{{\"definition\":\"{def}\",\"name\":\"VESTTEST\",\"supply\":\"1000\",\"authority\":null}}' ;; *\"token send\"*) echo 'submitted feed'; echo 'applied in block 9' ;; esac ;;\n\
+             *\"module token info\"*) echo 'Error: not a token' >&2; exit 1 ;;\n\
+             *\"token send\"*) echo 'submitted feed'; echo 'applied in block 9' ;;\n\
+             esac"
+        );
+        let (mut names, dir) = with_wallet("token-transfer-legacy", &tail);
+        names.net = Net::Lez04;
+        names.sequencer = profile::sequencer().to_owned();
+        assert!(names.call_token_program().is_some());
+        connect(&mut names, "tips_ui", &format!("Public/{PUBLIC}"));
+
+        // Legacy accepted: explicit `<legacy>/<def>` carries legacy as `token_program` and sends with it.
+        as_caller(app("tips_ui"));
+        let asked = parsed(&names.propose_transfer(format!("{legacy}/{def}"), "5".into(), format!("Public/{OTHER}")))["value"].clone();
+        let req_id = asked["request"].as_str().unwrap().to_owned();
+        assert_eq!(names.store().get(&req_id).unwrap()["token_program"], legacy);
+        let started = approve(&mut names, &req_id, &format!("Public/{PUBLIC}"));
+        assert_eq!(started["value"]["state"], "running", "{started}");
+        let ended = job_end(&mut names, started["value"]["job"].as_str().unwrap());
+        let log = ended["log_tail"].as_str().unwrap();
+        assert!(log.contains(&format!("[--token-program={legacy}]\n[token]\n[send]\n[--to=Public/{OTHER}]\n[--from=public]\n[--]\n[{def}]\n[5]")), "{log}");
+
+        // A bare definition that exists only on the legacy program is also found under legacy.
+        as_caller(app("tips_ui"));
+        let bare = parsed(&names.propose_transfer(def.clone(), "7".into(), format!("Public/{OTHER}")))["value"]["request"].as_str().unwrap().to_owned();
+        assert_eq!(names.store().get(&bare).unwrap()["token_program"], legacy);
+
+        // Unknown program refused when asked and at approval.
+        let bad_ask = parsed(&names.propose_transfer(format!("{unknown}/{def}"), "5".into(), format!("Public/{OTHER}")));
+        assert!(bad_ask["error"].as_str().unwrap().contains("isn't one this wallet sends"), "{bad_ask}");
+        names.store().get_mut(&bare).unwrap()["token_program"] = json!(unknown);
+        let bad_approve = approve(&mut names, &bare, &format!("Public/{PUBLIC}"));
+        assert!(bad_approve["error"].as_str().unwrap().contains("token program has changed"), "{bad_approve}");
+        assert_eq!(names.store().get(&bare).unwrap()["state"], "pending");
+        names.store().get_mut(&bare).unwrap()["token_program"] = json!(legacy);
+
+        // The person's own `token_program` setting keeps its current behaviour: legacy is refused.
+        names.token_program = Some(PROGRAM);
+        as_caller(app("tips_ui"));
+        assert!(parsed(&names.propose_transfer(format!("{legacy}/{def}"), "5".into(), format!("Public/{OTHER}")))["error"].as_str().unwrap().contains("isn't one this wallet sends"));
+        let custom_refused = approve(&mut names, &bare, &format!("Public/{PUBLIC}"));
+        assert!(custom_refused["error"].as_str().unwrap().contains("token program has changed"), "{custom_refused}");
+        names.token_program = None;
+
+        // Off the profile's chain (`call_token_program()` is None): legacy send refused when asked and at approval.
+        names.sequencer = "http://127.0.0.1:9".into();
+        assert_eq!(names.call_token_program(), None);
+        as_caller(app("tips_ui"));
+        assert!(parsed(&names.propose_transfer(format!("{legacy}/{def}"), "5".into(), format!("Public/{OTHER}")))["error"].as_str().unwrap().contains("no token program"));
+        let off_chain = approve(&mut names, &bare, &format!("Public/{PUBLIC}"));
+        assert!(off_chain["error"].as_str().unwrap().contains("no token program"), "{off_chain}");
+        assert_eq!(names.store().get(&bare).unwrap()["state"], "pending");
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        assert!(parsed(&names.cli_token_send(format!("{legacy}/{def}"), "5".into(), format!("Public/{OTHER}"), false, false))["error"].as_str().unwrap().contains("no token program"));
+
+        // Direct `cli_token_send` on the profile's chain accepts legacy and refuses unknown.
+        names.sequencer = profile::sequencer().to_owned();
+        assert!(parsed(&names.cli_token_send(format!("{unknown}/{def}"), "5".into(), format!("Public/{OTHER}"), false, false))["error"].as_str().unwrap().contains("isn't one this wallet sends"));
+        let direct = parsed(&names.cli_token_send(format!("{legacy}/{def}"), "3".into(), format!("Public/{OTHER}"), false, false));
+        let ended = job_end(&mut names, direct["value"]["id"].as_str().unwrap());
+        assert!(ended["log_tail"].as_str().unwrap().contains(&format!("[--token-program={legacy}]\n[token]\n[send]")), "{ended}");
         let _ = std::fs::remove_dir_all(dir);
     }
 

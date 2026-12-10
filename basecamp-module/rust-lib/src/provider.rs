@@ -130,6 +130,19 @@ pub fn asset(text: &str) -> Result<Asset, String> {
     }
 }
 
+/// Splits an optional `<token_program>/<definition>` asset spelling (Names 0.22: lets a transfer
+/// name which token program holds the balance, such as one of the profile's older token programs).
+/// Plain assets without `/` return `(None, text)` unchanged.
+pub fn transfer_asset_program(text: &str) -> Result<(Option<AccountId>, &str), String> {
+    let trimmed = text.trim();
+    let Some((program, rest)) = trimmed.split_once('/') else {
+        return Ok((None, text));
+    };
+    let program = registry::parse_account(program.trim())
+        .map_err(|_| format!("the token program is a program ID (base58); {} is not", clean_text(program, 40)))?;
+    Ok((Some(program), rest.trim()))
+}
+
 /// A new request's common fields.
 pub fn base(app: &str, kind: &str, now: u64) -> Result<Map<String, Value>, String> {
     let id = registry::hex(&registry::fresh_bytes::<16>()?);
