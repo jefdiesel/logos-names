@@ -4893,7 +4893,25 @@ fn rpc_call(rpc: &str, method: &str, params: serde_json::Value) -> Result<serde_
 #[tokio::main]
 async fn main() -> Result<()> {
     // A refusal for going too fast ends `names` with the one plain line the wallet shows.
-    run().await.map_err(rpc::plain_when_busy)
+    run().await.map_err(rpc::plain_when_busy).map_err(old_wallet_hint)
+}
+
+/// A wallet folder written by another LEZ version (LEZ v0.4.1 changed how public keys are
+/// stored, so older storage says "missing field `secret`", and a newer one read by an older
+/// names "`sk`"): said plainly, with the way out, above the wallet's own error (2026-12-10: a
+/// tester's 0.3-era ~/.lee/wallet stopped every command with only the serde error).
+fn old_wallet_hint(error: anyhow::Error) -> anyhow::Error {
+    let whole = format!("{error:#}");
+    if !(whole.contains("Failed to parse storage") && whole.contains("missing field")) {
+        return error;
+    }
+    let dir = std::env::var("LEE_WALLET_HOME_DIR").ok().filter(|dir| !dir.is_empty()).unwrap_or_else(|| "~/.lee/wallet".to_owned());
+    error.context(format!(
+        "The wallet in {dir} was made by a different LEZ version than this names (LEZ {}), so it can't be read. \
+         Keep it (it still holds that version's keys) and give this one a new folder: \
+         export LEE_WALLET_HOME_DIR=~/.lee/wallet-041, then names setup.",
+        env!("NAMES_LEZ_TAG")
+    ))
 }
 
 async fn run() -> Result<()> {
@@ -7024,5 +7042,20 @@ mod retry_tests {
         assert!(super::is_dropped_connection(&reset));
         assert!(!super::is_dropped_connection(&anyhow::anyhow!("chunktest is not registered")));
         assert!(!super::is_dropped_connection(&anyhow::anyhow!("the chain clock account is empty")));
+    }
+}
+
+#[cfg(test)]
+mod old_wallet_tests {
+    #[test]
+    fn old_wallet_storage_is_explained() {
+        let error = anyhow::anyhow!("missing field `secret` at line 49 column 11")
+            .context("Failed to parse storage file")
+            .context("Failed to load storage from /h/.lee/wallet/storage.json");
+        let shown = format!("{:#}", super::old_wallet_hint(error));
+        assert!(shown.starts_with("The wallet in "), "{shown}");
+        assert!(shown.contains("LEE_WALLET_HOME_DIR=~/.lee/wallet-041") && shown.contains("missing field `secret`"), "{shown}");
+        let other = format!("{:#}", super::old_wallet_hint(anyhow::anyhow!("sequencer refused")));
+        assert_eq!(other, "sequencer refused");
     }
 }
