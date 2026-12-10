@@ -20081,6 +20081,56 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// Names 0.22: `token_call_checked` accepts a call reaching one of the profile's older token
+    /// programs (`programs.legacy_tokens`, here DtFUN7) when its trial reports that same program,
+    /// returning that program and the trial's limits; a request naming an unknown token program
+    /// (neither current nor legacy) is refused.
+    #[test]
+    fn token_call_checked_accepts_an_older_token_program_and_refuses_an_unknown_one() {
+        let current = registry::parse_account("FWX7CEBW3fkYDYgrJUVvuhDgEP1XEk7QmnVkAjAbaK2Y").unwrap();
+        let legacy_text = "DtFUN7joKQBivAnKkRhDzrsr54UggtV9bDyhngCS8BzD";
+        let legacy = registry::parse_account(legacy_text).unwrap();
+        let def = "A8gixPChaXwPbMSoC1Pt54pP53Kk3KiXcJacfELubVzm";
+        let trial = json!({
+            "about": "5",
+            "at_most": "9",
+            "simulated": true,
+            "tokens": {
+                "token_program": legacy_text,
+                "changes": [
+                    { "account": OTHER, "definition": def, "name": "VESTTEST", "before": "10", "after": "5" },
+                ],
+                "later": [],
+                "unreadable": [],
+            }
+        });
+        let tail = format!(
+            "case \"$*\" in\n\
+             *\"--version\"*) echo 'names 0.22.0 (LEZ v0.4.1)' ;;\n\
+             *\"module estimate\"*) cat > \"$(dirname \"$0\")/est.json\"; echo '{trial}' ;;\n\
+             esac"
+        );
+        let (mut names, dir) = with_wallet("token-call-legacy-checked", &tail);
+        names.net = Net::Lez04;
+        names.sequencer = profile::sequencer().to_owned();
+        let program = registry::account_text(&[5; 32]);
+        let accounts = json!([{ "account": "signer", "program": legacy_text }, { "account": def, "program": legacy_text }]).to_string();
+        let made = provider::call_request_with("vesting_ui", &program, &accounts, "01", "Cancel", None, None, Some(&current), provider::now_ms()).unwrap();
+        let signer = format!("Public/{OTHER}");
+        let (token, limits, moves) = names.token_call_checked(&made, &signer).unwrap();
+        assert_eq!(token, legacy);
+        assert_eq!(limits, json!([{ "account": OTHER, "most": "5" }]));
+        assert_eq!(moves, json!([{ "token": "VESTTEST", "definition": def, "change": "-5", "about": false }]));
+        let est: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("est.json")).unwrap()).unwrap();
+        assert_eq!(est["token_program"], legacy_text);
+        // Changing token_program to one that is neither current nor legacy is refused.
+        let mut unknown = made.clone();
+        unknown["token_program"] = json!(registry::account_text(&[9; 32]));
+        let refused = names.token_call_checked(&unknown, &signer).unwrap_err();
+        assert!(refused.contains("token program has changed"), "{refused}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     // ── Add a token (Names 0.21.2) ──────────────────────────────────────
 
     /// A pasted token address is read as a base58 ID; a new account is sent twice the fee held.
