@@ -12958,7 +12958,9 @@ Item {
                 font.weight: Font.Medium
                 font.pixelSize: fact.code ? 17 : 18
                 wrapMode: Text.WrapAtWordBoundaryOrAnywhere
-                maximumLineCount: 3
+                // Codes and IDs stop at 3 lines; a sentence (a fee and why) is read whole (0.21.7:
+                // the call sheet's fee line was cut at 390).
+                maximumLineCount: fact.code ? 3 : 8
                 elide: Text.ElideRight
             }
             Link {

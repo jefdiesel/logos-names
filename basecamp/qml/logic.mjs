@@ -921,7 +921,15 @@ export function activityLine(entry, now, account, labelOf, asItWas, finalityHour
         // What its trial run moved for the signer, in each token's own units (round 8 C9).
         if (e.state !== "failed" && activityTokenMoves(e.tokens) !== "")
             sub = activityTokenMoves(e.tokens) + " · " + sub
-        sign = ""; break
+        sign = ""
+        // Its network fee, in LEZ: the amount paid once known, else the trial run's figure (0.21.7:
+        // round 3 found app-call rows with no amount at all).
+        var callFee = e.fee && typeof e.fee === "object" ? e.fee : { paid: e.fee }
+        if (e.state !== "failed" && callFee.paid !== null && callFee.paid !== undefined && /^\d+$/.test(String(callFee.paid))) {
+            amount = grouped(String(callFee.paid)); sign = "-"
+        } else if (e.state !== "failed" && callFee.about && /^\d+$/.test(String(callFee.about)))
+            sub += " · fee about " + grouped(String(callFee.about))
+        break
     case "app_private_call": title = (e.state === "failed" ? "Couldn't send privately for " : "Private call for ") + (e.app ? (typeof labelOf === "function" ? labelOf(e.app) : clean(e.app)) : "an app")
         sub = e.state === "failed"
             ? bridgeText(callProblemShown(e.problem).plain, 240)

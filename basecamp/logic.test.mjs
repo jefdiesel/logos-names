@@ -4086,6 +4086,15 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   check("commitFailedLine", L.commitFailedLine("nt1", "Refused by the mempool."), "nt1 wasn't registered: Refused by the mempool. Look in Activity for any fee, then search the name to try again.");
 }
 
+// 0.21.7: an app call's row shows its fee (paid, or about from the trial run).
+{
+  const L = await import("./qml/logic.mjs");
+  const base = { app: "vesting_ui", chain: "lez", from: "Public/4gqTipjNAXS9yS7HBzAHwDwNYK9zmShAFDnfuvdFxwND", kind: "app_call", state: "done", tokens: [{ about: true, change: "-1000", definition: "A8gix", token: "VESTTEST" }], tx: "c4e3680c000d6aed6224a10868c337b40abc2c799134cfa0577b7a918ab257bc", zone: "lez-0.4.1", at: 1 };
+  const about = L.activityLine(Object.assign({}, base, { fee: { about: "1466032", at_most: "2468646", paid: null } }), Date.now(), "", undefined, false, 12);
+  const paid = L.activityLine(Object.assign({}, base, { fee: { about: "1466032", paid: "1465192" } }), Date.now(), "", undefined, false, 12);
+  check("activityLine: app call fee", [about.amount, about.sub.includes("fee about 1,466,032"), about.sub.startsWith("about -1,000 VESTTEST"), paid.amount, paid.sign], ["", true, true, "1,465,192", "-"]);
+}
+
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
 process.exit(failures ? 1 : 0);
 
