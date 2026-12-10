@@ -25264,8 +25264,16 @@ mod tests {
         let set = parsed(&names.set_main_name("alice".into()));
         assert_eq!(set["success"], true, "{set}");
         assert_eq!(set["value"], "alice", "{set}");
-        let jobs = names.jobs().unwrap();
-        let job_id = jobs.running_for("alice").unwrap_or_else(|| "alice-1".to_owned());
+        // The pay-address fee gets its own Activity row tied to the job (0.21.7); its job id
+        // also finds the job even when the fake CLI has already finished it.
+        let row = config_dir()
+            .map(|dir| activity::all(&dir))
+            .unwrap_or_default()
+            .into_iter()
+            .find(|entry| entry["kind"] == "name_text" && entry["name"] == "alice" && entry["key"] == pay_address::PAY_TEXT_KEY)
+            .unwrap_or_else(|| panic!("no Activity row for the pay text"));
+        assert_eq!(row["from"], format!("Public/{id8}"), "{row}");
+        let job_id = row["job"].as_str().unwrap_or_default().to_owned();
         let done = job_end(&mut names, &job_id);
         let log = done["log_tail"].as_str().unwrap_or_default();
         assert!(log.contains("[set-text]\n[--]\n[alice]\n[pay]\n"), "{log}");
