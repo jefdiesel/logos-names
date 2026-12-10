@@ -737,6 +737,71 @@ pub(crate) fn faucet_mint_message(
     .expect("FaucetMint serializes")
 }
 
+/// Declared actors for `token_mint_authority_core::Message::FaucetMint` (runbook §14 / v0.4
+/// faucet instructions): root `claimant@faucet` (signs), `allowance@faucet`, `clock`,
+/// `token_account@faucet` (when distinct from `claimant`), `token_account@token` (signs when
+/// `fresh` so it can self-initialize its holding), `authority@token`, `definition@token`.
+pub(crate) fn faucet_claim_mentions(
+    faucet_program: AccountId,
+    token_program: AccountId,
+    claimant: AccountId,
+    definition: AccountId,
+    token_account: AccountId,
+    fresh: bool,
+) -> Vec<AccountMention> {
+    let authority_seed = token_mint_authority_core::compute_mint_authority_pda_seed(token_program);
+    let allowance_seed = token_mint_authority_core::compute_mint_allowance_pda_seed(
+        token_program,
+        claimant,
+        definition,
+    );
+    let clock = clock_core::clock_actor();
+    let token_holding_id = if fresh {
+        AccountIdentity::Public(token_account)
+    } else {
+        AccountIdentity::PublicNoSign(token_account)
+    };
+    let mut mentions = vec![
+        AccountIdentity::Public(claimant).select_program_actor_state(faucet_program),
+        AccountIdentity::PublicPda {
+            program: faucet_program,
+            seed: allowance_seed,
+        }
+        .select_program_actor_state(faucet_program),
+        AccountIdentity::PublicNoSign(clock.account_id)
+            .select_program_actor_state(clock.program_account_id),
+    ];
+    if token_account != claimant {
+        mentions.push(
+            AccountIdentity::PublicNoSign(token_account).select_program_actor_state(faucet_program),
+        );
+    }
+    mentions.push(token_holding_id.select_program_actor_state(token_program));
+    mentions.push(
+        AccountIdentity::PublicPda {
+            program: faucet_program,
+            seed: authority_seed,
+        }
+        .select_program_actor_state(token_program),
+    );
+    mentions.push(AccountIdentity::PublicNoSign(definition).select_program_actor_state(token_program));
+    mentions
+}
+
+fn format_duration_ms(ms: u64) -> String {
+    let total_secs = ms / 1_000;
+    let hours = total_secs / 3_600;
+    let mins = (total_secs % 3_600) / 60;
+    let secs = total_secs % 60;
+    if hours > 0 {
+        format!("{hours}h {mins}m")
+    } else if mins > 0 {
+        format!("{mins}m {secs}s")
+    } else {
+        format!("{secs}s")
+    }
+}
+
 /// One transaction step in an official-token send plan.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SendStep {
@@ -2852,8 +2917,6 @@ impl Client {
             bail!("the claimant Public/{claimant} must be a public account of this wallet");
         }
         let token = self.token_definition(tokens, definition).await?;
-        let authority_seed =
-            token_mint_authority_core::compute_mint_authority_pda_seed(tokens.program);
         let authority =
             token_mint_authority_core::compute_mint_authority_pda(faucet_program, tokens.program);
         if token.authority != Some(authority) {
@@ -2865,11 +2928,6 @@ impl Client {
                     .map_or_else(|| "none (fixed supply)".to_owned(), |id| id.to_string())
             );
         }
-        let allowance_seed = token_mint_authority_core::compute_mint_allowance_pda_seed(
-            tokens.program,
-            claimant,
-            definition,
-        );
         let allowance = token_mint_authority_core::compute_mint_allowance_pda(
             faucet_program,
             tokens.program,
@@ -2903,9 +2961,10 @@ impl Client {
                     let now = self.now().await;
                     if now < ready_at {
                         bail!(
-                            "FaucetMint cooldown has not elapsed (next claim for {} by Public/{claimant} in {})",
+                            "FaucetMint cooldown has not elapsed (next claim for {} by Public/{claimant} in {}, at {})",
                             token.name,
-                            crate::until(ready_at)
+                            format_duration_ms(ready_at.saturating_sub(now)),
+                            crate::readable(ready_at),
                         );
                     }
                 }
@@ -2913,34 +2972,13 @@ impl Client {
         }
 
         let clock = clock_core::clock_actor();
-        let holding_id = if fresh {
-            AccountIdentity::Public(token_account)
-        } else {
-            AccountIdentity::PublicNoSign(token_account)
-        };
-        let mut mentions = vec![
-            AccountIdentity::Public(claimant).select_program_actor_state(faucet_program),
-            AccountIdentity::PublicPda {
-                program: faucet_program,
-                seed: allowance_seed,
-            }
-            .select_program_actor_state(faucet_program),
-            AccountIdentity::PublicNoSign(clock.account_id)
-                .select_program_actor_state(clock.program_account_id),
-        ];
-        if token_account != claimant {
-            mentions.push(holding_id.clone().select_program_actor_state(faucet_program));
-        }
-        mentions.push(holding_id.select_program_actor_state(tokens.program));
-        mentions.push(
-            AccountIdentity::PublicPda {
-                program: faucet_program,
-                seed: authority_seed,
-            }
-            .select_program_actor_state(tokens.program),
-        );
-        mentions.push(
-            AccountIdentity::PublicNoSign(definition).select_program_actor_state(tokens.program),
+        let mentions = faucet_claim_mentions(
+            faucet_program,
+            tokens.program,
+            claimant,
+            definition,
+            token_account,
+            fresh,
         );
 
         let programs = if crate::prover::can_run() {
@@ -3659,5 +3697,64 @@ mod tests {
         let picked_legacy = Tokens::select_for_network(Some(legacy), DEFAULT_CODEC, Some(official), &[legacy]).unwrap();
         assert!(!picked_legacy.is_official);
         assert_eq!(picked_legacy.codec.holdings(&holding).unwrap(), Holdings::from([(id(4), 7)]));
+    }
+
+    #[test]
+    fn faucet_claim_mentions_match_v04_actor_list_and_fresh_signing_rule() {
+        use lee_core::account::Actor;
+
+        let faucet = parse_account("5xNv1AqdHaU7JyFSazAajNmT11RRXAuY6Ea4MieZetDx").unwrap();
+        let token = parse_account("FWX7CEBW3fkYDYgrJUVvuhDgEP1XEk7QmnVkAjAbaK2Y").unwrap();
+        let claimant = id(40);
+        let def = id(41);
+        let holding = id(42);
+        let allowance =
+            token_mint_authority_core::compute_mint_allowance_pda(faucet, token, claimant, def);
+        let authority = token_mint_authority_core::compute_mint_authority_pda(faucet, token);
+        let clock = clock_core::clock_actor();
+
+        let expected_actors = vec![
+            Actor::new(claimant, faucet),
+            Actor::new(allowance, faucet),
+            clock,
+            Actor::new(holding, faucet),
+            Actor::new(holding, token),
+            Actor::new(authority, token),
+            Actor::new(def, token),
+        ];
+
+        // Existing holding: only claimant signs.
+        let existing = faucet_claim_mentions(faucet, token, claimant, def, holding, false);
+        assert_eq!(
+            existing.iter().map(AccountMention::actor).collect::<Vec<_>>(),
+            expected_actors
+        );
+        let existing_signers: Vec<AccountId> = existing
+            .iter()
+            .filter(|m| m.authorizes)
+            .map(|m| m.identity.account_id())
+            .collect();
+        assert_eq!(existing_signers, vec![claimant]);
+
+        // Fresh holding: both claimant and holding@token sign (once each).
+        let fresh = faucet_claim_mentions(faucet, token, claimant, def, holding, true);
+        assert_eq!(
+            fresh.iter().map(AccountMention::actor).collect::<Vec<_>>(),
+            expected_actors
+        );
+        let fresh_signers: Vec<AccountId> = fresh
+            .iter()
+            .filter(|m| m.authorizes)
+            .map(|m| m.identity.account_id())
+            .collect();
+        assert_eq!(fresh_signers, vec![claimant, holding]);
+    }
+
+    #[test]
+    fn format_duration_ms_formats_hours_minutes_and_seconds() {
+        assert_eq!(format_duration_ms(24 * 3_600_000), "24h 0m");
+        assert_eq!(format_duration_ms(3_660_000), "1h 1m");
+        assert_eq!(format_duration_ms(125_000), "2m 5s");
+        assert_eq!(format_duration_ms(45_000), "45s");
     }
 }
