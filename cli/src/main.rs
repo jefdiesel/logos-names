@@ -93,6 +93,10 @@ struct Defaults {
     /// or removed once set, so these are kept here.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     labels: std::collections::BTreeMap<String, String>,
+    /// Per-token public holding accounts (`token:<first 8 of definition>`), keyed by token
+    /// definition account ID -> public account ID, for Logos's official token program.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    token_accounts: std::collections::BTreeMap<String, String>,
     /// How long, in milliseconds, this computer last took to prove a private commit or
     /// registration, so the next one claims a time that allows for it (`proving_lead`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -346,11 +350,20 @@ struct Cli {
     #[arg(long, env = "LOGOS_NAMES_RPC", global = true)]
     rpc: Option<String>,
 
-    /// Account ID of the token program `names token` uses. None is built in: no token
-    /// program runs on the public LEZ testnet yet. Falls back to `token_program` in
-    /// `names.json` next to the wallet.
+    /// Account ID of the token program `names token` uses. Falls back to `token_program` in
+    /// `names.json` next to the wallet, then the network profile's `programs.token`.
     #[arg(long, env = "NAMES_TOKEN_PROGRAM", global = true, value_parser = parse_account)]
     token_program: Option<AccountId>,
+
+    /// Account ID of the Associated Token Account (ATA) program. Defaults to the network
+    /// profile's `programs.ata`.
+    #[arg(long, env = "NAMES_ATA_PROGRAM", global = true, value_parser = parse_account)]
+    ata_program: Option<AccountId>,
+
+    /// Account ID of the testnet faucet (`token_mint_authority`) program. Defaults to the
+    /// network profile's `programs.faucet`.
+    #[arg(long, env = "NAMES_FAUCET_PROGRAM", global = true, value_parser = parse_account)]
+    faucet_program: Option<AccountId>,
 
     /// The LEZ zone this command runs on, instead of the one in use: `home`, a zone's
     /// name, or its channel (`names zone list` shows them). Not together with `--rpc`.
@@ -5112,7 +5125,10 @@ async fn run() -> Result<()> {
                     | Command::Market { .. }
                     | Command::Sites { .. }
                     | Command::VerifyAccount { .. }
-                    | Command::Token(tokens::TokenCommand::Info { .. })
+                    | Command::Token(
+                        tokens::TokenCommand::Info { .. }
+                            | tokens::TokenCommand::ReceiveAddress { .. },
+                    )
                     | Command::Nft(nft::NftCommand::Info { .. })
                     | Command::Module(
                         module::Request::AccountNew { .. }
@@ -5136,9 +5152,20 @@ async fn run() -> Result<()> {
         proved_ms: None,
     };
 
-    // The network's canonical token program (the profile's `programs.token`): in the home zone,
-    // `names token` speaks it with the canonical codec (Names 0.21 round 6, R6-3).
-    let canonical_token = if on_home { net.token.as_deref().and_then(|id| parse_account(id.trim()).ok()) } else { None };
+    // The network's official token program (the profile's `programs.token`) and its companion
+    // programs (ATA, faucet, legacy token programs): in the home zone, `names token` defaults to
+    // `programs.token` with `OfficialCodec` and still reads legacy tokens with `CanonicalCodec`.
+    let official_token = if on_home { net.token.as_deref().and_then(|id| parse_account(id.trim()).ok()) } else { None };
+    let legacy_tokens: Vec<AccountId> = if on_home {
+        net.legacy_tokens.iter().filter_map(|id| parse_account(id.trim()).ok()).collect()
+    } else {
+        Vec::new()
+    };
+    let token_env = tokens::TokenEnv {
+        ata_program: cli.ata_program.or_else(|| if on_home { net.ata.as_deref().and_then(|id| parse_account(id.trim()).ok()) } else { None }),
+        faucet_program: cli.faucet_program.or_else(|| if on_home { net.faucet.as_deref().and_then(|id| parse_account(id.trim()).ok()) } else { None }),
+        legacy_tokens: legacy_tokens.clone(),
+    };
     match cli.command {
         Command::Setup { shield } => setup(&mut client, shield).await,
         Command::Chain(command) => {
@@ -5151,11 +5178,11 @@ async fn run() -> Result<()> {
             chain::run(command, Some((name, key)))
         }
         Command::Token(command) => {
-            let tokens = tokens::Tokens::select_on(cli.token_program, &cli.token_codec, canonical_token)?;
-            client.token(&tokens, command).await
+            let tokens = tokens::Tokens::select_for_network(cli.token_program, &cli.token_codec, official_token, &legacy_tokens)?;
+            client.token(&tokens, &token_env, command).await
         }
         Command::Module(module::Request::Token(request)) => {
-            let tokens = tokens::Tokens::select_on(cli.token_program, &cli.token_codec, canonical_token)?;
+            let tokens = tokens::Tokens::select_for_network(cli.token_program, &cli.token_codec, official_token, &legacy_tokens)?;
             client.module_token(&tokens, request).await
         }
         Command::Nft(command) => client.nft(nft::program(cli.nft_program)?, command).await,
