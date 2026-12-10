@@ -9372,7 +9372,26 @@ impl NamesModule for Names {
                     }
                     wanted
                 }
-                None => self.token_program_set()?,
+                // A bare definition (the Send form's): the first program that has it, current
+                // first, then the older ones (Names 0.22), so an older balance on the Assets card
+                // is sent with its own program; when none reads, the current one, as before.
+                None => {
+                    let current = self.token_program_set()?;
+                    let allowed = self.transfer_token_programs()?;
+                    let wanted = registry::parse_account(def_part.trim()).ok();
+                    let mut found = None;
+                    if allowed.len() > 1 {
+                        if let Some(definition) = wanted {
+                            for candidate in allowed {
+                                if self.token_info_of(&candidate, &definition).is_ok() {
+                                    found = Some(candidate);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    found.unwrap_or(current)
+                }
             };
             let command = cli::token_send_args(&program, def_part, &amount, &to, from_private, to_public)?;
             self.wallet_job("token_send", |setup| {
@@ -22034,6 +22053,10 @@ mod tests {
         assert!(parsed(&names.cli_token_send(format!("{unknown}/{def}"), "5".into(), format!("Public/{OTHER}"), false, false))["error"].as_str().unwrap().contains("isn't one this wallet sends"));
         let direct = parsed(&names.cli_token_send(format!("{legacy}/{def}"), "3".into(), format!("Public/{OTHER}"), false, false));
         let ended = job_end(&mut names, direct["value"]["id"].as_str().unwrap());
+        assert!(ended["log_tail"].as_str().unwrap().contains(&format!("[--token-program={legacy}]\n[token]\n[send]")), "{ended}");
+        // The Send form passes a bare definition: one only the older program has is sent with it.
+        let bare_send = parsed(&names.cli_token_send(def.clone(), "2".into(), format!("Public/{OTHER}"), false, false));
+        let ended = job_end(&mut names, bare_send["value"]["id"].as_str().unwrap());
         assert!(ended["log_tail"].as_str().unwrap().contains(&format!("[--token-program={legacy}]\n[token]\n[send]")), "{ended}");
         let _ = std::fs::remove_dir_all(dir);
     }
