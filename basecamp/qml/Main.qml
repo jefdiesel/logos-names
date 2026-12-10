@@ -19699,35 +19699,45 @@ Item {
                     Hint { text: root.appGrants.length === 0 ? "Other apps can't see your accounts unless you share them here: when one asks, you choose which accounts it sees, and approve each payment it asks for." + (root.namesNet === "0.4" && !root.ethBridgeHere ? " On LEZ 0.4.1, relayed calls are off; apps can still ask for private calls, which you approve here." : "") + " (An app installed under the Names app's own package name could, so install apps only from sources you trust.)" : "These apps can see the accounts listed and ask you to approve payments. They can't send anything without you." + (root.namesNet === "0.4" && !root.ethBridgeHere ? " On LEZ 0.4.1, relayed calls are off; apps can still ask for private calls, which you approve here." : "") }
                     Repeater {
                         model: root.appGrants
-                        RowLayout {
+                        // The app's name on its own line, so a narrow window shows all of it (0.21.7).
+                        ColumnLayout {
                             id: grantRow
                             required property var modelData
                             Layout.fillWidth: true
-                            spacing: 12
-                            Text { textFormat: Text.PlainText; Layout.fillWidth: true; Layout.maximumWidth: 200; Layout.minimumWidth: 0; text: root.appShown(grantRow.modelData.app); color: root.ink; font.family: root.sans; font.pixelSize: root.px(17); elide: Text.ElideRight }
-                            Text {
-                                textFormat: Text.PlainText
+                            spacing: 4
+                            Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: root.appShown(grantRow.modelData.app); color: root.ink; font.family: root.sans; font.pixelSize: root.px(17); wrapMode: Text.Wrap }
+                            RowLayout {
                                 Layout.fillWidth: true
-                                text: (grantRow.modelData.accounts || []).map(function(account) { return root.shorten(account) }).join(", ")
-                                color: root.dim
-                                font.family: root.mono
-                                font.pixelSize: root.px(14)
-                                elide: Text.ElideRight
+                                spacing: 12
+                                Text {
+                                    textFormat: Text.PlainText
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    text: (grantRow.modelData.accounts || []).map(function(account) { return root.shorten(account) }).join(", ")
+                                    color: root.dim
+                                    font.family: root.mono
+                                    font.pixelSize: root.px(14)
+                                    wrapMode: Text.WrapAnywhere
+                                }
+                                Action { label: "Remove access"; onPressed: root.revokeApp(grantRow.modelData.app) }
                             }
-                            Action { label: "Remove access"; onPressed: root.revokeApp(grantRow.modelData.app) }
                         }
                     }
                     // NFT capabilities, one row each, apart from account access (names-nft review finding 8).
                     Repeater {
                         model: root.nftGrantsList
-                        RowLayout {
+                        ColumnLayout {
                             id: nftGrantRow
                             required property var modelData
                             Layout.fillWidth: true
-                            spacing: 12
-                            Text { Layout.fillWidth: true; Layout.maximumWidth: 200; Layout.minimumWidth: 0; text: root.appShown(nftGrantRow.modelData.app); textFormat: Text.PlainText; color: root.ink; font.family: root.sans; font.pixelSize: root.px(17); elide: Text.ElideRight }
-                            Text { Layout.fillWidth: true; text: Nft.capabilityTitle(nftGrantRow.modelData); textFormat: Text.PlainText; color: root.dim; font.family: root.sans; font.pixelSize: root.px(14); wrapMode: Text.Wrap }
-                            Action { label: "Remove"; onPressed: root.nftRevokeCapability(nftGrantRow.modelData.app, nftGrantRow.modelData.capability) }
+                            spacing: 4
+                            Text { Layout.fillWidth: true; text: root.appShown(nftGrantRow.modelData.app); textFormat: Text.PlainText; color: root.ink; font.family: root.sans; font.pixelSize: root.px(17); wrapMode: Text.Wrap }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 12
+                                Text { Layout.fillWidth: true; Layout.minimumWidth: 0; text: Nft.capabilityTitle(nftGrantRow.modelData); textFormat: Text.PlainText; color: root.dim; font.family: root.sans; font.pixelSize: root.px(14); wrapMode: Text.Wrap }
+                                Action { label: "Remove"; onPressed: root.nftRevokeCapability(nftGrantRow.modelData.app, nftGrantRow.modelData.capability) }
+                            }
                         }
                     }
                     Link {
