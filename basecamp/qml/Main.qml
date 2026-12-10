@@ -1734,6 +1734,8 @@ Item {
         stuck: bridgeFails >= 2, stale: bridgeStale, notLoaded: bridgeNotLoaded, features: bridgeFeatures, config: bridgeConfig, install: bridgeInstall,
         done: bridgeDone !== "" && walletView === bridgeDoneView ? bridgeDone : "" })
     onWalletViewChanged: {
+        if (noticeKind !== "problem" && /copied\.$/.test(notice))
+            say("", false)
         if (bridgeDone !== "" && walletView !== bridgeDoneView)
             bridgeDone = ""
         // A bridge panel or screen came into view: one check now (not again within 10 s), and
@@ -4264,6 +4266,7 @@ Item {
     function useAccount(account) {
         accountUsing = account
         accountChange("cli_account_use", [account], function(value) {
+            loadCliStatus()
             say(Logic.accountTitle(value) + " " + Logic.keyShown(String(value.account || "").replace(/^(Public|Private)\//, "")) + " now pays and registers.", false)
         })
     }
@@ -4587,6 +4590,10 @@ Item {
         return activityFilter === "" || (activityFilter === "bridge" ? (e.kind === "bridge" || e.kind === "split") : e.chain === activityFilter)
     })
     readonly property string walletAddress: {
+        // The paying account from the accounts list first: it changes at once with "Pay from this" (0.21.7).
+        var paying = (cliAccounts || []).filter(function(entry) { return entry.kind === "public" && entry["default"] })
+        if (paying.length > 0)
+            return "Public/" + String(paying[0].account).replace(/^Public\//, "")
         var p = cliBalance && cliBalance["public"] ? cliBalance["public"] : (cliStatus && cliStatus["public"] ? cliStatus["public"] : null)
         var id = p && typeof p === "object" ? String(p.account || "") : String(p || "")
         id = id.replace(/^Public\//, "")
@@ -16063,14 +16070,16 @@ Item {
                         Fact {
                             label: "From"
                             value: root.sendKind === "chain" ? "Your node's key " + Logic.keyShown(root.chainFrom)
-                                : !root.sendUsesPublic() ? "Your private account" : "Your public account"
+                                : !root.sendUsesPublic() ? "Your private account" : "Your public account" + (root.walletAddress !== "" ? " " + Logic.keyShown(root.walletAddress.replace(/^Public\//, "")) : "")
                         }
                         Fact { visible: root.sendFee() !== ""; label: "Network fee"; value: root.sendFee() }
                         Hint { font.pixelSize: root.px(16); text: root.sendSeen() }
                         Hint { font.pixelSize: root.px(16); text: root.sendTakes() + " It can't be undone." }
-                        RowLayout {
+                        // Flow, not a row: at 390 the two buttons made the card wider than the window (0.21.7).
+                        Flow {
+                            Layout.fillWidth: true
                             spacing: 10
-                            Action { label: "Send it"; strong: true; enabledNow: root.sendingLine() === ""; onPressed: root.sendConfirm() }
+                            Action { label: "Send it"; strong: true; enabledNow: root.sendingLine() === "" && (root.sendKind === "chain" || root.sendNameAccount === null || root.sendNameAccount.state === "ok"); onPressed: root.sendConfirm() }
                             Action { label: "Change something"; onPressed: root.sendReviewing = false }
                         }
                     }
