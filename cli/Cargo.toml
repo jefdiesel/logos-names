@@ -1,7 +1,7 @@
 [package]
 name = "names_cli"
 # The module runs only a CLI whose version says LEZ 0.4 on LEZ 0.4 (main.rs, `command(version)`).
-version = "0.21.0"
+version = "0.22.0"
 edition.workspace = true
 license.workspace = true
 
@@ -37,6 +37,12 @@ wallet.workspace = true
 clock_core.workspace = true
 # The prototype token program's wire types (docs/wallet/TOKENS.md); its own workspace.
 token_core = { path = "../wallet-tokens/core", package = "wallet_tokens_core" }
+# Logos's official LEZ v0.4.1 token, ATA, AMM, faucet, and TWAP oracle core crates (pinned to the deployed commit).
+official_token_core = { git = "https://github.com/logos-blockchain/lez-programs.git", rev = "1a549ea9ef0044ca08f8b4926b85b28bdaf93010", package = "token_core" }
+amm_core = { git = "https://github.com/logos-blockchain/lez-programs.git", rev = "1a549ea9ef0044ca08f8b4926b85b28bdaf93010" }
+ata_core = { git = "https://github.com/logos-blockchain/lez-programs.git", rev = "1a549ea9ef0044ca08f8b4926b85b28bdaf93010" }
+token_mint_authority_core = { git = "https://github.com/logos-blockchain/lez-programs.git", rev = "1a549ea9ef0044ca08f8b4926b85b28bdaf93010" }
+twap_oracle_core = { git = "https://github.com/logos-blockchain/lez-programs.git", rev = "1a549ea9ef0044ca08f8b4926b85b28bdaf93010" }
 # Only to find the r0vm risc0 would use, as names starts (src/prover.rs).
 risc0-zkvm.workspace = true
 rzup = { version = "0.5.1", default-features = false }

@@ -178,7 +178,7 @@ mod tests {
     /// without one names none.
     #[test]
     fn the_profile_names_the_network_s_token_program() {
-        assert_eq!(built_in().token, "DtFUN7joKQBivAnKkRhDzrsr54UggtV9bDyhngCS8BzD");
+        assert_eq!(built_in().token, "FWX7CEBW3fkYDYgrJUVvuhDgEP1XEk7QmnVkAjAbaK2Y");
         assert_eq!(Profile::parse(r#"{"name":"x","rpc":"http://127.0.0.1:1"}"#).unwrap().token, "");
         assert_eq!(Profile::parse(r#"{"name":"x","rpc":"http://127.0.0.1:1","programs":{"token":" A "}}"#).unwrap().token, "A");
     }
