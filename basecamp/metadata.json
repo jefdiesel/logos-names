@@ -2,7 +2,7 @@
   "name": "names_ui",
   "display_name": "Names Wallet",
   "author": "lns:names",
-  "version": "0.21.8",
+  "version": "0.21.9",
   "type": "ui_qml",
   "category": "identity",
   "description": "Your name on Logos: register it, post as it, edit its profile",

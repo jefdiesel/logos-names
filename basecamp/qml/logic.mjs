@@ -6387,6 +6387,10 @@ export function commitFailure(message, busy, noAnswer) {
     return "fail"
 }
 
+/// A registration whose step 1 never went out because the wallet stayed busy (catching up with
+/// the chain) for the whole wait (0.21.9).
+export const COMMIT_BUSY_GAVE_UP = "nothing was sent: the wallet was busy catching up with the chain the whole time. Nothing was charged. Press Register on it again in a few minutes."
+
 /// The lasting line for a registration that ended without step 1 on the chain (0.21.7).
 export function commitFailedLine(name, reason) {
     var why = String(reason || "").trim().replace(/[.!?]+$/, "")
@@ -6625,4 +6629,17 @@ export function appsKeepAccountsLine(grants, account, shown) {
         return ""
     var names = apps.length === 1 ? apps[0] : apps.slice(0, -1).join(", ") + " and " + apps[apps.length - 1]
     return " Connected apps keep the accounts you shared with them: " + names + (apps.length === 1 ? " still pays" : " still pay") + " from those. To change that, disconnect and connect again in the app."
+}
+
+/// The index in `wallet` ([{account}]) of the account that pays (`address`, "Public/<id>" or bare),
+/// or -1 (0.21.9: the Register panel started at the list's first account, not the one marked Pays).
+export function payingIndex(wallet, address) {
+    var want = String(address || "").replace(/^Public\//, "")
+    var list = Array.isArray(wallet) ? wallet : []
+    if (want === "")
+        return -1
+    for (var i = 0; i < list.length; i++)
+        if (list[i] && String(list[i].account || "").replace(/^Public\//, "") === want)
+            return i
+    return -1
 }

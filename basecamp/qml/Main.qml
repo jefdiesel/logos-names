@@ -42,6 +42,18 @@ Item {
     // first account was picked though it held 831,016 for a 1,000,000 price). Once per name; a
     // pick the person makes stays.
     property string payerPickedFor: ""
+    // A new name, a new paying account or a fresh wallet read starts the panel at the account
+    // marked Pays (0.21.9: it started at the first funded account, 4J7b, while 4gqTip paid).
+    function payFromPaying() {
+        if (payerPickedFor === missing && missing !== "")
+            return
+        var i = Logic.payingIndex(wallet, walletAddress)
+        if (i >= 0 && i !== fromIndex)
+            fromIndex = i
+    }
+    onMissingChanged: payFromPaying()
+    onWalletAddressChanged: { payerPickedFor = ""; payFromPaying() }
+    onWalletChanged: payFromPaying()
     onRegShortfallChanged: {
         if (missing === "" || payerPickedFor === missing || regQuoted === null || !regShortfall.needed)
             return
@@ -174,7 +186,7 @@ Item {
     // at install, but an older module can still be the one Basecamp loaded).
     readonly property string neededModule: "0.21.7"
     // This app's own version, as in basecamp/metadata.json (a module test keeps them equal).
-    readonly property string appVersion: "0.21.8"
+    readonly property string appVersion: "0.21.9"
     property string buildCommit: ""   // the module's build commit (get_config build_commit), "" for a dev build
     property var moduleFeatures: []    // get_config features: what this build of the names module can do
     property real machineMemory: 0     // get_config memory_bytes: this computer's memory (0: unknown)
@@ -4269,11 +4281,17 @@ Item {
     }
 
     property string accountUsing: ""      // the account "Pay from this" was pressed on, while it switches
+    // What the last "Pay from this" did, shown above the accounts (0.21.9: said only in the page's
+    // one status line at the bottom of Settings, off-screen and soon replaced).
+    property string payingNote: ""
     function useAccount(account) {
         accountUsing = account
+        payingNote = ""
         accountChange("cli_account_use", [account], function(value) {
             loadCliStatus()
-            say(Logic.accountTitle(value) + " " + Logic.keyShown(String(value.account || "").replace(/^(Public|Private)\//, "")) + " now pays and registers." + Logic.appsKeepAccountsLine(root.appGrants, String(value.account || account), root.appShown), false)
+            var line = Logic.accountTitle(value) + " " + Logic.keyShown(String(value.account || "").replace(/^(Public|Private)\//, "")) + " now pays and registers." + Logic.appsKeepAccountsLine(root.appGrants, String(value.account || account), root.appShown)
+            payingNote = line
+            say(line, false)
         })
     }
 
@@ -7013,7 +7031,9 @@ Item {
             // Late in the block cycle the module waits for the next block (busy, nothing sent):
             // asked again in a few seconds, not said as a failure (0.19.5). The same name, account
             // and term, whichever page is open now (0.21.6: leaving Search stopped it silently).
-            if (how === "retry" && registerRetries < 24) {
+            // Up to about 15 minutes: a wallet copy days behind took 6 to catch up (0.21.9: it gave
+            // up after 4 minutes).
+            if (how === "retry" && registerRetries < 90) {
                 registerRetries += 1
                 say("Waiting for the chain's next block (one a minute) before sending step 1 of 2 for " + name + "…", "working")
                 againWhenFree("register_name:" + name, function() { registerName(name, owner, term) })
@@ -7029,9 +7049,12 @@ Item {
                 loadMine()
                 return
             }
-            say(message, true)
+            // Still busy after all that: nothing was sent, said without "wasn't registered … still
+            // working" contradicting itself (0.21.9).
+            var why = how === "retry" ? Logic.COMMIT_BUSY_GAVE_UP : sentence(message)
+            say(how === "retry" ? name + ": " + why : message, true)
             // Kept as a row in Names until dismissed: the page it was pressed on may be closed (0.21.7).
-            registerFailed = { name: name, text: Logic.commitFailedLine(name, sentence(message)) }
+            registerFailed = { name: name, text: how === "retry" ? name + ": " + why : Logic.commitFailedLine(name, why) }
         }, 180000)
     }
     property var registerFailed: null  // {name, text}: a registration that ended without step 1 on the chain
@@ -11228,7 +11251,8 @@ Item {
         property bool compact: false
         signal pressed()
         Layout.fillWidth: true
-        implicitHeight: root.px(pick.compact ? 46 : 54)
+        // Taller when the second line wraps (0.21.9: Send's From cut the account id at 390).
+        implicitHeight: Math.max(root.px(pick.compact ? 46 : 54), pickText.implicitHeight + root.px(16))
         radius: 8
         color: pick.dropdown ? root.raised : pick.current ? root.raised : pickArea.containsMouse && pick.enabledNow ? root.hover : "transparent"
         border.width: 1
@@ -11257,10 +11281,11 @@ Item {
                 }
             }
             ColumnLayout {
+                id: pickText
                 Layout.fillWidth: true
                 spacing: 1
                 Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: pick.title; elide: Text.ElideRight; color: root.ink; font.family: root.sans; font.pixelSize: root.px(16); font.weight: pick.current ? Font.DemiBold : Font.Normal }
-                Text { textFormat: Text.PlainText; Layout.fillWidth: true; visible: pick.sub !== ""; text: pick.sub; elide: Text.ElideRight; color: root.dim; font.family: root.sans; font.pixelSize: root.px(13) }
+                Text { textFormat: Text.PlainText; Layout.fillWidth: true; visible: pick.sub !== ""; text: pick.sub; wrapMode: Text.WrapAtWordBoundaryOrAnywhere; maximumLineCount: 2; elide: Text.ElideRight; color: root.dim; font.family: root.sans; font.pixelSize: root.px(13) }
             }
             Text { textFormat: Text.PlainText; visible: pick.amount !== ""; text: pick.amount; color: root.ink; font.family: root.sans; font.pixelSize: root.px(16); font.weight: Font.DemiBold }
             Text { textFormat: Text.PlainText; visible: pick.dropdown; text: "›"; rotation: pick.open ? 270 : 90; color: root.dim; font.family: root.sans; font.pixelSize: root.px(20) }
@@ -12910,8 +12935,10 @@ Item {
                     onClicked: {
                         if (accountsList.withPrivate)
                             root.senderIndex = accountRow.index
-                        else
+                        else {
                             root.fromIndex = accountRow.index
+                            root.payerPickedFor = root.missing    // the person's pick stays (0.21.9)
+                        }
                     }
                 }
             }
@@ -16013,7 +16040,10 @@ Item {
                         readonly property var row: root.sendFromRow()
                         readonly property bool isLez04Public: root.sendKind === "lez" && root.walletNet === "0.4" && (row === null ? root.walletAddress !== "" : !row.fromPrivate)
                         title: row ? root.sendRowTitle(row) : (isLez04Public ? "LEZ · Public account" : "Choose an account")
-                        sub: row ? (row.kind === "chain" ? "Logos Blockchain · node key " + Logic.keyShown(row.key) : row.fromPrivate ? "Private" : "Public") : (isLez04Public ? "Public" : "")
+                        // The paying public account's id on the second line too, which wraps (0.21.9: in
+                        // the title it was cut to "LEZ · Public…" at 390).
+                        sub: row ? (row.kind === "chain" ? "Logos Blockchain · node key " + Logic.keyShown(row.key) : row.fromPrivate ? "Private" : "Public" + (/^Public\//.test(String(row.address || "")) ? " " + Logic.keyShown(String(row.address).replace(/^Public\//, "")) : ""))
+                            : (isLez04Public ? "Public" + (root.walletAddress !== "" ? " " + Logic.keyShown(root.walletAddress.replace(/^Public\//, "")) : "") : "")
                         amount: isLez04Public
                             ? (root.walletHidden ? "••••••" : root.walletPublicBalance === null ? "Checking…" : root.grouped(root.walletPublicBalance))
                             : (row ? root.amountShown(row.balance) : "")
@@ -19349,6 +19379,7 @@ Item {
                     }
                     Hint { visible: root.cliPath === ""; text: "Install Names on this computer first to see your accounts." }
                     Hint { visible: root.cliPath !== "" && root.cliAccounts === null && root.accountsError === ""; text: "Reading your accounts…" }
+                    StatusLine { visible: root.payingNote !== ""; kind: "done"; text: root.payingNote }
                     Repeater {
                         model: (root.cliAccounts || []).filter(function(entry) { return root.walletShowEmpty || entry.balance !== "0" || entry["default"] || (entry.npk && root.namesByNpk[entry.npk]) })
                         ColumnLayout {
@@ -20537,7 +20568,7 @@ Item {
                         Accounts {}
                         Hint {
                             color: root.cliPath !== "" ? root.dim : root.ink
-                            text: "Public commits wait 5 minutes, then reveal within 1 minute. Anyone who knows the name can find this account, and so its balance and history." + (root.namesNet === "0.4" ? "" : (root.cliPath !== "" ? "" : " To hide it, install the names CLI and register privately.") + " Payments to the name still go to your private account.")
+                            text: "A public registration is two steps: step 2 goes out by itself about 5 minutes after step 1, while Names is open. Anyone who knows the name can find this account, and so its balance and history." + (root.namesNet === "0.4" ? "" : (root.cliPath !== "" ? "" : " To hide it, install the names CLI and register privately.") + " Payments to the name still go to your private account.")
                         }
                         // Registry v8: the term and its price, here too when the private card is hidden
                         // (LEZ 0.4, or no names CLI).
