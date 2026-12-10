@@ -2004,16 +2004,21 @@ export function addTokenFunders(rows, fund) {
 }
 
 /// The added tokens on the LEZ 0.4 Assets card (`tokens_added`), each with the account that
-/// receives it, its balance there from the card's read (0 until it holds some), and whether its
-/// set-up is still on its way: [{definition, name, account, state, amount, receive}].
+/// receives it, its balance there from the card's read (0 until it holds some), whether its
+/// set-up is still on its way, and whether it belongs to an older token program (Names 0.22):
+/// [{definition, name, account, state, amount, receive, program, older}].
 export function addedTokenRows(added, blocks) {
     var rows = Array.isArray(blocks) ? blocks : []
     return (Array.isArray(added) ? added : []).filter(function(t) { return t && t.definition && t.account }).map(function(t) {
         var block = rows.filter(function(b) { return b && b.account === t.account })[0]
-        var held = block && Array.isArray(block.canonical) ? block.canonical.filter(function(c) { return c && c.definition === t.definition })[0] : null
+        var program = t.program ? String(t.program) : ""
+        var held = block && Array.isArray(block.canonical) ? block.canonical.filter(function(c) {
+            return c && c.definition === t.definition && (program === "" || !c.program || c.program === program)
+        })[0] : null
         var name = typeof t.name === "string" && clean(t.name).trim() !== "" ? clean(t.name).trim() : "token " + idShort(String(t.definition))
         return { definition: String(t.definition), name: name, account: String(t.account), state: t.state === "setting_up" ? "setting_up" : "ready",
                  amount: held ? String(held.amount) : "0", shown: !!held,
+                 program: program, older: t.older === true,
                  receive: t.state === "setting_up" ? "Being set up to receive it: waiting for your approval or its block." : "Receives " + name + " at " + keyShown(String(t.account)) + "." }
     })
 }

@@ -15515,6 +15515,7 @@ Item {
                                         Text { text: root.walletHidden ? "••••••" : root.grouped(addedRow.modelData.amount); textFormat: Text.PlainText; color: root.ink; font.family: root.sans; font.pixelSize: root.px(18); font.weight: Font.DemiBold }
                                     }
                                     Text { Layout.fillWidth: true; text: addedRow.modelData.receive; textFormat: Text.PlainText; wrapMode: Text.Wrap; color: root.dim; font.family: root.sans; font.pixelSize: root.px(13) }
+                                    Text { visible: !!addedRow.modelData.older; Layout.fillWidth: true; text: "older token program"; textFormat: Text.PlainText; wrapMode: Text.WordWrap; color: root.dim; font.family: root.sans; font.pixelSize: root.px(13) }
                                     Flow {
                                         Layout.fillWidth: true
                                         spacing: 14

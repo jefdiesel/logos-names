@@ -3797,8 +3797,20 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     [{ definition: DEF, name: "VESTTEST", account: "Public/BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB", state: "ready" },
      { definition: "EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE", name: null, account: "Public/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", state: "setting_up" }],
     [{ account: "Public/BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB", canonical: [{ definition: DEF, amount: "1,234" }] }]);
-  check("addedTokenRows: amount from the card's read, 0 until held; receive address said", added.map(r => [r.name, r.amount, r.state, r.receive]),
-    [["VESTTEST", "1,234", "ready", "Receives VESTTEST at Public/BBBBBBBB…BBBB."], ["token EEEEEE…EEEE", "0", "setting_up", "Being set up to receive it: waiting for your approval or its block."]]);
+  check("addedTokenRows: amount from the card's read, 0 until held; receive address said", added.map(r => [r.name, r.amount, r.state, r.receive, r.older]),
+    [["VESTTEST", "1,234", "ready", "Receives VESTTEST at Public/BBBBBBBB…BBBB.", false], ["token EEEEEE…EEEE", "0", "setting_up", "Being set up to receive it: waiting for your approval or its block.", false]]);
+  const curP = "FWX7CEBW3fkYDYgrJUVvuhDgEP1XEk7QmnVkAjAbaK2Y";
+  const oldP = "DtFUN7joKQBivAnKkRhDzrsr54UggtV9bDyhngCS8BzD";
+  const addedBoth = L.addedTokenRows(
+    [{ definition: DEF, name: "NEWTOK", account: "Public/BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB", state: "ready", program: curP, older: false },
+     { definition: DEF, name: "VESTTEST", account: "Public/BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB", state: "ready", program: oldP, older: true }],
+    [{ account: "Public/BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB", canonical: [
+      { definition: DEF, program: curP, older: false, amount: "50" },
+      { definition: DEF, program: oldP, older: true, amount: "1,234" },
+    ] }]);
+  check("addedTokenRows: matches each row to its own token program and keeps older flag",
+    addedBoth.map(r => [r.name, r.amount, r.program, r.older]),
+    [["NEWTOK", "50", curP, false], ["VESTTEST", "1,234", oldP, true]]);
   // Round 8 C9: an app call's History line says the tokens its trial run moved for the signer.
   check("activityTokenMoves", [L.activityTokenMoves([{ token: "VESTTEST", change: "+499278", about: true }, { token: "DEMO", change: "-5" }]), L.activityTokenMoves(null), L.activityTokenMoves([{ token: "X", change: "lots" }])],
     ["about +499,278 VESTTEST, -5 DEMO", "", ""]);
@@ -3823,7 +3835,8 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes("width: Math.min(parent.width - 64"),
     qml.includes("implicitHeight: Math.max(root.px(44), choiceLines.implicitHeight + root.px(16))"),
     qml.includes('visible: tokenWhy !== "" && root.installJob === null'),
-  ], [true, true, true, true, true, true, true, true, false, true, false, true, true]);
+    qml.includes("visible: !!addedRow.modelData.older"),
+  ], [true, true, true, true, true, true, true, true, false, true, false, true, true, true]);
 }
 
 // 0.21.6 (first Names Wallet test round) #1/#2: a registration whose commit got no answer is

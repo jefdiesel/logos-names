@@ -9242,7 +9242,7 @@ impl NamesModule for Names {
             }
             let def_text = registry::account_text(&definition);
             // Already waiting for the person (or its block): that request, not a second one.
-            if let Some(entry) = self.tokens_added_now().into_iter().find(|entry| entry["definition"] == def_text.as_str() && entry["account"] == written.as_str() && entry["state"] == "setting_up") {
+            if let Some(entry) = self.tokens_added_now().into_iter().find(|entry| entry["older"] != true && entry["definition"] == def_text.as_str() && entry["account"] == written.as_str() && entry["state"] == "setting_up") {
                 return Ok(json!({ "state": "pending", "request": entry["request"], "account": written, "name": entry["name"] }));
             }
             let deadline = registry::Deadline::after(TOKEN_READ_WAIT);
@@ -9337,12 +9337,17 @@ impl NamesModule for Names {
             return reply(Err(refused));
         }
         reply((|| {
-            self.added_token_chain()?;
+            let (_, current) = self.added_token_chain()?;
             let definition = registry::account_text(&token_address(&definition)?);
-            let key = self.tokens_added_key();
-            let mut list = tokens_added_saved(&key);
-            list.retain(|entry| entry["definition"] != definition.as_str());
-            save_tokens_added(&key, &list)?;
+            for program in provider::reachable_token_programs(Some(&current)) {
+                let key = self.tokens_added_key_for(Some(&program));
+                let mut list = tokens_added_saved(&key);
+                let before = list.len();
+                list.retain(|entry| entry["definition"] != definition.as_str());
+                if list.len() != before {
+                    save_tokens_added(&key, &list)?;
+                }
+            }
             Ok(Value::from(self.tokens_added_now()))
         })())
     }
@@ -12238,57 +12243,80 @@ impl Names {
         public_call_fee_from_quote(snap.value.as_ref()?, SETUP_MESSAGE_LEN)
     }
 
-    /// Where this wallet's added tokens are kept: per network (the token program on its sequencer)
+    /// Where added tokens for `program` are kept: per network (the token program on its sequencer)
     /// and per wallet folder.
-    fn tokens_added_key(&self) -> String {
+    fn tokens_added_key_for(&self, program: Option<&AccountId>) -> String {
         let wallet = self.cli_setup().map(|setup| setup.wallet.display().to_string()).unwrap_or_default();
-        let program = self.call_token_program().map(|id| registry::account_text(&id)).unwrap_or_default();
+        let program = program.map(registry::account_text).unwrap_or_default();
         format!("{program}@{}|{wallet}", self.sequencer.trim_end_matches('/'))
     }
 
-    /// The added tokens as they stand: each set-up request read back (done: ready; waiting or
-    /// sent: setting up; rejected, expired, cancelled or failed: taken off the list).
+    /// Where new added tokens are kept: always the network's current token program (`call_token_program`),
+    /// never an older one (Names 0.22).
+    fn tokens_added_key(&self) -> String {
+        self.tokens_added_key_for(self.call_token_program().as_ref())
+    }
+
+    /// The added tokens as they stand across the current token program and each older one of this
+    /// network (`programs.legacy_tokens`, Names 0.22): each set-up request read back (done: ready;
+    /// waiting or sent: setting up; rejected, expired, cancelled or failed: taken off its list).
+    /// Current-program entries come first (`older: false`), then legacy ones (`older: true`).
     fn tokens_added_now(&mut self) -> Vec<Value> {
-        let key = self.tokens_added_key();
-        let saved = tokens_added_saved(&key);
+        let keys: Vec<(String, String, bool)> = match self.call_token_program() {
+            Some(current) => provider::reachable_token_programs(Some(&current))
+                .into_iter()
+                .enumerate()
+                .map(|(at, program)| (self.tokens_added_key_for(Some(&program)), registry::account_text(&program), at > 0))
+                .collect(),
+            None => vec![(self.tokens_added_key_for(None), String::new(), false)],
+        };
         let store = self.store();
-        let mut kept = Vec::new();
-        let mut changed = false;
-        for mut entry in saved {
-            let state = match entry["request"].as_str() {
-                None => "ready",
-                Some(id) => match store.get(id).map(|request| request["state"].as_str().unwrap_or_default().to_owned()) {
-                    // Long decided and no longer kept: it was set up or not; the card's read says.
+        let mut all = Vec::new();
+        for (key, program_text, older) in keys {
+            let saved = tokens_added_saved(&key);
+            let mut kept = Vec::new();
+            let mut changed = false;
+            for mut entry in saved {
+                let state = match entry["request"].as_str() {
                     None => "ready",
-                    Some(state) if state == "done" => "ready",
-                    Some(state) if matches!(state.as_str(), "pending" | "running" | "sent") => "setting_up",
-                    Some(_) => {
-                        changed = true;
-                        continue;
-                    }
-                },
-            };
-            if state == "ready" && entry["request"].is_string() {
-                entry["request"] = Value::Null;
-                changed = true;
+                    Some(id) => match store.get(id).map(|request| request["state"].as_str().unwrap_or_default().to_owned()) {
+                        // Long decided and no longer kept: it was set up or not; the card's read says.
+                        None => "ready",
+                        Some(state) if state == "done" => "ready",
+                        Some(state) if matches!(state.as_str(), "pending" | "running" | "sent") => "setting_up",
+                        Some(_) => {
+                            changed = true;
+                            continue;
+                        }
+                    },
+                };
+                if state == "ready" && entry["request"].is_string() {
+                    entry["request"] = Value::Null;
+                    changed = true;
+                }
+                entry["state"] = json!(state);
+                entry["program"] = json!(program_text);
+                entry["older"] = json!(older);
+                kept.push(entry);
             }
-            entry["state"] = json!(state);
-            kept.push(entry);
+            if changed {
+                let stored: Vec<Value> = kept
+                    .iter()
+                    .map(|entry| {
+                        let mut entry = entry.clone();
+                        if let Some(fields) = entry.as_object_mut() {
+                            fields.remove("state");
+                            fields.remove("program");
+                            fields.remove("older");
+                        }
+                        entry
+                    })
+                    .collect();
+                let _ = save_tokens_added(&key, &stored);
+            }
+            all.extend(kept);
         }
-        if changed {
-            let stored: Vec<Value> = kept
-                .iter()
-                .map(|entry| {
-                    let mut entry = entry.clone();
-                    if let Some(fields) = entry.as_object_mut() {
-                        fields.remove("state");
-                    }
-                    entry
-                })
-                .collect();
-            let _ = save_tokens_added(&key, &stored);
-        }
-        kept
+        all
     }
 
     /// Puts the Names app's own request (`provider::own_token_*`) with the others waiting for the
@@ -20298,6 +20326,55 @@ mod tests {
         assert_eq!(tokens_added_saved(&key).len(), 3);
         assert!(tokens_added_saved(&key).iter().all(|e| e.get("state").is_none()));
         let _ = save_tokens_added(&key, &[]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Names 0.22: `tokens_added` reads the current token program's list AND each legacy token
+    /// program's list together (current first with `older: false`, legacy next with `older: true`);
+    /// new additions always go under the current key only, and `forget_token` removes from either.
+    #[test]
+    fn added_tokens_read_current_and_legacy_keys_together_and_add_to_current_only() {
+        let tail = "case \"$*\" in *\"--version\"*) echo 'names 0.22.0 (LEZ v0.4.1)' ;; esac";
+        let (mut names, dir) = with_wallet("add-token-legacy-list", tail);
+        names.net = Net::Lez04;
+        names.sequencer = profile::sequencer().to_owned();
+        let current = registry::parse_account("FWX7CEBW3fkYDYgrJUVvuhDgEP1XEk7QmnVkAjAbaK2Y").unwrap();
+        let legacy = registry::parse_account("DtFUN7joKQBivAnKkRhDzrsr54UggtV9bDyhngCS8BzD").unwrap();
+        let current_key = names.tokens_added_key_for(Some(&current));
+        let legacy_key = names.tokens_added_key_for(Some(&legacy));
+        assert_eq!(names.tokens_added_key(), current_key, "new additions go under the current key only");
+        assert_ne!(current_key, legacy_key);
+        let _ = save_tokens_added(&current_key, &[]);
+        let _ = save_tokens_added(&legacy_key, &[]);
+        let cur_def = registry::account_text(&[11; 32]);
+        let old_def = registry::account_text(&[12; 32]);
+        save_token_added(&current_key, json!({ "definition": cur_def, "name": "NEWTOK", "account": format!("Public/{PUBLIC}"), "request": null })).unwrap();
+        save_token_added(&legacy_key, json!({ "definition": old_def, "name": "VESTTEST", "account": format!("Public/{OTHER}"), "request": null })).unwrap();
+
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let listed = parsed(&names.tokens_added());
+        assert_eq!(listed["success"], true, "{listed}");
+        let rows = listed["value"].as_array().unwrap();
+        assert_eq!(rows.len(), 2, "{listed}");
+        assert_eq!(
+            (rows[0]["definition"].as_str(), rows[0]["name"].as_str(), rows[0]["program"].as_str(), rows[0]["older"].as_bool(), rows[0]["state"].as_str()),
+            (Some(cur_def.as_str()), Some("NEWTOK"), Some(registry::account_text(&current).as_str()), Some(false), Some("ready"))
+        );
+        assert_eq!(
+            (rows[1]["definition"].as_str(), rows[1]["name"].as_str(), rows[1]["program"].as_str(), rows[1]["older"].as_bool(), rows[1]["state"].as_str()),
+            (Some(old_def.as_str()), Some("VESTTEST"), Some(registry::account_text(&legacy).as_str()), Some(true), Some("ready"))
+        );
+
+        // Removing a legacy token removes it from the legacy key and keeps the current list intact.
+        let after = parsed(&names.forget_token(old_def));
+        assert_eq!(after["success"], true, "{after}");
+        assert_eq!(after["value"].as_array().unwrap().len(), 1, "{after}");
+        assert_eq!(after["value"][0]["definition"], cur_def);
+        assert!(tokens_added_saved(&legacy_key).is_empty());
+        assert_eq!(tokens_added_saved(&current_key).len(), 1);
+
+        let _ = save_tokens_added(&current_key, &[]);
+        let _ = save_tokens_added(&legacy_key, &[]);
         let _ = std::fs::remove_dir_all(dir);
     }
 
