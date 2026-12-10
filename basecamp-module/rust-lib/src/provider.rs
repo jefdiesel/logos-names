@@ -2189,7 +2189,8 @@ mod tests {
         for text in [format!("Public/{DEF}"), format!("public/{DEF}"), format!("Private/{DEF}"), format!(" PRIVATE/{DEF}"), DEF.to_owned()] {
             assert_eq!(transfer_asset_program(&text).unwrap(), (None, text.as_str()), "{text}");
         }
-        let (program, rest) = transfer_asset_program(&format!("{legacy}/{DEF}")).unwrap();
+        let named = format!("{legacy}/{DEF}");
+        let (program, rest) = transfer_asset_program(&named).unwrap();
         assert_eq!((program, rest), (Some(registry::parse_account(legacy).unwrap()), DEF));
         assert!(transfer_asset_program(&format!("nope/{DEF}")).unwrap_err().contains("is not"));
     }
