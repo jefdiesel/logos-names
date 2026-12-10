@@ -138,9 +138,10 @@ new_public() { LEE_WALLET_HOME_DIR=$1 "$NAMES" wallet account new public | id_of
 balance() {
   LEE_WALLET_HOME_DIR=$MAIN "$NAMES" wallet account get --account-id "Public/$1" | sed -nE 's/^Balance ([0-9]+).*/\1/p'
 }
-transfer() { # from to amount [--to-pk]: --to names an account this wallet holds
+transfer() { # from to amount [--to-key]: --to names an account this wallet holds
   local to=(--to "Public/$2")
-  [ "${4:-}" = --to-pk ] && to=(--to-pk "$R_PK")
+  # LEZ v0.4.1: an unseen public account is named by its initial key alone (no --to with it).
+  [ "${4:-}" = --to-key ] && to=(--to-initial-key "$R_PK")
   N wallet auth-transfer send --from "Public/$1" "${to[@]}" --amount "$3" | grep -vE '^(Stored|Transaction data)' | cut -c1-200
 }
 deploy_program() { # elf -> header id (the program's account ID)
@@ -163,7 +164,8 @@ F=$(N wallet account import public --secret "$LOCAL_TEST_KEY" | id_of Public)
 B=$(new_public "$MAIN")   # receives a plain transfer, then tokens
 R=$(new_public "$OWNER")  # registers the name, and is published as its public account
 # R is not in F's wallet and has never been used, so a transfer to it carries its public key.
-R_PK=$(NR wallet account get --account-id "Public/$R" --keys | sed -n 's/^pk //p')
+# LEZ v0.4.1 prints "initial key <hex>" (it was "pk <hex>" before key rotation).
+R_PK=$(NR wallet account get --account-id "Public/$R" --keys | sed -n 's/^initial key //p')
 [ -n "$R_PK" ] || fail "no public key for R"
 echo "F=$F (funded)  B=$B  R=$R"
 F0=$(balance "$F")
@@ -179,7 +181,7 @@ echo "registry $REG"
 
 say "fund the registry's own account (it signs the first Configure) and R"
 transfer "$F" "$REG" 10000000
-transfer "$F" "$R" 50000000 --to-pk
+transfer "$F" "$R" 50000000 --to-key
 [ "$(balance "$R")" = 50000000 ] || fail "R was not funded"
 
 say "configure: deposit mode, admin and treasury F, deposits 1000000 (a normal name) / 3000000 (three characters)"
