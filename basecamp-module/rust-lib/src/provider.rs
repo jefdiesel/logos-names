@@ -903,6 +903,12 @@ pub fn token_trial(request: &Value, signer: &str, trial: Option<&Value>, error: 
     let clock = registry::account_text(&clock_program());
     let timed = request["accounts"].as_array().is_some_and(|list| list.iter().any(|entry| entry["program"] == clock.as_str()));
     let about = if timed { "about " } else { "" };
+    // Older token programs (Names 0.22: Vest's old deployment) are named on every token line of
+    // the sheet so the person sees which program's balance moves.
+    let older = registry::parse_account(program)
+        .ok()
+        .is_some_and(|id| profile_legacy_token_programs().contains(&id));
+    let older_tag = if older { format!(" (older token program {})", short(program)) } else { String::new() };
     // What the signer's own holdings gain or lose, for the History's line (round 8 C9).
     let mut moves: Vec<Value> = Vec::new();
     let mut lines: Vec<String> = Vec::new();
@@ -916,11 +922,12 @@ pub fn token_trial(request: &Value, signer: &str, trial: Option<&Value>, error: 
     for row in tokens["changes"].as_array().map(Vec::as_slice).unwrap_or_default() {
         let account = row["account"].as_str().unwrap_or_default();
         let definition = row["definition"].as_str().unwrap_or_default();
-        let label = token_label(row["name"].as_str(), definition);
+        let raw = token_label(row["name"].as_str(), definition);
+        let label = format!("{raw}{older_tag}");
         let (Some(before), Some(after)) = (number(&row["before"]), number(&row["after"])) else {
             return unreadable();
         };
-        note(&label, definition);
+        note(&raw, definition);
         match row["kind"].as_str().unwrap_or("holding") {
             "definition" => {
                 lines.push(format!("The {label} supply changes: {} → {}.", grouped(before), grouped(after)));
@@ -934,11 +941,11 @@ pub fn token_trial(request: &Value, signer: &str, trial: Option<&Value>, error: 
             taken = taken.saturating_add(before.saturating_sub(after));
             if after != before {
                 let change = if after > before { format!("+{}", after - before) } else { format!("-{}", before - after) };
-                moves.push(json!({ "token": label, "definition": definition, "change": change, "about": timed }));
+                moves.push(json!({ "token": raw, "definition": definition, "change": change, "about": timed }));
             }
             lines.push(match (new, after) {
                 (true, 0) => format!("Set up a {label} holding on Public/{}.", short(signer_id)),
-                (true, _) => format!("Set up a {label} holding on Public/{}; it receives {about}{} {label}.", short(signer_id), grouped(after)),
+                (true, _) => format!("Set up a {label} holding on Public/{}; it receives {about}{} {raw}.", short(signer_id), grouped(after)),
                 (false, _) => format!("Your {label}: {} → {about}{}", grouped(before), grouped(after)),
             });
             continue;
@@ -956,11 +963,12 @@ pub fn token_trial(request: &Value, signer: &str, trial: Option<&Value>, error: 
     for row in tokens["later"].as_array().map(Vec::as_slice).unwrap_or_default() {
         let account = row["account"].as_str().unwrap_or_default();
         let definition = row["definition"].as_str().unwrap_or_default();
-        let label = token_label(row["name"].as_str(), definition);
+        let raw = token_label(row["name"].as_str(), definition);
+        let label = format!("{raw}{older_tag}");
         let Some(amount) = number(&row["amount"]) else {
             return unreadable();
         };
-        note(&label, definition);
+        note(&raw, definition);
         lines.push(if account == signer_id {
             format!("You receive {about}{} {label} later, once your account takes it in.", grouped(amount))
         } else {
@@ -975,7 +983,11 @@ pub fn token_trial(request: &Value, signer: &str, trial: Option<&Value>, error: 
     // The maker's name is only text: the token's ID is said once, too.
     for (label, definition) in &named_tokens {
         if !label.starts_with("token ") {
-            lines.push(format!("{label} is token {} of the network's token program.", short(definition)));
+            lines.push(if older {
+                format!("{label} is token {} of older token program {}.", short(definition), short(program))
+            } else {
+                format!("{label} is token {} of the network's token program.", short(definition))
+            });
         }
     }
     json!({
@@ -1811,7 +1823,8 @@ mod tests {
     }
 
     /// The network's canonical token program and a VESTTEST definition, as on the LEZ v0.4.1 testnet.
-    const TOKEN_PROGRAM: &str = "DtFUN7joKQBivAnKkRhDzrsr54UggtV9bDyhngCS8BzD";
+    const TOKEN_PROGRAM: &str = "FWX7CEBW3fkYDYgrJUVvuhDgEP1XEk7QmnVkAjAbaK2Y";
+    const LEGACY_TOKEN_PROGRAM: &str = "DtFUN7joKQBivAnKkRhDzrsr54UggtV9bDyhngCS8BzD";
     const DEF: &str = "A8gixPChaXwPbMSoC1Pt54pP53Kk3KiXcJacfELubVzm";
 
     /// Names 0.21 (`call_reaches_tokens`): a call reaches accounts of the network's token program,
@@ -2096,5 +2109,56 @@ mod tests {
         // Off the profile's chain (no current program offered): the old one isn't reached either.
         let off = call_request_with("vesting_ui", ONE, &accounts, "01", "", None, None, None, 9).unwrap_err();
         assert!(off.starts_with("a call reads only one account of another program"), "{off}");
+    }
+
+    /// Names 0.22: when a call reaches an older token program, every token line `token_trial`
+    /// makes for the approval sheet names it (with `short()`), so the person sees it is not the
+    /// network's current token program.
+    #[test]
+    fn older_token_program_is_named_on_every_sheet_line() {
+        let current = registry::parse_account(TOKEN_PROGRAM).unwrap();
+        let program = registry::parse_account(ONE).unwrap();
+        let seed = [9_u8; 32];
+        let own = registry::account_text(&registry::pda(&program, &seed));
+        let label = json!({ "text": "Vest", "kind": "deployer", "verified": true, "stale": false, "upgradeable": false });
+        let accounts = json!([
+            { "account": "signer", "program": LEGACY_TOKEN_PROGRAM },
+            { "account": DEF, "program": LEGACY_TOKEN_PROGRAM },
+            { "account": own, "seed": registry::hex(&seed), "program": LEGACY_TOKEN_PROGRAM },
+        ])
+        .to_string();
+        let made = call_request_with("vesting_ui", ONE, &accounts, "01", "Cancel", Some(&label), None, Some(&current), 9).unwrap();
+        let signer = format!("Public/{TWO}");
+        let tag = format!("(older token program {})", short(LEGACY_TOKEN_PROGRAM));
+        let trial = json!({
+            "about": "5",
+            "at_most": "9",
+            "simulated": true,
+            "tokens": {
+                "token_program": LEGACY_TOKEN_PROGRAM,
+                "changes": [
+                    { "account": TWO, "definition": DEF, "name": "VESTTEST", "before": "10", "after": "5" },
+                    { "account": own, "definition": DEF, "name": "VESTTEST", "before": "0", "after": "5", "new": true },
+                    { "account": DEF, "definition": DEF, "name": null, "before": "100", "after": "95", "kind": "definition" },
+                ],
+                "later": [
+                    { "account": TWO, "definition": DEF, "name": "VESTTEST", "amount": "2" },
+                ],
+                "unreadable": [],
+            }
+        });
+        let shown = token_trial(&made, &signer, Some(&trial), None);
+        assert_eq!(shown["ok"], true);
+        assert_eq!(
+            shown["lines"],
+            json!([
+                format!("Your VESTTEST {tag}: 10 → 5"),
+                format!("Vest's own account {} receives 5 VESTTEST {tag} (a new holding).", short(&own)),
+                format!("The token {} {tag} supply changes: 100 → 95.", short(DEF)),
+                format!("You receive 2 VESTTEST {tag} later, once your account takes it in."),
+                format!("VESTTEST is token {} of older token program {}.", short(DEF), short(LEGACY_TOKEN_PROGRAM)),
+            ])
+        );
+        assert_eq!(shown["limits"], json!([{ "account": TWO, "most": "5" }]));
     }
 }
