@@ -174,7 +174,7 @@ Item {
     // at install, but an older module can still be the one Basecamp loaded).
     readonly property string neededModule: "0.21.7"
     // This app's own version, as in basecamp/metadata.json (a module test keeps them equal).
-    readonly property string appVersion: "0.21.7"
+    readonly property string appVersion: "0.21.8"
     property string buildCommit: ""   // the module's build commit (get_config build_commit), "" for a dev build
     property var moduleFeatures: []    // get_config features: what this build of the names module can do
     property real machineMemory: 0     // get_config memory_bytes: this computer's memory (0: unknown)
@@ -1737,7 +1737,9 @@ Item {
         stuck: bridgeFails >= 2, stale: bridgeStale, notLoaded: bridgeNotLoaded, features: bridgeFeatures, config: bridgeConfig, install: bridgeInstall,
         done: bridgeDone !== "" && walletView === bridgeDoneView ? bridgeDone : "" })
     onWalletViewChanged: {
-        if (noticeKind !== "problem" && /copied\.$/.test(notice))
+        // A "copied." or an app's "Sent for …"/"Done for …" line belongs where it was said: another
+        // wallet screen doesn't keep it (0.21.8: "Sent for vesting_ui" showed under Send's Review).
+        if (noticeKind !== "problem" && (/copied\.$/.test(notice) || /^(Sent|Done) for /.test(notice)))
             say("", false)
         if (bridgeDone !== "" && walletView !== bridgeDoneView)
             bridgeDone = ""
@@ -4271,7 +4273,7 @@ Item {
         accountUsing = account
         accountChange("cli_account_use", [account], function(value) {
             loadCliStatus()
-            say(Logic.accountTitle(value) + " " + Logic.keyShown(String(value.account || "").replace(/^(Public|Private)\//, "")) + " now pays and registers.", false)
+            say(Logic.accountTitle(value) + " " + Logic.keyShown(String(value.account || "").replace(/^(Public|Private)\//, "")) + " now pays and registers." + Logic.appsKeepAccountsLine(root.appGrants, String(value.account || account), root.appShown), false)
         })
     }
 
@@ -4816,7 +4818,11 @@ Item {
         return found.length > 0 ? found[0] : null
     }
     function sendRowTitle(row) {
-        return row.kind === "chain" ? "Logos Blockchain" : row.kind === "lez" ? "LEZ · " + row.title : row.title
+        // A LEZ account titled only "Public account" says which (0.21.8: with three public accounts
+        // the From never named the paying one).
+        var which = row.kind === "lez" && /^Public\//.test(String(row.address || "")) && String(row.title).indexOf("…") < 0
+            ? " " + Logic.keyShown(String(row.address).replace(/^Public\//, "")) : ""
+        return row.kind === "chain" ? "Logos Blockchain" : row.kind === "lez" ? "LEZ · " + row.title + which : row.title
     }
 
     /// What Send's To means: delegates to the shared Logic.parseRecipient helper so
@@ -6127,7 +6133,8 @@ Item {
                 revealing = false
                 console.log("names_ui: reveal:", message)
                 // Refused (not busy, not unanswered): this one waits, the others go ahead (SF-A).
-                if (!waitAgain(message)) {
+                // No answer from the network is not a refusal: asked again at the next check (0.21.8).
+                if (!waitAgain(message) && !Logic.revealRetrySoon(message)) {
                     var refused = revealRefused
                     refused[item.name] = Date.now() + Logic.REVEAL_REFUSED_RETRY_MS
                     revealRefused = refused
@@ -11303,7 +11310,8 @@ Item {
                 ColumnLayout {
                     Layout.fillWidth: true
                     spacing: 1
-                    Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: act.line.title; elide: Text.ElideRight; color: root.ink; font.family: root.sans; font.pixelSize: root.px(act.small ? 14 : 15) }
+                    // Two lines on a narrow page, so the name in it isn't cut (0.21.8: "Recorded where t…").
+                    Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: act.line.title; wrapMode: root.narrowContent ? Text.Wrap : Text.NoWrap; maximumLineCount: root.narrowContent ? 2 : 1; elide: Text.ElideRight; color: root.ink; font.family: root.sans; font.pixelSize: root.px(act.small ? 14 : 15) }
                     // The line wraps rather than being cut: its accounts are already shortened, and
                     // cutting its middle took "into Public" out of it (activity-bridge-subtitle-elided-mid-text).
                     Text {
@@ -16768,8 +16776,10 @@ Item {
                                     font.pixelSize: root.px(14)
                                     text: term
                                 }
+                                // A held name's registration problem is over (0.21.8: a reveal that failed
+                                // while the network was down stayed red under the name once it landed).
                                 StatusLine {
-                                    visible: !!(root.registerResults[myName.modelData.name])
+                                    visible: !!(root.registerResults[myName.modelData.name]) && root.registerResults[myName.modelData.name].kind !== "problem"
                                     kind: root.registerResults[myName.modelData.name] ? root.registerResults[myName.modelData.name].kind : "done"
                                     text: root.registerResults[myName.modelData.name] ? root.registerResults[myName.modelData.name].text : ""
                                 }
@@ -16811,19 +16821,22 @@ Item {
                                 })
                                 Layout.fillWidth: true
                                 spacing: 4
-                                RowLayout {
+                                // The line across the row, its buttons under it (0.21.8: beside them it was
+                                // a narrow column, five lines at 700 and broken mid-word at 390).
+                                Text {
+                                    visible: pendingNameRow.info.failed
+                                    textFormat: Text.PlainText
+                                    Layout.fillWidth: true
+                                    text: pendingNameRow.info.line
+                                    color: root.alarm
+                                    font.family: root.sans
+                                    font.pixelSize: root.px(15)
+                                    wrapMode: Text.Wrap
+                                }
+                                Flow {
                                     visible: pendingNameRow.info.failed
                                     Layout.fillWidth: true
                                     spacing: 10
-                                    Text {
-                                        textFormat: Text.PlainText
-                                        Layout.fillWidth: true
-                                        text: pendingNameRow.info.line
-                                        color: root.alarm
-                                        font.family: root.sans
-                                        font.pixelSize: root.px(15)
-                                        wrapMode: Text.Wrap
-                                    }
                                     Action {
                                         visible: pendingNameRow.info.canRetry
                                         label: root.pendingRetrying === pendingNameRow.modelData.name ? "Working…" : "Retry"
@@ -19762,9 +19775,13 @@ Item {
                             Layout.fillWidth: true
                             spacing: 4
                             Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: root.appShown(grantRow.modelData.app); color: root.ink; font.family: root.sans; font.pixelSize: root.px(17); wrapMode: Text.Wrap }
-                            RowLayout {
+                            // Narrow: the accounts on their own line, Remove access under them
+                            // (0.21.8: at 390 they were a 90 px column broken mid-id).
+                            GridLayout {
                                 Layout.fillWidth: true
-                                spacing: 12
+                                columns: root.narrowContent ? 1 : 2
+                                columnSpacing: 12
+                                rowSpacing: 6
                                 Text {
                                     textFormat: Text.PlainText
                                     Layout.fillWidth: true
@@ -19773,7 +19790,7 @@ Item {
                                     color: root.dim
                                     font.family: root.mono
                                     font.pixelSize: root.px(14)
-                                    wrapMode: Text.WrapAnywhere
+                                    wrapMode: Text.WrapAtWordBoundaryOrAnywhere
                                 }
                                 Action { label: "Remove access"; onPressed: root.revokeApp(grantRow.modelData.app) }
                             }
@@ -20659,6 +20676,10 @@ Item {
                                 font.family: root.sans
                                 font.weight: Font.DemiBold
                                 font.pixelSize: root.narrowContent ? 30 : 52
+                                // Smaller before it breaks: a 10-letter name beside Edit at 390 was cut
+                                // mid-word (0.21.8); a long one still wraps.
+                                fontSizeMode: Text.HorizontalFit
+                                minimumPixelSize: 18
                                 wrapMode: Text.WrapAnywhere
                                 maximumLineCount: 2
                                 elide: Text.ElideRight

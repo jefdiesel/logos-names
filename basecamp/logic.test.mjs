@@ -2628,7 +2628,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   // Version 0.21.2 in Main.qml and metadata.json.
   check("Main.qml version: app 0.21.7, module 0.21.7", [
     qml.includes('readonly property string neededModule: "0.21.7"'),
-    qml.includes('readonly property string appVersion: "0.21.7"'),
+    qml.includes('readonly property string appVersion: "0.21.8"'),
   ], [true, true]);
 }
 
@@ -2670,7 +2670,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   const logicSrc = readFileSync(new URL("./qml/logic.mjs", import.meta.url), "utf8");
   const meta = JSON.parse(readFileSync(new URL("./metadata.json", import.meta.url), "utf8"));
-  check("metadata.json version 0.21.7 (app and module 0.21.7)", [meta.version, meta.dependencies[0].version], ["0.21.7", ">=0.21.7"]);
+  check("metadata.json version 0.21.8 (module 0.21.7)", [meta.version, meta.dependencies[0].version], ["0.21.8", ">=0.21.7"]);
   check("Main.qml stops calling it payment address (lezpay:...)", [
     qml.includes("payment address (lezpay:"),
     qml.includes("Your payment address"),
@@ -2788,7 +2788,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes("Logic.chunkSheetPiecesNote("),
     qml.includes("chunkProgressTimer"),
     qml.includes('readonly property string neededModule: "0.21.7"'),
-    qml.includes('readonly property string appVersion: "0.21.7"'),
+    qml.includes('readonly property string appVersion: "0.21.8"'),
     !qml.includes("!value.cli && cliPath === \"\" && !toolAutoTried"),
   ], [true, true, true, true, true, true, true, true, true, true, true]);
 }
@@ -3616,12 +3616,13 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
 
   // 0.21.3 to 0.21.5 were app-only releases; 0.21.6 (first Names Wallet test round) changes the
   // module too (Activity hashes and arrivals, profile saves logged, Messages presence).
-  check("0.21.7: app 0.21.7, module and Rust lib 0.21.7", [
+  // 0.21.8 is app-only (round 4 fixes): the module stays 0.21.7.
+  check("0.21.8: app 0.21.8, module and Rust lib 0.21.7", [
     appMeta.version,
     appMeta.dependencies[0].version,
     modMeta.version,
     libRs.includes('const MODULE_VERSION: &str = "0.21.7";'),
-  ], ["0.21.7", ">=0.21.7", "0.21.7", true]);
+  ], ["0.21.8", ">=0.21.7", "0.21.7", true]);
 }
 
 // Names 0.21 (call_reaches_tokens): a public call that reaches token accounts shows what its trial
@@ -4083,6 +4084,8 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     L.commitFailure(B, B, N), L.commitFailure(N, B, N), L.commitFailure("async callMethod timed out", B, N),
     L.commitFailure("the wallet is busy; still working", B, N), L.commitFailure("Not enough to finish: needs 5 more", B, N)],
     ["retry", "follow", "follow", "retry", "fail"]);
+  // 0.21.8: a sequencer that didn't answer may still have taken the commit: looked for.
+  check("commitFailure: sequencer didn't answer", L.commitFailure("Could not reach the sequencer: it didn't answer within 60 s", B, N), "follow");
   check("commitFailedLine", L.commitFailedLine("nt1", "Refused by the mempool."), "nt1 wasn't registered: Refused by the mempool. Look in Activity for any fee, then search the name to try again.");
 }
 
@@ -4093,6 +4096,31 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   const about = L.activityLine(Object.assign({}, base, { fee: { about: "1466032", at_most: "2468646", paid: null } }), Date.now(), "", undefined, false, 12);
   const paid = L.activityLine(Object.assign({}, base, { fee: { about: "1466032", paid: "1465192" } }), Date.now(), "", undefined, false, 12);
   check("activityLine: app call fee", [about.amount, about.sub.includes("fee about 1,466,032"), about.sub.startsWith("about -1,000 VESTTEST"), paid.amount, paid.sign], ["", true, true, "1,465,192", "-"]);
+}
+
+// 0.21.8: after Pay from this, connected apps that weren't shared the new account are named.
+{
+  const L = await import("./qml/logic.mjs");
+  const g = [{ app: "vesting_ui", accounts: ["Public/4gqT", "Private/E4nL"] }, { app: "chunktech", accounts: ["Public/7nKj"] }];
+  const shown = (a) => a === "vesting_ui" ? "Vest" : a;
+  check("appsKeepAccountsLine", [L.appsKeepAccountsLine(g, "Public/7nKj", shown), L.appsKeepAccountsLine(g, "Public/9zzz", shown), L.appsKeepAccountsLine([], "Public/7nKj", shown), L.appsKeepAccountsLine(g.slice(1), "7nKj", shown)],
+    [" Connected apps keep the accounts you shared with them: Vest still pays from those. To change that, disconnect and connect again in the app.",
+     " Connected apps keep the accounts you shared with them: Vest and chunktech still pay from those. To change that, disconnect and connect again in the app.", "", ""]);
+}
+
+// 0.21.8: the Names row's progress line knows the time: past due, it says step 2 is due.
+{
+  const L = await import("./qml/logic.mjs");
+  const e = { name: "rfour", ready_at: 1000000 };
+  const clock = () => "03:02";
+  check("pendingRowSummary: due, then overdue", [L.pendingRowSummary(e, { clock, nowMs: 1000000 + 30000 }).line, L.pendingRowSummary(e, { clock, nowMs: 1000000 + 61000 }).line],
+    ["Step 1 of 2 sent. Finishing at 03:02. Keep Names open.", "Step 1 of 2 sent. Step 2 is due: the wallet is busy and keeps trying by itself. Keep Names open."]);
+}
+
+// 0.21.8: a reveal the network didn't answer is asked again soon, a refusal waits.
+{
+  const L = await import("./qml/logic.mjs");
+  check("revealRetrySoon", ["could not reach the sequencer: it didn't answer within 15 s", "tls connection init failed: Resource temporarily unavailable (os error 35)", "async callMethod timed out", "the registry refused: commitment expired"].map(L.revealRetrySoon), [true, true, true, false]);
 }
 
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");

@@ -947,7 +947,8 @@ export function activityLine(entry, now, account, labelOf, asItWas, finalityHour
         sub = (e.action === "register_and_set" ? "registered and set chunk record" : "set chunk record") + (e.app ? " · for " + (typeof labelOf === "function" ? labelOf(e.app) : clean(e.app)) : "")
         sign = ""; break
     case "resign": title = "Signed again for " + (e.app ? (typeof labelOf === "function" ? labelOf(e.app) : clean(e.app)) : "an app"); sub = "on LEZ 0.4, without asking: only the payer's nonce had moved (payer nonce " + clean(e.payer_nonce) + ", re-sign " + clean(e.resigns) + " of 3)"; sign = ""; break
-    case "pay_account": title = "Paid " + whoShown(e.to); sub = e["private"] ? "on LEZ, from your private account" : "on LEZ, from your public account"; break
+    // Which of your accounts, shortened (0.21.8: with three public accounts, "your public account" didn't say).
+    case "pay_account": title = "Paid " + whoShown(e.to); sub = (e["private"] ? "on LEZ, from your private account" : "on LEZ, from your public account") + (!e["private"] && /^Public\//.test(String(e.from || "")) ? " " + keyShown(String(e.from).replace(/^Public\//, "")) : ""); break
     case "shield": title = "Moved to private"; sub = "on LEZ, from your public account"; sign = ""; break
     case "receive": title = e.claimed === false ? "Nothing claimed" : landedIn(e) ? "Claimed waiting payments" : "Claim of waiting payments"; sub = e.claimed === false ? "on LEZ, what waits is worth less than claiming it costs" : "on LEZ, into your private accounts"; sign = "+"
         if (e.claimed !== false && e.left && typeof e.left === "object" && Object.keys(e.left).length > 0)
@@ -1780,6 +1781,14 @@ export function revealNext(pending, now, askedAt, patienceMs, refused) {
 
 /// After the module refused `name`'s reveal (not busy, not no answer): when to ask again for it.
 export const REVEAL_REFUSED_RETRY_MS = 30 * 60 * 1000
+
+/// Whether a reveal that failed only for want of an answer (the sequencer or the network didn't
+/// answer, the call timed out) is asked again at the next due check rather than held as refused
+/// for REVEAL_REFUSED_RETRY_MS (0.21.8: in a network outage a reveal waited 30 min per try and
+/// its window passed). A refusal from the chain or the registry still waits.
+export function revealRetrySoon(message) {
+    return /didn't answer|did not answer|could not reach|couldn't reach|timed out|no answer|tls connection|temporarily unavailable|connection (refused|reset)/i.test(String(message || ""))
+}
 
 /// Whether a failed read is to be asked again soon: the module was busy or didn't answer.
 export function askAgainAfter(message, busy, noAnswer) {
@@ -6103,7 +6112,9 @@ export function pendingRowSummary(entry, opts) {
                 progressLine = "Step 2 of 3 · " + (minutes ? "waiting " + minutes[1] + " min" : /about a minute/.test(st) ? "waiting 1 min" : "waiting") + ", then about 4"
         }
     } else {
-        progressLine = registerProgressLine(e, o.clock, result)
+        // With the time, so a step 2 past its time says it is due instead of a past "Finishing at"
+        // (0.21.8: the overdue line never showed, the time was left out here).
+        progressLine = registerProgressLine(e, o.clock, result, nowMs > 0 ? nowMs : undefined)
     }
     return {
         name: name,
@@ -6369,7 +6380,9 @@ export function commitFailure(message, busy, noAnswer) {
         return "retry"
     // A call that timed out may still have been sent: looked for, never sent again (0.21.7:
     // "async callMethod timed out" was taken as a failure and the registration vanished).
-    if (m === noAnswer || /timed out|no answer/i.test(m))
+    // The same for a sequencer that didn't answer in time ("Could not reach the sequencer: it
+    // didn't answer within 60 s", 0.21.8): the send may have reached it before the answer was lost.
+    if (m === noAnswer || /timed out|no answer|didn't answer|did not answer/i.test(m))
         return "follow"
     return "fail"
 }
@@ -6597,3 +6610,19 @@ export function whenShown(at) {
     return d.getDate() + " " + months[d.getMonth()] + " " + two(d.getHours()) + ":" + two(d.getMinutes())
 }
 
+
+/// After "Pay from this" (0.21.8): connected apps keep the accounts they were shared, so one that
+/// wasn't shared the new paying account still pays from its own: said, with how to change it.
+/// `grants` [{app, accounts}], `shown(app)` the app's display name. "" when every app has it.
+export function appsKeepAccountsLine(grants, account, shown) {
+    var acc = String(account || "")
+    var bare = acc.replace(/^(Public|Private)\//, "")
+    var apps = (Array.isArray(grants) ? grants : []).filter(function(g) {
+        var list = (g && Array.isArray(g.accounts)) ? g.accounts : []
+        return list.length > 0 && !list.some(function(a) { return String(a).replace(/^(Public|Private)\//, "") === bare })
+    }).map(function(g) { return typeof shown === "function" ? String(shown(g.app)) : String(g.app) })
+    if (bare === "" || apps.length === 0)
+        return ""
+    var names = apps.length === 1 ? apps[0] : apps.slice(0, -1).join(", ") + " and " + apps[apps.length - 1]
+    return " Connected apps keep the accounts you shared with them: " + names + (apps.length === 1 ? " still pays" : " still pay") + " from those. To change that, disconnect and connect again in the app."
+}
