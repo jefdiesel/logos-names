@@ -25299,8 +25299,14 @@ mod tests {
         });
         let set_again = parsed(&names.set_main_name("alice".into()));
         assert_eq!(set_again["success"], true, "{set_again}");
-        assert!(jobs.running_for("alice").is_none());
-        assert!(jobs.state("alice-2").is_err(), "no second set-text job when pay text already matches");
+        assert!(names.jobs().unwrap().running_for("alice").is_none());
+        let pay_rows = config_dir()
+            .map(|dir| activity::all(&dir))
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|entry| entry["kind"] == "name_text" && entry["name"] == "alice" && entry["key"] == pay_address::PAY_TEXT_KEY)
+            .count();
+        assert_eq!(pay_rows, 1, "no second set-text job (or fee row) when pay text already matches");
 
         registry::RECORDS.with(|records| records.borrow_mut().clear());
         let _ = std::fs::remove_dir_all(dir);
