@@ -993,7 +993,14 @@ export function activityLine(entry, now, account, labelOf, asItWas, finalityHour
         sign = commitFee ? "-" : ""
         break
     case "name_reveal":
-        if (e.state === "failed") {
+        // The network not answering is not a refusal: that try is told as such, and step 2 is asked
+        // again by itself (0.21.10: "Reveal refused" stood above the name's "Registered" row).
+        if (e.state === "failed" && revealRetrySoon(e.problem)) {
+            title = "Step 2 for " + (e.name || "a name") + ": no answer from the network"
+            sub = "If it got through, the name shows as Registered; if not, step 2 is asked again by itself while Names is open"
+            amount = ""
+            sign = ""
+        } else if (e.state === "failed") {
             title = "Reveal refused for " + (e.name || "a name")
             sub = (e.problem ? bridgeText(callProblemShown(e.problem).plain, 200) + " · " : "") + (e.charge === "fee" ? "Registration fee not taken; only the commitment fee was spent" : "Deposit not taken; only the commitment fee was spent")
             amount = ""

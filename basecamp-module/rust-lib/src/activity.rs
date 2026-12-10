@@ -443,6 +443,22 @@ fn mark_key(chain: &str, scope: &str, account: &str) -> String {
 
 /// The entries that move money for `account` and aren't counted in its mark yet: those of
 /// `zone` only, when one is given (the same account on another zone is other money).
+/// How long after an own send a rise of exactly what it took out is taken as the chain undoing
+/// it (`rolled_back`), not as money that arrived.
+const ROLLBACK_WINDOW_S: u64 = 30 * 60;
+
+/// Whether a rise of `amount` for `account` is exactly what one of its own sends settled in the
+/// last `ROLLBACK_WINDOW_S` took out (its amount and fee): the chain went back past it.
+fn rolled_back(all: &Map<String, Value>, account: &str, zone: Option<&str>, at: u64, amount: i128) -> bool {
+    amount > 0
+        && all.values().any(|entry| {
+            entry["from"].as_str() == Some(account)
+                && zone.is_none_or(|zone| zone_of(entry) == zone)
+                && entry["at"].as_u64().is_some_and(|made| made < SECONDS_BOUND && made <= at && at - made <= ROLLBACK_WINDOW_S)
+                && matches!(effect(entry, account), (delta, true) if delta == -amount)
+        })
+}
+
 fn touching(all: &Map<String, Value>, account: &str, zone: Option<&str>) -> Vec<String> {
     all.iter()
         .filter(|(_, entry)| entry["from"].as_str() == Some(account) || entry["to"].as_str() == Some(account) || received(entry, account).is_some())
@@ -626,6 +642,10 @@ fn note(dir: &Path, at: u64, chain: &str, scope: &str, zone: Option<&str>, balan
         } else {
             (rise, None)
         };
+        // The chain took back one of this account's own recent sends (round 6, 0.21.10: the
+        // testnet rolled 4gqTip back a nonce and a commit's -230,088 came back): not money that
+        // arrived. The mark follows the balance; the send's row stays as it was.
+        let rise = rise.filter(|(amount, certain)| !(*certain && rolled_back(&all, account, zone, at, *amount)));
         if let Some((rise, certain)) = rise {
             let rise = rise.to_string();
             let mut id = format!("{at}-arrived");
@@ -788,6 +808,20 @@ mod tests {
         let rows = all(&d);
         assert_eq!((rows[0]["kind"].as_str(), rows[0]["amount"].as_str(), rows[0]["to"].as_str()), (Some("arrived"), Some("1000000"), Some("Public/X")));
         assert!(note(&d, 5, &[("Public/X", 1_000_040)]).is_empty(), "an arrival is counted once");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// Round 6 (0.21.10): the testnet rolled an account back past its own commit; the fee coming
+    /// back is not money that arrived. A rise that isn't exactly an own recent send still is.
+    #[test]
+    fn a_chain_rollback_of_an_own_send_is_not_an_arrival() {
+        let d = dir("rollback");
+        note(&d, 1000, &[("Public/A", 1_000_000)]);
+        note(&d, 1001, &[("Public/A", 1_000_000)]);
+        add(&d, 1002, json!({ "kind": "name_commit", "chain": "lez", "from": "Public/A", "name": "alice", "fee": { "paid": "230088" }, "state": "done" }));
+        assert!(note(&d, 1003, &[("Public/A", 769_912)]).is_empty());
+        assert!(note(&d, 1004, &[("Public/A", 1_000_000)]).is_empty(), "the commit undone: {:?}", arrivals(&d));
+        assert_eq!(note(&d, 1005, &[("Public/A", 1_500_000)]).len(), 1, "a real payment still arrives");
         let _ = std::fs::remove_dir_all(d);
     }
 

@@ -184,7 +184,7 @@ Item {
     property bool configKnown: false   // the names module has answered once
     // The names module this app needs: the same release (metadata.json asks for it
     // at install, but an older module can still be the one Basecamp loaded).
-    readonly property string neededModule: "0.21.7"
+    readonly property string neededModule: "0.21.10"
     // This app's own version, as in basecamp/metadata.json (a module test keeps them equal).
     readonly property string appVersion: "0.21.10"
     property string buildCommit: ""   // the module's build commit (get_config build_commit), "" for a dev build

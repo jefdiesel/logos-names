@@ -2628,7 +2628,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
 
   // Version 0.21.2 in Main.qml and metadata.json.
   check("Main.qml version: app 0.21.7, module 0.21.7", [
-    qml.includes('readonly property string neededModule: "0.21.7"'),
+    qml.includes('readonly property string neededModule: "0.21.10"'),
     qml.includes('readonly property string appVersion: "0.21.10"'),
   ], [true, true]);
 }
@@ -2671,7 +2671,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   const logicSrc = readFileSync(new URL("./qml/logic.mjs", import.meta.url), "utf8");
   const meta = JSON.parse(readFileSync(new URL("./metadata.json", import.meta.url), "utf8"));
-  check("metadata.json version 0.21.10 (module 0.21.7)", [meta.version, meta.dependencies[0].version], ["0.21.10", ">=0.21.7"]);
+  check("metadata.json version 0.21.10 (module 0.21.10)", [meta.version, meta.dependencies[0].version], ["0.21.10", ">=0.21.10"]);
   check("Main.qml stops calling it payment address (lezpay:...)", [
     qml.includes("payment address (lezpay:"),
     qml.includes("Your payment address"),
@@ -2788,7 +2788,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes("Logic.chunkProgressLine("),
     qml.includes("Logic.chunkSheetPiecesNote("),
     qml.includes("chunkProgressTimer"),
-    qml.includes('readonly property string neededModule: "0.21.7"'),
+    qml.includes('readonly property string neededModule: "0.21.10"'),
     qml.includes('readonly property string appVersion: "0.21.10"'),
     !qml.includes("!value.cli && cliPath === \"\" && !toolAutoTried"),
   ], [true, true, true, true, true, true, true, true, true, true, true]);
@@ -2889,7 +2889,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     modMeta.version,
     Array.isArray(modMeta.dependencies) && modMeta.dependencies.length === 0,
     (appMeta.dependencies || []).some(d => d.name === "delivery_module"),
-  ], ["0.21.7", true, true]);
+  ], ["0.21.10", true, true]);
 
   check("Main.qml removes chat_module completely", [
     qml.includes("chat_module"),
@@ -3617,13 +3617,13 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
 
   // 0.21.3 to 0.21.5 were app-only releases; 0.21.6 (first Names Wallet test round) changes the
   // module too (Activity hashes and arrivals, profile saves logged, Messages presence).
-  // 0.21.8 is app-only (round 4 fixes): the module stays 0.21.7.
-  check("0.21.10: app 0.21.10, module and Rust lib 0.21.7", [
+  // 0.21.8 and 0.21.9 were app-only; 0.21.10 changes the module too (rollback not an arrival).
+  check("0.21.10: app, module and Rust lib 0.21.10", [
     appMeta.version,
     appMeta.dependencies[0].version,
     modMeta.version,
-    libRs.includes('const MODULE_VERSION: &str = "0.21.7";'),
-  ], ["0.21.10", ">=0.21.7", "0.21.7", true]);
+    libRs.includes('const MODULE_VERSION: &str = "0.21.10";'),
+  ], ["0.21.10", ">=0.21.10", "0.21.10", true]);
 }
 
 // Names 0.21 (call_reaches_tokens): a public call that reaches token accounts shows what its trial
@@ -4137,6 +4137,15 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   const nc = L.pendingRowSummary({ name: "rsix", failed: true, problem: "no registration of rsix has a commitment that landed on this network, so nothing was sent (only Register starts one)" }, {});
   const net = L.pendingRowSummary({ name: "rsix", failed: true, problem: "Could not reach the sequencer: it didn't answer within 15 s" }, {});
   check("pendingRowSummary: no commitment vs no network", [nc.canRetry, /Register it again/.test(nc.line), /network/.test(nc.line), net.canRetry, /couldn't reach the network/.test(net.line)], [false, true, false, true, true]);
+}
+
+// 0.21.10: a reveal the network didn't answer is not "Reveal refused".
+{
+  const L = await import("./qml/logic.mjs");
+  const e = { kind: "name_reveal", chain: "lez", name: "rsix", state: "failed", charge: "fee", problem: "Could not reach the sequencer: it didn't answer within 15 s. Try again shortly.", at: 1 };
+  const r = { kind: "name_reveal", chain: "lez", name: "rsix", state: "failed", charge: "fee", problem: "the registry refused it: commitment expired", at: 1 };
+  check("activityLine: reveal timeout vs refusal", [L.activityLine(e, Date.now(), "", undefined, false, 12).title, L.activityLine(r, Date.now(), "", undefined, false, 12).title],
+    ["Step 2 for rsix: no answer from the network", "Reveal refused for rsix"]);
 }
 
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");

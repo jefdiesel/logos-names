@@ -1,4 +1,4 @@
-# Names 0.21.10 (app only; module stays 0.21.7): fixes from round 6
+# Names 0.21.10 (app and module): fixes from round 6
 
 Round 6 rechecked 0.21.9 on the official LEZ v0.4.1 testnet (scratchpad nt8). Confirmed:
 - The Register panel starts at the account marked Pays, at every width, with no "Not enough" flash; only that account was charged.
@@ -13,8 +13,8 @@ Round 6 rechecked 0.21.9 on the official LEZ v0.4.1 testnet (scratchpad nt8). Co
 - **Pay from this at 700 and 390.** The list re-sorts with the payer first, which left the result line and the row above the window. The page now scrolls them into view.
 - **Send's From at 390.** The second line is the account id alone, so it fits.
 
+- **A chain rollback read as money that arrived (module).** In round 6 the testnet took an account back past its own commit and then forward again (nonce 62 → 61 → 62). The module's balance watch logged the fee coming back as "Arrived +230,088". A rise that is exactly what one of the account's own sends from the last 30 minutes took out is now taken as that send being undone, not as an arrival. (activity.rs `rolled_back`)
+- **"Reveal refused" for a reveal the network didn't answer.** Such a try now reads "Step 2 for <name>: no answer from the network", saying the name shows as Registered if it got through, and that otherwise step 2 is asked again by itself.
+
 ## Known, not changed
-- In round 6 a commit's account went back a nonce and then forward again on the testnet (62 → 61 → 62), charging 562,032 instead of 230,088 with no commitment kept.
-  - The module's balance watch took the rollback for an incoming payment ("Arrived +230,088") and kept the -230,088 commit row.
-  - This is rare (seen once); a module change, left for the next module release.
-- When the sequencer doesn't answer, a reveal is logged as "Reveal refused" in Activity even if it lands on the next try (module).
+- That rollback charged 562,032 instead of 230,088 and kept no commitment. The commit row still shows -230,088, as the wallet reported it. The testnet's sequencer did this; it was seen once.
