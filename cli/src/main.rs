@@ -365,6 +365,16 @@ struct Cli {
     #[arg(long, env = "NAMES_FAUCET_PROGRAM", global = true, value_parser = parse_account)]
     faucet_program: Option<AccountId>,
 
+    /// Account ID of the AMM program `names swap` uses. Defaults to the network profile's
+    /// `programs.amm`.
+    #[arg(long, env = "NAMES_AMM_PROGRAM", global = true, value_parser = parse_account)]
+    amm_program: Option<AccountId>,
+
+    /// Account ID of the live AMM config PDA `names swap` uses. Defaults to the network
+    /// profile's `programs.amm_config`.
+    #[arg(long, env = "NAMES_AMM_CONFIG", global = true, value_parser = parse_account)]
+    amm_config: Option<AccountId>,
+
     /// The LEZ zone this command runs on, instead of the one in use: `home`, a zone's
     /// name, or its channel (`names zone list` shows them). Not together with `--rpc`.
     #[arg(long, env = "LOGOS_NAMES_ZONE", global = true)]
@@ -869,9 +879,13 @@ enum Command {
     #[command(subcommand)]
     Zone(zone::ZoneCommand),
     /// Fungible tokens: list what this wallet holds, send to a name or an account,
-    /// receive private credits. Needs `--token-program` (or NAMES_TOKEN_PROGRAM).
+    /// receive private credits, claim from the faucet. Defaults to the network profile's
+    /// official token program (`--token-program` or NAMES_TOKEN_PROGRAM overrides).
     #[command(subcommand)]
     Token(tokens::TokenCommand),
+    /// Swap fungible tokens on Logos's AMM (`names swap quote ...` or
+    /// `names swap --from <def> --to <def> --amount <decimal>`).
+    Swap(swap::SwapArgs),
     /// NFTs of the reference NFT program: list, make an account ready for a collection,
     /// send, burn, print, receive. Needs `--nft-program` (or NAMES_NFT_PROGRAM).
     #[command(subcommand)]
@@ -1032,6 +1046,7 @@ mod app_secret;
 #[path = "../../basecamp-module/rust-lib/src/text.rs"]
 #[allow(dead_code)] // the module's own parts
 mod text;
+mod swap;
 mod tokens;
 mod nft;
 /// The NFT program's wire format, one file shared with the Basecamp module (as `deposit.rs` is).
@@ -4875,6 +4890,7 @@ fn runs_off_home(command: &Command) -> bool {
         | Command::Wallet { .. }
         | Command::Bridge { .. }
         | Command::Token(_)
+        | Command::Swap(_)
         | Command::Chunk(_)
         | Command::Module(_)
         | Command::Zone(_)
@@ -5129,6 +5145,10 @@ async fn run() -> Result<()> {
                         tokens::TokenCommand::Info { .. }
                             | tokens::TokenCommand::ReceiveAddress { .. },
                     )
+                    | Command::Swap(swap::SwapArgs {
+                        action: Some(swap::SwapAction::Quote { .. }),
+                        ..
+                    })
                     | Command::Nft(nft::NftCommand::Info { .. })
                     | Command::Module(
                         module::Request::AccountNew { .. }
@@ -5166,6 +5186,11 @@ async fn run() -> Result<()> {
         faucet_program: cli.faucet_program.or_else(|| if on_home { net.faucet.as_deref().and_then(|id| parse_account(id.trim()).ok()) } else { None }),
         legacy_tokens: legacy_tokens.clone(),
     };
+    let swap_env = swap::SwapEnv {
+        amm_program: cli.amm_program.or_else(|| if on_home { net.amm.as_deref().and_then(|id| parse_account(id.trim()).ok()) } else { None }),
+        amm_config: cli.amm_config.or_else(|| if on_home { net.amm_config.as_deref().and_then(|id| parse_account(id.trim()).ok()) } else { None }),
+        ata_program: token_env.ata_program,
+    };
     match cli.command {
         Command::Setup { shield } => setup(&mut client, shield).await,
         Command::Chain(command) => {
@@ -5181,6 +5206,7 @@ async fn run() -> Result<()> {
             let tokens = tokens::Tokens::select_for_network(cli.token_program, &cli.token_codec, official_token, &legacy_tokens)?;
             client.token(&tokens, &token_env, command).await
         }
+        Command::Swap(args) => client.swap(&swap_env, args).await,
         Command::Module(module::Request::Token(request)) => {
             let tokens = tokens::Tokens::select_for_network(cli.token_program, &cli.token_codec, official_token, &legacy_tokens)?;
             client.module_token(&tokens, request).await

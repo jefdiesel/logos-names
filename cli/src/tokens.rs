@@ -819,7 +819,6 @@ pub(crate) enum SendStep {
     },
     /// Transfer `amount` from this wallet's token account to `to` (`official_token_core::Message::Transfer`).
     Transfer {
-        definition: AccountId,
         to: AccountId,
         amount: u128,
     },
@@ -865,7 +864,6 @@ pub(crate) fn plan_official_send(
         });
     }
     steps.push(SendStep::Transfer {
-        definition,
         to: recipient_holding,
         amount,
     });
@@ -1259,7 +1257,7 @@ fn describe_send_step(
         SendStep::CreateRecipientAta { owner, ata, .. } => format!(
             "create recipient ATA ({ata}) for {owner} ({token_name})"
         ),
-        SendStep::Transfer { to, amount, .. } => format!(
+        SendStep::Transfer { to, amount } => format!(
             "transfer {amount} {token_name} from token account to {to}"
         ),
     }
@@ -2861,7 +2859,7 @@ impl Client {
                         .await?;
                     last_tx = Some((hash, block));
                 }
-                SendStep::Transfer { to, amount, .. } => {
+                SendStep::Transfer { to, amount } => {
                     let ta = token_account.ok_or_else(|| anyhow!("token account missing"))?;
                     let mentions = vec![
                         AccountIdentity::Public(ta).select_program_actor_state(tokens.program),
@@ -3622,7 +3620,6 @@ mod tests {
         assert_eq!(
             direct,
             vec![SendStep::Transfer {
-                definition: def,
                 to: recipient_ata,
                 amount: 500,
             }]
@@ -3640,7 +3637,6 @@ mod tests {
                     amount: 300,
                 },
                 SendStep::Transfer {
-                    definition: def,
                     to: recipient_ata,
                     amount: 500,
                 },
@@ -3672,7 +3668,6 @@ mod tests {
                     definition: def,
                 },
                 SendStep::Transfer {
-                    definition: def,
                     to: recipient_ata,
                     amount: 500,
                 },
