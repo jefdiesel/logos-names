@@ -14,6 +14,8 @@ Round 3 ran every journey at 1280, 700 and 390 px on the official LEZ v0.4.1 tes
 - Search and Profile read the name again once it is registered (they kept "Available").
 
 ## LOW
+- An app call's Activity row shows its fee (paid, or "fee about …" from the trial run); its token moves were already there.
+- A fact's sentence on an approval sheet is read whole at 390 (the call's fee line was cut at 3 lines).
 - No "Send it" while a name's account is unread or the name takes no payments.
 - A "… copied." line doesn't follow to other wallet screens.
 - The Names row's NFT note sits beside the card in its own column (squeezed at 700, overlapping at 390).
