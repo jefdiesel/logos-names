@@ -8305,19 +8305,20 @@ impl NamesModule for Names {
             let url = std::env::var("LOGOS_NAMES_BRIDGE_RPC").ok().filter(|url| !url.trim().is_empty()).unwrap_or_else(|| self.lez04_rpc());
             let programs = self.bridge_programs_now();
             // On the profile's own chain (and only when this read is of it), each account's
-            // holding of the network's canonical token program too (Names 0.21.1, R6-3): Assets
-            // shows the tokens a Vest claim gave, from the same reply as the account's LEZ.
-            let canonical = self.call_token_program().filter(|_| url == self.sequencer);
+            // holdings of the network's canonical token program and its older ones too (Names
+            // 0.21.1 R6-3, Names 0.22): current first, then legacy, from the same reply as LEZ.
+            let canonical_current = self.call_token_program().filter(|_| url == self.sequencer);
+            let canonical = provider::reachable_token_programs(canonical_current.as_ref());
             let key = format!(
                 "{BRIDGE_NET_KEY}{url}:{}:{}:{}",
                 programs.iter().map(registry::account_text).collect::<Vec<_>>().join("+"),
                 accounts.iter().map(registry::account_text).collect::<Vec<_>>().join(","),
-                canonical.as_ref().map(registry::account_text).unwrap_or_default()
+                canonical.iter().map(registry::account_text).collect::<Vec<_>>().join("+")
             );
             let (fetch_url, fetch_dir) = (url.clone(), dir.clone());
             let marked = watched_now.clone();
             let read = self.read_in_background(key, bridge_net::EVERY, move || {
-                let mut read = bridge_net::read_with(&fetch_url, &programs, &accounts, canonical, &fetch_dir, now())?;
+                let mut read = bridge_net::read_with(&fetch_url, &programs, &accounts, &canonical, &fetch_dir, now())?;
                 for row in read["accounts"].as_array_mut().into_iter().flatten() {
                     if row["account"].as_str().is_some_and(|account| marked.iter().any(|m| m == account)) {
                         row["watched"] = Value::Bool(true);

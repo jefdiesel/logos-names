@@ -1061,17 +1061,19 @@ pub fn reset_seen(dir: &Path, now: u64) -> Option<u64> {
 /// The module reads with [`read_with`]; this is its form off the profile's chain (the tests').
 #[cfg(test)]
 pub fn read(url: &str, programs: &[AccountId], accounts: &[AccountId], dir: &Path, now: u64) -> Result<Value, String> {
-    read_with(url, programs, accounts, None, dir, now)
+    read_with(url, programs, accounts, &[], dir, now)
 }
 
-/// [`read`], with each account's holding of the network's canonical token program `canonical`
-/// too (given only on the network profile's own chain; Names 0.21.1, R6-3). It comes from the
-/// account's same `getAccount` reply, as `canonical: [{definition, name, decimals, amount}]` on
-/// its row (at most one: the canonical program keeps one holding per account), never among the
-/// bridged `tokens`, so the History's marks, Move and the send-backs don't take it for a bridged
-/// token. A state there that isn't a holding is left out, never failing the read; a definition's
-/// name is read once a chain (within `NAMES_PER_READ`), and one not read yet shows with none.
-pub fn read_with(url: &str, programs: &[AccountId], accounts: &[AccountId], canonical: Option<AccountId>, dir: &Path, now: u64) -> Result<Value, String> {
+/// [`read`], with each account's holdings of the network's canonical token programs `canonical`
+/// too (given only on the network profile's own chain; Names 0.21.1 R6-3, Names 0.22 for older
+/// token programs: current first, then legacy). They come from the account's same `getAccount`
+/// reply, as `canonical: [{program, older, definition, name, decimals, amount}]` on its row (at
+/// most one per program, since a canonical program keeps one holding per account; `older` is
+/// `true` for every program after the first), never among the bridged `tokens`, so the History's
+/// marks, Move and the send-backs don't take them for bridged tokens. A state there that isn't a
+/// holding is left out, never failing the read; a definition's name is read once a chain per
+/// program (within `NAMES_PER_READ`), and one not read yet shows with none.
+pub fn read_with(url: &str, programs: &[AccountId], accounts: &[AccountId], canonical: &[AccountId], dir: &Path, now: u64) -> Result<Value, String> {
     let deadline = Deadline::after(READ_BUDGET);
     let channel = call(url, "getChannelId", json!([]), deadline)?;
     let channel = channel.as_str().and_then(crate::zones::channel).ok_or("the bridge test network didn't say which chain it is")?;
@@ -1242,14 +1244,32 @@ pub fn read_with(url: &str, programs: &[AccountId], accounts: &[AccountId], cano
     }
     let tokens: Vec<Value> = bridges.iter().flat_map(|bridge| bridge.tokens.iter().cloned()).collect();
 
-    // The canonical token program's definition names read on this chain, kept (a definition's
-    // name never changes once made); `null` for one read without a name.
-    let canonical_text = canonical.map(|id| registry::account_text(&id));
-    let mut canonical_names: serde_json::Map<String, Value> = if same_chain && saved["canonical"]["program"].as_str() == canonical_text.as_deref() {
-        saved["canonical"]["names"].as_object().cloned().unwrap_or_default()
-    } else {
-        serde_json::Map::new()
-    };
+    // Canonical token programs to read on this chain (current first, then older ones; no repeats).
+    let mut canonical_programs: Vec<AccountId> = Vec::new();
+    for program in canonical {
+        if !canonical_programs.contains(program) {
+            canonical_programs.push(*program);
+        }
+    }
+    // Each canonical token program's definition names read on this chain, kept per program (a
+    // definition's name never changes once made); `null` for one read without a name. Also reads
+    // the earlier single-program shape `{ program, names }` without error.
+    let canonical_text = canonical_programs.first().map(registry::account_text);
+    let mut canonical_names: BTreeMap<String, serde_json::Map<String, Value>> = BTreeMap::new();
+    if same_chain {
+        if let Some(by_program) = saved["canonical"]["by_program"].as_object() {
+            for (program, names) in by_program {
+                if let Some(map) = names.as_object() {
+                    canonical_names.insert(program.clone(), map.clone());
+                }
+            }
+        } else if let (Some(program), Some(names)) = (
+            saved["canonical"]["program"].as_str(),
+            saved["canonical"]["names"].as_object(),
+        ) {
+            canonical_names.insert(program.to_owned(), names.clone());
+        }
+    }
 
     let mut rows = Vec::new();
     for (at, account) in accounts.iter().enumerate() {
@@ -1285,20 +1305,30 @@ pub fn read_with(url: &str, programs: &[AccountId], accounts: &[AccountId], cano
         // Holdings no configured bridge lists, under any of their token programs.
         let listed: Vec<String> = tokens.iter().filter_map(|t| t["definition"].as_str().map(str::to_owned)).collect();
         let other: usize = held.iter().map(|(_, map)| map.keys().filter(|definition| !listed.contains(&registry::account_text(definition))).count()).sum();
-        // The account's holding of the network's canonical token program, from this same reply.
+        // The account's holdings of the network's canonical token programs (current first, then
+        // older ones), from this same reply.
         let mut canonical_rows = Vec::new();
-        if let Some(program) = &canonical {
+        for (at_program, program) in canonical_programs.iter().enumerate() {
             if let Some((definition, amount)) = state_under(&read, program).ok().and_then(|bytes| decode_canonical_holding(&bytes)) {
+                let program_text = registry::account_text(program);
                 let definition = registry::account_text(&definition);
-                if !canonical_names.contains_key(&definition) && names_left.get() > 0 {
+                let names = canonical_names.entry(program_text.clone()).or_default();
+                if !names.contains_key(&definition) && names_left.get() > 0 {
                     names_left.set(names_left.get() - 1);
                     if let Ok(found) = call(url, "getAccount", json!([definition]), deadline) {
                         let name = state_under(&found, program).ok().and_then(|bytes| decode_canonical_name(&bytes));
-                        canonical_names.insert(definition.clone(), json!(name));
+                        names.insert(definition.clone(), json!(name));
                     }
                 }
-                let name = canonical_names.get(&definition).cloned().unwrap_or(Value::Null);
-                canonical_rows.push(json!({ "definition": definition, "name": name, "decimals": 0, "amount": amount.to_string() }));
+                let name = names.get(&definition).cloned().unwrap_or(Value::Null);
+                canonical_rows.push(json!({
+                    "program": program_text,
+                    "older": at_program > 0,
+                    "definition": definition,
+                    "name": name,
+                    "decimals": 0,
+                    "amount": amount.to_string(),
+                }));
             }
         }
         rows.push(json!({ "account": format!("Public/{text}"), "found": true, "native": native.to_string(), "tokens": token_rows, "other_tokens": other, "canonical": canonical_rows }));
@@ -1316,7 +1346,11 @@ pub fn read_with(url: &str, programs: &[AccountId], accounts: &[AccountId], cano
         (Some(_), Some(before)) if same_chain => before.max(height),
         _ => height,
     };
-    save_state(dir, &json!({ "channel": channel, "height": kept_height, "suspect": suspect, "reset_at": reset_at, "bridges": kept_now, "canonical": { "program": canonical_text, "names": canonical_names } }));
+    let by_program: serde_json::Map<String, Value> = canonical_names
+        .into_iter()
+        .map(|(program, names)| (program, Value::Object(names)))
+        .collect();
+    save_state(dir, &json!({ "channel": channel, "height": kept_height, "suspect": suspect, "reset_at": reset_at, "bridges": kept_now, "canonical": { "program": canonical_text, "by_program": by_program } }));
     let problems: Vec<&str> = bridges.iter().filter_map(|bridge| bridge.problem.as_deref()).collect();
     Ok(json!({
         "network": NAME,
@@ -1643,10 +1677,10 @@ mod tests {
             (200, fixture(file).to_string())
         });
         let dir = scratch("canonical");
-        let read = read_with(&url, &[], &[id(HOLDER), id(UNSEEN)], Some(id(CANONICAL)), &dir, 1_000).expect("reads");
+        let read = read_with(&url, &[], &[id(HOLDER), id(UNSEEN)], &[id(CANONICAL)], &dir, 1_000).expect("reads");
         let holder = &read["accounts"][0];
         assert_eq!((holder["found"].as_bool(), holder["native"].as_str()), (Some(true), Some("401712869")));
-        assert_eq!(holder["canonical"], json!([{ "definition": VESTTEST, "name": "VESTTEST", "decimals": 0, "amount": "39577068" }]));
+        assert_eq!(holder["canonical"], json!([{ "program": CANONICAL, "older": false, "definition": VESTTEST, "name": "VESTTEST", "decimals": 0, "amount": "39577068" }]));
         assert!(holder["tokens"].as_array().unwrap().is_empty(), "never among the bridged tokens");
         assert!(read["tokens"].as_array().unwrap().is_empty(), "nor in the token list the History marks");
         assert_eq!(read["accounts"][1]["canonical"], json!([]), "an unseen account holds nothing");
@@ -1654,14 +1688,105 @@ mod tests {
         assert_eq!(NAME_READS.load(std::sync::atomic::Ordering::SeqCst), 1);
         // The next read of the same chain keeps the name: the definition isn't asked again.
         HEIGHT.store(9_830, std::sync::atomic::Ordering::SeqCst);
-        let again = read_with(&url, &[], &[id(HOLDER)], Some(id(CANONICAL)), &dir, 1_030).unwrap();
+        let again = read_with(&url, &[], &[id(HOLDER)], &[id(CANONICAL)], &dir, 1_030).unwrap();
         assert_eq!(again["accounts"][0]["canonical"][0]["name"], "VESTTEST");
         assert_eq!(NAME_READS.load(std::sync::atomic::Ordering::SeqCst), 1);
         // Off the profile's chain (no canonical program given): the account's LEZ only.
-        let plain = read_with(&url, &[], &[id(HOLDER)], None, &dir, 1_060).unwrap();
+        let plain = read_with(&url, &[], &[id(HOLDER)], &[], &dir, 1_060).unwrap();
         assert_eq!(plain["accounts"][0]["canonical"], json!([]));
         assert!(plain["canonical_program"].is_null());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Names 0.22: an account holding both a current (FWX7CE) and an older (DtFUN7) canonical
+    /// token shows two rows, the current first (`older: false`) and the legacy one second
+    /// (`older: true`); definition names are cached per program, and an old single-program state
+    /// file still loads cleanly.
+    #[test]
+    fn an_account_holding_current_and_older_canonical_tokens_shows_both() {
+        const CURRENT: &str = "FWX7CEBW3fkYDYgrJUVvuhDgEP1XEk7QmnVkAjAbaK2Y";
+        let new_def = [0x42_u8; 32];
+        let new_def_text = registry::account_text(&new_def);
+        let mut holding = vec![1_u8];
+        holding.extend_from_slice(&new_def);
+        holding.extend_from_slice(&12_345_u128.to_le_bytes());
+        let mut def_bytes = vec![0_u8];
+        def_bytes.extend_from_slice(&(6_u32).to_le_bytes());
+        def_bytes.extend_from_slice(b"NEWTOK");
+        def_bytes.extend_from_slice(&1_000_000_u128.to_le_bytes());
+        def_bytes.push(0);
+
+        let mut holder_reply = fixture("canonical-holder.json");
+        holder_reply["result"]["data"]["actor_states"]
+            .as_object_mut()
+            .unwrap()
+            .insert(CURRENT.to_owned(), json!(holding));
+        let new_def_reply = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": { "nonce": 0, "data": { "actor_states": { CURRENT: def_bytes } } }
+        });
+
+        let holder_body = holder_reply.to_string();
+        let new_def_body = new_def_reply.to_string();
+        let old_def_body = fixture("canonical-def-vesttest.json").to_string();
+        let unseen_body = fixture("unseen.json").to_string();
+        let new_def_for_rpc = new_def_text.clone();
+        static NAME_READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let url = registry::stub_rpc(move |request| {
+            let account = request["params"][0].as_str().unwrap_or_default().to_owned();
+            match request["method"].as_str().unwrap_or_default() {
+                "getChannelId" => registry::rpc_ok(json!(CHANNEL)),
+                "getLastBlockId" => registry::rpc_ok(json!(9_830)),
+                "getAccount" if account == HOLDER => (200, holder_body.clone()),
+                "getAccount" if account == new_def_for_rpc => {
+                    NAME_READS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    (200, new_def_body.clone())
+                }
+                "getAccount" if account == VESTTEST => {
+                    NAME_READS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    (200, old_def_body.clone())
+                }
+                "getAccount" => (200, unseen_body.clone()),
+                _ => (403, json!({ "jsonrpc": "2.0", "id": 1, "error": { "code": -32601, "message": "method not served here" } }).to_string()),
+            }
+        });
+
+        let dir = scratch("canonical-multi");
+        let programs = [id(CURRENT), id(CANONICAL)];
+        let read = read_with(&url, &[], &[id(HOLDER)], &programs, &dir, 1_000).expect("reads");
+        let rows = &read["accounts"][0]["canonical"];
+        assert_eq!(
+            *rows,
+            json!([
+                { "program": CURRENT, "older": false, "definition": new_def_text, "name": "NEWTOK", "decimals": 0, "amount": "12345" },
+                { "program": CANONICAL, "older": true, "definition": VESTTEST, "name": "VESTTEST", "decimals": 0, "amount": "39577068" },
+            ])
+        );
+        assert_eq!(read["canonical_program"], CURRENT);
+        assert_eq!(NAME_READS.load(std::sync::atomic::Ordering::SeqCst), 2);
+        // Second read on the same chain reuses both per-program cached names.
+        let again = read_with(&url, &[], &[id(HOLDER)], &programs, &dir, 1_030).expect("reads again");
+        assert_eq!(again["accounts"][0]["canonical"], *rows);
+        assert_eq!(NAME_READS.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+        // An old single-program state file (`canonical.names`) loads cleanly and keeps its name.
+        let old_dir = scratch("canonical-old-state");
+        save_state(
+            &old_dir,
+            &json!({
+                "channel": CHANNEL,
+                "height": 9_825,
+                "reset_at": null,
+                "bridges": [],
+                "canonical": { "program": CANONICAL, "names": { VESTTEST: "VESTTEST" } }
+            }),
+        );
+        let migrated = read_with(&url, &[], &[id(HOLDER)], &programs, &old_dir, 1_060).expect("migrates old state");
+        assert_eq!(migrated["accounts"][0]["canonical"], *rows);
+        assert_eq!(NAME_READS.load(std::sync::atomic::Ordering::SeqCst), 3, "only the new program's definition needed a read");
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(old_dir);
     }
 
     #[test]
