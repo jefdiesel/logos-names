@@ -172,9 +172,9 @@ Item {
     property bool configKnown: false   // the names module has answered once
     // The names module this app needs: the same release (metadata.json asks for it
     // at install, but an older module can still be the one Basecamp loaded).
-    readonly property string neededModule: "0.21.6"
+    readonly property string neededModule: "0.21.7"
     // This app's own version, as in basecamp/metadata.json (a module test keeps them equal).
-    readonly property string appVersion: "0.21.6"
+    readonly property string appVersion: "0.21.7"
     property string buildCommit: ""   // the module's build commit (get_config build_commit), "" for a dev build
     property var moduleFeatures: []    // get_config features: what this build of the names module can do
     property real machineMemory: 0     // get_config memory_bytes: this computer's memory (0: unknown)
@@ -520,7 +520,10 @@ Item {
         for (var j = 0; j < cliPending.length; j++)
             if (cliPending[j].name === word)
                 return true
-        return false
+        for (var k = 0; k < pendingNames.length; k++)
+            if (pendingNames[k].name === word)
+                return true
+        return registerResults[word] !== undefined
     }
 
     /// Says one line in the page's status line. `how`: true for a failure (shown as a problem, or
@@ -4175,6 +4178,7 @@ Item {
         myNames = []
         pendingNames = []
         commitFollow = null
+        registerFailed = null
         registerWaiting = ""
         nameTerms = ({})
         revealing = false
@@ -6063,6 +6067,7 @@ Item {
                     commitFollow = null
                 } else if (followed === "lost") {
                     say(Logic.commitFollowLine(commitFollow, "lost"), true)
+                    registerFailed = { name: commitFollow.name, text: Logic.commitFollowLine(commitFollow, "lost") }
                     commitFollow = null
                 }
             }
@@ -6140,6 +6145,10 @@ Item {
         var next = Object.assign({}, registerResults)
         next[name] = { text: text, kind: kind }
         registerResults = next
+        // The page that offered to register it is read again: it is taken now (0.21.7: Profile
+        // and Search kept showing "Available" for the name just registered).
+        if (kind === "done" && (missing === name || (record !== null && record.name === name)))
+            againAfter(2000, function() { read(name) })
     }
 
     // ── A name is an address (Jef, 2026-11-21): no step to publish it ──────
@@ -6973,6 +6982,8 @@ Item {
             return
         }
         registerWaiting = name
+        if (registerFailed !== null && registerFailed.name === name)
+            registerFailed = null
         pending = { name: name, sent: false }
         say("Asking the wallet to sign…", "working")
         // On LEZ 0.4 private payments are off: a name is registered public-only, with no private
@@ -7012,8 +7023,11 @@ Item {
                 return
             }
             say(message, true)
+            // Kept as a row in Names until dismissed: the page it was pressed on may be closed (0.21.7).
+            registerFailed = { name: name, text: Logic.commitFailedLine(name, sentence(message)) }
         }, 180000)
     }
+    property var registerFailed: null  // {name, text}: a registration that ended without step 1 on the chain
     property var commitFollow: null    // {name, at}: a commit the wallet didn't answer, looked for in the registrations
     property string registerWaiting: "" // a name whose step 1 is being sent or waits its turn (the next block, another change)
     // While a commit is looked for or a registration is under way, the registrations are read
@@ -7026,6 +7040,7 @@ Item {
             root.loadMine()
             if (root.commitFollow !== null && Logic.commitFollowState(root.commitFollow, root.pendingNames, root.myNames, Date.now()) === "lost") {
                 root.say(Logic.commitFollowLine(root.commitFollow, "lost"), true)
+                root.registerFailed = { name: root.commitFollow.name, text: Logic.commitFollowLine(root.commitFollow, "lost") }
                 root.commitFollow = null
             }
         }
@@ -7564,18 +7579,31 @@ Item {
         mainNameNoteKind = "working"
         askLater("set_main_name", [target], function(value) {
             mainNameSetting = ""
+            mainNameTries = 0
             savedMain = value ? String(value) : ""
             moduleClearedMain = ""
-            mainNameNote = savedMain !== "" ? "Main name set to " + savedMain + "." : "Main name updated."
+            mainNameNote = savedMain !== "" ? "Main name set to " + savedMain + ". If it didn't say where to pay it yet, your account is recorded on it too, so people can pay it by name: one network fee, listed in Activity." : "Main name updated."
             mainNameNoteKind = "done"
+            loadActivity()
             msgLoadStatus()
         }, function(message) {
             mainNameSetting = ""
+            // Just registered: the registry read can lag a block or two. Tried again by itself (0.21.7).
+            var ours = allMine.some(function(entry) { return entry.name === target })
+            if (ours && /not registered/i.test(String(message)) && mainNameTries < 4) {
+                mainNameTries += 1
+                mainNameNote = target + " was just registered; waiting for the chain to show it, then it's made main (about a minute)."
+                mainNameNoteKind = "working"
+                againAfter(20000, function() { setMain(target) })
+                return
+            }
+            mainNameTries = 0
             mainNameNote = sentence(message)
             mainNameNoteKind = "problem"
             say(message, true)
         })
     }
+    property int mainNameTries: 0
 
     /// Removes a failed or stuck registration from this wallet's pending list via `pending_dismiss(name)`.
     function dismissPending(name) {
@@ -13929,7 +13957,7 @@ Item {
 
                 // 1. The image. A name card is drawn here; any other is loaded only once allowed,
                 // with missing, loading, unverified, and failed states each shown as such.
-                NameCard { visible: nftItemPage.deed && nftItemPage.shown && root.nftItemDeed !== ""; name: root.nftItemDeed; side: root.px(320) }
+                NameCard { visible: nftItemPage.deed && nftItemPage.shown && root.nftItemDeed !== ""; name: root.nftItemDeed; side: Math.min(root.px(320), Math.max(120, nftItemPage.width)) }
                 NftArt {
                     visible: !nftItemPage.deed && nftItemPage.row !== null
                     side: root.px(240)
@@ -16668,7 +16696,16 @@ Item {
                             kind: root.mainNameNoteKind
                             text: root.mainNameNote
                         }
-                        Hint { visible: root.allMine.length === 0 && root.cliPending.length === 0 && root.pendingNames.length === 0 && root.commitFollow === null && root.registerWaiting === ""; text: root.cliKnown ? "None yet." : "Reading your names…" }
+                        // A registration that ended without step 1 on the chain: said here until dismissed (0.21.7).
+                        ColumnLayout {
+                            visible: root.registerFailed !== null
+                            Layout.fillWidth: true
+                            spacing: 4
+                            Text { textFormat: Text.PlainText; Layout.fillWidth: true; elide: Text.ElideRight; text: root.registerFailed !== null ? root.registerFailed.name : ""; color: root.ink; font.family: root.sans; font.pixelSize: root.px(22); font.weight: Font.Bold }
+                            StatusLine { kind: "problem"; text: root.registerFailed !== null ? root.registerFailed.text : "" }
+                            Link { text: "Dismiss"; color: root.faint; font.pixelSize: root.px(15); onPressed: root.registerFailed = null }
+                        }
+                        Hint { visible: root.registerFailed === null && root.allMine.length === 0 && root.cliPending.length === 0 && root.pendingNames.length === 0 && root.commitFollow === null && root.registerWaiting === ""; text: root.cliKnown ? "None yet." : "Reading your names…" }
                         // Step 1 still being sent (or waiting for the next block or another change).
                         ColumnLayout {
                             visible: root.registerWaiting !== "" && (root.commitFollow === null || root.commitFollow.name !== root.registerWaiting)
@@ -16735,13 +16772,21 @@ Item {
                                     text: root.registerResults[myName.modelData.name] ? root.registerResults[myName.modelData.name].text : ""
                                 }
                                 // Its NFT (registry v8, LEZ 0.4): every name has its tied card; shown once read.
+                                // The card, then its note and link in their own column (0.21.7: at 700 the note
+                                // was one word a line and at 390 it ran over the link).
                                 RowLayout {
                                     readonly property var deedInfo: root.nameDeeds[myName.modelData.name] || {}
                                     visible: root.namesNet === "0.4" && !!deedInfo.deed
+                                    Layout.fillWidth: true
                                     spacing: 12
-                                    NameCard { name: myName.modelData.name; side: root.px(72) }
-                                    Hint { font.pixelSize: root.px(14); text: "Its NFT card. It moves with the name when you transfer it." }
-                                    Link { text: "See it in Collectibles"; font.pixelSize: root.px(15); onPressed: root.openCollectibles() }
+                                    NameCard { name: myName.modelData.name; side: root.px(72); Layout.alignment: Qt.AlignTop }
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
+                                        spacing: 4
+                                        Hint { Layout.fillWidth: true; font.pixelSize: root.px(14); text: "Its NFT card. It moves with the name when you transfer it." }
+                                        Link { text: "See it in Collectibles"; font.pixelSize: root.px(15); onPressed: root.openCollectibles() }
+                                    }
                                 }
                                 // Publishing its account: said under its own row.
                                 StatusLine { visible: root.notice !== "" && root.noticeAt === "publish:" + myName.modelData.name; kind: root.noticeKind; text: root.notice }

@@ -967,8 +967,11 @@ export function activityLine(entry, now, account, labelOf, asItWas, finalityHour
     case "name_profile":
     case "name_text":
     case "name_page":
-        title = (kind === "name_profile" ? "Saved the profile of " : kind === "name_page" ? "Published the page of " : "Saved an entry on ") + (e.name || "a name")
-        sub = "on LEZ" + (kind === "name_text" && e.key ? ", " + clean(e.key) : "") + (e.from ? " · from " + whoShown(e.from) : "")
+        // The "pay" entry is the account people pay the name at, written when it is made main (0.21.7).
+        var payEntry = kind === "name_text" && e.key === "pay"
+        title = payEntry ? "Recorded where to pay " + (e.name || "a name")
+            : (kind === "name_profile" ? "Saved the profile of " : kind === "name_page" ? "Published the page of " : "Saved an entry on ") + (e.name || "a name")
+        sub = "on LEZ" + (payEntry ? ", so people can pay it by name" : kind === "name_text" && e.key ? ", " + clean(e.key) : "") + (e.from ? " · from " + whoShown(e.from) : "")
         var saveFee = e.fee && typeof e.fee === "object" ? e.fee.paid : e.fee
         amount = saveFee ? grouped(saveFee) : ""
         sign = saveFee ? "-" : ""
@@ -6353,11 +6356,20 @@ export function activeAppRequestUpdate(outcome, active) {
 /// module was busy: nothing was sent, ask again), "follow" (no answer in time: it may have been
 /// sent, so the registrations are read until it shows; it is never sent again), or "fail".
 export function commitFailure(message, busy, noAnswer) {
-    if (message === busy)
+    var m = String(message || "")
+    if (m === busy || /\bbusy\b|still working/i.test(m))
         return "retry"
-    if (message === noAnswer)
+    // A call that timed out may still have been sent: looked for, never sent again (0.21.7:
+    // "async callMethod timed out" was taken as a failure and the registration vanished).
+    if (m === noAnswer || /timed out|no answer/i.test(m))
         return "follow"
     return "fail"
+}
+
+/// The lasting line for a registration that ended without step 1 on the chain (0.21.7).
+export function commitFailedLine(name, reason) {
+    var why = String(reason || "").trim().replace(/[.!?]+$/, "")
+    return String(name) + " wasn't registered" + (why !== "" ? ": " + why : "") + ". Look in Activity for any fee, then search the name to try again."
 }
 
 /// How long a commit whose answer didn't come is looked for in the module's registrations

@@ -2299,7 +2299,7 @@ const WALLET_SDK_VERSION: &str = "1.1";
 /// `get_config` reports it so the Names app can refuse a module from another
 /// release (the app's own metadata asks for at least this at install, but an
 /// older module can still be the one loaded).
-const MODULE_VERSION: &str = "0.21.6";
+const MODULE_VERSION: &str = "0.21.7";
 
 /// How far this computer's clock may run ahead of the chain's before a registration's commitment
 /// is dropped as expired by it (`Commitment::expired_by_local_clock`).
@@ -5967,6 +5967,7 @@ impl Names {
         let Some(public_text) = cli::saved_account(&setup.wallet, "public") else { return };
         let Ok(public_id) = registry::parse_account(&public_text) else { return };
         let Ok(Some(key)) = wallet::public_key(&setup, &public_id) else { return };
+        let payer = format!("Public/{}", registry::account_text(&public_id));
         let Ok(addr) = pay_address::PayAddress::new(public_id, key) else { return };
         let initial_key = addr.initial_key_hex();
         if let Some(program) = self.program {
@@ -5988,7 +5989,11 @@ impl Names {
         let Ok(command) = cli::set_text_args(name, pay_address::PAY_TEXT_KEY, &initial_key) else { return };
         let Ok(jobs) = self.jobs() else { return };
         let Ok(id) = jobs.prepare(name) else { return };
-        let _ = jobs.start(&setup, &id, name, "set_text", command, None);
+        // It pays a network fee: kept in the Activity with its job, so the row settles with the
+        // fee and hash when the job ends (0.21.7: round 3 found the fee with no row).
+        if let Ok(started) = jobs.start(&setup, &id, name, "set_text", command, None) {
+            self.log_activity(json!({ "kind": "name_text", "chain": "lez", "name": name, "key": pay_address::PAY_TEXT_KEY, "from": payer, "state": "sending", "job": started["id"].clone() }));
+        }
     }
 
     /// Remembers `name` for `program`, for `mine`.

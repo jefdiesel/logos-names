@@ -2626,9 +2626,9 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   ], [true, true, true, true, false]);
 
   // Version 0.21.2 in Main.qml and metadata.json.
-  check("Main.qml version: app 0.21.6, module 0.21.6", [
-    qml.includes('readonly property string neededModule: "0.21.6"'),
-    qml.includes('readonly property string appVersion: "0.21.6"'),
+  check("Main.qml version: app 0.21.7, module 0.21.7", [
+    qml.includes('readonly property string neededModule: "0.21.7"'),
+    qml.includes('readonly property string appVersion: "0.21.7"'),
   ], [true, true]);
 }
 
@@ -2670,7 +2670,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   const logicSrc = readFileSync(new URL("./qml/logic.mjs", import.meta.url), "utf8");
   const meta = JSON.parse(readFileSync(new URL("./metadata.json", import.meta.url), "utf8"));
-  check("metadata.json version 0.21.6 (app and module 0.21.6)", [meta.version, meta.dependencies[0].version], ["0.21.6", ">=0.21.6"]);
+  check("metadata.json version 0.21.7 (app and module 0.21.7)", [meta.version, meta.dependencies[0].version], ["0.21.7", ">=0.21.7"]);
   check("Main.qml stops calling it payment address (lezpay:...)", [
     qml.includes("payment address (lezpay:"),
     qml.includes("Your payment address"),
@@ -2787,8 +2787,8 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes("Logic.chunkProgressLine("),
     qml.includes("Logic.chunkSheetPiecesNote("),
     qml.includes("chunkProgressTimer"),
-    qml.includes('readonly property string neededModule: "0.21.6"'),
-    qml.includes('readonly property string appVersion: "0.21.6"'),
+    qml.includes('readonly property string neededModule: "0.21.7"'),
+    qml.includes('readonly property string appVersion: "0.21.7"'),
     !qml.includes("!value.cli && cliPath === \"\" && !toolAutoTried"),
   ], [true, true, true, true, true, true, true, true, true, true, true]);
 }
@@ -2888,7 +2888,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     modMeta.version,
     Array.isArray(modMeta.dependencies) && modMeta.dependencies.length === 0,
     (appMeta.dependencies || []).some(d => d.name === "delivery_module"),
-  ], ["0.21.6", true, true]);
+  ], ["0.21.7", true, true]);
 
   check("Main.qml removes chat_module completely", [
     qml.includes("chat_module"),
@@ -3616,12 +3616,12 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
 
   // 0.21.3 to 0.21.5 were app-only releases; 0.21.6 (first Names Wallet test round) changes the
   // module too (Activity hashes and arrivals, profile saves logged, Messages presence).
-  check("0.21.6: app 0.21.6, module and Rust lib 0.21.6", [
+  check("0.21.7: app 0.21.7, module and Rust lib 0.21.7", [
     appMeta.version,
     appMeta.dependencies[0].version,
     modMeta.version,
-    libRs.includes('const MODULE_VERSION: &str = "0.21.6";'),
-  ], ["0.21.6", ">=0.21.6", "0.21.6", true]);
+    libRs.includes('const MODULE_VERSION: &str = "0.21.7";'),
+  ], ["0.21.7", ">=0.21.7", "0.21.7", true]);
 }
 
 // Names 0.21 (call_reaches_tokens): a public call that reaches token accounts shows what its trial
@@ -4066,6 +4066,24 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     "Step 1 of 2 sent. Finishing at 14:21. Keep Names open.",
     "Step 1 of 2 sent. Finishing at 14:21. Keep Names open.",
   ]);
+}
+
+// 0.21.7: the pay-address write made with Make main has its own Activity title.
+{
+  const L = await import("./qml/logic.mjs");
+  const row = L.activityLine({ kind: "name_text", chain: "lez", name: "nt38851", key: "pay", fee: "337968", state: "done", at: 1 }, Date.now(), "", undefined, false, 12);
+  check("activityLine: pay entry", [row.title, row.sub.includes(", so people can pay it by name"), row.amount], ["Recorded where to pay nt38851", true, "337,968"]);
+}
+
+// 0.21.7: a timed-out call is looked for, a busy wallet retried; only a real refusal fails.
+{
+  const L = await import("./qml/logic.mjs");
+  const B = "The wallet is busy; still working.", N = "No answer from the wallet yet: it may still be working on it. Look before trying again.";
+  check("commitFailure: timeouts and busy", [
+    L.commitFailure(B, B, N), L.commitFailure(N, B, N), L.commitFailure("async callMethod timed out", B, N),
+    L.commitFailure("the wallet is busy; still working", B, N), L.commitFailure("Not enough to finish: needs 5 more", B, N)],
+    ["retry", "follow", "follow", "retry", "fail"]);
+  check("commitFailedLine", L.commitFailedLine("nt1", "Refused by the mempool."), "nt1 wasn't registered: Refused by the mempool. Look in Activity for any fee, then search the name to try again.");
 }
 
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
