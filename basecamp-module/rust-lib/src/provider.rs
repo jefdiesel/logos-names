@@ -280,6 +280,31 @@ pub fn profile_token_program() -> Option<AccountId> {
     registry::parse_account(text).ok().filter(|id| *id != registry::NATIVE_TOKEN && *id != clock_program())
 }
 
+/// The network's older token programs (`programs.legacy_tokens`, Names 0.22), never the current
+/// one, the native token or the clock. A call may still reach their accounts (Vest's old
+/// deployment claims and cancels in them), but nothing new is made in them and none is ever a
+/// call's root.
+pub fn profile_legacy_token_programs() -> Vec<AccountId> {
+    let current = profile_token_program();
+    let mut out: Vec<AccountId> = Vec::new();
+    for id in crate::profile::legacy_tokens().iter().filter_map(|text| registry::parse_account(text.trim()).ok()) {
+        if Some(id) != current && id != registry::NATIVE_TOKEN && id != clock_program() && !out.contains(&id) {
+            out.push(id);
+        }
+    }
+    out
+}
+
+/// The token programs whose accounts a program call may reach (Names 0.22): `token_program`, the
+/// network's current one where the wallet offers it (None off the profile's chain or home zone),
+/// and then the profile's older ones. None at all where `token_program` is None.
+pub fn reachable_token_programs(token_program: Option<&AccountId>) -> Vec<AccountId> {
+    let Some(token) = token_program else { return Vec::new() };
+    let mut out = vec![*token];
+    out.extend(profile_legacy_token_programs().into_iter().filter(|id| id != token));
+    out
+}
+
 /// `token_core::Message::InitializeHolding`'s Borsh tag in the canonical token program (variant 1
 /// of its append-only `Message`).
 pub const INITIALIZE_HOLDING: u8 = 1;
@@ -379,14 +404,14 @@ fn token_account(fields: &Map<String, Value>, token: &AccountId, call_program: &
 /// only read (no seed, no balance, not the signer), and, when `token_program` is given (the
 /// network's canonical token program, Names 0.21), that program's accounts (`token_account`).
 /// Every other program is refused.
-fn foreign(fields: &Map<String, Value>, program: &AccountId, call_program: &AccountId, token_program: Option<&AccountId>) -> Result<Reached, String> {
+fn foreign(fields: &Map<String, Value>, program: &AccountId, call_program: &AccountId, token_programs: &[AccountId]) -> Result<Reached, String> {
     if program == call_program {
         return Err("\"program\" names another program; for this program's data on an account, give the account's ID alone".to_owned());
     }
     if *program == registry::NATIVE_TOKEN {
         return Err("for an account's LEZ, write {\"account\": <id>, \"balance\": true}".to_owned());
     }
-    if token_program == Some(program) {
+    if token_programs.contains(program) {
         return token_account(fields, program, call_program);
     }
     if fields.get("seed").is_some() || fields.get("balance").and_then(Value::as_bool) == Some(true) {
@@ -411,12 +436,12 @@ fn foreign(fields: &Map<String, Value>, program: &AccountId, call_program: &Acco
 /// network's token program, `{"account": "signer" | <id>, "program", "seed"?}`). The account the
 /// person chooses is written `signer`, for its balance or its token holding: its data for the
 /// program is always the call's first actor.
-fn reached(entry: &Value, program: &AccountId, token_program: Option<&AccountId>) -> Result<Reached, String> {
+fn reached(entry: &Value, program: &AccountId, token_programs: &[AccountId]) -> Result<Reached, String> {
     if let Value::Object(fields) = entry {
         if let Some(other) = fields.get("program") {
             let text = other.as_str().map(str::trim).ok_or("\"program\" is a program ID")?;
             let other = registry::parse_account(text.strip_prefix("Public/").unwrap_or(text))?;
-            return foreign(fields, &other, program, token_program);
+            return foreign(fields, &other, program, token_programs);
         }
     }
     let (account, seed, balance) = match entry {
@@ -526,7 +551,24 @@ pub fn call_request_with(
     if token_program == Some(&program) {
         return holding_setup_request(app, &program, listed, instruction_hex, summary, label, now);
     }
-    let accounts: Vec<Reached> = listed.iter().map(|entry| reached(entry, &program, token_program)).collect::<Result<_, _>>()?;
+    let token_programs = reachable_token_programs(token_program);
+    // An older token program is never a root, not even for a holding set-up: nothing new is
+    // made in it (Names 0.22).
+    if token_programs.contains(&program) {
+        return Err(format!("{} is one of the network's older token programs; a program call can't have it as its root, since it could move the tokens the account holds. Send tokens with propose_transfer", registry::account_text(&program)));
+    }
+    let accounts: Vec<Reached> = listed.iter().map(|entry| reached(entry, &program, &token_programs)).collect::<Result<_, _>>()?;
+    // A call reaches the accounts of one token program at most, so its trial run and its sheet
+    // name one (Names 0.22: the current one, or an older one for Vest's old deployment).
+    let mut reached_tokens: Vec<AccountId> = Vec::new();
+    for token in accounts.iter().filter_map(|reached| reached.token) {
+        if !reached_tokens.contains(&token) {
+            reached_tokens.push(token);
+        }
+    }
+    if reached_tokens.len() > 1 {
+        return Err("a call reaches the accounts of one token program at most; this one lists two".to_owned());
+    }
     let instruction = checked_instruction(instruction_hex)?;
 
     let label = label_fields(label);
@@ -597,7 +639,7 @@ pub fn call_request_with(
     request.insert("effects".into(), json!(effects));
     request.insert("warnings".into(), json!(warnings));
     if reaches_tokens {
-        if let Some(token) = token_program {
+        if let Some(token) = reached_tokens.first() {
             request.insert("token_program".into(), json!(registry::account_text(token)));
         }
         request.insert("reaches_tokens".into(), json!(true));
@@ -2023,5 +2065,36 @@ mod tests {
         assert!(failed(Some(&trial(json!([]), json!([]), json!([own.clone()]))), None).1.contains("can't read"));
         assert!(failed(Some(&trial(json!([{ "account": TWO, "definition": DEF, "before": "x", "after": "1" }]), json!([]), json!([]))), None).1.contains("can't read"));
         assert!(failed(Some(&trial(json!([{ "account": TWO, "definition": DEF, "before": "1", "after": "1", "kind": "nft" }]), json!([]), json!([]))), None).1.contains("can't read"));
+    }
+
+    /// Names 0.22: the network's older token programs (`programs.legacy_tokens`, here DtFUN7, the
+    /// built-in profile's) are reached like the current one, so Vest's old deployment can still
+    /// claim and cancel; but never as a root, never for a holding set-up, never two in one call,
+    /// and only where the wallet offers the current one.
+    #[test]
+    fn older_token_programs_are_reached_but_make_nothing_new() {
+        let current = registry::parse_account("FWX7CEBW3fkYDYgrJUVvuhDgEP1XEk7QmnVkAjAbaK2Y").unwrap();
+        let legacy = registry::parse_account("DtFUN7joKQBivAnKkRhDzrsr54UggtV9bDyhngCS8BzD").unwrap();
+        assert_eq!(profile_token_program(), Some(current));
+        assert_eq!(profile_legacy_token_programs(), vec![legacy]);
+        assert_eq!(reachable_token_programs(Some(&current)), vec![current, legacy]);
+        assert!(reachable_token_programs(None).is_empty(), "off the profile's chain: none");
+        let old = registry::account_text(&legacy);
+        // A claim on the old Vest: its holding and the chosen account's, both of the old program.
+        let accounts = json!([{ "account": "signer", "program": old }, { "account": DEF, "program": old }]).to_string();
+        let made = call_request_with("vesting_ui", ONE, &accounts, "01", "Claim", None, None, Some(&current), 9).unwrap();
+        assert_eq!((made["token_program"].as_str(), made["reaches_tokens"].as_bool()), (Some(old.as_str()), Some(true)));
+        let back = stored_reached(&made).unwrap();
+        assert_eq!((back[0].token, back[1].token), (Some(legacy), Some(legacy)));
+        // Two token programs in one call: refused.
+        let both = json!([{ "account": "signer", "program": old }, { "account": DEF, "program": registry::account_text(&current) }]).to_string();
+        assert!(call_request_with("vesting_ui", ONE, &both, "01", "", None, None, Some(&current), 9).unwrap_err().contains("one token program at most"));
+        // The old program as a root, even for a holding set-up: refused.
+        let setup = format!("01{}", registry::hex(&registry::parse_account(DEF).unwrap()));
+        let root = call_request_with("vesting_ui", &old, &json!([DEF]).to_string(), &setup, "", None, None, Some(&current), 9).unwrap_err();
+        assert!(root.contains("older token programs"), "{root}");
+        // Off the profile's chain (no current program offered): the old one isn't reached either.
+        let off = call_request_with("vesting_ui", ONE, &accounts, "01", "", None, None, None, 9).unwrap_err();
+        assert!(off.starts_with("a call reads only one account of another program"), "{off}");
     }
 }

@@ -12863,10 +12863,13 @@ impl Names {
     /// program and the limits the send holds the call to (`provider::token_trial`'s `limits`).
     /// Refused, nothing is sent and the request stays pending.
     fn token_call_checked(&self, request: &Value, account: &str) -> Result<(AccountId, Value, Value), String> {
-        let token = self.call_token_program().ok_or("this call reaches accounts of the network's token program, which the wallet takes only on the network its profile names, in the home zone; switch back to it, or reject this")?;
-        if request["token_program"].as_str() != Some(registry::account_text(&token).as_str()) {
-            return Err("the network's token program has changed since this was asked; reject it, and the app can ask again".to_owned());
-        }
+        let current = self.call_token_program().ok_or("this call reaches accounts of the network's token program, which the wallet takes only on the network its profile names, in the home zone; switch back to it, or reject this")?;
+        // The current token program, or one of the network's older ones (Names 0.22: Vest's old
+        // deployment claims and cancels in it); the request names the one it reaches.
+        let token = provider::reachable_token_programs(Some(&current))
+            .into_iter()
+            .find(|id| request["token_program"].as_str() == Some(registry::account_text(id).as_str()))
+            .ok_or("the network's token program has changed since this was asked; reject it, and the app can ask again")?;
         let setup = self.cli_setup()?;
         let mut snap = self.served.peek(&self.trial_key(request, account, &setup));
         // Unit tests read on the spot and keep nothing (`Served::inline`): there it is tried now.
@@ -13989,11 +13992,13 @@ impl Names {
     /// program stays refused as a root on its own (`call_root_allowed`, `root_only_from`).
     fn known_token_programs(&mut self) -> Vec<String> {
         let canonical = provider::profile_token_program().map(|id| registry::account_text(&id));
-        let mut programs: Vec<String> = self.token_program.iter().map(registry::account_text).filter(|id| Some(id) != canonical.as_ref()).collect();
+        // The network's older token programs have the canonical layout too (Names 0.22).
+        let legacy: Vec<String> = provider::profile_legacy_token_programs().iter().map(registry::account_text).collect();
+        let mut programs: Vec<String> = self.token_program.iter().map(registry::account_text).filter(|id| Some(id) != canonical.as_ref() && !legacy.contains(id)).collect();
         for source in &self.store().private.token_sources {
             if let Some(program) = source["token_program"].as_str() {
                 let same = |id: &str| registry::parse_account(id).ok().map(|id| registry::account_text(&id));
-                if same(program).is_some_and(|id| Some(&id) == canonical.as_ref()) {
+                if same(program).is_some_and(|id| Some(&id) == canonical.as_ref() || legacy.contains(&id)) {
                     continue;
                 }
                 if !programs.iter().any(|known| known == program) {
@@ -14653,6 +14658,9 @@ impl Names {
         if provider::profile_token_program() == Some(*program) {
             return Err(format!("{text} is the network's token program; a program call can't have it as its root, since it could move the tokens the account holds. Send tokens with propose_transfer"));
         }
+        if provider::profile_legacy_token_programs().contains(program) {
+            return Err(format!("{text} is one of the network's older token programs; a program call can't have it as its root, since it could move the tokens the account holds. Send tokens with propose_transfer"));
+        }
         let own_tokens = self.own_programs().into_iter().any(|(id, kind)| kind == "token_program" && id == text);
         if own_tokens || self.root_only_lenient(Check::Signing).iter().any(|(id, _)| *id == text) {
             return Err(format!("{text} is a token program; a program call can't have it as its root, since it could move the tokens the account holds. Send tokens with propose_transfer"));
@@ -14731,10 +14739,12 @@ impl Names {
         // The network's canonical token program is never a relayed call's root either, on any
         // chain or zone (R6-2): the person's canonical tokens sit in its actors.
         let canonical = provider::profile_token_program().map(|id| registry::account_text(&id));
+        let legacy = provider::profile_legacy_token_programs().into_iter().map(|id| Some(registry::account_text(&id)));
         for id in bridged
             .into_iter()
             .map(Some)
             .chain([canonical, self.token_program.as_ref().map(registry::account_text), self.parked["token_program"].as_str().map(str::to_owned)])
+            .chain(legacy)
             .chain(sources.into_iter().map(Some))
             .flatten()
             .filter_map(|id| registry::parse_account(&id).ok().map(|id| registry::account_text(&id)))
@@ -19985,7 +19995,7 @@ mod tests {
     /// home zone, through its own sequencer.
     #[test]
     fn token_accounts_are_reached_only_on_the_profile_s_chain() {
-        let token = registry::parse_account("DtFUN7joKQBivAnKkRhDzrsr54UggtV9bDyhngCS8BzD").unwrap();
+        let token = registry::parse_account("FWX7CEBW3fkYDYgrJUVvuhDgEP1XEk7QmnVkAjAbaK2Y").unwrap();
         let rpc = profile::sequencer();
         assert_eq!(token_program_where(Net::Lez04, true, rpc), Some(token));
         assert_eq!(token_program_where(Net::Lez04, true, &format!("{rpc}/")), Some(token));
@@ -20010,7 +20020,7 @@ mod tests {
         let (mut names, dir) = with_wallet("provider-token-off-chain", &tail);
         connect(&mut names, "vesting_ui", &format!("Public/{OTHER}"));
         as_caller(app("vesting_ui"));
-        let token = "DtFUN7joKQBivAnKkRhDzrsr54UggtV9bDyhngCS8BzD";
+        let token = "FWX7CEBW3fkYDYgrJUVvuhDgEP1XEk7QmnVkAjAbaK2Y";
         let program = registry::account_text(&[5; 32]);
         let accounts = json!([{ "account": "signer", "program": token }]).to_string();
         let refused = parsed(&names.propose_call(program.clone(), accounts.clone(), "00".into(), "Create".into()));
@@ -20042,7 +20052,7 @@ mod tests {
         assert_eq!(names.call_token_program(), None, "off the profile's chain");
         connect(&mut names, "vesting_ui", &format!("Public/{OTHER}"));
         as_caller(app("vesting_ui"));
-        let token = "DtFUN7joKQBivAnKkRhDzrsr54UggtV9bDyhngCS8BzD";
+        let token = "FWX7CEBW3fkYDYgrJUVvuhDgEP1XEk7QmnVkAjAbaK2Y";
         assert_eq!(provider::profile_token_program(), Some(registry::parse_account(token).unwrap()));
         // The canonical `Message::Transfer { to, amount }`: tag 2, the recipient, 1,000,000 (u128 LE).
         let transfer = format!("02{}{}", registry::hex(&[7; 32]), registry::hex(&1_000_000u128.to_le_bytes()));
@@ -20120,7 +20130,7 @@ mod tests {
         let (mut names, dir) = with_wallet("add-token-own", &tail);
         // A stand-in sequencer: every account is unseen, so a new one is paid by its key alone.
         names.sequencer = registry::stub_rpc(|request| registry::rpc_ok(if request["method"] == "getLastBlockId" { json!(7) } else { Value::Null }));
-        let token = registry::parse_account("DtFUN7joKQBivAnKkRhDzrsr54UggtV9bDyhngCS8BzD").unwrap();
+        let token = registry::parse_account("FWX7CEBW3fkYDYgrJUVvuhDgEP1XEk7QmnVkAjAbaK2Y").unwrap();
         let definition = registry::parse_account("A8gixPChaXwPbMSoC1Pt54pP53Kk3KiXcJacfELubVzm").unwrap();
         let now = provider::now_ms();
         let setup = provider::own_token_setup_request(NAMES_APP, &token, &definition, "VESTTEST", &format!("Public/{OTHER}"), now).unwrap();
@@ -20153,7 +20163,7 @@ mod tests {
     #[test]
     fn added_tokens_follow_their_set_up_request() {
         let (mut names, dir) = with_wallet("add-token-list", "exit 0");
-        let token = registry::parse_account("DtFUN7joKQBivAnKkRhDzrsr54UggtV9bDyhngCS8BzD").unwrap();
+        let token = registry::parse_account("FWX7CEBW3fkYDYgrJUVvuhDgEP1XEk7QmnVkAjAbaK2Y").unwrap();
         let now = provider::now_ms();
         let make = |names: &mut Names, definition: [u8; 32]| {
             let request = provider::own_token_setup_request(NAMES_APP, &token, &definition, "", &format!("Public/{OTHER}"), now).unwrap();
@@ -21469,7 +21479,7 @@ mod tests {
     fn the_network_s_token_program_is_the_default_on_its_own_chain_only() {
         let (mut names, dir) = with_wallet("token-default", "exit 0");
         as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
-        let canonical = registry::parse_account("DtFUN7joKQBivAnKkRhDzrsr54UggtV9bDyhngCS8BzD").unwrap();
+        let canonical = registry::parse_account("FWX7CEBW3fkYDYgrJUVvuhDgEP1XEk7QmnVkAjAbaK2Y").unwrap();
         // Off the profile's chain (LEZ 0.3, or another sequencer): none, as before.
         assert_eq!(names.token_program_now(), None);
         names.net = Net::Lez04;

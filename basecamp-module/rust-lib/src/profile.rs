@@ -35,6 +35,11 @@ pub struct Profile {
     /// The one program besides the clock whose accounts a program call may reach
     /// (`call_reaches_tokens`, Names 0.21).
     pub token: String,
+    /// Older token programs of this network (`programs.legacy_tokens`), empty when none. Vest's
+    /// old deployment still pays out and refunds in them, so a program call may still reach
+    /// their accounts (claim, cancel), but nothing new is made in them: holding set-ups, Add a
+    /// token, the faucet and swaps use `token` only.
+    pub legacy_tokens: Vec<String>,
 }
 
 impl Profile {
@@ -55,6 +60,7 @@ impl Profile {
             nft: text_of(&json["programs"]["nft"]),
             lez_chunk: id_list(&json["programs"]["lez_chunk"]),
             token: text_of(&json["programs"]["token"]),
+            legacy_tokens: id_list(&json["programs"]["legacy_tokens"]),
             retired_registries: json["programs"]["retired_registries"].as_array().into_iter().flatten().map(text_of).filter(|id| !id.is_empty()).collect(),
         })
     }
@@ -137,6 +143,11 @@ pub fn lez_chunk_programs() -> &'static [String] {
 /// The network's canonical token program ("" when the profile names none).
 pub fn token() -> &'static str {
     &profile().token
+}
+
+/// The network's older token programs (`programs.legacy_tokens`), empty when none.
+pub fn legacy_tokens() -> &'static [String] {
+    &profile().legacy_tokens
 }
 
 /// Registries a saved configuration may still name whose names use an older derivation
