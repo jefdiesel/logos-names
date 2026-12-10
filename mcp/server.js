@@ -18,13 +18,20 @@ import {
   resolveName,
   resolvePage,
 } from "../resolver/names.js";
+import networksIndex from "../networks/index.json" with { type: "json" };
+import defaultProfile from "../networks/lez-testnet.json" with { type: "json" };
 
 /** The public LEZ testnet's sequencer, reached directly; the CLI defaults to it too. */
 // The network profile (networks/<name>.json): LOGOS_NAMES_NETWORK names one (or a .json path),
 // else networks/index.json's default. LEZ_RPC_URL and NAMES_PROGRAM still override.
+// The default profile is built in, so the one-file /mcp.js the website serves runs on its own
+// (2026-12-10: it read ../networks/ from disk, so the bundle couldn't start and the old one in
+// its place asked a retired registry). Another network is still read from networks/ or a path.
 const NETWORKS_DIR = new URL("../networks/", import.meta.url);
-const NETWORK_NAME = process.env.LOGOS_NAMES_NETWORK || JSON.parse(readFileSync(new URL("index.json", NETWORKS_DIR), "utf8")).default;
-const PROFILE = JSON.parse(readFileSync(NETWORK_NAME.endsWith(".json") ? NETWORK_NAME : new URL(`${NETWORK_NAME}.json`, NETWORKS_DIR), "utf8"));
+const NETWORK_NAME = process.env.LOGOS_NAMES_NETWORK || networksIndex.default;
+const PROFILE = NETWORK_NAME === networksIndex.default
+  ? defaultProfile
+  : JSON.parse(readFileSync(NETWORK_NAME.endsWith(".json") ? NETWORK_NAME : new URL(`${NETWORK_NAME}.json`, NETWORKS_DIR), "utf8"));
 const DEFAULT_RPC = PROFILE.rpc;
 const DEFAULT_PROGRAM = PROFILE.programs?.registry ?? "";
 const rpcUrl = process.env.LEZ_RPC_URL || DEFAULT_RPC;
