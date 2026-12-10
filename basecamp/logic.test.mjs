@@ -2629,7 +2629,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   // Version 0.21.2 in Main.qml and metadata.json.
   check("Main.qml version: app 0.21.7, module 0.21.7", [
     qml.includes('readonly property string neededModule: "0.21.7"'),
-    qml.includes('readonly property string appVersion: "0.21.9"'),
+    qml.includes('readonly property string appVersion: "0.21.10"'),
   ], [true, true]);
 }
 
@@ -2671,7 +2671,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   const logicSrc = readFileSync(new URL("./qml/logic.mjs", import.meta.url), "utf8");
   const meta = JSON.parse(readFileSync(new URL("./metadata.json", import.meta.url), "utf8"));
-  check("metadata.json version 0.21.9 (module 0.21.7)", [meta.version, meta.dependencies[0].version], ["0.21.9", ">=0.21.7"]);
+  check("metadata.json version 0.21.10 (module 0.21.7)", [meta.version, meta.dependencies[0].version], ["0.21.10", ">=0.21.7"]);
   check("Main.qml stops calling it payment address (lezpay:...)", [
     qml.includes("payment address (lezpay:"),
     qml.includes("Your payment address"),
@@ -2789,7 +2789,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes("Logic.chunkSheetPiecesNote("),
     qml.includes("chunkProgressTimer"),
     qml.includes('readonly property string neededModule: "0.21.7"'),
-    qml.includes('readonly property string appVersion: "0.21.9"'),
+    qml.includes('readonly property string appVersion: "0.21.10"'),
     !qml.includes("!value.cli && cliPath === \"\" && !toolAutoTried"),
   ], [true, true, true, true, true, true, true, true, true, true, true]);
 }
@@ -3618,12 +3618,12 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   // 0.21.3 to 0.21.5 were app-only releases; 0.21.6 (first Names Wallet test round) changes the
   // module too (Activity hashes and arrivals, profile saves logged, Messages presence).
   // 0.21.8 is app-only (round 4 fixes): the module stays 0.21.7.
-  check("0.21.9: app 0.21.9, module and Rust lib 0.21.7", [
+  check("0.21.10: app 0.21.10, module and Rust lib 0.21.7", [
     appMeta.version,
     appMeta.dependencies[0].version,
     modMeta.version,
     libRs.includes('const MODULE_VERSION: &str = "0.21.7";'),
-  ], ["0.21.9", ">=0.21.7", "0.21.7", true]);
+  ], ["0.21.10", ">=0.21.7", "0.21.7", true]);
 }
 
 // Names 0.21 (call_reaches_tokens): a public call that reaches token accounts shows what its trial
@@ -4129,6 +4129,14 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   const L = await import("./qml/logic.mjs");
   const w = [{ account: "Public/4J7b" }, { account: "Public/4gqT" }];
   check("payingIndex", [L.payingIndex(w, "Public/4gqT"), L.payingIndex(w, "4gqT"), L.payingIndex(w, "Public/zzz"), L.payingIndex([], "Public/4gqT"), L.payingIndex(w, "")], [1, 1, -1, -1, -1]);
+}
+
+// 0.21.10: a reveal with no landed commitment says Register again (no Retry), not "couldn't reach the network".
+{
+  const L = await import("./qml/logic.mjs");
+  const nc = L.pendingRowSummary({ name: "rsix", failed: true, problem: "no registration of rsix has a commitment that landed on this network, so nothing was sent (only Register starts one)" }, {});
+  const net = L.pendingRowSummary({ name: "rsix", failed: true, problem: "Could not reach the sequencer: it didn't answer within 15 s" }, {});
+  check("pendingRowSummary: no commitment vs no network", [nc.canRetry, /Register it again/.test(nc.line), /network/.test(nc.line), net.canRetry, /couldn't reach the network/.test(net.line)], [false, true, false, true, true]);
 }
 
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");

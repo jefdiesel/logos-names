@@ -6050,7 +6050,11 @@ function pendingFailureReason(entry, result) {
     }
     if (/not enough|insufficient|no funds|balance/i.test(raw))
         return { reason: "not enough funds", resumable: true }
-    if (/could not reach|couldn't reach|connection refused|timed out|503|network/i.test(raw))
+    // No step 1 on the chain to finish: only a new Register helps, and its fee was spent (0.21.10:
+    // "…landed on this network" matched "network" below and offered a Retry that can't work).
+    if (/no registration of .* (has a commitment that landed|is waiting to be revealed)|commitment that landed/i.test(raw))
+        return { reason: "step 1 isn't on the chain, so step 2 can't go out; its fee was spent. Register it again", resumable: false }
+    if (/could not reach|couldn't reach|connection refused|timed out|didn't answer|503|network (error|is down|unreachable)|tls connection/i.test(raw))
         return { reason: "couldn't reach the network", resumable: true }
     if (raw !== "") {
         var concise = raw.replace(/\s*(?:Open it to (?:register|try) again|Register it again|Add funds and register it again)\.?\s*$/i, "")

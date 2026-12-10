@@ -186,7 +186,7 @@ Item {
     // at install, but an older module can still be the one Basecamp loaded).
     readonly property string neededModule: "0.21.7"
     // This app's own version, as in basecamp/metadata.json (a module test keeps them equal).
-    readonly property string appVersion: "0.21.9"
+    readonly property string appVersion: "0.21.10"
     property string buildCommit: ""   // the module's build commit (get_config build_commit), "" for a dev build
     property var moduleFeatures: []    // get_config features: what this build of the names module can do
     property real machineMemory: 0     // get_config memory_bytes: this computer's memory (0: unknown)
@@ -7009,6 +7009,18 @@ Item {
         registerWaiting = name
         if (registerFailed !== null && registerFailed.name === name)
             registerFailed = null
+        // A new registration of the name starts clean: an earlier attempt's refused reveal held
+        // the new step 2 for 30 minutes, and its old problem kept the row red (0.21.10).
+        if (revealRefused[name] !== undefined) {
+            var refused = Object.assign({}, revealRefused)
+            delete refused[name]
+            revealRefused = refused
+        }
+        if (registerResults[name] !== undefined && registerResults[name].kind === "problem") {
+            var results = Object.assign({}, registerResults)
+            delete results[name]
+            registerResults = results
+        }
         pending = { name: name, sent: false }
         say("Asking the wallet to sign…", "working")
         // On LEZ 0.4 private payments are off: a name is registered public-only, with no private
@@ -16042,8 +16054,8 @@ Item {
                         title: row ? root.sendRowTitle(row) : (isLez04Public ? "LEZ · Public account" : "Choose an account")
                         // The paying public account's id on the second line too, which wraps (0.21.9: in
                         // the title it was cut to "LEZ · Public…" at 390).
-                        sub: row ? (row.kind === "chain" ? "Logos Blockchain · node key " + Logic.keyShown(row.key) : row.fromPrivate ? "Private" : "Public" + (/^Public\//.test(String(row.address || "")) ? " " + Logic.keyShown(String(row.address).replace(/^Public\//, "")) : ""))
-                            : (isLez04Public ? "Public" + (root.walletAddress !== "" ? " " + Logic.keyShown(root.walletAddress.replace(/^Public\//, "")) : "") : "")
+                        sub: row ? (row.kind === "chain" ? "Logos Blockchain · node key " + Logic.keyShown(row.key) : row.fromPrivate ? "Private" : (/^Public\//.test(String(row.address || "")) ? Logic.keyShown(String(row.address).replace(/^Public\//, "")) : "Public"))
+                            : (isLez04Public ? (root.walletAddress !== "" ? Logic.keyShown(root.walletAddress.replace(/^Public\//, "")) : "Public") : "")
                         amount: isLez04Public
                             ? (root.walletHidden ? "••••••" : root.walletPublicBalance === null ? "Checking…" : root.grouped(root.walletPublicBalance))
                             : (row ? root.amountShown(row.balance) : "")
@@ -18919,6 +18931,7 @@ Item {
 
         // The plate: search, profile and settings.
         Flickable {
+            id: plateFlick
             visible: (root.section === "search" || root.section === "profile" || root.section === "settings") && !root.welcomeCovers
             Layout.fillWidth: true
             Layout.fillHeight: true
@@ -19379,7 +19392,19 @@ Item {
                     }
                     Hint { visible: root.cliPath === ""; text: "Install Names on this computer first to see your accounts." }
                     Hint { visible: root.cliPath !== "" && root.cliAccounts === null && root.accountsError === ""; text: "Reading your accounts…" }
-                    StatusLine { visible: root.payingNote !== ""; kind: "done"; text: root.payingNote }
+                    // Brought into view when it changes: the list re-sorts with the payer first, which
+                    // left the line and the row above the window at 700 and 390 (0.21.10).
+                    StatusLine {
+                        id: payingLine
+                        visible: root.payingNote !== ""
+                        kind: "done"
+                        text: root.payingNote
+                        onTextChanged: if (text !== "") Qt.callLater(function() {
+                            var y = payingLine.mapToItem(plateFlick.contentItem, 0, 0).y - root.px(80)
+                            if (y < plateFlick.contentY)
+                                plateFlick.contentY = Math.max(0, y)
+                        })
+                    }
                     Repeater {
                         model: (root.cliAccounts || []).filter(function(entry) { return root.walletShowEmpty || entry.balance !== "0" || entry["default"] || (entry.npk && root.namesByNpk[entry.npk]) })
                         ColumnLayout {
