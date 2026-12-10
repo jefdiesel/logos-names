@@ -1886,18 +1886,19 @@ export function bridgeNetRows(read, own, tokens) {
         .map(function(entry) { return entry.row })
 }
 
-/// An account's holding of the network's token program on the LEZ 0.4 card (a `bridge_net_balances`
-/// row's `canonical`, or a private one's `cli_token_holdings` rows; Names 0.21.1, R6-3):
-/// `[{symbol, name, amount, definition, canonical}]`, by the token's own name (its definition
-/// below it), kept apart from the bridged `assets`: Move, Send back and the receive lines read those
-/// by symbol, and a token named like a bridged one must never pass for it.
+/// An account's holdings of the network's token programs on the LEZ 0.4 card (a `bridge_net_balances`
+/// row's `canonical`, or a private one's `cli_token_holdings` rows; Names 0.21.1 R6-3, Names 0.22
+/// for older token programs): `[{symbol, name, amount, definition, program, older, canonical}]`, by
+/// the token's own name (its definition below it), kept apart from the bridged `assets`: Move, Send
+/// back and the receive lines read those by symbol, and a token named like a bridged one must never
+/// pass for it.
 export function canonicalAssets(list) {
     return (Array.isArray(list) ? list : []).filter(function(t) { return t && t.definition }).map(function(t) {
         var definition = String(t.definition)
         var name = typeof t.name === "string" ? t.name.trim() : ""
         var digits = String(t.amount === null || t.amount === undefined ? "0" : t.amount)
         return { symbol: name !== "" ? name : "Token " + keyShown(definition), name: "Token " + keyShown(definition), amount: grouped(digits),
-                 definition: definition, canonical: true }
+                 definition: definition, program: t.program ? String(t.program) : "", older: t.older === true, canonical: true }
     })
 }
 

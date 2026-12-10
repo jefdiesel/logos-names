@@ -15462,6 +15462,7 @@ Item {
                                             spacing: 0
                                             Text { Layout.fillWidth: true; text: netToken.modelData.symbol; textFormat: Text.PlainText; color: root.ink; font.family: root.sans; font.pixelSize: root.px(16); font.weight: Font.DemiBold; elide: Text.ElideRight }
                                             Text { Layout.fillWidth: true; text: netToken.modelData.name; textFormat: Text.PlainText; color: root.dim; font.family: root.sans; font.pixelSize: root.px(13); wrapMode: Text.WordWrap }
+                                            Text { visible: !!netToken.modelData.older; Layout.fillWidth: true; text: "older token program"; textFormat: Text.PlainText; color: root.dim; font.family: root.sans; font.pixelSize: root.px(13); wrapMode: Text.WordWrap }
                                         }
                                         Text {
                                             textFormat: Text.PlainText

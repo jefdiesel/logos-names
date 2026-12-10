@@ -3683,15 +3683,24 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   // walletGroups (LEZ 0.3 only): the module's canonical holding shows there by the token's name,
   // apart from the bridged assets (Move, Send back and the receive lines never see it).
   const vt = "A8gixPChaXwPbMSoC1Pt54pP53Kk3KiXcJacfELubVzm";
+  const curProg = "FWX7CEBW3fkYDYgrJUVvuhDgEP1XEk7QmnVkAjAbaK2Y";
+  const oldProg = "DtFUN7joKQBivAnKkRhDzrsr54UggtV9bDyhngCS8BzD";
   const main = "Public/4gqTipjNAXS9yS7HBzAHwDwNYK9zmShAFDnfuvdFxwND";
-  const read = { accounts: [{ account: main, found: true, native: "401712869", tokens: [], other_tokens: 0, canonical: [{ definition: vt, name: "VESTTEST", decimals: 0, amount: "39577068" }] }] };
+  const read = { accounts: [{ account: main, found: true, native: "401712869", tokens: [], other_tokens: 0, canonical: [{ program: curProg, older: false, definition: vt, name: "VESTTEST", decimals: 0, amount: "39577068" }] }] };
   const blocks = L.bridgeNetRows(read, [main]);
   check("R6-3: the canonical holding shows on the 0.4 Assets card by name",
-    blocks[0].canonical.map((t) => [t.symbol, t.name, t.amount, t.definition]), [["VESTTEST", "Token A8gixPCh…bVzm", "39,577,068", vt]]);
+    blocks[0].canonical.map((t) => [t.symbol, t.name, t.amount, t.definition, t.program, t.older]),
+    [["VESTTEST", "Token A8gixPCh…bVzm", "39,577,068", vt, curProg, false]]);
+  check("R6-3: an older canonical holding keeps its program and older flag",
+    L.canonicalAssets([
+      { program: curProg, older: false, definition: vt, name: "VESTTEST", amount: "100" },
+      { program: oldProg, older: true, definition: vt, name: "VESTTEST", amount: "39577068" },
+    ]).map((t) => [t.symbol, t.amount, t.program, t.older]),
+    [["VESTTEST", "100", curProg, false], ["VESTTEST", "39,577,068", oldProg, true]]);
   check("R6-3: it is never among the bridged assets", blocks[0].assets.map((a) => a.symbol), ["LEZ"]);
   check("R6-3: a token named like a bridged one doesn't pass for it",
     [L.sendBackSources(L.bridgeNetRows({ accounts: [{ ...read.accounts[0], canonical: [{ definition: vt, name: "wETH", amount: "5" }] }] }, [main]), null).length], [0]);
-  check("R6-3: a name not read yet shows the short definition", L.canonicalAssets([{ definition: vt, name: null, amount: "0" }]).map((t) => [t.symbol, t.amount]), [["Token A8gixPCh…bVzm", "0"]]);
+  check("R6-3: a name not read yet shows the short definition", L.canonicalAssets([{ definition: vt, name: null, amount: "0" }]).map((t) => [t.symbol, t.amount, t.program, t.older]), [["Token A8gixPCh…bVzm", "0", "", false]]);
   check("R6-3: an account not found holds nothing there", L.bridgeNetRows({ accounts: [{ account: main, found: false, canonical: [{ definition: vt, amount: "1" }] }] }, [main])[0].canonical, []);
   // The wallet's private accounts: LEZ from cli_accounts, tokens from cli_token_holdings; no faucet, no Copy.
   const priv = "Private/E4nLMPq8tqSZyD9b8ZtKD3GJqXZb6hQpWTjWfKZuFzLY";
@@ -3707,10 +3716,11 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   check("R6-3: the 0.4 Assets card draws the canonical rows and the private accounts, no faucet for a private one", [
     qml.includes("model: root.walletTab === \"assets\" ? root.bridgeNetView.shown.concat(root.privateNetBlocks) : []"),
     qml.includes("model: netAccount.modelData.canonical || []"),
+    qml.includes("visible: !!netToken.modelData.older") && qml.includes('text: "older token program"'),
     qml.includes("!netAccount.modelData.viewOnly && !netAccount.modelData.isPrivate"),
     qml.includes("Logic.privateNetRows(cliAccounts, tokenHoldings)"),
     qml.includes('askLater("cli_token_holdings", [""]'),
-  ], [true, true, true, true, true]);
+  ], [true, true, true, true, true, true]);
   check("Main.qml shows the trial lines and why Approve waits", [
     qml.includes("Logic.tokenTrialLines(sheetBody.request, root.appChosen)"),
     qml.includes("Logic.tokenTrialProblem(sheetBody.request, root.appChosen)"),
