@@ -138,6 +138,11 @@ pub fn transfer_asset_program(text: &str) -> Result<(Option<AccountId>, &str), S
     let Some((program, rest)) = trimmed.split_once('/') else {
         return Ok((None, text));
     };
+    // `Public/<definition>` and `Private/<definition>` are a definition written with its
+    // privacy prefix, as before (Names 0.22 review): not a token program.
+    if program.trim().eq_ignore_ascii_case("public") || program.trim().eq_ignore_ascii_case("private") {
+        return Ok((None, text));
+    }
     let program = registry::parse_account(program.trim())
         .map_err(|_| format!("the token program is a program ID (base58); {} is not", clean_text(program, 40)))?;
     Ok((Some(program), rest.trim()))
@@ -2173,5 +2178,19 @@ mod tests {
             ])
         );
         assert_eq!(shown["limits"], json!([{ "account": TWO, "most": "5" }]));
+    }
+
+    /// Names 0.22 review: an asset may name its token program (`<program>/<definition>`), but a
+    /// definition written with its privacy prefix (`Public/<id>`, `Private/<id>`, any case) is
+    /// still just a definition.
+    #[test]
+    fn a_prefixed_definition_is_not_a_token_program() {
+        let legacy = "DtFUN7joKQBivAnKkRhDzrsr54UggtV9bDyhngCS8BzD";
+        for text in [format!("Public/{DEF}"), format!("public/{DEF}"), format!("Private/{DEF}"), format!(" PRIVATE/{DEF}"), DEF.to_owned()] {
+            assert_eq!(transfer_asset_program(&text).unwrap(), (None, text.as_str()), "{text}");
+        }
+        let (program, rest) = transfer_asset_program(&format!("{legacy}/{DEF}")).unwrap();
+        assert_eq!((program, rest), (Some(registry::parse_account(legacy).unwrap()), DEF));
+        assert!(transfer_asset_program(&format!("nope/{DEF}")).unwrap_err().contains("is not"));
     }
 }
