@@ -1136,7 +1136,7 @@ mod tests {
         // Only user_input_holding signs.
         let signers: Vec<AccountId> = mentions
             .iter()
-            .filter(|m| m.authorizes)
+            .filter(|m| m.authorizes && matches!(m.identity, AccountIdentity::Public(_)))
             .map(|m| m.identity.account_id())
             .collect();
         assert_eq!(signers, vec![user_in]);

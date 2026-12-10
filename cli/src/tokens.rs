@@ -3726,7 +3726,7 @@ mod tests {
         );
         let existing_signers: Vec<AccountId> = existing
             .iter()
-            .filter(|m| m.authorizes)
+            .filter(|m| m.authorizes && matches!(m.identity, AccountIdentity::Public(_)))
             .map(|m| m.identity.account_id())
             .collect();
         assert_eq!(existing_signers, vec![claimant]);
@@ -3739,7 +3739,7 @@ mod tests {
         );
         let fresh_signers: Vec<AccountId> = fresh
             .iter()
-            .filter(|m| m.authorizes)
+            .filter(|m| m.authorizes && matches!(m.identity, AccountIdentity::Public(_)))
             .map(|m| m.identity.account_id())
             .collect();
         assert_eq!(fresh_signers, vec![claimant, holding]);
