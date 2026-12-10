@@ -18,3 +18,9 @@ Round 6 rechecked 0.21.9 on the official LEZ v0.4.1 testnet (scratchpad nt8). Co
 
 ## Known, not changed
 - That rollback charged 562,032 instead of 230,088 and kept no commitment. The commit row still shows -230,088, as the wallet reported it. The testnet's sequencer did this; it was seen once.
+
+## 0.22.0: older token programs
+- **Approval sheet labels (`provider::token_trial`).** When a program call reaches one of the profile's older token programs (`programs.legacy_tokens`), every token line on the approval sheet names it (for example, `Your VESTTEST (older token program DtFUN7…8BzD): 10 → 5`) and the token identity line names that older program rather than the network's current one.
+- **Assets reads and shows older holdings (`bridge_net::read_with`, `logic.mjs`, `Main.qml`).** Balance reads on the profile's own chain read each account's holding under the current token program first and each legacy token program after it, tagging rows with `program` and `older: true|false` and keeping definition names cached per program (while still reading the older single-program cache file). The LEZ 0.4 Assets card labels older rows with "older token program".
+- **Sending an older balance (`propose_transfer`, `provider_transfer`, `cli_token_send`).** Token transfers accept the profile's older token programs on the profile's own chain and home zone (when no custom `token_program` is set), carry that program into the request as `token_program`, and send with it at approval; unknown programs and off-chain legacy sends are refused, and a user-set `token_program` keeps its existing behaviour.
+- **Added-token lists (`tokens_added`, `forget_token`).** The module reads added tokens under the current token program key and each legacy key together (with older entries labelled in Assets), while new additions always go under the current token program key only.
