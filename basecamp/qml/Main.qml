@@ -4727,6 +4727,30 @@ Item {
         onTriggered: { root.loadActivity(); root.loadCliBalance() }
     }
 
+    // Names 0.21.18: the module reads the wallet's public accounts one at a time, spaced, and
+    // keeps what it last read. This quiet ask (no "Reading…", no asking again) lets it start the
+    // next due read and shows what the last ones found. The ask itself is local.
+    Timer {
+        interval: Logic.BALANCE_TICK_MS
+        repeat: true
+        running: root.bridgeReady && root.cliPath !== "" && !root.needsWelcome
+        onTriggered: root.tickCliBalance()
+    }
+
+    function tickCliBalance() {
+        askLater("cli_balance", [], onNet(function(value, reply) {
+            if (value !== undefined && value !== null)
+                cliBalance = value
+            balanceNote = Logic.readNote(reply)
+        }), function() {})
+        // The LEZ 0.4 balance list: the module reads one account per ask at most there too.
+        if (walletNet === "0.4" && bridgeNetOnView)
+            askLater("bridge_net_balances", [JSON.stringify(bridgeNetAccounts)], onNet(function(value) {
+                if (value)
+                    bridgeNet = value
+            }), function() {})
+    }
+
     /// A row's subtitle with only its kind marked: "Private" in brass, the rest dim.
     function subShown(sub) {
         var text = String(sub || "").replace(/&/g, "&amp;").replace(/</g, "&lt;")

@@ -1061,7 +1061,19 @@ pub fn reset_seen(dir: &Path, now: u64) -> Option<u64> {
 /// The module reads with [`read_with`]; this is its form off the profile's chain (the tests').
 #[cfg(test)]
 pub fn read(url: &str, programs: &[AccountId], accounts: &[AccountId], dir: &Path, now: u64) -> Result<Value, String> {
-    read_with(url, programs, accounts, None, dir, now)
+    read_with(url, programs, accounts, None, dir, now, None)
+}
+
+/// How often the module asks for a split read (0.21.18): each asks for one account at most.
+pub const SPLIT_EVERY: Duration = Duration::from_secs(10);
+
+/// A split read (0.21.18): the balance book's `scope` and the accounts with something on their
+/// way. Only the account its plan says is due is read (one `getAccount`, one id); every other
+/// row is the one kept from its own last read (`kept`), or, never read yet, `unread` (shown as
+/// not found). Kept and unread rows never go to the History (`marks`).
+pub struct Split<'a> {
+    pub scope: &'a str,
+    pub pending: &'a std::collections::BTreeSet<String>,
 }
 
 /// [`read`], with each account's holding of the network's canonical token program `canonical`
@@ -1071,7 +1083,7 @@ pub fn read(url: &str, programs: &[AccountId], accounts: &[AccountId], dir: &Pat
 /// bridged `tokens`, so the History's marks, Move and the send-backs don't take it for a bridged
 /// token. A state there that isn't a holding is left out, never failing the read; a definition's
 /// name is read once a chain (within `NAMES_PER_READ`), and one not read yet shows with none.
-pub fn read_with(url: &str, programs: &[AccountId], accounts: &[AccountId], canonical: Option<AccountId>, dir: &Path, now: u64) -> Result<Value, String> {
+pub fn read_with(url: &str, programs: &[AccountId], accounts: &[AccountId], canonical: Option<AccountId>, dir: &Path, now: u64, split: Option<Split>) -> Result<Value, String> {
     let deadline = Deadline::after(READ_BUDGET);
     let channel = call(url, "getChannelId", json!([]), deadline)?;
     let channel = channel.as_str().and_then(crate::zones::channel).ok_or("the bridge test network didn't say which chain it is")?;
@@ -1251,15 +1263,45 @@ pub fn read_with(url: &str, programs: &[AccountId], accounts: &[AccountId], cano
         serde_json::Map::new()
     };
 
+    // 0.21.18, split: the one account due (if any), each other row as last read.
+    let mut kept_rows: serde_json::Map<String, Value> = if same_chain { saved["rows"].as_object().cloned().unwrap_or_default() } else { serde_json::Map::new() };
+    let picked: Option<String> = split.as_ref().and_then(|split| {
+        let texts: Vec<String> = accounts.iter().map(|account| format!("Public/{}", registry::account_text(account))).collect();
+        crate::balance_book::plan(split.scope, &texts, split.pending)
+    });
+    let mut picked_ok = false;
     let mut rows = Vec::new();
     for (at, account) in accounts.iter().enumerate() {
-        if at > 0 {
+        let text = registry::account_text(account);
+        let written = format!("Public/{text}");
+        if split.is_some() && picked.as_deref() != Some(written.as_str()) {
+            rows.push(match kept_rows.get(&written) {
+                Some(row) => {
+                    let mut row = row.clone();
+                    row["kept"] = Value::Bool(true);
+                    row
+                }
+                None => json!({ "account": written, "found": false, "unread": true, "native": "0", "tokens": [], "other_tokens": 0, "canonical": [] }),
+            });
+            continue;
+        }
+        if at > 0 && split.is_none() {
             std::thread::sleep(ACCOUNT_PAUSE);
         }
-        let text = registry::account_text(account);
-        let read = call(url, "getAccount", json!([text]), deadline)?;
+        let read = match call(url, "getAccount", json!([text]), deadline) {
+            Ok(read) => read,
+            Err(why) => {
+                if let (Some(split), Some(picked)) = (&split, &picked) {
+                    crate::balance_book::done(split.scope, picked, false);
+                }
+                return Err(why);
+            }
+        };
+        picked_ok = true;
         if read.is_null() {
-            rows.push(json!({ "account": format!("Public/{text}"), "found": false, "native": "0", "tokens": tokens.iter().map(|t| held_row(t, 0)).collect::<Vec<_>>(), "other_tokens": 0, "canonical": [] }));
+            let row = json!({ "account": format!("Public/{text}"), "found": false, "native": "0", "tokens": tokens.iter().map(|t| held_row(t, 0)).collect::<Vec<_>>(), "other_tokens": 0, "canonical": [] });
+            kept_rows.insert(written.clone(), row.clone());
+            rows.push(row);
             continue;
         }
         let native = native_of(&read).map_err(|why| format!("the bridge test network sent an account this version can't read ({why})"))?;
@@ -1301,8 +1343,16 @@ pub fn read_with(url: &str, programs: &[AccountId], accounts: &[AccountId], cano
                 canonical_rows.push(json!({ "definition": definition, "name": name, "decimals": 0, "amount": amount.to_string() }));
             }
         }
-        rows.push(json!({ "account": format!("Public/{text}"), "found": true, "native": native.to_string(), "tokens": token_rows, "other_tokens": other, "canonical": canonical_rows }));
+        let row = json!({ "account": format!("Public/{text}"), "found": true, "native": native.to_string(), "tokens": token_rows, "other_tokens": other, "canonical": canonical_rows });
+        kept_rows.insert(written.clone(), row.clone());
+        rows.push(row);
     }
+    if let (Some(split), Some(picked)) = (&split, &picked) {
+        crate::balance_book::done(split.scope, picked, picked_ok);
+    }
+    // Only the wallet's accounts of this read are kept.
+    let listed: Vec<String> = accounts.iter().map(|account| format!("Public/{}", registry::account_text(account))).collect();
+    kept_rows.retain(|account, _| listed.contains(account));
 
     let reset_at = if reset {
         Some(now)
@@ -1316,7 +1366,8 @@ pub fn read_with(url: &str, programs: &[AccountId], accounts: &[AccountId], cano
         (Some(_), Some(before)) if same_chain => before.max(height),
         _ => height,
     };
-    save_state(dir, &json!({ "channel": channel, "height": kept_height, "suspect": suspect, "reset_at": reset_at, "bridges": kept_now, "canonical": { "program": canonical_text, "names": canonical_names } }));
+    let kept_rows = if reset { serde_json::Map::new() } else { kept_rows };
+    save_state(dir, &json!({ "channel": channel, "height": kept_height, "suspect": suspect, "reset_at": reset_at, "bridges": kept_now, "canonical": { "program": canonical_text, "names": canonical_names }, "rows": kept_rows }));
     let problems: Vec<&str> = bridges.iter().filter_map(|bridge| bridge.problem.as_deref()).collect();
     Ok(json!({
         "network": NAME,
@@ -1352,8 +1403,9 @@ pub fn marks(read: &Value) -> Option<Vec<(String, Vec<(String, u128)>, Option<Va
         return None;
     }
     let channel = read["channel"].as_str()?;
-    // Only the wallet's own accounts go to its History, not the ones it watches.
-    let own: Vec<Value> = read["accounts"].as_array()?.iter().filter(|a| a["watched"] != true).cloned().collect();
+    // Only the wallet's own accounts go to its History, not the ones it watches; and only those
+    // this read read (0.21.18: a kept row was noted when it was read, an unread one never was).
+    let own: Vec<Value> = read["accounts"].as_array()?.iter().filter(|a| a["watched"] != true && a["kept"] != true && a["unread"] != true).cloned().collect();
     let accounts = &own;
     let mut out = vec![(
         channel.to_owned(),
@@ -1643,7 +1695,7 @@ mod tests {
             (200, fixture(file).to_string())
         });
         let dir = scratch("canonical");
-        let read = read_with(&url, &[], &[id(HOLDER), id(UNSEEN)], Some(id(CANONICAL)), &dir, 1_000).expect("reads");
+        let read = read_with(&url, &[], &[id(HOLDER), id(UNSEEN)], Some(id(CANONICAL)), &dir, 1_000, None).expect("reads");
         let holder = &read["accounts"][0];
         assert_eq!((holder["found"].as_bool(), holder["native"].as_str()), (Some(true), Some("401712869")));
         assert_eq!(holder["canonical"], json!([{ "definition": VESTTEST, "name": "VESTTEST", "decimals": 0, "amount": "39577068" }]));
@@ -1654,13 +1706,66 @@ mod tests {
         assert_eq!(NAME_READS.load(std::sync::atomic::Ordering::SeqCst), 1);
         // The next read of the same chain keeps the name: the definition isn't asked again.
         HEIGHT.store(9_830, std::sync::atomic::Ordering::SeqCst);
-        let again = read_with(&url, &[], &[id(HOLDER)], Some(id(CANONICAL)), &dir, 1_030).unwrap();
+        let again = read_with(&url, &[], &[id(HOLDER)], Some(id(CANONICAL)), &dir, 1_030, None).unwrap();
         assert_eq!(again["accounts"][0]["canonical"][0]["name"], "VESTTEST");
         assert_eq!(NAME_READS.load(std::sync::atomic::Ordering::SeqCst), 1);
         // Off the profile's chain (no canonical program given): the account's LEZ only.
-        let plain = read_with(&url, &[], &[id(HOLDER)], None, &dir, 1_060).unwrap();
+        let plain = read_with(&url, &[], &[id(HOLDER)], None, &dir, 1_060, None).unwrap();
         assert_eq!(plain["accounts"][0]["canonical"], json!([]));
         assert!(plain["canonical_program"].is_null());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 0.21.18: a split read asks `getAccount` for one account at most, the one the balance book
+    /// says is due; the others are their last rows (`kept`), or `unread`, and neither goes to the
+    /// History's marks.
+    #[test]
+    fn a_split_read_asks_for_one_account_at_most_and_shows_the_rest_as_kept() {
+        static ASKED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+        let url = registry::stub_rpc(|request| {
+            let account = request["params"][0].as_str().unwrap_or_default().to_owned();
+            let file = match request["method"].as_str().unwrap_or_default() {
+                "getChannelId" => return registry::rpc_ok(json!(CHANNEL)),
+                "getLastBlockId" => return registry::rpc_ok(json!(9_900)),
+                "getAccount" if account == HOLDER => {
+                    ASKED.lock().unwrap().push(account);
+                    "canonical-holder.json"
+                }
+                "getAccount" => {
+                    ASKED.lock().unwrap().push(account);
+                    "unseen.json"
+                }
+                _ => return (403, json!({ "jsonrpc": "2.0", "id": 1, "error": { "code": -32601, "message": "method not served here" } }).to_string()),
+            };
+            (200, fixture(file).to_string())
+        });
+        let dir = scratch("split");
+        let scope = format!("split-test-{}", crate::balance_book::random());
+        let pending = std::collections::BTreeSet::new();
+        let accounts = [id(HOLDER), id(UNSEEN)];
+        let split = || Some(Split { scope: &scope, pending: &pending });
+        // At a start nothing is due at once: no account asked, both rows unread, nothing to mark.
+        let first = read_with(&url, &[], &accounts, None, &dir, 1_000, split()).unwrap();
+        let asked_now = |n: usize| ASKED.lock().unwrap().len() == n;
+        assert!(ASKED.lock().unwrap().len() <= 1);
+        let before = ASKED.lock().unwrap().len();
+        if before == 0 {
+            assert!(first["accounts"].as_array().unwrap().iter().all(|row| row["unread"] == true));
+            assert_eq!(marks(&first).unwrap()[0].1, Vec::<(String, u128)>::new());
+        }
+        // Due: one account per read, then the gap.
+        crate::balance_book::all_due_now(&scope);
+        let second = read_with(&url, &[], &accounts, None, &dir, 1_010, split()).unwrap();
+        assert!(asked_now(before + 1), "{:?}", ASKED.lock().unwrap());
+        let third = read_with(&url, &[], &accounts, None, &dir, 1_020, split()).unwrap();
+        assert!(asked_now(before + 1), "the gap holds the next read back");
+        // The one read is marked; the kept/unread one isn't.
+        let read_now = ASKED.lock().unwrap().last().cloned().unwrap();
+        let marked: Vec<String> = marks(&second).unwrap()[0].1.iter().map(|(account, _)| account.clone()).collect();
+        assert_eq!(marked, vec![format!("Public/{read_now}")]);
+        assert!(marks(&third).unwrap()[0].1.is_empty(), "kept rows never go to the History again");
+        let kept = third["accounts"].as_array().unwrap().iter().find(|row| row["account"] == format!("Public/{read_now}")).unwrap().clone();
+        assert_eq!(kept["kept"], true);
         let _ = std::fs::remove_dir_all(dir);
     }
 
