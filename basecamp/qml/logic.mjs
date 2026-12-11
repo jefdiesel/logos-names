@@ -239,6 +239,10 @@ export function preTicked(request, publisherFailed, hint) {
             return [hintedGiven[0].account]
         return given.length === 1 ? [given[0].account] : []
     }
+    // A call whose app prefers a signer (Names 0.22, `prefer`: the account holding the token it
+    // spends): that box, when the app was given it. The person still chooses.
+    if (request.kind === "call" && /^Public\//.test(String(request.account_hint || "")))
+        return given.filter(function(choice) { return choice.account === request.account_hint }).map(function(choice) { return choice.account })
     // Anything else, access, payments and calls included: only an account the app named is
     // ticked; otherwise the person chooses (the wallet's main account is not necessarily the one
     // the app is for: an imported account comes after it). SF-4.

@@ -27,6 +27,9 @@ Tested live on the official LEZ v0.4.1 testnet with the 0.22.0 CLI:
   - The module's `get_config` gains `tokens`, the profile's known tokens, on the profile's own chain only. The app reads decimals and symbols from it.
   - "Tokens you added" now lists only added tokens that are not held yet, since held ones are rows of the list.
 
+- **Add a token gives the token an account of its own.** The main public account stays for LEZ and is never offered for set-up. "Make a new account for <token>" is offered unless an account already holds the token.
+- **An app can ask for a signer (`prefer`).** A `"signer"` entry of `propose_call` may carry `"prefer": "Public/<id>"`, the account holding the token the call spends. The sheet ticks that account when the app was given it, and the person still chooses. Wallets before 0.22 ignore the key. A misplaced or malformed `prefer`, or two different ones, is refused.
+
 ## Fixed
 - **Wrong options in an error.** When no public account is the default, the error now names the command's own option (`--claimant`, `--payer`, `--account`) and `names module account-use Public/<id>`. It used to suggest options that `token claim` does not have.
 - **Swap help.** It said `<decimal>`; amounts are base units, and the help now says so.

@@ -588,6 +588,7 @@ pub fn call_request_with(
         return Err("a call reaches the accounts of one token program at most; this one lists two".to_owned());
     }
     let instruction = checked_instruction(instruction_hex)?;
+    let prefer = preferred_signer(listed)?;
 
     let label = label_fields(label);
     let program_text = registry::account_text(&program);
@@ -662,9 +663,40 @@ pub fn call_request_with(
         }
         request.insert("reaches_tokens".into(), json!(true));
     }
+    // The account the app would like to sign (Names 0.22, `prefer`): ticked on the sheet when the
+    // app was given it; the person still chooses.
+    if let Some(prefer) = prefer {
+        request.insert("account_hint".into(), json!(prefer));
+    }
     // The wallet tries the call and sizes its gas only as it sends it.
     request.insert("gas".into(), Value::Null);
     Ok(Value::Object(request))
+}
+
+/// The signer an app would like (Names 0.22): `"prefer": "Public/<id>"` on a `"signer"` entry,
+/// such as `{"account": "signer", "program": <token program>, "prefer": "Public/<id>"}` for the
+/// account that holds the token the call spends. Only a hint: the sheet ticks that account when
+/// the app was given it, and the person chooses. A wallet before 0.22 ignores the key. Every
+/// `prefer` of a call names the same public account.
+fn preferred_signer(listed: &[Value]) -> Result<Option<String>, String> {
+    let mut found: Option<String> = None;
+    for fields in listed.iter().filter_map(Value::as_object) {
+        let Some(prefer) = fields.get("prefer") else { continue };
+        if fields.get("account").and_then(Value::as_str).map(str::trim) != Some(SIGNER) {
+            return Err("\"prefer\" goes on the \"signer\" entry: {\"account\": \"signer\", \"prefer\": \"Public/<id>\"}".to_owned());
+        }
+        let text = prefer.as_str().map(str::trim).ok_or("\"prefer\" is a public account, Public/<id>")?;
+        if text.starts_with("Private/") {
+            return Err("\"prefer\" is a public account: a program call is signed by a public one".to_owned());
+        }
+        let id = registry::parse_account(text.strip_prefix("Public/").unwrap_or(text)).map_err(|_| "\"prefer\" is a public account, Public/<id>".to_owned())?;
+        let written = format!("Public/{}", registry::account_text(&id));
+        match &found {
+            Some(other) if *other != written => return Err("a call prefers one signer: its \"prefer\" entries name two accounts".to_owned()),
+            _ => found = Some(written),
+        }
+    }
+    Ok(found)
 }
 
 /// The one call whose root may be the network's token program (Names 0.21): `InitializeHolding
@@ -1469,6 +1501,30 @@ mod tests {
 
     const ONE: &str = "CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk";
     const TWO: &str = "7wx3U7qMRWopjKXH67t9WpuNiNyB12pXUhB6CNA1LznR";
+
+    /// Names 0.22: an app may say which account it would like to sign (`prefer` on the signer
+    /// entry); it becomes the sheet's `account_hint`, and a malformed or misplaced one is refused.
+    #[test]
+    fn a_call_may_prefer_a_signer() {
+        let program = registry::account_text(&[7u8; 32]);
+        let token = [9u8; 32];
+        let holder = registry::account_text(&[5u8; 32]);
+        let tok = registry::account_text(&token);
+        let made = call_request_with("vest", &program, &json!([{ "account": "signer", "program": tok, "prefer": format!("Public/{holder}") }]).to_string(), "01", "", None, None, Some(&token), 1).unwrap();
+        assert_eq!(made["account_hint"], format!("Public/{holder}"));
+        let bare = call_request_with("vest", &program, &json!([{ "account": "signer", "balance": true, "prefer": holder }]).to_string(), "01", "", None, None, None, 1).unwrap();
+        assert_eq!(bare["account_hint"], format!("Public/{holder}"));
+        assert!(call_request_with("vest", &program, &json!([{ "account": "signer", "balance": true }]).to_string(), "01", "", None, None, None, 1).unwrap().get("account_hint").is_none());
+        for (accounts, why) in [
+            (json!([{ "account": holder, "prefer": format!("Public/{holder}") }]), "goes on the"),
+            (json!([{ "account": "signer", "balance": true, "prefer": "Private/abc" }]), "public one"),
+            (json!([{ "account": "signer", "balance": true, "prefer": "nope" }]), "Public/<id>"),
+            (json!([{ "account": "signer", "balance": true, "prefer": holder }, { "account": "signer", "program": tok, "prefer": program }]), "two accounts"),
+        ] {
+            let error = call_request_with("vest", &program, &accounts.to_string(), "01", "", None, None, Some(&token), 1).unwrap_err();
+            assert!(error.contains(why), "{error}");
+        }
+    }
 
     #[test]
     fn app_text_is_cleaned_before_anyone_sees_it() {

@@ -4302,6 +4302,12 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     q22.includes("knownTokens = Array.isArray(config.tokens) ? config.tokens : []"),
     q22.includes("only this wallet sees it"),
   ], [true, true, true, true, true, true, false]);
+  const callChoices = [{ account: "Public/MAIN", granted: true }, { account: "Public/PEPE", granted: true }, { account: "Public/OTHER", granted: false }];
+  check("preTicked: a call's preferred signer is ticked when the app was given it (0.22 prefer)", [
+    L.preTicked({ kind: "call", choices: callChoices, account_hint: "Public/PEPE" }, false, ""),
+    L.preTicked({ kind: "call", choices: callChoices, account_hint: "Public/OTHER" }, false, ""),
+    L.preTicked({ kind: "call", choices: callChoices }, false, ""),
+  ], [["Public/PEPE"], [], []]);
   check("private LEZ is plain Native: the lock says private",
     L.privateNetRows([{ kind: "private", account: "Private/X", balance: "1" }], [])[0].assets[0].name, "Native");
 }
