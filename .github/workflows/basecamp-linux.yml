@@ -33,6 +33,9 @@ jobs:
           grep -q "$sha" basecamp/qml/logic.mjs
           echo "TOOL_SHA=$sha" >> "$GITHUB_ENV"
           printf "names-build-commit=%s\n" "${GITHUB_SHA::7}" > basecamp-module/rust-lib/src/build_commit.txt
+          # Nix builds a git checkout from tracked files only: the new tool and stamp are added so
+          # the packages carry them (on the Mac the build runs from a plain folder).
+          git add -f basecamp/qml/bundled/names-lez04 basecamp-module/rust-lib/src/build_commit.txt basecamp/qml/logic.mjs
       - uses: cachix/install-nix-action@v31
         with:
           extra_nix_config: |
@@ -53,6 +56,7 @@ jobs:
           if [ "$packaged" != "$TOOL_SHA" ]; then
             echo "packaging changed the tool ($TOOL_SHA -> $packaged): writing the packaged checksum and building again"
             sed -i "s/$TOOL_SHA/$packaged/" basecamp/qml/logic.mjs
+            git add -f basecamp/qml/logic.mjs
             rm -f basecamp/result-portable
             (cd basecamp && nix build '.#lgx-portable' --override-input names "path:$GITHUB_WORKSPACE/basecamp-module" -o result-portable -L)
             lgx=$(ls basecamp/result-portable/*.lgx | head -1)
