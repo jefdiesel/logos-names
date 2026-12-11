@@ -2610,13 +2610,6 @@ impl BalanceRead {
             .collect()
     }
 
-    /// The public accounts of the wallet, as this read listed them (`Public/…`), and the default one.
-    pub fn public_accounts(&self) -> (Vec<String>, Option<String>) {
-        let public: Vec<&Value> = self.rows.iter().filter(|row| row["kind"] == "public").collect();
-        let default = public.iter().find(|row| row["default"] == true).and_then(|row| row["account"].as_str()).map(str::to_owned);
-        (public.iter().filter_map(|row| row["account"].as_str().map(str::to_owned)).collect(), default)
-    }
-
     /// Whether this read left the public accounts to the balance book (0.21.18).
     pub fn split(&self) -> bool {
         self.rows.iter().any(|row| row["from_book"] == true)
