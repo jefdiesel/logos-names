@@ -46,9 +46,8 @@
   of a 32-byte account. The chain never stores the name, only an identifier derived from it.
   That doesn't keep names secret: anyone can guess a name and check it against the chain's
   records, and short or common names are cheap to find.</p>
-  <p class="note">This runs on the <strong>public LEZ testnet</strong> (testnet v0.3). Its
-  tokens are test tokens and worth nothing. Names won't carry over
-  to testnet v0.4.</p>
+  <p class="note">This runs on the <strong>public LEZ testnet</strong> (LEZ v0.4.1). Its
+  tokens are test tokens and worth nothing. Names from testnet v0.3 didn't carry over.</p>
 
 
   <h2>Install the command line</h2>
@@ -56,7 +55,13 @@
   It needs nothing else and doesn't need Basecamp.</p>
 <pre><code>curl -fsSL https://logos-names.wrapit.workers.dev/install.sh | sh</code></pre>
   <p>It downloads from this project's <a href="https://github.com/jefdiesel/logos-names/releases">GitHub releases</a>, installs to <code>~/.local/bin/names</code> with man pages (<code>man names</code>), and
-  checks each download's signature and SHA-256.</p>
+  checks each download's signature and SHA-256. Run it again to update; <code>names --version</code>
+  should end in <code>(LEZ v0.4.1)</code>.</p>
+  <p class="note">Used <code>names</code> or the LEZ wallet before December 2026? LEZ v0.4.1 stores
+  wallets differently, so an older wallet in <code>~/.lee/wallet</code> won't load
+  (<code>missing field `secret`</code> or <code>`sk`</code>). Keep it (it holds your testnet v0.3 keys),
+  and give v0.4.1 a new folder: <code>export LEE_WALLET_HOME_DIR=~/.lee/wallet-041</code>, then
+  <code>names setup</code>.</p>
 
   <h2>Look names up</h2>
   <p>No wallet or setup needed:</p>
