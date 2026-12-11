@@ -1324,7 +1324,7 @@ Item {
     property string tokAddFrom: ""       // the account a new account is funded from
     property var tokAddFollow: null      // {id, kind: "fund"|"setup", account, name}: a request followed until it ends
     property int tokAddPolls: 0          // reads of the slots asked again since the last Check (at most 40)
-    readonly property var tokAddRowsNow: Logic.addTokenRows(tokAddSlots, cliAccounts, tokAddInfo, addedTokens)
+    readonly property var tokAddRowsNow: Logic.addTokenRows(tokAddSlots, cliAccounts, tokAddInfo, addedTokens, myPublic)
     readonly property var tokAddFundersNow: Logic.addTokenFunders(tokAddRowsNow, tokAddSlots ? tokAddSlots.fund : "")
 
     function loadAddedTokens(force) {
@@ -15717,7 +15717,7 @@ Item {
                                     Part { Layout.topMargin: 0; Layout.fillWidth: true; text: "Add a token" }
                                     Link { text: "Close"; color: root.dim; font.pixelSize: root.px(14); onPressed: { root.tokAddOpen = false; root.tokAddReset() } }
                                 }
-                                Hint { font.pixelSize: root.px(15); text: "To receive a token on this network, one of your accounts is set up for it once. Paste the token's address to start." }
+                                Hint { font.pixelSize: root.px(15); text: "A token you receive on this network gets an account of its own, set up once. Paste the token's address to start." }
                                 RowLayout {
                                     Layout.fillWidth: true
                                     spacing: 10
@@ -15738,7 +15738,7 @@ Item {
                                         font.pixelSize: root.px(14)
                                         text: root.tokAddSlots !== null && root.tokAddSlots.fee ? "Set-up fee: about " + root.grouped(String(root.tokAddSlots.fee.about)) + " LEZ (at most " + root.grouped(String(root.tokAddSlots.fee.at_most)) + "), paid by the account set up." : ""
                                     }
-                                    Hint { color: root.ink; font.pixelSize: root.px(15); text: "Choose the account that will receive it:" }
+                                    Hint { color: root.ink; font.pixelSize: root.px(15); text: root.tokAddRowsNow.some(function(r) { return r.can !== "" }) ? "Choose the account that will receive it:" : "Your accounts:" }
                                     StatusLine { visible: root.tokAddRowsNow.length === 0 && root.tokAddProblem === ""; kind: "working"; text: "Reading what your accounts hold…" }
                                     Repeater {
                                         model: root.tokAddRowsNow
@@ -15751,7 +15751,7 @@ Item {
                                             Text { Layout.fillWidth: true; text: slotRow.modelData.line; textFormat: Text.PlainText; wrapMode: Text.Wrap; color: root.dim; font.family: root.sans; font.pixelSize: root.px(14) }
                                             Action {
                                                 visible: slotRow.modelData.can !== ""
-                                                strong: slotRow.modelData.can === "set_up"
+                                                strong: false
                                                 label: root.tokAddBusy === slotRow.modelData.account ? "Checking…" : slotRow.modelData.can === "add" ? "Add to my list" : "Set up to receive " + Logic.addTokenName(root.tokAddInfo)
                                                 enabledNow: root.tokAddBusy === "" && root.tokAddFollow === null
                                                 onPressed: root.tokAddTo(slotRow.modelData.account)
@@ -15766,7 +15766,7 @@ Item {
                                         Hint {
                                             color: root.ink
                                             font.pixelSize: root.px(15)
-                                            text: "None of your accounts can take " + Logic.addTokenName(root.tokAddInfo) + ". Make a new account for it"
+                                            text: "Give " + Logic.addTokenName(root.tokAddInfo) + " an account of its own"
                                                 + (root.tokAddSlots !== null && root.tokAddSlots.fund ? ": it is sent " + root.grouped(String(root.tokAddSlots.fund)) + " LEZ for its set-up fee from the account you pick." : ".")
                                         }
                                         StatusLine { visible: root.tokAddSlots !== null && !root.tokAddSlots.fund; kind: "working"; text: "Reading the network's fees…" }

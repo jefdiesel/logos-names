@@ -1988,6 +1988,17 @@ for _name, _open in [("assets-by-token", ""), ("assets-by-token-open", "Public/C
     MOCKS[_name] = _TOK_MOCK
     HEIGHTS[_name] = 1400
 
+# Names 0.22: Add a token gives the token an account of its own; the main account stays for LEZ.
+_AT_DEF = "PEPEdef1111111111111111111111111111111111"
+_AT_MOCK = dict(_TOK_MOCK, addToken={"added": [], "info": {"definition": _AT_DEF, "name": "Pepe", "supply": "1000000000", "authority": None},
+    "slots": {"read": {"token": {"definition": _AT_DEF, "name": "Pepe"}, "accounts": [
+        {"account": "Public/CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk", "slot": "free", "native": "23786858"},
+        {"account": "Public/7wx3U7qMRWopjKXH67t9WpuNiNyB12pXUhB6CNA1LznR", "slot": "holds_other", "other": "TKNAdefFWX11111111111111111111111111111111", "other_name": "TKNA", "native": "0"}]},
+        "updating": False, "error": None, "fee": {"about": "1200", "at_most": "2400"}, "fund": "2400"}})
+SCENARIOS["assets-add-token"] = 'root.openWallet("home"); Qt.callLater(function() { root.setWalletNet("0.4"); root.againAfter(300, function() { root.tokAddOpen = true; root.tokAddReset(); root.tokAddCheck(%s) }) })' % json.dumps(_AT_DEF)
+MOCKS["assets-add-token"] = _AT_MOCK
+HEIGHTS["assets-add-token"] = 1800
+
 def main():
     qml, out_dir = sys.argv[1], sys.argv[2]
     wanted = sys.argv[3:] or list(SCENARIOS)

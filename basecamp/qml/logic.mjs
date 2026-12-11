@@ -1968,7 +1968,10 @@ export function addTokenSummary(info) {
 /// nickname, what it holds for this token, and what can be done there (`can`): "add" (already
 /// holds it: just add it to the list, no send), "set_up" (free, with LEZ for the fee: one approval)
 /// or "" (with `line` saying why, in one sentence).
-export function addTokenRows(slots, cliAccounts, info, added) {
+export function addTokenRows(slots, cliAccounts, info, added, main) {
+    // Names 0.22 (token-led Assets): a token gets an account of its own; the main public account
+    // (`main`) stays for LEZ and is never set up for a token here.
+    var mainId = String(main || "").replace(/^Public\//, "")
     var read = slots && slots.read && Array.isArray(slots.read.accounts) ? slots.read.accounts : []
     var name = addTokenName(info || (slots && slots.read ? slots.read.token : null))
     var token = info && info.definition ? String(info.definition) : slots && slots.read && slots.read.token && slots.read.token.definition ? String(slots.read.token.definition) : ""
@@ -1995,7 +1998,9 @@ export function addTokenRows(slots, cliAccounts, info, added) {
             row.line = "Already holds " + name + (r.amount ? ": " + grouped(String(r.amount)) : "") + ". Adding it sends nothing."
             break
         case "free":
-            if (lez === "0") {
+            if (mainId !== "" && account.replace(/^Public\//, "") === mainId) {
+                row.line = "Your main account stays for LEZ: " + name + " gets an account of its own."
+            } else if (lez === "0") {
                 row.line = "No LEZ here to pay the set-up fee."
             } else {
                 row.can = "set_up"
@@ -2018,10 +2023,10 @@ export function addTokenRows(slots, cliAccounts, info, added) {
     })
 }
 
-/// Whether none of the rows can take the token (each holds another, or has no LEZ): "Make a new
-/// account for <TOKEN>" is offered then.
+/// Whether "Make a new account for <TOKEN>" is offered: unless an account already holds it or it
+/// is on the list (Names 0.22: a token gets its own account, so a free account no longer hides it).
 export function addTokenNeedsNew(rows) {
-    return Array.isArray(rows) && rows.length > 0 && !rows.some(function(r) { return r.can === "add" || r.can === "set_up" || r.listed === true })
+    return Array.isArray(rows) && rows.length > 0 && !rows.some(function(r) { return r.can === "add" || r.listed === true })
 }
 
 /// The public accounts a new account for a token can be funded from: those holding at least

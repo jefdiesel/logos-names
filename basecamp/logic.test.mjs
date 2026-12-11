@@ -3794,7 +3794,9 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   check("addTokenRows: accounts already on the list offer nothing more (round 9 T1)", listedRows.slice(0, 3).map(r => [r.can, r.line]),
     [["", "On your list: holds 500 VESTTEST."], ["", "Being set up to receive VESTTEST: waiting for your approval or its block."], ["", "No LEZ here to pay the set-up fee."]]);
   check("addTokenNeedsNew: not when the token is already on the list", L.addTokenNeedsNew([listedRows[0], listedRows[2]]), false);
-  check("addTokenNeedsNew: only when no account can take it", [L.addTokenNeedsNew(rows), L.addTokenNeedsNew(rows.slice(2)), L.addTokenNeedsNew([])], [false, true, false]);
+  check("addTokenNeedsNew: unless an account holds it already (0.22: a free account doesn't hide it)", [L.addTokenNeedsNew(rows), L.addTokenNeedsNew(rows.slice(1)), L.addTokenNeedsNew(rows.slice(2)), L.addTokenNeedsNew([])], [false, true, true, false]);
+  const mainRows = L.addTokenRows(slots, [], info, [], "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB");
+  check("addTokenRows: the main account is never set up for a token (0.22)", [mainRows[1].can, mainRows[1].line], ["", "Your main account stays for LEZ: VESTTEST gets an account of its own."]);
   check("addTokenFunders: accounts with more than the fund, most first", L.addTokenFunders(rows, "2400").map(r => r.lez), ["9000", "4000"]);
   check("addTokenFunders: none before the fee is read", L.addTokenFunders(rows, null), []);
   const added = L.addedTokenRows(
