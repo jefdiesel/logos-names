@@ -2299,7 +2299,7 @@ const WALLET_SDK_VERSION: &str = "1.1";
 /// `get_config` reports it so the Names app can refuse a module from another
 /// release (the app's own metadata asks for at least this at install, but an
 /// older module can still be the one loaded).
-const MODULE_VERSION: &str = "0.21.14";
+const MODULE_VERSION: &str = "0.21.15";
 
 /// Whether a commit's failed send may still have reached the chain (no answer in time, submitted
 /// but not seen final): its kept commitment then stays for the next ask to look for. A refusal,
@@ -5890,6 +5890,21 @@ impl Names {
                         return Err(format!("{why}; the reveal is not sent again for {}, in case it went through", reveal_cooldown_words(saved.window_ms())));
                     }
                 };
+                // Step 1 landed with no row of its own (its send finished after Basecamp stopped,
+                // 0.21.15): one is added now, its fee unread, so the History has both steps.
+                if let Some(dir) = config_dir() {
+                    let has_commit = activity::all(&dir).iter().any(|e| e["kind"] == "name_commit" && e["name"] == name.as_str() && e["state"] == "done" && e["at"].as_u64().is_some_and(|at| now().saturating_sub(at) < 3 * 24 * 3600));
+                    if !has_commit {
+                        self.log_activity(json!({
+                            "kind": "name_commit",
+                            "chain": "lez",
+                            "from": format!("Public/{}", registry::account_text(&owner)),
+                            "name": name,
+                            "state": "done",
+                            "note": "finished while Names was closed; its fee wasn't read",
+                        }));
+                    }
+                }
                 self.log_activity(json!({
                     "kind": "name_reveal",
                     "chain": "lez",

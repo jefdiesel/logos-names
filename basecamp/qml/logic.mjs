@@ -995,7 +995,7 @@ export function activityLine(entry, now, account, labelOf, asItWas, finalityHour
             break
         }
         title = "Committed " + (e.name || "a name")
-        sub = "on LEZ, step 1 of 2" + (e.from ? " · from " + whoShown(e.from) : "")
+        sub = "on LEZ, step 1 of 2" + (e.from ? " · from " + whoShown(e.from) : "") + (e.note ? " · " + String(e.note) : "")
         var commitFee = e.fee && typeof e.fee === "object" ? e.fee.paid : e.fee
         amount = commitFee ? grouped(commitFee) : ""
         sign = commitFee ? "-" : ""
@@ -6433,6 +6433,10 @@ export const COMMIT_FOLLOW_MS = 12 * 60 * 1000
 /// Where a commit whose answer didn't come (`follow`: {name, at}) stands, from the module's
 /// lists: "found" once the name is a registration under way (`pendingNames`) or a name held
 /// (`myNames`); "waiting" until `limitMs` after it was asked; then "lost". "none" without one.
+/// How long after a commit's answer was lost its absence from the registrations means it was
+/// never sent (two 20 s reads, plus slack).
+export const COMMIT_NOT_KEPT_MS = 50000
+
 export function commitFollowState(follow, pendingNames, myNames, now, limitMs) {
     if (!follow || !follow.name)
         return "none"
@@ -6440,6 +6444,10 @@ export function commitFollowState(follow, pendingNames, myNames, now, limitMs) {
     var has = function(list) { return (Array.isArray(list) ? list : []).some(function(e) { return e && e.name === name }) }
     if (has(pendingNames) || has(myNames))
         return "found"
+    // Since 0.21.13 a commit is kept before it is sent, so one not in the registrations after
+    // two reads was never sent: said now, not after 12 minutes (0.21.15).
+    if (Number(now) - Number(follow.at || 0) >= COMMIT_NOT_KEPT_MS)
+        return "not-sent"
     var limit = Number(limitMs) > 0 ? Number(limitMs) : COMMIT_FOLLOW_MS
     return Number(now) - Number(follow.at || 0) >= limit ? "lost" : "waiting"
 }
@@ -6449,6 +6457,8 @@ export function commitFollowLine(follow, state) {
     var name = follow && follow.name ? String(follow.name) : "the name"
     if (state === "lost")
         return "Step 1 of 2 for " + name + " hasn't shown on the chain after 12 minutes, so it most likely didn't go through. Look in Activity, then register it again."
+    if (state === "not-sent")
+        return "Step 1 of 2 for " + name + " wasn't sent: the wallet stopped before sending it. Nothing was charged. Press Register again."
     return "Step 1 of 2 for " + name + " was handed to the wallet; the chain is slow to answer. Checking every 20 seconds: it continues by itself once it shows. Keep Names open."
 }
 
@@ -6678,7 +6688,7 @@ export function payingIndex(wallet, address) {
 export function makeMainLabel(feeQuote) {
     var base = feeQuote ? Number(feeQuote.base_fee_exec) : NaN
     if (base > 0 && isFinite(base))
-        return "Make main (may cost a fee of about " + grouped(String(Math.ceil(CALL_CYCLES.change * base / 1000) * 1000)) + ")"
+        return "Make main (may cost about " + grouped(String(Math.ceil(CALL_CYCLES.change * base / 1000) * 1000)) + ")"
     return "Make main (may cost a network fee)"
 }
 

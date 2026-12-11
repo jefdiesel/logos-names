@@ -192,9 +192,9 @@ Item {
     property bool configKnown: false   // the names module has answered once
     // The names module this app needs: the same release (metadata.json asks for it
     // at install, but an older module can still be the one Basecamp loaded).
-    readonly property string neededModule: "0.21.14"
+    readonly property string neededModule: "0.21.15"
     // This app's own version, as in basecamp/metadata.json (a module test keeps them equal).
-    readonly property string appVersion: "0.21.14"
+    readonly property string appVersion: "0.21.15"
     property string buildCommit: ""   // the module's build commit (get_config build_commit), "" for a dev build
     property var moduleFeatures: []    // get_config features: what this build of the names module can do
     property real machineMemory: 0     // get_config memory_bytes: this computer's memory (0: unknown)
@@ -6103,9 +6103,10 @@ Item {
                     if (notice === sentence(Logic.commitFollowLine(commitFollow, "waiting")))
                         say("Step 1 of 2 for " + commitFollow.name + " is on the chain. Step 2 goes out by itself; Names shows when it finishes.", "waiting", "")
                     commitFollow = null
-                } else if (followed === "lost") {
-                    say(Logic.commitFollowLine(commitFollow, "lost"), true)
-                    registerFailed = { name: commitFollow.name, text: Logic.commitFollowLine(commitFollow, "lost") }
+                } else if (followed === "lost" || followed === "not-sent") {
+                    // Not sent: told after this fresh read (0.21.15), not after 12 minutes.
+                    say(Logic.commitFollowLine(commitFollow, followed), true)
+                    registerFailed = { name: commitFollow.name, text: Logic.commitFollowLine(commitFollow, followed) }
                     commitFollow = null
                 }
             }
@@ -20684,6 +20685,12 @@ Item {
                             onPressed: { root.noticeAt = "register"; root.registerName() }
                         }
                         StatusLine { visible: root.notice !== "" && root.noticeAt === "register"; kind: root.noticeKind; text: root.notice }
+                        // Why Register is off (0.21.15: it was only greyed out while step 1 was on the chain).
+                        Hint {
+                            visible: root.registerWaiting !== root.missing && root.pendingNames.some(function(n) { return n.name === root.missing })
+                            font.pixelSize: root.px(14)
+                            text: "Step 1 of 2 for " + root.missing + " is already on the chain; step 2 goes out by itself while Names is open. Names lists it."
+                        }
                         Hint {
                             visible: root.registerWaiting !== "" && root.registerWaiting === root.missing
                             font.pixelSize: root.px(14)
