@@ -6,7 +6,8 @@
 //!   - the last known balance (and, on home, the name) of each public account is kept in
 //!     `balances-known.json` (mode 600) and shown at once;
 //!   - each account is read on its own (one id per read), at most one at a time, with a random
-//!     gap between reads: spread over the first two minutes after the module starts, then every
+//!     gap between reads: first reads spread over 90 s after the module starts (all read within
+//!     about 2 minutes for up to about 9 accounts), then every
 //!     5 to 10 minutes, each drawn at random;
 //!   - an account with something on its way (a send, a registration it pays, a bridge that should
 //!     arrive) is read again within 20 to 40 s, and one the person just sent from or to within a
@@ -27,11 +28,13 @@ use std::time::{Duration, Instant};
 /// The file the last known balances are kept in, in the module's folder.
 pub const FILE: &str = "balances-known.json";
 
-/// The first read of each account after a start: at a random time within this.
-pub const LOAD_SPREAD: Duration = Duration::from_secs(120);
+/// The first read of each account after a start: at a random time within this. With the gap
+/// below and the app's 10 s ask, a wallet of up to about 9 public accounts is all read within
+/// about 2 minutes; a larger one at about one account per 10 s after that.
+pub const LOAD_SPREAD: Duration = Duration::from_secs(90);
 /// Between two reads (of any accounts): a random gap in this range.
 pub const MIN_GAP: Duration = Duration::from_secs(4);
-pub const MAX_GAP: Duration = Duration::from_secs(15);
+pub const MAX_GAP: Duration = Duration::from_secs(10);
 /// After a read, the account is read again at a random time in this range.
 pub const SLOW_MIN: Duration = Duration::from_secs(5 * 60);
 pub const SLOW_MAX: Duration = Duration::from_secs(10 * 60);
@@ -187,6 +190,19 @@ pub fn all_due_now(scope: &str) {
         *at = now;
     }
     plan.not_before = None;
+}
+
+/// Tests: every account of each scope `pick` takes due now, and no gap.
+#[cfg(test)]
+pub fn all_due_now_where(pick: impl Fn(&str) -> bool) {
+    let mut plans = plans();
+    let now = Instant::now();
+    for (_, plan) in plans.iter_mut().filter(|(scope, _)| pick(scope)) {
+        for at in plan.next.values_mut() {
+            *at = now;
+        }
+        plan.not_before = None;
+    }
 }
 
 /// Tests: no gap before the next read in `scope`.

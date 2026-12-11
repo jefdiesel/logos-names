@@ -18055,6 +18055,15 @@ mod tests {
             (200, fixture(file))
         });
         std::env::set_var("LOGOS_NAMES_BRIDGE_RPC", &url);
+        // Set back however the test ends: another test reading the bridge network would ask this
+        // stand-in otherwise.
+        struct Unset;
+        impl Drop for Unset {
+            fn drop(&mut self) {
+                std::env::remove_var("LOGOS_NAMES_BRIDGE_RPC");
+            }
+        }
+        let _unset = Unset;
         let mut names = fresh();
         let asked = json!([format!("Public/{owner}"), "Private/4wBqpZM9xaSheZzJSMawUKKwhdpChKbZ5eu5ky4Vigw"]).to_string();
         let first = parsed(&names.bridge_net_balances(asked.clone()));
@@ -18067,8 +18076,25 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(50));
             value = parsed(&names.bridge_net_balances(asked.clone()))["value"].clone();
         }
+        // 0.21.18: an account is read on its own, when the balance book's plan says it is due (its
+        // first read at a random time in the first 2 minutes): until then its row says `unread`
+        // (never a balance of 0 noted in the History). Made due now here, the next read fills it.
+        let account = value["read"]["accounts"][0].clone();
+        assert!(account["unread"] == true || account["native"] == "23786858", "{value}");
+        let bridge_scope = format!("|bridge:{url}");
+        balance_book::all_due_now_where(|scope| scope.ends_with(&bridge_scope));
+        let fresh_ask = json!({ "accounts": serde_json::from_str::<Value>(&asked).unwrap(), "fresh": true }).to_string();
+        value = parsed(&names.bridge_net_balances(fresh_ask))["value"].clone();
+        for _ in 0..100 {
+            if value["read"]["accounts"][0]["native"] == "23786858" {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            value = parsed(&names.bridge_net_balances(asked.clone()))["value"].clone();
+        }
         let account = &value["read"]["accounts"][0];
         assert_eq!((account["native"].as_str(), account["tokens"][1]["symbol"].as_str(), account["tokens"][1]["amount"].as_str()), (Some("23786858"), Some("wETH"), Some("100000000000000000")), "{value}");
+        assert_ne!(account["kept"], true, "this read read it");
         assert_eq!(value["read"]["accounts"].as_array().map(Vec::len), Some(1), "the private account isn't read");
         assert!(parsed(&names.bridge_net_balances("[\"Public/abc\"]".into()))["error"].as_str().unwrap().contains("public account"));
         // A watched account that isn't the wallet's: read too, marked, nothing there.
@@ -18092,7 +18118,6 @@ mod tests {
         as_caller(logos_rust_sdk::LogosCaller::Module { name: "evil_ui".into(), instance: None });
         assert_eq!(parsed(&names.bridge_net_balances(asked))["success"], false);
         as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
-        std::env::remove_var("LOGOS_NAMES_BRIDGE_RPC");
     }
 
     // ── The Logos Blockchain, against a stand-in node ──────────────────
@@ -25050,15 +25075,18 @@ mod tests {
         let (balances, sheet) = read(&mut names);
         assert_eq!(balances["value"]["read"]["bridges"].as_array().unwrap().len(), 6, "{balances}");
         let cold = std::mem::take(&mut *asked.lock().unwrap());
-        // The first read of a chain: the chain (2), each account (4), each bridge's Config once (6,
+        // The first read of a chain: the chain (2), at most one of the 4 accounts (0.21.18: each is
+        // read on its own when the balance book's plan says it is due, never all 4 together; its
+        // first read comes at a random time in the first 2 minutes), each bridge's Config once (6,
         // shared by the sheet), at most 4 definitions' names (the rest on the next reads), the
-        // faucet (1) and the registry's settings (3 `getAccountView`s: its settings and the clock);
-        // the wallet's own accounts come from the CLI, which this stand-in lists none of: 20.
+        // faucet (1) and the registry's settings (2 `getAccountView`s: its settings and the clock);
+        // the wallet's own accounts come from the CLI, which this stand-in lists none of: 15 or 16.
         let configs = cold.iter().filter(|method| method.contains("a Config")).count();
         assert_eq!(configs, 6, "each Config once, for the balances and the sheet: {cold:?}");
         // v8 (0.19): the registry's settings and the clock, read as 2 `getAccountView`s.
         assert_eq!(cold.iter().filter(|method| *method == "getAccountView").count(), 2, "{cold:?}");
-        assert_eq!(cold.len(), 2 + 4 + 6 + 4 + 1 + 2, "{cold:?}");
+        let base = 2 + 6 + 4 + 1 + 2;
+        assert!(cold.len() == base || cold.len() == base + 1, "at most one account a read: {cold:?}");
         // The sheet was made from those same reads: v5's burn checked against v5's Config.
         assert_eq!(sheet["burn"]["bridge_label"], "bridge v5", "{sheet}");
         // The next reads (every 30 s while the Wallet shows): the chain, the accounts and the
@@ -25071,7 +25099,8 @@ mod tests {
             let _ = read(&mut names);
             let warm = std::mem::take(&mut *asked.lock().unwrap());
             assert_eq!(warm.iter().filter(|method| method.contains("a Config")).count(), 0, "{warm:?}");
-            assert_eq!(warm.len(), 2 + accounts.len() + left, "{warm:?}");
+            // 0.21.18: at most one account a read (was all 4).
+            assert!(warm.len() == 2 + left || warm.len() == 2 + 1 + left, "{warm:?}");
         }
         BRIDGE_HTTP.with(|on| on.set(false));
         let _ = std::fs::remove_dir_all(dir);
