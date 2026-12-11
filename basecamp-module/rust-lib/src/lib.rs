@@ -2390,7 +2390,7 @@ const WALLET_SDK_VERSION: &str = "1.1";
 /// `get_config` reports it so the Names app can refuse a module from another
 /// release (the app's own metadata asks for at least this at install, but an
 /// older module can still be the one loaded).
-const MODULE_VERSION: &str = "0.21.19";
+const MODULE_VERSION: &str = "0.21.20";
 
 /// Whether a commit's failed send may still have reached the chain (no answer in time, submitted
 /// but not seen final): its kept commitment then stays for the next ask to look for. A refusal,
@@ -6717,12 +6717,21 @@ impl Names {
                 }
                 _ => {}
             }
-            // A LEZ job: as the job ended.
-            if entry["chain"] == "lez" && entry["state"] == "sending" {
+            // A LEZ job: as the job ended. One followed by its receipt (below) is settled there.
+            if entry["chain"] == "lez" && entry["state"] == "sending" && entry["follow"] != true {
                 if let (Some(job), Ok(jobs)) = (entry["job"].as_str(), self.jobs()) {
                     match jobs.state(job) {
                         Ok(state) if state["state"] != "running" => {
                             let log = jobs.whole_log(job);
+                            // Sent, and the wait for its block ended without it: it may still land,
+                            // so it is followed by its receipt (`provider_refresh`), never shown
+                            // failed meanwhile (0.21.20).
+                            if state["state"] != "done" && cli::not_seen_yet(&log) {
+                                if let Some(hash) = cli::job_tx_hash(&log) {
+                                    activity::update(dir, &id, &json!({ "follow": true, "hash": hash, "fee": cli::parse_fee(&log) }));
+                                    continue;
+                                }
+                            }
                             settled = json!({
                                 "state": match state["state"].as_str() { Some("done") => "done", Some("unknown") => "unknown", _ => "failed" },
                                 "fee": cli::parse_fee(&log),
@@ -12450,6 +12459,9 @@ const NFT_ROOT_WARNING: &str = "This is an NFT program: a call can send, print o
 
 /// What the app that asked is told when its call wasn't sent (`request_status` `error`).
 const CALL_NOT_SENT: &str = "the wallet couldn't send it";
+/// What the app is told of a call that was sent and reverted on chain: it ran, failed, and its
+/// fee was charged (0.21.20; it was told CALL_NOT_SENT, which isn't so).
+const CALL_REVERTED: &str = "it was sent and failed on chain; its fee was charged";
 const CALL_NEEDS_UPDATE: &str = "Names Wallet needs an update to send this";
 const CALL_NOT_SET_UP: &str = "Names Wallet isn't set up to send this yet";
 /// Non-revealing app-facing reason code (`error_code`) when a public call is refused because the
@@ -14158,6 +14170,55 @@ impl Names {
                 Some((id, tx, seq, act))
             })
             .collect();
+        // History lines of sends whose job ended before their block (0.21.20): read the same way,
+        // and settled by their receipt.
+        let followed: Vec<(String, String)> = config_dir()
+            .map(|dir| {
+                activity::all(&dir)
+                    .into_iter()
+                    .filter(|entry| entry["follow"] == true && entry["state"] == "sending")
+                    .filter_map(|entry| Some((entry["id"].as_str()?.to_owned(), entry["hash"].as_str().filter(|h| !h.is_empty())?.to_owned())))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for (act_id, tx) in followed {
+            let seq = default_seq.clone();
+            let key = format!("provider:tx:{seq}:{tx}");
+            let (poll_seq, poll_tx) = (seq.clone(), tx.clone());
+            let snap = self.served.read(&key, std::time::Duration::from_secs(5), served::Lane::Host(seq), move || {
+                let status = registry::tx_status(&poll_seq, &poll_tx, registry::Deadline::after(std::time::Duration::from_secs(10)))?;
+                Ok(match status {
+                    registry::TxStatus::Pending => json!({ "status": "pending" }),
+                    registry::TxStatus::Applied { block } => json!({ "status": "applied", "block": block }),
+                    registry::TxStatus::Reverted { block, fee } => json!({ "status": "reverted", "block": block, "fee": fee.map(|fee| fee.to_string()) }),
+                })
+            });
+            let Some(val) = snap.value else { continue };
+            let Some(dir) = config_dir() else { continue };
+            match val["status"].as_str() {
+                Some("applied") => {
+                    activity::update(&dir, &act_id, &json!({ "state": "done", "follow": Value::Null }));
+                    self.served.forget_key(&key);
+                    balances_changed = true;
+                }
+                Some("reverted") => {
+                    let fee = val["fee"].as_str().map(str::to_owned);
+                    let fee_text = fee.as_deref().map_or_else(|| "its fee".to_owned(), |fee| format!("its fee of {fee}"));
+                    let mut settled = json!({
+                        "state": "failed",
+                        "follow": Value::Null,
+                        "problem": format!("{tx} was included in a block but reverted: it failed on chain; {fee_text} was charged and nothing else applied"),
+                    });
+                    if let Some(fee) = fee {
+                        settled["fee"] = json!({ "about": Value::Null, "at_most": Value::Null, "paid": fee });
+                    }
+                    activity::update(&dir, &act_id, &settled);
+                    self.served.forget_key(&key);
+                    balances_changed = true;
+                }
+                _ => {}
+            }
+        }
         for (req_id, tx, seq, act_id) in sent_calls {
             let key = format!("provider:tx:{seq}:{tx}");
             let poll_seq = seq.clone();
@@ -14175,7 +14236,7 @@ impl Names {
                     Ok(match status {
                         registry::TxStatus::Pending => json!({ "status": "pending" }),
                         registry::TxStatus::Applied { block } => json!({ "status": "applied", "block": block }),
-                        registry::TxStatus::Reverted { block } => json!({ "status": "reverted", "block": block }),
+                        registry::TxStatus::Reverted { block, fee } => json!({ "status": "reverted", "block": block, "fee": fee.map(|fee| fee.to_string()) }),
                     })
                 },
             );
@@ -14186,6 +14247,14 @@ impl Names {
                         request["state"] = json!("done");
                         request["finished"] = json!(now);
                         request["error"] = Value::Null;
+                        // A private call followed here (0.21.20): what its job's end would have done.
+                        if request["kind"] == provider::PRIVATE_CALL {
+                            tokens_moved = true;
+                            if let Some(fields) = request.as_object_mut() {
+                                fields.remove("message");
+                                fields.remove("progress");
+                            }
+                        }
                     }
                     if let (Some(dir), Some(aid)) = (config_dir(), act_id.as_deref()) {
                         activity::update(&dir, aid, &json!({ "state": "done" }));
@@ -14196,15 +14265,28 @@ impl Names {
                 }
                 Some("reverted") => {
                     let block_text = val["block"].as_u64().map_or_else(String::new, |b| format!(" in block {b}"));
-                    let problem = format!("{tx} was included{block_text} but reverted: it failed on chain or raced with another change; its fee was charged and nothing else applied");
+                    let fee = val["fee"].as_str().map(str::to_owned);
+                    let fee_text = fee.as_deref().map_or_else(|| "its fee".to_owned(), |fee| format!("its fee of {fee}"));
+                    let problem = format!("{tx} was included{block_text} but reverted: it failed on chain or raced with another change; {fee_text} was charged and nothing else applied");
                     if let Some(request) = self.store().get_mut(&req_id) {
                         request["state"] = json!("failed");
                         request["finished"] = json!(now);
-                        request["error"] = json!(CALL_NOT_SENT);
+                        request["error"] = json!(CALL_REVERTED);
                         request["problem"] = json!(problem.clone());
+                        if request["kind"] == provider::PRIVATE_CALL {
+                            tokens_moved = true;
+                            if let Some(fields) = request.as_object_mut() {
+                                fields.remove("message");
+                                fields.remove("progress");
+                            }
+                        }
                     }
                     if let (Some(dir), Some(aid)) = (config_dir(), act_id.as_deref()) {
-                        activity::update(&dir, aid, &json!({ "state": "failed", "problem": problem }));
+                        let mut settled = json!({ "state": "failed", "problem": problem });
+                        if let Some(fee) = fee {
+                            settled["fee"] = json!({ "about": Value::Null, "at_most": Value::Null, "paid": fee });
+                        }
+                        activity::update(&dir, aid, &settled);
                     }
                     self.served.forget_key(&key);
                     changed = true;
@@ -22376,6 +22458,79 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// 0.21.20 (deal-room spike S6): the names tool gave up waiting for a private call that
+    /// landed 3 minutes later and said "not applied ... ask again"; the module called it failed.
+    /// A private call submitted and not seen to fail is now followed as "sent" until its receipt
+    /// says: pending keeps it "sent" (never "didn't go through"), applied makes it "done".
+    #[test]
+    fn a_private_call_sent_and_not_seen_yet_is_followed_until_it_lands() {
+        let report = include_str!("../testdata/bridge-claim-leaf1.report.json").replace("2if1EJVcZwFT3oXxF4uewB2mk2XDXpmCWwTtBwUQ6HUC", PRIVATE);
+        let report: Value = serde_json::from_str(&report).unwrap();
+        let tx = "00c6f1a77fb31ab2a43df7eb371d1723054e8e138fb15f0af4d3e85bcf02ec20";
+        // The proving tool Basecamp has today (names 0.21.0) says the old words.
+        let tail = format!(
+            "case \"$*\" in\n\
+             *\"private-call plan\"*) cat > /dev/null; echo 'phase: simulate'; echo '{}' ;;\n\
+             *\"private-call send\"*) echo 'phase: prove'; echo 'phase: submit'; echo 'submitted {tx}'; echo 'phase: confirm'; echo 'Error: the transaction was not applied: it is in no block. Nothing was spent and nothing was used up: ask again.' >&2; exit 1 ;;\n\
+             esac",
+            json!({ "report": report })
+        );
+        let (mut names, dir) = with_wallet("provider-private-late", &tail);
+        let account = format!("Private/{PRIVATE}");
+        let (bridge, token, attest, dusdc) = (
+            "JECKBkvoc2e3dC18Wm6zZJEC2BGMwUwLsdZiQzYTnUx7",
+            "4VScJ7mtwaanQ5gcSZZw2iAMHYAbLrVmbYKwEGx2eSex",
+            "4VhxvwLN5n3u3rZbsz2VNFVavLwc1niNvgxq8JJ15veK",
+            "FBqNAwJs9T4eNDw9pQXxXrLZNcnR1sTnnBEYzhudLQZJ",
+        );
+        let call = json!({
+            "programs": [bridge, token, attest],
+            "accounts": [
+                { "seed": "11".repeat(32), "of": attest, "program": attest },
+                { "seed": "22".repeat(32), "of": bridge },
+                { "account": dusdc, "program": token },
+                { "actor": "account", "program": token, "openings": true },
+                { "actor": "account", "program": "native", "openings": true },
+            ],
+            "message": "07".repeat(6595),
+            "openings": ["33".repeat(32)],
+            "fee_payer": "account",
+            "declared": { "credits": [{ "asset": dusdc, "amount": "100000000" }], "max_fee": "20000000" },
+        });
+        connect(&mut names, "lez_bridge", &format!("Public/{PUBLIC}"));
+        names.store().grant("lez_bridge", &[account.clone()], 0).unwrap();
+        as_caller(app("lez_bridge"));
+        let asked = parsed(&names.propose_private_call(account.clone(), call.to_string(), "Claim 100 dUSDC".into()))["value"].clone();
+        let id = asked["request"].as_str().unwrap().to_owned();
+        waited(&mut names, |names| names.request_status(id.clone()), |v| v["check"] == "ready");
+        registry::TX_STATUS.with(|m| m.borrow_mut().insert(tx.to_owned(), Ok(registry::TxStatus::Pending)));
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        assert_eq!(approve(&mut names, &id, &account)["value"]["state"], "running");
+        as_caller(app("lez_bridge"));
+        let sent = waited(&mut names, |names| names.request_status(id.clone()), |v| v["state"] != "running");
+        assert_eq!((sent["state"].as_str(), sent["tx"].as_str()), (Some("sent"), Some(tx)), "{sent}");
+        assert!(sent["error"].is_null(), "{sent}");
+        // Still not in a block: still "sent", and nothing says it failed or offers it again.
+        let still = parsed(&names.request_status(id.clone()))["value"].clone();
+        assert_eq!(still["state"], "sent", "{still}");
+        let kept = std::fs::read_to_string(dir.join("provider.json")).unwrap();
+        assert!(!kept.contains("didn't go through") && !kept.contains("not applied"), "{kept}");
+        let config = config_dir().unwrap();
+        let line = activity::all(&config).into_iter().find(|entry| entry["tx"] == tx).expect("a History line");
+        assert_eq!(line["state"], "sending", "{line}");
+        // It lands: "done", and its History line too.
+        registry::TX_STATUS.with(|m| m.borrow_mut().insert(tx.to_owned(), Ok(registry::TxStatus::Applied { block: None })));
+        let done = parsed(&names.request_status(id.clone()))["value"].clone();
+        assert_eq!(done["state"], "done", "{done}");
+        let line = activity::all(&config).into_iter().find(|entry| entry["tx"] == tx).unwrap();
+        assert_eq!(line["state"], "done", "{line}");
+        let kept = std::fs::read_to_string(dir.join("provider.json")).unwrap();
+        assert!(!kept.contains(&"07".repeat(64)), "the message is dropped once it settles");
+        registry::TX_STATUS.with(|m| m.borrow_mut().clear());
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// wallet-1120 (the M2 install of 2026-11-19: a private holding already burned was offered
     /// again). The bridged token reads say which tokens each source lists and whether a read was
     /// made, so an empty list before the first read isn't "holds none"; and a private call that
@@ -28174,11 +28329,14 @@ mod tests {
         as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
         let approved2 = parsed(&names.approve_request(req_id2.clone(), format!("Public/{PUBLIC}")));
         assert_eq!(approved2["value"]["state"], "sent", "{approved2}");
-        registry::TX_STATUS.with(|m| m.borrow_mut().insert("deadbeef42".to_owned(), Ok(registry::TxStatus::Reverted { block: Some(89) })));
+        registry::TX_STATUS.with(|m| m.borrow_mut().insert("deadbeef42".to_owned(), Ok(registry::TxStatus::Reverted { block: Some(89), fee: Some(2_407_496) })));
         as_caller(app("vesting_ui"));
-        let st3 = parsed(&names.request_status(req_id2));
+        let st3 = parsed(&names.request_status(req_id2.clone()));
         assert_eq!(st3["value"]["state"], "failed", "{st3}");
-        assert_eq!(st3["value"]["error"], CALL_NOT_SENT);
+        // 0.21.20: sent and charged, not "couldn't send it"; the Names app's own record has the fee.
+        assert_eq!(st3["value"]["error"], CALL_REVERTED);
+        let problem = names.store().get(&req_id2).unwrap()["problem"].as_str().unwrap().to_owned();
+        assert!(problem.contains("but reverted") && problem.contains("its fee of 2407496 was charged"), "{problem}");
 
         registry::TX_STATUS.with(|m| m.borrow_mut().clear());
         as_caller(logos_rust_sdk::LogosCaller::HostAnchor);

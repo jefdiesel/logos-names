@@ -6533,7 +6533,7 @@ mod inclusion_tests {
     }
 
     /// The v0.4.1 receipts (`getTransactionReceipt`): success with its fee, a revert with the
-    /// fee charged (spike S3, faaca9db…, block 13695), and none yet.
+    /// fee charged (shaped as spike S3's, faaca9db…, block 13695), and none yet.
     #[test]
     fn receipts_say_applied_reverted_or_not_seen_yet() {
         let hash = super::HashType([0xfa; 32]);

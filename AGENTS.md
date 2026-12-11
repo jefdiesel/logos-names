@@ -218,6 +218,45 @@ last two need `../lez-nft` on the same LEZ tag), rebuild the `lez-tx.js` bundle,
 - `Messenger::pump_sends` holds queued sends while RLN is on and the pass isn't usable (`holds_sends`).
 - `rln::plain_send_error` turns RLN send failures into plain words.
 
+## Sent changes: "not seen yet", never "not applied" (0.21.20)
+
+- The sequencer keeps a change it hasn't taken (no expiry) and the testnet's sequencers take
+  turns, so a change's wait ending without it proves nothing (deal-room spike S6: landed 3 min
+  after 0.21.19 said "not applied ... ask again"). Names tool: `watch_inclusion` /
+  `wait_for_inclusion` (`getTransaction` every 5 s, `inclusion_given_up` as before) end with
+  `NotSeenYet` ("not seen yet, still checking: <hash> … don't send it again; check it with
+  `names receipt <hash>`"); `outcome_in` reads `getTransactionReceipt` (`success`, fee) before the
+  block; a revert prints `fee paid: N` and says "its fee of N was charged". `.unapplied("the X")`
+  replaces `.context("the X was not applied")`: it adds that line only when the change can't still
+  land (`may_still_land`: `NotSeenYet`, `OutcomeUnread`). The LEZ wallet's own give-up ("not found
+  in preconfigured amount of blocks") is `WALLET_NOT_SEEN_YET`. `names receipt <hash>` reads one.
+  `chunk::send_one` never resends a piece that may still land.
+- Module: a private call whose job ended with `submitted <hash>` and no `but reverted`
+  (`provider_private::sent_maybe_landing`, any tool's words) goes to `"sent"` with `tx`,
+  `sequencer` and a History line (`activity_id`), settled by the same receipt poll as public
+  calls (`provider_refresh`). A LEZ wallet job (Send) that ended `cli::not_seen_yet` keeps its
+  History line `sending` with `follow: true` and its hash; the poll settles it. A reverted call's
+  app error is `CALL_REVERTED` ("it was sent and failed on chain; its fee was charged"), with the
+  fee in `problem` (`TxStatus::Reverted { fee }`).
+- Known limit: the chain gives no "dropped" signal (a null receipt is all), so a change that never
+  lands stays "sent"/sending.
+
+## Sync batches (0.21.20)
+
+- `rpc::Rpc::get_block_range` asks in pieces: a range refused as too big (-32008 "Response is too
+  big", 10 MiB on the v0.4.1 testnet; 100 blocks fail near 13165) is halved down to one block, and
+  the smaller size is kept for the process (`block_cap`, `blocks_in_pieces`). New wallet configs
+  get `seq_block_poll_max_amount` 20 (`NEW_WALLET_BLOCK_BATCH`); existing ones keep theirs.
+
+## Private senders in the plan (0.21.20)
+
+- `private-call plan`'s `account_public` no longer counts the account as the sender the replay
+  shows (it runs the private account as public; the proof presents it under a fresh alias, the
+  wallet's presenter always blinds). Taken out only where known: a clear publication's `from`, and
+  bytes 32..64 of a `token::Transferred`/`nft::Transferred` event (`public_event_bytes`). Anything
+  else naming the account still counts. Basecamp's private calls run on the downloaded proving
+  tool (`prover_tool.json`, names 0.21.0), so this reaches them only with a new proving tool.
+
 ## Building
 
 Never on a small internal disk: a build machine with room, or Colab; Docker guest

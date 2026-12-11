@@ -2006,7 +2006,8 @@ thread_local! {
 pub enum TxStatus {
     Pending,
     Applied { block: Option<u64> },
-    Reverted { block: Option<u64> },
+    /// Ran and reverted: its fee (`fee`, base fee and tip, when the receipt says) was charged.
+    Reverted { block: Option<u64>, fee: Option<u128> },
 }
 
 /// Interprets the JSON-RPC `result` of `getTransactionReceipt`: `null` means not in a block yet,
@@ -2018,7 +2019,11 @@ pub fn tx_receipt_status(result: &Value) -> Option<TxStatus> {
     let map = result.as_object()?;
     let success = map.get("success")?.as_bool()?;
     let block = map.get("block_id").or_else(|| map.get("block")).and_then(Value::as_u64);
-    Some(if success { TxStatus::Applied { block } } else { TxStatus::Reverted { block } })
+    // The v0.4.1 receipt: `{success, fee: {gas_exec, gas_stor, fee_base, tip, refund}}`; the fee
+    // charged is the base fee and the tip.
+    let amount = |value: &Value| value.as_u64().map(u128::from).or_else(|| value.as_str()?.parse().ok());
+    let fee = map.get("fee").and_then(|fee| Some(amount(&fee["fee_base"])?.saturating_add(amount(&fee["tip"]).unwrap_or(0))));
+    Some(if success { TxStatus::Applied { block } } else { TxStatus::Reverted { block, fee } })
 }
 
 /// Reads whether transaction `hash` has landed on `sequencer` by `deadline`: asks
@@ -3092,7 +3097,18 @@ mod tests {
     fn tx_status_reads_pending_applied_reverted_and_fallback() {
         assert_eq!(tx_receipt_status(&Value::Null), Some(TxStatus::Pending));
         assert_eq!(tx_receipt_status(&json!({ "success": true, "block_id": 42 })), Some(TxStatus::Applied { block: Some(42) }));
-        assert_eq!(tx_receipt_status(&json!({ "success": false, "block_id": 43 })), Some(TxStatus::Reverted { block: Some(43) }));
+        assert_eq!(tx_receipt_status(&json!({ "success": false, "block_id": 43 })), Some(TxStatus::Reverted { block: Some(43), fee: None }));
+        // The v0.4.1 testnet's own receipt for spike S3's reverted deposit (faaca9db…, block 13695).
+        assert_eq!(
+            tx_receipt_status(&json!({ "success": false, "fee": { "gas_exec": 300000, "gas_stor": 937, "fee_base": 2407496, "tip": 0, "refund": 0 } })),
+            Some(TxStatus::Reverted { block: None, fee: Some(2_407_496) })
+        );
+        // S6's late private call (00c6f1a7…), and S5's that never landed (198d6c5c…: null).
+        assert_eq!(
+            tx_receipt_status(&json!({ "success": true, "fee": { "gas_exec": 462760, "gas_stor": 238640, "fee_base": 5611200, "tip": 0, "refund": 0 } })),
+            Some(TxStatus::Applied { block: None })
+        );
+        assert_eq!(tx_receipt_status(&Value::Null), Some(TxStatus::Pending));
         assert_eq!(tx_receipt_status(&json!({ "success": true })), Some(TxStatus::Applied { block: None }));
 
         let url = stub_rpc(|req| {
@@ -3110,7 +3126,7 @@ mod tests {
         let deadline = Deadline::after(Duration::from_secs(5));
         assert_eq!(tx_status_live(&url, "pending", deadline), Ok(TxStatus::Pending));
         assert_eq!(tx_status_live(&url, "applied", deadline), Ok(TxStatus::Applied { block: Some(100) }));
-        assert_eq!(tx_status_live(&url, "reverted", deadline), Ok(TxStatus::Reverted { block: Some(101) }));
+        assert_eq!(tx_status_live(&url, "reverted", deadline), Ok(TxStatus::Reverted { block: Some(101), fee: None }));
         assert_eq!(tx_status_live(&url, "fallback", deadline), Ok(TxStatus::Applied { block: Some(102) }));
     }
 }

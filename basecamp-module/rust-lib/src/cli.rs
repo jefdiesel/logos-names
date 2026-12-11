@@ -1358,6 +1358,13 @@ pub fn job_tx_hash(log: &str) -> Option<String> {
     })
 }
 
+/// Whether a job's log says the names tool (or the LEZ wallet inside it) stopped waiting for a
+/// change it had sent, which may still land: 0.21.20's "not seen yet", or the LEZ wallet's
+/// "not found in preconfigured amount of blocks" from an older tool.
+pub fn not_seen_yet(log: &str) -> bool {
+    log.contains("not seen yet") || log.contains("still checking") || log.contains("not found in preconfigured amount of blocks")
+}
+
 /// The fee lines a CLI run printed (`cli/src/fees.rs` in the names CLI): `{about, at_most,
 /// paid}`, decimal text, or null if it printed none. A run that sent several changes
 /// prints one estimate and one fee paid for each; they are added up. `paid` is null
@@ -3958,6 +3965,10 @@ mod tests {
         assert_eq!(job_tx_hash("submitted deposit 9F3A00\n"), None);
         assert_eq!(job_tx_hash("submitted ab\nError: refused\n"), None);
         assert_eq!(job_tx_hash(""), None);
+        // 0.21.20: a send whose wait ended before its block is told apart from a refusal.
+        assert!(not_seen_yet(&format!("Transaction hash is {a}\nError: not seen yet, still checking: the transaction was sent\n")));
+        assert!(not_seen_yet("Transaction hash is x\nError: Transaction not found in preconfigured amount of blocks\n"));
+        assert!(!not_seen_yet("Error: insufficient balance\n"));
     }
 
     #[test]

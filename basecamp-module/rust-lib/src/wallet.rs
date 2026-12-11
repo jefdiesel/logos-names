@@ -181,7 +181,9 @@ fn reverted_in(err: &str, out: &str) -> bool {
 /// Whether the CLI gave up waiting for inclusion after submitting (not a revert or refusal).
 fn inclusion_timed_out(err: &str, out: &str) -> bool {
     let combined_has = |needle: &str| err.contains(needle) || out.contains(needle);
-    combined_has("was not applied") || combined_has("was not included") || combined_has("has not reached a block")
+    // 0.21.20 tools say "not seen yet, still checking" (and "still checking" when its block's
+    // outcome couldn't be read); older ones "was not applied" for the same give-up.
+    combined_has("not seen yet") || combined_has("still checking") || combined_has("was not applied") || combined_has("was not included") || combined_has("has not reached a block")
 }
 
 /// Turns a `names module send` [`cli::RunOutcome`] into [`Sent`] or a plain failure.
@@ -396,6 +398,17 @@ mod tests {
         let sent = interpret_send_outcome(inclusion_timeout).expect("keeps hash on inclusion timeout");
         assert_eq!(sent.tx, "deadbeef");
         assert!(!sent.confirmed);
+
+        // 0.21.20's words for the same give-up: kept and followed, never a failure.
+        let not_seen = cli::RunOutcome {
+            code: Some(1),
+            out: "submitted deadbeef\n".to_owned(),
+            err: "Error: not seen yet, still checking: deadbeef was sent and is in no block yet after 130 s. It may still land, so don't send it again; check it with `names receipt deadbeef`.\n".to_owned(),
+            timed_out: false,
+            timeout_message: None,
+        };
+        let sent = interpret_send_outcome(not_seen).expect("keeps hash when not seen yet");
+        assert_eq!((sent.tx.as_str(), sent.confirmed), ("deadbeef", false));
 
         let confirmed = cli::RunOutcome {
             code: Some(0),
