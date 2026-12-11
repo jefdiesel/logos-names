@@ -557,6 +557,29 @@ fn plan_files(
 /// The largest `--extra-bytes` taken (a links list is at most 2 MiB).
 const MAX_LINKS_PLAN_BYTES: usize = 2 * 1024 * 1024;
 
+/// Takes the uploading account's turn for one batch (or the manifest), letting any Send or
+/// registration step from the same account go first (`turn::How::Polite`). Says so as it
+/// pauses and resumes: `{"event":"paused","for":"send"}` / `{"event":"resumed"}` with `--json`.
+fn take_upload_turn(account: &str, json_out: bool, paused_any: &mut bool) -> Result<crate::turn::Turn> {
+    let how = crate::turn::How::Polite { max_pause: crate::turn::UPLOAD_MAX_PAUSE };
+    crate::turn::take(&crate::turn::wallet_dir()?, account, how, |waiting| {
+        let (event, line) = match waiting {
+            crate::turn::Waiting::Paused => ("paused", "paused: another transaction from this account goes first"),
+            crate::turn::Waiting::Resumed => ("resumed", "resumed"),
+            crate::turn::Waiting::ForTurn => return,
+        };
+        if waiting == crate::turn::Waiting::Paused {
+            *paused_any = true;
+        }
+        let _ = std::io::stdout().flush();
+        if json_out {
+            emit_json(&serde_json::json!({ "event": event, "for": "send" }));
+        } else {
+            println!("{line}");
+        }
+    })
+}
+
 /// Clears any local nonce override on `Rpc` when dropped.
 struct NonceGuard(Rpc);
 
@@ -1180,6 +1203,9 @@ async fn put(
     if json_out {
         emit_json(&serde_json::json!({
             "event": "start",
+            // Takes its account's turn per batch (0.21.16): a Send from the same account may
+            // start beside it and goes at the next gap.
+            "turns": true,
             "filename": filename,
             "mime": mime,
             "total_size": original_size,
@@ -1203,6 +1229,9 @@ async fn put(
 
     let mut state = load_state(state_path, &root_hex, piece_size, &program_id.to_string())?;
     let balance_before = wallet.get_account_balance(from).await.ok();
+    // Whether the upload paused for another transaction from its account: the balance then
+    // also moved by that, so what the upload spent is summed from its own receipts instead.
+    let mut paused_for_others = false;
     let mut summed_fees: u128 = 0;
 
     // Emit resumed progress for pieces already confirmed in blocks from a previous run.
@@ -1280,6 +1309,7 @@ async fn put(
         // pieces not yet confirmed in a block.
         let mut stalled_rounds: usize = 0;
         let mut last_error: Option<anyhow::Error> = None;
+        let from_text = from.to_string();
 
         loop {
             let batch = next_piece_batch(bundle.total, &state.sent, max_in_flight(bundle.piece_size));
@@ -1287,6 +1317,9 @@ async fn put(
                 break;
             }
 
+            // The account's turn for this batch (0.21.16): a Send or a registration step from
+            // the same account that asked goes first, here, between batches.
+            let _turn = take_upload_turn(&from_text, json_out, &mut paused_for_others)?;
             wallet.client().set_nonce_override(None);
             let nonces = wallet
                 .get_accounts_nonces(&[from])
@@ -1509,10 +1542,12 @@ async fn put(
         }
         hash
     } else {
+        let turn = take_upload_turn(&from.to_string(), json_out, &mut paused_for_others)?;
         let (hash, block, cycles, fee) =
             send_one(&mut wallet, from, program.clone(), &Instruction::Manifest(manifest))
                 .await
                 .context("manifest")?;
+        drop(turn);
         if let Some(paid) = fee {
             summed_fees = summed_fees.saturating_add(paid);
         }
@@ -1535,7 +1570,7 @@ async fn put(
 
     let balance_after = wallet.get_account_balance(from).await.ok();
     let fee_spent = match (balance_before, balance_after) {
-        (Some(before), Some(after)) if before >= after => before - after,
+        (Some(before), Some(after)) if before >= after && !paused_for_others => before - after,
         _ => summed_fees,
     };
     let manifest_hex = hex_encode(&manifest_hash.0);

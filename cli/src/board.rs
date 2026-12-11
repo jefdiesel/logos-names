@@ -652,7 +652,7 @@ impl Client {
         defaults.anon = Some(name.clone());
         save_defaults(&defaults)?;
         // Made public by the registration that asks for it, queued with its commitment.
-        self.register(&name, account, 1, None, false, public, rpc).await?;
+        self.register(&name, account, 1, None, crate::Finish::Background, public, rpc).await?;
         let mut defaults = load_defaults();
         if !defaults.names.contains(&name) {
             defaults.names.push(name.clone());
