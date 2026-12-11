@@ -20,6 +20,11 @@ This build replaces 0.21.16, which is installed on both Basecamps. Everything in
 - **The Names app's upload row didn't say it was paused (app).** It drew its own counts and ignored the module's "Paused for your Send" line. It shows that line now.
 
 ## Checked
+- **Live, official LEZ v0.4.1 testnet: a 12 MiB file**, over the old 8 MiB limit, with the 0.21.17 names tool on the test wallet copy.
+  - 192 pieces, then the manifest (tx c66c2ad0…9a03, block 13582). CID zz3MgqSM58niEz6yqc4LHNGaaxcFXP9sZjSQvV7VLD3o5UEPiS3k6.
+  - It took 10:27:34–11:04:00, including about 7 minutes paused for the registration below. The fee was 272,370,214 LEZ.
+  - `names chunk get` read it back; sha256 7769d2a5… matches the file's.
+  - At that rate a 128 MiB file costs about 2.9B LEZ and takes about 4 hours.
 - **Live, official LEZ v0.4.1 testnet: a ChunkTech-style registration in two steps, beside an upload from the same account.** This used the 0.21.17 names tool on a copy of the vest111 test wallet, account 4gqT…xwND.
   - `register --commit-only nwturn103823` waited for the upload's batch to land, then took the turn at 10:40:18. Its commit (tx 588c877b…0acd) landed in block 13562 at 10:43:19.
   - The upload was paused 10:40:17–10:43:19, with a heartbeat every minute.
