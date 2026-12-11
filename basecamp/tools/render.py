@@ -1891,6 +1891,16 @@ HEIGHTS["vesting-finished-open"] = 1800
 HEIGHTS["vesting-narrow"] = 1900
 WIDTHS = {"vesting-narrow": 760}
 
+# 0.21.17 (Jef: "zero point to show 10 rows of 0"): the LEZ 0.4 balance list with 8 empty private
+# accounts in the wallet (the mock's), which it leaves out, at 1280, 700 and 390.
+for _w in (1280, 700, 390):
+    _name = "wallet-net04-empty-%d" % _w
+    SCENARIOS[_name] = SCENARIOS["wallet-net04"]
+    if "wallet-net04" in MOCKS:
+        MOCKS[_name] = MOCKS["wallet-net04"]
+    HEIGHTS[_name] = 1500
+    WIDTHS[_name] = _w
+
 
 # ── The card kept tidy (Jef, 21 Nov; tidy.mjs) ──
 # His account as wallet-tokens.jpg shows it: LEZ, then wETH and dUSDC on bridges v2 to v7, 0.1
