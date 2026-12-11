@@ -986,6 +986,14 @@ export function activityLine(entry, now, account, labelOf, asItWas, finalityHour
         sign = saveFee ? "-" : ""
         break
     case "name_commit":
+        // Included but reverted (0.21.12): its fee was charged, nothing else applied.
+        if (e.state === "failed") {
+            title = "Step 1 for " + (e.name || "a name") + " reverted on chain"
+            sub = "Its network fee was charged and nothing else applied; register it again" + (e.from ? " · from " + whoShown(e.from) : "")
+            amount = ""
+            sign = ""
+            break
+        }
         title = "Committed " + (e.name || "a name")
         sub = "on LEZ, step 1 of 2" + (e.from ? " · from " + whoShown(e.from) : "")
         var commitFee = e.fee && typeof e.fee === "object" ? e.fee.paid : e.fee
@@ -1069,7 +1077,12 @@ export function activityLine(entry, now, account, labelOf, asItWas, finalityHour
             : e.followed === false ? "Not seen on LEZ after 2 days · check the balance" : "Not credited on LEZ after 2 days · still followed; check the balance"
         tone = "warn"; break
     case "done": stateText = "Done"; tone = "good"; break
-    case "failed": stateText = kind === "name_reveal" ? "Refused" : "Didn't go through"; tone = "bad"; break
+    // A reveal try the network didn't answer is no refusal: plain, not red (0.21.12: five red
+    // "Refused" rows stood above the name's "Registered").
+    case "failed":
+        if (kind === "name_reveal" && revealRetrySoon(e.problem)) { stateText = "No answer · tried again"; tone = "warn" }
+        else { stateText = kind === "name_reveal" ? "Refused" : "Didn't go through"; tone = "bad" }
+        break
     // Some of its steps landed and the rest stopped (partial-claim-job-and-pages-say-nothing-true).
     case "partial": stateText = "Partly done · see what's left"; tone = "warn"; break
     // The module restarted while it ran, or its record is gone: it may have gone through.
@@ -1794,7 +1807,7 @@ export const REVEAL_REFUSED_RETRY_MS = 30 * 60 * 1000
 /// for REVEAL_REFUSED_RETRY_MS (0.21.8: in a network outage a reveal waited 30 min per try and
 /// its window passed). A refusal from the chain or the registry still waits.
 export function revealRetrySoon(message) {
-    return /didn't answer|did not answer|could not reach|couldn't reach|timed out|no answer|tls connection|temporarily unavailable|connection (refused|reset)/i.test(String(message || ""))
+    return /didn't answer|did not answer|could not reach|couldn't reach|timed out|no answer|took more than \d+ s and was stopped|tls connection|temporarily unavailable|connection (refused|reset)/i.test(String(message || ""))
 }
 
 /// Whether a failed read is to be asked again soon: the module was busy or didn't answer.

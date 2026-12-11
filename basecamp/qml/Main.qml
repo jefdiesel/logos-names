@@ -184,9 +184,9 @@ Item {
     property bool configKnown: false   // the names module has answered once
     // The names module this app needs: the same release (metadata.json asks for it
     // at install, but an older module can still be the one Basecamp loaded).
-    readonly property string neededModule: "0.21.10"
+    readonly property string neededModule: "0.22.0"
     // This app's own version, as in basecamp/metadata.json (a module test keeps them equal).
-    readonly property string appVersion: "0.21.11"
+    readonly property string appVersion: "0.22.0"
     property string buildCommit: ""   // the module's build commit (get_config build_commit), "" for a dev build
     property var moduleFeatures: []    // get_config features: what this build of the names module can do
     property real machineMemory: 0     // get_config memory_bytes: this computer's memory (0: unknown)
@@ -7724,7 +7724,8 @@ Item {
             }, function(message) {
                 pendingRetrying = ""
                 pendingNote = sentence(message)
-                pendingNoteKind = "problem"
+                // Busy or no answer is a wait, not a failure: no red mark (0.21.12).
+                pendingNoteKind = waitAgain(message) || Logic.revealRetrySoon(message) ? "waiting" : "problem"
                 loadMine()
             }, 180000)
             return
@@ -20751,9 +20752,11 @@ Item {
                                 // Smaller before it breaks: a 10-letter name beside Edit at 390 was cut
                                 // mid-word (0.21.8); a long one still wraps.
                                 fontSizeMode: Text.HorizontalFit
-                                minimumPixelSize: 18
-                                wrapMode: Text.WrapAnywhere
-                                maximumLineCount: 2
+                                minimumPixelSize: 16
+                                // One line that shrinks to fit (0.21.12: wrapping let it break as
+                                // "reightvkqz / m"); a name too long even at 16 px is cut with "…".
+                                wrapMode: Text.NoWrap
+                                maximumLineCount: 1
                                 elide: Text.ElideRight
                             }
                             // Said plainly (0.21.6): the search's answer for a name someone holds.

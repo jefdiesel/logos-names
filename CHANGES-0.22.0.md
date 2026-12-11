@@ -1,0 +1,30 @@
+# Names 0.22.0 (app, module and CLI): Logos's token program, swap and faucet
+
+Names moves to Logos's official token program, `FWX7CE…aK2Y`. The old program, `DtFUN7…8BzD`, can still be read, and the app labels it as the older program. This release includes 0.21.12.
+
+Tested live on the official LEZ v0.4.1 testnet with the 0.22.0 CLI:
+- **Faucet claims:** 10,000 TKNA and 10,000 TKNB (blocks 12770 and 12771).
+- **Swap:** 1 TKNA for 0.993 TKNB on pool `3n5gKM…kHA5`, exactly as quoted (block 12776).
+- **Send:** 5 TKNB to another account's ATA. The ATA was created first, and the amount was read back from the chain (blocks 12777 and 12778).
+
+## New
+- **Token program.** The network profile's `programs.token` is FWX7CE, and `legacy_tokens` lists DtFUN7.
+  - A Wallet Provider SDK sheet for a token on the older program names it as such.
+  - Assets lists holdings from both programs.
+  - Send accepts `<program>/<definition>`.
+- **Holdings, created automatically.** Each token gets a hidden public token account per wallet. The ATA is the receive address, and a send tops the token account up from the ATA when it is short.
+- **`names token claim <definition>`.** Takes test tokens from Logos's faucet (`token_mint_authority`), once per 24 hours per token.
+- **`names swap quote` and `names swap`.** These use Logos's AMM, through its own core crates pinned at the deployed commit (`lez-programs` 1a549ea9).
+  - The swap creates the token accounts it needs and moves the ATA balance in.
+  - The default slippage is 1%, and the swap expires after 10 minutes.
+- **Whole-token amounts.** The profile gains `tokens`, in the shape of Logos's AMM registry (`symbol`, `name`, `definitionId`, `decimals`). For a listed token, quote, swap, claim, send and list show "1.5 TKNA (1500000000000000000 base units)". The lez-testnet profile lists TKNA, TKNB and COLLATERAL at 18 decimals.
+
+## Fixed
+- **Wrong options in an error.** When no public account is the default, the error now names the command's own option (`--claimant`, `--payer`, `--account`) and `names module account-use Public/<id>`. It used to suggest options that `token claim` does not have.
+- **Swap help.** It said `<decimal>`; amounts are base units, and the help now says so.
+- **The native balance-access line on a sheet.** It now says that the program can pay LEZ into the account or take LEZ from it (wording by logos-fa). It used to say only "may move LEZ out", even for a claim that pays in.
+
+## Known, not changed
+- **Amounts are typed in base units.** Whole amounts are only displayed.
+- **`names token list` shows only the default account's ATA.** Other accounts of the wallet are not listed.
+- **There is no Swap screen in the app yet.** Swap is in the CLI only for now.
