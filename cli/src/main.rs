@@ -884,7 +884,7 @@ enum Command {
     #[command(subcommand)]
     Token(tokens::TokenCommand),
     /// Swap fungible tokens on Logos's AMM (`names swap quote ...` or
-    /// `names swap --from <def> --to <def> --amount <decimal>`).
+    /// `names swap --from <def> --to <def> --amount <base units>`).
     Swap(swap::SwapArgs),
     /// NFTs of the reference NFT program: list, make an account ready for a collection,
     /// send, burn, print, receive. Needs `--nft-program` (or NAMES_NFT_PROGRAM).
@@ -1014,6 +1014,7 @@ fn write_man_pages(dir: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
+mod amounts;
 mod board;
 mod chunk;
 mod claims;
@@ -5185,11 +5186,13 @@ async fn run() -> Result<()> {
         ata_program: cli.ata_program.or_else(|| if on_home { net.ata.as_deref().and_then(|id| parse_account(id.trim()).ok()) } else { None }),
         faucet_program: cli.faucet_program.or_else(|| if on_home { net.faucet.as_deref().and_then(|id| parse_account(id.trim()).ok()) } else { None }),
         legacy_tokens: legacy_tokens.clone(),
+        amounts: amounts::Amounts::new(if on_home { net.tokens.clone() } else { Vec::new() }),
     };
     let swap_env = swap::SwapEnv {
         amm_program: cli.amm_program.or_else(|| if on_home { net.amm.as_deref().and_then(|id| parse_account(id.trim()).ok()) } else { None }),
         amm_config: cli.amm_config.or_else(|| if on_home { net.amm_config.as_deref().and_then(|id| parse_account(id.trim()).ok()) } else { None }),
         ata_program: token_env.ata_program,
+        amounts: token_env.amounts.clone(),
     };
     match cli.command {
         Command::Setup { shield } => setup(&mut client, shield).await,

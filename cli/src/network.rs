@@ -80,6 +80,41 @@ pub struct Network {
     /// string (profiles saved before format v2) reads as a list of one.
     pub lez_chunk: Vec<String>,
     pub retired_registries: Vec<String>,
+    /// Tokens the profile knows the scale of: `tokens`, entries in the shape of Logos's AMM
+    /// registry (`symbol`, `name`, `definitionId`, `decimals`). The token program stores no
+    /// decimals, so amounts of an unlisted token are shown in base units only.
+    pub tokens: Vec<KnownToken>,
+}
+
+/// A token from a profile's `tokens` list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KnownToken {
+    pub symbol: String,
+    pub name: String,
+    pub definition: String,
+    pub decimals: u8,
+}
+
+/// The profile's `tokens`: an entry needs a `definitionId` and a `symbol`; `decimals` (0 to 38)
+/// is 0 when absent, as in Logos's registry. Malformed entries are skipped, repeats keep the first.
+fn known_tokens(value: &Value) -> Vec<KnownToken> {
+    let mut out: Vec<KnownToken> = Vec::new();
+    for entry in value.as_array().into_iter().flatten() {
+        let text = |key: &str| entry[key].as_str().map(str::trim).filter(|text| !text.is_empty()).map(str::to_owned);
+        let (Some(definition), Some(symbol)) = (text("definitionId"), text("symbol")) else { continue };
+        let decimals = match &entry["decimals"] {
+            Value::Null => 0,
+            other => match other.as_u64().filter(|d| *d <= 38) {
+                Some(d) => d as u8,
+                None => continue,
+            },
+        };
+        if out.iter().any(|seen| seen.definition == definition) {
+            continue;
+        }
+        out.push(KnownToken { name: text("name").unwrap_or_else(|| symbol.clone()), symbol, definition, decimals });
+    }
+    out
 }
 
 fn hex32(text: &str) -> Option<[u8; 32]> {
@@ -151,6 +186,7 @@ impl Network {
             twap_oracle: text_of(&programs["twap_oracle"]),
             lez_chunk: id_list(&programs["lez_chunk"]),
             retired_registries: programs["retired_registries"].as_array().into_iter().flatten().filter_map(text_of).collect(),
+            tokens: known_tokens(&json["tokens"]),
         })
     }
 
@@ -347,6 +383,18 @@ mod tests {
         assert_eq!(testnet.twap_oracle.as_deref(), Some("8fLumb9URzazXdU4ytRzCcgzyZD9pecB36QgxwLyMqd9"));
         // The Basecamp module's bundled profile stays identical to networks/lez-testnet.json.
         assert_eq!(BUILT_IN[0].1, include_str!("../../basecamp-module/rust-lib/network.json"));
+    }
+
+    #[test]
+    fn tokens_list_the_scale_of_known_tokens() {
+        let testnet = Network::built_in("lez-testnet").unwrap();
+        let tkna = testnet.tokens.iter().find(|token| token.symbol == "TKNA").expect("TKNA is listed");
+        assert_eq!((tkna.definition.as_str(), tkna.decimals), ("HmECYnR1VwgxM61FcoFPvx2JCF9MDx9jmYKapVx1VGb", 18));
+        let with = |tokens: &str| Network::parse(&format!(r#"{{"name":"x","rpc":"http://127.0.0.1:1","programs":{{}},"tokens":{tokens}}}"#), "x").unwrap().tokens;
+        // No decimals is 0, as in Logos's registry; a bad scale or a missing id or symbol drops the entry; repeats keep the first.
+        let read = with(r#"[{"symbol":"A","definitionId":"D1"},{"symbol":"B","definitionId":"D2","decimals":39},{"definitionId":"D3","decimals":6},{"symbol":"C","definitionId":"D1","decimals":6}]"#);
+        assert_eq!(read, [KnownToken { symbol: "A".into(), name: "A".into(), definition: "D1".into(), decimals: 0 }]);
+        assert!(Network::parse(r#"{"name":"x","rpc":"http://127.0.0.1:1","programs":{}}"#, "x").unwrap().tokens.is_empty());
     }
 
     #[test]

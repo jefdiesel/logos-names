@@ -588,6 +588,8 @@ pub struct TokenEnv {
     pub ata_program: Option<AccountId>,
     pub faucet_program: Option<AccountId>,
     pub legacy_tokens: Vec<AccountId>,
+    /// Tokens whose scale the network profile lists, to show whole amounts.
+    pub amounts: crate::amounts::Amounts,
 }
 
 /// The token program in use and how to speak to it.
@@ -1238,6 +1240,7 @@ fn account_text(private: bool, account: AccountId) -> String {
 fn describe_send_step(
     step: &SendStep,
     token_name: &str,
+    show: &dyn Fn(u128) -> String,
     own_ata: AccountId,
     token_account: Option<AccountId>,
 ) -> String {
@@ -1248,17 +1251,20 @@ fn describe_send_step(
         ),
         SendStep::MoveAtaToTokenAccount { amount, .. } => match token_account {
             Some(ta) => format!(
-                "move {amount} {token_name} from ATA ({own_ata}) to token account (Public/{ta})"
+                "move {} from ATA ({own_ata}) to token account (Public/{ta})",
+                show(*amount)
             ),
             None => format!(
-                "move {amount} {token_name} from ATA ({own_ata}) to new token account"
+                "move {} from ATA ({own_ata}) to new token account",
+                show(*amount)
             ),
         },
         SendStep::CreateRecipientAta { owner, ata, .. } => format!(
             "create recipient ATA ({ata}) for {owner} ({token_name})"
         ),
         SendStep::Transfer { to, amount } => format!(
-            "transfer {amount} {token_name} from token account to {to}"
+            "transfer {} from token account to {to}",
+            show(*amount)
         ),
     }
 }
@@ -1345,7 +1351,7 @@ impl Client {
                 let token = self.token_definition(tokens, definition).await?;
                 let fee_payer = match payer {
                     Some(p) => p,
-                    None => self.default_public_account()?,
+                    None => self.default_public_account_or(Some("--payer"))?,
                 };
                 let (account, created) = self
                     .ensure_token_account(tokens.program, definition, fee_payer)
@@ -1388,7 +1394,7 @@ impl Client {
                 })?;
                 let owner = match account {
                     Some(a) => a,
-                    None => self.default_public_account()?,
+                    None => self.default_public_account_or(Some("--account"))?,
                 };
                 let (ata, _) = derive_ata(ata_program, tokens.program, owner, definition);
                 if json {
@@ -1420,10 +1426,10 @@ impl Client {
                 })?;
                 let claimant = match claimant {
                     Some(c) => c,
-                    None => self.default_public_account()?,
+                    None => self.default_public_account_or(Some("--claimant"))?,
                 };
                 let fee_payer = payer.unwrap_or(claimant);
-                self.token_claim(tokens, faucet_program, definition, claimant, fee_payer, json)
+                self.token_claim(tokens, faucet_program, definition, claimant, fee_payer, json, &env.amounts)
                     .await
             }
             TokenCommand::Send {
@@ -1441,7 +1447,7 @@ impl Client {
                 {
                     if let Some(ata_program) = env.ata_program {
                         return self
-                            .official_token_send(tokens, ata_program, definition, amount, &to)
+                            .official_token_send(tokens, ata_program, definition, amount, &to, &env.amounts)
                             .await
                             .map(drop);
                     }
@@ -2150,6 +2156,12 @@ impl Client {
     /// This wallet's default public account: `defaults.public` from `names.json`, or the
     /// wallet's sole non-token public account when `names.json` names none.
     pub(crate) fn default_public_account(&self) -> Result<AccountId> {
+        self.default_public_account_or(None)
+    }
+
+    /// [`Self::default_public_account`], whose error names `flag`, the option of this command
+    /// that picks the account instead (`--claimant`, `--payer`, `--account`), when it has one.
+    pub(crate) fn default_public_account_or(&self, flag: Option<&str>) -> Result<AccountId> {
         let defaults = load_defaults();
         if let Some(id) = defaults
             .public
@@ -2179,7 +2191,7 @@ impl Client {
         if candidates.len() == 1 {
             return Ok(candidates[0]);
         }
-        bail!("no public account set up; run `names setup` first, or pass --payer / --account")
+        bail!("{}", no_default_public_account(candidates.len(), flag))
     }
 
     /// Finds this wallet's existing per-token public holding account for `definition`, if any.
@@ -2652,19 +2664,24 @@ impl Client {
         for row in &by_definition {
             let name = row.name.as_deref().unwrap_or("(unknown token)");
             println!("{name}  {}", row.definition);
+            // Whole tokens beside base units for a token the profile lists; base units otherwise.
+            let shown = |balance: &str| match (parse_account(&row.definition), balance.parse::<u128>()) {
+                (Ok(definition), Ok(amount)) if env.amounts.known(definition).is_some() => env.amounts.show(definition, amount, name),
+                _ => balance.to_owned(),
+            };
             match &row.token_account {
                 Some(acct) => {
-                    println!("  token account  {}  ({acct})", row.token_account_balance);
+                    println!("  token account  {}  ({acct})", shown(&row.token_account_balance));
                 }
                 None => {
-                    println!("  token account  {}  (not created)", row.token_account_balance);
+                    println!("  token account  {}  (not created)", shown(&row.token_account_balance));
                 }
             }
             if let Some(ata) = &row.ata {
-                println!("  ATA            {}  ({ata})", row.ata_balance);
+                println!("  ATA            {}  ({ata})", shown(&row.ata_balance));
             }
             for extra in &row.other {
-                println!("  other          {}  ({})", extra.balance, extra.account);
+                println!("  other          {}  ({})", shown(&extra.balance), extra.account);
             }
         }
         print_legacy_rows(&legacy);
@@ -2692,8 +2709,10 @@ impl Client {
         definition: AccountId,
         amount: u128,
         to: &To,
+        amounts: &crate::amounts::Amounts,
     ) -> Result<(HashType, u64)> {
         let token = self.token_definition(tokens, definition).await?;
+        let show = |amount: u128| amounts.show(definition, amount, &token.name);
         let owner = self.default_public_account()?;
         let (recipient_holding, recipient_ata_to_create, shown_to) = match to {
             To::Name(name) => {
@@ -2795,19 +2814,19 @@ impl Client {
 
         if steps.len() > 1 {
             println!(
-                "plan ({} steps) to send {amount} {} to {shown_to}:",
+                "plan ({} steps) to send {} to {shown_to}:",
                 steps.len(),
-                token.name
+                show(amount)
             );
             for (idx, step) in steps.iter().enumerate() {
                 println!(
                     "  {}. {}",
                     idx + 1,
-                    describe_send_step(step, &token.name, own_ata, existing_ta)
+                    describe_send_step(step, &token.name, &show, own_ata, existing_ta)
                 );
             }
         } else {
-            println!("sending {amount} {} to {shown_to}", token.name);
+            println!("sending {} to {shown_to}", show(amount));
         }
 
         let mut token_account = existing_ta;
@@ -2818,7 +2837,7 @@ impl Client {
                     "step {}/{}: {}",
                     idx + 1,
                     steps.len(),
-                    describe_send_step(step, &token.name, own_ata, token_account)
+                    describe_send_step(step, &token.name, &show, own_ata, token_account)
                 );
             }
             match *step {
@@ -2910,6 +2929,7 @@ impl Client {
         claimant: AccountId,
         fee_payer: AccountId,
         json: bool,
+        amounts: &crate::amounts::Amounts,
     ) -> Result<()> {
         if self.is_private(claimant) || self.wallet.get_account_initial_key(claimant).is_none() {
             bail!("the claimant Public/{claimant} must be a public account of this wallet");
@@ -3044,10 +3064,11 @@ impl Client {
                     "amount": grant.to_string(),
                     "account": format!("Public/{token_account}"),
                     "claimant": format!("Public/{claimant}"),
+                    "scale": amounts.json_scale(definition),
                 })
             );
         } else {
-            println!("claimed {grant} {} into Public/{token_account}", token.name);
+            println!("claimed {} into Public/{token_account}", amounts.show(definition, grant, &token.name));
         }
         Ok(())
     }
@@ -3075,6 +3096,24 @@ fn definition_json(definition: AccountId, found: &Definition) -> serde_json::Val
         "supply": found.supply.to_string(),
         "authority": found.authority.map(|authority| authority.to_string()),
     })
+}
+
+
+/// What to do when no public account is the default: none yet (`names setup`), or several and
+/// none chosen (`names module account-use`, or the command's own option).
+fn no_default_public_account(public_accounts: usize, flag: Option<&str>) -> String {
+    let choose = match flag {
+        Some(flag) => format!("pass {flag} Public/<id>, or make one the default with `names module account-use Public/<id>`"),
+        None => "make one the default with `names module account-use Public/<id>`".to_owned(),
+    };
+    if public_accounts == 0 {
+        match flag {
+            Some(flag) => format!("this wallet has no public account yet: run `names setup` first, or pass {flag} Public/<id>"),
+            None => "this wallet has no public account yet: run `names setup` first".to_owned(),
+        }
+    } else {
+        format!("this wallet has {public_accounts} public accounts and none is the default: {choose}")
+    }
 }
 
 #[cfg(test)]

@@ -30,6 +30,26 @@
       "2PXg3SSmh5hvECTz4xcfV2d5YvxwyF6yVhpnjTokzCkX"
     ]
   },
+  "tokens": [
+    {
+      "symbol": "TKNA",
+      "name": "Token A",
+      "definitionId": "HmECYnR1VwgxM61FcoFPvx2JCF9MDx9jmYKapVx1VGb",
+      "decimals": 18
+    },
+    {
+      "symbol": "TKNB",
+      "name": "Token B",
+      "definitionId": "88Zf33VCtg8PGFwgEbdWWtLUcPeb5K5tSz7voB5HmRs9",
+      "decimals": 18
+    },
+    {
+      "symbol": "COLLATERAL",
+      "name": "Collateral",
+      "definitionId": "FRWmosWX4dgKNio1cK4LD1s2D6GU1qMfyMkFRMMtgvhg",
+      "decimals": 18
+    }
+  ],
   "web": {
     "rpc": "https://lez.buggers.online/lez",
     "label": "LEZ testnet",

@@ -1,10 +1,10 @@
 //! AMM swaps on Logos's official LEZ v0.4.1 AMM (`amm_core`, `twap_oracle_core`, `ata_core`).
 //!
-//! - `names swap quote --from <def> --to <def> --amount <decimal>`: reads the AMM config and
+//! - `names swap quote --from <def> --to <def> --amount <base units>`: reads the AMM config and
 //!   pool PDA, computes expected output, execution/spot price, fee, and price impact using
 //!   `amm_core`'s own constant-product math (`swap_exact_in_amounts`, `protocol_fee_amount`,
 //!   `price_impact_bps`).
-//! - `names swap --from <def> --to <def> --amount <decimal> [--slippage-bps 100]`: builds and
+//! - `names swap --from <def> --to <def> --amount <base units> [--slippage-bps 100]`: builds and
 //!   executes an automatic multi-step plan (ATA -> input token account when the token account is
 //!   short, output token account initialization when missing, then `SwapExactInput` rooted at
 //!   `pool@amm`). Every multi-step plan prints its steps before sending and stops at the first
@@ -37,6 +37,8 @@ pub struct SwapEnv {
     pub amm_program: Option<AccountId>,
     pub amm_config: Option<AccountId>,
     pub ata_program: Option<AccountId>,
+    /// Tokens whose scale the network profile lists, to show whole amounts.
+    pub amounts: crate::amounts::Amounts,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -53,7 +55,7 @@ pub struct SwapArgs {
     #[arg(long, value_parser = parse_account)]
     pub to: Option<AccountId>,
 
-    /// Input amount in base units (decimal).
+    /// Input amount in base units: whole digits, the smallest unit (with 18 decimals, 1 token is 1000000000000000000). The output shows whole tokens beside it for tokens the network profile lists.
     #[arg(long, value_parser = parse_amount)]
     pub amount: Option<u128>,
 
@@ -80,7 +82,7 @@ pub enum SwapAction {
         /// Output token definition account ID.
         #[arg(long, value_parser = parse_account)]
         to: AccountId,
-        /// Input amount in base units (decimal).
+        /// Input amount in base units: whole digits, the smallest unit (with 18 decimals, 1 token is 1000000000000000000). The output shows whole tokens beside it for tokens the network profile lists.
         #[arg(long, value_parser = parse_amount)]
         amount: u128,
         /// Print JSON.
@@ -359,6 +361,8 @@ fn describe_swap_step(
     step: &SwapStep,
     from_name: &str,
     to_name: &str,
+    show_in: &dyn Fn(u128) -> String,
+    show_out: &dyn Fn(u128) -> String,
     own_ata: Option<AccountId>,
     input_ta: Option<AccountId>,
 ) -> String {
@@ -371,10 +375,12 @@ fn describe_swap_step(
             let ata_text = own_ata.map_or_else(|| "ATA".to_owned(), |id| format!("ATA ({id})"));
             match input_ta {
                 Some(ta) => format!(
-                    "move {amount} {from_name} from {ata_text} to token account (Public/{ta})"
+                    "move {} from {ata_text} to token account (Public/{ta})",
+                    show_in(*amount)
                 ),
                 None => format!(
-                    "move {amount} {from_name} from {ata_text} to new token account"
+                    "move {} from {ata_text} to new token account",
+                    show_in(*amount)
                 ),
             }
         }
@@ -389,7 +395,10 @@ fn describe_swap_step(
             deadline,
             ..
         } => format!(
-            "swap {amount_in} {from_name} for ~{expected_out} {to_name} (min {min_amount_out}, deadline {})",
+            "swap {} for ~{} (min {}, deadline {})",
+            show_in(*amount_in),
+            show_out(*expected_out),
+            show_out(*min_amount_out),
             crate::readable(*deadline)
         ),
     }
@@ -414,7 +423,7 @@ impl Client {
                 amount,
                 json,
             }) => {
-                self.swap_quote(amm_program, amm_config, from, to, amount, json)
+                self.swap_quote(amm_program, amm_config, from, to, amount, json, &env.amounts)
                     .await
             }
             None => {
@@ -427,7 +436,7 @@ impl Client {
                     anyhow!("missing --to <definition>")
                 })?;
                 let amount = args.amount.ok_or_else(|| {
-                    anyhow!("missing --amount <decimal>")
+                    anyhow!("missing --amount <base units>")
                 })?;
                 let slippage_bps = args.slippage_bps.unwrap_or(DEFAULT_SLIPPAGE_BPS);
                 self.swap_execute(
@@ -440,6 +449,7 @@ impl Client {
                     slippage_bps,
                     args.payer,
                     args.json,
+                    &env.amounts,
                 )
                 .await
             }
@@ -519,6 +529,7 @@ impl Client {
         to: AccountId,
         amount_in: u128,
         json: bool,
+        amounts: &crate::amounts::Amounts,
     ) -> Result<()> {
         let config = self.read_amm_config(amm_program, amm_config).await?;
         let (pool_id, pool) = self.read_amm_pool(amm_program, amm_config, from, to).await?;
@@ -556,6 +567,8 @@ impl Client {
                     "price_impact_bps": quote.price_impact_bps,
                     "reserve_in": quote.reserve_in.to_string(),
                     "reserve_out": quote.reserve_out.to_string(),
+                    "token_in_scale": amounts.json_scale(from),
+                    "token_out_scale": amounts.json_scale(to),
                 })
             );
             return Ok(());
@@ -565,12 +578,15 @@ impl Client {
         let to_label = to_name.as_deref().unwrap_or("token_out");
         println!("pool          {}", quote.pool_id);
         println!("pair          {from_label} ({from}) -> {to_label} ({to})");
-        println!("amount in     {} {from_label}", quote.amount_in);
-        println!("amount out    {} {to_label}", quote.amount_out);
+        println!("amount in     {}", amounts.show(from, quote.amount_in, from_label));
+        println!("amount out    {}", amounts.show(to, quote.amount_out, to_label));
         println!("price         {exec_price} {to_label} per {from_label} (spot {spot_price})");
         println!(
-            "fee           {} {from_label} ({} bps; protocol fee {} ({} bps of fee))",
-            quote.fee, quote.swap_fee_bps, quote.protocol_fee, quote.protocol_fee_bps
+            "fee           {} ({} bps; protocol fee {} ({} bps of fee))",
+            amounts.show(from, quote.fee, from_label),
+            quote.swap_fee_bps,
+            amounts.show(from, quote.protocol_fee, from_label),
+            quote.protocol_fee_bps
         );
         println!(
             "price impact  {} ({} bps)",
@@ -578,8 +594,9 @@ impl Client {
             quote.price_impact_bps
         );
         println!(
-            "reserves      {} {from_label} / {} {to_label}",
-            quote.reserve_in, quote.reserve_out
+            "reserves      {} / {}",
+            amounts.show(from, quote.reserve_in, from_label),
+            amounts.show(to, quote.reserve_out, to_label)
         );
         Ok(())
     }
@@ -596,6 +613,7 @@ impl Client {
         slippage_bps: u16,
         payer: Option<AccountId>,
         json: bool,
+        amounts: &crate::amounts::Amounts,
     ) -> Result<()> {
         let config = self.read_amm_config(amm_program, amm_config).await?;
         let (pool_id, pool) = self.read_amm_pool(amm_program, amm_config, from, to).await?;
@@ -671,25 +689,31 @@ impl Client {
             .official_token_name(token_program, to)
             .await
             .unwrap_or_else(|| to.to_string());
+        let show_in = |amount: u128| amounts.show(from, amount, &from_name);
+        let show_out = |amount: u128| amounts.show(to, amount, &to_name);
 
         if steps.len() > 1 {
             println!(
-                "plan ({} steps) to swap {amount_in} {from_name} for ~{} {to_name} (min {min_amount_out}, slippage {}):",
+                "plan ({} steps) to swap {} for ~{} (min {}, slippage {}):",
                 steps.len(),
-                quote.amount_out,
+                show_in(amount_in),
+                show_out(quote.amount_out),
+                show_out(min_amount_out),
                 format_bps_pct(u32::from(slippage_bps))
             );
             for (idx, step) in steps.iter().enumerate() {
                 println!(
                     "  {}. {}",
                     idx + 1,
-                    describe_swap_step(step, &from_name, &to_name, own_ata, existing_in_ta)
+                    describe_swap_step(step, &from_name, &to_name, &show_in, &show_out, own_ata, existing_in_ta)
                 );
             }
         } else {
             println!(
-                "swapping {amount_in} {from_name} for ~{} {to_name} (min {min_amount_out}, slippage {})",
-                quote.amount_out,
+                "swapping {} for ~{} (min {}, slippage {})",
+                show_in(amount_in),
+                show_out(quote.amount_out),
+                show_out(min_amount_out),
                 format_bps_pct(u32::from(slippage_bps))
             );
         }
@@ -704,7 +728,7 @@ impl Client {
                     "step {}/{}: {}",
                     idx + 1,
                     steps.len(),
-                    describe_swap_step(step, &from_name, &to_name, own_ata, input_ta)
+                    describe_swap_step(step, &from_name, &to_name, &show_in, &show_out, own_ata, input_ta)
                 );
             }
             match *step {
@@ -846,12 +870,16 @@ impl Client {
                     "input_account": format!("Public/{in_holding}"),
                     "output_account": format!("Public/{out_holding}"),
                     "steps": steps.len(),
+                    "token_in_scale": amounts.json_scale(from),
+                    "token_out_scale": amounts.json_scale(to),
                 })
             );
         } else {
             println!(
-                "swapped {amount_in} {from_name} into Public/{out_holding} ({to_name}, expected ~{}, min {min_amount_out})",
-                quote.amount_out
+                "swapped {} for {to_name} into Public/{out_holding} (expected ~{}, min {})",
+                show_in(amount_in),
+                show_out(quote.amount_out),
+                show_out(min_amount_out)
             );
         }
         Ok(())
