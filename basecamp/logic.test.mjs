@@ -4024,7 +4024,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
      qml.includes("property int pad: root.narrowContent ? 14 : 26")],
     [true, true, true, true, true, true, true, true]);
   check("Main.qml #13: Taken said plainly; Reading… ends with the answer; an affordable payer first",
-    [qml.includes('text: "Taken: registered to someone else."'), qml.includes('notice === sentence("Reading " + name + "…")'), qml.includes("Logic.affordableIndex(wallet.map(")], [true, true, true]);
+    [qml.includes('text: "Taken: registered to someone else."'), qml.includes('notice === sentence("Reading " + name + "…")'), qml.includes("Logic.affordableIndex(balances, regShortfall.needed")], [true, true, true]);
 }
 
 // 0.21.6 #14/#15: Watch refuses the wallet's own account with a reason and shows a watched
@@ -4193,6 +4193,13 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   const e = { kind: "name_commit", chain: "lez", name: "reight", state: "failed", from: "Public/4gqTipjNAXS9yS7HBzAHwDwNYK9zmShAFDnfuvdFxwND", problem: "x was included in block 9 but reverted", at: 1 };
   const line = L.activityLine(e, Date.now(), "", undefined, false, 12);
   check("activityLine: reverted commit", [line.title, /fee was charged/.test(line.sub)], ["Step 1 for reight reverted on chain", true]);
+}
+
+// 0.21.13: Make main says its fee before the press; a stopped commit call is looked for.
+{
+  const L = await import("./qml/logic.mjs");
+  check("makeMainLabel", [L.makeMainLabel({ base_fee_exec: "8" }), L.makeMainLabel(null)], ["Make main (may cost a fee of about 416,000)", "Make main (may cost a network fee)"]);
+  check("commitFailure: stopped CLI is followed", L.commitFailure("The names CLI took more than 20 s and was stopped.", "", ""), "follow");
 }
 
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
