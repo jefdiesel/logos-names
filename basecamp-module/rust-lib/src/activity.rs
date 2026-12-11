@@ -289,7 +289,8 @@ fn effect(entry: &Value, account: &str) -> (i128, bool) {
     // A split pays itself; a token send moves a token, not the native one; a transfer moves a name;
     // a name commitment and app calls pay only their transaction fee.
     // A name's profile, entry or page saved (0.21.6) pays only its fee too.
-    let native = !matches!(kind, "split" | "token_send" | "transfer" | "receive_privately" | "name_commit" | "app_call" | "app_private_call" | "name_profile" | "name_text" | "name_page");
+    // A swap (Names 0.22) trades tokens and pays only its fee in LEZ.
+    let native = !matches!(kind, "split" | "token_send" | "swap" | "transfer" | "receive_privately" | "name_commit" | "app_call" | "app_private_call" | "name_profile" | "name_text" | "name_page");
     let amount = number(&entry["amount"]);
     let mut certain = state != "unknown" && (amount.is_some() || !native || !(to || from));
     let mut delta: i128 = 0;

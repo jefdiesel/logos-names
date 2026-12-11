@@ -5276,6 +5276,8 @@ impl Names {
                 }
             }
             Some(kind) if kind.starts_with("nft_") && !running => self.nft_job_ended(state, &log),
+            // A swap (Names 0.22) changed what the wallet holds.
+            Some("swap") if !running => self.forget_tokens(),
             Some("token_send" | "token_receive") if !running => {
                 if let Some(fields) = cli::token_outcome(&log).as_object() {
                     for (key, value) in fields {

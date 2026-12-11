@@ -6865,12 +6865,21 @@ export function swapToTokens(known, fromDefinition) {
 }
 
 /// The account that receives the bought token: one of this wallet's public accounts already set up
-/// for it (not the paying one), else "" (the names tool makes one during the swap).
-export function swapOutputAccount(rows, toDefinition, inputAccount) {
+/// for it (not the paying one), else "" (the names tool makes one during the swap). An account set
+/// up but empty isn't an Assets row (rows at 0 are left out), so the tokens added with "Add a
+/// token" (`ready`: [{definition, account, older}]) are looked at too.
+export function swapOutputAccount(rows, toDefinition, inputAccount, ready) {
+    var to = String(toDefinition || "")
+    var input = String(inputAccount || "")
     var found = (Array.isArray(rows) ? rows : []).filter(function(r) {
-        return swapUsable(r) && String(r.definition) === String(toDefinition || "") && String(r.account) !== String(inputAccount || "")
+        return swapUsable(r) && String(r.definition) === to && String(r.account) !== input
     })[0]
-    return found ? String(found.account) : ""
+    if (found)
+        return String(found.account)
+    var added = (Array.isArray(ready) ? ready : []).map(function(t) {
+        return t && t.older !== true && String(t.definition) === to ? "Public/" + String(t.account || "").replace(/^Public\//, "") : ""
+    }).filter(function(account) { return account !== "Public/" && account !== "" && account !== input })[0]
+    return added || ""
 }
 
 /// The quote as the Swap screen says it: [{label, value}].

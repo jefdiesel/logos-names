@@ -1326,7 +1326,7 @@ Item {
     readonly property bool swapHere: moduleFeatures.indexOf("swap") >= 0 && knownTokens.length >= 2 && walletTab === "assets"
     readonly property var swapFromNow: Logic.swapFromRows(assetRowsNow, knownTokens)
     readonly property var swapToNow: Logic.swapToTokens(knownTokens, swapFromDef)
-    readonly property string swapOutput: Logic.swapOutputAccount(assetRowsNow, swapTo, swapFrom)
+    readonly property string swapOutput: Logic.swapOutputAccount(assetRowsNow, swapTo, swapFrom, receiveTokens)
 
     function swapEdited() {
         swapQuote = null
@@ -1347,10 +1347,20 @@ Item {
         var asked = { from: swapFromDef, to: swapTo, amount: swapAmount }
         swapQuoting = true
         swapProblem = ""
-        askLater("cli_swap_quote", [asked.from, asked.to, asked.amount], function(value) {
+        askLater("cli_swap_quote", [asked.from, asked.to, asked.amount], function(value, reply) {
             if (asked.from !== swapFromDef || asked.to !== swapTo || asked.amount !== swapAmount)
                 return
+            // An older quote while a newer read is under way: asked again, never shown as current.
+            if (reply && reply.updating === true && (tries || 0) < 15) {
+                againAfter(2000, function() { swapGetQuote((tries || 0) + 1) })
+                return
+            }
             swapQuoting = false
+            // The last read failed (the module keeps the one before): no quote, say why.
+            if (reply && (reply.stale === true || reply.updating === true)) {
+                swapProblem = sentence(reply.warning || "Couldn't read the pool just now. Try again.")
+                return
+            }
             swapQuote = value
         }, function(message) {
             if (asked.from !== swapFromDef || asked.to !== swapTo || asked.amount !== swapAmount)
@@ -1395,6 +1405,7 @@ Item {
             if (value.state === "done") {
                 say(job.label + ": done" + (value.block !== null && value.block !== undefined ? ", in block " + value.block : "") + ".", false)
                 swapAmount = ""
+                swapAmountField.text = ""
                 swapEdited()
                 swapOpen = false
             } else {

@@ -2124,6 +2124,7 @@ pub fn job_problem(kind: &str, log: &str) -> String {
     let what = match kind {
         "pay" | "pay_account" => "The payment didn't go through",
         "token_send" => "The token transfer didn't go through",
+        "swap" => "The swap didn't go through",
         "token_receive" => "Receiving didn't finish",
         "receive" => "Claiming didn't finish",
         "shield" => "Moving to private didn't go through",

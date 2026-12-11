@@ -4332,6 +4332,8 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   check("swapFromRows: own public profile tokens that hold something", L.swapFromRows(rows, known).map((r) => r.account), ["Public/A1"]);
   check("swapToTokens: the profile's less the paid one", L.swapToTokens(known, "DA").map((t) => t.symbol), ["TKNB"]);
   check("swapOutputAccount: an account set up for it, even at 0", L.swapOutputAccount(rows, "DB", "Public/A1"), "Public/B1");
+  check("swapOutputAccount: an added token's empty account (not an Assets row)", L.swapOutputAccount(rows, "DC", "Public/A1", [{ definition: "DC", account: "C1" }, { definition: "DC", account: "Public/OLD", older: true }]), "Public/C1");
+  check("swapOutputAccount: real assetRows leave out an empty account; the added list finds it", L.swapOutputAccount(L.assetRows([], known, [], ""), "DB", "Public/A1", [{ definition: "DB", account: "Public/B9" }]), "Public/B9");
   check("swapOutputAccount: none, so the tool makes one", L.swapOutputAccount(rows, "DC", "Public/A1"), "");
   check("swapQuoteLines", L.swapQuoteLines({ pay_shown: "1 TKNA", get_shown: "2 TKNB", min_shown: "1.98 TKNB", fee_shown: "0.003 TKNA", impact_shown: "0.12%", slippage_shown: "1%" }).map((l) => l.value),
     ["1 TKNA", "2 TKNB", "1.98 TKNB (1% price move allowed)", "0.003 TKNA", "0.12%"]);
