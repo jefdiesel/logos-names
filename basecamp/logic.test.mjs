@@ -2570,7 +2570,8 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes('"Deposit"'),
     qml.includes('label: "Bridge LEZ from Logos"'),
     qml.includes('visible: root.walletTab === "bridge" && !root.ethBridgeHere'),
-    qml.includes('Logic.activityLine(act.entry, Math.max(root.clockTick, Date.now()), act.account, root.appShown, false, root.finalityHours)'),
+    // 0.22: with the profile's tokens, for whole-unit token moves.
+    qml.includes('Logic.activityLine(act.entry, Math.max(root.clockTick, Date.now()), act.account, root.appShown, false, root.finalityHours, root.knownTokens)'),
     qml.includes('visible: root.sendKind !== "chain" && root.namesNet !== "0.4" && root.sendToName() && !root.sendFromPrivate'),
   ], [true, true, true, true, true, true, true]);
 }
@@ -4308,6 +4309,10 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     L.preTicked({ kind: "call", choices: callChoices, account_hint: "Public/OTHER" }, false, ""),
     L.preTicked({ kind: "call", choices: callChoices }, false, ""),
   ], [["Public/PEPE"], [], []]);
+  check("tokenAmountShown: whole units and symbol for a profile token, else base units and its name", [
+    L.tokenAmountShown(known, TK, "1500000000000000000", "TKNA"), L.tokenAmountShown(known, "PEPEdef", "420", "Pepe"), L.tokenAmountShown(null, TK, "1000", "TKNA")],
+    ["1.5 TKNA", "420 Pepe", "1,000 TKNA"]);
+  check("activityTokenMoves with the profile's tokens", L.activityTokenMoves([{ token: "TKNA", definition: TK, change: "-250000000000000000", about: false }], known), "-0.25 TKNA");
   check("private LEZ is plain Native: the lock says private",
     L.privateNetRows([{ kind: "private", account: "Private/X", balance: "1" }], [])[0].assets[0].name, "Native");
 }

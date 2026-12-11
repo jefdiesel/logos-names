@@ -10372,7 +10372,7 @@ Item {
 
     /// What a transfer request sends, in words: "1,000 LEZ" or "1,000 Demo".
     function appSends(request) {
-        return grouped(request.amount) + " " + (appIsToken(request) ? Logic.tokenShown(request.token_name) : request.asset)
+        return appIsToken(request) ? Logic.tokenAmountShown(knownTokens, request.asset, request.amount, Logic.tokenShown(request.token_name)) : grouped(request.amount) + " " + request.asset
     }
 
     /// The token sheet's summary: "Send 1,000 Demo from Private/… to ada".
@@ -11401,7 +11401,7 @@ Item {
         property bool small: false
         // The account whose page shows the row, if any: its own direction and amount.
         property string account: ""
-        readonly property var line: Logic.activityLine(act.entry, Math.max(root.clockTick, Date.now()), act.account, root.appShown, false, root.finalityHours)
+        readonly property var line: Logic.activityLine(act.entry, Math.max(root.clockTick, Date.now()), act.account, root.appShown, false, root.finalityHours, root.knownTokens)
         // The row opens to its full transaction hash, with Copy (0.21.1); a row without one doesn't open.
         readonly property string tx: Logic.activityTx(act.entry)
         property bool open: false

@@ -899,7 +899,7 @@ export function activityTx(entry) {
     return /^(0x)?[0-9A-Za-z]{8,128}$/.test(text) ? text : ""
 }
 
-export function activityLine(entry, now, account, labelOf, asItWas, finalityHours) {
+export function activityLine(entry, now, account, labelOf, asItWas, finalityHours, known) {
     var e = entry || {}
     var page = String(account || "")
     var kind = String(e.kind || "")
@@ -923,8 +923,8 @@ export function activityLine(entry, now, account, labelOf, asItWas, finalityHour
             title = (e.state === "failed" ? "Couldn't set up to receive " : "Set up to receive ") + clean(e.token_name || ("token " + idShort(e.token_setup)))
         sub = e.state === "failed" ? bridgeText(callProblemShown(e.problem).plain, 240) : "on LEZ, signed by " + whoShown(e.from) + (e.tx ? " · " + idShort(clean(e.tx)) : "")
         // What its trial run moved for the signer, in each token's own units (round 8 C9).
-        if (e.state !== "failed" && activityTokenMoves(e.tokens) !== "")
-            sub = activityTokenMoves(e.tokens) + " · " + sub
+        if (e.state !== "failed" && activityTokenMoves(e.tokens, known) !== "")
+            sub = activityTokenMoves(e.tokens, known) + " · " + sub
         sign = ""
         // Its network fee, in LEZ: the amount paid once known, else the trial run's figure (0.21.7:
         // round 3 found app-call rows with no amount at all).
@@ -1942,11 +1942,19 @@ export function canonicalAssets(list) {
 
 /// The tokens an app call moved for the account that signed it, as its History line says them:
 /// "+499,278 VESTTEST" ("about" when the call read the network clock), "" for none (round 8 C9).
-export function activityTokenMoves(moves) {
+export function activityTokenMoves(moves, known) {
     return (Array.isArray(moves) ? moves : []).filter(function(m) { return m && /^[+-][0-9]+$/.test(String(m.change || "")) }).map(function(m) {
         var change = String(m.change)
-        return (m.about === true ? "about " : "") + change.charAt(0) + grouped(change.substr(1)) + " " + clean(m.token || "token")
+        return (m.about === true ? "about " : "") + change.charAt(0) + tokenAmountShown(known, m.definition, change.substr(1), m.token || "token")
     }).join(", ")
+}
+
+/// A token amount in base units as the person reads it (Names 0.22): for a token the profile
+/// lists (`known`: {symbol, definition, decimals}), whole units and its symbol ("1.5 TKNA");
+/// otherwise the base units grouped and the token's own name, cleaned ("420 Pepe").
+export function tokenAmountShown(known, definition, base, name) {
+    var k = (Array.isArray(known) ? known : []).filter(function(t) { return t && definition && String(t.definition) === String(definition) })[0] || null
+    return k ? decimalShown(String(base), k.decimals) + " " + clean(String(k.symbol)) : grouped(String(base)) + " " + clean(String(name || "token"))
 }
 
 // ── Add a token (Names 0.21.2): a token of the network's token program, by its address ──

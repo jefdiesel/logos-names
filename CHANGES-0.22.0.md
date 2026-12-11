@@ -32,6 +32,8 @@ Tested live on the official LEZ v0.4.1 testnet with the 0.22.0 CLI:
 
 - **The network's own token program is named on token sheets.** When the Program Registry has nothing to say, the token program is named from the profile ("The network's own token program, named by its network profile", or an older one). This replaces "Unknown: the Program Registry isn't installed".
 
+- **Whole-token amounts on the sheets and in Activity.** A token sheet's "Send 1.5 TKNA" and Activity's token moves ("-0.25 TKNA") use the profile's decimals and symbol for a listed token. Any other token shows its base units and its own name, as before.
+
 ## Fixed
 - **Wrong options in an error.** When no public account is the default, the error now names the command's own option (`--claimant`, `--payer`, `--account`) and `names module account-use Public/<id>`. It used to suggest options that `token claim` does not have.
 - **Swap help.** It said `<decimal>`; amounts are base units, and the help now says so.
