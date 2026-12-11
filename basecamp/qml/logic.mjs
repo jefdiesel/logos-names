@@ -6453,6 +6453,15 @@ export function commitFollowState(follow, pendingNames, myNames, now, limitMs) {
 }
 
 /// The line for a commit still being looked for (said under Register and in Names).
+/// What a running job's state says it waits for, shown on its line, or "": a Send from the
+/// account an upload pays from waits for the upload's next gap between batches (0.21.16, the
+/// module's `note`).
+export function jobWaitNote(state) {
+    if (!state || state.state !== "running" || typeof state.note !== "string")
+        return ""
+    return clean(state.note)
+}
+
 export function commitFollowLine(follow, state) {
     var name = follow && follow.name ? String(follow.name) : "the name"
     if (state === "lost")

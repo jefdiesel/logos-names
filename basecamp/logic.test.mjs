@@ -2628,8 +2628,8 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
 
   // Version 0.21.2 in Main.qml and metadata.json.
   check("Main.qml version: app 0.21.7, module 0.21.7", [
-    qml.includes('readonly property string neededModule: "0.21.15"'),
-    qml.includes('readonly property string appVersion: "0.21.15"'),
+    qml.includes('readonly property string neededModule: "0.21.16"'),
+    qml.includes('readonly property string appVersion: "0.21.16"'),
   ], [true, true]);
 }
 
@@ -2671,7 +2671,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   const logicSrc = readFileSync(new URL("./qml/logic.mjs", import.meta.url), "utf8");
   const meta = JSON.parse(readFileSync(new URL("./metadata.json", import.meta.url), "utf8"));
-  check("metadata.json version 0.21.15 (module 0.21.15)", [meta.version, meta.dependencies[0].version], ["0.21.15", ">=0.21.15"]);
+  check("metadata.json version 0.21.16 (module 0.21.16)", [meta.version, meta.dependencies[0].version], ["0.21.16", ">=0.21.16"]);
   check("Main.qml stops calling it payment address (lezpay:...)", [
     qml.includes("payment address (lezpay:"),
     qml.includes("Your payment address"),
@@ -2788,8 +2788,8 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes("Logic.chunkProgressLine("),
     qml.includes("Logic.chunkSheetPiecesNote("),
     qml.includes("chunkProgressTimer"),
-    qml.includes('readonly property string neededModule: "0.21.15"'),
-    qml.includes('readonly property string appVersion: "0.21.15"'),
+    qml.includes('readonly property string neededModule: "0.21.16"'),
+    qml.includes('readonly property string appVersion: "0.21.16"'),
     !qml.includes("!value.cli && cliPath === \"\" && !toolAutoTried"),
   ], [true, true, true, true, true, true, true, true, true, true, true]);
 }
@@ -2889,7 +2889,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     modMeta.version,
     Array.isArray(modMeta.dependencies) && modMeta.dependencies.length === 0,
     (appMeta.dependencies || []).some(d => d.name === "delivery_module"),
-  ], ["0.21.15", true, true]);
+  ], ["0.21.16", true, true]);
 
   check("Main.qml removes chat_module completely", [
     qml.includes("chat_module"),
@@ -3618,12 +3618,12 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   // 0.21.3 to 0.21.5 were app-only releases; 0.21.6 (first Names Wallet test round) changes the
   // module too (Activity hashes and arrivals, profile saves logged, Messages presence).
   // 0.21.8 and 0.21.9 were app-only; 0.21.10 changes the module too (rollback not an arrival).
-  check("0.21.15: app, module and Rust lib 0.21.15", [
+  check("0.21.16: app, module and Rust lib 0.21.16", [
     appMeta.version,
     appMeta.dependencies[0].version,
     modMeta.version,
-    libRs.includes('const MODULE_VERSION: &str = "0.21.15";'),
-  ], ["0.21.15", ">=0.21.15", "0.21.15", true]);
+    libRs.includes('const MODULE_VERSION: &str = "0.21.16";'),
+  ], ["0.21.16", ">=0.21.16", "0.21.16", true]);
 }
 
 // Names 0.21 (call_reaches_tokens): a public call that reaches token accounts shows what its trial
@@ -4190,6 +4190,22 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   const L = await import("./qml/logic.mjs");
   const f = { name: "rten", at: 1000 };
   check("commitFollowState: not-sent", [L.commitFollowState(f, [], [], 1000 + 20000), L.commitFollowState(f, [], [], 1000 + 60000), L.commitFollowState(f, [{ name: "rten" }], [], 1000 + 60000)], ["waiting", "not-sent", "found"]);
+}
+
+// 0.21.16: a Send from the account an upload pays from waits for the upload's next gap, and says so.
+{
+  const L = await import("./qml/logic.mjs");
+  check("jobWaitNote: the module's note while a send waits for an upload's gap", [
+    L.jobWaitNote({ state: "running", note: "Waiting for the upload to pause (a few seconds)…" }),
+    L.jobWaitNote({ state: "running" }),
+    L.jobWaitNote({ state: "done", note: "Waiting for the upload to pause (a few seconds)…" }),
+    L.jobWaitNote(null),
+  ], ["Waiting for the upload to pause (a few seconds)…", "", "", ""]);
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  check("Main.qml shows the note on the Send's line", [
+    qml.includes("Logic.jobWaitNote(value)"),
+    qml.includes('return boardJob.label + ": " + boardJob.note'),
+  ], [true, true]);
 }
 
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");

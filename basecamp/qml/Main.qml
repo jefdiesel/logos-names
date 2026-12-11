@@ -192,9 +192,9 @@ Item {
     property bool configKnown: false   // the names module has answered once
     // The names module this app needs: the same release (metadata.json asks for it
     // at install, but an older module can still be the one Basecamp loaded).
-    readonly property string neededModule: "0.21.15"
+    readonly property string neededModule: "0.21.16"
     // This app's own version, as in basecamp/metadata.json (a module test keeps them equal).
-    readonly property string appVersion: "0.21.15"
+    readonly property string appVersion: "0.21.16"
     property string buildCommit: ""   // the module's build commit (get_config build_commit), "" for a dev build
     property var moduleFeatures: []    // get_config features: what this build of the names module can do
     property real machineMemory: 0     // get_config memory_bytes: this computer's memory (0: unknown)
@@ -5022,6 +5022,8 @@ Item {
 
     /// What is being sent right now, in one line, or "".
     function sendingLine() {
+        if (boardJob !== null && /^cli_pay/.test(boardJob.kind) && boardJob.note)
+            return boardJob.label + ": " + boardJob.note
         if (boardJob !== null && /^cli_pay/.test(boardJob.kind))
             return (boardJob.kind === "cli_pay_public" || (boardJob.kind === "cli_pay_account" && payingPublicly))
                 ? boardJob.label + ": sending it publicly, one block (" + (namesNet === "0.4" ? "about 60 seconds" : "about 30 seconds") + ")."
@@ -8072,8 +8074,17 @@ Item {
         job.asking = true
         askLater("job", [job.id], function(value) {
             job.asking = false
-            if (boardJob !== job || value.state === "running")
+            if (boardJob !== job)
                 return
+            if (value.state === "running") {
+                // A Send from the account an upload pays from waits for the upload's next gap (0.21.16).
+                var note = Logic.jobWaitNote(value)
+                if (note !== (job.note || "")) {
+                    job.note = note
+                    boardJob = Object.assign({}, job)
+                }
+                return
+            }
             boardJob = null
             if (value.state === "done") {
                 var paid = Logic.feePaid(value.fee)
