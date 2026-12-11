@@ -2628,8 +2628,8 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
 
   // Version 0.21.2 in Main.qml and metadata.json.
   check("Main.qml version: app 0.21.7, module 0.21.7", [
-    qml.includes('readonly property string neededModule: "0.21.17"'),
-    qml.includes('readonly property string appVersion: "0.21.17"'),
+    qml.includes('readonly property string neededModule: "0.21.18"'),
+    qml.includes('readonly property string appVersion: "0.21.18"'),
   ], [true, true]);
 }
 
@@ -2671,7 +2671,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   const logicSrc = readFileSync(new URL("./qml/logic.mjs", import.meta.url), "utf8");
   const meta = JSON.parse(readFileSync(new URL("./metadata.json", import.meta.url), "utf8"));
-  check("metadata.json version 0.21.17 (module 0.21.17)", [meta.version, meta.dependencies[0].version], ["0.21.17", ">=0.21.17"]);
+  check("metadata.json version 0.21.18 (module 0.21.18)", [meta.version, meta.dependencies[0].version], ["0.21.18", ">=0.21.18"]);
   check("Main.qml stops calling it payment address (lezpay:...)", [
     qml.includes("payment address (lezpay:"),
     qml.includes("Your payment address"),
@@ -2788,8 +2788,8 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes("Logic.chunkProgressLine("),
     qml.includes("Logic.chunkSheetPiecesNote("),
     qml.includes("chunkProgressTimer"),
-    qml.includes('readonly property string neededModule: "0.21.17"'),
-    qml.includes('readonly property string appVersion: "0.21.17"'),
+    qml.includes('readonly property string neededModule: "0.21.18"'),
+    qml.includes('readonly property string appVersion: "0.21.18"'),
     !qml.includes("!value.cli && cliPath === \"\" && !toolAutoTried"),
   ], [true, true, true, true, true, true, true, true, true, true, true]);
 }
@@ -2889,7 +2889,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     modMeta.version,
     Array.isArray(modMeta.dependencies) && modMeta.dependencies.length === 0,
     (appMeta.dependencies || []).some(d => d.name === "delivery_module"),
-  ], ["0.21.17", true, true]);
+  ], ["0.21.18", true, true]);
 
   check("Main.qml removes chat_module completely", [
     qml.includes("chat_module"),
@@ -3618,12 +3618,12 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   // 0.21.3 to 0.21.5 were app-only releases; 0.21.6 (first Names Wallet test round) changes the
   // module too (Activity hashes and arrivals, profile saves logged, Messages presence).
   // 0.21.8 and 0.21.9 were app-only; 0.21.10 changes the module too (rollback not an arrival).
-  check("0.21.17: app, module and Rust lib 0.21.17", [
+  check("0.21.18: app, module and Rust lib 0.21.18 (the names tool stays 0.21.17)", [
     appMeta.version,
     appMeta.dependencies[0].version,
     modMeta.version,
-    libRs.includes('const MODULE_VERSION: &str = "0.21.17";'),
-  ], ["0.21.17", ">=0.21.17", "0.21.17", true]);
+    libRs.includes('const MODULE_VERSION: &str = "0.21.18";'),
+  ], ["0.21.18", ">=0.21.18", "0.21.18", true]);
 }
 
 // Names 0.21 (call_reaches_tokens): a public call that reaches token accounts shows what its trial
@@ -4238,6 +4238,42 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes("empty private accounts"),
     qml.includes('"Nothing on this network for "'),
   ], [true, true, false, false]);
+}
+
+// Names 0.21.18: the wallet's accounts are not read every 6 s while none has funds.
+{
+  const L = await import("./qml/logic.mjs");
+  check("walletRecheckMs: no funds is 3 to 5 minutes, spread by the draw", [
+    L.walletRecheckMs(L.WALLET_NO_FUNDS, 0), L.walletRecheckMs(L.WALLET_NO_FUNDS, 0.5), L.walletRecheckMs(L.WALLET_NO_FUNDS, 0.999999),
+    L.walletRecheckMs(L.WALLET_NO_FUNDS, NaN), L.walletRecheckMs(L.WALLET_NO_FUNDS, 7),
+  ], [180000, 240000, 299999, 180000, 180000]);
+  check("walletRecheckMs: never the old 6 s once the wallet said no funds", [0, 0.1, 0.3, 0.7, 0.9].every((r) => L.walletRecheckMs(L.WALLET_NO_FUNDS, r) >= 180000), true);
+  check("walletRecheckMs: a wallet module not running (no account read) 30 s; before the first answer 6 s", [
+    L.walletRecheckMs("The wallet module is not running.", 0.4), L.walletRecheckMs("", 0.4), L.walletRecheckMs(undefined, 0.4),
+  ], [30000, 6000, 6000]);
+  check("balanceShowsFunds: a public account holding LEZ; private, zero, unknown and nothing don't count", [
+    L.balanceShowsFunds({ accounts: [{ account: "Public/A", kind: "public", balance: "0" }, { account: "Public/B", kind: "public", balance: "1500" }] }),
+    L.balanceShowsFunds({ accounts: [{ account: "Public/A", kind: "public", balance: "000" }, { account: "Private/P", kind: "private", balance: "9" }] }),
+    L.balanceShowsFunds({ accounts: [{ account: "Public/A", kind: "public", balance: null }] }),
+    L.balanceShowsFunds(null), L.balanceShowsFunds(undefined), L.balanceShowsFunds({}),
+  ], [true, false, false, false, false, false]);
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  check("Main.qml: the no-funds wallet re-check is slow and drawn again at each ask; funds seen ask at once", [
+    qml.includes("interval: Logic.walletRecheckMs(root.walletProblem, root.walletRecheckDraw)"),
+    qml.includes("onTriggered: { root.walletRecheckDraw = Logic.walletRecheckDraw(); root.loadWallet(false) }"),
+    qml.includes('walletProblem = funded.length > 0 ? "" : Logic.WALLET_NO_FUNDS'),
+    qml.includes("if (wallet.length === 0 && walletProblem === Logic.WALLET_NO_FUNDS && Logic.balanceShowsFunds(value))"),
+    qml.includes("interval: /not running/.test(root.walletProblem) ? 30000 : 6000"),
+  ], [true, true, true, true, false]);
+  // The unread-count timer stays at 15 s: msg_status reads the main name only on the module's
+  // slow plan (5-8 min, lib.rs main_reread_after) and joins Waku only when messages are on.
+  const lib = readFileSync(new URL("../basecamp-module/rust-lib/src/lib.rs", import.meta.url), "utf8");
+  const msgRs = readFileSync(new URL("../basecamp-module/rust-lib/src/msg.rs", import.meta.url), "utf8");
+  check("module: msg_status's main-name reads follow the slow plan; the delivery node waits for messages on or Messages opened", [
+    lib.includes("let every = if self.main_reads.take(now, main_reread_after(jitter_random())) { std::time::Duration::ZERO } else { MAIN_READ_KEEP };"),
+    lib.includes("const MAIN_REREAD_EVERY: std::time::Duration = std::time::Duration::from_secs(5 * 60);"),
+    /pub fn pump\(&self, dir: &Path\) \{\n\s+if self\.ensure_identity\(dir\)\.is_err\(\) \{\n\s+return;\n\s+\}\n\s+if !self\.transport_wanted\(\) \{\n\s+return;/.test(msgRs),
+  ], [true, true, true]);
 }
 
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");

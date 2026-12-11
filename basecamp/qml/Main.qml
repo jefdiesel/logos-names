@@ -192,9 +192,9 @@ Item {
     property bool configKnown: false   // the names module has answered once
     // The names module this app needs: the same release (metadata.json asks for it
     // at install, but an older module can still be the one Basecamp loaded).
-    readonly property string neededModule: "0.21.17"
+    readonly property string neededModule: "0.21.18"
     // This app's own version, as in basecamp/metadata.json (a module test keeps them equal).
-    readonly property string appVersion: "0.21.17"
+    readonly property string appVersion: "0.21.18"
     property string buildCommit: ""   // the module's build commit (get_config build_commit), "" for a dev build
     property var moduleFeatures: []    // get_config features: what this build of the names module can do
     property real machineMemory: 0     // get_config memory_bytes: this computer's memory (0: unknown)
@@ -1013,6 +1013,10 @@ Item {
         cliBalance = undefined
         askLater("cli_balance", [], onNet(function(value, reply) {
             cliBalance = value
+            // Money arrived in a wallet that said "no funds": asked again now, not at its slow
+            // re-check (Names 0.21.18).
+            if (wallet.length === 0 && walletProblem === Logic.WALLET_NO_FUNDS && Logic.balanceShowsFunds(value))
+                loadWallet(false)
             // Balances the sequencer didn't give show as unknown, and this says which.
             balanceNote = Logic.readNote(reply)
             // The module answered with its last read while a newer one is under way: asked again.
@@ -6350,7 +6354,7 @@ Item {
             privateWallet = (value.private_accounts || []).filter(function(account) { return account.funded })
             if (senderIndex >= funded.length + privateWallet.length)
                 senderIndex = 0
-            walletProblem = funded.length > 0 ? "" : "None of the wallet's accounts has funds."
+            walletProblem = funded.length > 0 ? "" : Logic.WALLET_NO_FUNDS
             if (fromIndex >= funded.length)
                 fromIndex = 0
             console.log("names_ui: wallet has", funded.length, "funded account(s)")
@@ -8473,11 +8477,14 @@ Item {
     // A wallet opened after this screen is noticed without a click. Asking is
     // quick while the wallet module runs; when it does not, each ask waits a
     // few seconds inside the names module, so those are spaced well apart.
+    // Each ask reads every public account, so a wallet that answered "no funds" is asked again
+    // only every 3 to 5 minutes, drawn again at each ask (Names 0.21.18; it was every 6 s).
+    property real walletRecheckDraw: Logic.walletRecheckDraw()
     Timer {
-        interval: /not running/.test(root.walletProblem) ? 30000 : 6000
+        interval: Logic.walletRecheckMs(root.walletProblem, root.walletRecheckDraw)
         repeat: true
         running: root.bridgeReady && root.registry !== "" && root.wallet.length === 0 && !root.busy
-        onTriggered: root.loadWallet(false)
+        onTriggered: { root.walletRecheckDraw = Logic.walletRecheckDraw(); root.loadWallet(false) }
     }
 
     Timer {

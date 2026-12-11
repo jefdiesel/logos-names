@@ -205,6 +205,9 @@ struct MsgStore {
     messages: Vec<StoredMessage>,
     seen_hashes: VecDeque<String>,
     seen_eph_ids: VecDeque<String>,
+    /// Messages were last seen on for this device (the main name's `msg` entry matched it), so the
+    /// delivery node is joined at launch without waiting for that name to be read again (0.21.18).
+    messages_on: bool,
 }
 
 impl MsgStore {
@@ -276,6 +279,7 @@ impl MsgStore {
             "messages": msgs,
             "seen_hashes": seen_hashes,
             "seen_eph_ids": seen_eph_ids,
+            "messages_on": self.messages_on,
         })
     }
 
@@ -286,6 +290,7 @@ impl MsgStore {
         }
         let mut store = MsgStore {
             next_seq: obj.get("next_seq").and_then(Value::as_u64).unwrap_or(0),
+            messages_on: obj.get("messages_on").and_then(Value::as_bool).unwrap_or(false),
             ..MsgStore::default()
         };
         if let Some(pins) = obj.get("pins").and_then(Value::as_object) {
@@ -534,6 +539,11 @@ struct SharedState {
     in_flight_msg_id: Option<String>,
     /// True once event subscriptions to `delivery_module` have been installed on the call thread.
     events_wired: bool,
+    /// Whether this session may join the delivery network (0.21.18). Joining sends this computer's
+    /// IP to the network's nodes and subscribes this device's inbox topic, so it happens only once
+    /// messages are on for the main name (now, or when last seen: `MsgStore::messages_on`), or the
+    /// person opened Messages. Never turned off again in a session.
+    transport_wanted: bool,
     #[cfg(not(test))]
     drain_thread_started: bool,
 }
@@ -553,6 +563,7 @@ impl Default for SharedState {
             last_send_at: None,
             in_flight_msg_id: None,
             events_wired: false,
+            transport_wanted: false,
             #[cfg(not(test))]
             drain_thread_started: false,
         }
@@ -816,9 +827,40 @@ impl Messenger {
         let store = load_store(dir, &identity);
         st.dir = Some(dir.to_path_buf());
         st.identity = Some(identity.clone());
+        if store.messages_on {
+            st.transport_wanted = true;
+        }
         st.store = store;
         st.store_loaded = true;
         Ok(identity)
+    }
+
+    /// What `status` learnt of the main name's `msg` entry: on for this device (the delivery
+    /// network is joined now, and at the next launch at once), or pointing at another device's
+    /// address (off: the next launch waits until messages are on again or Messages is opened).
+    /// An entry not read (`main_msg` None) changes nothing.
+    fn note_messages_on(&self, turned_on: bool, main_msg: Option<&str>) {
+        let mut st = self.lock_state();
+        let was = st.store.messages_on;
+        if turned_on {
+            st.transport_wanted = true;
+            st.store.messages_on = true;
+        } else if main_msg.is_some() {
+            st.store.messages_on = false;
+        }
+        if st.store.messages_on != was {
+            st.save_store();
+        }
+    }
+
+    /// The person opened Messages (or used it): this session may join the delivery network.
+    pub fn want_transport(&self) {
+        self.lock_state().transport_wanted = true;
+    }
+
+    /// Whether this session may join the delivery network (`want_transport`, or messages on).
+    pub fn transport_wanted(&self) -> bool {
+        self.lock_state().transport_wanted
     }
 
     /// Drains all buffered events from `delivery_module` subscriptions without touching the SDK.
@@ -843,8 +885,13 @@ impl Messenger {
 
     /// Call-thread-only pump: wires `delivery_module` event subscriptions, starts or reuses
     /// the delivery node, subscribes to our inbox topic, and dispatches queued outbound sends.
+    /// Nothing at all, not even a look at whether a node runs, until the transport is wanted
+    /// (`transport_wanted`): with messages off, Names never joins the network (0.21.18).
     pub fn pump(&self, dir: &Path) {
         if self.ensure_identity(dir).is_err() {
+            return;
+        }
+        if !self.transport_wanted() {
             return;
         }
         self.drain_events();
@@ -1221,17 +1268,18 @@ impl Messenger {
         main_checking: bool,
     ) -> Result<Value, String> {
         let identity = self.ensure_identity(dir)?;
-        self.pump(dir);
-        let presence = peer::presence(DELIVERY_MODULE);
-        let st = self.lock_state();
         let addr = identity.public_hex();
-        let topic = identity.topic();
         let main_canon = main_msg
             .and_then(msg_crypto::parse_msg_address)
             .map(|b| registry::hex(&b));
         let turned_on = main_name.is_some()
             && main_canon.as_deref() == Some(addr.as_str())
             && (identity.mlkem_ek().is_none() || main_pq_ok);
+        self.note_messages_on(turned_on, main_canon.as_deref());
+        self.pump(dir);
+        let presence = peer::presence(DELIVERY_MODULE);
+        let st = self.lock_state();
+        let topic = identity.topic();
         let unread_total: usize = st.store.conversations.values().map(|c| c.unread).sum();
         Ok(json!({
             "state": st.ui_network_state(presence),
@@ -1245,6 +1293,8 @@ impl Messenger {
             "main_msg": main_canon,
             "main_checking": main_checking,
             "turned_on": turned_on,
+            // Whether this session has joined (or may join) the delivery network (0.21.18).
+            "transport_wanted": st.transport_wanted,
             "unread_total": unread_total,
             "error": st.last_error,
             // Whether Basecamp's messaging module answers at all, so "Offline" can say why (0.21.6).
@@ -1331,6 +1381,7 @@ impl Messenger {
 
     pub fn conversations(&self, dir: &Path) -> Result<Value, String> {
         let _ = self.ensure_identity(dir)?;
+        self.want_transport();
         self.pump(dir);
         let st = self.lock_state();
         let mut rows: Vec<(&Conversation, Option<&StoredMessage>, usize, usize)> = st
@@ -1363,6 +1414,7 @@ impl Messenger {
 
     pub fn read(&self, dir: &Path, conversation_id: &str) -> Result<Value, String> {
         let _ = self.ensure_identity(dir)?;
+        self.want_transport();
         self.pump(dir);
         let cid = conversation_id.trim();
         if cid.is_empty() {
@@ -1420,6 +1472,7 @@ impl Messenger {
         mut resolve: impl FnMut(&str) -> Result<NameLookup, String>,
     ) -> Result<Value, String> {
         let _ = self.ensure_identity(dir)?;
+        self.want_transport();
         self.pump(dir);
         let target = parse_target(to)?;
         let now = now_ms();
@@ -1493,6 +1546,7 @@ impl Messenger {
         mut resolve: impl FnMut(&str) -> Result<NameLookup, String>,
     ) -> Result<Value, String> {
         let identity = self.ensure_identity(dir)?;
+        self.want_transport();
         self.pump(dir);
 
         if text.trim().is_empty() {
@@ -1619,6 +1673,7 @@ impl Messenger {
     /// Re-queues a failed outgoing message by its id.
     pub fn retry(&self, dir: &Path, message_id: &str) -> Result<Value, String> {
         let _ = self.ensure_identity(dir)?;
+        self.want_transport();
         self.pump(dir);
         let id = message_id.trim();
         let convo_id = {
@@ -2093,6 +2148,80 @@ mod tests {
         dir
     }
 
+    /// 0.21.18: with messages off and Messages never opened, Names asks `delivery_module` nothing
+    /// (no node made or started, no inbox topic), however often the status is read.
+    #[test]
+    fn no_delivery_calls_while_messages_are_off_until_messages_is_opened() {
+        let dir = temp_dir("off");
+        for already_running in [false, true] {
+            test_stand_in::reset(already_running);
+            let m = Messenger::new();
+            for _ in 0..8 {
+                // No main name; a main name not read yet; a main name whose `msg` is another device's.
+                let _ = m.status(&dir, None, None, false, false).unwrap();
+                let _ = m.status(&dir, Some("bob"), None, false, true).unwrap();
+                let other = msg_crypto::new_identity().unwrap().public_hex();
+                let st = m.status(&dir, Some("bob"), Some(&other), true, false).unwrap();
+                assert_eq!(st["turned_on"], false);
+                assert_eq!(st["transport_wanted"], false);
+            }
+            let calls = test_stand_in::with(|d| (d.calls.clone(), d.subscribed.clone(), d.node_created, d.node_started));
+            assert!(calls.0.is_empty(), "no delivery_module call with messages off: {:?}", calls.0);
+            assert!(calls.1.is_empty());
+            assert_eq!((calls.2, calls.3), (already_running, already_running), "the node is left as it was");
+
+            // Opening Messages (its list) joins: probe, create/start when needed, subscribe.
+            let _ = m.conversations(&dir).unwrap();
+            for _ in 0..6 {
+                let _ = m.status(&dir, None, None, false, false).unwrap();
+            }
+            let calls = test_stand_in::with(|d| d.calls.clone());
+            assert!(calls.contains(&"getConnectionStatus".to_owned()), "{calls:?}");
+            assert!(calls.contains(&"subscribe".to_owned()), "{calls:?}");
+            assert_eq!(m.status(&dir, None, None, false, false).unwrap()["transport_wanted"], true);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 0.21.18: messages on for the main name joins at once, and is remembered (in the encrypted
+    /// store) so the next launch joins before the name is read again; the entry moving to another
+    /// device forgets it.
+    #[test]
+    fn messages_on_joins_and_is_remembered_across_a_restart() {
+        let dir = temp_dir("on");
+        test_stand_in::reset(false);
+        let m = Messenger::new();
+        let me = m.ensure_identity(&dir).unwrap();
+        let ours = me.public_hex();
+        for _ in 0..6 {
+            let st = m.status(&dir, Some("bob"), Some(&ours), true, false).unwrap();
+            assert_eq!(st["turned_on"], true);
+        }
+        let calls = test_stand_in::with(|d| d.calls.clone());
+        assert!(calls.contains(&"createNode".to_owned()) && calls.contains(&"subscribe".to_owned()), "{calls:?}");
+
+        // A restart: nothing read yet about the main name, and the node is joined anyway.
+        test_stand_in::reset(false);
+        let again = Messenger::new();
+        for _ in 0..6 {
+            let _ = again.status(&dir, Some("bob"), None, false, true).unwrap();
+        }
+        let calls = test_stand_in::with(|d| d.calls.clone());
+        assert!(calls.contains(&"subscribe".to_owned()), "remembered on: {calls:?}");
+
+        // The main name's `msg` now names another device: the next launch doesn't join by itself.
+        let other = msg_crypto::new_identity().unwrap().public_hex();
+        let _ = again.status(&dir, Some("bob"), Some(&other), true, false).unwrap();
+        test_stand_in::reset(false);
+        let third = Messenger::new();
+        for _ in 0..6 {
+            let _ = third.status(&dir, Some("bob"), None, false, true).unwrap();
+        }
+        let calls = test_stand_in::with(|d| d.calls.clone());
+        assert!(calls.is_empty(), "off again: {calls:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn reuses_existing_delivery_node_and_creates_when_absent() {
         let dir = temp_dir("reuse");
@@ -2100,6 +2229,7 @@ mod tests {
         // 1. Delivery node already running -> skip createNode & start, just subscribe.
         test_stand_in::reset(true);
         let m1 = Messenger::new();
+        m1.want_transport(); // as when Messages is opened (0.21.18)
         for _ in 0..4 {
             let _ = m1.status(&dir, Some("bob"), None, false, false).unwrap();
         }
@@ -2113,6 +2243,7 @@ mod tests {
         // 2. Delivery node not created yet -> createNode, start, subscribe.
         test_stand_in::reset(false);
         let m2 = Messenger::new();
+        m2.want_transport(); // as when Messages is opened (0.21.18)
         for _ in 0..6 {
             let _ = m2.status(&dir, Some("bob"), None, false, false).unwrap();
         }
@@ -2134,6 +2265,7 @@ mod tests {
         let alice1 = msg_crypto::new_identity().unwrap();
         let alice2 = msg_crypto::new_identity().unwrap();
         let m = Messenger::new();
+        m.want_transport(); // as when Messages is opened (0.21.18)
         // Bring transport to Ready.
         for _ in 0..4 {
             let _ = m.status(&dir, Some("bob"), None, false, false).unwrap();
@@ -2202,6 +2334,7 @@ mod tests {
         let dir = temp_dir("retry");
         test_stand_in::reset(true);
         let m = Messenger::new();
+        m.want_transport(); // as when Messages is opened (0.21.18)
         for _ in 0..4 {
             let _ = m.status(&dir, None, None, false, false).unwrap();
         }
@@ -2244,6 +2377,7 @@ mod tests {
         let other_ek = *other.mlkem_ek().unwrap();
 
         let m = Messenger::new();
+        m.want_transport(); // as when Messages is opened (0.21.18)
         for _ in 0..4 {
             let _ = m.status(&dir, Some("bob"), None, false, false).unwrap();
         }

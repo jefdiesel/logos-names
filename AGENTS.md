@@ -169,6 +169,22 @@ last two need `../lez-nft` on the same LEZ tag), rebuild the `lez-tx.js` bundle,
 - An upload's log silent for 5 minutes (`cli::STALL_LIMIT`) is stopped; a Send, commit or reveal
   never is. Upload progress is kept per file (`Jobs::upload_state`), so storing it again carries on.
 
+## What Names sends on its own (0.21.18)
+
+- Messages (`msg.rs`): `Messenger::pump` asks `delivery_module` nothing (no probe, node, start or
+  inbox topic) until `transport_wanted`: set by opening or using Messages (`conversations`,
+  `read`, `start_chat`, `send`, `retry`, `msg_turn_on`), or when `status` sees the main name's
+  `msg` entry is this device's. That last one is kept as `messages_on` in the encrypted store, so
+  the next launch joins at once; the entry naming another device clears it. Never off again in a
+  session.
+- `msg_status` (asked every 15 s by the app for the unread count) reads the main name's holder and
+  `msg` entry on `SlowReads`: the first ask, Messages opened (`msg_conversations` after a 20 s
+  gap), the person's own change (their keys forgotten, as before), else every 5 min plus 0-3 min of
+  jitter drawn once per read (`main_reread_after`); a failed read again within a minute.
+  `READ_FRESH` (30 s) is unchanged for everything else.
+- App: a wallet that answered "no funds" is asked again every 3-5 min (`Logic.walletRecheckMs`),
+  not every 6 s; a balance read that shows funds asks it at once.
+
 ## Building
 
 Never on a small internal disk: a build machine with room, or Colab; Docker guest

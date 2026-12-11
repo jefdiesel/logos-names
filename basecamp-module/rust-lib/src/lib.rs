@@ -2027,10 +2027,71 @@ struct Names {
     /// In-flight `msg_turn_on` job id and its cached `msg-entry:` served key, so the cache is
     /// invalidated as soon as the `set_text` job finishes.
     msg_turn_on_job: Option<(String, String)>,
+    /// When `msg_status` reads the main name's holder and `msg` entry again (0.21.18).
+    main_reads: SlowReads,
+    /// When Messages last asked for its list (`msg_conversations`): a list asked after a gap is
+    /// Messages being opened, which reads the main name again.
+    msg_list_at: Option<std::time::Instant>,
 }
 
 /// How long a cached read about a name is used before it is read again.
 const READ_FRESH: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The main name's holder and `msg` entry, as `msg_status` (asked every 15 s by the app for its
+/// unread count) reads them (0.21.18): not every 30 s any more, but at the first ask, when
+/// Messages is opened, after the person's own change (turning messages on, another main name:
+/// their cached reads are forgotten), and otherwise every 5 minutes plus up to 3 minutes of
+/// jitter, so the sequencer doesn't see this name asked for on a fixed beat.
+const MAIN_REREAD_EVERY: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+const MAIN_REREAD_JITTER_SECS: u64 = 3 * 60;
+/// A main-name read that failed is tried again this soon (not at the slow beat).
+const MAIN_REREAD_RETRY: std::time::Duration = std::time::Duration::from_secs(60);
+/// Between the reads `SlowReads` plans, the last read is used as it is.
+const MAIN_READ_KEEP: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+/// Messages' list is asked every 5 s while it is open; one asked after a longer gap is an open.
+const MESSAGES_OPEN_GAP: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// The wait before the next slow re-read: `MAIN_REREAD_EVERY` plus `random` spread over the jitter.
+fn main_reread_after(random: u64) -> std::time::Duration {
+    MAIN_REREAD_EVERY + std::time::Duration::from_secs(random % (MAIN_REREAD_JITTER_SECS + 1))
+}
+
+/// A random number for the jitter (0 when the system has none: the base interval then).
+fn jitter_random() -> u64 {
+    let mut bytes = [0u8; 8];
+    getrandom::getrandom(&mut bytes).map(|()| u64::from_le_bytes(bytes)).unwrap_or(0)
+}
+
+/// When a slowly re-read value is due again: at the first ask, at `due_now`, and then at the
+/// time each read planned for the next one (its interval drawn once per read, never per ask).
+#[derive(Debug, Default)]
+struct SlowReads {
+    next: Option<std::time::Instant>,
+}
+
+impl SlowReads {
+    /// Whether a read is due at `now`; if so, the next one is planned `after` from now.
+    fn take(&mut self, now: std::time::Instant, after: std::time::Duration) -> bool {
+        if self.next.is_some_and(|at| now < at) {
+            return false;
+        }
+        self.next = Some(now + after);
+        true
+    }
+
+    /// The next ask reads again (Messages opened).
+    fn due_now(&mut self) {
+        self.next = None;
+    }
+
+    /// A read that failed: tried again within `soon`, if that is earlier than planned.
+    fn retry_within(&mut self, now: std::time::Instant, soon: std::time::Duration) {
+        let at = now + soon;
+        if self.next.is_none_or(|next| at < next) {
+            self.next = Some(at);
+        }
+    }
+}
 /// Another app's reads of names and accounts (`app_read`): how many may be under way at once
 /// (one more is answered busy, nothing started), and how many are kept.
 const APP_READS_IN_FLIGHT: usize = 4;
@@ -2275,6 +2336,8 @@ impl Default for Names {
             msg: msg::Messenger::new(),
             msg_dir: None,
             msg_turn_on_job: None,
+            main_reads: SlowReads::default(),
+            msg_list_at: None,
         };
         // Files saved by versions before 0.10 were readable by every account on the
         // machine; this closes them up once.
@@ -2305,7 +2368,7 @@ const WALLET_SDK_VERSION: &str = "1.1";
 /// `get_config` reports it so the Names app can refuse a module from another
 /// release (the app's own metadata asks for at least this at install, but an
 /// older module can still be the one loaded).
-const MODULE_VERSION: &str = "0.21.17";
+const MODULE_VERSION: &str = "0.21.18";
 
 /// Whether a commit's failed send may still have reached the chain (no answer in time, submitted
 /// but not seen final): its kept commitment then stays for the next ask to look for. A refusal,
@@ -6246,7 +6309,9 @@ impl Names {
     /// the registry. Clears `self.main_name` (and records it in `self.cleared_main_name`) when
     /// affirmatively no longer held (transferred away, lapsed, or unregistered).
     /// Returns `(active_main_name, checking)`.
-    fn verify_saved_main_name(&mut self) -> (Option<String>, bool) {
+    /// `every`: how old a kept read may be (`READ_FRESH` when the person acts, the slow plan's
+    /// `MAIN_READ_KEEP` or zero for `msg_status`).
+    fn verify_saved_main_name(&mut self, every: std::time::Duration) -> (Option<String>, bool) {
         let Some(saved) = self.main_name.clone() else {
             return (None, false);
         };
@@ -6256,7 +6321,7 @@ impl Names {
         let (sequencer, program) = (reg.sequencer.clone(), reg.program);
         let key = Self::main_hold_key(&setup, &sequencer, &program, &saved);
         let name_owned = saved.clone();
-        let snap = self.served.read(&key, READ_FRESH, served::Lane::Cli, move || {
+        let snap = self.served.read(&key, every, served::Lane::Cli, move || {
             let reg = Registry::new(&sequencer, program);
             let derived = derived_kept(&name_owned);
             match check_wallet_holds_name(&setup, &reg, &name_owned, &derived) {
@@ -8755,7 +8820,7 @@ impl NamesModule for Names {
         if let Err(refused) = only_the_names_app() {
             return reply(Err(refused));
         }
-        let (active, _) = self.verify_saved_main_name();
+        let (active, _) = self.verify_saved_main_name(READ_FRESH);
         reply(Ok(json!(active)))
     }
 
@@ -11660,7 +11725,10 @@ impl NamesModule for Names {
             let dir = self.msg_dir()?;
             let identity = self.msg.ensure_identity(&dir)?;
             self.invalidate_done_turn_on();
-            let (main_name, hold_checking) = self.verify_saved_main_name();
+            // The main name is read again only when due (0.21.18): this is asked every 15 s.
+            let now = std::time::Instant::now();
+            let every = if self.main_reads.take(now, main_reread_after(jitter_random())) { std::time::Duration::ZERO } else { MAIN_READ_KEEP };
+            let (main_name, hold_checking) = self.verify_saved_main_name(every);
             let mut main_msg: Option<String> = None;
             let mut main_pq_ok = false;
             let mut main_checking = hold_checking;
@@ -11671,7 +11739,7 @@ impl NamesModule for Names {
                         let key = Self::msg_entry_key(&sequencer, &program, main);
                         let lane = served::Lane::Own(format!("names@{}", served::host_of(&sequencer)));
                         let main_owned = main.clone();
-                        let snap = self.served.read(&key, READ_FRESH, lane, move || {
+                        let snap = self.served.read(&key, every, lane, move || {
                             let reg = Registry::new(&sequencer, program);
                             let derived = derived_kept(&main_owned);
                             resolve_msg_entry_json(&reg, &main_owned, &derived)
@@ -11683,6 +11751,8 @@ impl NamesModule for Names {
                             }
                         } else if snap.updating {
                             main_checking = true;
+                        } else {
+                            self.main_reads.retry_within(now, MAIN_REREAD_RETRY);
                         }
                     }
                 }
@@ -11725,6 +11795,8 @@ impl NamesModule for Names {
             Ok(id) => id,
             Err(why) => return reply(Err(why)),
         };
+        // Turning messages on is the person using Messages: the delivery network is joined (0.21.18).
+        self.msg.want_transport();
         let our_addr = identity.public_hex();
         let entry_key = self
             .registry()
@@ -11796,6 +11868,12 @@ impl NamesModule for Names {
         if let Err(refused) = only_the_names_app() {
             return reply(Err(refused));
         }
+        // Messages' list asked after a gap: Messages was opened, and the main name is read again.
+        let now = std::time::Instant::now();
+        if self.msg_list_at.is_none_or(|at| now.duration_since(at) > MESSAGES_OPEN_GAP) {
+            self.main_reads.due_now();
+        }
+        self.msg_list_at = Some(now);
         reply((|| {
             let dir = self.msg_dir()?;
             let list = self.msg.conversations(&dir)?;
@@ -11821,7 +11899,7 @@ impl NamesModule for Names {
         }
         reply((|| {
             let dir = self.msg_dir()?;
-            let (main_name, _) = self.verify_saved_main_name();
+            let (main_name, _) = self.verify_saved_main_name(READ_FRESH);
             let reg = self.registry();
             self.msg.send(&dir, &to, &text, main_name.as_deref(), |name| {
                 let reg = reg.as_ref().map_err(Clone::clone)?;
@@ -16671,6 +16749,8 @@ mod tests {
             msg: msg::Messenger::new(),
             msg_dir: None,
             msg_turn_on_job: None,
+            main_reads: SlowReads::default(),
+            msg_list_at: None,
         }
     }
 
@@ -26920,6 +27000,15 @@ mod tests {
 
         // Names app can check status, send to an address, read back, and mark read
         as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        // 0.21.18: messages off and Messages not opened: the status (asked every 15 s) joins nothing.
+        for _ in 0..4 {
+            let st = parsed(&names.msg_status());
+            assert_eq!(st["success"], true, "{st}");
+            assert_eq!(st["value"]["transport_wanted"], false, "{st}");
+        }
+        assert_eq!(msg::test_stand_in::with(|d| d.calls.clone()), Vec::<String>::new());
+        // Opening Messages (its list) joins the delivery network.
+        assert_eq!(parsed(&names.msg_conversations())["success"], true);
         for _ in 0..4 {
             let st = parsed(&names.msg_status());
             assert_eq!(st["success"], true, "{st}");
@@ -26947,6 +27036,80 @@ mod tests {
         let marked = parsed(&names.msg_mark_read(cid));
         assert_eq!(marked["success"], true, "{marked}");
 
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 0.21.18: the main name's slow re-read is 5 to 8 minutes, drawn once per read.
+    #[test]
+    fn main_name_reread_interval_is_minutes_with_jitter_never_15_s() {
+        let min = std::time::Duration::from_secs(5 * 60);
+        let max = std::time::Duration::from_secs(8 * 60);
+        for random in [0, 1, 59, 180, 181, 12_345, u64::MAX] {
+            let after = main_reread_after(random);
+            assert!(after >= min && after <= max, "{random}: {after:?}");
+        }
+        assert_eq!(main_reread_after(0), min);
+        assert_eq!(main_reread_after(180), max);
+        // Different draws give different waits (not a fixed beat).
+        let waits: std::collections::BTreeSet<_> = (0..64u64).map(|r| main_reread_after(r * 7)).collect();
+        assert!(waits.len() > 30, "{waits:?}");
+        // jitter_random gives numbers, so two plans rarely match.
+        let plans: std::collections::BTreeSet<_> = (0..16).map(|_| main_reread_after(jitter_random())).collect();
+        assert!(plans.len() > 1, "{plans:?}");
+    }
+
+    #[test]
+    fn slow_reads_read_at_first_then_only_when_due_or_opened() {
+        let start = std::time::Instant::now();
+        let every = std::time::Duration::from_secs(400);
+        let mut reads = SlowReads::default();
+        assert!(reads.take(start, every), "the first ask reads");
+        // Asked every 15 s (the app's unread-count timer) for 6 minutes: no read.
+        for tick in 1..=24u64 {
+            assert!(!reads.take(start + std::time::Duration::from_secs(15 * tick), every), "tick {tick}");
+        }
+        // Due at the planned time, then planned again from then.
+        assert!(reads.take(start + every, every));
+        assert!(!reads.take(start + every + std::time::Duration::from_secs(15), every));
+        // Messages opened: the next ask reads.
+        reads.due_now();
+        assert!(reads.take(start + every + std::time::Duration::from_secs(30), every));
+        // A failed read is tried again within a minute, never later than planned.
+        let at = start + every + std::time::Duration::from_secs(30);
+        reads.retry_within(at, MAIN_REREAD_RETRY);
+        assert!(!reads.take(at + std::time::Duration::from_secs(59), every));
+        assert!(reads.take(at + MAIN_REREAD_RETRY, every));
+        let at = at + MAIN_REREAD_RETRY;
+        reads.retry_within(at, std::time::Duration::from_secs(10 * 3600));
+        assert!(reads.take(at + every, every), "a retry never delays the plan");
+    }
+
+    /// msg_status plans the main-name reads (once per read, not per ask) and opening Messages
+    /// makes the next ask read again.
+    #[test]
+    fn msg_status_plans_main_reads_and_opening_messages_reads_again() {
+        let (mut names, dir) = with_fake_cli("msg-main-reads", "exit 0");
+        names.msg_dir = Some(dir.clone());
+        msg::test_stand_in::reset(true);
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        assert_eq!(names.main_reads.next, None);
+        assert_eq!(parsed(&names.msg_status())["success"], true);
+        let planned = names.main_reads.next.expect("the first ask reads and plans the next");
+        let wait = planned.saturating_duration_since(std::time::Instant::now());
+        assert!(wait > std::time::Duration::from_secs(4 * 60) && wait <= std::time::Duration::from_secs(8 * 60), "{wait:?}");
+        for _ in 0..5 {
+            assert_eq!(parsed(&names.msg_status())["success"], true);
+            assert_eq!(names.main_reads.next, Some(planned), "an ask before the plan doesn't read");
+        }
+        // Messages opened (its list, after a gap): the next ask reads again.
+        assert_eq!(parsed(&names.msg_conversations())["success"], true);
+        assert_eq!(names.main_reads.next, None);
+        assert_eq!(parsed(&names.msg_status())["success"], true);
+        assert!(names.main_reads.next.is_some(), "read again and planned again");
+        // The list again within seconds (Messages open, its 5 s timer) is not another open.
+        let replanned = names.main_reads.next;
+        assert_eq!(parsed(&names.msg_conversations())["success"], true);
+        assert_eq!(names.main_reads.next, replanned);
         let _ = std::fs::remove_dir_all(dir);
     }
 

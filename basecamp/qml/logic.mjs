@@ -6749,3 +6749,41 @@ export function feeForChosen(request, chosen) {
         return fees[picked]
     return request.fee || null
 }
+
+// ── Names 0.21.18: fewer reads of every account ─────────────────────────────────────────────
+
+/// What `loadWallet` says when the wallet answered and none of its accounts holds anything.
+export const WALLET_NO_FUNDS = "None of the wallet's accounts has funds."
+
+/// How long before the wallet is asked again while it has no funded account (Names 0.21.18).
+/// The ask reads every public account of the wallet from the sequencer, so once the wallet has
+/// answered "no funds" it is asked again only every 3 to 5 minutes (`random` in [0, 1) spreads
+/// it), not every 6 s; money arriving is noticed sooner by the balance read (`loadCliBalance`
+/// asks the wallet again when it sees funds). A wallet module that isn't running reads no
+/// account, and is asked every 30 s as before; anything else (the first answer) every 6 s.
+export function walletRecheckMs(problem, random) {
+    if (problem === WALLET_NO_FUNDS) {
+        var r = Number(random)
+        if (!(r >= 0 && r < 1)) r = 0
+        return 180000 + Math.floor(r * 120000)
+    }
+    if (/not running/.test(String(problem || ""))) return 30000
+    return 6000
+}
+
+/// A new draw in [0, 1) for `walletRecheckMs` (kept here: Main.qml draws nothing itself).
+export function walletRecheckDraw() {
+    return Math.random()
+}
+
+/// Whether a balance read (`cli_balance`'s value) shows a public account holding LEZ, so a
+/// wallet read "no funds" is out of date and worth asking again now.
+export function balanceShowsFunds(value) {
+    var rows = value && Array.isArray(value.accounts) ? value.accounts : (Array.isArray(value) ? value : [])
+    return rows.some(function(row) {
+        if (!row || String(row.kind || "public") !== "public") return false
+        var b = String(row.balance == null ? "" : row.balance).replace(/,/g, "")
+        return /^[0-9]+$/.test(b) && /[1-9]/.test(b)
+    })
+}
+
