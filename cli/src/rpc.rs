@@ -426,7 +426,7 @@ impl wallet::WalletSequencerClient for Rpc {
     /// default 100 blocks) is asked again in halves, down to one block, and later reads keep the
     /// smaller size (0.21.20).
     async fn get_block_range(&self, start_block_id: BlockId, end_block_id: BlockId) -> Result<Vec<Block>, Self::Error> {
-        blocks_in_pieces(start_block_id, end_block_id, &self.block_cap, |from, to| RpcClient::get_block_range(self, from, to), too_big).await
+        blocks_in_pieces(start_block_id, end_block_id, &self.block_cap, move |from, to| RpcClient::get_block_range(self, from, to), too_big).await
     }
 
     async fn get_last_block_id(&self) -> Result<BlockId, Self::Error> {
