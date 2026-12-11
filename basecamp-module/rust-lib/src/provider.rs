@@ -1220,6 +1220,19 @@ impl Store {
 /// A request as the app that made it sees it: what it asked, and how it
 /// went. Never the job's log, which may show the person's accounts.
 pub fn app_view(request: &Value) -> Value {
+    // ChunkTech requests name the paying/holding account only on the wallet's sheet until
+    // approved, so a pending/rejected/cancelled request never exposes wallet accounts.
+    let hide_account = matches!(
+        request["kind"].as_str(),
+        Some(
+            crate::provider_chunk::STORE_FILE
+                | crate::provider_chunk::STORE_FOLDER
+                | crate::provider_chunk::POINT_NAME
+        )
+    ) && !matches!(
+        request["state"].as_str(),
+        Some("running" | "done" | "failed")
+    );
     let mut view = json!({
         "request": request["id"],
         "kind": request["kind"],
@@ -1227,7 +1240,7 @@ pub fn app_view(request: &Value) -> Value {
         "created": request["created"],
         "expires": request["expires"],
         "decided": request["decided"],
-        "account": request["account"],
+        "account": if hide_account { Value::Null } else { request["account"].clone() },
         "tx": request["tx"],
         "error": request["error"],
     });

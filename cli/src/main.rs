@@ -2190,13 +2190,28 @@ impl Client {
     fn finish_in_background(&self, name: &str, owner: AccountId, term: u8, public: bool, rpc: Option<&str>) -> Result<PathBuf> {
         let log = register_log(name)?;
         let file = std::fs::File::create(&log).with_context(|| format!("cannot write {}", log.display()))?;
+        let pass_via_stdin = fetch_persistent_storage_path()
+            .ok()
+            .is_some_and(|p| wallet::storage::Storage::is_encrypted(&p).unwrap_or(false))
+            && std::env::var(PASSWORD_ENV_VAR).map_or(true, |value| value.is_empty())
+            && WALLET_PASSWORD.get().is_some_and(|p| !p.is_empty());
         let mut command = std::process::Command::new(std::env::current_exe()?);
         command
             .args(finisher_args(name, owner, term, public))
             .env("LOGOS_NAMES_PROGRAM", self.program.to_string())
-            .stdin(std::process::Stdio::null())
             .stdout(file.try_clone()?)
             .stderr(file);
+        if pass_via_stdin {
+            // Pass the interactive unlock over a pipe on stdin (same channel as other secret inputs),
+            // never on the command line or in an environment variable.
+            command
+                .env(PASSWORD_STDIN_ENV, "1")
+                .stdin(std::process::Stdio::piped());
+        } else {
+            command
+                .env_remove(PASSWORD_STDIN_ENV)
+                .stdin(std::process::Stdio::null());
+        }
         if let Some(rpc) = rpc {
             command.env("LOGOS_NAMES_RPC", rpc);
         }
@@ -2206,7 +2221,20 @@ impl Client {
             use std::os::unix::process::CommandExt as _;
             command.process_group(0);
         }
-        let child = command.spawn().context("cannot start the background registration")?;
+        let mut child = command
+            .spawn()
+            .context("cannot start the background registration")?;
+        if pass_via_stdin {
+            if let Some(mut stdin) = child.stdin.take() {
+                use std::io::Write as _;
+                if let Some(password) = WALLET_PASSWORD.get() {
+                    stdin
+                        .write_all(password.as_bytes())
+                        .and_then(|()| stdin.write_all(b"\n"))
+                        .context("passing wallet unlock to background registration")?;
+                }
+            }
+        }
         // Kept until it ends (`Command::Register` clears it), so the Basecamp module knows the
         // wallet is busy while it proves; a process that is gone no longer counts.
         let mut defaults = load_defaults();
@@ -3568,21 +3596,35 @@ fn serve_page(name: &str, page: Option<&PageContent>, card: &str, port: u16, no_
             ("421 Misdirected Request", "text/plain", b"wrong host")
         } else if path == "/page" && page.is_some() {
             let page = page.expect("checked");
-            ("200 OK", page.content_type.as_str(), &page.body)
+            ("200 OK", safe_content_type(&page.content_type), &page.body)
         } else if path == "/" || path == "/profile" {
             ("200 OK", "text/html; charset=utf-8", card.as_bytes())
         } else {
             ("404 Not Found", "text/plain", b"not found")
         };
         let head = format!(
-            "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n\
-             Content-Security-Policy: {VIEWER_CSP}\r\nX-Content-Type-Options: nosniff\r\n\
-             Referrer-Policy: no-referrer\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 {status}\r\nContent-Security-Policy: {VIEWER_CSP}\r\n\
+             X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n\
+             Cache-Control: no-store\r\nContent-Type: {content_type}\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n",
             body.len()
         );
         let _ = stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(body));
     }
     Ok(())
+}
+
+/// Rejects any `content_type` containing CR, LF or any control character, falling back to
+/// `application/octet-stream` so an untrusted record can never end HTTP headers.
+fn safe_content_type(raw: &str) -> &str {
+    if raw.is_empty()
+        || raw.bytes().any(|b| b < 0x20 || b == 0x7f)
+        || raw.chars().any(char::is_control)
+    {
+        "application/octet-stream"
+    } else {
+        raw
+    }
 }
 
 /// Runs `run` with this process's standard output sent nowhere. The LEZ wallet prints
@@ -3744,22 +3786,36 @@ fn new_wallet_password() -> String {
 /// itself, but announces it on stdout, which would spoil the JSON that lookups print
 /// there. A config from LEZ v0.3.0, which listed `sequencers` where v0.3.1 has one
 /// `sequencer`, is rewritten in the new form, keeping its first sequencer.
+/// Non-secret marker telling a detached background finisher to read its wallet unlock from stdin.
+const PASSWORD_STDIN_ENV: &str = "LOGOS_NAMES_PASSWORD_STDIN";
+
+/// Cached wallet password for this process (from terminal prompt, env, or parent stdin pipe).
+static WALLET_PASSWORD: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
 /// The wallet's password, read once (`read_password` may ask at the terminal): each save
 /// opens the stored wallet again to take in what other processes added (`save_wallet`).
 fn wallet_password(storage_path: &std::path::Path) -> Result<String> {
     use std::io::IsTerminal as _;
-    static READ: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    if let Some(password) = READ.get() {
+    if let Some(password) = WALLET_PASSWORD.get() {
         return Ok(password.clone());
     }
     if wallet::storage::Storage::is_encrypted(storage_path).unwrap_or(false)
         && std::env::var(PASSWORD_ENV_VAR).map_or(true, |value| value.is_empty())
         && !std::io::stdin().is_terminal()
     {
+        if std::env::var_os(PASSWORD_STDIN_ENV).is_some() {
+            let mut line = String::new();
+            std::io::BufRead::read_line(&mut std::io::stdin().lock(), &mut line)
+                .context("reading wallet password from stdin")?;
+            let password = line.trim_end_matches(['\r', '\n']).to_owned();
+            if !password.is_empty() {
+                return Ok(WALLET_PASSWORD.get_or_init(|| password).clone());
+            }
+        }
         bail!("this wallet is encrypted; set {PASSWORD_ENV_VAR} or run in a terminal to unlock it");
     }
     let password = read_password(storage_path)?.to_string();
-    Ok(READ.get_or_init(|| password).clone())
+    Ok(WALLET_PASSWORD.get_or_init(|| password).clone())
 }
 
 /// Holds the wallet's storage for this process alone until dropped: an exclusive lock on
@@ -7125,5 +7181,26 @@ mod old_wallet_tests {
         assert!(shown.contains("LEE_WALLET_HOME_DIR=~/.lee/wallet-041") && shown.contains("missing field `secret`"), "{shown}");
         let other = format!("{:#}", super::old_wallet_hint(anyhow::anyhow!("sequencer refused")));
         assert_eq!(other, "sequencer refused");
+    }
+
+    #[test]
+    fn serve_page_rejects_control_characters_in_content_type() {
+        assert_eq!(
+            super::safe_content_type("text/html; charset=utf-8"),
+            "text/html; charset=utf-8"
+        );
+        assert_eq!(
+            super::safe_content_type("text/html\r\n\r\n<script>"),
+            "application/octet-stream"
+        );
+        assert_eq!(
+            super::safe_content_type("text/plain\nX-Injected: 1"),
+            "application/octet-stream"
+        );
+        assert_eq!(
+            super::safe_content_type("text/plain\0"),
+            "application/octet-stream"
+        );
+        assert_eq!(super::safe_content_type(""), "application/octet-stream");
     }
 }

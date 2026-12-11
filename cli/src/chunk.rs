@@ -129,6 +129,9 @@ pub enum ChunkCommand {
         /// Simulate the first piece and print the cost, without sending.
         #[arg(long)]
         dry_run: bool,
+        /// Refuse before sending anything if the estimated total fee exceeds this amount (LEZ).
+        #[arg(long)]
+        max_fee: Option<u128>,
     },
     /// Plan storing several files one after another (a folder): how each is stored and what the
     /// whole costs, about and at most. Reads only the fee state: no wallet key, no simulation.
@@ -667,7 +670,17 @@ pub async fn run(
 ) -> Result<()> {
     let programs = resolve_programs(net)?;
     match command {
-        ChunkCommand::Put { file, from, mime, piece_size, compress, json, state, dry_run } => {
+        ChunkCommand::Put {
+            file,
+            from,
+            mime,
+            piece_size,
+            compress,
+            json,
+            state,
+            dry_run,
+            max_fee,
+        } => {
             let program = programs.first().copied().ok_or_else(|| {
                 anyhow!(
                     "the network profile {} names no lez_chunk program: set {PROGRAM_ENV} or add programs.lez_chunk to the profile",
@@ -676,7 +689,15 @@ pub async fn run(
             })?;
             let state_path = state.unwrap_or_else(|| default_state_path(&file));
             let mime = mime.unwrap_or_else(|| guess_mime(&file).to_owned());
-            let opts = PutOptions { mime: &mime, piece_size, compress, json_out: json, state_path: &state_path, dry_run };
+            let opts = PutOptions {
+                mime: &mime,
+                piece_size,
+                compress,
+                json_out: json,
+                state_path: &state_path,
+                dry_run,
+                max_fee,
+            };
             put(&file, from.as_deref(), &opts, program, overrides).await
         }
         ChunkCommand::Plan { files, extra_bytes, piece_size, compress, json } => {
@@ -738,7 +759,22 @@ pub trait TxSource {
 
 impl TxSource for Rpc {
     async fn transaction(&self, hash: HashType) -> Result<Option<LeeTransaction>> {
-        Ok(RpcClient::get_transaction(self, hash).await.context("getTransaction")?.map(|(tx, _block)| tx))
+        let tx = RpcClient::get_transaction(self, hash)
+            .await
+            .context("getTransaction")?
+            .map(|(tx, _block)| tx);
+        // The answer must be the transaction asked for: its hash is what binds the file address
+        // to the manifest, and through it to every piece. A sequencer could otherwise answer
+        // with another manifest whose pieces all check out.
+        if let Some(tx) = &tx {
+            if tx.hash() != hash {
+                bail!(
+                    "the sequencer answered with another transaction than {}",
+                    hex_encode(&hash.0)
+                );
+            }
+        }
+        Ok(tx)
     }
 }
 
@@ -1028,6 +1064,7 @@ pub struct PutOptions<'a> {
     pub json_out: bool,
     pub state_path: &'a Path,
     pub dry_run: bool,
+    pub max_fee: Option<u128>,
 }
 
 /// Piece 0 of `p`, as sent.
@@ -1071,7 +1108,15 @@ async fn put(
     program_id: AccountId,
     overrides: Option<WalletConfigOverrides>,
 ) -> Result<()> {
-    let PutOptions { mime, piece_size, compress, json_out, state_path, dry_run } = *opts;
+    let PutOptions {
+        mime,
+        piece_size,
+        compress,
+        json_out,
+        state_path,
+        dry_run,
+        max_fee,
+    } = *opts;
     let data = std::fs::read(file).with_context(|| format!("reading {}", file.display()))?;
     let (raw, zstd) = candidates(&data, piece_size)?;
     let chosen = choose(compress, &raw, &zstd);
@@ -1297,6 +1342,13 @@ async fn put(
             .saturating_mul(base_stor)
             .saturating_add(u128::from(piece_cycles).saturating_mul(to_send).saturating_mul(base_exec));
         let needed = estimate.saturating_mul(BALANCE_MARGIN_PERCENT) / 100;
+        if let Some(cap) = max_fee {
+            if estimate > cap {
+                bail!(
+                    "storing this file is estimated to cost about {estimate} LEZ, over the --max-fee limit of {cap} LEZ; nothing was sent"
+                );
+            }
+        }
         if let Some(balance) = balance_before {
             if balance < needed {
                 bail!("{from} holds {balance} LEZ; storing this file needs about {needed} ({to_send} transactions). Add LEZ and try again; nothing more was sent");
@@ -1989,12 +2041,28 @@ mod tests {
             "--state",
             "/tmp/a.state.json",
             "--dry-run",
+            "--max-fee",
+            "25000000",
         ])
         .unwrap();
         assert!(crate::runs_off_home(&cli.command));
         match cli.command {
-            crate::Command::Chunk(ChunkCommand::Put { file, from, mime, piece_size, compress, json, state, dry_run }) => {
-                assert_eq!(compress, Compress::Auto, "compression is on when it helps unless asked otherwise");
+            crate::Command::Chunk(ChunkCommand::Put {
+                file,
+                from,
+                mime,
+                piece_size,
+                compress,
+                json,
+                state,
+                dry_run,
+                max_fee,
+            }) => {
+                assert_eq!(
+                    compress,
+                    Compress::Auto,
+                    "compression is on when it helps unless asked otherwise"
+                );
                 assert_eq!(file, PathBuf::from("/tmp/a.png"));
                 assert_eq!(from.as_deref(), Some("Public/G6P3usoP91WiTi8ZnvtMLfPgayK5z8wCtoXqC4uJmCHE"));
                 assert_eq!(mime.as_deref(), Some("image/png"));
@@ -2002,6 +2070,7 @@ mod tests {
                 assert!(json);
                 assert_eq!(state, Some(PathBuf::from("/tmp/a.state.json")));
                 assert!(dry_run);
+                assert_eq!(max_fee, Some(25_000_000));
             }
             _ => panic!("expected chunk put"),
         }

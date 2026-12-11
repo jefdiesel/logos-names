@@ -12090,7 +12090,9 @@ Item {
         StatusLine {
             visible: sheetBody.request !== null && (sheetBody.request.choices || []).length === 0
             kind: "problem"
-            text: sheetBody.kind === "call" ? "No account can sign this yet. Your wallet's public accounts are being read; if none shows, create your wallet first (Create my wallet)."
+            text: sheetBody.kind === "point_name" && sheetBody.request.point_error ? Logic.clean(sheetBody.request.point_error)
+                : sheetBody.kind === "connect" && sheetBody.request.account_not_held ? Logic.clean(sheetBody.request.account_not_held)
+                : sheetBody.kind === "call" ? "No account can sign this yet. Your wallet's public accounts are being read; if none shows, create your wallet first (Create my wallet)."
                 : "Your wallet has no accounts yet. Create your wallet first (Create my wallet)."
         }
 

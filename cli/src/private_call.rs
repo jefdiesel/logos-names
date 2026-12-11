@@ -848,12 +848,6 @@ impl Client {
             }
         }
 
-        // A message to the account that isn't a credit the wallet reads (a transfer out of its
-        // LEZ or tokens, say) is taken in by the proof too: never shown as nothing.
-        if let Some(program) = unread_to_own.iter().find(|program| **program == native_program() || token_programs.contains(program)) {
-            bail!("refused: the wallet can't explain this call: it sends the account a message under {program} that isn't a credit");
-        }
-
         // Cache decoded token definition names across own, public, and credit rows so each
         // `(program, definition)` is fetched at most once.
         let mut def_names: BTreeMap<(AccountId, AccountId), Option<String>> = BTreeMap::new();
@@ -931,6 +925,7 @@ impl Client {
                 || (!before.is_empty() && (token_supply(&before).is_some() || token_holdings_with_declared(&before, &call.declared_tokens).is_some()))
                 || (!after.is_empty() && (token_supply(&after).is_some() || token_holdings_with_declared(&after, &call.declared_tokens).is_some()))
             {
+                token_programs.insert(program);
                 match (
                     token_supply(&before),
                     token_supply(&after),
@@ -962,6 +957,19 @@ impl Client {
             };
             public_rows.push(row);
         }
+
+        // A message to the account that isn't a credit the wallet reads (a transfer out of its
+        // LEZ or tokens, say) is taken in by the proof too: never shown as nothing. Checked after
+        // every program has been classified so a declared token program is refused too.
+        if let Some(program) = unread_to_own
+            .iter()
+            .find(|program| **program == native_program() || token_programs.contains(program))
+        {
+            bail!(
+                "refused: the wallet can't explain this call: it sends the account a message under {program} that isn't a credit"
+            );
+        }
+
         // Make sure the public signer's native row is always present in `public` so the wallet's
         // review checks any native delta on the signer.
         if let Some(signer_id) = call.signer {

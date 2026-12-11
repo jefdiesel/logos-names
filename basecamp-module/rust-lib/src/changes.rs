@@ -14,13 +14,13 @@
 //! (`cli/src/main.rs`) makes. This module signs only with public accounts.
 
 use crate::registry::{
-    account_text, bucket_of, commitment, commitment_seed, deposit_seed, is_valid_name,
-    market_bucket_seed, name_seed, nft_config_seed, nft_token_id, nft_token_seed, owner_tag, page_address, page_seed, pda,
-    price_tier_for_len, register_generation, rerelease_premium, seal_page,
-    discover_is_off, settings_seed, site_bucket_seed, site_dir_header_seed, site_title_for, slot_id, split_subname,
-    AccountId, Derived, NameId,
-    OwnerTag, Profile, Registry, Resolved, Settings, SiteDirOp, SubnameSale, Writer,
-    MAX_SEALED_PAGE_LEN, MAX_SEALED_RECORD_LEN, NAME_SUFFIX, NATIVE_TOKEN, VPK_LEN,
+    account_text, bucket_of, commitment, commitment_seed, deposit_seed, derive, discover_is_off,
+    is_valid_name, market_bucket_seed, name_seed, nft_config_seed, nft_token_id, nft_token_seed,
+    owner_tag, page_address, page_seed, pda, price_tier_for_len, register_generation,
+    rerelease_premium, seal_page, settings_seed, site_bucket_seed, site_dir_header_seed,
+    site_title_for, slot_id, split_subname, subname_page_seed, subname_record_seed, AccountId,
+    Derived, NameId, OwnerTag, Profile, Registry, Resolved, Settings, SiteDirOp, SubnameSale,
+    Writer, MAX_SEALED_PAGE_LEN, MAX_SEALED_RECORD_LEN, NAME_SUFFIX, NATIVE_TOKEN, VPK_LEN,
 };
 use crate::shortlist::{length_proof, LengthProof, TIER_LOCKED, TIER_THREE};
 use serde_json::{json, Value};
@@ -282,6 +282,60 @@ pub fn encode_buy_subname(
     writer.0
 }
 
+/// v8 `SetSubnameRecord { parent_id, sub_id, sealed, now }` (`0x10`).
+pub fn encode_set_subname_record(
+    parent_id: &NameId,
+    sub_id: &NameId,
+    sealed: &[u8],
+    now: Option<u64>,
+) -> Vec<u8> {
+    let mut writer = instruction(16);
+    writer.0.extend(parent_id);
+    writer.0.extend(sub_id);
+    writer.bytes(sealed);
+    writer.optional_u64(now);
+    writer.0
+}
+
+/// v8 `SetSubnamePage { parent_id, sub_id, sealed, now }` (`0x11`).
+pub fn encode_set_subname_page(
+    parent_id: &NameId,
+    sub_id: &NameId,
+    sealed: &[u8],
+    now: Option<u64>,
+) -> Vec<u8> {
+    let mut writer = instruction(17);
+    writer.0.extend(parent_id);
+    writer.0.extend(sub_id);
+    writer.bytes(sealed);
+    writer.optional_u64(now);
+    writer.0
+}
+
+/// v8 `TransferSubname { parent_id, sub_id, new_owner, now }` (`0x12`).
+pub fn encode_transfer_subname(
+    parent_id: &NameId,
+    sub_id: &NameId,
+    new_owner: &OwnerTag,
+    now: Option<u64>,
+) -> Vec<u8> {
+    let mut writer = instruction(18);
+    writer.0.extend(parent_id);
+    writer.0.extend(sub_id);
+    writer.0.extend(new_owner);
+    writer.optional_u64(now);
+    writer.0
+}
+
+/// v8 `ReleaseSubname { parent_id, sub_id, now }` (`0x13`).
+pub fn encode_release_subname(parent_id: &NameId, sub_id: &NameId, now: Option<u64>) -> Vec<u8> {
+    let mut writer = instruction(19);
+    writer.0.extend(parent_id);
+    writer.0.extend(sub_id);
+    writer.optional_u64(now);
+    writer.0
+}
+
 /// v8 `List { id, price, pay_to, expires_at, now, display_name }` (`0x15`).
 pub fn encode_list(
     id: &NameId,
@@ -483,6 +537,28 @@ impl Registry {
         }
     }
 
+    /// For a subname (`label.parent`), returns `(parent_slot, now_if_revocable, parent_mention)`.
+    fn subname_context(
+        &self,
+        name: &str,
+        record: &Resolved,
+    ) -> Result<Option<(NameId, Option<u64>, Option<Mention>)>, String> {
+        let Some((_, parent)) = split_subname(name) else {
+            return Ok(None);
+        };
+        let parent_derived = derive(parent);
+        let parent_slot = slot_id(parent, &parent_derived.id);
+        let (now, parent_mention) = if record.subname_kind.as_deref() == Some("permanent") {
+            (None, None)
+        } else {
+            (
+                Some(self.now()?),
+                Some(registry_actor(&self.program, name_seed(&parent_slot))),
+            )
+        };
+        Ok(Some((parent_slot, now, parent_mention)))
+    }
+
     /// Replaces the name's profile with what `edit` makes of the current one.
     fn edit_profile(&self, name: &str, derived: &Derived, held: &[AccountId], edit: Edit<'_>) -> Result<Change, String> {
         let (record, holder) = self.holder(name, derived, held)?;
@@ -500,6 +576,26 @@ impl Registry {
             return Err(format!(
                 "the profile would seal to {} bytes, over the record's {MAX_SEALED_RECORD_LEN}; shorten the entries",
                 profile.sealed_len()
+            ));
+        }
+        if let Some((parent_slot, now, parent_mention)) = self.subname_context(name, &record)? {
+            let mut mentions = vec![registry_actor(
+                &self.program,
+                subname_record_seed(&parent_slot, &derived.id),
+            )];
+            if let Some(parent_actor) = parent_mention {
+                mentions.push(parent_actor);
+            }
+            return Ok(Change::new(
+                &self.program,
+                encode_set_subname_record(
+                    &parent_slot,
+                    &derived.id,
+                    &profile.seal(&derived.key)?,
+                    now,
+                ),
+                holder,
+                mentions,
             ));
         }
         let has_page = !self.state(&page_address(&self.program, &slot))?.is_empty();
@@ -783,8 +879,26 @@ impl Registry {
             return Err(format!("a page is at most {} bytes", MAX_SEALED_PAGE_LEN - PAGE_OVERHEAD));
         }
         let (record, holder) = self.holder(name, derived, held)?;
-        let slot = slot_id(name, &derived.id);
         let sealed = if body.is_empty() { Vec::new() } else { seal_page(&derived.key, content_type, body)? };
+        if let Some((parent_slot, now, parent_mention)) = self.subname_context(name, &record)? {
+            let mut mentions = vec![
+                registry_actor(
+                    &self.program,
+                    subname_record_seed(&parent_slot, &derived.id),
+                ),
+                registry_actor(&self.program, subname_page_seed(&parent_slot, &derived.id)),
+            ];
+            if let Some(parent_actor) = parent_mention {
+                mentions.push(parent_actor);
+            }
+            return Ok(Change::new(
+                &self.program,
+                encode_set_subname_page(&parent_slot, &derived.id, &sealed, now),
+                holder,
+                mentions,
+            ));
+        }
+        let slot = slot_id(name, &derived.id);
         let (site_dir, site_mentions) = self.site_dir_for(name, &slot, &record, &record.profile, !body.is_empty())?;
         let mut change = self.on_record_and_page(&slot, holder, encode_set_page(&slot, &sealed, &site_dir));
         change.mentions.extend(site_mentions);
@@ -825,6 +939,30 @@ impl Registry {
         if record.is_held_by_name(name, derived, new_owner) {
             return Err(format!("{} already belongs to that account", display(name)));
         }
+        if let Some((parent_slot, now, parent_mention)) = self.subname_context(name, &record)? {
+            if *new_owner == self.program {
+                return Err(
+                    "that is the registry program's account, which can't hold a name".to_owned(),
+                );
+            }
+            let new_tag = owner_tag(&derived.id, new_owner);
+            let mut mentions = vec![
+                registry_actor(
+                    &self.program,
+                    subname_record_seed(&parent_slot, &derived.id),
+                ),
+                registry_actor(&self.program, subname_page_seed(&parent_slot, &derived.id)),
+            ];
+            if let Some(parent_actor) = parent_mention {
+                mentions.push(parent_actor);
+            }
+            return Ok(Change::new(
+                &self.program,
+                encode_transfer_subname(&parent_slot, &derived.id, &new_tag, now),
+                holder,
+                mentions,
+            ));
+        }
         let now = self.now()?;
         let new_tag = owner_tag(&slot, new_owner);
         let settings = self.settings()?;
@@ -838,6 +976,26 @@ impl Registry {
     /// account's whole balance, read from the chain.
     pub fn release(&self, name: &str, derived: &Derived, held: &[AccountId]) -> Result<Change, String> {
         let (record, holder) = self.holder(name, derived, held)?;
+        if let Some((parent_slot, now, parent_mention)) = self.subname_context(name, &record)? {
+            let mut mentions = vec![
+                registry_actor(
+                    &self.program,
+                    subname_record_seed(&parent_slot, &derived.id),
+                ),
+                registry_actor(&self.program, subname_page_seed(&parent_slot, &derived.id)),
+            ];
+            if let Some(parent_actor) = parent_mention {
+                mentions.push(parent_actor);
+            }
+            let mut change = Change::new(
+                &self.program,
+                encode_release_subname(&parent_slot, &derived.id, now),
+                holder,
+                mentions,
+            );
+            change.extra = json!({ "refund": "0" });
+            return Ok(change);
+        }
         let slot = slot_id(name, &derived.id);
         let refund = self.deposit(&slot)?;
         let settings = self.settings()?;
@@ -892,7 +1050,10 @@ fn apply_entries(profile: &mut Profile, entries: Vec<(String, String)>, replace:
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::registry::{derive, hex, sale_split, unhex, MIN_SALE_PRICE, MODE_DEPOSIT, MODE_FEE};
+    use crate::registry::{
+        hex, record_address, sale_split, subname_page_address, subname_record_address, unhex,
+        MIN_SALE_PRICE, MODE_DEPOSIT, MODE_FEE,
+    };
     use crate::shortlist::{Leaf, Membership, NonMembership, TIER_NORMAL};
 
     fn id() -> NameId {
@@ -1338,6 +1499,142 @@ mod tests {
         // Bytes that don't open are never overwritten unasked.
         put_record(name, Resolved { sealed: crate::registry::Sealed::Unreadable, ..held_record(name, &holder, None) });
         assert!(registry.repair(name, &derived, &[holder]).unwrap_err().contains("doesn't open"));
+        crate::registry::RECORDS.with(|records| records.borrow_mut().clear());
+    }
+
+    #[test]
+    fn subname_changes_use_subname_addresses_and_instructions() {
+        let program = [7; 32];
+        let holder = [0x61; 32];
+        let buyer = [0x62; 32];
+        let registry = Registry::new(&crate::registry::stub_chain_at(1_800_000_000_000), program);
+        let parent = "parentname";
+        let name = "blog.parentname";
+        let parent_slot = slot_id(parent, &derive(parent).id);
+        let derived = derive(name);
+        let sub_rec = subname_record_address(&program, &parent_slot, &derived.id);
+        let sub_page = subname_page_address(&program, &parent_slot, &derived.id);
+        let parent_rec = record_address(&program, &parent_slot);
+        let wrong_top_rec = record_address(&program, &derived.id);
+
+        // Permanent subname: targets subname PDAs, no parent record mention, `now = None`.
+        let mut perm = held_record(name, &holder, None);
+        perm.subname_kind = Some("permanent".to_owned());
+        put_record(name, perm);
+
+        let edit = registry
+            .set_text(name, &derived, &[holder], "bio", "sub")
+            .expect("subname edit");
+        assert_eq!(&edit.message[..2], &[0, 16]);
+        assert_eq!(&edit.message[2..34], &parent_slot);
+        assert_eq!(&edit.message[34..66], &derived.id);
+        assert_eq!(
+            edit.mentions.iter().map(|m| m.account).collect::<Vec<_>>(),
+            vec![holder, sub_rec]
+        );
+        assert!(!edit.mentions.iter().any(|m| m.account == wrong_top_rec));
+
+        let repaired = registry
+            .repair(name, &derived, &[holder])
+            .expect("repair")
+            .expect("some");
+        assert_eq!(&repaired.message[..2], &[0, 16]);
+        assert_eq!(
+            repaired
+                .mentions
+                .iter()
+                .map(|m| m.account)
+                .collect::<Vec<_>>(),
+            vec![holder, sub_rec]
+        );
+
+        let page = registry
+            .set_page(name, &derived, &[holder], "text/plain", b"hi")
+            .expect("subname page");
+        assert_eq!(&page.message[..2], &[0, 17]);
+        assert_eq!(
+            page.mentions.iter().map(|m| m.account).collect::<Vec<_>>(),
+            vec![holder, sub_rec, sub_page]
+        );
+
+        let xfer = registry
+            .transfer(name, &derived, &[holder], &buyer)
+            .expect("subname transfer");
+        assert_eq!(&xfer.message[..2], &[0, 18]);
+        assert_eq!(
+            xfer.mentions.iter().map(|m| m.account).collect::<Vec<_>>(),
+            vec![holder, sub_rec, sub_page]
+        );
+        assert_eq!(
+            *xfer.message.last().unwrap(),
+            0,
+            "permanent subname sends now = None"
+        );
+
+        let rel = registry
+            .release(name, &derived, &[holder])
+            .expect("subname release");
+        assert_eq!(&rel.message[..2], &[0, 19]);
+        assert_eq!(
+            rel.mentions.iter().map(|m| m.account).collect::<Vec<_>>(),
+            vec![holder, sub_rec, sub_page]
+        );
+        assert_eq!(
+            *rel.message.last().unwrap(),
+            0,
+            "permanent subname sends now = None"
+        );
+
+        // Revocable subname: also mentions the parent record and sends `now = Some(..)`.
+        let mut rev = held_record(name, &holder, None);
+        rev.subname_kind = Some("revocable".to_owned());
+        put_record(name, rev);
+
+        let rev_edit = registry
+            .set_text(name, &derived, &[holder], "bio", "rev")
+            .expect("revocable edit");
+        assert_eq!(&rev_edit.message[..2], &[0, 16]);
+        assert_eq!(
+            rev_edit
+                .mentions
+                .iter()
+                .map(|m| m.account)
+                .collect::<Vec<_>>(),
+            vec![holder, sub_rec, parent_rec]
+        );
+
+        let rev_rel = registry
+            .release(name, &derived, &[holder])
+            .expect("revocable release");
+        assert_eq!(&rev_rel.message[..2], &[0, 19]);
+        assert_eq!(
+            rev_rel
+                .mentions
+                .iter()
+                .map(|m| m.account)
+                .collect::<Vec<_>>(),
+            vec![holder, sub_rec, sub_page, parent_rec]
+        );
+        assert_eq!(
+            rev_rel.message[66], 1,
+            "revocable subname sends now = Some(..)"
+        );
+
+        // Exact Borsh vectors from `core/src/tests.rs`.
+        let (p, s) = (id(), [0xAA; 32]);
+        assert_eq!(
+            hex(&encode_set_subname_record(&p, &s, &[0xEE], None)),
+            format!("0010{}{}01000000ee00", hex(&p), hex(&s))
+        );
+        assert_eq!(
+            hex(&encode_set_subname_page(&p, &s, &[], None)),
+            format!("0011{}{}0000000000", hex(&p), hex(&s))
+        );
+        assert_eq!(
+            hex(&encode_release_subname(&p, &s, None)),
+            format!("0013{}{}00", hex(&p), hex(&s))
+        );
+
         crate::registry::RECORDS.with(|records| records.borrow_mut().clear());
     }
 
