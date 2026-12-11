@@ -1359,10 +1359,15 @@ pub fn job_tx_hash(log: &str) -> Option<String> {
 }
 
 /// Whether a job's log says the names tool (or the LEZ wallet inside it) stopped waiting for a
-/// change it had sent, which may still land: 0.21.20's "not seen yet", or the LEZ wallet's
-/// "not found in preconfigured amount of blocks" from an older tool.
+/// change it had sent, which may still land: 0.21.20's "not seen yet", an older tool's "was not
+/// applied: it was not in a block" / "in no block" (the proving tool Basecamp downloads is 0.21.0),
+/// or the LEZ wallet's "not found in preconfigured amount of blocks". A revert ran and was
+/// charged: never this.
 pub fn not_seen_yet(log: &str) -> bool {
-    log.contains("not seen yet") || log.contains("still checking") || log.contains("not found in preconfigured amount of blocks")
+    !log.contains("reverted")
+        && ["not seen yet", "still checking", "not found in preconfigured amount of blocks", "not in a block", "in no block", "was not included", "not found in a block"]
+            .iter()
+            .any(|mark| log.contains(mark))
 }
 
 /// The fee lines a CLI run printed (`cli/src/fees.rs` in the names CLI): `{about, at_most,
@@ -3969,6 +3974,8 @@ mod tests {
         assert!(not_seen_yet(&format!("Transaction hash is {a}\nError: not seen yet, still checking: the transaction was sent\n")));
         assert!(not_seen_yet("Transaction hash is x\nError: Transaction not found in preconfigured amount of blocks\n"));
         assert!(!not_seen_yet("Error: insufficient balance\n"));
+        assert!(not_seen_yet("submitted ab\nError: the transfer was not applied\n\nCaused by:\n    ab was not applied: it was not in a block after 120 s.\n"), "an older tool's words");
+        assert!(!not_seen_yet("submitted ab\nError: the transfer was not applied\n\nCaused by:\n    ab was included in block 9 but reverted: its fee was charged\n"));
     }
 
     #[test]

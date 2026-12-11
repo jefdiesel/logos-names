@@ -5352,7 +5352,7 @@ async fn run() -> Result<()> {
         }
         Command::Receipt { hash } => {
             let rpc = cli.rpc.as_deref().unwrap_or(&net.rpc);
-            return print_receipt(rpc, hash).await;
+            return print_receipt(rpc, &hash).await;
         }
         Command::Bridge { amount, to, from_key, node, max_fee, yes } => {
             let rpc = cli.rpc.as_deref().unwrap_or(&net.rpc);

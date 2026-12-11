@@ -8127,7 +8127,8 @@ Item {
             } else {
                 // The module's own words, never the CLI's "Error:" prefix or its last cause line
                 // (send-failure-text-raw-and-no-balance-check, transfer-failure-text-is-last-cause-line).
-                say(sentence(Logic.jobProblem(value, "It didn't go through")), true)
+                // Sent and not seen yet: it may still land, so it is a wait, not an error (0.21.20).
+                say(sentence(Logic.jobProblem(value, "It didn't go through")), Logic.jobNotSeenYet(value) ? "waiting" : true)
             }
         }, function() { job.asking = false })
     }

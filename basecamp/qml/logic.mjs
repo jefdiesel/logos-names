@@ -138,8 +138,25 @@ export function feePaid(fee) {
 /// What a job that failed says, in one line: the module's `problem` (built from the CLI's
 /// error), else `lead` and the CLI's `Error:` line, never the last line of its cause chain
 /// ("2: Connection refused (os error 61)", transfer-failure-text-is-last-cause-line).
+/// Whether a job sent its change and then stopped waiting for its block without seeing it
+/// (0.21.20 "not seen yet, still checking"; an older tool's "was not applied: it was not in a
+/// block"; the LEZ wallet's "not found in preconfigured amount of blocks"). It may still land:
+/// never "didn't go through", and nothing invites sending it again. A revert is not this.
+export function jobNotSeenYet(job) {
+    var value = job || {}
+    var text = String(value.problem || "") + "\n" + String(value.log_tail || "")
+    if (/reverted/.test(text))
+        return false
+    return /not seen yet|still checking|not found in preconfigured amount of blocks|not in a block|in no block|was not included|not found in a block/.test(text)
+}
+
+/// What a job that may still land says (`jobNotSeenYet`).
+export const NOT_SEEN_YET_LINE = "Sent, but not seen in a block yet; still checking. It may still go through, so don't send it again. History shows it when it lands."
+
 export function jobProblem(job, lead) {
     var value = job || {}
+    if (jobNotSeenYet(value))
+        return NOT_SEEN_YET_LINE
     // The module's problem and the CLI's log carry the chain's own words: cleaned before they show.
     // Another send from the same account still waiting for its block: the mempool refuses the
     // next one ("nonce 39 is already pending"). Said plainly, with what to do (0.21.6).
