@@ -841,6 +841,25 @@ enum Command {
         #[arg(value_parser = parse_name)]
         name: String,
     },
+    /// Sign a request for a free RLN messaging pass as the holder of NAME (auth type
+    /// lez-lns-holder) and print {"payload_hex","account","slot_id","device"}. Nothing is sent: the
+    /// Names module hands the payload to the RLN allocator. The name must be held by a public account.
+    RlnAuth {
+        #[arg(value_parser = parse_name)]
+        name: String,
+        /// The allocator's action digest (64 hex), from the request being signed.
+        #[arg(long)]
+        action: String,
+        /// Device slot (one free pass per device slot per name per 90 days).
+        #[arg(long, default_value_t = 0)]
+        device: u8,
+        /// The allocator instance the payload is for ("" unless the allocator sets one).
+        #[arg(long, default_value = "")]
+        audience: String,
+        /// The service's auth domain.
+        #[arg(long, default_value = "rln-membership")]
+        domain: String,
+    },
     /// Print a name's identifier and the accounts that hold its record and page.
     Address {
         #[arg(value_parser = parse_name)]
@@ -1029,6 +1048,7 @@ mod deposit;
 #[path = "../../basecamp-module/rust-lib/src/pay_address.rs"]
 #[allow(dead_code)]
 mod pay_address;
+mod rln_auth;
 mod fees;
 mod plan;
 mod module;
@@ -1425,6 +1445,43 @@ impl Client {
                 }
             }
         }
+    }
+
+    /// `names rln-auth`: the lez-lns-holder payload for an RLN membership request (`rln_auth.rs`),
+    /// signed with the holder account's current key (LEZ v0.4.1 rotates it every nonce).
+    async fn rln_auth(&self, name: &str, action: &str, device: u8, audience: &str, domain: &str) -> Result<()> {
+        let action = rln_auth::hex32(action).map_err(|e| anyhow!("--action: {e}"))?;
+        let (Derived { id: slot, .. }, record, _) = self.lookup(name).await?;
+        if local_now() >= record.expires {
+            bail!("{name} has expired, so it gets no free messaging pass; renew it first");
+        }
+        let holder = self.holder(name, &slot, &record)?;
+        if self.is_private(holder) {
+            bail!("{name} is held by a private account, which can't sign for a free messaging pass");
+        }
+        let secret = self
+            .wallet
+            .storage()
+            .key_chain()
+            .pub_account_secret(holder)
+            .ok_or_else(|| anyhow!("this wallet has no key for Public/{holder}"))?
+            .clone();
+        let nonce = self.wallet.get_accounts_nonces(&[holder]).await?.first().copied().unwrap_or_default();
+        let (sk, pk) = lee::signature::signing_key::<lee::signature::Schnorr>(&secret, nonce);
+        let account = *holder.value();
+        let digest = rln_auth::digest(domain, &action, audience, &account, &slot, device).map_err(|e| anyhow!(e))?;
+        let sig = <lee::signature::Schnorr as lee::signature::SignatureScheme>::sign(&sk, &digest);
+        let payload = rln_auth::payload(pk.value(), &sig.value, &account, &slot, device);
+        println!(
+            "{}",
+            serde_json::json!({
+                "payload_hex": hex::encode(payload),
+                "account": holder.to_string(),
+                "slot_id": hex::encode(slot),
+                "device": device,
+            })
+        );
+        Ok(())
     }
 
     /// The wallet's account that holds `record` as the name `id`, public or private.
@@ -5907,6 +5964,9 @@ async fn run() -> Result<()> {
             }
             println!("{}", serde_json::to_string_pretty(&resolved)?);
             Ok(())
+        }
+        Command::RlnAuth { name, action, device, audience, domain } => {
+            client.rln_auth(&name, &action, device, &audience, &domain).await
         }
         Command::Post { as_name, text, cids, reply } => client.post(&as_name, text, cids, reply).await,
         Command::Like { as_name, post, undo } => client.like(&as_name, post, undo).await,

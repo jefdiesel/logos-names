@@ -70,6 +70,7 @@ mod provider_public;
 mod spell;
 mod text;
 mod registry;
+mod rln;
 mod served;
 mod shortlist;
 mod sigterm;
@@ -1889,6 +1890,18 @@ pub trait NamesModule: Send + 'static {
     /// Marks all messages in `conversation_id` as read. Names app only.
     fn msg_mark_read(&mut self, conversation_id: String) -> String;
 
+    /// Looks again for this computer's messaging pass (RLN membership) now, forgetting the last
+    /// refusal (the Retry on the Messages page). The pass itself shows in `msg_status`'s `rln`.
+    /// Names app only.
+    fn msg_rln_retry(&mut self) -> String;
+
+    /// auth_vector producer contract for `lez-lns-holder` (0.21.19): `{auth_type, domain,
+    /// action_hex, args?}` → `{payload_hex}` or `{error}`. Signs, with the main name's holder
+    /// account (through `names rln-auth`), a request for the free messaging pass that comes
+    /// with an LNS name. Only `membership_allocation_client_module` may call it, and only while
+    /// Names itself has such a request open (a few minutes, a few signatures).
+    fn produce_auth(&mut self, args_json: String) -> String;
+
     /// Removes a failed or stuck registration for `name` from this wallet's pending list
     /// (`pending.json` and the wallet's `names.json` `"pending"` map). Edits only the pending
     /// list — never wallet keys or `names.json`'s held `"names"`. Refuses while a registration
@@ -2368,7 +2381,7 @@ const WALLET_SDK_VERSION: &str = "1.1";
 /// `get_config` reports it so the Names app can refuse a module from another
 /// release (the app's own metadata asks for at least this at install, but an
 /// older module can still be the one loaded).
-const MODULE_VERSION: &str = "0.21.18";
+const MODULE_VERSION: &str = "0.21.19";
 
 /// Whether a commit's failed send may still have reached the chain (no answer in time, submitted
 /// but not seen final): its kept commitment then stays for the next ask to look for. A refusal,
@@ -11932,6 +11945,35 @@ impl NamesModule for Names {
                 resolve_msg_entry(reg, n, &derived)
             })
         })())
+    }
+
+    fn msg_rln_retry(&mut self) -> String {
+        if let Err(refused) = only_the_names_app() {
+            return reply(Err(refused));
+        }
+        self.msg.rln_retry();
+        reply(Ok(self.msg.rln_status()))
+    }
+
+    fn produce_auth(&mut self, args_json: String) -> String {
+        let caller = calling();
+        let allowed = caller.is_module(rln::ALLOCATION_CLIENT_MODULE)
+            || matches!(caller, logos_rust_sdk::LogosCaller::HostAnchor);
+        let out = (|| -> Result<Value, String> {
+            if !allowed {
+                return Err(format!("only {} may ask Names to sign; refused for {}", rln::ALLOCATION_CLIENT_MODULE, caller.describe_for_human()));
+            }
+            let (action, asked_name) = rln::produce_request(&args_json)?;
+            let (name, device) = self.msg.rln_take_arm(&asked_name)?;
+            let setup = self.cli_setup()?;
+            let command = vec!["rln-auth".to_owned(), name, "--action".to_owned(), action, "--device".to_owned(), device.to_string()];
+            let printed = cli::run_capture_text(&setup, command, std::time::Duration::from_secs(90))?;
+            rln::produced(&printed)
+        })();
+        match out {
+            Ok(v) => v.to_string(),
+            Err(e) => json!({ "error": e }).to_string(),
+        }
     }
 
     fn msg_mark_read(&mut self, conversation_id: String) -> String {

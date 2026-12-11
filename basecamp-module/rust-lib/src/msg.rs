@@ -12,6 +12,7 @@ use crate::cli;
 use crate::msg_crypto::{self, Identity};
 use crate::peer::{self, Failure, Presence};
 use crate::registry;
+use crate::rln;
 use crate::text;
 
 /// Basecamp module name for Logos Delivery (Waku).
@@ -29,12 +30,13 @@ const MAX_SEEN: usize = 4000;
 
 /// Node configuration passed to `delivery_module.createNode` when no node is already running.
 /// Matches Android (`Messaging.kt`: preset `logos.test`, mode `Core`, shard 7, filter/lightpush false).
-/// The logos.test network with RLN and Mix off, as Loam builds it (vpavlin/loam `delivery_transport.hpp`
-/// `nodeConfig`, a mirror of logos-delivery `networks_config.nim` LogosTestConf): with `preset: "logos.test"` the node
-/// turns RLN and Mix on and every send fails until it holds a membership (delivery_module `rln.md`). Relays don't
-/// validate RLN proofs yet, so these messages reach Android's node (preset logos.test, shard 7) the same. Random
-/// ports, so a second node on the machine doesn't fail with "Address already in use".
-pub const DELIVERY_NODE_CFG: &str = r#"{"mode":"Core","preset":"","clusterId":2,"numShardsInNetwork":8,"maxMessageSize":"150KiB","discv5Discovery":true,"enableKadDiscovery":true,"reliabilityEnabled":true,"mix":false,"tcpPort":0,"discv5UdpPort":0,"nat":"none","shard":[7],"filter":false,"lightpush":false,"entryNodes":["/dns4/node-01.do-ams3.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmN2cCRGr3UWnuvrguHWGPbey2KjCwiCRHE1ELYiPob9uH","/dns4/node-02.do-ams3.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmPafWwkUdmfNmm9agyNaKhHPkwLKRJx2WzP4YxCtZpsGT","/dns4/node-01.gc-us-central1-a.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmF2zynDrd5N4C3feScpojZy7B7guRcqtVhvynTrmUWqcG","/dns4/node-02.gc-us-central1-a.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmNaXL7SXLyAyqAPxpBDayVnD9R9S5AyMZUhoK6C2L5uEc","/dns4/node-01.ac-cn-hongkong-c.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmLMrXFsmuf8vB9hffn9DuKmjeY1uTsCjZwDrVyBtcBB45","/dns4/node-02.ac-cn-hongkong-c.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmUZVardTBhqmmTK6wHUAm3SB66mEv5SdfoKwf2X77wTk9"]}"#;
+/// 0.21.19: RLN on. The preset `logos.test` turns on relay RLN (rate-limit proofs on every message), so
+/// this keeps working when relays start checking them; `rln.rs` follows the node's membership (its
+/// messaging pass) and asks our allocator when Logos's free one doesn't come. Mix stays off
+/// (`"mix":false`): Mix would need a second membership on the Mix registry. The cluster and shard
+/// count come from the preset; the explicit entry nodes stay (the preset's list went stale once,
+/// Android 0.5.46). Random ports, so a second node on the machine doesn't fail with "Address already in use".
+pub const DELIVERY_NODE_CFG: &str = r#"{"mode":"Core","preset":"logos.test","maxMessageSize":"150KiB","discv5Discovery":true,"enableKadDiscovery":true,"reliabilityEnabled":true,"mix":false,"tcpPort":0,"discv5UdpPort":0,"nat":"none","shard":[7],"filter":false,"lightpush":false,"entryNodes":["/dns4/node-01.do-ams3.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmN2cCRGr3UWnuvrguHWGPbey2KjCwiCRHE1ELYiPob9uH","/dns4/node-02.do-ams3.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmPafWwkUdmfNmm9agyNaKhHPkwLKRJx2WzP4YxCtZpsGT","/dns4/node-01.gc-us-central1-a.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmF2zynDrd5N4C3feScpojZy7B7guRcqtVhvynTrmUWqcG","/dns4/node-02.gc-us-central1-a.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmNaXL7SXLyAyqAPxpBDayVnD9R9S5AyMZUhoK6C2L5uEc","/dns4/node-01.ac-cn-hongkong-c.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmLMrXFsmuf8vB9hffn9DuKmjeY1uTsCjZwDrVyBtcBB45","/dns4/node-02.ac-cn-hongkong-c.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmUZVardTBhqmmTK6wHUAm3SB66mEv5SdfoKwf2X77wTk9"]}"#;
 
 const DELIVERY_EVENTS: [&str; 6] = [
     "messageReceived",
@@ -544,6 +546,8 @@ struct SharedState {
     /// messages are on for the main name (now, or when last seen: `MsgStore::messages_on`), or the
     /// person opened Messages. Never turned off again in a session.
     transport_wanted: bool,
+    /// The main name, when messages are on for it: what a free messaging pass is asked with.
+    main_name: Option<String>,
     #[cfg(not(test))]
     drain_thread_started: bool,
 }
@@ -564,6 +568,7 @@ impl Default for SharedState {
             in_flight_msg_id: None,
             events_wired: false,
             transport_wanted: false,
+            main_name: None,
             #[cfg(not(test))]
             drain_thread_started: false,
         }
@@ -670,7 +675,11 @@ impl SharedState {
                     let matches_hash = !hash.is_empty() && msg.message_hash.as_deref() == Some(hash.as_str());
                     if matches_req || matches_hash {
                         msg.state = "failed".to_owned();
-                        msg.error = Some(if err.is_empty() { "Could not send message.".to_owned() } else { err.clone() });
+                        msg.error = Some(if err.is_empty() {
+                            "Could not send message.".to_owned()
+                        } else {
+                            rln::plain_send_error(&err).unwrap_or_else(|| err.clone())
+                        });
                         msg.request_id = None;
                         msg.sent_dispatched_at = None;
                         dirty = true;
@@ -794,6 +803,8 @@ impl SharedState {
 pub struct Messenger {
     state: Arc<Mutex<SharedState>>,
     subs: Arc<Mutex<Vec<peer::Subscription>>>,
+    /// This node's messaging pass (RLN membership), 0.21.19.
+    rln: Arc<Mutex<rln::Rln>>,
 }
 
 impl Default for Messenger {
@@ -807,6 +818,7 @@ impl Messenger {
         Self {
             state: Arc::new(Mutex::new(SharedState::default())),
             subs: Arc::new(Mutex::new(Vec::new())),
+            rln: Arc::new(Mutex::new(rln::Rln::default())),
         }
     }
 
@@ -910,6 +922,26 @@ impl Messenger {
         self.ensure_subscriptions();
         self.advance_transport();
         self.pump_sends();
+        let ready = self.lock_state().phase == TransportPhase::Ready;
+        if ready {
+            let main = self.lock_state().main_name.clone();
+            rln::pump(&self.rln, main.as_deref());
+        }
+    }
+
+    /// The messaging pass in plain words (`rln::Rln::status_json`).
+    pub fn rln_status(&self) -> Value {
+        self.rln.lock().unwrap_or_else(|e| e.into_inner()).status_json()
+    }
+
+    /// Retry for the messaging pass (the Messages page's button).
+    pub fn rln_retry(&self) {
+        rln::retry(&self.rln);
+    }
+
+    /// `produce_auth`: the name and device slot Names asked a pass for, if a request is open.
+    pub fn rln_take_arm(&self, name: &str) -> Result<(String, u8), String> {
+        self.rln.lock().unwrap_or_else(|e| e.into_inner()).take_arm(name)
     }
 
     /// Subscribes to `delivery_module` events once on the call thread, and spawns a single
@@ -1241,7 +1273,7 @@ impl Messenger {
                     Err(Failure::Refused(why)) => {
                         if let Some(m) = st.store.messages.iter_mut().find(|m| m.id == msg_id) {
                             m.state = "failed".to_owned();
-                            m.error = Some(text::clean_remote(&why, 240));
+                            m.error = Some(rln::plain_send_error(&why).unwrap_or_else(|| text::clean_remote(&why, 240)));
                             m.request_id = None;
                             dirty = true;
                         }
@@ -1276,6 +1308,8 @@ impl Messenger {
             && main_canon.as_deref() == Some(addr.as_str())
             && (identity.mlkem_ek().is_none() || main_pq_ok);
         self.note_messages_on(turned_on, main_canon.as_deref());
+        // The free messaging pass is signed for by the main name's holder (any held main name will do).
+        self.lock_state().main_name = main_name.map(str::to_owned);
         self.pump(dir);
         let presence = peer::presence(DELIVERY_MODULE);
         let st = self.lock_state();
@@ -1299,6 +1333,8 @@ impl Messenger {
             "error": st.last_error,
             // Whether Basecamp's messaging module answers at all, so "Offline" can say why (0.21.6).
             "presence": match presence { peer::Presence::Up => "up", peer::Presence::Down => "down", peer::Presence::Unknown => "unknown" },
+            // This computer's messaging pass (RLN membership): Active / In progress / Needs funds / Refused (0.21.19).
+            "rln": self.rln_status(),
         }))
     }
 
@@ -2016,6 +2052,7 @@ pub mod test_stand_in {
         pub next_req: u64,
         pub send_error: Option<String>,
         pub auto_ack_send: bool,
+        pub rln_state: Option<Value>,
         listeners: HashMap<String, Vec<Sender<Event>>>,
     }
 
@@ -2031,6 +2068,7 @@ pub mod test_stand_in {
                 next_req: 1,
                 send_error: None,
                 auto_ack_send: true,
+                rln_state: None,
                 listeners: HashMap::new(),
             }
         }
@@ -2098,6 +2136,8 @@ pub mod test_stand_in {
                     mock.node_created = true;
                     Ok(json!("ok"))
                 }
+                // RLN off unless a test says otherwise (rln.rs).
+                "rlnState" => Ok(mock.rln_state.clone().unwrap_or_else(|| json!({"state": "Disabled", "message": ""}))),
                 "start" => {
                     mock.node_started = true;
                     mock.emit("nodeStarted", json!([true, "started", 1]));

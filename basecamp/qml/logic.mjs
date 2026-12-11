@@ -5742,6 +5742,38 @@ export function msgOfflineLine(status) {
     return "The messaging node isn't connected to the network yet. It keeps trying by itself; what you write waits and goes out once it's online."
 }
 
+/// This computer's messaging pass (RLN membership, 0.21.19) as one line for the Messages page:
+/// {state, kind, text, retry, funds}. state is "" (nothing to show: RLN off, or still offline),
+/// "active", "in_progress", "needs_funds", "refused" or "checking". funds carries the account to
+/// fund and the amounts (base units) only for "needs_funds", from the module's fields, never parsed
+/// from the sentence.
+export function msgRlnLine(status) {
+    var st = status && typeof status === "object" ? status : {}
+    var r = st.rln && typeof st.rln === "object" ? st.rln : {}
+    var state = String(r.state || "")
+    var none = { state: "", kind: "", text: "", retry: false, funds: null }
+    if (state === "" || state === "off" || String(st.state || "") === "offline")
+        return none
+    var text = clean(r.text || "").trim()
+    if (state === "active")
+        return { state: state, kind: "done", text: text || "Messaging pass active.", retry: false, funds: null }
+    if (state === "in_progress" || state === "checking")
+        return { state: state, kind: "working", text: text || "Getting a messaging pass for this computer…", retry: false, funds: null }
+    if (state === "needs_funds") {
+        var payer = clean(r.payer || "").toLowerCase()
+        var required = clean(r.required || "")
+        var funds = /^[0-9a-f]{64}$/.test(payer) && /^[0-9]+$/.test(required)
+            ? { payer: payer, required: required, balance: /^[0-9]+$/.test(clean(r.balance || "")) ? clean(r.balance) : "" }
+            : null
+        if (funds)
+            text += " Send " + grouped(funds.required) + " to " + funds.payer + (funds.balance !== "" ? " (it holds " + grouped(funds.balance) + ")." : ".")
+        return { state: state, kind: "waiting", text: text || "No free messaging pass yet.", retry: true, funds: funds }
+    }
+    if (state === "refused")
+        return { state: state, kind: "problem", text: text || "No messaging pass yet.", retry: r.retry !== false, funds: null }
+    return none
+}
+
 /// Short readable fingerprint for a 64-hex messaging address ("abcd1234…ef567890").
 export function msgShortAddress(addr) {
     var s = clean(addr || "").replace(/^msg:/i, "").replace(/^k:/i, "").toLowerCase()

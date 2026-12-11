@@ -5637,7 +5637,7 @@ dependencies = [
 
 [[package]]
 name = "names_cli"
-version = "0.21.17"
+version = "0.21.19"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

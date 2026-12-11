@@ -159,6 +159,7 @@ Item {
     property string publicAsk: ""      // the name Settings is asking to confirm making public
     property bool registerPublic: false // a new registration then moves to its own public account
     // Messages: Names Messages v1 over delivery_module (managed by the names module).
+    property bool msgRlnRetrying: false
     property var msgStatus: null        // {state, address, short_address, share_address, main_name, main_msg, main_checking, turned_on, unread_total, error}
     property var msgConvos: []          // [{id, peer_name, peer_address, short_address, pinned, address_changed, changed_to, unread, message_count, last_text, last_ts, last_activity_ms, unverified_count}]
     property string msgOpenId: ""       // open conversation id ("d:<name>" or "k:<64hex>")
@@ -8288,6 +8289,22 @@ Item {
         }, 25000)
     }
 
+    /// The messaging pass's Try again: the module looks again now and asks the free-pass allocator anew.
+    function msgRlnRetry() {
+        if (msgRlnRetrying)
+            return
+        msgRlnRetrying = true
+        askLater("msg_rln_retry", [], function(value) {
+            msgRlnRetrying = false
+            if (msgStatus && value)
+                msgStatus = Object.assign({}, msgStatus, { rln: value })
+            msgLoad()
+        }, function(message) {
+            msgRlnRetrying = false
+            say(Logic.clean(message), true)
+        })
+    }
+
     function msgRetry(messageId) {
         var id = String(messageId || "")
         if (id === "" || msgRetryingId !== "")
@@ -14413,6 +14430,17 @@ Item {
                     Layout.fillWidth: true
                     kind: ""
                     text: Logic.msgOfflineLine(root.msgStatus)
+                }
+                // This computer's messaging pass (RLN membership): Active / In progress / Needs funds / Refused (0.21.19).
+                StatusLine {
+                    readonly property var rlnLine: Logic.msgRlnLine(root.msgStatus)
+                    visible: rlnLine.state !== ""
+                    Layout.fillWidth: true
+                    kind: rlnLine.kind
+                    text: rlnLine.text
+                    actionLabel: rlnLine.retry ? (root.msgRlnRetrying ? "Checking…" : "Try again") : ""
+                    actionEnabled: !root.msgRlnRetrying
+                    onAct: root.msgRlnRetry()
                 }
                 // Top switch card: Turn on messages for the main name, or link to Names if none yet.
                 Rectangle {

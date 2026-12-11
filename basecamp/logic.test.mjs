@@ -3980,6 +3980,26 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     ["Handed to the messaging node", "Sent", "Sent"]);
   const msgRs = readFileSync(new URL("../basecamp-module/rust-lib/src/msg.rs", import.meta.url), "utf8");
   check("module #11: msg_status says whether the messaging module answers", msgRs.includes('"presence": match presence {'), true);
+  // 0.21.19: the messaging pass (RLN membership) line.
+  const P = "ab".repeat(32);
+  check("msgRlnLine: nothing when RLN is off or the node is offline; the four states with their kinds",
+    [L.msgRlnLine({ state: "online", rln: { state: "off" } }).state,
+     L.msgRlnLine({ state: "offline", rln: { state: "active", text: "x" } }).state,
+     L.msgRlnLine(null).state,
+     L.msgRlnLine({ state: "online", rln: { state: "active", text: "Messaging pass active: up to 100 messages every 10 minutes." } }).kind,
+     L.msgRlnLine({ state: "online", rln: { state: "in_progress", text: "Getting…" } }).kind,
+     L.msgRlnLine({ state: "online", rln: { state: "refused", text: "No messaging pass yet: x.", retry: true } }).kind,
+     L.msgRlnLine({ state: "online", rln: { state: "refused", text: "y", retry: false } }).retry],
+    ["", "", "", "done", "working", "problem", false]);
+  const nf = L.msgRlnLine({ state: "online", rln: { state: "needs_funds", text: "No free messaging pass (z).", payer: P, required: "182000000", balance: "5" } });
+  check("msgRlnLine: needs funds names the account and amounts from the fields",
+    [nf.kind, nf.retry, nf.funds, nf.text.endsWith("Send 182,000,000 to " + P + " (it holds 5).")],
+    ["waiting", true, { payer: P, required: "182000000", balance: "5" }, true]);
+  check("msgRlnLine: a malformed account or amount shows no account",
+    [L.msgRlnLine({ state: "online", rln: { state: "needs_funds", payer: "nope", required: "1" } }).funds,
+     L.msgRlnLine({ state: "online", rln: { state: "needs_funds", payer: P, required: "1e9" } }).funds], [null, null]);
+  check("module 0.21.19: RLN on (preset logos.test, Mix off) and msg_status carries the pass",
+    [msgRs.includes('"preset":"logos.test"'), msgRs.includes('"mix":false'), msgRs.includes('"rln": self.rln_status()')], [true, true, true]);
 }
 
 // 0.21.6 #12/#13: narrow pages (700 and 390 px windows) stack what was side by side; a free
