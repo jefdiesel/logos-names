@@ -19958,7 +19958,7 @@ mod tests {
         assert_eq!(shown["app_summary"], "Tip jef 5 LEZ");
         let warnings = shown["warnings"].to_string();
         assert!(warnings.contains("Names registry") && warnings.contains("hasn't been verified") && warnings.contains("upgraded"), "{warnings}");
-        assert!(shown["effects"][1].as_str().unwrap().contains("Tips 1.0 may move LEZ out of the account you choose"), "{shown}");
+        assert!(shown["effects"][1].as_str().unwrap().contains("Tips 1.0 can change the LEZ in the account you choose"), "{shown}");
         // Only the wallet's public accounts can sign a call, the main one first.
         let choices: Vec<&str> = shown["choices"].as_array().unwrap().iter().map(|c| c["account"].as_str().unwrap()).collect();
         assert_eq!(choices, vec![format!("Public/{PUBLIC}"), format!("Public/{OTHER}")], "{shown}");

@@ -595,7 +595,7 @@ pub fn call_request_with(
     let reaches_tokens = accounts.iter().any(|reached| reached.token.is_some());
     let mut effects = vec![format!("The account you choose signs. {named} may change the data it keeps for {named} on that account.")];
     effects.push(if accounts.iter().any(|reached| reached.account == SIGNER && reached.token.is_none()) {
-        format!("{named} may move LEZ out of the account you choose, up to all it holds.")
+        format!("{named} can change the LEZ in the account you choose: it may pay into it (a claim or refund does) or take from it, up to all it holds. This call isn't tried first, so check the app's own words below.")
     } else {
         "It can't move the LEZ in the account you choose; only the fee is paid from it.".to_owned()
     });
@@ -1579,7 +1579,7 @@ mod tests {
         assert_eq!(made["program_label"]["registry"], false);
         assert_eq!(made["accounts"][1], json!({ "account": own, "seed": registry::hex(&seed), "balance": false }));
         let effects = made["effects"].to_string();
-        assert!(effects.contains("may move LEZ out of the account you choose"), "{effects}");
+        assert!(effects.contains("can change the LEZ in the account you choose"), "{effects}");
         assert!(effects.contains(&format!("data on Public/{TWO}")), "{effects}");
         assert!(effects.contains(&format!("own account Public/{own} (made if it is new)")), "{effects}");
         let warnings = made["warnings"].to_string();
