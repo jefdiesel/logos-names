@@ -226,7 +226,11 @@ pub fn token_of(request: &Value) -> Option<AccountId> {
 /// follow. The name is the token maker's own text, so it is cleaned, and the
 /// definition's ID is always shown with it.
 pub fn add_token(request: &mut Value, name: Option<&str>, program: &AccountId, label: Option<&Value>) {
-    let label = label_fields(label);
+    // The network's own token program, named by its profile (`profile_token_label`), is kept as is.
+    let label = match label {
+        Some(label) if label["profile"] == true => label.clone(),
+        other => label_fields(other),
+    };
     let mut warnings = label_warnings(&label, "token program");
     if name.is_none_or(|name| name.trim().is_empty()) {
         warnings.push("The token's definition gives it no name; check its ID.".to_owned());
@@ -237,10 +241,27 @@ pub fn add_token(request: &mut Value, name: Option<&str>, program: &AccountId, l
     request["warnings"] = json!(warnings);
 }
 
+/// The label of the network's own token program, named by its network profile when the Program
+/// Registry has nothing to say (Names 0.22: a token sheet said "Unknown: the Program Registry
+/// isn't installed" for Logos's FWX7CE). `current` is the profile's token program on the chain
+/// in use; an older one of the profile (`legacy_tokens`) is named as such. None for any other.
+pub fn profile_token_label(program: &AccountId, current: Option<&AccountId>) -> Option<Value> {
+    let reachable = reachable_token_programs(current);
+    let text = match reachable.iter().position(|id| id == program)? {
+        0 => "the network's token program",
+        _ => "an older token program of the network",
+    };
+    Some(json!({ "registry": false, "profile": true, "text": text, "kind": null, "verified": null, "stale": null, "upgradeable": null }))
+}
+
 /// What a prompt warns about a program, from what the Program Registry said
-/// (`label_fields`). `what` is how the prompt names the program.
+/// (`label_fields`). `what` is how the prompt names the program. The network's own token program,
+/// named by its profile (`profile_token_label`), has no Program Registry warning.
 pub fn label_warnings(label: &Value, what: &str) -> Vec<String> {
     let mut warnings = Vec::new();
+    if label["profile"] == true {
+        return warnings;
+    }
     if label["registry"] != true {
         warnings.push(format!("The Program Registry isn't installed, so who wrote this {what} and whether its source is verified is unknown."));
     } else if label["stale"] == true {
@@ -1504,6 +1525,24 @@ mod tests {
 
     /// Names 0.22: an app may say which account it would like to sign (`prefer` on the signer
     /// entry); it becomes the sheet's `account_hint`, and a malformed or misplaced one is refused.
+    /// Names 0.22: with no Program Registry answer, the network's token program (and an older
+    /// one of the profile) is named by the profile, with no "isn't installed" warning.
+    #[test]
+    fn the_network_s_token_program_is_named_by_its_profile() {
+        let current = [9u8; 32];
+        let label = profile_token_label(&current, Some(&current)).unwrap();
+        assert_eq!((label["text"].as_str(), label["profile"].as_bool()), (Some("the network's token program"), Some(true)));
+        assert!(label_warnings(&label, "token program").is_empty());
+        assert!(profile_token_label(&[8u8; 32], Some(&current)).is_none(), "any other program is not named");
+        assert!(profile_token_label(&current, None).is_none(), "off the profile's chain, nothing is named");
+        let mut request = json!({});
+        add_token(&mut request, Some("TKNA"), &current, Some(&label));
+        assert_eq!((request["program_label"]["text"].as_str(), request["warnings"].as_array().map(Vec::len)), (Some("the network's token program"), Some(0)));
+        let mut unknown = json!({});
+        add_token(&mut unknown, Some("TKNA"), &[8u8; 32], None);
+        assert!(unknown["warnings"][0].as_str().unwrap().contains("isn't installed"));
+    }
+
     #[test]
     fn a_call_may_prefer_a_signer() {
         let program = registry::account_text(&[7u8; 32]);

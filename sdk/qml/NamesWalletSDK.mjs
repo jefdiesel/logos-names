@@ -482,10 +482,17 @@ export function create(host) {
         }, function(r) { if (hs.failed) hs.failed(r) })
     }
 
-    /// A program call signed by an account the person picks (`propose_call`).
+    /// A program call signed by an account the person picks (`propose_call`). options.prefer
+    /// ("Public/<id>", Names 0.22): the account the app would like to sign, ticked first on the
+    /// sheet when the app was given it; sent with propose_call_with when Names has `call_prefer`,
+    /// else left out (the person picks, as before).
     wallet.proposeCall = function(program, accountsJson, instructionHex, summary, handlers, options) {
         var accounts = typeof accountsJson === "string" ? accountsJson : JSON.stringify(accountsJson || [])
-        wallet.propose("propose_call", [program, accounts, instructionHex, summary], handlers, options)
+        var prefer = options && typeof options.prefer === "string" ? options.prefer : ""
+        if (prefer !== "" && wallet.has("call_prefer"))
+            wallet.propose("propose_call_with", [program, accounts, instructionHex, summary, JSON.stringify({ prefer: prefer })], handlers, options)
+        else
+            wallet.propose("propose_call", [program, accounts, instructionHex, summary], handlers, options)
     }
 
     /// A private program call (`propose_private_call`): `account` is a granted "Private/<id>",

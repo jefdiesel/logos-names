@@ -28,7 +28,9 @@ Tested live on the official LEZ v0.4.1 testnet with the 0.22.0 CLI:
   - "Tokens you added" now lists only added tokens that are not held yet, since held ones are rows of the list.
 
 - **Add a token gives the token an account of its own.** The main public account stays for LEZ and is never offered for set-up. "Make a new account for <token>" is offered unless an account already holds the token.
-- **An app can ask for a signer (`prefer`).** A `"signer"` entry of `propose_call` may carry `"prefer": "Public/<id>"`, the account holding the token the call spends. The sheet ticks that account when the app was given it, and the person still chooses. Wallets before 0.22 ignore the key. A misplaced or malformed `prefer`, or two different ones, is refused.
+- **An app can ask for a signer (`prefer`).** There is a new `propose_call_with(program_id, accounts_json, instruction_hex, summary, options_json)` with `{"prefer": "Public/<id>"}`, and the feature `call_prefer` (asked by logos-fa for Vest, whose claim and cancel calls have no signer entry). A `"signer"` entry of `accounts_json` may also carry `"prefer"`. It names the account holding the token the call spends. The SDK's `proposeCall` takes `options.prefer`. The sheet ticks that account when the app was given it, and the person still chooses. Wallets before 0.22 ignore the key. A misplaced or malformed `prefer`, or two different ones, is refused.
+
+- **The network's own token program is named on token sheets.** When the Program Registry has nothing to say, the token program is named from the profile ("The network's own token program, named by its network profile", or an older one). This replaces "Unknown: the Program Registry isn't installed".
 
 ## Fixed
 - **Wrong options in an error.** When no public account is the default, the error now names the command's own option (`--claimant`, `--payer`, `--account`) and `names module account-use Public/<id>`. It used to suggest options that `token claim` does not have.

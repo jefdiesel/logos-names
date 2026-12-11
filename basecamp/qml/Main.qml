@@ -10728,6 +10728,8 @@ Item {
     function programStatus(label) {
         if (label && label.registry === false && label.text === "the network's token program")
             return "The network's own token program, named by its network profile"
+        if (label && label.profile === true)
+            return "An older token program of this network, named by its network profile"
         if (!label || !label.registry)
             return "Unknown: the Program Registry isn't installed"
         if (label.stale)

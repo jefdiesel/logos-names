@@ -1453,6 +1453,14 @@ pub trait NamesModule: Send + 'static {
     /// source is verified (from `program_registry`, when installed).
     fn propose_call(&mut self, program_id: String, accounts_json: String, instruction_hex: String, summary: String) -> String;
 
+    /// `propose_call` with options, a JSON object (Names 0.22): `{"prefer": "Public/<id>"}` says
+    /// which account the app would like to sign (for example the one holding the token the call
+    /// spends). It only pre-ticks that account on the sheet when the app was given it: the person
+    /// still chooses. `"{}"` is `propose_call`. An unknown field, a private or malformed account,
+    /// or a `prefer` on an accounts_json entry naming another account is refused. get_config
+    /// `features` lists `call_prefer`.
+    fn propose_call_with(&mut self, program_id: String, accounts_json: String, instruction_hex: String, summary: String, options_json: String) -> String;
+
     /// How this app's request `request_id` stands: `{request, kind, state,
     /// created, expires, decided, account, tx, error, ...}`. `state` is
     /// `pending` (waiting for the person), `approved` (access given;
@@ -2351,7 +2359,7 @@ const LOCAL_CLOCK_SLACK_MS: u64 = 24 * 60 * 60 * 1000;
 /// than the CLI wait in open state `"sent"` with its `tx` hash, polling the chain until `"done"` or `"failed"`.
 /// `add_token` (0.21.2): the Names app's "Add a token" (`token_info`, `token_slots`, `add_token`,
 /// `token_new_account`, `tokens_added`, `forget_token`); Names app only.
-const MODULE_FEATURES: [&str; 26] = ["reveal_name", "request_access_with", "file_sha256", "grant_add_account", "app_note", "app_settings", "bundled_tool", "registry_v8", "test_lez_faucet", "bridge_token_send", "burn_opening", "account_import", "network_custom", "call_reads_clock", "call_reaches_tokens", "address_repair", "app_name_reads", "show_name", "store_file", "store_folder", "point_name", "names_messages", "pending_dismiss", "private_call_signer", "sent_state", "add_token"];
+const MODULE_FEATURES: [&str; 27] = ["reveal_name", "request_access_with", "file_sha256", "grant_add_account", "app_note", "app_settings", "bundled_tool", "registry_v8", "test_lez_faucet", "bridge_token_send", "burn_opening", "account_import", "network_custom", "call_reads_clock", "call_reaches_tokens", "address_repair", "app_name_reads", "show_name", "store_file", "store_folder", "point_name", "names_messages", "pending_dismiss", "private_call_signer", "sent_state", "add_token", "call_prefer"];
 
 /// What a call that says it is a burn answers when it isn't one to a bridge a burn may go to.
 const NOT_A_BURN_BRIDGE: &str = "the wallet signs a burn only to a bridge whose vault releases by proof (bridge v4 or v5), and this call isn't one to its token program";
@@ -7148,6 +7156,29 @@ fn settings_json(settings: &Settings, now: u64) -> Value {
     })
 }
 
+/// `propose_call_with`'s options (Names 0.22): `{"prefer": "Public/<id>"}` or `{}`. The account
+/// the app would like to sign, written `Public/<id>`; anything else is refused.
+fn call_options(options_json: &str) -> Result<Option<String>, String> {
+    let text = if options_json.trim().is_empty() { "{}" } else { options_json.trim() };
+    let options: Value = serde_json::from_str(text).map_err(|_| "the options are a JSON object, like {\"prefer\": \"Public/<id>\"}".to_owned())?;
+    let fields = options.as_object().ok_or("the options are a JSON object, like {\"prefer\": \"Public/<id>\"}")?;
+    if let Some(unknown) = fields.keys().find(|key| key.as_str() != "prefer") {
+        return Err(format!("unknown option {unknown}: propose_call_with takes only prefer"));
+    }
+    match &fields.get("prefer") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => {
+            let text = text.trim();
+            if text.starts_with("Private/") {
+                return Err("prefer is a public account: a program call is signed by a public one".to_owned());
+            }
+            let id = registry::parse_account(text.strip_prefix("Public/").unwrap_or(text)).map_err(|_| "prefer is written Public/<id>".to_owned())?;
+            Ok(Some(format!("Public/{}", registry::account_text(&id))))
+        }
+        Some(_) => Err("prefer is written Public/<id>".to_owned()),
+    }
+}
+
 /// `request_access_with`'s options: `{"account_hint": "Public/<id>"}` or `{}`. Anything else is
 /// refused, so an app can't pass something it believes does more.
 fn access_options(options_json: &str) -> Result<Option<String>, String> {
@@ -10285,7 +10316,10 @@ impl NamesModule for Names {
                         found.ok_or("this wallet's token program has no such token")?
                     }
                 };
-                let label = program_registry::label(&registry::account_text(&program));
+                // No Program Registry answer: the network's own token program is named by its
+                // profile (Names 0.22), not "Unknown".
+                let label = program_registry::label(&registry::account_text(&program))
+                    .or_else(|| provider::profile_token_label(&program, self.call_token_program().as_ref()));
                 provider::add_token(&mut request, info["name"].as_str(), &program, label.as_ref());
             }
             self.queue(&app, request, now)
@@ -10293,7 +10327,12 @@ impl NamesModule for Names {
     }
 
     fn propose_call(&mut self, program_id: String, accounts_json: String, instruction_hex: String, summary: String) -> String {
+        self.propose_call_with(program_id, accounts_json, instruction_hex, summary, "{}".to_owned())
+    }
+
+    fn propose_call_with(&mut self, program_id: String, accounts_json: String, instruction_hex: String, summary: String, options_json: String) -> String {
         reply((|| {
+            let prefer = call_options(&options_json)?;
             let app = asking_app()?;
             let now = provider::now_ms();
             if self.store().granted(&app).is_empty() {
@@ -10316,6 +10355,13 @@ impl NamesModule for Names {
                 if let Some(warnings) = request["warnings"].as_array_mut() {
                     warnings.insert(0, json!(NFT_ROOT_WARNING));
                 }
+            }
+            // The options' `prefer` and an accounts_json `prefer` name one account between them.
+            if let Some(prefer) = prefer {
+                if request["account_hint"].as_str().is_some_and(|hint| hint != prefer) {
+                    return Err("a call prefers one signer: the options and accounts_json name two accounts".to_owned());
+                }
+                request["account_hint"] = json!(prefer);
             }
             self.queue(&app, request, now)
         })())
@@ -20201,6 +20247,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// Names 0.22: `propose_call_with`'s options take only `prefer`, a public account.
+    #[test]
+    fn call_options_take_a_public_prefer() {
+        let id = registry::account_text(&[5u8; 32]);
+        assert_eq!(call_options("{}"), Ok(None));
+        assert_eq!(call_options(""), Ok(None));
+        assert_eq!(call_options(&json!({ "prefer": format!("Public/{id}") }).to_string()), Ok(Some(format!("Public/{id}"))));
+        assert_eq!(call_options(&json!({ "prefer": id.clone() }).to_string()), Ok(Some(format!("Public/{id}"))));
+        assert!(call_options(r#"{"prefer":"Private/abc"}"#).unwrap_err().contains("public"));
+        assert!(call_options(r#"{"prefer":"nope"}"#).unwrap_err().contains("Public/<id>"));
+        assert!(call_options(r#"{"caller":"x"}"#).unwrap_err().contains("unknown option caller"));
+        assert!(call_options("[]").is_err());
+    }
+
     /// `account_hint`: an app may say which account its access is for; the sheet ticks that one
     /// first when the wallet has it. It grants nothing: approval still takes the person's choice,
     /// and a hint the wallet doesn't hold is dropped.
@@ -24695,7 +24755,7 @@ mod tests {
         let hash = "ab".repeat(32);
         let (h1, h2) = (hash.clone(), hash.clone());
         let bridge = bridge_net::DEFAULT_BRIDGE_PROGRAM.to_owned();
-        let (p1, p2, p3, p4) = (bridge.clone(), bridge.clone(), bridge.clone(), bridge.clone());
+        let (p1, p2, p3, p4, p5) = (bridge.clone(), bridge.clone(), bridge.clone(), bridge.clone(), bridge.clone());
         let lgx = dir.join("lez_bridge.lgx").to_string_lossy().into_owned();
         let l2 = lgx.clone();
         // (name, as another app, press, call). cli_bridge and cli_bridge_to count as presses: the
@@ -24800,6 +24860,7 @@ mod tests {
             ("token_sources (app)", true, false, Box::new(|n: &mut Names| n.token_sources())),
             ("propose_transfer", true, true, Box::new(|n: &mut Names| n.propose_transfer("LEZ".into(), "5".into(), "alice".into()))),
             ("propose_call", true, true, Box::new(move |n: &mut Names| n.propose_call(p3.clone(), "[]".into(), "00".into(), "x".into()))),
+            ("propose_call_with", true, true, Box::new(move |n: &mut Names| n.propose_call_with(p5.clone(), "[]".into(), "00".into(), "x".into(), "{}".into()))),
             ("declare_programs", true, true, Box::new(move |n: &mut Names| n.declare_programs(json!([p4.clone()]).to_string(), "x".into()))),
             ("propose_inscription", true, true, Box::new(|n: &mut Names| n.propose_inscription("hello".into()))),
             ("app_secret", true, false, Box::new(move |n: &mut Names| n.app_secret(format!("Public/{PUBLIC}"), "bridge".into(), "00".into(), "t".into(), 0, 1))),
