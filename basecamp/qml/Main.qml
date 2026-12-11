@@ -42,23 +42,31 @@ Item {
     // first account was picked though it held 831,016 for a 1,000,000 price). Once per name; a
     // pick the person makes stays.
     property string payerPickedFor: ""
+    property string payerManualFor: ""     // a name whose paying account the person chose: it stays
     // A new name, a new paying account or a fresh wallet read starts the panel at the account
     // marked Pays (0.21.9: it started at the first funded account, 4J7b, while 4gqTip paid).
     function payFromPaying() {
-        if (payerPickedFor === missing && missing !== "")
+        if (payerManualFor === missing && missing !== "")
             return
         var i = Logic.payingIndex(wallet, walletAddress)
         if (i >= 0 && i !== fromIndex)
             fromIndex = i
     }
     onMissingChanged: payFromPaying()
-    onWalletAddressChanged: { payerPickedFor = ""; payFromPaying() }
+    onWalletAddressChanged: { payerManualFor = ""; payerPickedFor = ""; payFromPaying() }
     onWalletChanged: payFromPaying()
+    // Only an account that can afford it is picked, from the paying one first, and only once the
+    // balances are read (0.21.13: on a cold start the pick ran while they were unread, stayed on
+    // the list's first account, and never ran again).
     onRegShortfallChanged: {
-        if (missing === "" || payerPickedFor === missing || regQuoted === null || !regShortfall.needed)
+        if (missing === "" || payerManualFor === missing || payerPickedFor === missing || regQuoted === null || !regShortfall.needed)
+            return
+        var balances = wallet.map(function(w) { return w.balance })
+        if (balances.length === 0 || balances.some(function(b) { return !/^[0-9]+$/.test(String(b)) }))
             return
         payerPickedFor = missing
-        var best = Logic.affordableIndex(wallet.map(function(w) { return w.balance }), regShortfall.needed, fromIndex)
+        var paying = Logic.payingIndex(wallet, walletAddress)
+        var best = Logic.affordableIndex(balances, regShortfall.needed, paying >= 0 ? paying : fromIndex)
         if (best !== fromIndex)
             fromIndex = best
     }
@@ -184,9 +192,9 @@ Item {
     property bool configKnown: false   // the names module has answered once
     // The names module this app needs: the same release (metadata.json asks for it
     // at install, but an older module can still be the one Basecamp loaded).
-    readonly property string neededModule: "0.21.12"
+    readonly property string neededModule: "0.21.13"
     // This app's own version, as in basecamp/metadata.json (a module test keeps them equal).
-    readonly property string appVersion: "0.21.12"
+    readonly property string appVersion: "0.21.13"
     property string buildCommit: ""   // the module's build commit (get_config build_commit), "" for a dev build
     property var moduleFeatures: []    // get_config features: what this build of the names module can do
     property real machineMemory: 0     // get_config memory_bytes: this computer's memory (0: unknown)
@@ -12961,7 +12969,7 @@ Item {
                             root.senderIndex = accountRow.index
                         else {
                             root.fromIndex = accountRow.index
-                            root.payerPickedFor = root.missing    // the person's pick stays (0.21.9)
+                            root.payerManualFor = root.missing    // the person's pick stays (0.21.9, 0.21.13)
                         }
                     }
                 }
@@ -13017,9 +13025,10 @@ Item {
                 font.weight: Font.Medium
                 font.pixelSize: fact.code ? 17 : 18
                 wrapMode: Text.WrapAtWordBoundaryOrAnywhere
-                // Codes and IDs stop at 3 lines; a sentence (a fee and why) is read whole (0.21.7:
-                // the call sheet's fee line was cut at 390).
-                maximumLineCount: fact.code ? 3 : 8
+                // Codes and IDs stop at 3 lines (5 on a narrow page, so a whole account ID is read:
+                // 0.21.13, a name's account was cut on the send sheet at 390); a sentence (a fee and
+                // why) is read whole (0.21.7: the call sheet's fee line was cut at 390).
+                maximumLineCount: fact.code ? (root.narrowContent ? 5 : 3) : 8
                 elide: Text.ElideRight
             }
             Link {
@@ -16818,7 +16827,7 @@ Item {
                                 }
                                 Link { visible: myName.modelData["private"] !== false && root.namesNet !== "0.4"; text: "Make public…"; font.pixelSize: root.px(15); onPressed: { root.go("settings"); root.loadAccounts() } }
                                 Link { visible: root.namesNet === "0.4" && !root.addressRepair && !myName.modelData.account; text: root.publishAsk === myName.modelData.name ? "Publishing…" : "Let people pay it"; font.pixelSize: root.px(15); onPressed: { if (root.publishAsk === myName.modelData.name) return; root.publishAsk = myName.modelData.name; root.publishAccount(myName.modelData.name, myName.modelData.owner || "") } }
-                                Link { visible: !myName.modelData.lapsed && myName.modelData.name !== root.mainName && myName.modelData.name !== root.anonName; text: root.mainNameSetting === myName.modelData.name ? "Working…" : "Make main"; font.pixelSize: root.px(15); onPressed: root.setMain(myName.modelData.name) }
+                                Link { visible: !myName.modelData.lapsed && myName.modelData.name !== root.mainName && myName.modelData.name !== root.anonName; text: root.mainNameSetting === myName.modelData.name ? "Working…" : Logic.makeMainLabel(root.feeQuote); font.pixelSize: root.px(15); onPressed: root.setMain(myName.modelData.name) }
                                 Link { text: "Open"; font.pixelSize: root.px(15); onPressed: { root.go("search"); root.show(myName.modelData.name) } }
                                 Link { text: root.copiedWhat === "Your name" ? "Copied" : "Copy"; font.pixelSize: root.px(15); onPressed: root.copy(myName.modelData.name, "Your name") }
                                 Link { text: "Transfer…"; font.pixelSize: root.px(15); onPressed: root.openTransfer(myName.modelData.name) }
@@ -20670,7 +20679,7 @@ Item {
                             label: sending ? "Sending step 1 of 2…" : followed ? "Step 1 of 2 sent…" : "Register " + root.missing + " publicly (" + Logic.termLabel(root.registerTerm) + ")"
                             strong: true
                             changes: true
-                            enabledNow: !followed && !sending && !root.allMine.some(function(n) { return n.name === root.missing }) && !root.quoteLoading && root.deposit !== null && root.deposit.tier !== "locked" && root.deposit.mode !== "unconfigured" && root.regShortfall.enough && !(root.registerQuote !== null && root.registerQuote.in_grace === true)
+                            enabledNow: !followed && !sending && !root.allMine.some(function(n) { return n.name === root.missing }) && !root.pendingNames.some(function(n) { return n.name === root.missing }) && !root.quoteLoading && root.deposit !== null && root.deposit.tier !== "locked" && root.deposit.mode !== "unconfigured" && root.regShortfall.enough && !(root.registerQuote !== null && root.registerQuote.in_grace === true)
                             onPressed: { root.noticeAt = "register"; root.registerName() }
                         }
                         StatusLine { visible: root.notice !== "" && root.noticeAt === "register"; kind: root.noticeKind; text: root.notice }

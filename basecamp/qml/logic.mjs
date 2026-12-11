@@ -6409,7 +6409,7 @@ export function commitFailure(message, busy, noAnswer) {
     // "async callMethod timed out" was taken as a failure and the registration vanished).
     // The same for a sequencer that didn't answer in time ("Could not reach the sequencer: it
     // didn't answer within 60 s", 0.21.8): the send may have reached it before the answer was lost.
-    if (m === noAnswer || /timed out|no answer|didn't answer|did not answer/i.test(m))
+    if (m === noAnswer || /timed out|no answer|didn't answer|did not answer|took more than \d+ s and was stopped/i.test(m))
         return "follow"
     return "fail"
 }
@@ -6669,4 +6669,13 @@ export function payingIndex(wallet, address) {
         if (list[i] && String(list[i].account || "").replace(/^Public\//, "") === want)
             return i
     return -1
+}
+
+/// The Make main link, with the network fee it may cost said before the press (0.21.13: making a
+/// name main also records where to pay it, one network fee, and nothing said so beforehand).
+export function makeMainLabel(feeQuote) {
+    var base = feeQuote ? Number(feeQuote.base_fee_exec) : NaN
+    if (base > 0 && isFinite(base))
+        return "Make main (may cost a fee of about " + grouped(String(Math.ceil(CALL_CYCLES.change * base / 1000) * 1000)) + ")"
+    return "Make main (may cost a network fee)"
 }

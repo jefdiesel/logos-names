@@ -2299,7 +2299,18 @@ const WALLET_SDK_VERSION: &str = "1.1";
 /// `get_config` reports it so the Names app can refuse a module from another
 /// release (the app's own metadata asks for at least this at install, but an
 /// older module can still be the one loaded).
-const MODULE_VERSION: &str = "0.21.12";
+const MODULE_VERSION: &str = "0.21.13";
+
+/// Whether a commit's failed send may still have reached the chain (no answer in time, submitted
+/// but not seen final): its kept commitment then stays for the next ask to look for. A refusal,
+/// a revert, or a stop before anything was submitted means nothing of it stands.
+fn commit_may_have_landed(why: &str) -> bool {
+    let why = why.to_ascii_lowercase();
+    !why.contains("but reverted")
+        && ["submitted", "did not finalize", "not finalize", "timed out", "didn't answer", "no answer", "took more than", "not seen"]
+            .iter()
+            .any(|sign| why.contains(sign))
+}
 
 /// How far this computer's clock may run ahead of the chain's before a registration's commitment
 /// is dropped as expired by it (`Commitment::expired_by_local_clock`).
@@ -5906,36 +5917,6 @@ impl Names {
         let secret: [u8; 32] = registry::fresh_bytes()?;
         let (change, made) = registry.commit(&name, &derived, &owner, &secret, term)?;
         let reveal_fee_max = self.cli_setup().ok().map_or(0, |setup| self.reveal_max_fee(&setup));
-        let sent = match self.send_with_reserve(&registry, &held, &name, &change, Some(reveal_fee_max)) {
-            Ok(sent) => sent,
-            Err(why) => {
-                // Included but reverted: its fee was charged, so the History says so (0.21.12:
-                // round 8's reverted commit took a fee with no row while the line said "look in
-                // Activity for any fee").
-                if why.contains("but reverted") {
-                    let hash = why.split_whitespace().find(|word| word.len() == 64 && word.bytes().all(|b| b.is_ascii_hexdigit()));
-                    self.log_activity(json!({
-                        "kind": "name_commit",
-                        "chain": "lez",
-                        "from": format!("Public/{}", registry::account_text(&owner)),
-                        "name": name,
-                        "hash": hash,
-                        "state": "failed",
-                        "problem": why,
-                    }));
-                }
-                return Err(why);
-            }
-        };
-        self.log_activity(json!({
-            "kind": "name_commit",
-            "chain": "lez",
-            "from": format!("Public/{}", registry::account_text(&owner)),
-            "name": name,
-            "hash": sent["tx"],
-            "fee": sent["tx_fee"],
-            "state": "done",
-        }));
         let saved = Commitment {
             owner,
             secret,
@@ -5949,8 +5930,48 @@ impl Names {
             revealed: None,
             revealed_at: None,
         };
+        // Kept BEFORE it is sent, as the reveal is (0.21.13: Basecamp stopped during a send, the
+        // commit landed and cost its fee, and its secret was lost with nothing to reveal it). A
+        // kept commitment that never lands is found out by the next ask and replaced.
         commitments.put(&registry.program, &name, &saved);
-        commitments.save();
+        commitments.save_checked()?;
+        let sent = match self.send_with_reserve(&registry, &held, &name, &change, Some(reveal_fee_max)) {
+            Ok(sent) => sent,
+            Err(why) => {
+                // Included but reverted: its fee was charged, so the History says so (0.21.12:
+                // round 8's reverted commit took a fee with no row while the line said "look in
+                // Activity for any fee").
+                if why.contains("but reverted") {
+                    let hash = why.split_whitespace().find(|word| word.len() == 64 && word.bytes().all(|b| b.is_ascii_hexdigit()));
+                    self.log_activity(json!({
+                        "kind": "name_commit",
+                        "chain": "lez",
+                        "from": format!("Public/{}", registry::account_text(&saved.owner)),
+                        "name": name,
+                        "hash": hash,
+                        "state": "failed",
+                        "problem": why,
+                    }));
+                }
+                // Nothing of it stands on the chain (refused, reverted, or never sent): the kept
+                // commitment goes. One that may have gone through (no answer) stays, for the next
+                // ask to look for.
+                if !commit_may_have_landed(&why) {
+                    commitments.remove(&registry.program, &name);
+                    commitments.save();
+                }
+                return Err(why);
+            }
+        };
+        self.log_activity(json!({
+            "kind": "name_commit",
+            "chain": "lez",
+            "from": format!("Public/{}", registry::account_text(&saved.owner)),
+            "name": name,
+            "hash": sent["tx"],
+            "fee": sent["tx_fee"],
+            "state": "done",
+        }));
         self.remember(&registry.program, &name);
         Ok(merged(sent, &json!({ "stage": "committed", "ready_at": saved.ready_at(), "term": registry::term_label(term) })))
     }
@@ -16267,6 +16288,18 @@ pub extern "Rust" fn logos_module_install() {
 
 #[cfg(test)]
 mod tests {
+    /// 0.21.13: a commit's kept secret stays when its send may have reached the chain, and goes
+    /// when nothing of it stands.
+    #[test]
+    fn a_commit_that_may_have_landed_keeps_its_secret() {
+        assert!(super::commit_may_have_landed("submitted ab12; it did not finalize in 5 blocks"));
+        assert!(super::commit_may_have_landed("The names CLI took more than 20 s and was stopped."));
+        assert!(super::commit_may_have_landed("could not reach the sequencer: it didn't answer within 60 s"));
+        assert!(!super::commit_may_have_landed("ab12 was included in block 9 but reverted: its fee was charged"));
+        assert!(!super::commit_may_have_landed("Not enough to finish: needs 5 more"));
+        assert!(!super::commit_may_have_landed("nonce 65 is already pending"));
+    }
+
     use super::*;
 
     thread_local! {
