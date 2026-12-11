@@ -1675,11 +1675,32 @@ export function bridgeNetStatus(value, clock, name) {
 /// there, and every watched one; the wallet's accounts the network has never seen are folded
 /// into one line (`empty`, how many) unless `showEmpty`.
 /// `keep`: accounts shown even with nothing there yet (where a receive arrives), `Public/` or bare.
-export function bridgeNetShown(rows, showEmpty, keep) {
+/// Whether an account block holds anything: an amount that isn't 0 (LEZ, a bridged token, a
+/// token of the token program), or one not read yet. A block with no amounts at all is taken as
+/// holding something (nothing to judge by).
+export function blockHolds(r) {
+    if (!r)
+        return false
+    var amounts = [].concat(Array.isArray(r.assets) ? r.assets : [], Array.isArray(r.canonical) ? r.canonical : [])
+    if (!Array.isArray(r.assets) && !Array.isArray(r.canonical))
+        return true
+    return amounts.some(function(a) {
+        var t = String(a && a.amount !== undefined && a.amount !== null ? a.amount : "")
+        return t === "" || /[1-9]/.test(t) || !/^[0-9.,\s]*$/.test(t)
+    }) || Number(r.other) > 0
+}
+
+/// The public account blocks shown on the Assets card's balance list, and how many are left out:
+/// shown are those that hold something, the main (Pays) account (`main`, even at 0, so the list is
+/// never blank and Receive works), watched ones and the ones a receive keeps in view (`keep`);
+/// with `showEmpty`, all. Since 0.21.17 an account the network has seen that holds nothing is
+/// left out too, as one never seen was.
+export function bridgeNetShown(rows, showEmpty, keep, main) {
     var list = Array.isArray(rows) ? rows : []
     var bare = function(a) { return String(a || "").replace(/^Public\//, "") }
     var kept = (Array.isArray(keep) ? keep : []).map(bare)
-    var shows = function(r) { return r.found || r.watched || kept.indexOf(bare(r.account)) >= 0 }
+    var mainId = bare(main)
+    var shows = function(r) { return (r.found && blockHolds(r)) || r.watched || kept.indexOf(bare(r.account)) >= 0 || (mainId !== "" && bare(r.account) === mainId) }
     var empty = list.filter(function(r) { return !shows(r) })
     return { shown: showEmpty ? list : list.filter(shows), empty: empty.length }
 }
@@ -2051,6 +2072,15 @@ export function privateNetRows(accounts, holdings) {
                     canonical: canonicalAssets(tokens) })
     })
     return rows
+}
+
+/// The wallet's private account blocks on the Assets card's balance list (0.21.17, Jef: "we
+/// should hide empy wallets. there is zero point to show 10 rows of 0"): only those holding
+/// something (LEZ, a token, or not read yet), with no line for the rest. {shown, empty}.
+export function privateNetShown(rows) {
+    var list = Array.isArray(rows) ? rows : []
+    var shown = list.filter(blockHolds)
+    return { shown: shown, empty: list.length - shown.length }
 }
 
 /// A token amount in base units shown with its decimals: ("100000000", 6) → "100".
@@ -5619,6 +5649,9 @@ export function chunkPointSteps(request) {
     })
 }
 
+/// How the module's line for an upload starts while it is paused for a Send (0.21.16).
+export const CHUNK_PAUSED_FOR_SEND = "Paused for your Send"
+
 /// Plain progress line for a running or finished `store_file` / `point_name` request outcome.
 /// Counts pieces in flight and in blocks with live elapsed time and remaining estimate.
 export function chunkProgressLine(outcome, nowMs) {
@@ -5626,6 +5659,10 @@ export function chunkProgressLine(outcome, nowMs) {
         return ""
     var progress = clean(outcome.progress || "")
     if (outcome.kind === "store_file") {
+        // Paused between batches so a Send from the same account goes first (0.21.16): the
+        // module's line says so, with the counts.
+        if (outcome.state !== "done" && progress.indexOf(CHUNK_PAUSED_FOR_SEND) === 0)
+            return progress
         var total = Math.max(0, Math.floor(Number(outcome.total || outcome.pieces || 0)))
         var sent = Math.max(0, Math.floor(Number(outcome.sent || 0)))
         var inBlock = Math.max(0, Math.floor(Number(outcome.in_block !== undefined ? outcome.in_block : (outcome.piece || 0))))

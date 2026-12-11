@@ -44,10 +44,10 @@ const check = (label, got, want) => {
 
 // Constants
 check("constants", [MAX_FILE_BYTES, PIECE_SIZE, FEE_PER_PIECE, NEEDED_MODULE, LEZ_CHUNK_CODEC], [
-  8 * 1024 * 1024,
+  128 * 1024 * 1024,
   65536,
   2800000,
-  "0.20.4",
+  "0.21.17",
   0x300c01,
 ]);
 
@@ -252,7 +252,7 @@ check("metadata.json shape", [
   meta.view,
   meta.dependencies[0].name,
   meta.dependencies[0].version,
-], ["chunktech", "ChunkTech", "0.3.1", "ui_qml", "qml/Main.qml", "names", ">=0.20.4"]);
+], ["chunktech", "ChunkTech", "0.3.2", "ui_qml", "qml/Main.qml", "names", ">=0.21.17"]);
 
 const reserved = /\.(public|private|protected|package|interface|implements|static|let|yield|enum|class|const|export|import|extends|super)\b/;
 const stripStrings = (src) => src.replace(/\/\/[^\n]*/g, "").replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, '""');

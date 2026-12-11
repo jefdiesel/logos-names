@@ -46,6 +46,9 @@ const TAIL_BYTES: u64 = 4096;
 const TAIL_LINES: usize = 20;
 /// How much of a job's output is read for its fee lines.
 const FEE_LOG_BYTES: u64 = 256 * 1024;
+/// How much of an upload's log is read for its start line (`Jobs::takes_turns`): a store_folder
+/// log has a few lines of its own before the names tool's.
+const TURNS_HEAD_BYTES: u64 = 16 * 1024;
 /// How long reading the wallet's accounts may take (it catches up with the chain first).
 const ACCOUNTS_PATIENCE: Duration = Duration::from_secs(150);
 /// How long a length proof may take: the first downloads the locked-name list (about 61 MB).
@@ -3209,17 +3212,6 @@ fn alive(pid: u64) -> bool {
 /// log: `done` when the CLI or the wallet printed that its change is in a block, else
 /// `unknown` (it may have landed after the log stopped). With the reason.
 pub fn ended_unwatched(log: &str) -> (&'static str, &'static str) {
-    // A ChunkTech upload says it ended with a JSON `done` line (0.21.16: one that finished while
-    // Names was closed stayed "unknown", so its request ran on forever and a registration
-    // queued behind it never started).
-    let chunk = |event: &str| log.lines().map(str::trim).any(|line| line.starts_with('{') && serde_json::from_str::<Value>(line).is_ok_and(|v| v["event"] == event));
-    if chunk("start") {
-        return if chunk("done") {
-            ("done", "the names module restarted while this ran; its log says it went through")
-        } else {
-            ("failed", UPLOAD_STOPPED)
-        };
-    }
     let landed = log.lines().map(str::trim).any(|line| {
         line.starts_with("applied in block ") || line.starts_with("Transaction is included in block ") || line.starts_with("ready: ")
     });
@@ -3234,6 +3226,20 @@ pub fn ended_unwatched(log: &str) -> (&'static str, &'static str) {
 /// `<id>.log` (the CLI's output) and, while it runs, the files it reads.
 pub struct Jobs {
     pub dir: PathBuf,
+}
+
+/// How an upload job (`CHUNK_JOB`, its `kind`) that ended while no one watched it went, from
+/// the end of its log (0.21.16: one that finished while Names was closed stayed "unknown", so
+/// its request ran on forever and a registration queued behind it never started). A file's
+/// names tool keeps going when Basecamp quits and says it ended with a JSON `done` line, last;
+/// a folder's upload runs on a thread of the module, so it stopped with it.
+pub fn upload_ended_unwatched(kind: &str, log_end: &str) -> (&'static str, &'static str) {
+    let done = log_end.lines().rev().map(str::trim).filter(|line| line.starts_with('{')).take(3).any(|line| serde_json::from_str::<Value>(line).is_ok_and(|v| v["event"] == "done"));
+    if kind == "store_file" && done {
+        ("done", "the names module restarted while this ran; its log says it went through")
+    } else {
+        ("failed", UPLOAD_STOPPED)
+    }
 }
 
 /// Why an upload that stopped without finishing failed: its pieces in blocks are kept, and
@@ -3257,7 +3263,7 @@ pub fn stalled_words(limit: Duration) -> String {
 
 /// A running job's note while the names tool waits for an upload from the same account to
 /// pause between its batches (0.21.16).
-pub const WAITING_FOR_UPLOAD: &str = "Waiting for the upload to pause (a few seconds)…";
+pub const WAITING_FOR_UPLOAD: &str = "Waiting for the upload to pause (up to a minute)…";
 
 /// Whether a running job's log says it waits for an upload's next gap: the names tool's
 /// "waiting for the upload from …" with no "the account is free" after it.
@@ -3341,7 +3347,9 @@ impl Jobs {
     /// it started, 0.21.16): then a send from the same account may start beside it, and the
     /// names tool runs that send at the upload's next gap between batches.
     pub fn takes_turns(&self, id: &str) -> bool {
-        self.whole_log(id).lines().any(|line| {
+        // The start line is the log's first: read from its head, as a long upload's tail no
+        // longer holds it (`whole_log` keeps the last FEE_LOG_BYTES).
+        self.log_head(id, TURNS_HEAD_BYTES).lines().any(|line| {
             let line = line.trim();
             line.starts_with('{') && serde_json::from_str::<Value>(line).is_ok_and(|event| event["event"] == "start" && event["turns"] == true)
         })
@@ -3463,12 +3471,14 @@ impl Jobs {
         true
     }
 
-    /// Where an upload of the file at `path` (`size` bytes) paid by `account` keeps its
-    /// progress: the same for every try, so storing the same file again after one stopped
-    /// carries on from the pieces already in blocks (0.21.16). Removed once it is stored.
-    pub fn upload_state(&self, path: &str, size: u64, account: &str) -> PathBuf {
+    /// Where an upload of the file at `path` (`size` bytes, changed at `modified`, seconds) paid
+    /// by `account` keeps its progress: the same for every try, so storing the same file again
+    /// after one stopped carries on from the pieces already in blocks (0.21.16). A file changed
+    /// since gets a fresh one (the names tool refuses progress kept for other bytes). Removed
+    /// once it is stored.
+    pub fn upload_state(&self, path: &str, size: u64, modified: u64, account: &str) -> PathBuf {
         use sha2::{Digest, Sha256};
-        let digest = Sha256::digest(format!("{path}\n{size}\n{}", bare_payer(account)).as_bytes());
+        let digest = Sha256::digest(format!("{path}\n{size}\n{modified}\n{}", bare_payer(account)).as_bytes());
         let key: String = digest.iter().take(10).map(|byte| format!("{byte:02x}")).collect();
         self.dir.join(format!("upload-{key}.state"))
     }
@@ -3753,6 +3763,14 @@ impl Jobs {
         lines[lines.len().saturating_sub(TAIL_LINES)..].join("\n")
     }
 
+    /// The first `bytes` of a job's output.
+    fn log_head(&self, id: &str, bytes: u64) -> String {
+        let Ok(file) = std::fs::File::open(self.path(id, "log")) else { return String::new() };
+        let mut head = Vec::new();
+        let _ = file.take(bytes).read_to_end(&mut head);
+        String::from_utf8_lossy(&head).into_owned()
+    }
+
     /// The job's output, its last [`FEE_LOG_BYTES`] if it is longer.
     pub fn whole_log(&self, id: &str) -> String {
         let Ok(mut file) = std::fs::File::open(self.path(id, "log")) else { return String::new() };
@@ -3780,7 +3798,12 @@ impl Jobs {
                     // Started before the module last restarted: nothing waits on it, so how
                     // it ended is read from what it printed, or is unknown, never "failed".
                     None => {
-                        let (state, why) = ended_unwatched(&self.whole_log(id));
+                        let log = self.whole_log(id);
+                        let (state, why) = if record["name"] == CHUNK_JOB {
+                            upload_ended_unwatched(record["kind"].as_str().unwrap_or_default(), &log)
+                        } else {
+                            ended_unwatched(&log)
+                        };
                         record["state"] = Value::from(state);
                         record["error"] = Value::from(why);
                     }
@@ -3925,8 +3948,10 @@ mod tests {
     #[test]
     fn an_upload_that_ended_unwatched_is_read_from_its_json_lines() {
         let start = "{\"event\":\"start\",\"turns\":true,\"total\":2}\n{\"event\":\"piece\",\"piece\":1}\n";
-        assert_eq!(ended_unwatched(&format!("{start}{{\"event\":\"done\",\"cid\":\"z\"}}\n")).0, "done");
-        assert_eq!(ended_unwatched(start), ("failed", UPLOAD_STOPPED));
+        assert_eq!(upload_ended_unwatched("store_file", &format!("{start}{{\"event\":\"done\",\"cid\":\"z\"}}\n")).0, "done");
+        assert_eq!(upload_ended_unwatched("store_file", start), ("failed", UPLOAD_STOPPED));
+        // A folder's upload ran on the module's own thread: it stopped with it, whatever it said.
+        assert_eq!(upload_ended_unwatched("store_folder", &format!("{start}{{\"event\":\"done\",\"cid\":\"z\"}}\n")).0, "failed");
         assert_eq!(ended_unwatched("submitted ab\n").0, "unknown", "anything else as before");
     }
 
@@ -3952,6 +3977,18 @@ mod tests {
             assert_eq!(state["state"], want, "{state}");
         }
         assert!(jobs.running().is_empty(), "nothing holds the account any more");
+        // A long upload: its log outgrows the tail kept for reading (FEE_LOG_BYTES), and its start
+        // line is still found at its head; its end is read from its tail.
+        let start = "{\"event\":\"start\",\"turns\":true,\"total\":900}\n";
+        let piece = "{\"event\":\"piece\",\"piece\":1,\"tx\":\"aa50da8ea12e745e78e08048b3d5402623dff288621b6f7c8b3ee100d6a2745d\"}\n";
+        let long = format!("{start}{}", piece.repeat(usize::try_from(FEE_LOG_BYTES).unwrap() / piece.len() + 10));
+        jobs.write("-chunk-3", &json!({ "id": "-chunk-3", "name": CHUNK_JOB, "kind": "store_file", "account": "Public/x", "started": 1, "pid": std::process::id(), "state": "running", "exit": null, "finished": null }));
+        std::fs::write(jobs.path("-chunk-3", "log"), &long).unwrap();
+        assert!(!jobs.whole_log("-chunk-3").contains("\"start\""), "the tail lost the start line");
+        assert!(jobs.takes_turns("-chunk-3"), "read from the head");
+        jobs.write("-chunk-4", &json!({ "id": "-chunk-4", "name": CHUNK_JOB, "kind": "store_file", "account": "Public/x", "started": 1, "pid": pid, "state": "running", "exit": null, "finished": null }));
+        std::fs::write(jobs.path("-chunk-4", "log"), format!("{long}{{\"event\":\"done\",\"cid\":\"z1\"}}\n")).unwrap();
+        assert_eq!(jobs.state("-chunk-4").unwrap()["state"], "done");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -3960,9 +3997,10 @@ mod tests {
     #[test]
     fn an_upload_keeps_its_progress_in_one_place_across_tries() {
         let jobs = Jobs { dir: PathBuf::from("/tmp/jobs") };
-        let a = jobs.upload_state("/f/pic.png", 10, "Public/CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk");
-        assert_eq!(a, jobs.upload_state("/f/pic.png", 10, "CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk"));
-        assert_ne!(a, jobs.upload_state("/f/pic.png", 11, "CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk"));
+        let a = jobs.upload_state("/f/pic.png", 10, 7, "Public/CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk");
+        assert_eq!(a, jobs.upload_state("/f/pic.png", 10, 7, "CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk"));
+        assert_ne!(a, jobs.upload_state("/f/pic.png", 11, 7, "CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk"));
+        assert_ne!(a, jobs.upload_state("/f/pic.png", 10, 8, "CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk"), "changed since: a fresh one");
         assert!(a.file_name().unwrap().to_str().unwrap().ends_with(".state"), "never read as a job");
     }
 

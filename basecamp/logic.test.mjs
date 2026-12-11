@@ -2628,8 +2628,8 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
 
   // Version 0.21.2 in Main.qml and metadata.json.
   check("Main.qml version: app 0.21.7, module 0.21.7", [
-    qml.includes('readonly property string neededModule: "0.21.16"'),
-    qml.includes('readonly property string appVersion: "0.21.16"'),
+    qml.includes('readonly property string neededModule: "0.21.17"'),
+    qml.includes('readonly property string appVersion: "0.21.17"'),
   ], [true, true]);
 }
 
@@ -2671,7 +2671,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   const logicSrc = readFileSync(new URL("./qml/logic.mjs", import.meta.url), "utf8");
   const meta = JSON.parse(readFileSync(new URL("./metadata.json", import.meta.url), "utf8"));
-  check("metadata.json version 0.21.16 (module 0.21.16)", [meta.version, meta.dependencies[0].version], ["0.21.16", ">=0.21.16"]);
+  check("metadata.json version 0.21.17 (module 0.21.17)", [meta.version, meta.dependencies[0].version], ["0.21.17", ">=0.21.17"]);
   check("Main.qml stops calling it payment address (lezpay:...)", [
     qml.includes("payment address (lezpay:"),
     qml.includes("Your payment address"),
@@ -2788,8 +2788,8 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes("Logic.chunkProgressLine("),
     qml.includes("Logic.chunkSheetPiecesNote("),
     qml.includes("chunkProgressTimer"),
-    qml.includes('readonly property string neededModule: "0.21.16"'),
-    qml.includes('readonly property string appVersion: "0.21.16"'),
+    qml.includes('readonly property string neededModule: "0.21.17"'),
+    qml.includes('readonly property string appVersion: "0.21.17"'),
     !qml.includes("!value.cli && cliPath === \"\" && !toolAutoTried"),
   ], [true, true, true, true, true, true, true, true, true, true, true]);
 }
@@ -2889,7 +2889,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     modMeta.version,
     Array.isArray(modMeta.dependencies) && modMeta.dependencies.length === 0,
     (appMeta.dependencies || []).some(d => d.name === "delivery_module"),
-  ], ["0.21.16", true, true]);
+  ], ["0.21.17", true, true]);
 
   check("Main.qml removes chat_module completely", [
     qml.includes("chat_module"),
@@ -3618,12 +3618,12 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   // 0.21.3 to 0.21.5 were app-only releases; 0.21.6 (first Names Wallet test round) changes the
   // module too (Activity hashes and arrivals, profile saves logged, Messages presence).
   // 0.21.8 and 0.21.9 were app-only; 0.21.10 changes the module too (rollback not an arrival).
-  check("0.21.16: app, module and Rust lib 0.21.16", [
+  check("0.21.17: app, module and Rust lib 0.21.17", [
     appMeta.version,
     appMeta.dependencies[0].version,
     modMeta.version,
-    libRs.includes('const MODULE_VERSION: &str = "0.21.16";'),
-  ], ["0.21.16", ">=0.21.16", "0.21.16", true]);
+    libRs.includes('const MODULE_VERSION: &str = "0.21.17";'),
+  ], ["0.21.17", ">=0.21.17", "0.21.17", true]);
 }
 
 // Names 0.21 (call_reaches_tokens): a public call that reaches token accounts shows what its trial
@@ -3705,7 +3705,8 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   check("private accounts: none listed, none shown", [L.privateNetRows(null, null), L.privateNetRows([{ account: main, kind: "public" }], holdings)], [[], []]);
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   check("R6-3: the 0.4 Assets card draws the canonical rows and the private accounts, no faucet for a private one", [
-    qml.includes("model: root.walletTab === \"assets\" ? root.bridgeNetView.shown.concat(root.privateNetBlocks) : []"),
+    // 0.21.17: the private accounts drawn are the folded view of them (privateNetShown).
+    qml.includes("model: root.walletTab === \"assets\" ? root.bridgeNetView.shown.concat(root.privateNetView.shown) : []"),
     qml.includes("model: netAccount.modelData.canonical || []"),
     qml.includes("!netAccount.modelData.viewOnly && !netAccount.modelData.isPrivate"),
     qml.includes("Logic.privateNetRows(cliAccounts, tokenHoldings)"),
@@ -4196,16 +4197,47 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
 {
   const L = await import("./qml/logic.mjs");
   check("jobWaitNote: the module's note while a send waits for an upload's gap", [
-    L.jobWaitNote({ state: "running", note: "Waiting for the upload to pause (a few seconds)…" }),
+    L.jobWaitNote({ state: "running", note: "Waiting for the upload to pause (up to a minute)…" }),
     L.jobWaitNote({ state: "running" }),
-    L.jobWaitNote({ state: "done", note: "Waiting for the upload to pause (a few seconds)…" }),
+    L.jobWaitNote({ state: "done", note: "Waiting for the upload to pause (up to a minute)…" }),
     L.jobWaitNote(null),
-  ], ["Waiting for the upload to pause (a few seconds)…", "", "", ""]);
+  ], ["Waiting for the upload to pause (up to a minute)…", "", "", ""]);
+  const paused = { kind: "store_file", state: "running", total: 7, sent: 7, in_block: 7, started: 1000, progress: "Paused for your Send · 7 of 7 sent · 7 in a block · 1:10 so far" };
+  check("chunkProgressLine: an upload paused for a Send says so; once resumed, the counts", [
+    L.chunkProgressLine(paused, 71000),
+    L.chunkProgressLine(Object.assign({}, paused, { progress: "7 of 7 sent · 7 in a block · 1:10 so far" }), 71000).indexOf("Paused"),
+  ], ["Paused for your Send · 7 of 7 sent · 7 in a block · 1:10 so far", -1]);
+  check("point_name lines while it commits and while it waits to reveal are the module's", [
+    L.chunkProgressLine({ kind: "point_name", state: "running", phase: "commit", name: "mycat", progress: "Step 1 of 2: Committing to mycat.lez (the wallet is free again once it lands)…" }),
+    L.chunkProgressLine({ kind: "point_name", state: "running", phase: "reveal_wait", name: "mycat", progress: "Committed to mycat.lez; registering it in about 5 minutes. You can use the wallet meanwhile." }),
+  ], ["Step 1 of 2: Committing to mycat.lez (the wallet is free again once it lands)…", "Committed to mycat.lez; registering it in about 5 minutes. You can use the wallet meanwhile."]);
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   check("Main.qml shows the note on the Send's line", [
     qml.includes("Logic.jobWaitNote(value)"),
     qml.includes('return boardJob.label + ": " + boardJob.note'),
   ], [true, true]);
+}
+
+// 0.21.17 (Jef: "we didnt fix this multiple wallet crap view"): empty accounts fold into one line.
+{
+  const L = await import("./qml/logic.mjs");
+  const priv = (n, lez, tokens) => ({ account: "Private/P" + n, isPrivate: true, assets: [{ symbol: "LEZ", amount: lez }], canonical: tokens || [] });
+  const rows = [priv(1, "0"), priv(2, "5,000"), priv(3, "0"), priv(4, "Not read yet"), priv(5, "0", [{ amount: "12" }]), priv(6, "0"), priv(7, "0"), priv(8, "0"), priv(9, "0"), priv(10, "0")];
+  const v = L.privateNetShown(rows);
+  check("privateNetShown: holding, unread and token-holding shown; the 7 empty left out", [v.shown.map((r) => r.account), v.empty],
+    [["Private/P2", "Private/P4", "Private/P5"], 7]);
+  check("privateNetShown none", L.privateNetShown([]), { shown: [], empty: 0 });
+  const pub = (id, lez, found) => ({ account: "Public/" + id, found: found !== false, assets: found === false ? [] : [{ symbol: "LEZ", amount: lez }], canonical: [] });
+  const pubs = [pub("MAIN", "0"), pub("RICH", "4,090,000,000"), pub("EMPTY", "0"), pub("NEW", "", false)];
+  const pv = L.bridgeNetShown(pubs, false, [], "MAIN");
+  check("bridgeNetShown: an empty public account is left out unless it is the main one", [pv.shown.map((r) => r.account), pv.empty], [["Public/MAIN", "Public/RICH"], 2]);
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  check("Main.qml: the balance list shows only accounts holding something (and the main one), no line for the rest", [
+    qml.includes("root.bridgeNetView.shown.concat(root.privateNetView.shown)"),
+    qml.includes("Logic.bridgeNetShown(bridgeNetBlocks, bridgeNetShowEmpty, receiveKeepAccounts, myPublic)"),
+    qml.includes("empty private accounts"),
+    qml.includes('visible: root.walletTab === "accounts" && (root.bridgeNetView.empty > 0 || root.bridgeNetShowEmpty)'),
+  ], [true, true, false, true]);
 }
 
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");

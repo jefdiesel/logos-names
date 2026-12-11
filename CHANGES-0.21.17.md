@@ -1,0 +1,26 @@
+# Names 0.21.17 (app, module and names tool): files up to 128 MiB, empty accounts left out of the balance list, two fixes to 0.21.16's upload turns
+
+This build replaces 0.21.16, which is installed on both Basecamps. Everything in CHANGES-0.21.16.md still holds.
+
+## New
+- **ChunkTech stores files up to 128 MiB (module, ChunkTech app 0.3.2).** The gateway and LNS Browser 0.5.10 read lez-chunk files up to 128 MiB, but the module refused anything over 8 MiB. The limit is now 128 MiB a file, and 128 MiB a folder in all (it was 32 MiB). At 64 KiB a piece, a 128 MiB file is 2,048 pieces, within the format's 4,096. The names tool holds the file, its pieces and its zstd form in memory while it stores it, about 400 MB at the limit. Zstd at level 19 takes about a minute on a big compressible file. The approval sheet's plan gives up after 20 s and shows a rough fee instead. ChunkTech's texts now say the limit from its constants, and it asks for Names 0.21.17.
+- **The balance list leaves out accounts that hold nothing (app).** Jef: "we should hide empy wallets. there is zero point to show 10 rows of 0." On the LEZ 0.4 Assets card, an account with no LEZ and no tokens is no longer listed, whether private or public, and no line counts them. The main (Pays) account always stays, even at 0, so the list is never blank and Receive works. An account not read yet stays. Send's From, Sign with and Settings > Accounts still list every account.
+
+## Fixed (from 0.21.16)
+- **A paused upload went silent while the Send held the account (names tool).** It said "paused" only while the Send was asking for the turn. Once the Send had the turn and waited for its block (2 minutes in the live check), the upload said nothing. Two problems followed:
+  - The 5-minute stall guard could stop an upload behind a slow Send.
+  - A Send that took a free turn before the upload's first batch never paused it, so the Send's amount was counted in the upload's fee.
+  
+  Another run holding the account now counts as paused, said every minute.
+- **A long upload lost its "takes turns" line (module).** The check read the log's last 256 KB, and an upload's start line is its first line. A big upload's log pushes the start line out of that tail, which turned the same-account Send back into a refusal mid-upload. Finding how an upload that ended while Basecamp was closed went had the same problem. The start line is now read from the log's head. An upload ended unwatched is judged by its job's name, from the end of its log; a folder's upload, which runs inside the module, is taken as stopped.
+- **"Waiting for the upload to pause (a few seconds)" (names tool, module).** In the live check the Send waited 74 s, because the batch in flight had to land in a block first. It now says "(up to a minute)".
+- **A changed file stored again under the same name could never resume (module).** Upload progress was keyed by path, size and account. A file edited in place, with the same size, then met the names tool's refusal of progress kept for other bytes, every time. The key now includes the file's modification time.
+- **The Names app's upload row didn't say it was paused (app).** It drew its own counts and ignored the module's "Paused for your Send" line. It shows that line now.
+
+## Checked
+- A module test: a module opened again after Basecamp quit during a ChunkTech registration's wait sends the reveal at its first refresh and points the name.
+
+## Known limits
+- After Basecamp quits during a registration's wait, the reveal waits until Names or ChunkTech is open again and reads its requests. The commitment stays usable for 24 hours.
+- On a Mac whose names tool is the downloaded proving tool (names 0.21.0, for private claims), that tool is kept and the bundled 0.21.17 tool isn't installed over it. There, ChunkTech registrations fall back to one job, as before 0.21.16, and a Send from the account an upload pays from is refused until the upload ends. A Send from another account works anyway. A proving tool built from 0.21.17 would lift this.
+- ChunkTech's own upload line doesn't say "Paused for your Send" yet, but the Names app's does.

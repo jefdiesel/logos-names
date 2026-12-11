@@ -5,7 +5,7 @@
 //! wallet uses its own main public account and names it on the approval sheet):
 //!
 //! - `store_file` (`propose_store_file(path, mime)`): the wallet reads the file itself
-//!   (regular non-empty file, at most 8 MiB) and asks the names CLI for its plan
+//!   (regular non-empty file, at most 128 MiB) and asks the names CLI for its plan
 //!   (`names chunk put --dry-run --json`: zstd when that saves at least 5%, the stored size, the
 //!   piece count and the fee: `about` what it will be charged and `at most` what it can be),
 //!   shows the estimated duration (`"N pieces, about M min"`), the fee (`"about X LEZ, at most Y
@@ -14,8 +14,8 @@
 //!   way and writes to the network's lez-chunk program), reporting in-flight/in-block progress
 //!   with elapsed time and returning a `lez-chunk` CID (`z…`).
 //! - `store_folder` (`propose_store_folder(path)`): the wallet walks a local folder itself
-//!   (regular files only, skipping dotfiles and symlinks; capped at 64 files, 8 MiB per file,
-//!   32 MiB total, depth 32), asks the CLI for the whole folder's plan in one call (`names chunk
+//!   (regular files only, skipping dotfiles and symlinks; capped at 64 files, 128 MiB per file,
+//!   128 MiB total, depth 32), asks the CLI for the whole folder's plan in one call (`names chunk
 //!   plan --json`: each file compressed when that helps, the links lists sized from the names,
 //!   the fee about and at most; a rough guess without it), shows one approval sheet with file
 //!   count, total pieces, estimated time, compression and the fee, and on approve runs one job that stores every file in order via
@@ -52,14 +52,22 @@ pub const STORE_FOLDER: &str = "store_folder";
 /// Request kind: point an LNS name (registering it first if free) at a `lez-chunk` CID.
 pub const POINT_NAME: &str = "point_name";
 
-/// Maximum file size accepted by `store_file` and per file in `store_folder` (8 MiB).
-pub const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
+/// Maximum file size accepted by `store_file` and per file in `store_folder` (128 MiB, as the
+/// gateway and LNS Browser 0.5.10 read; 0.21.17, was 8 MiB). 2,048 pieces of 64 KiB, half of
+/// `lez_chunk_core::MAX_PIECES`. The names tool holds the file, its pieces and its zstd form in
+/// memory while it stores it (about 400 MB at this size).
+pub const MAX_FILE_BYTES: u64 = 128 * 1024 * 1024;
 
 /// Maximum regular files accepted by `store_folder`.
 pub const MAX_FOLDER_FILES: usize = 64;
 
-/// Maximum total file bytes accepted by `store_folder` (32 MiB).
-pub const MAX_FOLDER_BYTES: u64 = 32 * 1024 * 1024;
+/// Maximum total file bytes accepted by `store_folder` (128 MiB; 0.21.17, was 32 MiB).
+pub const MAX_FOLDER_BYTES: u64 = 128 * 1024 * 1024;
+
+/// A size limit in words (`128 MiB`).
+pub fn mib(bytes: u64) -> String {
+    format!("{} MiB", bytes / (1024 * 1024))
+}
 
 /// Maximum subfolder nesting depth accepted by `store_folder` (matches `lns-links/1`).
 pub const MAX_FOLDER_DEPTH: usize = 32;
@@ -448,7 +456,7 @@ pub struct FileCheck {
     pub fee_estimate: u128,
 }
 
-/// Reads and validates a local file for `store_file`: absolute regular file, non-empty, ≤ 8 MiB.
+/// Reads and validates a local file for `store_file`: absolute regular file, non-empty, ≤ 128 MiB.
 pub fn inspect_file(raw_path: &str, raw_mime: &str) -> Result<FileCheck, String> {
     let decoded = decode_file_path(raw_path)?;
     let path = Path::new(&decoded);
@@ -464,7 +472,7 @@ pub fn inspect_file(raw_path: &str, raw_mime: &str) -> Result<FileCheck, String>
         return Err("that file is empty; empty files can't be stored on LEZ".to_owned());
     }
     if size > MAX_FILE_BYTES {
-        return Err("that file is larger than the 8 MiB limit".to_owned());
+        return Err(format!("that file is larger than the {} limit", mib(MAX_FILE_BYTES)));
     }
     let filename = path
         .file_name()
@@ -1217,14 +1225,14 @@ fn walk_folder(
                 return Err(format!("'{rel}' is empty; empty files can't be stored on LEZ"));
             }
             if size > MAX_FILE_BYTES {
-                return Err(format!("'{rel}' is larger than the 8 MiB per-file limit"));
+                return Err(format!("'{rel}' is larger than the {} per-file limit", mib(MAX_FILE_BYTES)));
             }
             if files.len() >= MAX_FOLDER_FILES {
                 return Err(format!("that folder has more than the {MAX_FOLDER_FILES}-file limit"));
             }
             let next_total = total_size.saturating_add(size);
             if next_total > MAX_FOLDER_BYTES {
-                return Err("that folder is larger than the 32 MiB total limit".to_owned());
+                return Err(format!("that folder is larger than the {} total limit", mib(MAX_FOLDER_BYTES)));
             }
             *total_size = next_total;
             let pieces = size.div_ceil(PIECE_SIZE);
@@ -1245,8 +1253,8 @@ fn walk_folder(
 }
 
 /// Walks and validates a local folder for `store_folder`: absolute regular directory (not a symlink),
-/// regular non-empty files only, skipping dotfiles and symlinks; capped at 64 files, 8 MiB per file,
-/// 32 MiB total, and depth 32.
+/// regular non-empty files only, skipping dotfiles and symlinks; capped at 64 files, 128 MiB per
+/// file, 128 MiB total, and depth 32.
 pub fn inspect_folder(raw_path: &str) -> Result<FolderCheck, String> {
     let decoded = decode_local_path(raw_path, "choose a folder to store on LEZ")?;
     let trimmed = if decoded.len() > 1 {
@@ -1844,7 +1852,7 @@ fn sha256_file_checked(path: &Path, expected_size: u64) -> Result<String, String
         }
         total = total.saturating_add(n as u64);
         if total > MAX_FILE_BYTES {
-            return Err("the file grew past the 8 MiB limit".to_owned());
+            return Err(format!("the file grew past the {} limit", mib(MAX_FILE_BYTES)));
         }
         hasher.update(&buf[..n]);
     }
@@ -2313,12 +2321,27 @@ mod tests {
             .unwrap_err()
             .contains("full path"));
 
-        // Over 8 MiB refused
-        let huge = temp_file("huge", "huge.bin", &vec![1u8; (MAX_FILE_BYTES as usize) + 1]);
+        // 0.21.17: up to 128 MiB, as the gateway and LNS Browser read. At the edge: exactly
+        // 128 MiB is taken, one byte more refused. Sparse files (set_len): nothing 128 MiB long
+        // is written, and the size check reads only the file's length.
+        let edge = sparse_file("edge", "edge.bin", MAX_FILE_BYTES);
+        let taken = inspect_file(edge.to_str().unwrap(), "").expect("128 MiB is taken");
+        assert_eq!((taken.size, taken.pieces), (MAX_FILE_BYTES, 2_048));
+        let _ = std::fs::remove_dir_all(edge.parent().unwrap());
+        let huge = sparse_file("huge", "huge.bin", MAX_FILE_BYTES + 1);
         assert!(store_file_request("chunktech", huge.to_str().unwrap(), "", VALID_ACCOUNT, 1_000, None)
             .unwrap_err()
-            .contains("8 MiB"));
+            .contains("larger than the 128 MiB limit"));
         let _ = std::fs::remove_dir_all(huge.parent().unwrap());
+        assert_eq!(MAX_FILE_BYTES, 128 * 1024 * 1024);
+        assert!(MAX_FILE_BYTES.div_ceil(PIECE_SIZE) <= 4_096, "a file at the limit fits a manifest (lez_chunk_core::MAX_PIECES)");
+    }
+
+    /// A file `len` bytes long that takes no space: only its length is set.
+    fn sparse_file(tag: &str, name: &str, len: u64) -> std::path::PathBuf {
+        let path = temp_file(tag, name, &[]);
+        std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(len).unwrap();
+        path
     }
 
     #[test]
@@ -2758,21 +2781,21 @@ mod tests {
         assert!(err.contains("64-file limit"), "{err}");
         let _ = std::fs::remove_dir_all(many);
 
-        // 2. Single file > 8 MiB
+        // 2. Single file > 128 MiB (sparse: nothing that long is written)
         let big_one = temp_folder("cap-big-file");
-        std::fs::write(big_one.join("huge.bin"), vec![1u8; (MAX_FILE_BYTES as usize) + 1]).unwrap();
+        let huge = std::fs::File::create(big_one.join("huge.bin")).unwrap();
+        huge.set_len(MAX_FILE_BYTES + 1).unwrap();
         let err = inspect_folder(big_one.to_str().unwrap()).unwrap_err();
-        assert!(err.contains("8 MiB"), "{err}");
+        assert!(err.contains("128 MiB per-file limit"), "{err}");
         let _ = std::fs::remove_dir_all(big_one);
 
-        // 3. Total folder > 32 MiB (5 x 7 MiB = 35 MiB, each under 8 MiB)
+        // 3. Total folder > 128 MiB (3 x 50 MiB = 150 MiB, each under the per-file limit)
         let big_total = temp_folder("cap-big-total");
-        let chunk7 = vec![2u8; 7 * 1024 * 1024];
-        for i in 0..5 {
-            std::fs::write(big_total.join(format!("part{i}.bin")), &chunk7).unwrap();
+        for i in 0..3 {
+            std::fs::File::create(big_total.join(format!("part{i}.bin"))).unwrap().set_len(50 * 1024 * 1024).unwrap();
         }
         let err = inspect_folder(big_total.to_str().unwrap()).unwrap_err();
-        assert!(err.contains("32 MiB"), "{err}");
+        assert!(err.contains("128 MiB total limit"), "{err}");
         let _ = std::fs::remove_dir_all(big_total);
 
         // 4. Symlink skipped; folder with only symlink + dotfile has no regular files; adding one regular file succeeds

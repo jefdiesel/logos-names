@@ -1814,7 +1814,7 @@ pub trait NamesModule: Send + 'static {
     // ── Wallet Provider SDK: ChunkTech (`store_file`, `store_folder` and `point_name`) ──
 
     /// Asks the wallet to store the local file at `path` (absolute path or `file://` URL;
-    /// non-empty, up to 8 MiB) on LEZ via `lez-chunk`. `mime` is optional (guessed from the
+    /// non-empty, up to 128 MiB) on LEZ via `lez-chunk`. `mime` is optional (guessed from the
     /// file extension when empty). The wallet inspects the file itself, computes piece count,
     /// estimated duration and approximate fee, and shows an approval sheet in Names Wallet.
     /// Once approved, `request_status` reports `progress`, `sent`, `in_block`, `piece`,
@@ -1824,8 +1824,8 @@ pub trait NamesModule: Send + 'static {
 
     /// Asks the wallet to publish the local folder at `path` (absolute path or `file://` URL)
     /// as an LNS site on LEZ via `lez-chunk`. The wallet walks the folder itself (regular
-    /// non-empty files only; skips dotfiles and symlinks; capped at 64 files, 8 MiB per file,
-    /// 32 MiB total, nesting depth 32), computes the file count, total pieces (including each
+    /// non-empty files only; skips dotfiles and symlinks; capped at 64 files, 128 MiB per file,
+    /// 128 MiB total, nesting depth 32), computes the file count, total pieces (including each
     /// folder's `# lns-links/1` list), estimated duration and approximate fee, and shows one
     /// approval sheet in Names Wallet. Once approved, one job stores every file in order via
     /// `lez-chunk`, then writes and stores each folder's `# lns-links/1` list
@@ -2299,7 +2299,7 @@ const WALLET_SDK_VERSION: &str = "1.1";
 /// `get_config` reports it so the Names app can refuse a module from another
 /// release (the app's own metadata asks for at least this at install, but an
 /// older module can still be the one loaded).
-const MODULE_VERSION: &str = "0.21.16";
+const MODULE_VERSION: &str = "0.21.17";
 
 /// Whether a commit's failed send may still have reached the chain (no answer in time, submitted
 /// but not seen final): its kept commitment then stays for the next ask to look for. A refusal,
@@ -13871,7 +13871,12 @@ impl Names {
                 let jobs = self.jobs()?;
                 let job_id = jobs.prepare_chunk_concurrent(cli::CHUNK_JOB)?;
                 // Kept across tries (0.21.16): an upload that stopped carries on when stored again.
-                let state_path = jobs.upload_state(&info.path, info.size, &written);
+                let modified = std::fs::metadata(&info.path)
+                    .and_then(|meta| meta.modified())
+                    .ok()
+                    .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or(0, |since| since.as_secs());
+                let state_path = jobs.upload_state(&info.path, info.size, modified, &written);
                 let args = provider_chunk::chunk_put_args(&bare_account, &info.mime, &state_path, &info.path);
                 let started = jobs.start_paid(&setup, &job_id, cli::CHUNK_JOB, "store_file", args, None, &written)?;
                 outcome["state_file"] = json!(state_path.to_string_lossy());
@@ -17103,7 +17108,7 @@ mod tests {
         let tail = "case \"$*\" in\n\
                     *chunk*put*turns*) echo '{\"event\":\"start\",\"turns\":true,\"total\":3}'; sleep 4 ;;\n\
                     *chunk*put*) sleep 8 ;;\n\
-                    *auth-transfer*) echo 'waiting for the upload from Public/x to pause (a few seconds)'; sleep 3; echo 'the account is free; sending now' ;;\n\
+                    *auth-transfer*) echo 'waiting for the upload from Public/x to pause (up to a minute: its batch lands first)'; sleep 3; echo 'the account is free; sending now' ;;\n\
                     esac\nexit 0";
         let (mut names, dir) = with_fake_cli("send-beside-upload", tail);
         // Says it is a LEZ 0.4.1 names tool, as the network asks.
@@ -17261,6 +17266,71 @@ mod tests {
         let reveal = calls.find(&format!("register --owner={PUBLIC} --term=1y --wait -- mycat")).expect(&calls);
         assert!(commit < pay && pay < reveal, "commit, then the Send, then the reveal: {calls}");
         assert!(calls.contains(&format!("set-text -- mycat cid {expected_cid}")), "{calls}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 0.21.16 (quit Basecamp during a ChunkTech registration's wait, open it again): nothing
+    /// runs during the wait, and the commitment is kept by the names tool, so the reopened module
+    /// sends the reveal at its first refresh and points the name.
+    #[test]
+    fn a_reopened_module_finishes_a_registration_that_waited_to_reveal() {
+        let expected_cid = "zz3MgqSM51NLftJAXR78DJxXHjVKvugoDyb1fcqPqWemgNZVEAxNp";
+        let (mut names, dir) = with_fake_cli("reopen-reveal", "exit 0");
+        let setup = names.cli_setup().unwrap();
+        let argv_log = dir.join("argv.log");
+        let script = format!(
+            "#!/bin/sh\n\
+             if [ \"$1\" = \"--version\" ]; then echo \"names 0.21.16 (LEZ v0.4.1)\"; exit 0; fi\n\
+             echo \"$*\" >> \"{}\"\n\
+             case \"$*\" in\n\
+             *--commit-only*) echo \"reveal-ready-at $(( $(date +%s) * 1000 + 1500 ))\" ;;\n\
+             esac\n\
+             exit 0\n",
+            argv_log.display()
+        );
+        std::fs::write(&setup.program, script).unwrap();
+        std::fs::write(setup.wallet.join("names.json"), format!("{{\"public\":\"{PUBLIC}\",\"private\":\"{PRIVATE}\"}}")).unwrap();
+        names.net = Net::Lez04;
+        names.sequencer = registry::stub_chain_at(1_800_000_000_000);
+        as_caller(app("chunktech"));
+        let proposed = parsed(&names.propose_point_name("mycat".into(), expected_cid.to_owned()));
+        let req_id = proposed["value"]["request"].as_str().unwrap().to_owned();
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        parsed(&names.approve_request(req_id.clone(), format!("Public/{PUBLIC}")));
+        as_caller(app("chunktech"));
+        let mut phase = Value::Null;
+        for _ in 0..100 {
+            phase = parsed(&names.request_status(req_id.clone()))["value"]["phase"].clone();
+            if phase == "reveal_wait" {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+        assert_eq!(phase, "reveal_wait");
+        // Basecamp quits: the module is gone. Opened again, a new module over the same files.
+        let (cli_path, wallet, jobs_dir, sequencer) = (names.cli.clone(), names.cli_wallet.clone(), names.jobs_dir.clone(), names.sequencer.clone());
+        drop(names);
+        let mut reopened = fresh();
+        reopened.program = Some([7; 32]);
+        reopened.cli = cli_path;
+        reopened.cli_wallet = wallet;
+        reopened.jobs_dir = jobs_dir;
+        reopened.net = Net::Lez04;
+        reopened.sequencer = sequencer;
+        let mut final_status = Value::Null;
+        for _ in 0..200 {
+            let st = parsed(&reopened.request_status(req_id.clone()))["value"].clone();
+            if st["state"] != "running" {
+                final_status = st;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+        assert_eq!(final_status["state"], "done", "{final_status}");
+        let calls = std::fs::read_to_string(&argv_log).unwrap();
+        assert!(calls.contains(&format!("register --owner={PUBLIC} --term=1y --wait -- mycat")), "{calls}");
+        assert!(calls.contains(&format!("set-text -- mycat cid {expected_cid}")), "{calls}");
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
         let _ = std::fs::remove_dir_all(dir);
     }
 

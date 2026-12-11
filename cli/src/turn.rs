@@ -7,7 +7,7 @@
 //!
 //! - A Send, a registration's commit or its reveal takes the turn with [`How::Now`]: it leaves an
 //!   ask (`<account>.want-<pid>`) and waits for the lock, which an upload lets go between its
-//!   batches (a few seconds).
+//!   batches (once the batch it is sending has landed: up to a minute).
 //! - An upload takes the turn with [`How::Polite`] for each batch: while anyone else asks, it
 //!   waits (it is *paused*), so an ask never waits more than one batch.
 //!
@@ -167,15 +167,21 @@ pub fn take(dir: &Path, account: &str, how: How, mut heard: impl FnMut(Waiting))
             }
         }
         How::Polite { max_pause } => {
+            // Paused while anyone asks, and while another run holds the account (a Send that has
+            // taken it, waiting for its block): said again every minute, so the module, which
+            // stops an upload silent for 5 minutes, sees it waits.
             let mut paused = false;
             let mut told = Instant::now();
+            let mut pause = |heard: &mut dyn FnMut(Waiting)| {
+                if !paused || told.elapsed() >= SAY_AGAIN {
+                    heard(Waiting::Paused);
+                    paused = true;
+                    told = Instant::now();
+                }
+            };
             loop {
                 if asked(dir, account) && started.elapsed() < max_pause {
-                    if !paused || told.elapsed() >= SAY_AGAIN {
-                        heard(Waiting::Paused);
-                        paused = true;
-                        told = Instant::now();
-                    }
+                    pause(&mut heard);
                     std::thread::sleep(POLL);
                     continue;
                 }
@@ -183,11 +189,13 @@ pub fn take(dir: &Path, account: &str, how: How, mut heard: impl FnMut(Waiting))
                 // Past the safety limit a run that holds the account and hangs doesn't stop the
                 // upload either: it carries on without the lock (a clash then is refused, not lost).
                 if file.is_some() || started.elapsed() >= max_pause {
+                    drop(pause);
                     if paused {
                         heard(Waiting::Resumed);
                     }
                     return Ok(Turn { _lock: file });
                 }
+                pause(&mut heard);
                 std::thread::sleep(POLL);
             }
         }
@@ -218,7 +226,7 @@ pub fn take_now(account: &str) -> Result<Turn> {
     let turn = take(&wallet_dir()?, account, How::Now { max_wait: SEND_MAX_WAIT }, |waiting| {
         if waiting == Waiting::ForTurn {
             waited = true;
-            println!("{WAITING_LINE} Public/{account} to pause (a few seconds)");
+            println!("{WAITING_LINE} Public/{account} to pause (up to a minute: its batch lands first)");
             let _ = std::io::Write::flush(&mut std::io::stdout());
         }
     })?;
@@ -354,6 +362,28 @@ mod tests {
         .unwrap();
         assert_eq!(heard.first(), Some(&Waiting::ForTurn), "a run that waits says so");
         assert!(heard.iter().all(|w| *w == Waiting::ForTurn));
+        holder.wait().unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An upload whose account another run holds (a Send that took a free turn, waiting for its
+    /// block) is paused too, and says so, even with no ask left: it was silent for minutes, which
+    /// the module's 5-minute stall guard would take as stuck, and its fee took in the Send's amount.
+    #[test]
+    fn an_upload_is_paused_while_another_run_holds_the_account() {
+        use std::io::Write as _;
+        let dir = scratch("held");
+        let mut holder = held_elsewhere(&dir);
+        let mut release = holder.stdin.take();
+        let mut heard = Vec::new();
+        let _turn = take(&dir, ACCOUNT, How::Polite { max_pause: Duration::from_secs(60) }, |w| {
+            heard.push(w);
+            if let Some(mut stdin) = release.take() {
+                stdin.write_all(b"go\n").unwrap();
+            }
+        })
+        .unwrap();
+        assert_eq!(heard, [Waiting::Paused, Waiting::Resumed]);
         holder.wait().unwrap();
         let _ = std::fs::remove_dir_all(dir);
     }

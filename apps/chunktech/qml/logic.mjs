@@ -1,15 +1,15 @@
 // Pure logic for ChunkTech (qml/Main.qml). Tested under Node (logic.test.mjs).
 // No BigInt and no JS reserved words after `.` (Qt's QML engine rejects both).
 
-export const MAX_FILE_BYTES = 8 * 1024 * 1024
+export const MAX_FILE_BYTES = 128 * 1024 * 1024
 export const MAX_FOLDER_FILES = 64
-export const MAX_FOLDER_BYTES = 32 * 1024 * 1024
+export const MAX_FOLDER_BYTES = 128 * 1024 * 1024
 export const MAX_FOLDER_DEPTH = 32
 export const PIECE_SIZE = 65536
 export const FEE_PER_PIECE = 2800000
 export const ADDRESS_PREFIX = "lezchunk:"
 export const LINKS_CONTENT_TYPE = "text/vnd.logos.lns-links"
-export const NEEDED_MODULE = "0.20.4"
+export const NEEDED_MODULE = "0.21.17"
 export const LEZ_CHUNK_CODEC = 0x300c01
 
 var B58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"

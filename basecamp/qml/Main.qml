@@ -192,9 +192,9 @@ Item {
     property bool configKnown: false   // the names module has answered once
     // The names module this app needs: the same release (metadata.json asks for it
     // at install, but an older module can still be the one Basecamp loaded).
-    readonly property string neededModule: "0.21.16"
+    readonly property string neededModule: "0.21.17"
     // This app's own version, as in basecamp/metadata.json (a module test keeps them equal).
-    readonly property string appVersion: "0.21.16"
+    readonly property string appVersion: "0.21.17"
     property string buildCommit: ""   // the module's build commit (get_config build_commit), "" for a dev build
     property var moduleFeatures: []    // get_config features: what this build of the names module can do
     property real machineMemory: 0     // get_config memory_bytes: this computer's memory (0: unknown)
@@ -1089,10 +1089,13 @@ Item {
     readonly property double bridgeNetReadAt: bridgeNet && bridgeNet.read ? Number(bridgeNet.read.read_at || 0) : 0
     readonly property var bridgeNetBlocks: Logic.bridgeNetRows(bridgeNet ? bridgeNet.read : null, namesNet === "0.4" ? Logic.publicAccounts(cliBalance, cliAccounts) : null, bridgeTokenTable)
     property bool bridgeNetShowEmpty: false   // the wallet's accounts with nothing there, shown one by one
-    readonly property var bridgeNetView: Logic.bridgeNetShown(bridgeNetBlocks, bridgeNetShowEmpty, receiveKeepAccounts)
+    readonly property var bridgeNetView: Logic.bridgeNetShown(bridgeNetBlocks, bridgeNetShowEmpty, receiveKeepAccounts, myPublic)
     // The wallet's private accounts on the Assets card (0.21.1): what this wallet knows of them
     // (cli_accounts, cli_token_holdings), after the public ones. Not on the bridge test network.
     readonly property var privateNetBlocks: walletNet === "0.4" && !ethBridgeHere ? Logic.privateNetRows(cliAccounts, tokenHoldings) : []
+    // The private accounts that hold something; empty ones aren't listed (0.21.17, Jef: "there is
+    // zero point to show 10 rows of 0"). Pickers and Settings > Accounts still list them all.
+    readonly property var privateNetView: Logic.privateNetShown(privateNetBlocks)
     // ── The card kept tidy (tidy.mjs; Jef, 21 and 22 Nov: "only show current vault") ──
     // Only the current bridge (the one the LEZ Bridge's config uses for new receives and sends)
     // stays on the card. An older bridge's tokens, receives and withdrawals that still need the
@@ -15422,7 +15425,7 @@ Item {
                         // One block per public account: native LEZ, then each bridged token, then its holding
                         // of the network's token program; then the wallet's private accounts.
                         Repeater {
-                            model: root.walletTab === "assets" ? root.bridgeNetView.shown.concat(root.privateNetBlocks) : []
+                            model: root.walletTab === "assets" ? root.bridgeNetView.shown.concat(root.privateNetView.shown) : []
                             ColumnLayout {
                                 id: netAccount
                                 required property var modelData
@@ -15647,9 +15650,10 @@ Item {
                         }
                         // The faucet closed for now: its reason, once.
                         StatusLine { visible: root.walletTab === "assets" && root.faucetInfo !== null && root.faucetInfo.available === false; kind: "waiting"; text: root.faucetInfo !== null && root.faucetInfo.reason ? "Test LEZ: " + String(root.faucetInfo.reason) : "The test LEZ faucet is closed just now." }
-                        // The wallet's accounts this network has never seen, in one line.
+                        // The wallet's accounts this network has never seen, in one line: on Accounts only.
+                        // The balance list leaves empty accounts out, with no line (0.21.17, Jef).
                         RowLayout {
-                            visible: (root.walletTab === "assets" || root.walletTab === "accounts") && (root.bridgeNetView.empty > 0 || root.bridgeNetShowEmpty)
+                            visible: root.walletTab === "accounts" && (root.bridgeNetView.empty > 0 || root.bridgeNetShowEmpty)
                             Layout.fillWidth: true
                             spacing: 12
                             Hint {
@@ -15658,6 +15662,7 @@ Item {
                             }
                             Link { text: root.bridgeNetShowEmpty ? "Hide empty accounts" : "Show them"; color: root.dim; font.pixelSize: root.px(15); onPressed: root.bridgeNetShowEmpty = !root.bridgeNetShowEmpty }
                         }
+
                         Hint {
                             visible: (root.walletTab === "assets" || root.walletTab === "accounts") && root.bridgeNet !== null && root.bridgeNet.not_read > 0
                             font.pixelSize: root.px(14)
