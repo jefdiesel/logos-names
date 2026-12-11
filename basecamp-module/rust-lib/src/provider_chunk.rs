@@ -1912,7 +1912,7 @@ pub fn run_chunk_put_step(
             item_log.push('\n');
         }
     }
-    let code = cli::wait(&mut child, cli::JOB_PATIENCE)?;
+    let code = cli::wait(&mut child, cli::UPLOAD_PATIENCE)?;
     let stderr = stderr_handle.join().unwrap_or_default();
     if code != Some(0) {
         let combined = if !stderr.trim().is_empty() {

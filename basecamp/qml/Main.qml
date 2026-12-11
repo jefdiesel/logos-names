@@ -15650,19 +15650,8 @@ Item {
                         }
                         // The faucet closed for now: its reason, once.
                         StatusLine { visible: root.walletTab === "assets" && root.faucetInfo !== null && root.faucetInfo.available === false; kind: "waiting"; text: root.faucetInfo !== null && root.faucetInfo.reason ? "Test LEZ: " + String(root.faucetInfo.reason) : "The test LEZ faucet is closed just now." }
-                        // The wallet's accounts this network has never seen, in one line: on Accounts only.
-                        // The balance list leaves empty accounts out, with no line (0.21.17, Jef).
-                        RowLayout {
-                            visible: root.walletTab === "accounts" && (root.bridgeNetView.empty > 0 || root.bridgeNetShowEmpty)
-                            Layout.fillWidth: true
-                            spacing: 12
-                            Hint {
-                                font.pixelSize: root.px(15)
-                                text: root.bridgeNetShowEmpty ? "" : "Nothing on this network for " + (root.bridgeNetView.empty === 1 ? "1 other public account." : root.bridgeNetView.empty + " other public accounts.")
-                            }
-                            Link { text: root.bridgeNetShowEmpty ? "Hide empty accounts" : "Show them"; color: root.dim; font.pixelSize: root.px(15); onPressed: root.bridgeNetShowEmpty = !root.bridgeNetShowEmpty }
-                        }
-
+                        // No line for the accounts the balance list leaves out (0.21.17, Jef: "we should hide
+                        // empy wallets"): the Accounts tab lists every account.
                         Hint {
                             visible: (root.walletTab === "assets" || root.walletTab === "accounts") && root.bridgeNet !== null && root.bridgeNet.not_read > 0
                             font.pixelSize: root.px(14)

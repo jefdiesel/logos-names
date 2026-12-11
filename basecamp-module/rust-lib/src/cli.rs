@@ -41,6 +41,9 @@ const MAX_SNAPSHOT: u64 = 64 * 1024 * 1024;
 const MAX_DEPOSIT_NOTES: u64 = 30;
 /// A change that takes longer than this is stopped.
 pub(crate) const JOB_PATIENCE: Duration = Duration::from_secs(45 * 60);
+/// How long an upload job may run (0.21.17): a 128 MiB file is 2,048 pieces, about 4 hours on the
+/// testnet (15 a block). A stuck one is stopped sooner by the stall guard (`STALL_LIMIT`).
+pub(crate) const UPLOAD_PATIENCE: Duration = Duration::from_secs(12 * 60 * 60);
 /// How much of a job's log `state` returns.
 const TAIL_BYTES: u64 = 4096;
 const TAIL_LINES: usize = 20;
@@ -3646,8 +3649,9 @@ impl Jobs {
         }
         let jobs = Jobs { dir: self.dir.clone() };
         let job = id.to_owned();
+        let patience = if name == CHUNK_JOB { UPLOAD_PATIENCE } else { JOB_PATIENCE };
         std::thread::spawn(move || {
-            let outcome = wait(&mut child, JOB_PATIENCE);
+            let outcome = wait(&mut child, patience);
             record["finished"] = Value::from(now_ms());
             match outcome {
                 Ok(code) => {

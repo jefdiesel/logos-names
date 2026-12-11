@@ -4236,8 +4236,8 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes("root.bridgeNetView.shown.concat(root.privateNetView.shown)"),
     qml.includes("Logic.bridgeNetShown(bridgeNetBlocks, bridgeNetShowEmpty, receiveKeepAccounts, myPublic)"),
     qml.includes("empty private accounts"),
-    qml.includes('visible: root.walletTab === "accounts" && (root.bridgeNetView.empty > 0 || root.bridgeNetShowEmpty)'),
-  ], [true, true, false, true]);
+    qml.includes('"Nothing on this network for "'),
+  ], [true, true, false, false]);
 }
 
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");

@@ -4340,31 +4340,39 @@ impl Names {
     /// account turns the uploads take, and has `register --commit-only`. Else as `cli_setup`.
     fn public_setup(&self) -> Result<cli::Setup, String> {
         let mut setup = self.cli_setup()?;
-        if let Some(public) = self.public_tool(&setup.program) {
+        if let Some(public) = self.public_tool(&setup.program)? {
             setup.program = public;
         }
         Ok(setup)
     }
 
     /// The bundled tool beside `program` to run public work with, if there is one newer than it.
-    fn public_tool(&self, program: &std::path::Path) -> Option<std::path::PathBuf> {
+    /// While its version is still being read the answer is busy, as `cli_setup`'s is: never the
+    /// proving tool by default, which would run an upload or a Send without account turns.
+    fn public_tool(&self, program: &std::path::Path) -> Result<Option<std::path::PathBuf>, String> {
         if self.net != Net::Lez04 || program.file_name().and_then(|name| name.to_str()) != Some(LEZ04_TOOL_FILE) {
-            return None;
+            return Ok(None);
         }
         let public = program.with_file_name(LEZ04_PUBLIC_TOOL_FILE);
         if !public.is_file() {
-            return None;
+            return Ok(None);
         }
-        let line = self.cli_line(&public).ok().filter(|line| line.contains(&lez04_cli_mark()))?;
-        let (theirs, _) = parse_cli_semver(&self.cli_line(program).ok()?)?;
-        let (ours, _) = parse_cli_semver(&line)?;
-        (ours > theirs).then_some(public)
+        let line = self.cli_line(&public)?;
+        if !line.contains(&lez04_cli_mark()) {
+            return Ok(None);
+        }
+        let theirs = parse_cli_semver(&self.cli_line(program)?).map(|(version, _)| version);
+        let ours = parse_cli_semver(&line).map(|(version, _)| version);
+        Ok(match (ours, theirs) {
+            (Some(ours), Some(theirs)) if ours > theirs => Some(public),
+            _ => None,
+        })
     }
 
     /// `names_setup` for public work (`public_setup`).
     fn names_public_setup(&self) -> Result<cli::Setup, String> {
         let mut setup = self.names_setup()?;
-        if let Some(public) = self.public_tool(&setup.program) {
+        if let Some(public) = self.public_tool(&setup.program)? {
             setup.program = public;
         }
         Ok(setup)
@@ -4698,8 +4706,9 @@ impl Names {
                 // 0.21.0, so uploads, Sends and ChunkTech registrations missed 0.21.16's turns).
                 let public = bin.join(LEZ04_PUBLIC_TOOL_FILE);
                 std::fs::rename(&part, &public).map_err(|error| format!("couldn't put the names tool in place: {error}"))?;
-                if let Ok(mut lines) = self.cli_lines.lock() {
-                    lines.remove(&public);
+                // Its version, just read, is known at once: the first public job runs on it.
+                if let (Ok(mut lines), Ok(modified)) = (self.cli_lines.lock(), std::fs::metadata(&public).and_then(|meta| meta.modified())) {
+                    lines.insert(public.clone(), (modified, line.clone()));
                 }
                 return Ok(json!({ "installed": false, "kept": set, "public_tool": public, "public_version": line }));
             }
@@ -27540,23 +27549,36 @@ mod tests {
         let public = bin.join(LEZ04_PUBLIC_TOOL_FILE);
         assert_eq!(kept["value"]["public_tool"].as_str(), public.to_str(), "{kept}");
         assert!(public.is_file());
-        let mut ran_on = std::path::PathBuf::new();
-        for _ in 0..100 {
-            ran_on = names.public_setup().unwrap().program;
-            if ran_on == public {
-                break;
+        // The very first public job after the install runs on it (its version was kept as installed).
+        assert_eq!(names.public_setup().unwrap().program, public, "a Send, an upload, a ChunkTech registration step: the bundled 0.22.0");
+        // A module started again reads the version first: busy meanwhile, never the proving tool.
+        let mut reopened = fresh();
+        reopened.net = Net::Lez04;
+        reopened.cli = names.cli.clone();
+        reopened.cli_wallet = names.cli_wallet.clone();
+        reopened.bin_dir = names.bin_dir.clone();
+        let mut first = None;
+        for _ in 0..200 {
+            match reopened.public_setup() {
+                Ok(setup) => {
+                    first = Some(setup.program);
+                    break;
+                }
+                Err(why) => assert!(is_busy(&why), "{why}"),
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        assert_eq!(ran_on, public, "a Send, an upload, a ChunkTech registration step: the bundled 0.22.0");
+        assert_eq!(first.as_ref(), Some(&public), "never the proving tool while the version is read");
         assert_eq!(names.cli_setup().unwrap().program, ours, "private proving: the kept proving tool");
         // A bundled tool no newer than the proving tool isn't preferred to it.
         put(&public, &tool(r#"{"run":false,"prove":false,"bare":true,"token_report":true}"#, "0.20.0"));
         let mut ran_on = public.clone();
-        for _ in 0..100 {
-            ran_on = names.public_setup().unwrap().program;
-            if ran_on == ours {
-                break;
+        for _ in 0..200 {
+            if let Ok(setup) = names.public_setup() {
+                ran_on = setup.program;
+                if ran_on == ours {
+                    break;
+                }
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
