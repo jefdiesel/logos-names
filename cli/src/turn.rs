@@ -315,22 +315,46 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// The Send's side: while another holds the account it waits (said once), and it gets
-    /// the turn as soon as that is let go; past its limit nothing is sent.
+    /// Another run holding `account`'s turn in `dir` (a separate process, as a running upload
+    /// is) until a line is written to its standard input: returns once it holds it.
+    fn held_elsewhere(dir: &Path) -> std::process::Child {
+        use std::io::BufRead as _;
+        let script = "import fcntl,sys\nf=open(sys.argv[1],'a')\nfcntl.flock(f,fcntl.LOCK_EX)\nprint('held',flush=True)\nsys.stdin.readline()\n";
+        let mut child = std::process::Command::new("python3")
+            .args(["-c", script, lock_path(dir, ACCOUNT).to_str().unwrap()])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("python3 runs");
+        let mut line = String::new();
+        std::io::BufReader::new(child.stdout.as_mut().unwrap()).read_line(&mut line).unwrap();
+        assert_eq!(line.trim(), "held");
+        child
+    }
+
+    /// The Send's side: while another run holds the account it waits and says so, and it gets
+    /// the turn once that is let go; past its limit nothing is sent. The holder lets go only
+    /// after the waiter has said it waits, so this never depends on timing.
     #[test]
     fn a_send_waits_for_the_holder_then_takes_the_turn() {
+        use std::io::Write as _;
         let dir = scratch("send");
-        let held = try_lock(&lock_path(&dir, ACCOUNT)).unwrap().unwrap();
+        let mut holder = held_elsewhere(&dir);
         let refused = take(&dir, ACCOUNT, How::Now { max_wait: Duration::from_millis(300) }, |_| {}).unwrap_err();
         assert!(refused.to_string().contains("nothing was sent"), "{refused}");
-        let letting_go = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(500));
-            drop(held);
-        });
+        let mut release = holder.stdin.take();
         let mut heard = Vec::new();
-        let _turn = take(&dir, ACCOUNT, How::Now { max_wait: Duration::from_secs(10) }, |w| heard.push(w)).unwrap();
-        letting_go.join().unwrap();
-        assert_eq!(heard, [Waiting::ForTurn]);
+        let _turn = take(&dir, ACCOUNT, How::Now { max_wait: Duration::from_secs(60) }, |w| {
+            heard.push(w);
+            // Told it waits: now the holder lets go.
+            if let Some(mut stdin) = release.take() {
+                stdin.write_all(b"go\n").unwrap();
+            }
+        })
+        .unwrap();
+        assert_eq!(heard.first(), Some(&Waiting::ForTurn), "a run that waits says so");
+        assert!(heard.iter().all(|w| *w == Waiting::ForTurn));
+        holder.wait().unwrap();
         let _ = std::fs::remove_dir_all(dir);
     }
 
