@@ -5219,6 +5219,8 @@ async fn run() -> Result<()> {
             !matches!(
                 cli.command,
                 Command::Resolve { .. }
+                    // Signs a messaging-pass request and prints it; saves nothing, sends nothing.
+                    | Command::RlnAuth { .. }
                     | Command::Chain(_)
                     | Command::Open { .. }
                     | Command::Settings

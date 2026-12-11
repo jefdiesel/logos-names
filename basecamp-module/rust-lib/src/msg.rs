@@ -1204,6 +1204,10 @@ impl Messenger {
             if st.phase != TransportPhase::Ready || st.in_flight_msg_id.is_some() {
                 return;
             }
+            // RLN on and no usable messaging pass yet: a send would only fail, so it waits (0.21.19).
+            if self.rln.lock().unwrap_or_else(|e| e.into_inner()).holds_sends() {
+                return;
+            }
             if st.last_send_at.is_some_and(|t| t.elapsed() < SEND_GAP) {
                 return;
             }

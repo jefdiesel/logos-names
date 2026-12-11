@@ -11965,9 +11965,11 @@ impl NamesModule for Names {
             }
             let (action, asked_name) = rln::produce_request(&args_json)?;
             let (name, device) = self.msg.rln_take_arm(&asked_name)?;
-            let setup = self.cli_setup()?;
+            // The bundled (public) tool: a kept proving tool from before 0.21.19 has no rln-auth.
+            let setup = self.public_setup()?;
             let command = vec!["rln-auth".to_owned(), name, "--action".to_owned(), action, "--device".to_owned(), device.to_string()];
-            let printed = cli::run_capture_text(&setup, command, std::time::Duration::from_secs(90))?;
+            // A read that signs: no wallet lock, two chain reads. The allocation client waits 190 s in all.
+            let printed = cli::run_capture_text(&setup, command, std::time::Duration::from_secs(30))?;
             rln::produced(&printed)
         })();
         match out {

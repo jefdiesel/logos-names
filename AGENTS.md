@@ -202,8 +202,9 @@ last two need `../lez-nft` on the same LEZ tag), rebuild the `lez-tx.js` bundle,
   `names rln-auth <name> --action <hex> --device N` (names tool, `cli/src/rln_auth.rs`; digest and
   payload must match the allocator's verifier `lns_holder`).
 - Our allocator: Mac mini, LaunchAgent `local.lns-rln-allocator` (logosctl session
-  `/Volumes/exos162/logos/rln/alloc-session`, kit `allocator.sh`). Address `rln::OUR_ALLOCATOR_ADDR`;
-  `NAMES_RLN_ALLOCATOR=<peer>@<multiaddr>` overrides it for tests.
+  `/Volumes/exos162/logos/rln/alloc-session`, kit `allocator.sh`). `rln::OUR_ALLOCATOR_ADDR` is empty
+  (no public TCP address yet), so the fallback runs only with `NAMES_RLN_ALLOCATOR=<peer>@<multiaddr>`.
+- `Messenger::pump_sends` holds queued sends while RLN is on and the pass isn't usable (`holds_sends`).
 - `rln::plain_send_error` turns RLN send failures into plain words.
 
 ## Building

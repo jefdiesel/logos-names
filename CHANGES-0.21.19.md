@@ -12,7 +12,8 @@ Built on 0.21.18 (names-privacy-0218). Everything in CHANGES-0.21.18.md still ho
 ## Notes
 - With 0.21.18's privacy rule the messaging node starts only when messages are on or Messages is opened, so a registration alone doesn't start it. The pass is asked for as soon as the node runs, with the main name.
 - A main name held by a private account can't sign for the free pass; that computer keeps the public allocators' pass, or pays for one.
-- Our allocator: `/dns4/minim4-5.tailb92754.ts.net/tcp/10000` (Tailscale Funnel to the Mac mini), peer `16Uiu2HAmScXJG1bri59NrKc3Z4RERt9q2zSsveedt1dhqrM7Ghf1`. `NAMES_RLN_ALLOCATOR=<peer>@<multiaddr>` replaces it (tests).
+- **Our allocator has no public address yet, so outside users get no fallback in this build.** It runs on the Mac mini (peer `16Uiu2HAmScXJG1bri59NrKc3Z4RERt9q2zSsveedt1dhqrM7Ghf1`) and speaks libp2p over plain TCP; no public TCP address is decided (no router port forward; a Cloudflare tunnel can't carry it to a stock client). `NAMES_RLN_ALLOCATOR=<peer>@<multiaddr>` names it (tests on the Mini). Without it, a computer whose public free pass doesn't come shows Needs funds, saying the free-pass service isn't reachable from here yet.
+- **Sends wait for the pass (module).** With RLN on and no usable pass yet, a message waits instead of being sent and failing; it goes out once the pass is active.
 
 ## Checked
 (see the end of this file)

@@ -32,9 +32,11 @@ pub const AUTH_TYPE: &str = "lez-lns-holder";
 pub const AUTH_DOMAIN: &str = "rln-membership";
 /// Our allocator's libp2p identity (Mac mini, `local.lns-rln-allocator`).
 pub const OUR_ALLOCATOR_PEER: &str = "16Uiu2HAmScXJG1bri59NrKc3Z4RERt9q2zSsveedt1dhqrM7Ghf1";
-/// Where it is reached from outside (Tailscale Funnel TCP 10000 → the Mini's 30310).
-pub const OUR_ALLOCATOR_ADDR: &str = "/dns4/minim4-5.tailb92754.ts.net/tcp/10000";
-/// `peer@multiaddr` replacing the built-in allocator (tests on the Mini: `…@/ip4/127.0.0.1/tcp/30310`).
+/// Where it is reached from outside: none yet. The allocator speaks libp2p over plain TCP, and no
+/// public TCP address for the Mini is decided (no port forward; a Cloudflare tunnel carries no
+/// raw TCP to a stock client). Until one is set, the fallback is off unless `ALLOCATOR_ENV` names one.
+pub const OUR_ALLOCATOR_ADDR: &str = "";
+/// `peer@multiaddr` naming our allocator (tests on the Mini: `…@/ip4/127.0.0.1/tcp/30310`).
 pub const ALLOCATOR_ENV: &str = "NAMES_RLN_ALLOCATOR";
 /// The relay registry of LEZ v0.4.1's `logos.test` (delivery_module ≥ 0.4.0). A node on another one
 /// (Basecamp 0.3.x's delivery_module names the LEZ v0.3 zone's) can't get a pass that works here.
@@ -56,15 +58,15 @@ const OURS_PATIENCE: Duration = Duration::from_secs(420);
 const ASK_WAIT: Duration = Duration::from_secs(20);
 
 /// Our allocator: peer id and multiaddr.
-pub fn allocator() -> (String, String) {
+pub fn allocator() -> Option<(String, String)> {
     if let Ok(v) = std::env::var(ALLOCATOR_ENV) {
         if let Some((peer, addr)) = v.trim().split_once('@') {
             if !peer.is_empty() && addr.starts_with('/') {
-                return (peer.to_owned(), addr.to_owned());
+                return Some((peer.to_owned(), addr.to_owned()));
             }
         }
     }
-    (OUR_ALLOCATOR_PEER.to_owned(), OUR_ALLOCATOR_ADDR.to_owned())
+    (!OUR_ALLOCATOR_ADDR.is_empty()).then(|| (OUR_ALLOCATOR_PEER.to_owned(), OUR_ALLOCATOR_ADDR.to_owned()))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,8 +77,22 @@ enum Ours {
     Sending,
     /// Accepted by rln_module (pending); the allocator's outcome shows in the membership.
     Asked { at: Instant },
-    /// Refused, in plain words.
-    Refused(String),
+    /// Refused, in plain words; a transient refusal (unreachable, key changed) is asked again later.
+    Refused { why: String, at: Instant, transient: bool },
+}
+
+/// A refusal worth asking again (the allocator unreachable or busy, the holder's key changed).
+fn transient(why: &str) -> bool {
+    let lower = why.to_ascii_lowercase();
+    ["unreachable", "dial", "timed out", "timeout", "no_provider", "not the current key", "not_submitted", "insufficient", "unconfirmed", "busy"]
+        .iter()
+        .any(|w| lower.contains(w))
+}
+
+const RETRY_TRANSIENT: Duration = Duration::from_secs(600);
+
+fn refused(why: &str) -> Ours {
+    Ours::Refused { why: plain_reason(why), at: Instant::now(), transient: transient(why) }
 }
 
 #[derive(Debug, Clone)]
@@ -103,6 +119,8 @@ pub struct Rln {
     asking: bool,
     ensured: bool,
     ours: Ours,
+    /// The failed record (its hash) seen when ours was asked: an older failure isn't ours.
+    failed_before: Option<String>,
     device: u8,
     armed: Option<Armed>,
     main_name: Option<String>,
@@ -122,6 +140,7 @@ impl Default for Rln {
             asking: false,
             ensured: false,
             ours: Ours::Idle,
+            failed_before: None,
             device: 0,
             armed: None,
             main_name: None,
@@ -194,14 +213,24 @@ impl Rln {
         Ok((armed.name.clone(), armed.device))
     }
 
+    /// Whether sends should wait: RLN runs on this node and there is no usable pass yet (a send
+    /// now would only fail). Off (no RLN) or active: send.
+    pub fn holds_sends(&self) -> bool {
+        match self.node_state.as_deref() {
+            Some("Disabled") | None => false,
+            Some(_) => !self.membership.as_ref().is_some_and(usable),
+        }
+    }
+
     /// Whether ours should be asked now (public first: only once that path stalls or ends).
     fn wants_ours(&self, now: Instant) -> bool {
-        if self.main_name.is_none() || self.registry.is_none() || self.identifier.is_none() {
+        if self.main_name.is_none() || self.registry.is_none() || self.identifier.is_none() || allocator().is_none() {
             return false;
         }
         match &self.ours {
             Ours::Idle => {}
             Ours::Asked { at } if now.duration_since(*at) >= OURS_PATIENCE => {}
+            Ours::Refused { at, transient: true, .. } if now.duration_since(*at) >= RETRY_TRANSIENT => {}
             _ => return false,
         }
         let Some(m) = &self.membership else { return false };
@@ -248,12 +277,13 @@ impl Rln {
             Ours::Sending | Ours::Asked { .. } => {
                 return json!({ "state": "in_progress", "text": "Getting the free messaging pass that comes with your name (a few minutes)." });
             }
-            Ours::Refused(why) => {
+            Ours::Refused { why, transient, .. } => {
                 if step_of(m) == "awaiting_funding" {
                     return needs_funds(m, Some(why));
                 }
+                let again = if *transient { " Names asks again by itself in a few minutes." } else { "" };
                 return json!({ "state": "refused", "retry": true,
-                    "text": format!("No messaging pass yet: {why}. Sending waits until there is one.") });
+                    "text": format!("No messaging pass yet: {why}.{again} What you write waits until there is one.") });
             }
             Ours::Idle => {}
         }
@@ -261,6 +291,9 @@ impl Rln {
             "awaiting_funding" => {
                 if self.main_name.is_none() {
                     return needs_funds(m, Some("choose a main name to get the free pass that comes with it"));
+                }
+                if allocator().is_none() {
+                    return needs_funds(m, Some("Names' free-pass service isn't reachable from here yet"));
                 }
                 json!({ "state": "in_progress", "text": "Getting the free messaging pass that comes with your name…" })
             }
@@ -409,8 +442,15 @@ pub fn pump(rln: &Arc<Mutex<Rln>>, main_name: Option<&str>) {
                     done_with(Box::new(move |r| {
                         let now = Instant::now();
                         r.membership_read_at = Some(now);
-                        let Ok(v) = answer else { return };
-                        let v = as_json(v);
+                        let v = match answer {
+                            Ok(v) => as_json(v),
+                            // No rln_module (an older Basecamp): there is no pass to get.
+                            Err(Failure::NotLoaded) => {
+                                r.node_state = Some("Unsupported".to_owned());
+                                return;
+                            }
+                            Err(_) => return,
+                        };
                         if rln_error(&v).is_some() {
                             return;
                         }
@@ -422,15 +462,17 @@ pub fn pump(rln: &Arc<Mutex<Rln>>, main_name: Option<&str>) {
                         } else if r.without_since.is_none() {
                             r.without_since = Some(now);
                         }
-                        // Our allocator's outcome shows here: a failed delegated registration.
-                        if matches!(r.ours, Ours::Asked { .. }) && state_of(&v) == "failed" {
+                        // Our allocator's outcome shows here: a failed delegated registration, newer than
+                        // any failed record seen when ours was asked (an older failure isn't ours).
+                        let hash = v.get("membership_hash").and_then(Value::as_str).map(str::to_owned);
+                        if matches!(r.ours, Ours::Asked { .. }) && state_of(&v) == "failed" && hash != r.failed_before {
                             let why = v.get("failed_reason").and_then(Value::as_str).unwrap_or("refused").to_owned();
                             let used = why.to_ascii_lowercase().contains("credential");
                             if used && r.device + 1 < DEVICE_SLOTS {
                                 r.device += 1;
                                 r.ours = Ours::Idle;
                             } else {
-                                r.ours = Ours::Refused(plain_reason(&why));
+                                r.ours = refused(&why);
                             }
                         }
                         r.membership = Some(v);
@@ -455,6 +497,11 @@ pub fn pump(rln: &Arc<Mutex<Rln>>, main_name: Option<&str>) {
                 let name = r.main_name.clone().unwrap_or_default();
                 r.armed = Some(Armed { name: name.clone(), device: r.device, until: now + ARM_FOR, left: ARM_SIGNATURES });
                 r.ours = Ours::Sending;
+                r.failed_before = r
+                    .membership
+                    .as_ref()
+                    .filter(|m| state_of(m) == "failed")
+                    .and_then(|m| m.get("membership_hash").and_then(Value::as_str).map(str::to_owned));
                 (r.registry.clone().unwrap_or_default(), r.identifier.clone().unwrap_or_default(), name, r.device)
             };
             let options = ours_options(&name, device);
@@ -468,12 +515,12 @@ pub fn pump(rln: &Arc<Mutex<Rln>>, main_name: Option<&str>) {
                         r.membership_read_at = None;
                         match answer.map(as_json) {
                             Ok(v) => match rln_error(&v) {
-                                Some(why) => r.ours = Ours::Refused(plain_reason(&why)),
+                                Some(why) => r.ours = refused(&why),
                                 None => r.ours = Ours::Asked { at: Instant::now() },
                             },
                             // It may have gone through; the membership read says.
                             Err(Failure::NoAnswer(_)) => r.ours = Ours::Asked { at: Instant::now() },
-                            Err(other) => r.ours = Ours::Refused(plain_reason(&format!("{other:?}"))),
+                            Err(other) => r.ours = refused(&format!("{other:?} unreachable")),
                         }
                     }))
                 }),
@@ -491,7 +538,7 @@ enum Step {
 
 /// `register_membership`'s options for a delegated request to our allocator.
 pub fn ours_options(name: &str, device: u8) -> String {
-    let (peer, addr) = allocator();
+    let (peer, addr) = allocator().unwrap_or_default();
     let args = json!({ "name": name, "device": device }).to_string();
     json!([
         { "key": "rate_limit", "value": OUR_RATE.to_string() },
@@ -509,7 +556,7 @@ pub fn ours_options(name: &str, device: u8) -> String {
 /// The Retry button: forget the last refusal and look again now.
 pub fn retry(rln: &Arc<Mutex<Rln>>) {
     let mut r = lock(rln);
-    if matches!(r.ours, Ours::Refused(_)) {
+    if matches!(r.ours, Ours::Refused { .. }) {
         r.ours = Ours::Idle;
     }
     r.ensured = false;
@@ -604,6 +651,7 @@ mod tests {
 
     #[test]
     fn public_first_then_ours() {
+        std::env::set_var(ALLOCATOR_ENV, format!("{OUR_ALLOCATOR_PEER}@/ip4/127.0.0.1/tcp/30310"));
         let mut r = Rln::default();
         ready(&mut r);
         let now = Instant::now();
@@ -624,6 +672,55 @@ mod tests {
     }
 
     #[test]
+    fn a_transient_refusal_is_asked_again_and_an_old_failure_is_not_ours() {
+        std::env::set_var(ALLOCATOR_ENV, format!("{OUR_ALLOCATOR_PEER}@/ip4/127.0.0.1/tcp/30310"));
+        let mut r = Rln::default();
+        ready(&mut r);
+        let now = Instant::now();
+        r.membership = Some(json!({"state": "failed", "membership_hash": "old"}));
+        r.ours = refused("no_provider: dial failed");
+        assert!(!r.wants_ours(now), "not at once");
+        assert!(r.wants_ours(now + RETRY_TRANSIENT), "a transient refusal is asked again");
+        r.ours = refused("credential already used");
+        assert!(!r.wants_ours(now + RETRY_TRANSIENT), "a used credential isn't");
+        assert!(r.holds_sends(), "no usable pass: sends wait");
+        r.membership = Some(json!({"state": "active"}));
+        assert!(!r.holds_sends());
+        r.node_state = Some("Disabled".into());
+        r.membership = None;
+        assert!(!r.holds_sends(), "RLN off: send as before");
+    }
+
+    /// The pump's steps through the stand-ins: state, membership, then ours when the public path
+    /// needs funds; ours' later failure on the same old record isn't taken as ours.
+    #[test]
+    fn the_pump_falls_back_to_ours_and_ignores_an_older_failure() {
+        std::env::set_var(ALLOCATOR_ENV, format!("{OUR_ALLOCATOR_PEER}@/ip4/127.0.0.1/tcp/30310"));
+        crate::msg::test_stand_in::reset(true);
+        crate::msg::test_stand_in::with(|d| d.rln_state = Some(json!({"state": "Ready", "registryId": RELAY_REGISTRY, "rlnIdentifier": "aa".repeat(32)})));
+        test_stand_in::with(|m| {
+            m.membership = json!({"state": "failed", "membership_hash": "h-old", "failed_reason": "earlier"});
+            m.register_reply = json!({"state": "pending", "membership_hash": "h-new"});
+        });
+        let rln = Arc::new(Mutex::new(Rln::default()));
+        pump(&rln, Some("alice")); // rlnState
+        pump(&rln, Some("alice")); // get_membership_state
+        pump(&rln, Some("alice")); // register_membership (ours)
+        let calls: Vec<String> = test_stand_in::with(|m| m.calls.iter().map(|c| c.0.clone()).collect());
+        assert_eq!(calls, ["get_membership_state", "register_membership"], "{calls:?}");
+        assert!(matches!(lock(&rln).ours, Ours::Asked { .. }));
+        assert!(lock(&rln).take_arm("alice").is_ok(), "produce_auth may sign for it now");
+        lock(&rln).membership_read_at = None;
+        pump(&rln, Some("alice")); // reads the same old failed record
+        assert!(matches!(lock(&rln).ours, Ours::Asked { .. }), "the old failure isn't ours");
+        test_stand_in::with(|m| m.membership = json!({"state": "failed", "membership_hash": "h-new", "failed_reason": "allocation_failed: credential already used"}));
+        lock(&rln).membership_read_at = None;
+        pump(&rln, Some("alice"));
+        let r = lock(&rln);
+        assert_eq!((r.device, r.ours.clone()), (1, Ours::Idle), "slot 0 used: slot 1 next");
+    }
+
+    #[test]
     fn statuses_say_the_four_states() {
         let mut r = Rln::default();
         ready(&mut r);
@@ -633,12 +730,12 @@ mod tests {
         r.membership = Some(json!({"state": "pending"}));
         assert_eq!(r.status_json()["state"], "in_progress");
         r.membership = Some(json!({"state": "unknown", "provisioning": {"step": "awaiting_funding", "payer": "ab", "required": "182000000"}}));
-        r.ours = Ours::Refused("the free-pass service is out of funds right now; try again later".into());
+        r.ours = refused("insufficient_balance");
         let s = r.status_json();
         assert_eq!(s["state"], "needs_funds");
         assert_eq!(s["required"], "182000000");
         r.membership = Some(json!({"state": "failed", "failed_reason": "allocation_failed: credential already used"}));
-        r.ours = Ours::Refused(plain_reason("credential already used"));
+        r.ours = refused("credential already used");
         assert_eq!(r.status_json()["state"], "refused");
         assert!(r.status_json()["text"].as_str().unwrap().contains("two devices per name"));
         r.node_state = Some("Disabled".into());
