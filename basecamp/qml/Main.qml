@@ -15582,13 +15582,16 @@ Item {
                                         // The address, short, with a copy box (none for a private account: it has no public ID).
                                         Rectangle {
                                             visible: tokRow.modelData.short !== ""
-                                            implicitWidth: chipRow.implicitWidth + 14
+                                            // One width for every row, so the amounts line up (a private one has no copy icon).
+                                            Layout.preferredWidth: root.px(13) * 8 + 50
                                             implicitHeight: 32
                                             radius: 6
                                             color: root.raised
                                             RowLayout {
                                                 id: chipRow
-                                                anchors.centerIn: parent
+                                                anchors.left: parent.left
+                                                anchors.leftMargin: 8
+                                                anchors.verticalCenter: parent.verticalCenter
                                                 spacing: 4
                                                 Text { text: tokRow.modelData.short; textFormat: Text.PlainText; color: root.dim; font.family: root.mono; font.pixelSize: root.px(13) }
                                                 IconButton {
@@ -15671,7 +15674,7 @@ Item {
                                 }
                             }
                         }
-                        OlderLine { visible: root.walletTab === "assets"; count: root.assetOlderCount; size: 14 }
+                        OlderLine { allowed: root.walletTab === "assets"; count: root.assetOlderCount; size: 14 }
                         // ── Tokens you added, and Add a token (Names 0.21.2) ──
                         ColumnLayout {
                             visible: root.walletTab === "assets" && root.tokAddHere
