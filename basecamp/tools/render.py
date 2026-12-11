@@ -2024,6 +2024,28 @@ for _name, _js, _mock in [
     MOCKS[_name] = _mock
     HEIGHTS[_name] = 1700
 
+# Names 0.22: an app's token transfer sheet. A profile token shows whole units and its symbol, and
+# its program is named by the profile; another token keeps base units, its own name and the
+# Program Registry warning. Vest's claimer is the account_hint (prefer), ticked first.
+def _tok_transfer(definition, name, amount, label, warnings):
+    req = {"id": "r1", "kind": "transfer", "app": "vesting_ui", "reason": "claim your vested tokens", "created": 0, "expires": 4102444800000,
+           "asset": definition, "asset_kind": "token", "amount": amount, "destination": "Public/7wx3U7qMRWopjKXH67t9WpuNiNyB12pXUhB6CNA1LznR", "destination_kind": "account",
+           "token_name": name, "token_program": "FWX7CEBW3fkYDYgrJUVvuhDgEP1XEk7QmnVkAjAbaK2Y", "program_label": label, "warnings": warnings,
+           "account_hint": "Public/CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk",
+           "choices": [{"account": "Public/CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk", "label": "Names wallet, main public account", "granted": True}],
+           "publisher": {"status": "verified", "publisher": "vesting", "module": "vesting_ui", "version": "0.10.5"}}
+    return 'root.openWallet("home"); Qt.callLater(function() { root.setWalletNet("0.4"); root.againAfter(300, function() { root.appRequests = [%s]; root.appChosen = ["Public/CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk"]; root.appChosenFor = "r1" }) })' % json.dumps(req)
+_PROFILE_LABEL = {"registry": False, "profile": True, "text": "the network's token program", "kind": None, "verified": None, "stale": None, "upgradeable": None}
+_NO_REGISTRY = {"registry": False, "text": None, "kind": None, "verified": None, "stale": None, "upgradeable": None}
+for _name, _js in [
+    ("approve-token-transfer", _tok_transfer(_TK, "Token A", "1500000000000000000", _PROFILE_LABEL, [])),
+    ("approve-token-transfer-other", _tok_transfer("PEPEdef1111111111111111111111111111111111", "Pepe", "420", _NO_REGISTRY,
+        ["The Program Registry isn't installed, so who wrote this token program and whether its source is verified is unknown."])),
+]:
+    SCENARIOS[_name] = _js
+    MOCKS[_name] = _TOK_MOCK
+    HEIGHTS[_name] = 1500
+
 def main():
     qml, out_dir = sys.argv[1], sys.argv[2]
     wanted = sys.argv[3:] or list(SCENARIOS)
