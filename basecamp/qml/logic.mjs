@@ -138,6 +138,56 @@ export function feePaid(fee) {
 /// What a job that failed says, in one line: the module's `problem` (built from the CLI's
 /// error), else `lead` and the CLI's `Error:` line, never the last line of its cause chain
 /// ("2: Connection refused (os error 61)", transfer-failure-text-is-last-cause-line).
+/// The Activity rows a filter shows: "" (this network's rows and the Logos Blockchain's), "logos",
+/// "lez", "bridge", or "earlier" (only rows the module marks `earlier`: our old rc3 chain or
+/// LEZ 0.3, never the current LEZ testnet's). 0.19.2's rule, moved here to be tested (0.21.20).
+export function activityFiltered(rows, filter) {
+    return (rows || []).filter(function(e) {
+        if (filter === "earlier") return e.earlier === true
+        if (e.earlier === true) return false
+        return filter === "" || filter === undefined || (filter === "bridge" ? (e.kind === "bridge" || e.kind === "split") : e.chain === filter)
+    })
+}
+
+/// The link under Activity's rows to the rows of earlier test networks, or "" when there are
+/// none or they are shown. 0.21.20: it was a fifth tab, "Earlier network (our test network)",
+/// which wrapped onto a line of its own right above the current rows and read as their heading
+/// (Jef's screen: current LEZ 0.4.1 payments "under" it).
+export function activityEarlierLink(rows, filter) {
+    if (filter === "earlier")
+        return ""
+    var n = (rows || []).filter(function(e) { return e.earlier === true }).length
+    if (n === 0)
+        return ""
+    return "Show " + n + (n === 1 ? " entry" : " entries") + " from earlier test networks (our old LEZ 0.4 test chain, LEZ 0.3)"
+}
+
+/// What heads Activity while the earlier networks' rows are shown.
+export const ACTIVITY_EARLIER_HEADING = "From earlier test networks (our old LEZ 0.4 test chain, LEZ 0.3), not the LEZ testnet in use."
+
+/// How long the names tool waits for a sent change's block before it says "not seen yet, still
+/// checking" (cli INCLUSION_MAX_WAIT_S), in seconds.
+export const PUBLIC_SEND_WAIT_S = 600
+
+/// A public send's line while its job runs, following the time since it started (0.21.20, Jef's
+/// screen: "one block (about 60 seconds)" stayed up for minutes while the testnet was slow).
+/// `label` names it ("Your payment to …"); `net` is "0.4" (a block about 60 s) or older (30 s).
+/// Never "about 60 seconds" once that has passed; after 2 min it says the network is slow and
+/// that it is sent, so it isn't sent again; after the tool's wait, "not in a block yet".
+export function publicSendLine(label, seconds, net) {
+    var s = Math.max(0, Math.floor(Number(seconds) || 0))
+    var block = net === "0.4" ? 60 : 30
+    var minutes = Math.floor(s / 60)
+    var sofar = minutes >= 1 ? " " + minutes + " min so far." : ""
+    if (s < block)
+        return label + ": sending it publicly, one block (about " + block + " seconds)" + (s >= 5 ? ", " + s + "s so far." : ".")
+    if (s < 120)
+        return label + ": sending it publicly; its block is taking longer than the usual " + block + " seconds, " + s + "s so far."
+    if (s < PUBLIC_SEND_WAIT_S)
+        return label + ": taking longer than usual: the network is slow. It's sent; don't send it again." + sofar
+    return label + ": not in a block yet, still checking. It's sent; don't send it again." + sofar
+}
+
 /// Whether a job sent its change and then stopped waiting for its block without seeing it
 /// (0.21.20 "not seen yet, still checking"; an older tool's "was not applied: it was not in a
 /// block"; the LEZ wallet's "not found in preconfigured amount of blocks"). It may still land:

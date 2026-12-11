@@ -238,6 +238,11 @@ last two need `../lez-nft` on the same LEZ tag), rebuild the `lez-tx.js` bundle,
   History line `sending` with `follow: true` and its hash; the poll settles it. A reverted call's
   app error is `CALL_REVERTED` ("it was sent and failed on chain; its fee was charged"), with the
   fee in `problem` (`TxStatus::Reverted { fee }`).
+- App: `Logic.publicSendLine(label, seconds, net)` is every public send's running line (never
+  "about 60 seconds" after 60 s; "network is slow … don't send it again" after 2 min; "not in a
+  block yet, still checking" after `PUBLIC_SEND_WAIT_S`); `Logic.jobNotSeenYet` makes an ended
+  job's line a wait (`NOT_SEEN_YET_LINE`). Activity: `Logic.activityFiltered`; earlier networks'
+  rows (module `earlier`) open from a link under the rows (`activityEarlierLink`), not a tab.
 - Known limit: the chain gives no "dropped" signal (a null receipt is all), so a change that never
   lands stays "sent"/sending.
 

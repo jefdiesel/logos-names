@@ -4336,6 +4336,38 @@ console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8")
   check("0.21.20: the Send's line waits on a change not seen yet",
     [qml.includes('Logic.jobNotSeenYet(value) ? "waiting" : true')], [true])
+  // Jef's screen, 17:53-17:56: "one block (about 60 seconds)" for minutes on a slow testnet.
+  const who = "Your payment to 4gqTipjN…dFxwND"
+  const at = s => Logic.publicSendLine(who, s, "0.4")
+  check("0.21.20: a public send's line follows the time",
+    [at(0), at(20), at(75), at(180), at(599), at(700)],
+    [who + ": sending it publicly, one block (about 60 seconds).",
+     who + ": sending it publicly, one block (about 60 seconds), 20s so far.",
+     who + ": sending it publicly; its block is taking longer than the usual 60 seconds, 75s so far.",
+     who + ": taking longer than usual: the network is slow. It's sent; don't send it again. 3 min so far.",
+     who + ": taking longer than usual: the network is slow. It's sent; don't send it again. 9 min so far.",
+     who + ": not in a block yet, still checking. It's sent; don't send it again. 11 min so far."])
+  check("0.21.20: never \"about 60 seconds\" once 60 s have passed",
+    [60, 61, 90, 119, 120, 300, 1200].some(s => /about 60 seconds/.test(at(s))), false)
+  // Jef's screen: current LEZ 0.4.1 rows sat "under" the Earlier network tab, wrapped onto its own line.
+  const rows = [
+    { kind: "pay_account", chain: "lez", zone: "lez-0.4.1", earlier: false },     // the LEZ testnet in use
+    { kind: "arrived", chain: "lez", zone: "lez-0.4.1", while_closed: true },     // the module leaves `earlier` out
+    { kind: "pay_account", chain: "lez", zone: "bridge-0.4", earlier: true },     // our old rc3 chain
+    { kind: "pay", chain: "lez", earlier: true },                                 // LEZ 0.3 (home, no zone)
+    { kind: "send", chain: "logos" },                                             // the Logos Blockchain
+    { kind: "bridge", chain: "lez", zone: "lez-0.4.1" },
+  ]
+  const kinds = f => Logic.activityFiltered(rows, f).map(r => r.zone || r.chain)
+  check("0.21.20: Activity shows this network's rows, earlier ones only on their own",
+    [kinds(""), kinds("lez"), kinds("logos"), kinds("bridge"), kinds("earlier")],
+    [["lez-0.4.1", "lez-0.4.1", "logos", "lez-0.4.1"], ["lez-0.4.1", "lez-0.4.1", "lez-0.4.1"], ["logos"], ["lez-0.4.1"], ["bridge-0.4", "lez"]])
+  check("0.21.20: earlier networks are a link under the rows, not a tab above them",
+    [Logic.activityEarlierLink(rows, ""), Logic.activityEarlierLink(rows, "earlier"), Logic.activityEarlierLink(rows.slice(0, 2), ""),
+     qml.includes('label: "Earlier network (our test network)"'), qml.includes("Logic.activityEarlierLink(root.activityRows, root.activityFilter)")],
+    ["Show 2 entries from earlier test networks (our old LEZ 0.4 test chain, LEZ 0.3)", "", "", false, true])
+  check("0.21.20: the public send lines all come from publicSendLine",
+    [/sending it publicly, one block \(" \+ \(namesNet/.test(qml), /"Sending the change publicly, one block/.test(qml)], [false, false])
 }
 
 process.exit(failures ? 1 : 0);

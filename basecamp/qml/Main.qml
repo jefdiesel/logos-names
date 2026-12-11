@@ -4630,11 +4630,7 @@ Item {
     property string activityFilter: ""    // Activity: "", "logos", "lez", "bridge" or "earlier"
     // 0.19.2: LEZ entries of another network (`earlier`, from the module) show only under "Earlier
     // network"; the Logos Blockchain's own entries show everywhere they did.
-    readonly property var activityShown: activityRows.filter(function(e) {
-        if (activityFilter === "earlier") return e.earlier === true
-        if (e.earlier === true) return false
-        return activityFilter === "" || (activityFilter === "bridge" ? (e.kind === "bridge" || e.kind === "split") : e.chain === activityFilter)
-    })
+    readonly property var activityShown: Logic.activityFiltered(activityRows, activityFilter)
     readonly property string walletAddress: {
         // The paying account from the accounts list first: it changes at once with "Pay from this" (0.21.7).
         var paying = (cliAccounts || []).filter(function(entry) { return entry.kind === "public" && entry["default"] })
@@ -5058,7 +5054,7 @@ Item {
             return boardJob.label + ": " + boardJob.note
         if (boardJob !== null && /^cli_pay/.test(boardJob.kind))
             return (boardJob.kind === "cli_pay_public" || (boardJob.kind === "cli_pay_account" && payingPublicly))
-                ? boardJob.label + ": sending it publicly, one block (" + (namesNet === "0.4" ? "about 60 seconds" : "about 30 seconds") + ")."
+                ? Logic.publicSendLine(boardJob.label, (Math.max(clockTick, Date.now()) - boardJob.started) / 1000, namesNet)
                 : boardJob.label + ": proving it on this computer. Usually 5–12 min, " + Math.max(0, Math.floor((Math.max(clockTick, Date.now()) - boardJob.started) / 60000)) + " so far."
         if (tokenJob !== null)
             return tokenJobLine(tokenJob)
@@ -6890,7 +6886,7 @@ Item {
         if (job.kind === "add_name")
             return "Checking on chain that this wallet holds " + job.name + "…"
         if (heldPublicly(job.name) || namesNet === "0.4")
-            return "Sending the change publicly, one block (" + (namesNet === "0.4" ? "about 60 seconds" : "about 30 seconds") + ")."
+            return Logic.publicSendLine("The change", (Date.now() - job.started) / 1000, namesNet)
         return "Proving the change on this computer, so the chain never learns your account. Usually 5–12 min" + sofar + "."
     }
 
@@ -7941,9 +7937,9 @@ Item {
     function boardJobLine(job) {
         var seconds = Math.max(0, Math.floor((Math.max(clockTick, Date.now()) - job.started) / 1000))
         if (job.kind === "cli_pay_public" || (job.kind === "cli_pay_account" && payingPublicly))
-            return job.label + ": sending it publicly, one block (" + (namesNet === "0.4" ? "about 60 seconds" : "about 30 seconds") + "), " + seconds + "s so far."
+            return Logic.publicSendLine(job.label, seconds, namesNet)
         if (heldPublicly(job.name) && (job.kind === "board_post" || job.kind === "board_toggle_like" || job.kind === "board_hide"))
-            return job.label + ": sending it publicly, one block (" + (namesNet === "0.4" ? "about 60 seconds" : "about 30 seconds") + "), " + seconds + "s so far."
+            return Logic.publicSendLine(job.label, seconds, namesNet)
         return job.label + ": proving it on this computer, so the chain never learns your account. Usually 5–12 min, " + Math.floor(seconds / 60) + " so far."
     }
 
@@ -8725,7 +8721,7 @@ Item {
     function tokenJobLine(job) {
         var seconds = Math.max(0, Math.floor((Math.max(clockTick, Date.now()) - job.started) / 1000))
         if (!job.proves)
-            return job.label + ": sending it publicly, one block (" + (namesNet === "0.4" ? "about 60 seconds" : "about 30 seconds") + "), " + seconds + "s so far."
+            return Logic.publicSendLine(job.label, seconds, namesNet)
         var each = job.kind === "token_receive" && job.count > 1 ? " each" : ""
         return job.label + ": proving it on this computer, so the chain never learns the private side. This takes 7-12 minutes" + each
             + " on a fast computer; " + Math.floor(seconds / 60) + " min so far. You can keep using Names meanwhile."
@@ -14390,7 +14386,9 @@ Item {
                     Layout.fillWidth: true
                     spacing: 8
                     Repeater {
-                        model: [{ key: "", label: "All" }, { key: "logos", label: "Logos Blockchain" }, { key: "lez", label: "LEZ" }, { key: "bridge", label: "Bridges" }].concat(root.activityHasEarlier ? [{ key: "earlier", label: "Earlier network (our test network)" }] : [])
+                        // 0.21.20: earlier networks are not a tab (it wrapped above the current rows
+                        // and read as their heading); a link under the rows opens them.
+                        model: [{ key: "", label: "All" }, { key: "logos", label: "Logos Blockchain" }, { key: "lez", label: "LEZ" }, { key: "bridge", label: "Bridges" }]
                         Tab {
                             required property var modelData
                             label: modelData.label
@@ -14400,6 +14398,18 @@ Item {
                     }
                 }
                 Hint {
+                    visible: root.activityFilter === "earlier"
+                    font.pixelSize: root.px(15)
+                    text: Logic.ACTIVITY_EARLIER_HEADING
+                }
+                Link {
+                    visible: root.activityFilter === "earlier"
+                    text: "Back to this network"
+                    color: root.faint
+                    font.pixelSize: root.px(15)
+                    onPressed: root.activityFilter = ""
+                }
+                Hint {
                     visible: root.activityShown.length === 0
                     font.pixelSize: root.px(15)
                     text: "Nothing yet. What you send, bridge or receive shows here."
@@ -14407,6 +14417,14 @@ Item {
                 Repeater {
                     model: root.activityShown
                     ActivityRow { required property var modelData; entry: modelData }
+                }
+                Link {
+                    readonly property string line: Logic.activityEarlierLink(root.activityRows, root.activityFilter)
+                    visible: line !== ""
+                    text: line
+                    color: root.faint
+                    font.pixelSize: root.px(14)
+                    onPressed: root.activityFilter = "earlier"
                 }
             }
         }
