@@ -185,6 +185,27 @@ last two need `../lez-nft` on the same LEZ tag), rebuild the `lez-tx.js` bundle,
 - App: a wallet that answered "no funds" is asked again every 3-5 min (`Logic.walletRecheckMs`),
   not every 6 s; a balance read that shows funds asks it at once.
 
+## Messaging pass: RLN on (0.21.19)
+
+- `msg.rs` `DELIVERY_NODE_CFG`: preset `logos.test`, `mix:false`, shard 7, explicit `entryNodes`. RLN on:
+  every message carries a proof; sending needs an RLN membership ("messaging pass") on the relay
+  registry `logos:testnet:e7224061…8071c834`.
+- `rln.rs` (pumped from `Messenger::pump` once the node is Ready, one ask per tick): reads
+  `delivery_module.rlnState` and `rln_module.get_membership_state`. Public allocators first (the
+  node's own provisioning, `peer-any`); after 4 min stalled, `awaiting_funding`/`refused`, or a
+  failed membership, it asks OUR allocator: `rln_module.register_membership` delegated, auth type
+  `lez-lns-holder`, `auth_provider` `names`, `auth_args {name, device}`; device 1 after "credential
+  already used" on 0. `msg_status.rln` = `{state: off|checking|active|in_progress|needs_funds|refused, text, …}`;
+  `msg_rln_retry` forgets a refusal and looks again.
+- `produce_auth` (module): callers other than `membership_allocation_client_module` (and the host)
+  refused; signs only while `rln.rs` has a request armed (4 min, 6 signatures), by running
+  `names rln-auth <name> --action <hex> --device N` (names tool, `cli/src/rln_auth.rs`; digest and
+  payload must match the allocator's verifier `lns_holder`).
+- Our allocator: Mac mini, LaunchAgent `local.lns-rln-allocator` (logosctl session
+  `/Volumes/exos162/logos/rln/alloc-session`, kit `allocator.sh`). Address `rln::OUR_ALLOCATOR_ADDR`;
+  `NAMES_RLN_ALLOCATOR=<peer>@<multiaddr>` overrides it for tests.
+- `rln::plain_send_error` turns RLN send failures into plain words.
+
 ## Building
 
 Never on a small internal disk: a build machine with room, or Colab; Docker guest
