@@ -36,6 +36,9 @@ pub const OUR_ALLOCATOR_PEER: &str = "16Uiu2HAmScXJG1bri59NrKc3Z4RERt9q2zSsveedt
 pub const OUR_ALLOCATOR_ADDR: &str = "/dns4/minim4-5.tailb92754.ts.net/tcp/10000";
 /// `peer@multiaddr` replacing the built-in allocator (tests on the Mini: `…@/ip4/127.0.0.1/tcp/30310`).
 pub const ALLOCATOR_ENV: &str = "NAMES_RLN_ALLOCATOR";
+/// The relay registry of LEZ v0.4.1's `logos.test` (delivery_module ≥ 0.4.0). A node on another one
+/// (Basecamp 0.3.x's delivery_module names the LEZ v0.3 zone's) can't get a pass that works here.
+pub const RELAY_REGISTRY: &str = "logos:testnet:e72240617cdefc92c4f7ec302bbc0127e74ea426ec5680fcea4ba3058071c834";
 /// The rate asked of our allocator (its cap): 100 messages per 10-minute epoch.
 pub const OUR_RATE: u64 = 100;
 /// Device slots per name our allocator serves.
@@ -221,6 +224,10 @@ impl Rln {
         if node == "Disabled" {
             return json!({ "state": "off", "text": "" });
         }
+        if node == "Unsupported" || self.registry.as_deref().is_some_and(|r| r != RELAY_REGISTRY) {
+            return json!({ "state": "refused", "retry": false,
+                "text": "This Basecamp's messaging module is too old for messages on this network: update Basecamp to 0.4.1 or later." });
+        }
         if node == "Failed" {
             let why = text::clean_remote(&self.node_message, 200);
             return json!({ "state": "refused", "retry": false,
@@ -337,7 +344,7 @@ pub fn pump(rln: &Arc<Mutex<Rln>>, main_name: Option<&str>) {
         }
         if r.registry.is_none() || r.state_read_at.is_none_or(|t| now.duration_since(t) >= READ_STATE_EVERY) {
             Step::ReadState
-        } else if r.node_state.as_deref() != Some("Ready") {
+        } else if r.node_state.as_deref() != Some("Ready") || r.registry.as_deref() != Some(RELAY_REGISTRY) {
             return;
         } else if r.membership_read_at.is_none_or(|t| now.duration_since(t) >= READ_MEMBERSHIP_EVERY) {
             Step::ReadMembership
@@ -367,6 +374,13 @@ pub fn pump(rln: &Arc<Mutex<Rln>>, main_name: Option<&str>) {
             Box::new(move |answer| {
                 done_with(Box::new(move |r| {
                     r.state_read_at = Some(Instant::now());
+                    if let Err(Failure::Refused(why)) = &answer {
+                        // A delivery_module without rlnState (before 0.4.0) has no RLN bridge.
+                        if why.to_ascii_lowercase().contains("unknown method") || why.to_ascii_lowercase().contains("no method") {
+                            r.node_state = Some("Unsupported".to_owned());
+                        }
+                        return;
+                    }
                     if let Ok(v) = answer.map_err(|_| ()).and_then(|v| unwrap_result(v).map_err(|_| ())) {
                         r.node_state = v.get("state").and_then(Value::as_str).map(str::to_owned);
                         r.node_message = v.get("message").and_then(Value::as_str).unwrap_or_default().to_owned();
@@ -581,7 +595,7 @@ mod tests {
 
     fn ready(r: &mut Rln) {
         r.node_state = Some("Ready".into());
-        r.registry = Some("logos:testnet:e72240617cdefc92c4f7ec302bbc0127e74ea426ec5680fcea4ba3058071c834".into());
+        r.registry = Some(RELAY_REGISTRY.into());
         r.identifier = Some("aa".repeat(32));
         r.state_read_at = Some(Instant::now());
         r.membership_read_at = Some(Instant::now());
@@ -629,6 +643,11 @@ mod tests {
         assert!(r.status_json()["text"].as_str().unwrap().contains("two devices per name"));
         r.node_state = Some("Disabled".into());
         assert_eq!(r.status_json()["state"], "off");
+        r.node_state = Some("Ready".into());
+        r.registry = Some("logos:testnet:fd322d32".into());
+        assert!(r.status_json()["text"].as_str().unwrap().contains("update Basecamp"), "an old Basecamp's registry");
+        r.node_state = Some("Unsupported".into());
+        assert_eq!(r.status_json()["state"], "refused");
     }
 
     #[test]
