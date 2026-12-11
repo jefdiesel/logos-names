@@ -1931,7 +1931,7 @@ export function canonicalAssets(list) {
         var definition = String(t.definition)
         var name = typeof t.name === "string" ? t.name.trim() : ""
         var digits = String(t.amount === null || t.amount === undefined ? "0" : t.amount)
-        return { symbol: name !== "" ? name : "Token " + keyShown(definition), name: "Token " + keyShown(definition), amount: grouped(digits),
+        return { symbol: name !== "" ? name : "Token " + keyShown(definition), name: "Token " + keyShown(definition), amount: grouped(digits), base: digits,
                  definition: definition, program: t.program ? String(t.program) : "", older: t.older === true, canonical: true }
     })
 }
@@ -2074,7 +2074,7 @@ export function privateNetRows(accounts, holdings) {
         var label = String(a.label === null || a.label === undefined ? "" : a.label).trim()
         rows.push({ account: account, title: (label !== "" ? label + " · " : "") + "Private account " + keyShown(account.replace(/^Private\//, "")),
                     found: true, watched: false, viewOnly: false, copyable: false, isPrivate: true, other: 0,
-                    assets: [{ symbol: "LEZ", name: "Native · only this wallet sees it", amount: known ? grouped(String(a.balance)) : "Not read yet" }],
+                    assets: [{ symbol: "LEZ", name: "Native", amount: known ? grouped(String(a.balance)) : "Not read yet" }],
                     canonical: canonicalAssets(tokens) })
     })
     return rows
@@ -2087,6 +2087,68 @@ export function privateNetShown(rows) {
     var list = Array.isArray(rows) ? rows : []
     var shown = list.filter(blockHolds)
     return { shown: shown, empty: list.length - shown.length }
+}
+
+/// Whether an amount as shown holds something: a digit that isn't 0, or words ("Not read yet").
+export function amountHolds(amount) {
+    var t = String(amount === null || amount === undefined ? "" : amount).trim()
+    return t !== "" && (/[1-9]/.test(t) || !/^[0-9.,\s]*$/.test(t))
+}
+
+/// The Assets list, token-led (Names 0.22, Jef: "not account ahahjfh291 holding Pepe, its account
+/// Pepe with address ahahjfh291"; "we should hide empy wallets"): one row per token an account
+/// holds, from the shown account blocks (`bridgeNetShown` then `privateNetShown`). A row:
+/// {key, symbol, name, amount, priv, account, short, copyable, watched, viewOnly, lez, bridged,
+/// canonical, definition, older, asset, block}. Rows with nothing are left out; an account kept in
+/// view (watched, or in `keep`, where a receive arrives) that holds nothing shows its LEZ row at
+/// 0, and so does the main account (`main`) when nothing else is listed. `known`: the profile's
+/// tokens ({symbol, name, definition, decimals}), so a token of the network's token program reads
+/// in whole units ("1.5 TKNA"). LEZ first (public, then private), then the rest by symbol.
+export function assetRows(blocks, known, keep, main) {
+    var byDef = {}
+    ;(Array.isArray(known) ? known : []).forEach(function(k) { if (k && k.definition && !byDef[k.definition]) byDef[String(k.definition)] = k })
+    var bare = function(a) { return String(a || "").replace(/^(Public|Private)\//, "") }
+    var kept = (Array.isArray(keep) ? keep : []).map(bare)
+    var mainId = bare(main)
+    var rows = [], mainRow = null
+    ;(Array.isArray(blocks) ? blocks : []).forEach(function(b) {
+        if (!b) return
+        var id = bare(b.account)
+        var base = { account: String(b.account || ""), priv: b.isPrivate === true, short: keyShown(id), copyable: b.copyable !== false && b.isPrivate !== true,
+                     watched: b.watched === true, viewOnly: b.viewOnly === true, block: b }
+        var row = function(extra) { var r = {}; for (var k in base) r[k] = base[k]; for (var e in extra) r[e] = extra[e]; return r }
+        var assets = Array.isArray(b.assets) ? b.assets : []
+        var lezAsset = assets.filter(function(a) { return a && a.symbol === "LEZ" && !a.definition })[0] || null
+        var lezRow = function(amount) { return row({ key: base.account + "|LEZ", symbol: "LEZ", name: "Native", amount: amount, lez: true, bridged: false, canonical: false, definition: "", older: false, asset: lezAsset }) }
+        var mine = []
+        assets.forEach(function(a) {
+            if (!a || !amountHolds(a.amount)) return
+            if (a === lezAsset) { mine.push(lezRow(String(a.amount))); return }
+            mine.push(row({ key: base.account + "|b|" + String(a.definition || a.symbol) + "|" + String(a.bridge || ""), symbol: String(a.symbol || "Token"), name: String(a.name || ""),
+                            amount: String(a.amount), lez: false, bridged: true, canonical: false, definition: String(a.definition || ""), older: false, asset: a }))
+        })
+        ;(Array.isArray(b.canonical) ? b.canonical : []).forEach(function(c) {
+            if (!c) return
+            var k = byDef[String(c.definition)] || null
+            var digits = c.base !== undefined ? String(c.base) : String(c.amount || "")
+            var amount = k ? decimalShown(digits, k.decimals) : String(c.amount)
+            if (!amountHolds(amount)) return
+            var name = k && k.name ? String(k.name) : String(c.name || "")
+            mine.push(row({ key: base.account + "|t|" + String(c.definition) + "|" + String(c.program || ""), symbol: k ? String(k.symbol) : String(c.symbol), name: name + (c.older ? " · older token program" : ""),
+                            amount: amount, lez: false, bridged: false, canonical: true, definition: String(c.definition), older: c.older === true, asset: c }))
+        })
+        if (mine.length === 0 && (base.watched || kept.indexOf(id) >= 0))
+            mine.push(lezRow(lezAsset ? String(lezAsset.amount) : "0"))
+        if (mainId !== "" && id === mainId)
+            mainRow = lezRow(lezAsset ? String(lezAsset.amount) : "0")
+        rows = rows.concat(mine)
+    })
+    if (rows.length === 0 && mainRow !== null)
+        rows.push(mainRow)
+    var rank = function(r) { return r.lez ? (r.priv ? 1 : 0) : 2 }
+    return rows.map(function(r, at) { return { r: r, at: at } }).sort(function(x, y) {
+        return rank(x.r) - rank(y.r) || (rank(x.r) === 2 ? x.r.symbol.toLowerCase().localeCompare(y.r.symbol.toLowerCase()) : 0) || x.at - y.at
+    }).map(function(e) { return e.r })
 }
 
 /// A token amount in base units shown with its decimals: ("100000000", 6) → "100".

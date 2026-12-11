@@ -3816,6 +3816,14 @@ impl Names {
         config["lez_chunk"] = if profile::lez_chunk().is_empty() { Value::Null } else { json!(profile::lez_chunk()) };
         config["lez_chunk_programs"] = json!(profile::lez_chunk_programs());
         config["zone"] = json!({ "id": zones.current_id(), "name": zones.zone().name, "channel": zones.zone().channel, "home": zones.current() == 0 });
+        // The profile's known tokens (symbol, name, decimals; Names 0.22), on its own chain only:
+        // another zone's definitions mean nothing here.
+        let on_profile_chain = self.sequencer.trim().trim_end_matches('/') == profile::sequencer().trim().trim_end_matches('/');
+        config["tokens"] = if zones.current() == 0 && on_profile_chain {
+            json!(profile::tokens().iter().map(|t| json!({ "symbol": t.symbol, "name": t.name, "definition": t.definition, "decimals": t.decimals })).collect::<Vec<_>>())
+        } else {
+            json!([])
+        };
         config["cli"] = json!(cli::find_program(self.cli.as_deref()).map(|path| path.to_string_lossy().into_owned()));
         config["cli_wallet"] = json!(self.resolve_wallet(self.cli_wallet.as_deref()).map(|dir| dir.to_string_lossy().into_owned()));
         config["module_version"] = json!(MODULE_VERSION);

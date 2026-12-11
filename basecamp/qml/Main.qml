@@ -655,6 +655,7 @@ Item {
             savedMain = config.main_name ? config.main_name : ""
             moduleClearedMain = config.cleared_main_name ? String(config.cleared_main_name) : ""
             tokenProgram = config.token_program ? config.token_program : ""
+            knownTokens = Array.isArray(config.tokens) ? config.tokens : []
             bridgeKey = config.bridge_key ? config.bridge_key : ""
             bridgeNode = config.bridge_node && config.bridge_node !== defaultBridgeNode ? config.bridge_node : ""
             loadWallet(false)
@@ -1096,6 +1097,43 @@ Item {
     // The private accounts that hold something; empty ones aren't listed (0.21.17, Jef: "there is
     // zero point to show 10 rows of 0"). Pickers and Settings > Accounts still list them all.
     readonly property var privateNetView: Logic.privateNetShown(privateNetBlocks)
+    // Token-led Assets (Names 0.22): the shown account blocks, an older bridge's tokens folded
+    // behind "Older bridges" as before, as one row per token held.
+    readonly property var assetBlocks: bridgeNetView.shown.concat(privateNetView.shown).map(function(b) {
+        var split = Tidy.tokensFolded(b.assets, bridgeCurrent)
+        var copy = {}
+        for (var k in b) copy[k] = b[k]
+        copy.assets = olderOpen ? split.shown.concat(split.folded) : split.shown
+        return copy
+    })
+    readonly property int assetOlderCount: bridgeNetView.shown.reduce(function(n, b) { return n + Tidy.tokensFolded(b.assets, bridgeCurrent).folded.length }, 0)
+    readonly property var assetRowsNow: Logic.assetRows(assetBlocks, knownTokens, receiveKeepAccounts, myPublic)
+    property string assetOpen: ""          // the Assets row opened (its key), "" for none
+    property var knownTokens: []           // the profile's tokens: symbol, name, definition, decimals (get_config)
+    /// The Wallet row of a token row's account (its LEZ), for Send and History; null if none.
+    function assetLezRow(r) {
+        var all = walletGroups.reduce(function(rows, g) { return rows.concat(g.rows) }, [])
+        return all.filter(function(x) { return x.kind === "lez" && String(x.address) === String(r.account) })[0] || null
+    }
+    /// The Wallet row Send starts from for a token row: its LEZ account, or the token's own row.
+    function assetSendRow(r) {
+        if (r.lez)
+            return assetLezRow(r)
+        if (!r.canonical || r.older)
+            return null
+        var all = walletGroups.reduce(function(rows, g) { return rows.concat(g.rows) }, [])
+        return all.filter(function(x) { return x.kind === "token" && x.definition === r.definition && x.fromPrivate === r.priv })[0] || null
+    }
+    /// Whether Receive shows this row's own account: the main public account's LEZ, or a token
+    /// added with "Add a token" to this account.
+    function assetCanReceive(r) {
+        if (r.priv || r.watched || r.viewOnly)
+            return false
+        var id = String(r.account).replace(/^Public\//, "")
+        if (r.lez)
+            return id === String(myPublic).replace(/^Public\//, "")
+        return r.canonical && receiveTokens.some(function(t) { return t.definition === r.definition && String(t.account).replace(/^Public\//, "") === id })
+    }
     // ── The card kept tidy (tidy.mjs; Jef, 21 and 22 Nov: "only show current vault") ──
     // Only the current bridge (the one the LEZ Bridge's config uses for new receives and sends)
     // stays on the card. An older bridge's tokens, receives and withdrawals that still need the
@@ -1272,7 +1310,8 @@ Item {
     readonly property bool tokAddHere: moduleFeatures.indexOf("add_token") >= 0 && walletNet === "0.4" && !ethBridgeHere
     property var addedTokens: []           // tokens_added: [{definition, name, account, state, request}]
     property double addedTokensAt: 0
-    readonly property var addedTokenView: Logic.addedTokenRows(addedTokens, bridgeNetBlocks)
+    // Added tokens not yet held (set up, or still 0): those held are rows of the Assets list (0.22).
+    readonly property var addedTokenView: Logic.addedTokenRows(addedTokens, bridgeNetBlocks).filter(function(t) { return t.state === "setting_up" || !Logic.amountHolds(t.amount) })
     property bool tokAddOpen: false
     property string tokAddText: ""       // the address as checked
     property bool tokAddChecking: false
@@ -11018,6 +11057,13 @@ Item {
                     ctx.arc(8, 8, 4.6, 0, Math.PI * 2)
                     ctx.moveTo(9.8, 8)
                     ctx.arc(8, 8, 1.8, 0, Math.PI * 2)
+                } else if (iconButton.kind === "copy") {
+                    ctx.rect(5.5, 5.5, 8, 8)
+                    ctx.moveTo(3.5, 10.5)
+                    ctx.lineTo(2.5, 10.5)
+                    ctx.lineTo(2.5, 2.5)
+                    ctx.lineTo(10.5, 2.5)
+                    ctx.lineTo(10.5, 3.5)
                 } else if (iconButton.kind === "trash") {
                     ctx.moveTo(2.5, 4.5)
                     ctx.lineTo(13.5, 4.5)
@@ -12205,6 +12251,43 @@ Item {
     }
     /// The quiet line for what older bridges still hold here (Tidy.olderLine): "Older bridges · 2",
     /// with Show / Hide; one switch (root.olderOpen) opens them all. Nothing when `count` is 0.
+    /// A private row's lock (Names 0.22, Jef: "just use the lock with tooltip private on hover").
+    component LockMark: Item {
+        id: lockMark
+        implicitWidth: 16
+        implicitHeight: 16
+        Canvas {
+            anchors.fill: parent
+            onPaint: {
+                var ctx = getContext("2d")
+                ctx.reset()
+                ctx.strokeStyle = root.dim
+                ctx.lineWidth = 1.5
+                ctx.lineJoin = "round"
+                ctx.beginPath()
+                ctx.rect(3, 7.5, 10, 7)
+                ctx.moveTo(5, 7.5)
+                ctx.lineTo(5, 5)
+                ctx.arc(8, 5, 3, Math.PI, 0)
+                ctx.lineTo(11, 7.5)
+                ctx.stroke()
+            }
+        }
+        MouseArea { id: lockArea; anchors.fill: parent; hoverEnabled: true }
+        Rectangle {
+            visible: lockArea.containsMouse
+            z: 10
+            x: -width / 2 + lockMark.width / 2
+            y: -height - 4
+            implicitWidth: lockTip.implicitWidth + 12
+            implicitHeight: lockTip.implicitHeight + 6
+            radius: 4
+            color: root.raised
+            border.width: 1
+            border.color: root.line
+            Text { id: lockTip; anchors.centerIn: parent; text: "Private"; textFormat: Text.PlainText; color: root.ink; font.family: root.sans; font.pixelSize: root.px(13) }
+        }
+    }
     component OlderLine: RowLayout {
         id: olderRow
         property int count: 0
@@ -15422,103 +15505,173 @@ Item {
                             font.pixelSize: root.px(15)
                             text: root.cliBalance === undefined ? "Reading your accounts…" : "Your wallet has no public account to check here."
                         }
-                        // One block per public account: native LEZ, then each bridged token, then its holding
-                        // of the network's token program; then the wallet's private accounts.
+                        // Token-led (Names 0.22, Jef 2026-12-11: "its account Pepe with address ahahjfh291"): one row
+                        // per token an account holds, the lock for a private one, the address behind a copy box; a
+                        // row opens to Send, Receive and History. Rows of 0 aren't listed (0.21.17).
                         Repeater {
-                            model: root.walletTab === "assets" ? root.bridgeNetView.shown.concat(root.privateNetView.shown) : []
+                            model: root.walletTab === "assets" ? root.assetRowsNow : []
                             ColumnLayout {
-                                id: netAccount
+                                id: tokRow
                                 required property var modelData
+                                readonly property bool open: root.assetOpen === modelData.key
+                                readonly property var lezRow: root.assetLezRow(modelData)
+                                readonly property var sendRow: root.assetSendRow(modelData)
+                                readonly property bool canReceive: root.assetCanReceive(modelData)
                                 Layout.fillWidth: true
-                                spacing: 6
+                                spacing: 0
                                 Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: root.line }
-                                RowLayout {
+                                Rectangle {
                                     Layout.fillWidth: true
-                                    Layout.topMargin: 4
-                                    spacing: 14
-                                    Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; text: netAccount.modelData.watched || netAccount.modelData.viewOnly ? netAccount.modelData.title : root.accountNamed(netAccount.modelData.account, netAccount.modelData.title); textFormat: Text.PlainText; color: root.ink; font.family: root.sans; font.pixelSize: root.px(17); font.weight: Font.DemiBold }
-                                    Link { visible: netAccount.modelData.watched; text: "Stop watching"; color: root.dim; font.pixelSize: root.px(14); onPressed: root.bridgeNetWatch(netAccount.modelData.account, false) }
-                                }
-                                Hint { visible: !netAccount.modelData.found; font.pixelSize: root.px(15); text: "Nothing on this network." }
-                                // Only the current bridge's tokens; an older bridge's that can still go back wait behind "Older bridges" (tidy.mjs).
-                                readonly property var split: Tidy.tokensFolded(netAccount.modelData.assets, root.bridgeCurrent)
-                                Repeater {
-                                    model: root.olderOpen ? netAccount.split.shown.concat(netAccount.split.folded) : netAccount.split.shown
+                                    implicitHeight: tokLine.implicitHeight + 20
+                                    radius: 6
+                                    color: tokArea.containsMouse || tokRow.open ? root.hover : "transparent"
+                                    MouseArea {
+                                        id: tokArea
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: root.assetOpen = tokRow.open ? "" : tokRow.modelData.key
+                                    }
                                     RowLayout {
-                                        id: netAsset
-                                        required property var modelData
-                                        Layout.fillWidth: true
-                                        spacing: 12
+                                        id: tokLine
+                                        anchors.left: parent.left
+                                        anchors.right: parent.right
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        anchors.leftMargin: 8
+                                        anchors.rightMargin: 8
+                                        spacing: 14
+                                        Rectangle {
+                                            Layout.preferredWidth: 36
+                                            Layout.preferredHeight: 36
+                                            radius: 18
+                                            color: root.raised
+                                            border.width: 1
+                                            border.color: tokRow.modelData.lez ? root.brass : root.line
+                                            Text { anchors.centerIn: parent; text: tokRow.modelData.symbol.charAt(0).toUpperCase(); textFormat: Text.PlainText; color: root.ink; font.family: root.sans; font.pixelSize: root.px(16); font.weight: Font.Bold }
+                                        }
                                         ColumnLayout {
                                             Layout.fillWidth: true
                                             spacing: 0
-                                            Text { Layout.fillWidth: true; text: netAsset.modelData.symbol; textFormat: Text.PlainText; color: root.ink; font.family: root.sans; font.pixelSize: root.px(16); font.weight: Font.DemiBold; elide: Text.ElideRight }
-                                            Text { Layout.fillWidth: true; text: netAsset.modelData.name; textFormat: Text.PlainText; color: root.dim; font.family: root.sans; font.pixelSize: root.px(13); wrapMode: Text.WordWrap }
+                                            RowLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 6
+                                                Text { Layout.maximumWidth: tokLine.width * 0.4; text: tokRow.modelData.symbol; textFormat: Text.PlainText; color: root.ink; font.family: root.sans; font.pixelSize: root.px(17); font.weight: Font.DemiBold; elide: Text.ElideRight }
+                                                LockMark { visible: tokRow.modelData.priv }
+                                                Item { Layout.fillWidth: true }
+                                            }
+                                            Text {
+                                                Layout.fillWidth: true
+                                                visible: text !== ""
+                                                text: tokRow.modelData.name + (tokRow.modelData.watched ? (tokRow.modelData.name !== "" ? " · " : "") + "watched" : "") + (tokRow.modelData.viewOnly ? (tokRow.modelData.name !== "" ? " · " : "") + "LEZ 0.3, view only" : "")
+                                                textFormat: Text.PlainText
+                                                color: root.dim
+                                                font.family: root.sans
+                                                font.pixelSize: root.px(13)
+                                                elide: Text.ElideRight
+                                            }
                                         }
+                                        Text {
+                                            text: root.walletHidden ? "••••••" : tokRow.modelData.amount
+                                            textFormat: Text.PlainText
+                                            color: root.ink
+                                            font.family: root.sans
+                                            font.pixelSize: root.px(18)
+                                            font.weight: Font.DemiBold
+                                            horizontalAlignment: Text.AlignRight
+                                        }
+                                        // The address, short, with a copy box (none for a private account: it has no public ID).
+                                        Rectangle {
+                                            visible: tokRow.modelData.short !== ""
+                                            implicitWidth: chipRow.implicitWidth + 14
+                                            implicitHeight: 32
+                                            radius: 6
+                                            color: root.raised
+                                            RowLayout {
+                                                id: chipRow
+                                                anchors.centerIn: parent
+                                                spacing: 4
+                                                Text { text: tokRow.modelData.short; textFormat: Text.PlainText; color: root.dim; font.family: root.mono; font.pixelSize: root.px(13) }
+                                                IconButton {
+                                                    visible: tokRow.modelData.copyable
+                                                    kind: "copy"
+                                                    onPressed: root.copy(tokRow.modelData.account, "Address of your " + tokRow.modelData.symbol + " account")
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                // Opened: what this account can do with this token.
+                                ColumnLayout {
+                                    visible: tokRow.open
+                                    Layout.fillWidth: true
+                                    Layout.leftMargin: 58
+                                    Layout.topMargin: 4
+                                    Layout.bottomMargin: 12
+                                    spacing: 8
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: "Your " + tokRow.modelData.symbol + " account · " + (tokRow.modelData.priv ? "private" : "public") + " · " + tokRow.modelData.account.replace(/^(Public|Private)\//, "")
+                                        textFormat: Text.PlainText
+                                        wrapMode: Text.WrapAnywhere
+                                        color: root.dim
+                                        font.family: root.sans
+                                        font.pixelSize: root.px(14)
+                                    }
+                                    Flow {
+                                        Layout.fillWidth: true
+                                        spacing: 8
+                                        Action {
+                                            visible: tokRow.sendRow !== null && !tokRow.modelData.watched && !tokRow.modelData.viewOnly
+                                            label: root.accountsBusy ? "Switching…" : "Send"
+                                            strong: true
+                                            enabledNow: tokRow.sendRow !== null && root.sendState(tokRow.sendRow).enabled && !root.accountsBusy
+                                            onPressed: tokRow.modelData.lez ? root.sendFrom(tokRow.sendRow) : root.openSend(tokRow.sendRow, "")
+                                        }
+                                        Action {
+                                            visible: tokRow.canReceive
+                                            label: "Receive"
+                                            onPressed: root.openReceive04(tokRow.modelData.lez ? "" : tokRow.modelData.definition)
+                                        }
+                                        Action {
+                                            visible: tokRow.lezRow !== null
+                                            label: "History"
+                                            onPressed: root.openAccount(tokRow.lezRow)
+                                        }
+                                    }
+                                    Flow {
+                                        Layout.fillWidth: true
+                                        spacing: 14
                                         // A wrapped token of the wallet's own account: moved to another account (roadmap 12).
                                         Link {
-                                            visible: root.moveCan && !!netAsset.modelData.definition && netAsset.modelData.base !== "0" && !netAccount.modelData.viewOnly && !netAccount.modelData.watched
+                                            visible: root.moveCan && tokRow.modelData.bridged && tokRow.modelData.asset !== null && tokRow.modelData.asset.base !== "0" && !tokRow.modelData.viewOnly && !tokRow.modelData.watched
                                             text: "Move"
-                                            color: root.dim
                                             font.pixelSize: root.px(14)
-                                            onPressed: root.openMove(netAccount.modelData.account, netAsset.modelData)
+                                            onPressed: root.openMove(tokRow.modelData.account, tokRow.modelData.asset)
                                         }
-                                        Text {
-                                            textFormat: Text.PlainText
-                                            text: root.walletHidden ? "••••••" : netAsset.modelData.amount
-                                            color: root.ink
-                                            font.family: root.sans
-                                            font.pixelSize: root.px(18)
-                                            font.weight: Font.DemiBold
-                                            horizontalAlignment: Text.AlignRight
-                                        }
+                                        Link { visible: tokRow.modelData.canonical; text: "Copy token address"; color: root.dim; font.pixelSize: root.px(14); onPressed: root.copy(tokRow.modelData.definition, "Token address") }
+                                        Link { visible: tokRow.modelData.watched; text: "Stop watching"; color: root.dim; font.pixelSize: root.px(14); onPressed: root.bridgeNetWatch(tokRow.modelData.account, false) }
+                                    }
+                                    Hint { visible: tokRow.modelData.lez && Number(tokRow.modelData.block.other) > 0; font.pixelSize: root.px(14); text: "This account also holds " + tokRow.modelData.block.other + (Number(tokRow.modelData.block.other) === 1 ? " other token" : " other tokens") + " that the bridge didn't make. Not shown." }
+                                    // Test LEZ from the network's faucet, for this account.
+                                    Action {
+                                        readonly property var st: root.faucetState[tokRow.modelData.account] || null
+                                        visible: tokRow.modelData.lez && root.faucetOffered && !tokRow.modelData.watched && !tokRow.modelData.viewOnly && !tokRow.modelData.priv
+                                        label: st !== null && st.busy ? "Getting test LEZ…" : "Get " + root.grouped(root.faucetInfo !== null && root.faucetInfo.amount ? root.faucetInfo.amount : "0") + " test LEZ"
+                                        enabledNow: !(st !== null && st.busy)
+                                        onPressed: root.getTestLez(String(tokRow.modelData.account))
                                     }
                                 }
-                                // Its holding of the network's token program (0.21.1, R6-3): the token's own name,
-                                // its definition under it. Never a bridged row: no Move here.
-                                Repeater {
-                                    model: netAccount.modelData.canonical || []
-                                    RowLayout {
-                                        id: netToken
-                                        required property var modelData
-                                        Layout.fillWidth: true
-                                        spacing: 12
-                                        ColumnLayout {
-                                            Layout.fillWidth: true
-                                            spacing: 0
-                                            Text { Layout.fillWidth: true; text: netToken.modelData.symbol; textFormat: Text.PlainText; color: root.ink; font.family: root.sans; font.pixelSize: root.px(16); font.weight: Font.DemiBold; elide: Text.ElideRight }
-                                            Text { Layout.fillWidth: true; text: netToken.modelData.name; textFormat: Text.PlainText; color: root.dim; font.family: root.sans; font.pixelSize: root.px(13); wrapMode: Text.WordWrap }
-                                            Text { visible: !!netToken.modelData.older; Layout.fillWidth: true; text: "older token program"; textFormat: Text.PlainText; color: root.dim; font.family: root.sans; font.pixelSize: root.px(13); wrapMode: Text.WordWrap }
-                                        }
-                                        Text {
-                                            textFormat: Text.PlainText
-                                            text: root.walletHidden ? "••••••" : netToken.modelData.amount
-                                            color: root.ink
-                                            font.family: root.sans
-                                            font.pixelSize: root.px(18)
-                                            font.weight: Font.DemiBold
-                                            horizontalAlignment: Text.AlignRight
-                                        }
-                                    }
-                                }
-                                OlderLine { count: netAccount.split.folded.length; size: 14 }
-                                Hint { visible: netAccount.modelData.other > 0; font.pixelSize: root.px(14); text: "Also holds " + netAccount.modelData.other + (netAccount.modelData.other === 1 ? " other token" : " other tokens") + " that the bridge didn't make. Not shown." }
-                                // Test LEZ from the bridge test network's faucet, for this account.
-                                Action {
-                                    readonly property var st: root.faucetState[netAccount.modelData.account] || null
-                                    visible: root.faucetOffered && !netAccount.modelData.watched && !netAccount.modelData.viewOnly && !netAccount.modelData.isPrivate
-                                    label: st !== null && st.busy ? "Getting test LEZ…" : "Get " + root.grouped(root.faucetInfo !== null && root.faucetInfo.amount ? root.faucetInfo.amount : "0") + " test LEZ"
-                                    enabledNow: !(st !== null && st.busy)
-                                    onPressed: root.getTestLez(String(netAccount.modelData.account))
-                                }
+                                // A faucet result stays in view with the row closed.
                                 StatusLine {
-                                    readonly property var st: root.faucetState[netAccount.modelData.account] || null
-                                    visible: st !== null && st.line !== "" && !netAccount.modelData.watched
+                                    readonly property var st: root.faucetState[tokRow.modelData.account] || null
+                                    visible: tokRow.modelData.lez && st !== null && st.line !== "" && !tokRow.modelData.watched
+                                    Layout.leftMargin: 58
                                     kind: st !== null ? st.kind : ""
                                     text: st !== null ? st.line : ""
                                 }
                             }
                         }
+                        OlderLine { visible: root.walletTab === "assets"; count: root.assetOlderCount; size: 14 }
                         // ── Tokens you added, and Add a token (Names 0.21.2) ──
                         ColumnLayout {
                             visible: root.walletTab === "assets" && root.tokAddHere

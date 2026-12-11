@@ -40,6 +40,35 @@ pub struct Profile {
     /// their accounts (claim, cancel), but nothing new is made in them: holding set-ups, Add a
     /// token, the faucet and swaps use `token` only.
     pub legacy_tokens: Vec<String>,
+    /// The tokens the profile knows by name (`tokens`: symbol, name, definitionId, decimals;
+    /// Logos's AMM registry shape). Token decimals are not on chain, so this is where Assets,
+    /// the sheets and the CLI learn that 1500000000000000000 TKNA is 1.5 (Names 0.22).
+    pub tokens: Vec<KnownToken>,
+}
+
+/// A token the profile lists (`tokens`): its symbol, name, definition account and decimals.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KnownToken {
+    pub symbol: String,
+    pub name: String,
+    pub definition: String,
+    pub decimals: u8,
+}
+
+/// The profile's `tokens` list: entries need a definitionId and a symbol; decimals at most 38
+/// (u128), 0 when missing; the first entry for a definition wins.
+fn known_tokens(value: &Value) -> Vec<KnownToken> {
+    let mut out: Vec<KnownToken> = Vec::new();
+    for t in value.as_array().map(Vec::as_slice).unwrap_or_default() {
+        let text = |key: &str| t[key].as_str().map(str::trim).unwrap_or_default().to_owned();
+        let (symbol, definition) = (text("symbol"), text("definitionId"));
+        let decimals = t["decimals"].as_u64().unwrap_or(0);
+        if symbol.is_empty() || definition.is_empty() || decimals > 38 || out.iter().any(|k| k.definition == definition) {
+            continue;
+        }
+        out.push(KnownToken { name: text("name"), symbol, definition, decimals: decimals as u8 });
+    }
+    out
 }
 
 impl Profile {
@@ -61,6 +90,7 @@ impl Profile {
             lez_chunk: id_list(&json["programs"]["lez_chunk"]),
             token: text_of(&json["programs"]["token"]),
             legacy_tokens: id_list(&json["programs"]["legacy_tokens"]),
+            tokens: known_tokens(&json["tokens"]),
             retired_registries: json["programs"]["retired_registries"].as_array().into_iter().flatten().map(text_of).filter(|id| !id.is_empty()).collect(),
         })
     }
@@ -150,6 +180,11 @@ pub fn legacy_tokens() -> &'static [String] {
     &profile().legacy_tokens
 }
 
+/// The tokens the profile knows by name (symbol, name, decimals), for its own chain only.
+pub fn tokens() -> &'static [KnownToken] {
+    &profile().tokens
+}
+
 /// Registries a saved configuration may still name whose names use an older derivation
 /// and can't be read by this version. They are ignored, and refused as destinations.
 pub fn retired() -> impl Iterator<Item = &'static str> {
@@ -192,5 +227,20 @@ mod tests {
         assert_eq!(built_in().token, "FWX7CEBW3fkYDYgrJUVvuhDgEP1XEk7QmnVkAjAbaK2Y");
         assert_eq!(Profile::parse(r#"{"name":"x","rpc":"http://127.0.0.1:1"}"#).unwrap().token, "");
         assert_eq!(Profile::parse(r#"{"name":"x","rpc":"http://127.0.0.1:1","programs":{"token":" A "}}"#).unwrap().token, "A");
+    }
+
+    /// Names 0.22: the profile's `tokens` give a token's symbol and decimals (not on chain).
+    #[test]
+    fn the_profile_lists_known_tokens_with_their_decimals() {
+        let tkna = built_in().tokens.into_iter().find(|t| t.symbol == "TKNA").expect("TKNA is listed");
+        assert_eq!(tkna.decimals, 18);
+        let p = Profile::parse(r#"{"name":"x","rpc":"http://127.0.0.1:1","tokens":[
+            {"symbol":"A","name":"Aye","definitionId":"D1","decimals":6},
+            {"symbol":"B","definitionId":"D1","decimals":2},
+            {"symbol":"","definitionId":"D2"},
+            {"symbol":"C","definitionId":"D3","decimals":39},
+            {"symbol":"E","definitionId":"D4"}]}"#).unwrap();
+        let shown: Vec<(&str, &str, u8)> = p.tokens.iter().map(|t| (t.symbol.as_str(), t.definition.as_str(), t.decimals)).collect();
+        assert_eq!(shown, [("A", "D1", 6), ("E", "D4", 0)], "first wins; symbol needed; decimals at most 38, else 0");
     }
 }

@@ -19,6 +19,14 @@ Tested live on the official LEZ v0.4.1 testnet with the 0.22.0 CLI:
   - The default slippage is 1%, and the swap expires after 10 minutes.
 - **Whole-token amounts.** The profile gains `tokens`, in the shape of Logos's AMM registry (`symbol`, `name`, `definitionId`, `decimals`). For a listed token, quote, swap, claim, send and list show "1.5 TKNA (1500000000000000000 base units)". The lez-testnet profile lists TKNA, TKNB and COLLATERAL at 18 decimals.
 
+- **Assets is listed by token, not by account** (Jef, 2026-12-11).
+  - There is one row for each token an account holds: LEZ, private LEZ, TKNA, Pepe. The token is named with its symbol and its balance is in whole units. The account is "your TKNA account", and its short address has a copy button beside it.
+  - A private row has a lock icon; hovering over it shows "Private". The words "only this wallet sees it" are gone.
+  - Accounts holding nothing have no row. If nothing is held anywhere, the main account's LEZ row stays, so Receive still has an address.
+  - Clicking a row opens Send, Receive and History for that account. Move, Get test LEZ, Stop watching and Copy token address are there too.
+  - The module's `get_config` gains `tokens`, the profile's known tokens, on the profile's own chain only. The app reads decimals and symbols from it.
+  - "Tokens you added" now lists only added tokens that are not held yet, since held ones are rows of the list.
+
 ## Fixed
 - **Wrong options in an error.** When no public account is the default, the error now names the command's own option (`--claimant`, `--payer`, `--account`) and `names module account-use Public/<id>`. It used to suggest options that `token claim` does not have.
 - **Swap help.** It said `<decimal>`; amounts are base units, and the help now says so.

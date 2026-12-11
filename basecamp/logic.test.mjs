@@ -3591,8 +3591,9 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     !qml.includes("walletAddressBalance"),
   ], [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true]);
 
-  const netAccountBlock = qml.slice(qml.indexOf("id: netAccount"), qml.indexOf("id: netAsset"));
-  const assetsCard = qml.slice(qml.indexOf("id: netAccount"), qml.indexOf("// What runs on LEZ 0.3 only"));
+  // 0.22: the Assets list is token-led (tokRow); its copy box is the only Copy there.
+  const netAccountBlock = qml.slice(qml.indexOf("id: tokRow"), qml.indexOf("// Opened: what this account can do with this token."));
+  const assetsCard = qml.slice(qml.indexOf("id: tokRow"), qml.indexOf("// What runs on LEZ 0.3 only"));
   const sendBlock = qml.slice(qml.indexOf("// ── Send ──"), qml.indexOf("// ── Receive ──"));
   const settingsAccounts = qml.slice(qml.indexOf('Part { text: "Accounts" }'), qml.indexOf('Part { text: "Bridge" }'));
   check("0.20.3: duplicate Copy dropped from Assets header, Send paragraph moved to Send sheet, stale private text removed", [
@@ -3716,10 +3717,11 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   check("R6-3: the 0.4 Assets card draws the canonical rows and the private accounts, no faucet for a private one", [
     // 0.21.17: the private accounts drawn are the folded view of them (privateNetShown).
-    qml.includes("model: root.walletTab === \"assets\" ? root.bridgeNetView.shown.concat(root.privateNetView.shown) : []"),
-    qml.includes("model: netAccount.modelData.canonical || []"),
-    qml.includes("visible: !!netToken.modelData.older") && qml.includes('text: "older token program"'),
-    qml.includes("!netAccount.modelData.viewOnly && !netAccount.modelData.isPrivate"),
+    // 0.22: token-led rows (assetRows) over the same blocks; an older program's token says so in its name line.
+    qml.includes("model: root.walletTab === \"assets\" ? root.assetRowsNow : []"),
+    qml.includes("bridgeNetView.shown.concat(privateNetView.shown)"),
+    L.assetRows([{ account: main, found: true, assets: [], canonical: [{ definition: vt, symbol: "OLD", name: "Token x", amount: "5", base: "5", older: true }] }], [], [], "")[0].name.endsWith("older token program"),
+    qml.includes("!tokRow.modelData.viewOnly && !tokRow.modelData.priv"),
     qml.includes("Logic.privateNetRows(cliAccounts, tokenHoldings)"),
     qml.includes('askLater("cli_token_holdings", [""]'),
   ], [true, true, true, true, true, true]);
@@ -4257,11 +4259,49 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   check("bridgeNetShown: an empty public account is left out unless it is the main one", [pv.shown.map((r) => r.account), pv.empty], [["Public/MAIN", "Public/RICH"], 2]);
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   check("Main.qml: the balance list shows only accounts holding something (and the main one), no line for the rest", [
-    qml.includes("root.bridgeNetView.shown.concat(root.privateNetView.shown)"),
+    qml.includes("bridgeNetView.shown.concat(privateNetView.shown)"),
     qml.includes("Logic.bridgeNetShown(bridgeNetBlocks, bridgeNetShowEmpty, receiveKeepAccounts, myPublic)"),
     qml.includes("empty private accounts"),
     qml.includes('"Nothing on this network for "'),
   ], [true, true, false, false]);
+}
+
+// Names 0.22: token-led Assets (Jef, 2026-12-11): one row per token held, no rows of 0, the lock
+// says private (no "only this wallet sees it"), the profile's decimals give whole units.
+{
+  const L = await import("./qml/logic.mjs");
+  const TK = "TKNAdef1111111111111111111111111111111111";
+  const known = [{ symbol: "TKNA", name: "Token A", definition: TK, decimals: 18 }];
+  const blocks = [
+    { account: "Public/MAINaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", found: true, copyable: true, assets: [{ symbol: "LEZ", name: "Native", amount: "7,146,650,469" }],
+      canonical: L.canonicalAssets([{ definition: TK, name: "TKNA", amount: "1500000000000000000" }]) },
+    { account: "Public/PEPEbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", found: true, copyable: true, assets: [{ symbol: "LEZ", name: "Native", amount: "0" }],
+      canonical: L.canonicalAssets([{ definition: "PEPEdef", name: "Pepe", amount: "420" }]) },
+    { account: "Public/ZEROccccccccccccccccccccccccccccccccccc", found: true, copyable: true, assets: [{ symbol: "LEZ", name: "Native", amount: "0" }], canonical: [] },
+    ...L.privateNetRows([{ kind: "private", account: "Private/PRIVdddddddddddddddddddddddddddddddddddd", balance: "1250000" }], []),
+  ];
+  const rows = L.assetRows(blocks, known, [], "Public/MAINaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+  check("assetRows: one row per token held, LEZ first (public, private), then by symbol; no 0 rows",
+    rows.map((r) => [r.symbol, r.amount, r.priv]), [["LEZ", "7,146,650,469", false], ["LEZ", "1,250,000", true], ["Pepe", "420", false], ["TKNA", "1.5", false]]);
+  check("assetRows: the token's own account, by short address; a private one can't be copied",
+    [rows[3].short, rows[3].copyable, rows[1].copyable, rows[1].name, rows[3].name], ["MAINaaaa…aaaa", true, false, "Native", "Token A"]);
+  check("assetRows: nothing held anywhere → the main account's LEZ row, so Receive still works",
+    L.assetRows([blocks[2]], known, [], "Public/ZEROccccccccccccccccccccccccccccccccccc").map((r) => [r.symbol, r.amount]), [["LEZ", "0"]]);
+  check("assetRows: an account kept in view (a receive coming) shows its LEZ row at 0",
+    L.assetRows(blocks, known, ["ZEROccccccccccccccccccccccccccccccccccc"], "").filter((r) => r.account.includes("ZERO")).length, 1);
+  check("amountHolds", ["0", "0.0", "", "1", "Not read yet", "0,000"].map(L.amountHolds), [false, false, false, true, true, false]);
+  const q22 = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  check("Main.qml: Assets is token-led (one row per token, lock with a Private tip, copy box, profile tokens)", [
+    q22.includes("model: root.walletTab === \"assets\" ? root.assetRowsNow : []"),
+    q22.includes("Logic.assetRows(assetBlocks, knownTokens, receiveKeepAccounts, myPublic)"),
+    q22.includes("LockMark { visible: tokRow.modelData.priv }"),
+    q22.includes('text: "Private"'),
+    q22.includes('kind: "copy"'),
+    q22.includes("knownTokens = Array.isArray(config.tokens) ? config.tokens : []"),
+    q22.includes("only this wallet sees it"),
+  ], [true, true, true, true, true, true, false]);
+  check("private LEZ is plain Native: the lock says private",
+    L.privateNetRows([{ kind: "private", account: "Private/X", balance: "1" }], [])[0].assets[0].name, "Native");
 }
 
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
