@@ -389,6 +389,10 @@ pub fn estimate_remaining_seconds(in_block: u64, total: u64, elapsed_s: u64) -> 
 ///   `"S of N sent · B in a block · m:ss so far"` (with `" · about m:ss left"` while `B < N`)
 /// - Sequential / before first send:
 ///   `"Piece i of N · m:ss so far · about m:ss left"`
+/// How an upload's line starts while it is paused between batches so that a Send (or a
+/// registration step) from the same account goes first (0.21.16).
+pub const PAUSED_FOR_SEND: &str = "Paused for your Send";
+
 pub fn format_store_progress(sent: u64, in_block: u64, total: u64, phase: &str, elapsed_s: u64) -> String {
     let so_far = format_duration(elapsed_s);
     if phase == "done" {
@@ -773,6 +777,34 @@ pub fn register_public_args(owner_bare: &str, name: &str) -> Vec<String> {
     ]
 }
 
+/// CLI arguments for step 1 of `point_name`'s registration alone (`register --owner <id>
+/// --term=1y --commit-only`): the commitment, then the job ends. Step 2 is
+/// [`register_public_args`] once the commitment is old enough, which resumes it and reveals,
+/// so nothing holds the wallet during the wait between (0.21.16).
+pub fn register_commit_args(owner_bare: &str, name: &str) -> Vec<String> {
+    vec![
+        "register".to_owned(),
+        format!("--owner={owner_bare}"),
+        "--term=1y".to_owned(),
+        "--commit-only".to_owned(),
+        "--".to_owned(),
+        name.to_owned(),
+    ]
+}
+
+/// The chain time (ms) a `register --commit-only` run said its reveal may be sent from
+/// (`reveal-ready-at <ms>`), from its log.
+pub fn reveal_ready_at(log: &str) -> Option<u64> {
+    log.lines().rev().find_map(|line| line.trim().strip_prefix("reveal-ready-at ")?.trim().parse().ok())
+}
+
+/// How long after a commitment is made its reveal is due, when its log didn't say: the public
+/// commitment age (5 minutes) and a block. (Tests' stand-in CLIs say nothing: at once.)
+#[cfg(not(test))]
+pub const REVEAL_DUE_FALLBACK_MS: u64 = 6 * 60 * 1000;
+#[cfg(test)]
+pub const REVEAL_DUE_FALLBACK_MS: u64 = 0;
+
 /// CLI arguments for setting `cid = <CID>` on `name`, clearing an old `chunk` text record in the
 /// same transaction (`names profile --cid=<cid> --clear=chunk -- <name>`) when `clear_old_chunk` is true.
 pub fn set_cid_text_args(name: &str, cid: &str, clear_old_chunk: bool) -> Vec<String> {
@@ -823,10 +855,18 @@ pub fn parse_store_progress(log: &str, expected_total: u64, elapsed_s: u64) -> S
     let mut cid: Option<String> = None;
     let mut hash: Option<String> = None;
     let mut fee_spent: Option<String> = None;
+    // Paused between batches for a Send or a registration step from the same account (0.21.16).
+    let mut paused = false;
 
     for line in log.lines().map(str::trim).filter(|l| l.starts_with('{')) {
         let Ok(value) = serde_json::from_str::<Value>(line) else { continue };
-        match value["event"].as_str() {
+        let event = value["event"].as_str();
+        paused = match event {
+            Some("paused") => true,
+            Some("resumed" | "sent" | "piece" | "manifest" | "done") => false,
+            _ => paused,
+        };
+        match event {
             Some("start") => {
                 if let Some(t) = value["total"].as_u64() {
                     total = t;
@@ -904,7 +944,10 @@ pub fn parse_store_progress(log: &str, expected_total: u64, elapsed_s: u64) -> S
         }
     }
 
-    let text = format_store_progress(sent, in_block, total, &phase, elapsed_s);
+    let mut text = format_store_progress(sent, in_block, total, &phase, elapsed_s);
+    if paused && phase != "done" {
+        text = format!("{PAUSED_FOR_SEND} · {text}");
+    }
 
     StoreProgress {
         sent,
@@ -2401,6 +2444,21 @@ mod tests {
         assert_eq!(pd.hash.as_deref(), Some(VECTOR_HEX));
         assert_eq!(pd.fee_spent.as_deref(), Some("5600000"));
         assert_eq!(pd.text, "Stored in 2 pieces · 1:15");
+    }
+
+    /// 0.21.16: between batches the upload pauses for a Send from the same account, and its
+    /// line says so until it carries on.
+    #[test]
+    fn an_upload_paused_for_a_send_says_so_until_it_resumes() {
+        let log = "{\"event\":\"start\",\"total\":2,\"turns\":true}\n\
+                   {\"event\":\"sent\",\"piece\":1,\"total\":2,\"sent\":1,\"in_block\":0,\"tx\":\"aa\"}\n\
+                   {\"event\":\"piece\",\"piece\":1,\"total\":2,\"sent\":1,\"in_block\":1,\"tx\":\"aa\"}\n\
+                   {\"event\":\"paused\",\"for\":\"send\"}\n";
+        let paused = parse_store_progress(log, 2, 40);
+        assert!(paused.text.starts_with("Paused for your Send · 1 of 2 sent"), "{}", paused.text);
+        assert_eq!(paused.phase, "pieces");
+        let resumed = parse_store_progress(&format!("{log}{{\"event\":\"resumed\"}}\n"), 2, 50);
+        assert!(!resumed.text.contains("Paused"), "{}", resumed.text);
     }
 
     // ── Ported `ref/browser-links.rs` parser/formatter test helper ──────────────────────

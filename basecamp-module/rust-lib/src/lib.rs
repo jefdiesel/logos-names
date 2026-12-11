@@ -2299,7 +2299,7 @@ const WALLET_SDK_VERSION: &str = "1.1";
 /// `get_config` reports it so the Names app can refuse a module from another
 /// release (the app's own metadata asks for at least this at install, but an
 /// older module can still be the one loaded).
-const MODULE_VERSION: &str = "0.21.15";
+const MODULE_VERSION: &str = "0.21.16";
 
 /// Whether a commit's failed send may still have reached the chain (no answer in time, submitted
 /// but not seen final): its kept commitment then stays for the next ask to look for. A refusal,
@@ -3134,6 +3134,26 @@ impl Commitment {
 
 /// Human-readable reveal retry cooldown for a commitment's validity window ("1 minute" for public,
 /// "10 minutes" for private; #12).
+/// A ChunkTech registration's line while its commitment is sent (0.21.16).
+fn commit_progress(name: &str) -> String {
+    format!("Step 1 of 2: Committing to {name}{} (the wallet is free again once it lands)…", registry::NAME_SUFFIX)
+}
+
+/// A ChunkTech registration's line while it waits for its reveal: how long is left, or, once
+/// due, that it goes as soon as the wallet is free (`busy`). The wallet is free meanwhile.
+fn reveal_wait_progress(name: &str, ready_at: u64, now: u64, busy: bool) -> String {
+    let suffix = registry::NAME_SUFFIX;
+    if now < ready_at {
+        let minutes = ready_at.saturating_sub(now).div_ceil(60_000).max(1);
+        let unit = if minutes == 1 { "minute" } else { "minutes" };
+        return format!("Committed to {name}{suffix}; registering it in about {minutes} {unit}. You can use the wallet meanwhile.");
+    }
+    if busy {
+        return format!("Committed to {name}{suffix}; registering it as soon as the wallet is free.");
+    }
+    format!("Committed to {name}{suffix}; registering it now…")
+}
+
 fn reveal_cooldown_words(window_ms: u64) -> String {
     let mins = (window_ms / 60_000).max(1);
     if mins == 1 {
@@ -4847,13 +4867,22 @@ impl Names {
 
     /// `wallet_job`, as part of a job start (`start`) whose checks began before it.
     fn wallet_job_by(&self, kind: &str, start: &mut Start, build: impl FnOnce(&cli::Setup) -> Result<Vec<String>, String>) -> Result<Value, String> {
+        self.wallet_job_paid(kind, start, None, build)
+    }
+
+    /// `wallet_job_by` for a public send paid by `payer` (`Public/<id>` or bare): on LEZ 0.4 it
+    /// starts beside a file upload paid by another account (`Jobs::prepare_paid_by`, 0.21.16).
+    fn wallet_job_paid(&self, kind: &str, start: &mut Start, payer: Option<&str>, build: impl FnOnce(&cli::Setup) -> Result<Vec<String>, String>) -> Result<Value, String> {
         let setup = self.cli_setup()?;
         setup.wallet_ready()?;
         let command = build(&setup)?;
         self.no_background_job()?;
         chain_answers(&setup, None, &readable_account(&setup, self.program.as_ref()), start)?;
         let jobs = self.jobs()?;
-        let id = jobs.prepare(cli::WALLET_JOB)?;
+        let id = match payer.filter(|_| self.net == Net::Lez04) {
+            Some(payer) => jobs.prepare_paid_by(cli::WALLET_JOB, payer)?,
+            None => jobs.prepare(cli::WALLET_JOB)?,
+        };
         jobs.start(&setup, &id, cli::WALLET_JOB, kind, command, None)
     }
 
@@ -4862,6 +4891,20 @@ impl Names {
     /// would undo an account change made meanwhile.
     fn no_job_running(&self) -> Result<(), String> {
         match self.jobs()?.running().first() {
+            Some(job) => Err(format!(
+                "wait for \"{}\" to finish first (job {}): it saves the wallet when it ends",
+                job["kind"].as_str().unwrap_or("a change"),
+                job["id"].as_str().unwrap_or_default()
+            )),
+            None => self.no_background_job(),
+        }
+    }
+
+    /// `no_job_running`, except for jobs that name the account they pay from and never read the
+    /// main one: a ChunkTech upload (`--from`) and a ChunkTech registration's steps (`--owner`).
+    fn no_job_running_but_named(&self) -> Result<(), String> {
+        let named = |job: &Value| job["name"] == cli::CHUNK_JOB || matches!(job["kind"].as_str(), Some("point_name_commit" | "point_name_register"));
+        match self.jobs()?.running().into_iter().find(|job| !named(job)) {
             Some(job) => Err(format!(
                 "wait for \"{}\" to finish first (job {}): it saves the wallet when it ends",
                 job["kind"].as_str().unwrap_or("a change"),
@@ -5017,6 +5060,10 @@ impl Names {
         let running = state["state"] == "running";
         let done = state["state"] == "done";
         let log = state["log_tail"].as_str().unwrap_or_default().to_owned();
+        // A send from an account an upload pays from waits for the upload's next gap (0.21.16).
+        if running && cli::waiting_for_upload(&log) {
+            state["note"] = json!(cli::WAITING_FOR_UPLOAD);
+        }
         match state["kind"].as_str() {
             Some("install") if !running => {
                 let path = self.install_dirs().ok().map(|(bin, _)| bin.join("names"));
@@ -5256,6 +5303,19 @@ impl Names {
         start: &mut Start,
         build: impl FnOnce(&cli::Jobs, &str, &str) -> Result<(Vec<String>, Option<std::path::PathBuf>, Value), String>,
     ) -> String {
+        self.cli_job_paid(typed, kind, start, None, build)
+    }
+
+    /// `cli_job_by` for a public send paid by `payer` (`Public/<id>` or bare): it may start
+    /// beside a file upload paid by another account (`Jobs::prepare_paid_by`, 0.21.16).
+    fn cli_job_paid(
+        &self,
+        typed: &str,
+        kind: &str,
+        start: &mut Start,
+        payer: Option<&str>,
+        build: impl FnOnce(&cli::Jobs, &str, &str) -> Result<(Vec<String>, Option<std::path::PathBuf>, Value), String>,
+    ) -> String {
         reply((|| {
             let name = registry::parse_name(typed)?;
             self.names_here()?;
@@ -5265,7 +5325,10 @@ impl Names {
             let program = self.program.unwrap_or(registry::NATIVE_TOKEN);
             chain_answers(&setup, self.program.as_ref().map(|program| (program, name.as_str())), &program, start)?;
             let jobs = self.jobs()?;
-            let id = jobs.prepare(&name)?;
+            let id = match payer {
+                Some(payer) => jobs.prepare_paid_by(&name, payer)?,
+                None => jobs.prepare(&name)?,
+            };
             let (command, scratch, extra) = build(&jobs, &name, &id)?;
             // What `build` did (a snapshot fetched) took time too: nothing starts past the deadline.
             if let Err(late) = start.in_time() {
@@ -8523,7 +8586,9 @@ impl NamesModule for Names {
             // Every check shares one deadline, inside the host's 20 s.
             let mut start = Start::new(&self.sequencer);
             let seen = resolve_recipient(self.cli_setup().ok().as_ref(), &to, has_key, &mut start)?;
-            self.wallet_job_by("pay_account", &mut start, |setup| cli::pay_account_args(setup, &account, &amount, from_private, !always_key && seen))
+            // From the public account: it may start beside an upload paid by another account.
+            let payer = if from_private { None } else { self.cli_setup().ok().and_then(|setup| cli::default_public(&setup).ok()) };
+            self.wallet_job_paid("pay_account", &mut start, payer.as_deref(), |setup| cli::pay_account_args(setup, &account, &amount, from_private, !always_key && seen))
         })());
         let from = self.cli_setup().ok().and_then(|setup| {
             if from_private { cli::default_private(&setup).ok().map(|id| format!("Private/{id}")) } else { cli::default_public(&setup).ok().map(|id| format!("Public/{id}")) }
@@ -8864,7 +8929,9 @@ impl NamesModule for Names {
             },
         };
         let from = cli::default_public(&setup).ok().map(|id| format!("Public/{id}"));
-        let out = self.cli_job_by(&name, "pay", &mut start, |_, _, _| Ok((command, None, Value::Null)));
+        // Public, from the main public account: it may start beside an upload paid by another one.
+        let payer = from.clone().filter(|_| self.net == Net::Lez04);
+        let out = self.cli_job_paid(&name, "pay", &mut start, payer.as_deref(), |_, _, _| Ok((command, None, Value::Null)));
         self.log_started(&out, json!({ "kind": "pay", "chain": "lez", "from": from, "name": registry::normalize_name(&name), "amount": cli::amount_text(&amount).ok() }));
         out
     }
@@ -9530,7 +9597,10 @@ impl NamesModule for Names {
         }
         reply((|| {
             let setup = self.cli_setup()?;
-            self.no_job_running()?;
+            // Beside an upload or a ChunkTech registration step (0.21.16): they name their account
+            // (`--from`, `--owner`), never the main one, and the names tool keeps names.json under
+            // its lock, so a Send from another account can make it main first.
+            self.no_job_running_but_named()?;
             let chosen = cli::run_account_use(&setup, &account)?;
             // Balances and holdings were read for the old default.
             self.forget_mine();
@@ -12683,7 +12753,8 @@ impl Names {
                     }
                     None => cli::pay_from_public_args_from(&chosen_id, &name, &amount)?,
                 };
-                let started = parsed_reply(&self.cli_job_by(&name, "pay", &mut start, |_, _, _| Ok((command, None, Value::Null))))?;
+                let payer = (!private && self.net == Net::Lez04).then_some(chosen_id.as_str());
+                let started = parsed_reply(&self.cli_job_paid(&name, "pay", &mut start, payer, |_, _, _| Ok((command, None, Value::Null))))?;
                 Ok(started)
             }
             cli::PayTo::Account(to) => {
@@ -12694,7 +12765,7 @@ impl Names {
                 if let Ok(setup) = self.cli_setup() {
                     payable_account(&setup, &to, &mut start)?;
                 }
-                self.wallet_job_by("pay_account", &mut start, |_| cli::pay_account_args_from(&chosen_id, &destination, &amount, private, true))
+                self.wallet_job_paid("pay_account", &mut start, (!private).then_some(chosen_id.as_str()), |_| cli::pay_account_args_from(&chosen_id, &destination, &amount, private, true))
             }
             cli::PayTo::InitialKey { account, .. } => {
                 if let Ok(id) = registry::parse_account(&account) {
@@ -12703,7 +12774,7 @@ impl Names {
                 // A bare initial key always pays by --to-initial-key alone (LEZ v0.4.1 refuses --to with it).
                 let mut start = Start::new(&self.sequencer);
                 let _ = resolve_recipient(self.cli_setup().ok().as_ref(), &account, true, &mut start)?;
-                self.wallet_job_by("pay_account", &mut start, |_| cli::pay_account_args_from(&chosen_id, &destination, &amount, private, false))
+                self.wallet_job_paid("pay_account", &mut start, (!private).then_some(chosen_id.as_str()), |_| cli::pay_account_args_from(&chosen_id, &destination, &amount, private, false))
             }
             cli::PayTo::PayAddress { account, .. } => {
                 if let Ok(id) = registry::parse_account(&account) {
@@ -12712,7 +12783,7 @@ impl Names {
                 // Seen: --to; not yet: the initial key alone (LEZ v0.4.1 refuses both together).
                 let mut start = Start::new(&self.sequencer);
                 let seen = resolve_recipient(self.cli_setup().ok().as_ref(), &account, true, &mut start)?;
-                self.wallet_job_by("pay_account", &mut start, |_| cli::pay_account_args_from(&chosen_id, &destination, &amount, private, seen))
+                self.wallet_job_paid("pay_account", &mut start, (!private).then_some(chosen_id.as_str()), |_| cli::pay_account_args_from(&chosen_id, &destination, &amount, private, seen))
             }
         }
     }
@@ -12977,11 +13048,25 @@ impl Names {
         let mut names_changed: Vec<String> = Vec::new();
         // (req_id, name, account, store_request): registrations waiting for an upload from the same account.
         let mut waiting_account: Vec<(String, String, String, Option<String>)> = Vec::new();
+        // (req_id, name, account, ready_at): registrations committed and waiting to reveal.
+        let mut reveal_waits: Vec<(String, String, String, u64)> = Vec::new();
+        // (req_id, name, account): registrations whose names tool has no --commit-only.
+        let mut old_tool_registrations: Vec<(String, String, String)> = Vec::new();
         // (zone, entry): settled/failed private app calls to record in Names Activity after the loop.
         let mut private_activities: Vec<(Option<String>, Value)> = Vec::new();
         for request in store.requests.iter_mut().filter(|request| request["state"] == "running") {
             let kind = request["kind"].as_str().unwrap_or_default().to_owned();
 
+            // Committed, waiting until the commitment is old enough: no job, so the wallet is free.
+            if kind == provider_chunk::POINT_NAME && request["phase"] == "reveal_wait" {
+                reveal_waits.push((
+                    request["id"].as_str().unwrap_or_default().to_owned(),
+                    request["name"].as_str().unwrap_or_default().to_owned(),
+                    request["account"].as_str().unwrap_or_default().to_owned(),
+                    request["ready_at"].as_u64().unwrap_or(0),
+                ));
+                continue;
+            }
             if kind == provider_chunk::POINT_NAME && request["phase"] == "waiting_account" {
                 waiting_account.push((
                     request["id"].as_str().unwrap_or_default().to_owned(),
@@ -13009,6 +13094,15 @@ impl Names {
             }
 
             let job_id = request["job"].as_str().map(str::to_owned);
+            // An upload stuck with nothing said for long is stopped (0.21.16); it then ends as
+            // failed, with its log's words, and storing the file again carries on.
+            if kind == provider_chunk::STORE_FILE {
+                if let (Some(jobs), Some(job)) = (&jobs, job_id.as_deref()) {
+                    if jobs.stop_if_stalled(job, cli::STALL_LIMIT) {
+                        std::thread::sleep(std::time::Duration::from_millis(200));
+                    }
+                }
+            }
             let state = job_id.as_deref().and_then(|job| jobs.as_ref()?.state(job).ok());
 
             // Live progress for running `store_file` jobs (sent / in a block + elapsed/ETA).
@@ -13121,6 +13215,9 @@ impl Names {
                     if done {
                         if let Some(cid) = prog.cid {
                             let done_total = prog.total.max(expected);
+                            if let Some(kept) = request["state_file"].as_str() {
+                                let _ = std::fs::remove_file(kept);
+                            }
                             request["state"] = json!("done");
                             request["cid"] = json!(cid);
                             request["address"] = json!(cid);
@@ -13147,7 +13244,7 @@ impl Names {
                         }
                     } else {
                         request["state"] = json!("failed");
-                        request["error"] = json!("storing the file didn't finish");
+                        request["error"] = json!("storing the file didn't finish; store the same file again and it carries on from the pieces already in blocks");
                         request["problem"] = json!(problem);
                     }
                     if let Some(fields) = request.as_object_mut() {
@@ -13243,6 +13340,31 @@ impl Names {
                     continue;
                 }
                 if kind == provider_chunk::POINT_NAME {
+                    if request["phase"] == "commit" {
+                        let name = request["name"].as_str().unwrap_or_default().to_owned();
+                        let log = job_id.as_deref().and_then(|job| jobs.as_ref().map(|j| j.whole_log(job))).unwrap_or_default();
+                        // A names tool older than 0.21.16 (the proving tool downloaded for private
+                        // claims) has no --commit-only, and sent nothing: registered in one job, as before.
+                        if !done && log.contains("--commit-only") && log.contains("unexpected argument") {
+                            let account = request["account"].as_str().unwrap_or_default().to_owned();
+                            old_tool_registrations.push((request["id"].as_str().unwrap_or_default().to_owned(), name, account));
+                            continue;
+                        }
+                        if done {
+                            let ready_at = provider_chunk::reveal_ready_at(&log).unwrap_or(now + provider_chunk::REVEAL_DUE_FALLBACK_MS);
+                            request["job"] = Value::Null;
+                            request["phase"] = json!("reveal_wait");
+                            request["ready_at"] = json!(ready_at);
+                            request["progress"] = json!(reveal_wait_progress(&name, ready_at, now, false));
+                        } else {
+                            request["finished"] = json!(now);
+                            request["state"] = json!("failed");
+                            request["error"] = json!("committing to the name didn't finish");
+                            request["problem"] = json!(problem);
+                        }
+                        changed = true;
+                        continue;
+                    }
                     if done && request["phase"] == "register" {
                         let req_id = request["id"].as_str().unwrap_or_default().to_owned();
                         let name = request["name"].as_str().unwrap_or_default().to_owned();
@@ -13499,19 +13621,16 @@ impl Names {
                 let setup = self.names_setup()?;
                 let jobs = self.jobs()?;
                 let job_id = jobs.prepare_chunk_concurrent(&name)?;
-                let args = provider_chunk::register_public_args(&bare, &name);
-                jobs.start(&setup, &job_id, &name, "point_name_register", args, None)
+                let args = provider_chunk::register_commit_args(&bare, &name);
+                jobs.start(&setup, &job_id, &name, "point_name_commit", args, None)
             })();
             let store = self.store();
             if let Some(request) = store.get_mut(&req_id) {
                 match start {
                     Ok(started) => {
                         request["job"] = started["id"].clone();
-                        request["phase"] = json!("register");
-                        request["progress"] = json!(format!(
-                            "Step 1 of 2: Registering {name}{} (commit + ~5 min wait + reveal)…",
-                            registry::NAME_SUFFIX
-                        ));
+                        request["phase"] = json!("commit");
+                        request["progress"] = json!(commit_progress(&name));
                     }
                     Err(why) => {
                         request["state"] = json!("failed");
@@ -13522,6 +13641,72 @@ impl Names {
                 }
             }
             changed = true;
+        }
+        for (req_id, name, account) in old_tool_registrations {
+            let bare = account.strip_prefix("Public/").unwrap_or(&account).to_owned();
+            let start = (|| -> Result<Value, String> {
+                let setup = self.names_setup()?;
+                let jobs = self.jobs()?;
+                let job_id = jobs.prepare_chunk_concurrent(&name)?;
+                jobs.start(&setup, &job_id, &name, "point_name_register", provider_chunk::register_public_args(&bare, &name), None)
+            })();
+            let store = self.store();
+            let Some(request) = store.get_mut(&req_id) else { continue };
+            match start {
+                Ok(started) => {
+                    request["job"] = started["id"].clone();
+                    request["phase"] = json!("register");
+                    request["progress"] = json!(format!("Step 1 of 2: Registering {name}{} (commit + ~5 min wait + reveal)…", registry::NAME_SUFFIX));
+                }
+                Err(why) => {
+                    request["state"] = json!("failed");
+                    request["finished"] = json!(now);
+                    request["error"] = json!("registering the name didn't start");
+                    request["problem"] = json!(why);
+                }
+            }
+            changed = true;
+        }
+        for (req_id, name, account, ready_at) in reveal_waits {
+            // The reveal is due once the commitment is old enough (the CLI waits out any
+            // difference between this computer's clock and the chain's). An upload from the same
+            // account still holds its nonces, so the reveal waits for it as the commit did.
+            let uploading = now >= ready_at && self.account_uploading(&account);
+            let start = if uploading {
+                Err(Some("an upload from the same account is sending".to_owned()))
+            } else if now >= ready_at {
+                let bare = account.strip_prefix("Public/").unwrap_or(&account).to_owned();
+                (|| -> Result<Value, String> {
+                    let setup = self.names_setup()?;
+                    let jobs = self.jobs()?;
+                    self.no_background_job()?;
+                    let job_id = jobs.prepare_chunk_concurrent(&name)?;
+                    let args = provider_chunk::register_public_args(&bare, &name);
+                    jobs.start(&setup, &job_id, &name, "point_name_register", args, None)
+                })()
+                .map_err(Some)
+            } else {
+                Err(None)
+            };
+            let store = self.store();
+            let Some(request) = store.get_mut(&req_id) else { continue };
+            match start {
+                Ok(started) => {
+                    request["job"] = started["id"].clone();
+                    request["phase"] = json!("register");
+                    request["progress"] = json!(format!("Step 1 of 2: Registering {name}{} (the reveal)…", registry::NAME_SUFFIX));
+                    changed = true;
+                }
+                // Not due yet, or the wallet is busy with something else just now: asked again
+                // at the next refresh. The commitment is kept by the names tool meanwhile.
+                Err(busy) => {
+                    let line = reveal_wait_progress(&name, ready_at, now, busy.is_some());
+                    if request["progress"].as_str() != Some(line.as_str()) {
+                        request["progress"] = json!(line);
+                        changed = true;
+                    }
+                }
+            }
         }
         // Poll public program calls that were submitted (`state == "sent"`) and are waiting
         // for their block, without blocking the main thread on slow RPCs.
@@ -13628,14 +13813,28 @@ impl Names {
 
     /// Whether a ChunkTech upload paid by `account` (`Public/<id>`) is still running: its pieces hold the
     /// account's next nonces, so another transaction from it now would be refused by the mempool.
+    /// Since 0.21.16 an upload whose names tool takes turns (`Jobs::takes_turns`) doesn't hold
+    /// them: the registration's commit or reveal goes at its next gap between batches.
     fn account_uploading(&mut self, account: &str) -> bool {
-        self.store().requests.iter().any(|r| {
+        let uploading = self.store().requests.iter().any(|r| {
             matches!(
                 r["kind"].as_str(),
                 Some(provider_chunk::STORE_FILE | provider_chunk::STORE_FOLDER)
             ) && r["state"] == "running"
                 && r["account"].as_str() == Some(account)
-        })
+        });
+        if !uploading {
+            return false;
+        }
+        // The upload's job (it records its account since 0.21.16): free when it takes turns;
+        // an older one, or one not started yet, holds the account.
+        match self.jobs() {
+            Ok(jobs) => {
+                let running = jobs.running().into_iter().any(|job| job["name"] == cli::CHUNK_JOB && job["account"].as_str() == Some(account));
+                !running || jobs.upload_holding(account).is_some()
+            }
+            Err(_) => true,
+        }
     }
 
     /// Approves a ChunkTech `store_file`, `store_folder`, or `point_name` request.
@@ -13671,9 +13870,11 @@ impl Names {
                 setup.wallet_ready()?;
                 let jobs = self.jobs()?;
                 let job_id = jobs.prepare_chunk_concurrent(cli::CHUNK_JOB)?;
-                let state_path = jobs.scratch(&job_id, "chunk-state.json");
+                // Kept across tries (0.21.16): an upload that stopped carries on when stored again.
+                let state_path = jobs.upload_state(&info.path, info.size, &written);
                 let args = provider_chunk::chunk_put_args(&bare_account, &info.mime, &state_path, &info.path);
-                let started = jobs.start(&setup, &job_id, cli::CHUNK_JOB, "store_file", args, Some(state_path))?;
+                let started = jobs.start_paid(&setup, &job_id, cli::CHUNK_JOB, "store_file", args, None, &written)?;
+                outcome["state_file"] = json!(state_path.to_string_lossy());
                 self.log_started(
                     &reply(Ok(started.clone())),
                     json!({
@@ -13718,10 +13919,11 @@ impl Names {
                 let info_for_job = info.clone();
                 let setup_for_job = setup.clone();
                 let bare_for_job = bare_account.clone();
-                let started = jobs.start_thread_job(
+                let started = jobs.start_thread_job_paid(
                     &job_id,
                     cli::CHUNK_JOB,
                     "store_folder",
+                    Some(&written),
                     move |log_path, work_dir| {
                         provider_chunk::run_folder_plan(
                             &info_for_job,
@@ -13844,9 +14046,11 @@ impl Names {
                         registry::NAME_SUFFIX
                     ));
                 } else if action == provider_chunk::ACTION_REGISTER_AND_SET {
+                    // Step 1 is the commitment alone; the reveal is its own job once it is old
+                    // enough, so the wallet is free during the wait (0.21.16).
                     let job_id = jobs.prepare_chunk_concurrent(&name)?;
-                    let args = provider_chunk::register_public_args(&bare_account, &name);
-                    let started = jobs.start(&setup, &job_id, &name, "point_name_register", args, None)?;
+                    let args = provider_chunk::register_commit_args(&bare_account, &name);
+                    let started = jobs.start(&setup, &job_id, &name, "point_name_commit", args, None)?;
                     self.log_started(
                         &reply(Ok(started.clone())),
                         json!({
@@ -13861,12 +14065,9 @@ impl Names {
                     );
                     outcome["state"] = json!("running");
                     outcome["job"] = started["id"].clone();
-                    outcome["phase"] = json!("register");
+                    outcome["phase"] = json!("commit");
                     outcome["step"] = json!(1);
-                    outcome["progress"] = json!(format!(
-                        "Step 1 of 2: Registering {name}{} (commit + ~5 min wait + reveal)…",
-                        registry::NAME_SUFFIX
-                    ));
+                    outcome["progress"] = json!(commit_progress(&name));
                 } else if !cid.is_empty() {
                     let job_id = jobs.prepare_chunk_concurrent(&name)?;
                     let args = provider_chunk::set_cid_text_args(&name, &cid, clear_old_chunk);
@@ -16891,6 +17092,174 @@ mod tests {
         }
         // Once it has ended, the wallet is free.
         assert_eq!(parsed(&names.cli_status())["value"]["busy"], Value::Null);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 0.21.16 (a Send sat behind a whole ChunkTech upload): a public Send from another account
+    /// starts beside an upload at once; one from the upload's own account, or beside an upload
+    /// whose account wasn't recorded, is refused as before, and so is anything not a public send.
+    #[test]
+    fn a_send_from_another_account_starts_beside_an_upload() {
+        let tail = "case \"$*\" in\n\
+                    *chunk*put*turns*) echo '{\"event\":\"start\",\"turns\":true,\"total\":3}'; sleep 2 ;;\n\
+                    *chunk*put*) sleep 2 ;;\n\
+                    *auth-transfer*) echo 'waiting for the upload from Public/x to pause (a few seconds)'; sleep 1; echo 'the account is free; sending now' ;;\n\
+                    esac\nexit 0";
+        let (mut names, dir) = with_fake_cli("send-beside-upload", tail);
+        // Says it is a LEZ 0.4.1 names tool, as the network asks.
+        let program = std::path::PathBuf::from(names.cli.clone().unwrap());
+        std::fs::write(&program, format!("#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'names 0.21.16 (LEZ v0.4.1)'; exit 0; fi\nfor arg in \"$@\"; do printf '[%s]\\n' \"$arg\"; done\n{tail}\n")).unwrap();
+        let wallet = std::path::PathBuf::from(names.cli_wallet.clone().unwrap());
+        std::fs::write(wallet.join("names.json"), format!("{{\"public\":\"{PUBLIC}\",\"private\":\"{PRIVATE}\"}}")).unwrap();
+        names.net = Net::Lez04;
+        let third = registry::account_text(&[9; 32]);
+        let upload = |names: &mut Names, account: Option<&str>| -> String {
+            let setup = names.cli_setup().unwrap();
+            let jobs = names.jobs().unwrap();
+            let id = jobs.prepare_chunk_concurrent(cli::CHUNK_JOB).unwrap();
+            let args = vec!["chunk".to_owned(), "put".to_owned()];
+            let args = if account.is_some_and(|a| a.ends_with("+turns")) { vec!["chunk".to_owned(), "put".to_owned(), "turns".to_owned()] } else { args };
+            let account = account.map(|a| a.trim_end_matches("+turns").to_owned());
+            let account = account.as_deref();
+            let started = match account {
+                Some(account) => jobs.start_paid(&setup, &id, cli::CHUNK_JOB, "store_file", args, None, account),
+                None => jobs.start(&setup, &id, cli::CHUNK_JOB, "store_file", args, None),
+            };
+            started.unwrap()["id"].as_str().unwrap().to_owned()
+        };
+
+        // An upload paid by a third account: the Send from the main public account starts now.
+        let up = upload(&mut names, Some(format!("Public/{third}").as_str()));
+        let paid = parsed(&names.cli_pay_account(format!("Public/{OTHER}"), "1000".into(), false));
+        assert_eq!(paid["success"], true, "{paid}");
+        assert_eq!(paid["value"]["kind"], "pay_account", "{paid}");
+        let sent = job_end(&mut names, paid["value"]["id"].as_str().unwrap());
+        assert_eq!(sent["state"], "done", "{sent}");
+        // A wallet job that is not a public send still waits for the upload.
+        assert!(names.jobs().unwrap().prepare(cli::WALLET_JOB).unwrap_err().contains("store_file"));
+        // Making an account main is not held by it: the upload names the account it pays from.
+        let main = parsed(&names.cli_account_use(format!("Public/{PUBLIC}")));
+        assert!(!main["error"].as_str().unwrap_or_default().contains("to finish first"), "{main}");
+        assert_eq!(job_end(&mut names, &up)["state"], "done");
+
+        // An upload paid by the main public account itself: its pieces hold that account's nonces.
+        let up = upload(&mut names, Some(format!("Public/{PUBLIC}").as_str()));
+        let refused = parsed(&names.cli_pay_account(format!("Public/{OTHER}"), "1000".into(), false));
+        assert!(refused["error"].as_str().unwrap().contains("pays from this same account"), "{refused}");
+        assert_eq!(job_end(&mut names, &up)["state"], "done");
+
+        // The same account, with a names tool that takes turns (it said so as it started): the
+        // Send starts now and waits inside the names tool for the upload's next gap, and the job
+        // says so while it waits.
+        let up = upload(&mut names, Some(format!("Public/{PUBLIC}+turns").as_str()));
+        for _ in 0..100 {
+            if names.jobs().unwrap().takes_turns(&up) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let paid = parsed(&names.cli_pay_account(format!("Public/{OTHER}"), "1000".into(), false));
+        assert_eq!(paid["success"], true, "{paid}");
+        let send = paid["value"]["id"].as_str().unwrap().to_owned();
+        let mut noted = false;
+        for _ in 0..100 {
+            let state = parsed(&names.job(send.clone()))["value"].clone();
+            if state["note"] == cli::WAITING_FOR_UPLOAD {
+                noted = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(noted, "the Send says it waits for the upload's gap");
+        assert_eq!(job_end(&mut names, &send)["state"], "done");
+        assert_eq!(job_end(&mut names, &up)["state"], "done");
+
+        // An upload whose account wasn't recorded (started by an older module): refused, as before.
+        let up = upload(&mut names, None);
+        let refused = parsed(&names.cli_pay_account(format!("Public/{OTHER}"), "1000".into(), false));
+        assert!(refused["error"].as_str().unwrap().contains("busy with \"store_file\""), "{refused}");
+        assert_eq!(job_end(&mut names, &up)["state"], "done");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 0.21.16 (Jef: "we cant have this be reg a name and the wallet is frozen for 20 mins"): a
+    /// ChunkTech registration commits in one short job and reveals in another once the
+    /// commitment is old enough. In between no job holds the wallet, so a Send starts; a reveal
+    /// that comes due while the Send runs waits for it, then goes, and the name is pointed.
+    #[test]
+    fn a_send_starts_while_a_registration_waits_to_reveal() {
+        let expected_cid = "zz3MgqSM51NLftJAXR78DJxXHjVKvugoDyb1fcqPqWemgNZVEAxNp";
+        let (mut names, dir) = with_fake_cli("send-during-reveal-wait", "exit 0");
+        let setup = names.cli_setup().unwrap();
+        let argv_log = dir.join("argv.log");
+        let script = format!(
+            "#!/bin/sh\n\
+             if [ \"$1\" = \"--version\" ]; then echo \"names 0.21.16 (LEZ v0.4.1)\"; exit 0; fi\n\
+             echo \"$*\" >> \"{}\"\n\
+             case \"$*\" in\n\
+             *--commit-only*) echo 'mycat.lez is committed'; echo \"reveal-ready-at $(( $(date +%s) * 1000 + 2500 ))\" ;;\n\
+             *auth-transfer*) sleep 5 ;;\n\
+             esac\n\
+             exit 0\n",
+            argv_log.display()
+        );
+        std::fs::write(&setup.program, script).unwrap();
+        std::fs::write(setup.wallet.join("names.json"), format!("{{\"public\":\"{PUBLIC}\",\"private\":\"{PRIVATE}\"}}")).unwrap();
+        names.net = Net::Lez04;
+        names.sequencer = registry::stub_chain_at(1_800_000_000_000);
+
+        as_caller(app("chunktech"));
+        let proposed = parsed(&names.propose_point_name("mycat".into(), expected_cid.to_owned()));
+        let req_id = proposed["value"]["request"].as_str().unwrap().to_owned();
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let approved = parsed(&names.approve_request(req_id.clone(), format!("Public/{PUBLIC}")));
+        assert_eq!(approved["value"]["phase"], "commit", "{approved}");
+
+        // The commit job ends; the request waits for its reveal with no job.
+        as_caller(app("chunktech"));
+        let mut waiting = Value::Null;
+        for _ in 0..100 {
+            let st = parsed(&names.request_status(req_id.clone()))["value"].clone();
+            if st["phase"] == "reveal_wait" {
+                waiting = st;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+        assert_eq!(waiting["phase"], "reveal_wait", "{waiting}");
+        assert!(waiting["progress"].as_str().unwrap().contains("You can use the wallet meanwhile"), "{waiting}");
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        assert_eq!(names.jobs().unwrap().running(), Vec::<Value>::new(), "nothing holds the wallet during the wait");
+
+        // A Send (and making an account main) starts during the wait.
+        assert_eq!(parsed(&names.cli_account_use(format!("Public/{PUBLIC}")))["error"].as_str().is_some_and(|e| e.contains("to finish first")), false);
+        let paid = parsed(&names.cli_pay_account(format!("Public/{OTHER}"), "1000".into(), false));
+        assert_eq!(paid["success"], true, "{paid}");
+        let send = paid["value"]["id"].as_str().unwrap().to_owned();
+
+        // The reveal comes due while the Send runs: it waits for the wallet, then goes.
+        as_caller(app("chunktech"));
+        let mut said_busy = false;
+        let mut final_status = Value::Null;
+        for _ in 0..300 {
+            let st = parsed(&names.request_status(req_id.clone()))["value"].clone();
+            said_busy |= st["progress"].as_str().is_some_and(|p| p.contains("as soon as the wallet is free"));
+            if st["state"] != "running" {
+                final_status = st;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+        assert!(said_busy, "the reveal waited for the Send");
+        assert_eq!(final_status["state"], "done", "{final_status}");
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        assert_eq!(job_end(&mut names, &send)["state"], "done");
+        let calls = std::fs::read_to_string(&argv_log).unwrap();
+        let commit = calls.find(&format!("register --owner={PUBLIC} --term=1y --commit-only -- mycat")).expect(&calls);
+        let pay = calls.find("auth-transfer send").expect(&calls);
+        let reveal = calls.find(&format!("register --owner={PUBLIC} --term=1y --wait -- mycat")).expect(&calls);
+        assert!(commit < pay && pay < reveal, "commit, then the Send, then the reveal: {calls}");
+        assert!(calls.contains(&format!("set-text -- mycat cid {expected_cid}")), "{calls}");
         let _ = std::fs::remove_dir_all(dir);
     }
 
