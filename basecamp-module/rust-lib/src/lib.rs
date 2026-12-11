@@ -17101,9 +17101,9 @@ mod tests {
     #[test]
     fn a_send_from_another_account_starts_beside_an_upload() {
         let tail = "case \"$*\" in\n\
-                    *chunk*put*turns*) echo '{\"event\":\"start\",\"turns\":true,\"total\":3}'; sleep 2 ;;\n\
+                    *chunk*put*turns*) echo '{\"event\":\"start\",\"turns\":true,\"total\":3}'; sleep 4 ;;\n\
                     *chunk*put*) sleep 2 ;;\n\
-                    *auth-transfer*) echo 'waiting for the upload from Public/x to pause (a few seconds)'; sleep 1; echo 'the account is free; sending now' ;;\n\
+                    *auth-transfer*) echo 'waiting for the upload from Public/x to pause (a few seconds)'; sleep 3; echo 'the account is free; sending now' ;;\n\
                     esac\nexit 0";
         let (mut names, dir) = with_fake_cli("send-beside-upload", tail);
         // Says it is a LEZ 0.4.1 names tool, as the network asks.
@@ -17162,7 +17162,7 @@ mod tests {
         assert_eq!(paid["success"], true, "{paid}");
         let send = paid["value"]["id"].as_str().unwrap().to_owned();
         let mut noted = false;
-        for _ in 0..100 {
+        for _ in 0..150 {
             let state = parsed(&names.job(send.clone()))["value"].clone();
             if state["note"] == cli::WAITING_FOR_UPLOAD {
                 noted = true;

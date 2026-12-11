@@ -3930,6 +3930,31 @@ mod tests {
         assert_eq!(ended_unwatched("submitted ab\n").0, "unknown", "anything else as before");
     }
 
+    /// 0.21.16 (quit Basecamp mid-upload, open it again): the upload's names tool kept going and
+    /// ended while no module watched it. The reopened module reads how it ended from its log, so
+    /// its request ends and a registration queued behind it starts; it said "running" for good.
+    #[test]
+    fn an_upload_left_by_a_closed_module_ends_by_its_log() {
+        let dir = scratch_dir("reopened");
+        let jobs = Jobs { dir: dir.join("jobs") };
+        private_dir(&jobs.dir).unwrap();
+        // A process that has ended: a short-lived child's pid, reaped.
+        let mut child = Command::new("/bin/sh").args(["-c", "exit 0"]).spawn().unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        for (id, log, want) in [
+            ("-chunk-1", "{\"event\":\"start\",\"turns\":true,\"total\":1}\n{\"event\":\"done\",\"cid\":\"z1\",\"total\":1}\n", "done"),
+            ("-chunk-2", "{\"event\":\"start\",\"turns\":true,\"total\":3}\n{\"event\":\"piece\",\"piece\":1}\n", "failed"),
+        ] {
+            jobs.write(id, &json!({ "id": id, "name": CHUNK_JOB, "kind": "store_file", "account": "Public/x", "started": 1, "pid": pid, "state": "running", "exit": null, "finished": null }));
+            std::fs::write(jobs.path(id, "log"), log).unwrap();
+            let state = jobs.state(id).unwrap();
+            assert_eq!(state["state"], want, "{state}");
+        }
+        assert!(jobs.running().is_empty(), "nothing holds the account any more");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// 0.21.16: the same file from the same account keeps its progress in one place across
     /// tries, so storing it again after a stop carries on.
     #[test]
