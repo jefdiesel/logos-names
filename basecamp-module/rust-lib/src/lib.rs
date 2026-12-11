@@ -17102,7 +17102,7 @@ mod tests {
     fn a_send_from_another_account_starts_beside_an_upload() {
         let tail = "case \"$*\" in\n\
                     *chunk*put*turns*) echo '{\"event\":\"start\",\"turns\":true,\"total\":3}'; sleep 4 ;;\n\
-                    *chunk*put*) sleep 2 ;;\n\
+                    *chunk*put*) sleep 8 ;;\n\
                     *auth-transfer*) echo 'waiting for the upload from Public/x to pause (a few seconds)'; sleep 3; echo 'the account is free; sending now' ;;\n\
                     esac\nexit 0";
         let (mut names, dir) = with_fake_cli("send-beside-upload", tail);
@@ -17135,7 +17135,8 @@ mod tests {
         assert_eq!(paid["value"]["kind"], "pay_account", "{paid}");
         let sent = job_end(&mut names, paid["value"]["id"].as_str().unwrap());
         assert_eq!(sent["state"], "done", "{sent}");
-        // A wallet job that is not a public send still waits for the upload.
+        // The upload (8 s) still runs: a wallet job that is not a public send still waits for it.
+        assert_eq!(names.jobs().unwrap().running_for(cli::CHUNK_JOB).as_deref(), Some(up.as_str()));
         assert!(names.jobs().unwrap().prepare(cli::WALLET_JOB).unwrap_err().contains("store_file"));
         // Making an account main is not held by it: the upload names the account it pays from.
         let main = parsed(&names.cli_account_use(format!("Public/{PUBLIC}")));
