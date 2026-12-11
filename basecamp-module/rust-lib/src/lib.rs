@@ -371,6 +371,12 @@ const LEZ04_TOOL_SHA256: &str = "674b819608665b644fb691d6075a5c998a88de6cd274fcf
 /// Its file in the module's own folder.
 const LEZ04_TOOL_FILE: &str = "names-lez04";
 
+/// The bundled (bare) names tool beside a kept proving tool (0.21.17): the proving tool, kept at
+/// `names-lez04` for private proving, may be older than the app (the downloaded names 0.21.0
+/// lacks account turns and `register --commit-only`), so public work runs on this one
+/// (`Names::public_setup`).
+const LEZ04_PUBLIC_TOOL_FILE: &str = "names-lez04-public";
+
 /// Which names network the module uses: where names are looked up, registered and paid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum Net {
@@ -4328,6 +4334,42 @@ impl Names {
     }
 
     /// The CLI as names use it: home's sequencer and home's wallet, whichever zone is in use.
+    /// `cli_setup` for public work (a Send, an upload, a ChunkTech registration step, Make main):
+    /// on LEZ 0.4, when the tool set is a proving tool and the bundled tool sits beside it
+    /// (`LEZ04_PUBLIC_TOOL_FILE`) at a newer version, the bundled one (0.21.17). It takes the
+    /// account turns the uploads take, and has `register --commit-only`. Else as `cli_setup`.
+    fn public_setup(&self) -> Result<cli::Setup, String> {
+        let mut setup = self.cli_setup()?;
+        if let Some(public) = self.public_tool(&setup.program) {
+            setup.program = public;
+        }
+        Ok(setup)
+    }
+
+    /// The bundled tool beside `program` to run public work with, if there is one newer than it.
+    fn public_tool(&self, program: &std::path::Path) -> Option<std::path::PathBuf> {
+        if self.net != Net::Lez04 || program.file_name().and_then(|name| name.to_str()) != Some(LEZ04_TOOL_FILE) {
+            return None;
+        }
+        let public = program.with_file_name(LEZ04_PUBLIC_TOOL_FILE);
+        if !public.is_file() {
+            return None;
+        }
+        let line = self.cli_line(&public).ok().filter(|line| line.contains(&lez04_cli_mark()))?;
+        let (theirs, _) = parse_cli_semver(&self.cli_line(program).ok()?)?;
+        let (ours, _) = parse_cli_semver(&line)?;
+        (ours > theirs).then_some(public)
+    }
+
+    /// `names_setup` for public work (`public_setup`).
+    fn names_public_setup(&self) -> Result<cli::Setup, String> {
+        let mut setup = self.names_setup()?;
+        if let Some(public) = self.public_tool(&setup.program) {
+            setup.program = public;
+        }
+        Ok(setup)
+    }
+
     fn names_setup(&self) -> Result<cli::Setup, String> {
         let mut setup = self.cli_setup()?;
         if !self.on_home() {
@@ -4651,8 +4693,15 @@ impl Names {
             let installed_proves = is_current_prover(&ours);
             let bundled_proves = is_current_prover(&part);
             if installed_proves && !bundled_proves {
-                let _ = std::fs::remove_file(&part);
-                return Ok(json!({ "installed": false, "kept": set }));
+                // The proving tool stays for private proving; the bundled one goes beside it and
+                // runs the public work (0.21.17: on the Mini the kept proving tool was names
+                // 0.21.0, so uploads, Sends and ChunkTech registrations missed 0.21.16's turns).
+                let public = bin.join(LEZ04_PUBLIC_TOOL_FILE);
+                std::fs::rename(&part, &public).map_err(|error| format!("couldn't put the names tool in place: {error}"))?;
+                if let Ok(mut lines) = self.cli_lines.lock() {
+                    lines.remove(&public);
+                }
+                return Ok(json!({ "installed": false, "kept": set, "public_tool": public, "public_version": line }));
             }
             let installed_line = cli::version(&ours).ok();
             let installed_ok = installed_line.as_deref().is_some_and(|l| l.contains(&lez04_cli_mark()));
@@ -4873,7 +4922,8 @@ impl Names {
     /// `wallet_job_by` for a public send paid by `payer` (`Public/<id>` or bare): on LEZ 0.4 it
     /// starts beside a file upload paid by another account (`Jobs::prepare_paid_by`, 0.21.16).
     fn wallet_job_paid(&self, kind: &str, start: &mut Start, payer: Option<&str>, build: impl FnOnce(&cli::Setup) -> Result<Vec<String>, String>) -> Result<Value, String> {
-        let setup = self.cli_setup()?;
+        // A public send runs on the bundled tool when a proving tool is kept beside it (0.21.17).
+        let setup = if payer.is_some() { self.public_setup()? } else { self.cli_setup()? };
         setup.wallet_ready()?;
         let command = build(&setup)?;
         self.no_background_job()?;
@@ -5319,7 +5369,7 @@ impl Names {
         reply((|| {
             let name = registry::parse_name(typed)?;
             self.names_here()?;
-            let setup = self.cli_setup()?;
+            let setup = if payer.is_some() { self.public_setup()? } else { self.cli_setup()? };
             setup.wallet_ready()?;
             self.no_background_job()?;
             let program = self.program.unwrap_or(registry::NATIVE_TOKEN);
@@ -9596,7 +9646,7 @@ impl NamesModule for Names {
             return reply(Err(refused));
         }
         reply((|| {
-            let setup = self.cli_setup()?;
+            let setup = self.public_setup()?;
             // Beside an upload or a ChunkTech registration step (0.21.16): they name their account
             // (`--from`, `--owner`), never the main one, and the names tool keeps names.json under
             // its lock, so a Send from another account can make it main first.
@@ -13548,7 +13598,7 @@ impl Names {
                 }
                 LinkedCid::Ready(cid, hex) => {
                     let step_start = (|| -> Result<Value, String> {
-                        let setup = self.names_setup()?;
+                        let setup = self.names_public_setup()?;
                         let jobs = self.jobs()?;
                         let job_id = jobs.prepare_chunk_concurrent(&name)?;
                         let args = provider_chunk::set_cid_text_args(&name, &cid, clear_old_chunk);
@@ -13618,7 +13668,7 @@ impl Names {
             }
             let bare = account.strip_prefix("Public/").unwrap_or(&account).to_owned();
             let start = (|| -> Result<Value, String> {
-                let setup = self.names_setup()?;
+                let setup = self.names_public_setup()?;
                 let jobs = self.jobs()?;
                 let job_id = jobs.prepare_chunk_concurrent(&name)?;
                 let args = provider_chunk::register_commit_args(&bare, &name);
@@ -13645,7 +13695,7 @@ impl Names {
         for (req_id, name, account) in old_tool_registrations {
             let bare = account.strip_prefix("Public/").unwrap_or(&account).to_owned();
             let start = (|| -> Result<Value, String> {
-                let setup = self.names_setup()?;
+                let setup = self.names_public_setup()?;
                 let jobs = self.jobs()?;
                 let job_id = jobs.prepare_chunk_concurrent(&name)?;
                 jobs.start(&setup, &job_id, &name, "point_name_register", provider_chunk::register_public_args(&bare, &name), None)
@@ -13677,7 +13727,7 @@ impl Names {
             } else if now >= ready_at {
                 let bare = account.strip_prefix("Public/").unwrap_or(&account).to_owned();
                 (|| -> Result<Value, String> {
-                    let setup = self.names_setup()?;
+                    let setup = self.names_public_setup()?;
                     let jobs = self.jobs()?;
                     self.no_background_job()?;
                     let job_id = jobs.prepare_chunk_concurrent(&name)?;
@@ -13866,7 +13916,7 @@ impl Names {
                 if info.size != request["size"].as_u64().unwrap_or(0) || info.pieces != raw_pieces {
                     return Err("that file changed on disk since you asked to store it; reject this and try again".to_owned());
                 }
-                let setup = self.cli_setup()?;
+                let setup = self.public_setup()?;
                 setup.wallet_ready()?;
                 let jobs = self.jobs()?;
                 let job_id = jobs.prepare_chunk_concurrent(cli::CHUNK_JOB)?;
@@ -13917,7 +13967,7 @@ impl Names {
                 {
                     return Err("that folder changed on disk since you asked to store it; reject this and try again".to_owned());
                 }
-                let setup = self.cli_setup()?;
+                let setup = self.public_setup()?;
                 setup.wallet_ready()?;
                 let jobs = self.jobs()?;
                 let job_id = jobs.prepare_chunk_concurrent(cli::CHUNK_JOB)?;
@@ -14039,7 +14089,7 @@ impl Names {
                     }
                 }
                 let action = request["action"].as_str().unwrap_or(provider_chunk::ACTION_SET_TEXT);
-                let setup = self.names_setup()?;
+                let setup = self.names_public_setup()?;
                 setup.wallet_ready()?;
                 let jobs = self.jobs()?;
                 if action == provider_chunk::ACTION_REGISTER_AND_SET && self.account_uploading(&written) {
@@ -27485,6 +27535,33 @@ mod tests {
         let kept = parsed(&names.cli_install_bundled(bundled.to_string_lossy().into_owned(), bare_newer));
         assert_eq!(kept["value"]["installed"], false, "{kept}");
         assert!(is_current_prover(&ours));
+        // 0.21.17 (the Mini kept names 0.21.0's proving tool, so 0.21.16's turns never ran there):
+        // the newer bundled tool goes beside it, and public work runs on it; proving stays.
+        let public = bin.join(LEZ04_PUBLIC_TOOL_FILE);
+        assert_eq!(kept["value"]["public_tool"].as_str(), public.to_str(), "{kept}");
+        assert!(public.is_file());
+        let mut ran_on = std::path::PathBuf::new();
+        for _ in 0..100 {
+            ran_on = names.public_setup().unwrap().program;
+            if ran_on == public {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(ran_on, public, "a Send, an upload, a ChunkTech registration step: the bundled 0.22.0");
+        assert_eq!(names.cli_setup().unwrap().program, ours, "private proving: the kept proving tool");
+        // A bundled tool no newer than the proving tool isn't preferred to it.
+        put(&public, &tool(r#"{"run":false,"prove":false,"bare":true,"token_report":true}"#, "0.20.0"));
+        let mut ran_on = public.clone();
+        for _ in 0..100 {
+            ran_on = names.public_setup().unwrap().program;
+            if ran_on == ours {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(ran_on, ours);
+        std::fs::remove_file(&public).unwrap();
         let again = parsed(&names.cli_install());
         assert_eq!((again["value"]["installed"].as_bool(), again["value"]["job"].is_null()), (Some(true), true), "{again}");
 
