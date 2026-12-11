@@ -207,6 +207,9 @@ pub struct Rpc {
     /// Optional local nonce override for one account (used by concurrent `names chunk put`
     /// batches so `WalletCore::send_pub_tx` signs consecutive nonces without waiting for blocks).
     nonce_override: Arc<Mutex<Option<(AccountId, Nonce)>>>,
+    /// The most blocks one `getBlockRange` asks for: unbounded (the wallet's own batch) until
+    /// the sequencer refuses a reply as too big, then halved each time (0.21.20).
+    block_cap: Arc<AtomicU64>,
 }
 
 impl Rpc {
@@ -230,6 +233,7 @@ impl Rpc {
             paced: paced(url),
             backoff: Backoff::DEFAULT,
             nonce_override: Arc::new(Mutex::new(None)),
+            block_cap: Arc::new(AtomicU64::new(u64::MAX)),
         })
     }
 
@@ -313,6 +317,58 @@ pub fn rate_limited(error: &ClientError) -> bool {
     }
 }
 
+/// The JSON-RPC error code a sequencer (jsonrpsee) answers with when its reply would pass its
+/// size limit: `Response is too big`, data `Exceeded max limit of 10485760`.
+pub const TOO_BIG_CODE: i32 = -32008;
+
+/// Whether `error` is a reply refused for its size: by the sequencer (-32008), or by this
+/// client's own limit.
+pub fn too_big(error: &ClientError) -> bool {
+    match error {
+        ClientError::Call(object) => object.code() == TOO_BIG_CODE || object.message().contains("Response is too big"),
+        other => {
+            let text = other.to_string().to_ascii_lowercase();
+            text.contains("too big") || text.contains("too large")
+        }
+    }
+}
+
+/// Reads blocks `start..=end` with `fetch`, at most `cap` blocks a call. A call refused as too
+/// big (`is_too_big`) is made again with half as many blocks, down to one; the smaller size is
+/// kept in `cap` for every later read. The blocks come back in order. One block refused alone
+/// is an error.
+pub async fn blocks_in_pieces<B, E, F, Fut>(
+    start: u64,
+    end: u64,
+    cap: &AtomicU64,
+    mut fetch: F,
+    is_too_big: impl Fn(&E) -> bool,
+) -> Result<Vec<B>, E>
+where
+    F: FnMut(u64, u64) -> Fut,
+    Fut: Future<Output = Result<Vec<B>, E>>,
+{
+    let mut blocks = Vec::new();
+    let mut from = start;
+    while from <= end {
+        let size = cap.load(Ordering::Relaxed).max(1);
+        let to = end.min(from.saturating_add(size - 1));
+        match fetch(from, to).await {
+            Ok(piece) => blocks.extend(piece),
+            Err(error) if to > from && is_too_big(&error) => {
+                cap.fetch_min((to - from).div_ceil(2).max(1), Ordering::Relaxed);
+                continue;
+            }
+            Err(error) => return Err(error),
+        }
+        if to == u64::MAX {
+            break;
+        }
+        from = to + 1;
+    }
+    Ok(blocks)
+}
+
 /// Parameters already serialized, so a call can be sent again.
 struct Raw(Option<Box<RawValue>>);
 
@@ -365,8 +421,12 @@ impl wallet::WalletSequencerClient for Rpc {
         RpcClient::get_block(self, block_id).await
     }
 
+    /// In pieces small enough for the sequencer's reply limit: a range it refuses as too big
+    /// (`Response is too big`, 10 MiB on the v0.4.1 testnet, hit near block 13165 at the wallet's
+    /// default 100 blocks) is asked again in halves, down to one block, and later reads keep the
+    /// smaller size (0.21.20).
     async fn get_block_range(&self, start_block_id: BlockId, end_block_id: BlockId) -> Result<Vec<Block>, Self::Error> {
-        RpcClient::get_block_range(self, start_block_id, end_block_id).await
+        blocks_in_pieces(start_block_id, end_block_id, &self.block_cap, |from, to| RpcClient::get_block_range(self, from, to), too_big).await
     }
 
     async fn get_last_block_id(&self) -> Result<BlockId, Self::Error> {
@@ -581,6 +641,51 @@ mod tests {
 
     const LIMITED: (u16, &str, &str) = (429, "Retry-After: 10\r\n", r#"{"jsonrpc":"2.0","id":0,"error":{"code":-32005,"message":"rate limited; slow down"}}"#);
     const BLOCK_7: (u16, &str, &str) = (200, "", r#"{"jsonrpc":"2.0","id":0,"result":7}"#);
+
+    /// 0.21.20: the v0.4.1 testnet refuses 100 blocks near 13165 ("Response is too big"): the
+    /// range is read again in halves, in order, and the smaller size is kept.
+    #[tokio::test]
+    async fn a_range_refused_as_too_big_is_read_in_halves_and_the_size_kept() {
+        let cap = AtomicU64::new(u64::MAX);
+        let asked = Mutex::new(Vec::new());
+        // Pretend the reply limit holds 7 blocks.
+        let fetch = |from: u64, to: u64| {
+            asked.lock().unwrap().push((from, to));
+            async move { if to - from + 1 > 7 { Err("Response is too big") } else { Ok((from..=to).collect::<Vec<u64>>()) } }
+        };
+        let blocks = blocks_in_pieces(1, 100, &cap, fetch, |error: &&str| error.contains("too big")).await.unwrap();
+        assert_eq!(blocks, (1..=100).collect::<Vec<u64>>(), "every block, once, in order");
+        let size = cap.load(Ordering::Relaxed);
+        assert!((1..=7).contains(&size), "{size}");
+        assert_eq!(asked.lock().unwrap()[0], (1, 100), "the whole range is asked first");
+        // A later read starts at the kept size: nothing refused.
+        asked.lock().unwrap().clear();
+        let more = blocks_in_pieces(101, 120, &cap, fetch, |error: &&str| error.contains("too big")).await.unwrap();
+        assert_eq!(more, (101..=120).collect::<Vec<u64>>());
+        assert!(asked.lock().unwrap().iter().all(|(from, to)| to - from + 1 <= 7));
+        // One block too big alone, and any other error, is an error.
+        let one = AtomicU64::new(u64::MAX);
+        let never = |_: u64, _: u64| async { Err::<Vec<u64>, _>("Response is too big") };
+        assert!(blocks_in_pieces(5, 8, &one, never, |error: &&str| error.contains("too big")).await.is_err());
+        assert_eq!(one.load(Ordering::Relaxed), 1, "halved down to one block");
+        let refused = |_: u64, _: u64| async { Err::<Vec<u64>, _>("connection refused") };
+        assert!(blocks_in_pieces(5, 8, &AtomicU64::new(u64::MAX), refused, |error: &&str| error.contains("too big")).await.is_err());
+        // An empty range asks nothing.
+        assert!(blocks_in_pieces(9, 8, &AtomicU64::new(u64::MAX), never, |_: &&str| true).await.unwrap().is_empty());
+    }
+
+    /// The sequencer's own answer, as the v0.4.1 testnet gave it for blocks 13160-13259.
+    #[tokio::test]
+    async fn the_sequencers_too_big_answer_is_split_through_the_client() {
+        const TOO_BIG: (u16, &str, &str) = (200, "", r#"{"jsonrpc":"2.0","id":0,"error":{"code":-32008,"message":"Response is too big","data":"Exceeded max limit of 10485760"}}"#);
+        const NO_BLOCKS: (u16, &str, &str) = (200, "", r#"{"jsonrpc":"2.0","id":0,"result":[]}"#);
+        let server = fake_rpc(vec![TOO_BIG, NO_BLOCKS]);
+        let rpc = Rpc::new(&server.url, None).unwrap().with_backoff(QUICK);
+        let blocks = wallet::WalletSequencerClient::get_block_range(&rpc, 13160, 13259).await.unwrap();
+        assert!(blocks.is_empty());
+        assert_eq!(server.count(), 3, "refused once, then two halves");
+        assert_eq!(rpc.block_cap.load(Ordering::Relaxed), 50);
+    }
 
     #[tokio::test]
     async fn a_429_twice_then_an_answer_succeeds() {

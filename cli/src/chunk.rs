@@ -905,35 +905,11 @@ async fn simulate(
     Ok(cycles)
 }
 
-/// Waits for `hash` to be included and verifies it did not revert.
+/// Waits for `hash` to be included and verifies it did not revert (its receipt). A change not
+/// seen in time is [`crate::NotSeenYet`], never "not applied" (0.21.20).
 async fn finish(wallet: &WalletCore<Rpc>, hash: HashType) -> Result<(u64, Option<u128>)> {
-    let polled = tokio::time::timeout(
-        std::time::Duration::from_secs(crate::INCLUSION_WAIT_S.max(180)),
-        wallet.poll_transaction(hash),
-    )
-    .await;
-    let (_, block_id) = match polled {
-        Ok(Ok(found)) => found,
-        Ok(Err(error)) => return Err(anyhow!(crate::not_included(hash, None))).context(error.to_string()),
-        Err(_) => bail!(crate::not_included(hash, Some(crate::INCLUSION_WAIT_S.max(180)))),
-    };
-    let block = wallet
-        .get_block(block_id)
-        .await?
-        .ok_or_else(|| anyhow!("block {block_id} is missing"))?;
-    let reverted = block
-        .body
-        .transactions
-        .iter()
-        .position(|t| t.hash() == hash)
-        .is_some_and(|p| block.body.is_reverted(p));
-    if reverted {
-        bail!(
-            "{} was included in block {block_id} but reverted; its fee was charged",
-            hex_encode(&hash.0)
-        );
-    }
-    Ok((block_id, crate::landed_in(&block, &hash).and_then(|landed| landed.fee)))
+    let (_, block_id) = crate::watch_inclusion(wallet, hash).await?;
+    crate::outcome_in(wallet, hash, block_id).await?.applied(hash, block_id)
 }
 
 /// Measures execution cycles via local simulation when `prover::can_run()`, falling back to
@@ -1010,6 +986,8 @@ async fn send_one(
         match sent {
             Ok(hash) => match finish(wallet, hash).await {
                 Ok((block, fee)) => return Ok((hash, block, cycles, fee)),
+                // Sent and maybe still landing: sending it again could pay twice (0.21.20).
+                Err(e) if crate::may_still_land(&e) => return Err(e),
                 Err(e) => last = e,
             },
             Err(e) => last = anyhow!("the sequencer refused it: {e:?}"),

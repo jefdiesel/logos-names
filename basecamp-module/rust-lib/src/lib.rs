@@ -13221,6 +13221,10 @@ impl Names {
         let private_changed = self.private_refresh();
         let jobs = self.jobs().ok();
         let now = provider::now_ms();
+        let sequencer_now = self.sequencer.clone();
+        // (req_id, zone, entry): private calls sent and not seen in a block yet; their History
+        // line is kept by id so the chain read below settles it (0.21.20).
+        let mut private_sent: Vec<(String, Option<String>, Value)> = Vec::new();
         let store = self.store();
         let mut changed = private_changed;
         let mut tokens_moved = false;
@@ -13578,6 +13582,44 @@ impl Names {
                     continue;
                 }
 
+                // A private call the names tool sent and didn't see fail may still land: its wait
+                // ends long before a private call can (deal-room spike S6 landed 3 minutes after
+                // 0.21.19 said "not applied ... ask again"). It stays open as "sent", with its hash,
+                // until its receipt is read below, and is never offered again (0.21.20). Keyed on
+                // the log's `submitted <hash>`, so the older proving tool's words count too.
+                if kind == provider::PRIVATE_CALL && !done {
+                    let whole = job_id.as_deref().and_then(|job| jobs.as_ref().map(|j| j.whole_log(job))).unwrap_or_default();
+                    if let Some(tx) = provider_private::sent_maybe_landing(&whole) {
+                        request["state"] = json!("sent");
+                        request["tx"] = json!(tx);
+                        request["error"] = Value::Null;
+                        request["sequencer"] = json!(sequencer_now.clone());
+                        request["progress"] = json!(provider_private::NOT_SEEN_YET_LINE);
+                        let payer = request["fee_payer_account"]
+                            .as_str()
+                            .or_else(|| request["report"]["fee"]["payer"].as_str())
+                            .or_else(|| request["signer"].as_str())
+                            .or_else(|| request["account"].as_str())
+                            .unwrap_or_default()
+                            .to_owned();
+                        let mut line = json!({
+                            "kind": "app_private_call",
+                            "chain": "lez",
+                            "app": request["app"],
+                            "from": payer,
+                            "to": request["account"],
+                            "state": "sending",
+                            "tx": tx,
+                        });
+                        let fee = cli::parse_fee(&whole);
+                        if !fee.is_null() {
+                            line["fee"] = fee;
+                        }
+                        private_sent.push((request["id"].as_str().unwrap_or_default().to_owned(), request["zone"].as_str().map(str::to_owned), line));
+                        changed = true;
+                        continue;
+                    }
+                }
                 request["state"] = json!(if done { "done" } else { "failed" });
                 request["finished"] = json!(now);
                 if !done {
@@ -13643,6 +13685,17 @@ impl Names {
                 }
                 tokens_moved |= request["asset_kind"] == provider::TOKEN;
                 changed = true;
+            }
+        }
+        if !private_sent.is_empty() {
+            let fallback_zone = self.zones.current_id().to_owned();
+            for (req_id, zone, line) in private_sent {
+                let Some(dir) = config_dir() else { break };
+                let zone = zone.as_deref().unwrap_or(&fallback_zone);
+                let act_id = activity::add(&dir, now / 1000, activity::in_zone(line, zone));
+                if let Some(request) = self.store().get_mut(&req_id) {
+                    request["activity_id"] = json!(act_id);
+                }
             }
         }
         // Advance `point_name` requests (step 1 `register` -> step 2 `set_text`, or `waiting_upload` -> `set_text`).

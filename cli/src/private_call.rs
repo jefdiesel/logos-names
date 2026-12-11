@@ -173,11 +173,18 @@ pub fn declared_fee_line(approved: Option<&str>, reserve: u128) -> Option<String
     ))
 }
 
-/// A private call that was sent but is in no block: most often the chain's fee rose past its
-/// reserve before a block took it, or another change from the account went first. Either way
-/// nothing was spent and no claim or nullifier was used up (a nullifier is spent only by an
-/// applied transaction).
-pub const PRIVATE_NOT_APPLIED: &str = "the transaction was not applied: it is in no block. Most often the chain's fee rose past what it reserved before a block took it, or another change from the same account went first. Nothing was spent and nothing was used up: ask again.";
+/// What a private call's confirm step ends with when the wait for its block ends without it.
+/// It may still land (deal-room spike S6: it landed 3 minutes after 0.21.19 said "the
+/// transaction was not applied ... Nothing was spent ... ask again"), so this is
+/// [`crate::NotSeenYet`] with a word on why a private call can take long, never "not applied"
+/// or "ask again" (0.21.20). A revert keeps its own words: its fee was charged.
+pub fn private_confirm_error(error: anyhow::Error) -> anyhow::Error {
+    if crate::may_still_land(&error) {
+        error.context(format!("{}: the private call was sent; a private call can take 15 minutes or more to land, and it must not be sent again while it may", crate::NOT_SEEN_YET))
+    } else {
+        error
+    }
+}
 
 /// Puts the wallet's headroom back to its configured value after a private call. Only the
 /// headroom is touched, so a fee payer or refund target set on this wallet (`set_private_fee_payer`)
@@ -1165,7 +1172,7 @@ impl Client {
             }
         }
         println!("phase: confirm");
-        let (block, block_fee) = self.finish_landed(hash).await.map_err(|_| anyhow!(PRIVATE_NOT_APPLIED))?;
+        let (block, block_fee) = self.finish_landed(hash).await.map_err(private_confirm_error)?;
         println!("applied in block {block}");
         if let Some(paid) = block_fee {
             println!("fee paid: {paid}");
@@ -1649,7 +1656,20 @@ mod tests {
         // After the send: a reserve above the approved value is said plainly, never silent.
         assert_eq!(declared_fee_line(Some(&ceiling.to_string()), ceiling), None);
         assert!(declared_fee_line(Some(&ceiling.to_string()), ceiling + 1).unwrap().contains("more than the"));
-        assert!(PRIVATE_NOT_APPLIED.contains("Nothing was spent"));
+    }
+
+    /// 0.21.20 (deal-room spike S6): a private call not in a block when the wait ends is "not seen
+    /// yet, still checking", never "not applied ... ask again"; a revert says its fee was charged.
+    #[test]
+    fn a_private_call_not_seen_yet_is_never_called_not_applied() {
+        let hash = common::HashType([0x0c; 32]);
+        let late = private_confirm_error(crate::NotSeenYet { hash, waited: Some(130), last_error: None }.into());
+        let text = format!("{late:#}");
+        assert!(text.starts_with(crate::NOT_SEEN_YET), "{text}");
+        assert!(!text.contains("not applied") && !text.contains("ask again") && !text.contains("Nothing was spent"), "{text}");
+        assert!(text.contains("don't send it again") && text.contains("names receipt"), "{text}");
+        let reverted = private_confirm_error(anyhow!(crate::reverted_text(hash, Some(13843), Some(5_291_656))));
+        assert!(format!("{reverted:#}").contains("but reverted") && format!("{reverted:#}").contains("its fee of 5291656 was charged"));
     }
 
     /// rfp-022 `docs/privacy-m5/repeat-claimers.md`: a private call reserves the fee at the head,

@@ -37,6 +37,7 @@ use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
 use crate::{Client, parse_account, parse_hex32};
+use crate::Unapplied as _;
 
 /// The largest message a public call carries (the module's limit too).
 pub const MAX_MESSAGE: usize = 16 * 1024;
@@ -307,7 +308,7 @@ impl Client {
             .await
             .map_err(|error| anyhow!("the sequencer refused it: {error}"))?;
         println!("submitted {hash}");
-        let block = self.finish(hash).await.context("it was not applied")?;
+        let block = self.finish(hash).await.unapplied("it")?;
         println!("applied in block {block}");
         Ok(())
         }

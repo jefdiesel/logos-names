@@ -865,6 +865,12 @@ enum Command {
         #[arg(value_parser = parse_name)]
         name: String,
     },
+    /// Whether a transaction you sent is in a block: applied, reverted (its fee was charged)
+    /// or not seen yet. A change not seen yet may still land; don't send it again meanwhile.
+    Receipt {
+        /// The transaction's hash (64 hex characters), as `submitted <hash>` printed it.
+        hash: String,
+    },
     /// Move tokens from the Logos Blockchain into a LEZ public account, through your
     /// own Logos Blockchain node (Basecamp's, or a headless one). The node spends whole
     /// notes of `--from-key`, so slightly more than `amount` may move. LEZ credits it
@@ -2759,7 +2765,7 @@ impl Client {
             sent.context("the sequencer did not accept the transaction")?
         };
         println!("submitted {hash}");
-        let (block, block_fee) = self.finish_landed(hash).await.context("the transaction was not applied")?;
+        let (block, block_fee) = self.finish_landed(hash).await.unapplied("the transaction")?;
         println!("applied in block {block}");
         match before {
             Some(before) => {
@@ -2877,55 +2883,20 @@ impl Client {
         // Bounded here: the wallet's own poll waited 11m48s for a change the sequencer had
         // dropped (another from the same account took its nonce) and then said only "not
         // found in preconfigured amount of blocks" (second-concurrent-transfer-hangs).
-        // 0.19.13: counted in blocks, not only seconds. On the v0.4.1 testnet sequencers take
-        // turns and a change often waits 3-4 minutes for its block; a flat 120 s called it
-        // "not applied" while it was about to land (name registrations failed for no reason).
-        // A change is called dropped once the chain made INCLUSION_BLOCKS new blocks without it
-        // (and INCLUSION_WAIT_S passed), and never waited for longer than INCLUSION_MAX_WAIT_S.
-        let started = std::time::Instant::now();
-        let first_block = self.wallet.get_last_block_id().await.ok();
-        let (tx, block_id) = loop {
-            let polled = tokio::time::timeout(std::time::Duration::from_secs(30), self.wallet.poll_transaction(hash)).await;
-            let error = match polled {
-                Ok(Ok(found)) => break found,
-                Ok(Err(error)) => Some(error.to_string()),
-                Err(_) => None,
-            };
-            let waited = started.elapsed().as_secs();
-            let blocks = match (first_block, self.wallet.get_last_block_id().await.ok()) {
-                (Some(first), Some(now)) => Some(now.saturating_sub(first)),
-                _ => None,
-            };
-            if inclusion_given_up(waited, blocks) {
-                let reason = anyhow!(not_included(hash, Some(waited)));
-                return Err(match error {
-                    Some(error) => reason.context(error),
-                    None => reason,
-                });
-            }
-            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-        };
-        let block = self
-            .wallet
-            .get_block(block_id)
-            .await?
-            .ok_or_else(|| anyhow!("block {block_id} is missing"))?;
-        let reverted = block
-            .body
-            .transactions
-            .iter()
-            .position(|included| included.hash() == hash)
-            .is_some_and(|position| block.body.is_reverted(position));
+        // 0.19.13: counted in blocks, not only seconds (`inclusion_given_up`).
+        // 0.21.20: giving up is never "not applied". The sequencer keeps a change it hasn't
+        // taken (its queue has no expiry) and on the v0.4.1 testnet sequencers take turns, so a
+        // private call landed 3 minutes after this wait had said "not applied" (deal-room
+        // spike S6). It ends `NotSeenYet` ("not seen yet, still checking") instead.
+        let (tx, block_id) = watch_inclusion(&self.wallet, hash).await?;
+        let outcome = outcome_in(&self.wallet, hash, block_id).await?;
         if let LeeTransaction::PrivacyPreserving(tx) = &tx {
             let key_chain = self.wallet.storage_mut().key_chain_mut();
             let mut index = key_chain.build_latest_nullifier_index();
-            key_chain.follow_transaction(&tx.message, reverted, false, &mut index);
+            key_chain.follow_transaction(&tx.message, outcome.reverted, false, &mut index);
             save_wallet(&mut self.wallet)?;
         }
-        if reverted {
-            bail!("{hash} was included in block {block_id} but reverted: it failed on chain or raced with another change; its fee was charged and nothing else applied");
-        }
-        Ok((block_id, landed_in(&block, &hash).and_then(|landed| landed.fee)))
+        outcome.applied(hash, block_id)
     }
 
     /// Runs the call against current chain state with the deployed bytecode, without
@@ -3076,7 +3047,7 @@ impl Client {
         }
         .context("the sequencer did not accept the transfer")?;
         println!("submitted {hash}");
-        let block = self.finish(hash).await.context("the transfer was not applied")?;
+        let block = self.finish(hash).await.unapplied("the transfer")?;
 
         // A block includes failed transactions too, so confirm the money arrived.
         let after = self.wallet.get_account_balance(to).await?;
@@ -3129,7 +3100,7 @@ impl Client {
                 .await
                 .context("the sequencer did not accept the transfer")?;
             println!("submitted {hash}");
-            let block = self.finish(hash).await.context("the transfer was not applied")?;
+            let block = self.finish(hash).await.unapplied("the transfer")?;
             println!("included in block {block}; it waits for {name}{NAME_SUFFIX}'s holder as a pending credit, which they claim with `names receive`");
             if let Some(line) = fees::paid_line_of(held, self.held_by(&paying).await, amount) {
                 println!("{line}");
@@ -3145,7 +3116,7 @@ impl Client {
             .await
             .context("the sequencer did not accept the transfer")?;
         println!("submitted {hash}");
-        let block = self.finish(hash).await.context("the transfer was not applied")?;
+        let block = self.finish(hash).await.unapplied("the transfer")?;
 
         // The recipient's balance is private, so the sender's debit is all that can be
         // checked here. It is a weak check: a fee alone can exceed a small amount.
@@ -3298,7 +3269,7 @@ impl Client {
             let claimed = match self.wallet.receive_pending_message(message).await {
                 Ok((hash, _)) => {
                     println!("submitted {hash}");
-                    self.finish_landed(hash).await.context("the claim was not applied")
+                    self.finish_landed(hash).await.unapplied("the claim")
                 }
                 Err(error) => Err(refused_or(error, "the sequencer did not accept the claim")),
             };
@@ -3754,6 +3725,7 @@ async fn run_wallet(args: Vec<String>, overrides: Option<WalletConfigOverrides>)
                 Some(ExecutionFailureKind::DryRun(report)) => {
                     println!("{report}");
                 }
+                _ if wallet_gave_up_waiting(&error) => return Err(anyhow!(WALLET_NOT_SEEN_YET)),
                 _ => return Err(error),
             },
             Ok(SubcommandReturnValue::TransactionExecuted { tx_hash }) => sent = Some(tx_hash),
@@ -3770,6 +3742,16 @@ async fn run_wallet(args: Vec<String>, overrides: Option<WalletConfigOverrides>)
         println!("{}", help.render_long_help());
     }
     Ok(sent)
+}
+
+/// What `names wallet` says when the LEZ wallet's own wait for a change it sent ends: the
+/// change may still land (0.21.20). Its hash is the `Transaction hash is` line above.
+pub const WALLET_NOT_SEEN_YET: &str = "not seen yet, still checking: the transaction was sent (its hash is the \"Transaction hash is\" line above) and is in no block yet. It may still land, so don't send it again; check it with `names receipt <hash>`.";
+
+/// Whether `error` is the LEZ wallet giving up its wait for a change it had sent ("Transaction
+/// not found in preconfigured amount of blocks"), not a refusal.
+fn wallet_gave_up_waiting(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| cause.to_string().contains("not found in preconfigured amount of blocks"))
 }
 
 /// Whether `names wallet <command>` makes an account (`account new public|private`).
@@ -3906,6 +3888,20 @@ fn new_account_saved<C: wallet::WalletSequencerClient>(wallet: &mut WalletCore<C
     Ok(made)
 }
 
+/// Blocks a new wallet asks the sequencer for at a time while it syncs (`seq_block_poll_max_amount`).
+/// The wallet's own default, 100, passes the v0.4.1 testnet's 10 MiB reply limit near block 13165
+/// ("Response is too big"); a wallet written before 0.21.20 keeps 100, and [`rpc::Rpc`] halves a
+/// refused range for it (0.21.20).
+pub const NEW_WALLET_BLOCK_BATCH: u64 = 20;
+
+/// The config a new wallet is written with: the wallet's defaults, syncing
+/// [`NEW_WALLET_BLOCK_BATCH`] blocks at a time.
+fn new_wallet_config() -> Result<serde_json::Value> {
+    let mut config = serde_json::to_value(wallet::config::WalletConfig::default())?;
+    config["seq_block_poll_max_amount"] = serde_json::json!(NEW_WALLET_BLOCK_BATCH);
+    Ok(config)
+}
+
 fn write_default_wallet_files() -> Result<()> {
     let config_path = fetch_config_path()?;
     if let Some(home) = config_path.parent() {
@@ -3913,7 +3909,7 @@ fn write_default_wallet_files() -> Result<()> {
             .with_context(|| format!("failed to create the wallet home {}", home.display()))?;
     }
     tighten_wallet_files();
-    let mut config = serde_json::to_value(wallet::config::WalletConfig::default())?;
+    let mut config = new_wallet_config()?;
     if config_path.exists() {
         let existing: serde_json::Value = serde_json::from_slice(&std::fs::read(&config_path)?)
             .with_context(|| format!("{} is not JSON", config_path.display()))?;
@@ -4316,7 +4312,7 @@ async fn setup(client: &mut Client, asked: Option<u128>) -> Result<()> {
             )
             .await
             .map_err(|error| refused_or(error, "the sequencer did not accept the transfer"))?;
-        let (_, block_fee) = client.finish_landed(hash).await.context("the transfer was not applied")?;
+        let (_, block_fee) = client.finish_landed(hash).await.unapplied("the transfer")?;
         save_wallet(&mut client.wallet)?;
         let after = client.private_wealth().await;
         println!("{}", private_fee_line(block_fee, private_fee_paid(before.as_ref(), after.as_ref(), shield, 0)));
@@ -4554,14 +4550,212 @@ fn inclusion_given_up(waited: u64, blocks: Option<u64>) -> bool {
     waited >= INCLUSION_MAX_WAIT_S || (waited >= INCLUSION_WAIT_S && blocks.is_none_or(|b| b >= INCLUSION_BLOCKS))
 }
 
-/// Why a change sent as `hash` is not in a block, after `waited` seconds (or when the
-/// wallet gave up): most often another change from the same account went first and
-/// took its nonce, and the sequencer dropped this one.
-fn not_included(hash: HashType, waited: Option<u64>) -> String {
-    let when = waited.map_or_else(|| "it was not found in a block".to_owned(), |s| format!("it was not in a block after {s} s"));
-    format!(
-        "{hash} was not applied: {when}. Most often another change from the same account was sent at the same time and took its place (then it was dropped and charged nothing). Check with `names resolve` before trying again: a slow chain may still apply it."
+/// A change sent as `hash` that is in no block yet when the wait for it ended (after `waited`
+/// seconds). It may still land: the sequencer keeps a change it hasn't taken (no expiry), and
+/// on the v0.4.1 testnet sequencers take turns (deal-room spike S6: landed 3 minutes after the
+/// old wait said "not applied"). So it is never called "not applied" or failed, and nothing
+/// offers to send it again (0.21.20).
+#[derive(Debug, Clone)]
+pub struct NotSeenYet {
+    pub hash: HashType,
+    pub waited: Option<u64>,
+    /// The last poll's error, when the poll itself failed.
+    pub last_error: Option<String>,
+}
+
+/// How [`NotSeenYet`] begins; the Basecamp module looks for it.
+pub const NOT_SEEN_YET: &str = "not seen yet, still checking";
+
+impl std::fmt::Display for NotSeenYet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let hash = self.hash;
+        let after = self.waited.map_or_else(String::new, |s| format!(" after {s} s"));
+        write!(
+            f,
+            "{NOT_SEEN_YET}: {hash} was sent and is in no block yet{after}. It may still land, so don't send it again; check it with `names receipt {hash}`."
+        )?;
+        if let Some(error) = &self.last_error {
+            write!(f, " (The last check said: {error}.)")?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for NotSeenYet {}
+
+/// A change that is in block `block` whose outcome (its receipt, or the block) couldn't be read.
+#[derive(Debug, Clone)]
+pub struct OutcomeUnread {
+    pub hash: HashType,
+    pub block: u64,
+    pub why: String,
+}
+
+impl std::fmt::Display for OutcomeUnread {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let OutcomeUnread { hash, block, why } = self;
+        write!(f, "{hash} is in block {block}, but whether it ran couldn't be read yet ({why}); still checking: check it with `names receipt {hash}` before sending it again")
+    }
+}
+
+impl std::error::Error for OutcomeUnread {}
+
+/// Whether `error` says the change may still have landed: [`NotSeenYet`] or [`OutcomeUnread`].
+pub fn may_still_land(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| cause.is::<NotSeenYet>() || cause.is::<OutcomeUnread>())
+}
+
+/// `.context("<what> was not applied")` for a change's wait, said only when it is so: a change
+/// that may still land ([`may_still_land`]) keeps its own words on top (0.21.20).
+pub trait Unapplied<T> {
+    fn unapplied(self, what: &str) -> Result<T>;
+}
+
+impl<T> Unapplied<T> for Result<T> {
+    fn unapplied(self, what: &str) -> Result<T> {
+        self.map_err(|error| if may_still_land(&error) { error } else { error.context(format!("{what} was not applied")) })
+    }
+}
+
+/// Waits for `hash` with `look` (`Ok(Some)`: in a block; `Ok(None)`: not yet; `Err`: the look
+/// failed), pausing `pause` between looks, until it is found or [`inclusion_given_up`] says to
+/// stop, with `waited` the seconds since it was sent and `height` the chain's height.
+async fn wait_for_inclusion<T, L, LF, H, HF>(
+    hash: HashType,
+    mut look: L,
+    mut height: H,
+    mut waited: impl FnMut() -> u64,
+    pause: std::time::Duration,
+) -> Result<T, NotSeenYet>
+where
+    L: FnMut() -> LF,
+    LF: std::future::Future<Output = Result<Option<T>, String>>,
+    H: FnMut() -> HF,
+    HF: std::future::Future<Output = Option<u64>>,
+{
+    let first = height().await;
+    loop {
+        let last_error = match look().await {
+            Ok(Some(found)) => return Ok(found),
+            Ok(None) => None,
+            Err(error) => Some(error),
+        };
+        let seconds = waited();
+        let blocks = match (first, height().await) {
+            (Some(first), Some(now)) => Some(now.saturating_sub(first)),
+            _ => None,
+        };
+        if inclusion_given_up(seconds, blocks) {
+            return Err(NotSeenYet { hash, waited: Some(seconds), last_error });
+        }
+        tokio::time::sleep(pause).await;
+    }
+}
+
+/// Waits for `hash` to be in a block (`getTransaction`, every 5 s): the transaction and its
+/// block, or [`NotSeenYet`].
+async fn watch_inclusion(wallet: &WalletCore<Rpc>, hash: HashType) -> Result<(LeeTransaction, u64)> {
+    let started = std::time::Instant::now();
+    let found = wait_for_inclusion(
+        hash,
+        move || async move {
+            match tokio::time::timeout(std::time::Duration::from_secs(30), sequencer_service_rpc::RpcClient::get_transaction(wallet.client(), hash)).await {
+                Ok(Ok(found)) => Ok(found),
+                Ok(Err(error)) => Err(error.to_string()),
+                Err(_) => Ok(None),
+            }
+        },
+        move || async move { wallet.get_last_block_id().await.ok() },
+        || started.elapsed().as_secs(),
+        std::time::Duration::from_secs(5),
     )
+    .await?;
+    Ok(found)
+}
+
+/// How a change in a block fared: from its receipt (`getTransactionReceipt`: `success` and the
+/// fee charged), else from the block.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Outcome {
+    reverted: bool,
+    fee: Option<u128>,
+}
+
+impl Outcome {
+    /// From a receipt: whether it ran, and the fee charged (base fee and tip).
+    fn of_receipt(receipt: &common::block::TransactionReceipt) -> Self {
+        let charged = receipt.fee.fee_base > 0 || receipt.fee.tip > 0 || receipt.fee.gas_exec > 0 || receipt.fee.gas_stor > 0;
+        Self { reverted: !receipt.success, fee: charged.then(|| receipt.fee.fee_base.saturating_add(receipt.fee.tip)) }
+    }
+
+    /// The block and fee of a change that ran; a reverted one is an error that says its fee
+    /// was charged (and prints `fee paid:`, so what it cost is kept). The wallet's own dry run
+    /// may have said it applies (deal-room spike S3).
+    fn applied(&self, hash: HashType, block: u64) -> Result<(u64, Option<u128>)> {
+        if self.reverted {
+            if let Some(fee) = self.fee {
+                println!("fee paid: {fee}");
+            }
+            bail!("{}", reverted_text(hash, Some(block), self.fee));
+        }
+        Ok((block, self.fee))
+    }
+}
+
+/// What a change that reverted in `block` (when known) is reported as.
+fn reverted_text(hash: HashType, block: Option<u64>, fee: Option<u128>) -> String {
+    let fee = fee.map_or_else(|| "its fee".to_owned(), |fee| format!("its fee of {fee}"));
+    let block = block.map_or_else(|| "a block".to_owned(), |block| format!("block {block}"));
+    format!("{hash} was included in {block} but reverted: it failed on chain or raced with another change; {fee} was charged and nothing else applied")
+}
+
+/// The outcome of `hash`, which is in block `block`: its receipt first; the block's own
+/// receipts if the sequencer gives none. [`OutcomeUnread`] when neither can be read.
+async fn outcome_in(wallet: &WalletCore<Rpc>, hash: HashType, block: u64) -> Result<Outcome> {
+    let receipt = wallet::WalletSequencerClient::get_transaction_receipt(wallet.client(), hash).await;
+    if let Ok(Some(receipt)) = &receipt {
+        return Ok(Outcome::of_receipt(receipt));
+    }
+    match wallet.get_block(block).await {
+        Ok(Some(read)) => match landed_in(&read, &hash) {
+            Some(landed) => Ok(Outcome { reverted: landed.reverted, fee: landed.fee }),
+            None => Err(OutcomeUnread { hash, block, why: format!("block {block} doesn't hold it") }.into()),
+        },
+        Ok(None) => Err(OutcomeUnread { hash, block, why: format!("block {block} is missing") }.into()),
+        Err(error) => Err(OutcomeUnread { hash, block, why: format!("{error}") }.into()),
+    }
+}
+
+/// `names receipt <hash>`: whether a change sent is in a block, and how it fared.
+async fn print_receipt(rpc: &str, hash: &str) -> Result<()> {
+    let bytes = parse_hex32(hash.trim().trim_start_matches("0x")).ok_or_else(|| anyhow!("a transaction hash is 64 hex characters"))?;
+    let hash = HashType(bytes);
+    let client = Rpc::new(rpc, None)?;
+    let receipt = wallet::WalletSequencerClient::get_transaction_receipt(&client, hash).await?;
+    let block = match &receipt {
+        Some(_) => sequencer_service_rpc::RpcClient::get_transaction(&client, hash).await.ok().flatten().map(|(_, block)| block),
+        None => None,
+    };
+    println!("{}", receipt_line(hash, receipt.as_ref(), block));
+    Ok(())
+}
+
+/// [`print_receipt`]'s line for a receipt (None: in no block yet) and the block, if known.
+fn receipt_line(hash: HashType, receipt: Option<&common::block::TransactionReceipt>, block: Option<u64>) -> String {
+    let at = block.map_or_else(String::new, |block| format!(" in block {block}"));
+    match receipt.map(Outcome::of_receipt) {
+        None => format!("{NOT_SEEN_YET}: {hash} is in no block yet. A change the sequencer took can still land later; don't send it again yet."),
+        Some(Outcome { reverted: false, fee }) => {
+            format!("applied: {hash} ran{at}{}", fee.map_or_else(String::new, |fee| format!("; fee paid: {fee}")))
+        }
+        Some(Outcome { reverted: true, fee }) => format!("reverted: {}", reverted_text(hash, block, fee)),
+    }
+}
+
+/// Why a change sent as `hash` is not in a block, after `waited` seconds (or when the
+/// wallet gave up): [`NotSeenYet`]'s words. Kept for the callers that wait on their own.
+fn not_included(hash: HashType, waited: Option<u64>) -> String {
+    NotSeenYet { hash, waited, last_error: None }.to_string()
 }
 
 /// `names wallet` arguments with every `--amount` read as every other amount is
@@ -4966,6 +5160,7 @@ fn runs_off_home(command: &Command) -> bool {
         | Command::Balance
         | Command::Receive { .. }
         | Command::Wallet { .. }
+        | Command::Receipt { .. }
         | Command::Bridge { .. }
         | Command::Token(_)
         | Command::Chunk(_)
@@ -5147,6 +5342,10 @@ async fn run() -> Result<()> {
                 }
             }
             return sent.map(|_| ());
+        }
+        Command::Receipt { hash } => {
+            let rpc = cli.rpc.as_deref().unwrap_or(&net.rpc);
+            return print_receipt(rpc, hash).await;
         }
         Command::Bridge { amount, to, from_key, node, max_fee, yes } => {
             let rpc = cli.rpc.as_deref().unwrap_or(&net.rpc);
@@ -5994,6 +6193,7 @@ async fn run() -> Result<()> {
         | Command::ClaimsRoot { .. }
         | Command::AccountLogEntry { .. }
         | Command::Wallet { .. }
+        | Command::Receipt { .. }
         | Command::Bridge { .. }
         | Command::Chunk(_)
         | Command::Zone(_)
@@ -6232,16 +6432,125 @@ mod new_owner_tests {
 }
 
 #[cfg(test)]
-mod inclusion_tests {
-    /// second-concurrent-transfer-hangs: the loser of two changes from one signer
-    /// waited 11m48s and said only "Transaction not found in preconfigured amount of blocks".
+mod wallet_config_tests {
+    /// 0.21.20: a new wallet syncs 20 blocks at a time, and the wallet reads that back.
     #[test]
-    fn a_change_not_in_a_block_names_the_likely_cause() {
+    fn a_new_wallet_syncs_in_small_batches() {
+        let config = super::new_wallet_config().unwrap();
+        assert_eq!(config["seq_block_poll_max_amount"], 20);
+        let read: wallet::config::WalletConfig = serde_json::from_value(config).unwrap();
+        assert_eq!(read.seq_block_poll_max_amount, super::NEW_WALLET_BLOCK_BATCH);
+        assert_eq!(read.seq_tx_poll_max_blocks, wallet::config::WalletConfig::default().seq_tx_poll_max_blocks, "nothing else changed");
+    }
+}
+
+#[cfg(test)]
+mod inclusion_tests {
+    /// second-concurrent-transfer-hangs, then 0.21.20 (deal-room spike S6): a change not in a
+    /// block when the wait ends is "not seen yet, still checking", never "not applied".
+    #[test]
+    fn a_change_not_in_a_block_is_not_seen_yet_never_not_applied() {
         let hash = super::HashType([0xf3; 32]);
         let text = super::not_included(hash, Some(super::INCLUSION_WAIT_S));
-        assert!(text.contains("after 120 s") && text.contains("another change from the same account"), "{text}");
-        assert!(super::not_included(hash, None).contains("not found in a block"));
+        assert!(text.starts_with(super::NOT_SEEN_YET) && text.contains("after 120 s"), "{text}");
+        assert!(text.contains("don't send it again") && text.contains("names receipt"), "{text}");
+        assert!(!text.contains("not applied"), "{text}");
         assert!(super::INCLUSION_WAIT_S <= 180);
+    }
+
+    /// 0.21.20: `.unapplied(…)` puts "<what> was not applied" on top only when that is known.
+    #[test]
+    fn not_applied_is_said_only_when_known() {
+        use super::Unapplied as _;
+        let hash = super::HashType([0xf3; 32]);
+        let late: anyhow::Result<()> = Err(super::NotSeenYet { hash, waited: Some(130), last_error: Some("couldn't poll".to_owned()) }.into());
+        let late = late.unapplied("the transaction").unwrap_err();
+        assert!(late.to_string().starts_with(super::NOT_SEEN_YET), "{late:#}");
+        assert!(!format!("{late:#}").contains("not applied"), "{late:#}");
+        let unread: anyhow::Result<()> = Err(super::OutcomeUnread { hash, block: 9, why: "block 9 is missing".to_owned() }.into());
+        let unread = unread.unapplied("the transfer").unwrap_err();
+        assert!(!format!("{unread:#}").contains("not applied") && unread.to_string().contains("still checking"), "{unread:#}");
+        let reverted: anyhow::Result<()> = Err(anyhow::anyhow!(super::reverted_text(hash, Some(13695), Some(300_000))));
+        let reverted = reverted.unapplied("the transfer").unwrap_err();
+        assert_eq!(reverted.to_string(), "the transfer was not applied");
+        assert!(format!("{reverted:#}").contains("but reverted") && format!("{reverted:#}").contains("its fee of 300000 was charged"));
+    }
+
+    /// 0.21.20: a receipt that comes after a few looks is waited for (no "not applied" meanwhile),
+    /// and one that never comes ends `NotSeenYet`, after the same waits as before.
+    #[tokio::test]
+    async fn a_pending_change_that_lands_is_waited_for() {
+        use std::cell::Cell;
+        let hash = super::HashType([0x00; 32]);
+        // Each look takes a minute and the chain makes one block meanwhile; it lands at look 3.
+        let looks = Cell::new(0u64);
+        let landed = super::wait_for_inclusion(
+            hash,
+            || {
+                looks.set(looks.get() + 1);
+                let at = looks.get();
+                async move { Ok::<_, String>((at >= 3).then_some(13809u64)) }
+            },
+            || {
+                let height = 13800 + looks.get();
+                async move { Some(height) }
+            },
+            || looks.get() * 60,
+            std::time::Duration::ZERO,
+        )
+        .await;
+        assert_eq!(landed.unwrap(), 13809);
+        // Never there: given up after 120 s and 4 blocks, as `NotSeenYet` with the poll's error.
+        let looks = Cell::new(0u64);
+        let never = super::wait_for_inclusion(
+            hash,
+            || {
+                looks.set(looks.get() + 1);
+                async { Err::<Option<u64>, _>("connection refused".to_owned()) }
+            },
+            || {
+                let height = 100 + 2 * looks.get();
+                async move { Some(height) }
+            },
+            || looks.get() * 60,
+            std::time::Duration::ZERO,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(never.waited, Some(120));
+        assert!(never.to_string().contains("connection refused") && !never.to_string().contains("not applied"));
+    }
+
+    /// The v0.4.1 receipts (`getTransactionReceipt`): success with its fee, a revert with the
+    /// fee charged (spike S3, faaca9db…, block 13695), and none yet.
+    #[test]
+    fn receipts_say_applied_reverted_or_not_seen_yet() {
+        let hash = super::HashType([0xfa; 32]);
+        let receipt = |success: bool| -> common::block::TransactionReceipt {
+            serde_json::from_value(serde_json::json!({
+                "success": success,
+                "fee": { "gas_exec": 13997, "gas_stor": 900, "fee_base": 300_000, "tip": 0, "refund": 12 }
+            }))
+            .unwrap()
+        };
+        let ok = super::Outcome::of_receipt(&receipt(true));
+        assert_eq!(ok, super::Outcome { reverted: false, fee: Some(300_000) });
+        assert_eq!(ok.applied(hash, 13843).unwrap(), (13843, Some(300_000)));
+        let bad = super::Outcome::of_receipt(&receipt(false));
+        let error = bad.applied(hash, 13695).unwrap_err().to_string();
+        assert!(error.contains("block 13695 but reverted") && error.contains("its fee of 300000 was charged"), "{error}");
+        assert!(super::receipt_line(hash, Some(&receipt(false)), Some(13695)).starts_with("reverted: "));
+        assert!(super::receipt_line(hash, Some(&receipt(true)), None).starts_with("applied: "));
+        assert!(super::receipt_line(hash, None, None).starts_with(super::NOT_SEEN_YET));
+    }
+
+    /// The LEZ wallet's own give-up is told as not seen yet.
+    #[test]
+    fn the_wallets_own_give_up_is_not_seen_yet() {
+        let error = anyhow::anyhow!("Transaction not found in preconfigured amount of blocks");
+        assert!(super::wallet_gave_up_waiting(&error));
+        assert!(!super::wallet_gave_up_waiting(&anyhow::anyhow!("insufficient balance")));
+        assert!(super::WALLET_NOT_SEEN_YET.starts_with(super::NOT_SEEN_YET));
     }
 
     /// 0.19.13: a slow chain (3-4 minutes a block) is waited for; a chain making blocks

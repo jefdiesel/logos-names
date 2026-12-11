@@ -25,6 +25,7 @@ use lee_core::{
 use wallet::{AccountIdentity, AccountMention, AsyncDelivery, WalletSequencerClient as _};
 
 use crate::nft_wire::{self, Holding, Message, Readiness, To as Reach};
+use crate::Unapplied as _;
 use crate::{Client, gas_limit_for, parse_account, parse_name};
 
 /// The NFT program in use; never built in.
@@ -677,7 +678,7 @@ impl Client {
                 .await
                 .context("the sequencer did not accept the receipt")?;
             println!("submitted {hash}");
-            let block = self.finish(hash).await.context("the receipt was not applied")?;
+            let block = self.finish(hash).await.unapplied("the receipt")?;
             println!("applied in block {block}");
             received.push((hash, block));
         }
@@ -777,7 +778,7 @@ impl Client {
             sent.context("the sequencer did not accept the transaction")?
         };
         println!("submitted {hash}");
-        let block = self.finish(hash).await.context("the transaction was not applied")?;
+        let block = self.finish(hash).await.unapplied("the transaction")?;
         println!("applied in block {block}");
         Ok((hash, block))
     }
