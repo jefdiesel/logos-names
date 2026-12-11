@@ -4326,13 +4326,14 @@ console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
 // 0.21.20 (deal-room spike S6): a Send that was sent and not seen in a block yet is a wait, never
 // "didn't go through"; an older tool's words count too; a revert is still a failure.
 {
+  const Logic = await import("./qml/logic.mjs");
   const late = { state: "failed", log_tail: "Transaction hash is ab\nError: not seen yet, still checking: the transaction was sent" }
   const old = { state: "failed", log_tail: "submitted ab\nError: the transfer was not applied\n\nCaused by:\n    ab was not applied: it was not in a block after 120 s." }
   const reverted = { state: "failed", problem: "ab was included in block 9 but reverted: its fee of 300000 was charged" }
   check("0.21.20: sent and not seen yet is a wait, a revert is a failure",
     [Logic.jobNotSeenYet(late), Logic.jobNotSeenYet(old), Logic.jobNotSeenYet(reverted), Logic.jobProblem(late, "It didn't go through"), /didn't go through/.test(Logic.jobProblem(late, "It didn't go through")), /reverted/.test(Logic.jobProblem(reverted, "It didn't go through"))],
     [true, true, false, Logic.NOT_SEEN_YET_LINE, false, true])
-  const qml = fs.readFileSync(path.join(__dirname, "qml/Main.qml"), "utf8")
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8")
   check("0.21.20: the Send's line waits on a change not seen yet",
     [qml.includes('Logic.jobNotSeenYet(value) ? "waiting" : true')], [true])
 }
