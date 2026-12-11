@@ -412,7 +412,14 @@ enum Command {
         shield: Option<u128>,
     },
     /// Show this wallet's accounts and balances.
-    Balance,
+    Balance {
+        /// Read no public account's balance (0.21.18): each public line says `not-read`. The
+        /// catch-up with the chain, the private balances and the payments waiting are as
+        /// before; none of those sends an account id. The Basecamp module reads each public
+        /// account on its own, spaced, so one read never names every account together.
+        #[arg(long)]
+        no_public: bool,
+    },
     /// Claim the payments waiting for this wallet: a payment to your name's private keys
     /// waits as a pending credit until you claim it. Each claim is a private transaction
     /// (several minutes of proving) whose fee another private account of yours pays.
@@ -5157,7 +5164,7 @@ fn touches(tx: &LeeTransaction, account: &AccountId) -> bool {
 fn runs_off_home(command: &Command) -> bool {
     match command {
         Command::Setup { .. }
-        | Command::Balance
+        | Command::Balance { .. }
         | Command::Receive { .. }
         | Command::Wallet { .. }
         | Command::Receipt { .. }
@@ -5475,7 +5482,7 @@ async fn run() -> Result<()> {
         Command::Nft(command) => client.nft(nft::program(cli.nft_program)?, command).await,
         Command::Module(module::Request::Nft(request)) => client.module_nft(nft::program(cli.nft_program)?, request).await,
         Command::Module(request) => client.module(request).await,
-        Command::Balance => {
+        Command::Balance { no_public } => {
             // The sync saves the whole storage after every block: under the wallet's lock, with what
             // other processes saved since this one loaded taken in first, so it never writes back a
             // copy older than an import (imported keys can't be made again).
@@ -5493,6 +5500,10 @@ async fn run() -> Result<()> {
             println!("public accounts (seen on chain):");
             for id in publics {
                 let tag = if defaults.public.as_deref() == Some(&id.to_string()) { "  (default)" } else { "" };
+                if no_public {
+                    println!("  Public/{id}  not-read{tag}");
+                    continue;
+                }
                 match client.wallet.get_account_balance(id).await {
                     Ok(balance) => println!("  Public/{id}  {balance}{tag}"),
                     Err(_) => {

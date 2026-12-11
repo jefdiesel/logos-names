@@ -60,7 +60,12 @@ pub enum Request {
     /// public accounts only) is what a sender needs to pay an account the chain has not
     /// seen yet. `npk` (hex, private accounts only) is the nullifier public key a name's
     /// profile publishes to be paid there, so it tells which name an account receives for.
-    AccountList,
+    /// `--no-public-balances` (0.21.18): no public balance is read (each is null), so the
+    /// list sends no account id to the sequencer.
+    AccountList {
+        #[arg(long)]
+        no_public_balances: bool,
+    },
     /// Make a new `public` or `private` account, with an optional nickname; prints it as
     /// one `account-list` entry. Nothing is sent: a new account exists on the chain once
     /// it is paid (a private one) or first used (a public one).
@@ -227,7 +232,7 @@ impl Client {
             Request::Restore { .. } | Request::LengthProof { .. } => unreachable!("handled before the wallet is opened"),
             Request::Token(_) => unreachable!("handled with the token program chosen, in main"),
             Request::Nft(_) => unreachable!("handled with the NFT program chosen, in main"),
-            Request::AccountList => self.module_account_list().await,
+            Request::AccountList { no_public_balances } => self.module_account_list(no_public_balances).await,
             Request::AccountNew { kind, label } => self.module_account_new(&kind, &label).await,
             Request::AccountLabel { account, label } => self.module_account_label(&account, &label),
             Request::AccountUse { account } => self.module_account_use(&account).await,
@@ -314,7 +319,7 @@ impl Client {
     }
 
     /// `account` as an `account-list` entry.
-    async fn account_entry(&self, private: bool, id: AccountId, defaults: &Defaults) -> serde_json::Value {
+    async fn account_entry(&self, private: bool, id: AccountId, defaults: &Defaults, read_public: bool) -> serde_json::Value {
         let account = format!("{}/{id}", if private { "Private" } else { "Public" });
         // A private account's nullifier public key is what a name's profile publishes to be
         // paid there, so the app can tell which name an account receives for. It is public.
@@ -325,7 +330,7 @@ impl Client {
             let balance = self.wallet.get_account_private(id).and_then(|found| found.data.native_balance().ok());
             (balance, defaults.private.as_deref() == Some(&id.to_string()), None)
         } else {
-            let balance = self.wallet.get_account_balance(id).await.ok();
+            let balance = if read_public { self.wallet.get_account_balance(id).await.ok() } else { None };
             let key = self
                 .wallet
                 .get_account_initial_key(id)
@@ -347,7 +352,7 @@ impl Client {
         })
     }
 
-    async fn module_account_list(&self) -> Result<()> {
+    async fn module_account_list(&self, no_public_balances: bool) -> Result<()> {
         let defaults = load_defaults();
         let key_chain = self.wallet.storage().key_chain();
         let accounts: Vec<(bool, AccountId)> = key_chain
@@ -357,7 +362,7 @@ impl Client {
             .collect();
         let mut list = Vec::new();
         for (private, id) in accounts {
-            list.push(self.account_entry(private, id, &defaults).await);
+            list.push(self.account_entry(private, id, &defaults, !no_public_balances).await);
         }
         println!("{}", serde_json::Value::Array(list));
         Ok(())
@@ -378,7 +383,7 @@ impl Client {
             *slot = Some(id.to_string());
         }
         save_defaults(&defaults)?;
-        println!("{}", self.account_entry(private, id, &defaults).await);
+        println!("{}", self.account_entry(private, id, &defaults, true).await);
         Ok(())
     }
 
@@ -435,7 +440,7 @@ impl Client {
             defaults.labels.insert(format!("Public/{id}"), label);
             save_defaults(&defaults)?;
         }
-        let mut entry = self.account_entry(false, id, &defaults).await;
+        let mut entry = self.account_entry(false, id, &defaults, true).await;
         entry["imported"] = serde_json::Value::Bool(true);
         println!("{entry}");
         Ok(())
@@ -469,7 +474,7 @@ impl Client {
         }
         save_defaults(&defaults)?;
         drop(lock);
-        println!("{}", self.account_entry(private, id, &defaults).await);
+        println!("{}", self.account_entry(private, id, &defaults, true).await);
         Ok(())
     }
 

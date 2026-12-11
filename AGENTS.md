@@ -184,6 +184,17 @@ last two need `../lez-nft` on the same LEZ tag), rebuild the `lez-tx.js` bundle,
   `READ_FRESH` (30 s) is unchanged for everything else.
 - App: a wallet that answered "no funds" is asked again every 3-5 min (`Logic.walletRecheckMs`),
   not every 6 s; a balance read that shows funds asks it at once.
+- Public accounts are never read together (0.21.18). The names tool's `balance --no-public` and
+  `module account-list --no-public-balances` read no public account (sync, `getBlockRange`,
+  `getPublications` and the fee state send no account id). The module runs them on the bundled
+  tool (`public_setup`); a tool that refuses the flag is remembered (`cli::NO_SPLIT`) and read the
+  old way. `balance_book.rs` keeps each public account's last read (`balances-known.json`, 600)
+  and plans its reads: one at a time, a 4-15 s gap, first reads spread over 2 min, then every
+  5-10 min; accounts of moving entries and followed bridges every 20-40 s; the person's own send
+  and a settled entry's accounts within 5 s (`read_soon`). `lez_account_tick` (on each
+  `cli_balance`; the app asks quietly every 10 s) starts at most one read, notes its History work
+  on the call thread, and drops a read begun before a send (`cli::balance_gen`). Book values are
+  shown (`from_book`), never noted. "Is this one of mine" reads the local list (`holds_public`).
 
 ## Messaging pass: RLN on (0.21.19)
 

@@ -36,6 +36,7 @@
 mod account_import;
 mod activity;
 mod avatar;
+mod balance_book;
 mod backup;
 mod bridge_net;
 mod bridge_send;
@@ -2045,6 +2046,12 @@ struct Names {
     /// When Messages last asked for its list (`msg_conversations`): a list asked after a gap is
     /// Messages being opened, which reads the main name again.
     msg_list_at: Option<std::time::Instant>,
+    /// Whether the last LEZ balance read left the public accounts to the balance book (0.21.18):
+    /// each is then read on its own, spaced (`lez_account_tick`).
+    lez_split: bool,
+    /// The one public account read under way: its served key, account, the wallet's read
+    /// generation when it began (a read begun before a send is dropped), and its plan's time.
+    acct_read: Option<(String, String, (u64, u64), u64)>,
 }
 
 /// How long a cached read about a name is used before it is read again.
@@ -2351,6 +2358,8 @@ impl Default for Names {
             msg_turn_on_job: None,
             main_reads: SlowReads::default(),
             msg_list_at: None,
+            lez_split: false,
+            acct_read: None,
         };
         // Files saved by versions before 0.10 were readable by every account on the
         // machine; this closes them up once.
@@ -2617,6 +2626,43 @@ const NOT_A_SEQUENCER: &str = "a sequencer's address starts with https://, or wi
 
 /// Puts a LEZ job that started (its reply `out`) in the Wallet's history, as `entry` with
 /// the job's id; it settles when the job ends (`activity`).
+/// The public accounts an Activity entry moves money for: its `from`, `to` and `received`.
+fn entry_public_accounts(entry: &Value) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut add = |text: Option<&str>| {
+        if let Some(text) = text.filter(|text| text.starts_with("Public/")) {
+            if !out.iter().any(|known| known == text) {
+                out.push(text.to_owned());
+            }
+        }
+    };
+    add(entry["from"].as_str());
+    add(entry["to"].as_str());
+    if let Some(received) = entry["received"].as_object() {
+        for account in received.keys() {
+            add(Some(account));
+        }
+    }
+    out
+}
+
+/// The public accounts with something on their way (0.21.18), read again within 20 to 40 s: those
+/// of LEZ entries still sending or in a block (a name's change, which names no account, is paid
+/// from `default`), and those a followed bridge goes to.
+fn pending_public(entries: &[Value], default: Option<&str>, followed: &[(String, AccountId)]) -> std::collections::BTreeSet<String> {
+    let mut out = std::collections::BTreeSet::new();
+    // Any chain's: a bridge from the Logos Blockchain goes to a public LEZ account (`to`).
+    for entry in entries.iter().filter(|entry| matches!(entry["state"].as_str(), Some("sending" | "in_block"))) {
+        let accounts = entry_public_accounts(entry);
+        if accounts.is_empty() && entry["chain"] == "lez" {
+            out.extend(default.map(str::to_owned));
+        }
+        out.extend(accounts);
+    }
+    out.extend(followed.iter().map(|(to, _)| to.clone()).filter(|to| to.starts_with("Public/")));
+    out
+}
+
 fn log_started(out: &str, mut entry: Value) {
     let started: Value = serde_json::from_str(out).unwrap_or(Value::Null);
     if started["success"] != true {
@@ -2714,13 +2760,19 @@ fn resolve_recipient(setup: Option<&cli::Setup>, to: &str, has_key: bool, start:
     }
 }
 
+/// Whether `account` (`Public/…`) is one of `setup`'s wallet's own: from the wallet's own list
+/// (`module accounts`, read on this computer), never a balance read of every account (0.21.18).
+fn holds_public(setup: &cli::Setup, account: &str) -> bool {
+    wallet::accounts(setup).is_ok_and(|held| held.public.iter().any(|id| format!("Public/{}", registry::account_text(id)) == account))
+}
+
 fn payable_account(setup: &cli::Setup, to: &str, start: &mut Start) -> Result<(), String> {
     let id = registry::parse_account(to)?;
     start.not_down()?;
     let seen = registry::account_seen(&setup.sequencer, &id, start.deadline).map_err(|why| start_refused(&why))?;
     start.account_read = true;
     // Only an unseen account needs the wallet's own list, the slowest read.
-    if seen || cli::balances_by(setup, start.deadline).is_ok_and(|rows| rows.iter().any(|(account, _)| *account == format!("Public/{to}"))) {
+    if seen || holds_public(setup, &format!("Public/{to}")) {
         return Ok(());
     }
     Err(pay_address::UNSEEN_ACCOUNT_MSG.to_owned())
@@ -4475,9 +4527,22 @@ impl Names {
 
     /// `log_started`, with the entry said to be on the zone in use.
     fn log_started(&self, out: &str, entry: Value) {
+        let accounts = entry_public_accounts(&entry);
         log_started(out, activity::in_zone(entry, &self.zones.current_id()));
         // A send was logged: a balance read made before it is never noted after it.
         self.forget_balances();
+        // The accounts it moves money for are read again within seconds, on their own (0.21.18).
+        self.read_soon(&accounts);
+    }
+
+    /// `accounts` (of this wallet's) read again within seconds: the person's own send (0.21.18).
+    fn read_soon(&self, accounts: &[String]) {
+        if accounts.is_empty() {
+            return;
+        }
+        if let Some(wallet) = self.resolve_wallet(self.cli_wallet.as_deref()) {
+            balance_book::soon_in_wallet(&wallet, accounts);
+        }
     }
 
     /// Notes what the zone in use's LEZ accounts hold now, in the Wallet's history (arrivals).
@@ -6271,7 +6336,7 @@ impl Names {
             let seen = registry::account_seen(&setup.sequencer, &id, start.deadline).map_err(|why| start_refused(&why))?;
             start.account_read = true;
             // Only an unseen account needs the wallet's own list, the slowest read.
-            if !seen && !cli::balances_by(&setup, start.deadline).is_ok_and(|rows| rows.iter().any(|(account, _)| account == to)) {
+            if !seen && !holds_public(&setup, to) {
                 return Err(format!(
                     "Public/{bare} has never been used on LEZ: check the ID, since a mistyped one would leave the name held by nobody. A new account can receive any payment first."
                 ));
@@ -6443,7 +6508,9 @@ impl Names {
     /// accounts hold) is done once, in order, here on the call's thread: it writes the History,
     /// which only this thread does.
     fn lez_read(&mut self) -> Result<served::Snap, String> {
-        let setup = self.cli_setup()?;
+        // The bundled tool when one sits beside an older proving tool (0.21.18): it reads no
+        // public account itself (`balance --no-public`), so each is read on its own here.
+        let setup = self.public_setup()?;
         setup.wallet_ready()?;
         let key = self.served_key(LEZ_BALANCE_KEY, &format!("{}|{}|{}", setup.program.display(), setup.wallet.display(), setup.sequencer));
         Ok(self.lez_serve(key, Some(setup), self.sequencer.clone()))
@@ -6465,7 +6532,11 @@ impl Names {
             self.lez_noted(&key, &kept);
         }
         let sequencer = setup.as_ref().map_or(fallback_sequencer, |setup| setup.sequencer.clone());
-        let plan = dir.as_ref().map(|dir| self.receipt_plan(dir, &sequencer));
+        // With the public accounts read one by one (0.21.18), a bridge to one is asked after with
+        // that account's own read; this read asks only for the rest.
+        let split = self.lez_split && setup.is_some();
+        let plan = dir.as_ref().map(|dir| self.receipt_plan(dir, &sequencer)).map(|plan| if split { plan.keeping(|to| !to.starts_with("Public/"), true) } else { plan });
+        let tick_setup = setup.clone();
         let lane = if setup.is_some() { served::Lane::Cli } else { served::Lane::Host(sequencer) };
         let snap = self.served.read(&key, BALANCE_EVERY, lane, move || {
             let deadline = registry::Deadline::after(cli::CALL_BUDGET);
@@ -6486,10 +6557,91 @@ impl Names {
                 "complete": complete,
                 "plan_at": plan.as_ref().map(|plan| plan.at),
                 "asked": ReceiptPlan::asked_value(&asked),
+                "split": read.as_ref().is_some_and(cli::BalanceRead::split),
             }))
         });
         self.lez_noted(&key, &snap);
+        if let Some(value) = &snap.value {
+            self.lez_split = value["split"] == true;
+        }
+        if let (true, Some(setup), Some(value)) = (self.lez_split, tick_setup, snap.value.clone()) {
+            self.lez_account_tick(&setup, &value["value"]);
+        }
         snap
+    }
+
+    /// 0.21.18: the public accounts, each read on its own (one id per read), at most one per call
+    /// and spaced (`balance_book`): first the History work of a read that ended, on this thread
+    /// (dropped if the wallet changed since it began), then the next read if one is due. `read` is
+    /// the last balance read's value (its `accounts` list the wallet's accounts).
+    fn lez_account_tick(&mut self, setup: &cli::Setup, read: &Value) {
+        let Some(dir) = config_dir() else { return };
+        let scope = balance_book::scope_of(&setup.wallet, &setup.sequencer);
+        if let Some((key, account, generation, at)) = self.acct_read.clone() {
+            let snap = self.served.peek(&key);
+            if snap.updating {
+                return;
+            }
+            self.acct_read = None;
+            self.served.forget_key(&key);
+            self.account_read_ended(&dir, &setup.wallet, &scope, &account, generation, at, &snap);
+        }
+        let rows = read["accounts"].as_array().map(Vec::as_slice).unwrap_or_default();
+        let publics: Vec<String> = rows.iter().filter(|row| row["kind"] == "public").filter_map(|row| row["account"].as_str().map(str::to_owned)).collect();
+        let default = rows.iter().find(|row| row["kind"] == "public" && row["default"] == true).and_then(|row| row["account"].as_str());
+        let plan = self.receipt_plan(&dir, &setup.sequencer);
+        let pending = pending_public(&activity::all(&dir), default, &plan.followed);
+        let Some(account) = balance_book::plan(&scope, &publics, &pending) else { return };
+        let plan = plan.keeping(|to| to == account, false);
+        let home = self.on_home().then_some(self.program).flatten();
+        let key = format!("lez-acct:{scope}:{account}");
+        let at = plan.at;
+        self.served.forget_key(&key);
+        self.acct_read = Some((key.clone(), account.clone(), cli::balance_gen(&setup.wallet), at));
+        let account = account.clone();
+        let sequencer = setup.sequencer.clone();
+        let generation = cli::balance_gen(&setup.wallet);
+        let (account_read, dir_read) = (account.clone(), dir.clone());
+        let snap = self.served.read(&key, std::time::Duration::ZERO, served::Lane::Host(sequencer.clone()), move || {
+            let (account, dir) = (account_read, dir_read);
+            let deadline = registry::Deadline::after(cli::CALL_BUDGET);
+            let id = registry::parse_account(account.trim_start_matches("Public/"))?;
+            let (balance, name) = match home {
+                Some(program) => {
+                    let summary = Registry::by(&sequencer, program, deadline).account_summary(&id)?;
+                    let balance = summary["balance"].as_str().and_then(|text| text.parse::<u128>().ok()).ok_or("no balance in the account's summary")?;
+                    (balance, summary["name"].clone())
+                }
+                None => (registry::public_balance(&sequencer, &id, deadline)?, Value::Null),
+            };
+            let asked = plan.run(&dir, &[(account.clone(), balance)], deadline);
+            Ok(json!({ "asked": ReceiptPlan::asked_value(&asked), "name": name, "home": home.is_some() }))
+        });
+        // A read that answered at once (in tests, or a quick sequencer) is taken now.
+        if !snap.updating {
+            self.acct_read = None;
+            self.served.forget_key(&key);
+            self.account_read_ended(&dir, &setup.wallet, &scope, &account, generation, at, &snap);
+        }
+    }
+
+    /// One public account's read ended (`snap`): its History work on this thread and its balance
+    /// kept, unless the wallet changed since it began (`generation`: a send started), when nothing
+    /// of it is kept or noted and the account is read again soon. Returns whether it was kept.
+    #[allow(clippy::too_many_arguments)]
+    fn account_read_ended(&mut self, dir: &std::path::Path, wallet: &std::path::Path, scope: &str, account: &str, generation: (u64, u64), at: u64, snap: &served::Snap) -> bool {
+        let mut ok = false;
+        if let (Some(value), true) = (&snap.value, cli::balance_gen(wallet) == generation) {
+            let rows = self.apply_receipts(dir, at, ReceiptPlan::asked_of(&value["asked"]));
+            if let Some((_, balance)) = rows.iter().find(|(read, _)| read == account) {
+                self.note_lez(&rows);
+                let name = (value["home"] == true).then(|| value["name"].clone());
+                balance_book::keep(dir, scope, account, *balance, name, now());
+                ok = true;
+            }
+        }
+        balance_book::done(scope, account, ok);
+        ok
     }
 
     /// A LEZ balance read's History work, once per read (`lez_applied`).
@@ -6637,6 +6789,14 @@ impl Names {
             }
             if settled.is_object() {
                 activity::update(dir, &id, &settled);
+                // Settled: its accounts are read again now, on their own (0.21.18).
+                if entry["chain"] == "lez" {
+                    let mut merged = entry.clone();
+                    if let (Some(into), Some(from)) = (merged.as_object_mut(), settled.as_object()) {
+                        into.extend(from.clone());
+                    }
+                    self.read_soon(&entry_public_accounts(&merged));
+                }
             }
         }
         // Rows settled by an earlier version without their transaction: read once from their
@@ -6758,6 +6918,20 @@ struct ReceiptsAsked {
 }
 
 impl ReceiptPlan {
+    /// This plan for the bridges whose account `keep` takes only, with or without the bridges to
+    /// other zones (0.21.18: a public account's are asked with its own read).
+    fn keeping(&self, keep: impl Fn(&str) -> bool, elsewhere: bool) -> ReceiptPlan {
+        ReceiptPlan {
+            at: self.at,
+            sequencer: self.sequencer.clone(),
+            scope: self.scope.clone(),
+            here: self.here.clone(),
+            followed: self.followed.iter().filter(|(to, _)| keep(to)).cloned().collect(),
+            due: self.due.iter().filter(|to| keep(to)).cloned().collect(),
+            elsewhere: if elsewhere { self.elsewhere.clone() } else { Vec::new() },
+        }
+    }
+
     /// The asks, against `rows` (what the wallet's LEZ accounts hold as read): network reads only,
     /// and History files read, never written. Every read here shares `deadline`, so the read ends
     /// in time however many bridges wait; one past it is unread, and the bridge waits a round.
@@ -6836,11 +7010,22 @@ impl ReceiptPlan {
 
 /// `wallet`'s read: the wallet's accounts and what each public one holds, as `{accounts,
 /// private_accounts}`.
-fn wallet_read(setup: &cli::Setup, registry: &Registry, home: bool) -> Result<Value, String> {
+fn wallet_read(setup: &cli::Setup, registry: &Registry, home: bool, book: Option<(std::path::PathBuf, String)>) -> Result<Value, String> {
     {
         let held = wallet::accounts(setup)?;
+        // 0.21.18: the balance book's last reads, never a read of every account at once.
+        let known = book.as_ref().map(|(dir, scope)| balance_book::known(dir, scope));
         let summary = |account: &AccountId| -> Result<Value, String> {
-            let mut row = if home {
+            let text = format!("Public/{}", registry::account_text(account));
+            let mut row = if let Some(known) = &known {
+                match known.get(&text) {
+                    Some(found) => {
+                        let funded = found.balance.bytes().any(|b| b != b'0');
+                        json!({ "account": registry::account_text(account), "balance": found.balance, "funded": funded, "name": if home { found.name.clone() } else { Value::Null } })
+                    }
+                    None => json!({ "account": registry::account_text(account), "balance": null, "funded": false, "name": null }),
+                }
+            } else if home {
                 registry.account_summary(account)?
             } else {
                 let balance = registry.balance(account)?;
@@ -7395,7 +7580,9 @@ impl NamesModule for Names {
         // The CLI lists the accounts (seconds when it catches the wallet up), then each is read
         // over the network: on a thread of its own, the call answering with the last read.
         let key = self.served_key("wallet", &format!("{}|{}|{}", setup.wallet.display(), registry.sequencer, registry::account_text(&registry.program)));
-        let snap = self.served.read(&key, WALLET_EVERY, served::Lane::Cli, move || wallet_read(&setup, &Registry::new(&registry.sequencer, registry.program), home));
+        // 0.21.18: with the public accounts read one by one, the wallet's are shown as last read.
+        let book = if self.lez_split { config_dir().map(|dir| (dir, balance_book::scope_of(&setup.wallet, &setup.sequencer))) } else { None };
+        let snap = self.served.read(&key, WALLET_EVERY, served::Lane::Cli, move || wallet_read(&setup, &Registry::new(&registry.sequencer, registry.program), home, book));
         served::reply_of(&snap, "Your wallet", |_| Value::Null)
     }
 
@@ -8572,8 +8759,15 @@ impl NamesModule for Names {
             );
             let (fetch_url, fetch_dir) = (url.clone(), dir.clone());
             let marked = watched_now.clone();
-            let read = self.read_in_background(key, bridge_net::EVERY, move || {
-                let mut read = bridge_net::read_with(&fetch_url, &programs, &accounts, canonical, &fetch_dir, now())?;
+            // 0.21.18: one account per read at most, on the balance book's spaced plan; the rest as
+            // last read. The scope starts with the wallet's folder, so the person's own send reads
+            // its accounts again here too (`read_soon`).
+            let wallet = self.resolve_wallet(self.cli_wallet.as_deref()).unwrap_or_default();
+            let scope = format!("{}|bridge:{url}", wallet.display());
+            let pending = pending_public(&activity::all(&dir), None, &[]);
+            let read = self.read_in_background(key, bridge_net::SPLIT_EVERY, move || {
+                let split = bridge_net::Split { scope: &scope, pending: &pending };
+                let mut read = bridge_net::read_with(&fetch_url, &programs, &accounts, canonical, &fetch_dir, now(), Some(split))?;
                 for row in read["accounts"].as_array_mut().into_iter().flatten() {
                     if row["account"].as_str().is_some_and(|account| marked.iter().any(|m| m == account)) {
                         row["watched"] = Value::Bool(true);
@@ -9046,7 +9240,7 @@ impl NamesModule for Names {
                         Err(why) => return reply(Err(start_refused(&why))),
                     };
                     start.account_read = true;
-                    if !seen && !cli::balances_by(&setup, start.deadline).is_ok_and(|rows| rows.iter().any(|(acct, _)| *acct == format!("Public/{}", registry::account_text(&to)))) {
+                    if !seen && !holds_public(&setup, &format!("Public/{}", registry::account_text(&to))) {
                         let Some(pay_addr) = resolved.payment_address() else {
                             return reply(Err(pay_address::UNSEEN_ACCOUNT_MSG.to_owned()));
                         };
@@ -9656,7 +9850,8 @@ impl NamesModule for Names {
         }
         // Accounts whose balance the sequencer didn't give are listed with it null, and
         // named beside the list (balance-accounts-zeroed-with-success-on-partial-failure).
-        let setup = match self.cli_setup() {
+        // The bundled tool beside an older proving tool (0.21.18): it reads no public balance.
+        let setup = match self.public_setup() {
             Ok(setup) => setup,
             Err(why) => return busy_or_reply(Err(why)),
         };
@@ -12915,7 +13110,7 @@ impl Names {
                             if let Some(to) = resolved.profile.account {
                                 let seen = registry::account_seen(&setup.sequencer, &to, start.deadline).map_err(|why| start_refused(&why))?;
                                 start.account_read = true;
-                                if !seen && !cli::balances_by(&setup, start.deadline).is_ok_and(|rows| rows.iter().any(|(acct, _)| *acct == format!("Public/{}", registry::account_text(&to)))) {
+                                if !seen && !holds_public(&setup, &format!("Public/{}", registry::account_text(&to))) {
                                     let Some(pay_addr) = resolved.payment_address() else {
                                         return Err(pay_address::UNSEEN_ACCOUNT_MSG.to_owned());
                                     };
@@ -16848,6 +17043,8 @@ mod tests {
             msg_turn_on_job: None,
             main_reads: SlowReads::default(),
             msg_list_at: None,
+            lez_split: false,
+            acct_read: None,
         }
     }
 
@@ -20033,6 +20230,81 @@ mod tests {
 
     fn app(name: &str) -> logos_rust_sdk::LogosCaller {
         logos_rust_sdk::LogosCaller::Module { name: name.into(), instance: None }
+    }
+
+    /// 0.21.18: with a names tool that reads no public account (`balance --no-public`), the wallet's
+    /// public accounts are shown as last read at once, and read one per ask, each on its own; a
+    /// read begun before a send is dropped.
+    #[test]
+    fn split_balance_shows_the_book_at_once_and_reads_one_public_account_per_ask() {
+        let tail = format!(
+            "case \"$*\" in\n*no-public*) echo 'public accounts (seen on chain):'; echo '  Public/{PUBLIC}  not-read  (default)'; echo '  Public/{OTHER}  not-read'; echo 'private accounts (only this wallet sees them):'; echo '  Private/{PRIVATE}  250  (default)'; echo 'private total: 250' ;;\n*balance*) echo 'old read' > \"$(dirname \"$0\")/burst\"; echo '  Public/{PUBLIC}  9' ;;\nesac"
+        );
+        let (mut names, dir) = with_fake_cli("split-balance", &tail);
+        names.program = None; // off the registry: a read is the balance alone
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let config = config_dir().unwrap();
+        let _ = std::fs::remove_dir_all(&config);
+        std::fs::create_dir_all(&config).unwrap();
+        let setup = names.public_setup().unwrap();
+        let scope = balance_book::scope_of(&setup.wallet, &setup.sequencer);
+        // OTHER was read before (a book from an earlier run): shown at once; PUBLIC never was.
+        balance_book::keep(&config, &scope, &format!("Public/{OTHER}"), 5, None, 1);
+        registry::BALANCES.with(|held| {
+            let mut held = held.borrow_mut();
+            held.push((registry::parse_account(PUBLIC).unwrap(), 1_500));
+            held.push((registry::parse_account(OTHER).unwrap(), 7));
+        });
+        let first = parsed(&names.cli_balance());
+        assert_eq!(first["success"], true, "{first}");
+        let row = |reply: &Value, id: &str| reply["value"]["accounts"].as_array().unwrap().iter().find(|row| row["account"] == format!("Public/{id}")).cloned().unwrap();
+        assert_eq!(row(&first, OTHER)["balance"], "5", "{first}");
+        assert_eq!(row(&first, PUBLIC)["balance"], Value::Null, "never read: unknown, not 0");
+        assert!(!dir.join("burst").exists(), "never the read of every public account");
+        assert!(names.lez_split);
+
+        // Due now: one account per ask (the gap holds the next one back), its answer kept.
+        balance_book::all_due_now(&scope);
+        let _ = names.cli_balance();
+        let _ = names.cli_balance();
+        let kept = balance_book::known(&config, &scope);
+        let fresh: Vec<&String> = kept.iter().filter(|(_, known)| known.at > 1).map(|(account, _)| account).collect();
+        assert_eq!(fresh.len(), 1, "one account per ask, then the gap: {kept:?}");
+        let reading = fresh[0].clone();
+        assert_eq!(kept[&reading].balance, if reading.ends_with(PUBLIC) { "1500" } else { "7" });
+        // The next ask after the gap reads the other one, on its own.
+        balance_book::no_gap(&scope);
+        let _ = names.cli_balance();
+        let kept = balance_book::known(&config, &scope);
+        assert_eq!(kept.iter().filter(|(_, known)| known.at > 1).count(), 2, "{kept:?}");
+        assert!(!dir.join("burst").exists());
+
+        // A read begun before a send (the wallet's read generation moved on) is dropped, never kept.
+        let account = format!("Public/{OTHER}");
+        let before = cli::balance_gen(&setup.wallet);
+        names.forget_balances(); // what a send's start does
+        let stale = served::Snap { value: Some(json!({ "asked": { "rows": [[account, "99"]], "minted": [] }, "home": false })), ..served::Snap::default() };
+        assert!(!names.account_read_ended(&config, &setup.wallet, &scope, &account, before, now(), &stale));
+        assert_ne!(balance_book::known(&config, &scope)[&account].balance, "99");
+        let current = cli::balance_gen(&setup.wallet);
+        assert!(names.account_read_ended(&config, &setup.wallet, &scope, &account, current, now(), &stale));
+        assert_eq!(balance_book::known(&config, &scope)[&account].balance, "99");
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(config);
+    }
+
+    #[test]
+    fn pending_accounts_are_those_of_moving_entries_and_followed_bridges() {
+        let a = format!("Public/{PUBLIC}");
+        let b = format!("Public/{OTHER}");
+        let entries = vec![
+            json!({ "chain": "lez", "state": "sending", "kind": "pay_account", "from": a, "to": format!("Private/{PRIVATE}") }),
+            json!({ "chain": "lez", "state": "done", "kind": "pay_account", "from": b, "to": "Public/X" }),
+            json!({ "chain": "lez", "state": "in_block", "kind": "renew", "name": "alice" }),
+        ];
+        let pending = pending_public(&entries, Some("Public/DEF"), &[("Public/BR".to_owned(), [1; 32]), ("Private/P".to_owned(), [2; 32])]);
+        assert_eq!(pending.into_iter().collect::<Vec<_>>(), vec!["Public/BR".to_owned(), a.clone(), "Public/DEF".to_owned()]);
+        assert_eq!(entry_public_accounts(&json!({ "from": a, "to": b, "received": { "Public/R": "1" } })), vec![a, b, "Public/R".to_owned()]);
     }
 
     /// A module with a fake CLI whose wallet has a public and a private

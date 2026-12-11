@@ -6819,3 +6819,7 @@ export function balanceShowsFunds(value) {
     })
 }
 
+/// How often the app asks the module for the balances quietly (Names 0.21.18). The ask is local:
+/// the module answers with what it last read and reads at most one public account per ask when
+/// one is due on its spaced plan, never every account together.
+export const BALANCE_TICK_MS = 10000

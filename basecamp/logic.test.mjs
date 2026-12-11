@@ -1593,7 +1593,9 @@ import { inscribeTitle, inscribeChoice, inscribeFirstChoice, inscribeFee, inscri
   // is in) and the set-up or funding followed (4 s, only while one of those requests is open).
   // 0.21.6 adds two: the registrations are read every 20 s while one is under way or looked for,
   // and a Copy link says "Copied" for a moment.
-  check("wallet-next: no new timer", (qml.match(/^\s*Timer \{/gm) || []).length, 61);
+  // 0.21.18 adds one: the quiet balance tick (every 10 s, a local ask; the module reads at most one
+  // public account per tick, spaced).
+  check("wallet-next: no new timer", (qml.match(/^\s*Timer \{/gm) || []).length, 62);
   check("address step: the box is always shown, nothing pre-filled", [/Field \{ id: sbCodeField; Layout\.fillWidth: true; size: 15; code: true;/.test(qml), /Send to " \+ root\.sbSaved/.test(qml), /\(used before\)/.test(qml)], [true, false, false]);
   check("address step: the button is the tick's", /Action \{ label: root\.sbAsking \? "Getting it ready…" : Logic\.ADDRESS_CONTINUE; strong: true; enabledNow: sbAddressStep\.a\.canContinue; onPressed: root\.sbContinue\(\) \}/.test(qml), true);
   check("address step: the plan refuses an unticked or other value, and says so", /if \(!sbTicked \|\| sbCheck\.key !== Logic\.addressBoxKey\(sbCodeInput\)\) \{\s*\n\s*sbError = /.test(qml), true);
@@ -3618,7 +3620,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   // 0.21.3 to 0.21.5 were app-only releases; 0.21.6 (first Names Wallet test round) changes the
   // module too (Activity hashes and arrivals, profile saves logged, Messages presence).
   // 0.21.8 and 0.21.9 were app-only; 0.21.10 changes the module too (rollback not an arrival).
-  check("0.21.18: app, module and Rust lib 0.21.18 (the names tool stays 0.21.17)", [
+  check("0.21.18: app, module and Rust lib 0.21.18 (the names tool too: balance --no-public)", [
     appMeta.version,
     appMeta.dependencies[0].version,
     modMeta.version,
@@ -4294,6 +4296,29 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     lib.includes("const MAIN_REREAD_EVERY: std::time::Duration = std::time::Duration::from_secs(5 * 60);"),
     /pub fn pump\(&self, dir: &Path\) \{\n\s+if self\.ensure_identity\(dir\)\.is_err\(\) \{\n\s+return;\n\s+\}\n\s+if !self\.transport_wanted\(\) \{\n\s+return;/.test(msgRs),
   ], [true, true, true]);
+}
+
+// Names 0.21.18: a quiet balance tick drives the module's one-account-at-a-time reads.
+{
+  const L = await import("./qml/logic.mjs");
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  const tick = qml.slice(qml.indexOf("function tickCliBalance()"), qml.indexOf("function tickCliBalance()") + 400);
+  check("balance tick: every 10 s, quiet (never blanks, never asks again on updating)", [
+    L.BALANCE_TICK_MS,
+    qml.includes("interval: Logic.BALANCE_TICK_MS"),
+    qml.includes("onTriggered: root.tickCliBalance()"),
+    tick.includes('askLater("cli_balance"'),
+    tick.includes("cliBalance = undefined"),
+    tick.includes("againWhenFree"),
+  ], [10000, true, true, true, false, false]);
+  const lib = readFileSync(new URL("../basecamp-module/rust-lib/src/lib.rs", import.meta.url), "utf8");
+  const cliRs = readFileSync(new URL("../basecamp-module/rust-lib/src/cli.rs", import.meta.url), "utf8");
+  check("module: no public account read in the balance or account-list reads; membership from the wallet's own list", [
+    cliRs.includes('run_split(setup, vec!["balance".to_owned()], "--no-public"'),
+    cliRs.includes('"--no-public-balances"'),
+    lib.includes("cli::balances_by("),
+    lib.includes("fn lez_account_tick(&mut self, setup: &cli::Setup, read: &Value)"),
+  ], [true, true, false, true]);
 }
 
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");

@@ -1694,13 +1694,23 @@ pub fn run_account_list(setup: &Setup) -> Result<AccountsRead, String> {
     setup.wallet_ready()?;
     let deadline = registry::Deadline::after(CALL_BUDGET);
     let probe = Probe::start(&setup.sequencer);
-    let (code, out, err) = run_bounded(setup, vec!["module".to_owned(), "account-list".to_owned()], ACCOUNTS_PATIENCE, deadline, &probe)?;
+    // 0.21.18: no public balance read here (`--no-public-balances`): shown as last read.
+    let ((code, out, err), split) =
+        run_split(setup, vec!["module".to_owned(), "account-list".to_owned()], "--no-public-balances", ACCOUNTS_PATIENCE, deadline, &probe)?;
     if code != Some(0) {
         let problem = failure(&err, &out);
         return Err(if problem == OLDER_CLI { problem } else { probe.problem(deadline.at).unwrap_or(problem) });
     }
     let list = answer(&out, "account list")?;
     let mut rows: Vec<Value> = list.as_array().ok_or("the names CLI's account list is not a list")?.iter().map(account_entry).collect::<Result<_, _>>()?;
+    // A tool that took the flag gives no public balance; one that gave them anyway is read as before.
+    if split && rows.iter().filter(|row| row["kind"] == "public").all(|row| row["balance"].is_null()) {
+        for row in rows.iter_mut().filter(|row| row["kind"] == "public") {
+            row["not_read"] = Value::Bool(true);
+        }
+        fill_from_book(&mut rows, setup);
+        return Ok(AccountsRead { rows, unread: Vec::new(), why: None });
+    }
     // A balance the CLI couldn't read is read again here: the sequencer's own answer, or its
     // own reason, never a bare "it didn't answer".
     let mut why = None;
@@ -2493,9 +2503,10 @@ pub fn parse_all_balances(output: &str) -> Vec<Value> {
         };
         let mut parts = rest.split_whitespace();
         let (Some(account), Some(balance)) = (parts.next(), parts.next()) else { continue };
+        let not_read = balance == NOT_READ && !private;
         let balance = if balance.bytes().all(|b| b.is_ascii_digit()) {
             Value::from(balance)
-        } else if balance == "unknown" && !private {
+        } else if (balance == "unknown" || not_read) && !private {
             Value::Null
         } else {
             continue;
@@ -2503,7 +2514,7 @@ pub fn parse_all_balances(output: &str) -> Vec<Value> {
         if registry::parse_account(account).is_err() {
             continue;
         }
-        rows.push(json!({
+        let mut row = json!({
             "account": format!("{}/{account}", if private { "Private" } else { "Public" }),
             "kind": if private { "private" } else { "public" },
             "label": null,
@@ -2511,9 +2522,57 @@ pub fn parse_all_balances(output: &str) -> Vec<Value> {
             "default": line.ends_with("(default)"),
             "public_key": null,
             "npk": null,
-        }));
+        });
+        if not_read {
+            row["not_read"] = Value::Bool(true);
+        }
+        rows.push(row);
     }
     rows
+}
+
+/// What `names balance --no-public` (0.21.18) prints for a public account it didn't read.
+pub const NOT_READ: &str = "not-read";
+
+/// The names tools known not to take `balance --no-public` / `module account-list
+/// --no-public-balances` (older than 0.21.18): asked once, then the whole read as before.
+static NO_SPLIT: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+
+/// Whether `program` is known to be too old for the split reads.
+pub fn no_split(program: &Path) -> bool {
+    NO_SPLIT.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(program)
+}
+
+/// Runs `command` with `flag`, unless `program` is known not to take it; a tool that refuses
+/// the flag (clap's "unexpected argument", exit 2) is remembered and asked again without it.
+/// Returns what ran and whether the flag was taken.
+fn run_split(setup: &Setup, command: Vec<String>, flag: &str, patience: Duration, deadline: registry::Deadline, probe: &Probe) -> Result<(CliOutput, bool), String> {
+    if !no_split(&setup.program) {
+        let mut with = command.clone();
+        with.push(flag.to_owned());
+        let (code, out, err) = run_bounded(setup, with, patience, deadline, probe)?;
+        if !(code == Some(2) && err.contains(flag)) {
+            return Ok(((code, out, err), true));
+        }
+        NO_SPLIT.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(setup.program.clone());
+    }
+    Ok((run_bounded(setup, command, patience, deadline, probe)?, false))
+}
+
+/// The public rows of a split read (`not_read`) given what the balance book last read of each
+/// (0.21.18): `balance` (null if never read), `known_at` (seconds) and `from_book`. Their
+/// balances are shown, never noted in the History: that happened when each was read.
+fn fill_from_book(rows: &mut [Value], setup: &Setup) {
+    let Some(dir) = crate::config_dir() else { return };
+    let known = crate::balance_book::known(&dir, &crate::balance_book::scope_of(&setup.wallet, &setup.sequencer));
+    for row in rows.iter_mut().filter(|row| row["not_read"] == true) {
+        let Some(account) = row["account"].as_str().map(str::to_owned) else { continue };
+        row["from_book"] = Value::Bool(true);
+        if let Some(found) = known.get(&account) {
+            row["balance"] = Value::from(found.balance.clone());
+            row["known_at"] = Value::from(found.at);
+        }
+    }
 }
 
 /// One `names balance` read, checked: what the CLI printed, every account with its balance
@@ -2540,12 +2599,20 @@ impl BalanceRead {
         balance_reply_of(&self.output, &self.rows)
     }
 
-    /// Every account and what it holds, `(Public/… or Private/…, balance)`.
+    /// Every account this read read and what it holds, `(Public/… or Private/…, balance)`. A
+    /// public account shown as last read (`from_book`, 0.21.18) is left out: it was noted when it
+    /// was read, and noting an old balance again would take a later change for money that arrived.
     pub fn balances(&self) -> Vec<(String, u128)> {
         self.rows
             .iter()
+            .filter(|row| row["from_book"] != true)
             .filter_map(|row| Some((row["account"].as_str()?.to_owned(), row["balance"].as_str()?.parse::<u128>().ok()?)))
             .collect()
+    }
+
+    /// Whether this read left the public accounts to the balance book (0.21.18).
+    pub fn split(&self) -> bool {
+        self.rows.iter().any(|row| row["from_book"] == true)
     }
 
     /// What goes beside the balances in a reply: nothing for a complete read; else
@@ -2573,7 +2640,7 @@ static BALANCE_SEEN: Mutex<Option<((PathBuf, PathBuf, String), Instant, BalanceR
 static BALANCE_GENS: Mutex<(u64, std::collections::BTreeMap<PathBuf, u64>)> = Mutex::new((0, std::collections::BTreeMap::new()));
 
 /// The generation of `wallet`'s reads: every wallet's, and its own.
-fn balance_gen(wallet: &Path) -> (u64, u64) {
+pub fn balance_gen(wallet: &Path) -> (u64, u64) {
     let gens = BALANCE_GENS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     (gens.0, gens.1.get(wallet).copied().unwrap_or(0))
 }
@@ -2599,8 +2666,26 @@ pub fn balance_read(setup: &Setup, deadline: registry::Deadline) -> Result<Balan
         balance_gen(&setup.wallet)
     };
     let probe = Probe::start(&setup.sequencer);
-    let (code, output, err) = run_bounded(setup, vec!["balance".to_owned()], BALANCE_PATIENCE, deadline, &probe)?;
+    // 0.21.18: no public account is read here (`--no-public`); each is read on its own, spaced
+    // (`balance_book`), and shown here as last read. A tool older than that reads them all.
+    let ((code, output, err), split) = run_split(setup, vec!["balance".to_owned()], "--no-public", BALANCE_PATIENCE, deadline, &probe)?;
     let mut rows = parse_all_balances(&output);
+    // A tool that took the flag prints `not-read` for every public account; one that printed
+    // balances anyway (a stand-in in tests) is read as before.
+    let split = split && rows.iter().filter(|row| row["kind"] == "public").all(|row| row["not_read"] == true);
+    if split {
+        if code != Some(0) {
+            return Err(probe.problem(deadline.at).unwrap_or_else(|| failure(&err, &output)));
+        }
+        fill_from_book(&mut rows, setup);
+        let healthy = matches!(probe.answer(deadline.at), Some(Ok(())));
+        let read = BalanceRead { output, rows, unread: Vec::new(), why: None, healthy };
+        let mut seen = BALANCE_SEEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if balance_gen(&setup.wallet) == generation {
+            *seen = Some((key, Instant::now(), read.clone()));
+        }
+        return Ok(read);
+    }
     // A CLI that says it couldn't read some public balances exits 1 and still lists the
     // rest; any other failure is the read's.
     let some_unknown = rows.iter().any(|row| row["kind"] == "public" && row["balance"].is_null());
@@ -2630,6 +2715,7 @@ pub fn balance_read(setup: &Setup, deadline: registry::Deadline) -> Result<Balan
 /// from the shared read (at most `BALANCE_FRESH` old), and only from a complete one: a
 /// balance the sequencer didn't give is never taken for anything.
 /// Read by `deadline`: the asking call's, which all its reads share.
+#[allow(dead_code)] // 0.21.18: membership is read from the wallet's own list (`holds_public`)
 pub fn balances_by(setup: &Setup, deadline: registry::Deadline) -> Result<Vec<(String, u128)>, String> {
     let read = balance_read(setup, deadline)?;
     if !read.complete() {
