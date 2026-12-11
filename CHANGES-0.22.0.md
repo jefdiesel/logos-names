@@ -34,6 +34,13 @@ Tested live on the official LEZ v0.4.1 testnet with the 0.22.0 CLI:
 
 - **Whole-token amounts on the sheets and in Activity.** A token sheet's "Send 1.5 TKNA" and Activity's token moves ("-0.25 TKNA") use the profile's decimals and symbol for a listed token. Any other token shows its base units and its own name, as before.
 
+- **Swap in the Names app.** Assets has a "Swap tokens" panel for the tokens the profile lists, on public accounts.
+  - You pick what you pay with (the account its Assets row shows), the token you get and an amount in whole tokens, then press "Get a quote".
+  - The quote shows: you pay, you get about, at least (1% price move allowed), the pool fee and the price impact. A high impact is flagged.
+  - Any edit clears the quote, and Swap signs exactly the "at least" shown.
+  - The module runs `cli_swap_quote` and `cli_swap` (feature `swap`). All amount maths is in Rust.
+- **`names swap` options.** `--input-account` and `--output-account` choose the accounts (the Names app passes the ones Assets shows). `--min-out` signs exactly the minimum the person agreed to, and stops before sending anything if a fresh quote is lower.
+
 ## Fixed
 - **Wrong options in an error.** When no public account is the default, the error now names the command's own option (`--claimant`, `--payer`, `--account`) and `names module account-use Public/<id>`. It used to suggest options that `token claim` does not have.
 - **Swap help.** It said `<decimal>`; amounts are base units, and the help now says so.

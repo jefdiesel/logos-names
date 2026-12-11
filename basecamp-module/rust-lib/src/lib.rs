@@ -68,6 +68,7 @@ mod provider_proof;
 mod provider_private;
 mod provider_public;
 mod spell;
+mod swap;
 mod text;
 mod registry;
 mod served;
@@ -1259,6 +1260,21 @@ pub trait NamesModule: Send + 'static {
     /// `{about, at_most, paid}`, `paid` measured once it applied.
     fn cli_fee(&mut self) -> String;
 
+    /// Names 0.22, the Swap screen (Names app only): a quote from Logos's AMM for `amount` whole
+    /// tokens of `from` into `to`, both definitions of tokens the network profile lists:
+    /// `{from, to, amount, amount_out, min_out, pay_shown, get_shown, min_shown, fee_shown,
+    /// impact_shown, impact_high, slippage_shown}`. Base amounts are digit strings to send back to
+    /// `cli_swap`; the *_shown ones are for the screen. A read the module serves on its own thread:
+    /// the first call may answer busy, so ask again.
+    fn cli_swap_quote(&mut self, from: String, to: String, amount: String) -> String;
+
+    /// Names 0.22: the swap a quote showed, as a wallet job (`job_status`): `amount` whole tokens
+    /// of `from` paid from public account `input` (the account its Assets row shows) into `output`
+    /// (another public account of this wallet, or "" for the one the tool keeps for the token),
+    /// signing exactly `min_out` (base units, from the quote). Stops before sending anything when
+    /// the price moved below it.
+    fn cli_swap(&mut self, from: String, to: String, amount: String, input: String, output: String, min_out: String) -> String;
+
     // ── The Logos Blockchain (LP-0022): Basecamp's own node. Names app only. ──
     //
     // Asked of `blockchain_module` over Logos Core; the node holds the keys and
@@ -2359,7 +2375,7 @@ const LOCAL_CLOCK_SLACK_MS: u64 = 24 * 60 * 60 * 1000;
 /// than the CLI wait in open state `"sent"` with its `tx` hash, polling the chain until `"done"` or `"failed"`.
 /// `add_token` (0.21.2): the Names app's "Add a token" (`token_info`, `token_slots`, `add_token`,
 /// `token_new_account`, `tokens_added`, `forget_token`); Names app only.
-const MODULE_FEATURES: [&str; 27] = ["reveal_name", "request_access_with", "file_sha256", "grant_add_account", "app_note", "app_settings", "bundled_tool", "registry_v8", "test_lez_faucet", "bridge_token_send", "burn_opening", "account_import", "network_custom", "call_reads_clock", "call_reaches_tokens", "address_repair", "app_name_reads", "show_name", "store_file", "store_folder", "point_name", "names_messages", "pending_dismiss", "private_call_signer", "sent_state", "add_token", "call_prefer"];
+const MODULE_FEATURES: [&str; 28] = ["reveal_name", "request_access_with", "file_sha256", "grant_add_account", "app_note", "app_settings", "bundled_tool", "registry_v8", "test_lez_faucet", "bridge_token_send", "burn_opening", "account_import", "network_custom", "call_reads_clock", "call_reaches_tokens", "address_repair", "app_name_reads", "show_name", "store_file", "store_folder", "point_name", "names_messages", "pending_dismiss", "private_call_signer", "sent_state", "add_token", "call_prefer", "swap"];
 
 /// What a call that says it is a burn answers when it isn't one to a bridge a burn may go to.
 const NOT_A_BURN_BRIDGE: &str = "the wallet signs a burn only to a bridge whose vault releases by proof (bridge v4 or v5), and this call isn't one to its token program";
@@ -9743,6 +9759,67 @@ impl NamesModule for Names {
         })())
     }
 
+    fn cli_swap_quote(&mut self, from: String, to: String, amount: String) -> String {
+        if let Err(refused) = only_the_names_app() {
+            return reply(Err(refused));
+        }
+        let asked = (|| {
+            if !self.swap_here() {
+                return Err("Swap works on the network's own chain, in its home zone.".to_owned());
+            }
+            let tokens = profile::tokens();
+            let (from, to) = (swap::known(tokens, &from)?.clone(), swap::known(tokens, &to)?.clone());
+            let base = swap::base_units(&amount, from.decimals)?;
+            let args = swap::quote_args(&from, &to, base)?;
+            Ok((from, to, base, args, self.cli_setup()?))
+        })();
+        let (from, to, base, args, setup) = match asked {
+            Ok(asked) => asked,
+            Err(why) => return busy_or_reply(Err(why)),
+        };
+        // The names tool reads the pool: on a thread of its own, kept for 15 seconds.
+        let key = self.served_key("cli_swap_quote", &format!("{}|{}", setup.wallet.display(), args.join(" ")));
+        let snap = self.served.read(&key, std::time::Duration::from_secs(15), served::Lane::Cli, move || {
+            let answer = cli::run_swap_quote(&setup, args)?;
+            swap::quote_view(&answer, &from, &to, base)
+        });
+        served::reply_of(&snap, "The quote", |_| Value::Null)
+    }
+
+    fn cli_swap(&mut self, from: String, to: String, amount: String, input: String, output: String, min_out: String) -> String {
+        if let Err(refused) = only_the_names_app() {
+            return reply(Err(refused));
+        }
+        let mut shown = Value::Null;
+        let out = reply((|| {
+            if !self.swap_here() {
+                return Err("Swap works on the network's own chain, in its home zone.".to_owned());
+            }
+            let tokens = profile::tokens();
+            let (from, to) = (swap::known(tokens, &from)?.clone(), swap::known(tokens, &to)?.clone());
+            let base = swap::base_units(&amount, from.decimals)?;
+            let min = min_out.trim().parse::<u128>().map_err(|_| "get a quote first".to_owned())?;
+            let command = swap::swap_args(&from, &to, base, &input, &output, min)?;
+            let (_, input_id) = provider::account_ref(&input)?;
+            if !self.held()?.public.contains(&input_id) {
+                return Err(format!("{} isn't an account of this wallet.", provider::account_written(false, &input_id)));
+            }
+            if !output.trim().is_empty() {
+                let (_, output_id) = provider::account_ref(&output)?;
+                if !self.held()?.public.contains(&output_id) {
+                    return Err(format!("{} isn't an account of this wallet.", provider::account_written(false, &output_id)));
+                }
+            }
+            shown = json!({ "pay": swap::shown(base, &from), "least": swap::shown(min.max(1), &to) });
+            self.wallet_job("swap", |setup| {
+                cli::default_public(setup)?;
+                Ok(command)
+            })
+        })());
+        self.log_started(&out, json!({ "kind": "swap", "chain": "lez", "from": input.trim(), "to": output.trim(), "amount": shown["pay"], "least": shown["least"] }));
+        out
+    }
+
     fn cli_fee(&mut self) -> String {
         if let Err(refused) = only_the_names_app() {
             return reply(Err(refused));
@@ -14438,6 +14515,11 @@ impl Names {
     /// {holdings, pending}, updating, error}`, with a newer read started in
     /// the background when the last is older than `TOKENS_EVERY`. Kept per
     /// wallet and token program.
+    /// Swap runs on the network's own chain in its home zone, where the profile lists tokens.
+    fn swap_here(&self) -> bool {
+        self.zones.current() == 0 && self.sequencer.trim().trim_end_matches('/') == profile::sequencer().trim().trim_end_matches('/') && !profile::tokens().is_empty()
+    }
+
     fn token_read(&self) -> Result<(AccountId, Value), String> {
         let program = self.token_program_set()?;
         let setup = self.cli_setup()?;
@@ -24860,6 +24942,8 @@ mod tests {
             ("token_sources (app)", true, false, Box::new(|n: &mut Names| n.token_sources())),
             ("propose_transfer", true, true, Box::new(|n: &mut Names| n.propose_transfer("LEZ".into(), "5".into(), "alice".into()))),
             ("propose_call", true, true, Box::new(move |n: &mut Names| n.propose_call(p3.clone(), "[]".into(), "00".into(), "x".into()))),
+            ("cli_swap_quote", false, true, Box::new(|n: &mut Names| n.cli_swap_quote("x".into(), "y".into(), "1".into()))),
+            ("cli_swap", false, true, Box::new(|n: &mut Names| n.cli_swap("x".into(), "y".into(), "1".into(), "x".into(), "".into(), "1".into()))),
             ("propose_call_with", true, true, Box::new(move |n: &mut Names| n.propose_call_with(p5.clone(), "[]".into(), "00".into(), "x".into(), "{}".into()))),
             ("declare_programs", true, true, Box::new(move |n: &mut Names| n.declare_programs(json!([p4.clone()]).to_string(), "x".into()))),
             ("propose_inscription", true, true, Box::new(|n: &mut Names| n.propose_inscription("hello".into()))),

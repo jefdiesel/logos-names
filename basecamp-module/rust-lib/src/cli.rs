@@ -1781,6 +1781,11 @@ pub fn run_fee(setup: &Setup) -> Result<Value, String> {
     }))
 }
 
+/// Runs `names swap quote --json` (`crate::swap::quote_args`): the names tool's quote as it gave it.
+pub fn run_swap_quote(setup: &Setup, args: Vec<String>) -> Result<Value, String> {
+    answer(&run_text(setup, args, QUICK_PATIENCE)?, "swap quote")
+}
+
 /// `names hide`, and the name whose job it is (`board` for a post given by ID).
 pub fn hide_args(post: &str) -> Result<(String, Vec<String>), String> {
     let post = post_ref(post)?;

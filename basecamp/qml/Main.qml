@@ -1312,6 +1312,98 @@ Item {
     property double addedTokensAt: 0
     // Added tokens not yet held (set up, or still 0): those held are rows of the Assets list (0.22).
     readonly property var addedTokenView: Logic.addedTokenRows(addedTokens, bridgeNetBlocks).filter(function(t) { return t.state === "setting_up" || !Logic.amountHolds(t.amount) })
+    // ── Swap (Names 0.22): Logos's AMM, through cli_swap_quote and cli_swap. Every amount is the
+    // module's text; a quote is cleared by any edit, so Swap sends exactly what it showed.
+    property bool swapOpen: false
+    property string swapFrom: ""          // the paying account, "Public/<id>"
+    property string swapFromDef: ""       // its token's definition
+    property string swapTo: ""            // the bought token's definition
+    property string swapAmount: ""        // whole tokens, as typed
+    property var swapQuote: null          // cli_swap_quote's value, for exactly the fields above
+    property bool swapQuoting: false
+    property string swapProblem: ""
+    property var swapJob: null            // {id, label, started}
+    readonly property bool swapHere: moduleFeatures.indexOf("swap") >= 0 && knownTokens.length >= 2 && walletTab === "assets"
+    readonly property var swapFromNow: Logic.swapFromRows(assetRowsNow, knownTokens)
+    readonly property var swapToNow: Logic.swapToTokens(knownTokens, swapFromDef)
+    readonly property string swapOutput: Logic.swapOutputAccount(assetRowsNow, swapTo, swapFrom)
+
+    function swapEdited() {
+        swapQuote = null
+        swapProblem = ""
+    }
+
+    function swapPickFrom(row) {
+        swapFrom = row.account
+        swapFromDef = row.definition
+        if (swapTo === row.definition)
+            swapTo = ""
+        swapEdited()
+    }
+
+    function swapGetQuote(tries) {
+        if (swapFrom === "" || swapTo === "" || swapAmount.trim() === "")
+            return
+        var asked = { from: swapFromDef, to: swapTo, amount: swapAmount }
+        swapQuoting = true
+        swapProblem = ""
+        askLater("cli_swap_quote", [asked.from, asked.to, asked.amount], function(value) {
+            if (asked.from !== swapFromDef || asked.to !== swapTo || asked.amount !== swapAmount)
+                return
+            swapQuoting = false
+            swapQuote = value
+        }, function(message) {
+            if (asked.from !== swapFromDef || asked.to !== swapTo || asked.amount !== swapAmount)
+                return
+            // The module reads the pool on a thread of its own: ask again while it does.
+            if (message === moduleBusy && (tries || 0) < 15) {
+                againAfter(2000, function() { swapGetQuote((tries || 0) + 1) })
+                return
+            }
+            swapQuoting = false
+            swapProblem = sentence(message)
+        }, 30000)
+    }
+
+    function swapSend() {
+        if (swapQuote === null || swapJob !== null)
+            return
+        var q = swapQuote
+        var job = { id: "", label: "Swapping " + q.pay_shown + " for at least " + q.min_shown, started: Date.now() }
+        swapJob = job
+        swapProblem = ""
+        askLater("cli_swap", [q.from, q.to, swapAmount, swapFrom, swapOutput, q.min_out], function(value) {
+            job.id = value.id
+            job.started = value.started || Date.now()
+            clockTick = Date.now()
+        }, function(message) {
+            swapJob = null
+            swapProblem = sentence(message)
+        })
+    }
+
+    function swapCheckJob() {
+        var job = swapJob
+        if (job === null || job.id === "" || job.asking)
+            return
+        job.asking = true
+        askLater("job", [job.id], function(value) {
+            job.asking = false
+            if (swapJob !== job || value.state === "running")
+                return
+            swapJob = null
+            if (value.state === "done") {
+                say(job.label + ": done" + (value.block !== null && value.block !== undefined ? ", in block " + value.block : "") + ".", false)
+                swapAmount = ""
+                swapEdited()
+                swapOpen = false
+            } else {
+                swapProblem = sentence(Logic.jobProblem(value, "The swap didn't go through")) + " Anything not swapped is still in your accounts; check Assets."
+            }
+            loadBridgeNet(true)
+        }, function() { job.asking = false })
+    }
+
     property bool tokAddOpen: false
     property string tokAddText: ""       // the address as checked
     property bool tokAddChecking: false
@@ -8724,8 +8816,8 @@ Item {
     Timer {
         interval: 5000
         repeat: true
-        running: root.tokenJob !== null
-        onTriggered: { root.clockTick = Date.now(); root.tokenCheckJob() }
+        running: root.tokenJob !== null || root.swapJob !== null
+        onTriggered: { root.clockTick = Date.now(); root.tokenCheckJob(); root.swapCheckJob() }
     }
     // While the module reads the wallet's tokens, ask again until the read ends.
     Timer {
@@ -15677,6 +15769,119 @@ Item {
                             }
                         }
                         OlderLine { allowed: root.walletTab === "assets"; count: root.assetOlderCount; size: 14 }
+                        // ── Swap (Names 0.22) ──
+                        ColumnLayout {
+                            visible: root.swapHere
+                            Layout.fillWidth: true
+                            Layout.topMargin: 6
+                            spacing: 10
+                            Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: root.line }
+                            Link { visible: root.swapHere && !root.swapOpen; text: "Swap tokens"; font.pixelSize: root.px(16); onPressed: { root.swapOpen = true; root.swapEdited() } }
+                            ColumnLayout {
+                                id: swapPanel
+                                visible: root.swapHere && root.swapOpen
+                                Layout.fillWidth: true
+                                spacing: 10
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Part { Layout.topMargin: 0; Layout.fillWidth: true; text: "Swap tokens" }
+                                    Link { text: "Close"; color: root.dim; font.pixelSize: root.px(14); onPressed: { root.swapOpen = false; root.swapEdited() } }
+                                }
+                                Hint { font.pixelSize: root.px(15); text: "Trade one of the network's tokens for another at Logos's exchange pool. Swaps run on public accounts." }
+                                Hint { visible: root.swapFromNow.length === 0; font.pixelSize: root.px(15); text: "None of your public accounts holds one of the network's tokens yet. Get some first (Add a token, then the faucet or a transfer)." }
+                                Hint { visible: root.swapFromNow.length > 0; color: root.ink; font.pixelSize: root.px(15); text: "Pay with" }
+                                Repeater {
+                                    model: root.swapFromNow
+                                    Rectangle {
+                                        id: swapFromRow
+                                        required property var modelData
+                                        readonly property bool picked: root.swapFrom === modelData.account
+                                        Layout.fillWidth: true
+                                        implicitHeight: swapFromText.implicitHeight + root.px(16)
+                                        radius: 6
+                                        color: picked ? root.raised : "transparent"
+                                        border.width: 1
+                                        border.color: picked ? root.brass : root.line
+                                        RowLayout {
+                                            anchors.fill: parent
+                                            anchors.leftMargin: 12
+                                            anchors.rightMargin: 12
+                                            spacing: 10
+                                            Rectangle { Layout.preferredWidth: 16; Layout.preferredHeight: 16; radius: 8; color: swapFromRow.picked ? root.brass : "transparent"; border.width: 2; border.color: swapFromRow.picked ? root.brass : root.dim }
+                                            Text { id: swapFromText; Layout.fillWidth: true; text: swapFromRow.modelData.amount + " " + swapFromRow.modelData.symbol + " · " + swapFromRow.modelData.short; textFormat: Text.PlainText; wrapMode: Text.Wrap; color: root.ink; font.family: root.sans; font.pixelSize: root.px(15) }
+                                        }
+                                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; enabled: root.swapJob === null; onClicked: root.swapPickFrom(swapFromRow.modelData) }
+                                    }
+                                }
+                                Hint { visible: root.swapFrom !== ""; color: root.ink; font.pixelSize: root.px(15); text: "Get" }
+                                Flow {
+                                    visible: root.swapFrom !== ""
+                                    Layout.fillWidth: true
+                                    spacing: 8
+                                    Repeater {
+                                        model: root.swapToNow
+                                        Rectangle {
+                                            id: swapToChip
+                                            required property var modelData
+                                            readonly property bool picked: root.swapTo === modelData.definition
+                                            implicitWidth: swapToText.implicitWidth + root.px(24)
+                                            implicitHeight: swapToText.implicitHeight + root.px(14)
+                                            radius: 6
+                                            color: picked ? root.raised : "transparent"
+                                            border.width: 1
+                                            border.color: picked ? root.brass : root.line
+                                            Text { id: swapToText; anchors.centerIn: parent; text: swapToChip.modelData.symbol; textFormat: Text.PlainText; color: root.ink; font.family: root.sans; font.pixelSize: root.px(15); font.weight: swapToChip.picked ? Font.DemiBold : Font.Normal }
+                                            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; enabled: root.swapJob === null; onClicked: { root.swapTo = swapToChip.modelData.definition; root.swapEdited() } }
+                                        }
+                                    }
+                                }
+                                RowLayout {
+                                    visible: root.swapFrom !== "" && root.swapTo !== ""
+                                    Layout.fillWidth: true
+                                    spacing: 10
+                                    Field {
+                                        id: swapAmountField
+                                        Layout.fillWidth: true
+                                        size: 15
+                                        hint: "Amount to pay, in whole tokens (like 1.5)"
+                                        enabled: root.swapJob === null
+                                        onTextChanged: { if (text !== root.swapAmount) { root.swapAmount = text; root.swapEdited() } }
+                                        onAccepted: root.swapGetQuote(0)
+                                    }
+                                    Action { label: root.swapQuoting ? "Getting a quote…" : "Get a quote"; enabledNow: !root.swapQuoting && root.swapJob === null && root.swapAmount.trim() !== ""; onPressed: root.swapGetQuote(0) }
+                                }
+                                StatusLine { visible: root.swapQuoting; kind: "working"; text: "Reading the pool on the network…" }
+                                ColumnLayout {
+                                    visible: root.swapQuote !== null
+                                    Layout.fillWidth: true
+                                    spacing: 4
+                                    Repeater {
+                                        model: Logic.swapQuoteLines(root.swapQuote)
+                                        RowLayout {
+                                            id: swapLine
+                                            required property var modelData
+                                            Layout.fillWidth: true
+                                            spacing: 10
+                                            Text { Layout.preferredWidth: root.px(15) * 8; text: swapLine.modelData.label; textFormat: Text.PlainText; color: root.dim; font.family: root.sans; font.pixelSize: root.px(15) }
+                                            Text { Layout.fillWidth: true; text: swapLine.modelData.value; textFormat: Text.PlainText; wrapMode: Text.Wrap; color: root.ink; font.family: root.sans; font.pixelSize: root.px(15); font.weight: Font.DemiBold }
+                                        }
+                                    }
+                                    StatusLine { visible: root.swapQuote !== null && root.swapQuote.impact_high === true; kind: "caution"; text: "This swap moves the pool's price a lot: you get noticeably less per token than the pool's current price." }
+                                    Hint {
+                                        font.pixelSize: root.px(14)
+                                        text: (root.swapOutput !== "" ? "Into " + root.accountShort(root.swapOutput) + ". " : "Into a new account of its own, set up during the swap. ")
+                                            + "Network fees are paid from your main account. The swap stops, sending nothing, if the price moves below the least amount; it expires 10 minutes after you press Swap."
+                                    }
+                                    Action {
+                                        label: root.swapJob !== null ? "Swapping…" : "Swap"
+                                        enabledNow: root.swapJob === null
+                                        onPressed: root.swapSend()
+                                    }
+                                }
+                                StatusLine { visible: root.swapJob !== null; kind: "working"; text: root.swapJob !== null ? root.swapJob.label + ": sending it publicly, one block at a time (about 60 seconds a step), " + Math.max(0, Math.floor((Math.max(root.clockTick, Date.now()) - root.swapJob.started) / 1000)) + "s so far." : "" }
+                                StatusLine { visible: root.swapProblem !== ""; kind: "problem"; text: root.swapProblem }
+                            }
+                        }
                         // ── Tokens you added, and Add a token (Names 0.21.2) ──
                         ColumnLayout {
                             visible: root.walletTab === "assets" && root.tokAddHere

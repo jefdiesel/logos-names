@@ -959,6 +959,7 @@ export function activityLine(entry, now, account, labelOf, asItWas, finalityHour
             sub += " · some still wait"
         break
     case "token_send": title = "Sent a token"; sub = "to " + whoShown(e.to); break
+    case "swap": title = "Swapped " + clean(String(e.amount || "tokens")); sub = "on LEZ" + (e.least ? ", for at least " + clean(String(e.least)) : ""); sign = ""; amount = ""; break
     case "transfer": title = "Gave " + (e.name || "a name") + " away"; sub = "to " + whoShown(e.to); sign = ""; break
     case "transfer_via_nft": title = "Transferred " + (e.name || "a name") + " via NFT"; sub = "to " + whoShown(e.to); sign = ""; break
     case "renew": title = "Renewed " + (e.name || "a name"); sub = "on LEZ" + (e.term ? " (" + termLabel(e.term) + ")" : ""); break
@@ -1105,7 +1106,7 @@ export function activityLine(entry, now, account, labelOf, asItWas, finalityHour
     // and never added to token quantities (`token_send`).
     // An account's own page tells its side itself (accountSide), from the line as it was.
     var paidOut = asItWas !== true && /^[0-9]+$/.test(String(fee || "")) && e.state !== "sending" && e.state !== "unknown" && e.state !== "failed" && e.state !== "expired"
-        && sign !== "+" && kind !== "token_send" && kind !== "receive" && kind !== "arrived" && kind !== "name_release"
+        && sign !== "+" && kind !== "token_send" && kind !== "swap" && kind !== "receive" && kind !== "arrived" && kind !== "name_release"
     if (paidOut) {
         var sentOut = sign === "-" && /^[0-9]+$/.test(String(e.amount || "")) ? String(e.amount) : "0"
         amount = grouped(addDigits(sentOut, String(fee)))
@@ -6833,4 +6834,54 @@ export function feeForChosen(request, chosen) {
     if (picked !== "" && fees && fees[picked] && typeof fees[picked] === "object")
         return fees[picked]
     return request.fee || null
+}
+
+// ── Swap (Names 0.22): Logos's AMM, through the module's cli_swap_quote and cli_swap ──
+//
+// Only tokens the network profile lists (`known`) are offered. Every amount the screen shows comes
+// from the module as text: no amount maths here (QML has no big integers; 18 decimals pass 2^53).
+
+function swapUsable(r) {
+    return r && r.canonical === true && r.older !== true && r.priv !== true && r.watched !== true && r.viewOnly !== true
+}
+
+function swapKnows(known, definition) {
+    return (Array.isArray(known) ? known : []).some(function(t) { return t && String(t.definition) === String(definition) })
+}
+
+/// The public accounts holding a profile token, to pay a swap from: [{account, definition, symbol,
+/// amount, short}] from the Assets rows.
+export function swapFromRows(rows, known) {
+    return (Array.isArray(rows) ? rows : []).filter(function(r) {
+        return swapUsable(r) && swapKnows(known, r.definition) && amountHolds(r.amount)
+    }).map(function(r) {
+        return { account: String(r.account), definition: String(r.definition), symbol: String(r.symbol), amount: String(r.amount), short: String(r.short || "") }
+    })
+}
+
+/// The tokens a swap can buy: the profile's, less the one paid.
+export function swapToTokens(known, fromDefinition) {
+    return (Array.isArray(known) ? known : []).filter(function(t) { return t && String(t.definition) !== String(fromDefinition || "") })
+}
+
+/// The account that receives the bought token: one of this wallet's public accounts already set up
+/// for it (not the paying one), else "" (the names tool makes one during the swap).
+export function swapOutputAccount(rows, toDefinition, inputAccount) {
+    var found = (Array.isArray(rows) ? rows : []).filter(function(r) {
+        return swapUsable(r) && String(r.definition) === String(toDefinition || "") && String(r.account) !== String(inputAccount || "")
+    })[0]
+    return found ? String(found.account) : ""
+}
+
+/// The quote as the Swap screen says it: [{label, value}].
+export function swapQuoteLines(quote) {
+    if (!quote)
+        return []
+    return [
+        { label: "You pay", value: String(quote.pay_shown) },
+        { label: "You get about", value: String(quote.get_shown) },
+        { label: "At least", value: String(quote.min_shown) + " (" + String(quote.slippage_shown || "1%") + " price move allowed)" },
+        { label: "Pool fee", value: String(quote.fee_shown) },
+        { label: "Price impact", value: String(quote.impact_shown) }
+    ]
 }

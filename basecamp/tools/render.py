@@ -143,7 +143,7 @@ BRIDGE = r"""
             }
             // The names network: set_names_network moves it, get_config says it.
             if (method === "set_names_network") { root.mockNet = String(args[0]); method = "get_config"; var wrapNet = true }
-            if (method === "get_config") return (function(c) { return wrapNet ? ok(c) : JSON.stringify(c) })({ features: ["reveal_name", "request_access_with", "file_sha256", "grant_add_account", "app_note", "test_lez_faucet"].concat((%(mock)s).noSettings ? [] : ["app_settings"]).concat((%(mock)s).addToken ? ["add_token"] : []), bridge_programs: ["JECKBkvoc2e3dC18Wm6zZJEC2BGMwUwLsdZiQzYTnUx7", "4eaeK3yiqATXhpCEYEFMMtjUn1bS7HLxPwfrH31mXCvr", "BKXe3q5JcKeiSrKv9FUBjZw3AowbvYgyHZ3SYPgDxJBf", "CuV1ctZ2qJG4wQcXP4TBudVGKzNmdoYT3DpP1veHnDMA"], names_network: { id: root.mockNet || (%(mock)s).names_network || "lez-0.3" }, network_choice: (%(mock)s).network_choice || null, custom_network: (%(mock)s).custom_network || null, custom_network_last: (%(mock)s).custom_network_last || null, lez04_chain: "2da7f7dfb6e51a28c942ea80391aa518253ec515e98d28cb4d83cc9e16ff5374", network_reset_at: (%(mock)s).network_reset_at || 0, zone: (%(mock)s).zone || { id: "home", name: "Home", channel: "%(home_channel)s", home: true }, names_sequencer: "http://127.0.0.1:3040", registry: %(registry)s, sequencer: (%(mock)s).zone ? "http://127.0.0.1:3041" : "http://127.0.0.1:3040", wallet_config: "/Users/you/wallet/wallet_config.json", wallet_storage: "/Users/you/wallet/storage.json", cli: "/Users/you/.local/bin/names", cli_wallet: "/Users/you/.lee/wallet", bridge_key: "%(bridge_key)s", bridge_node: null, module_version: root.neededModule, tokens: (%(mock)s).tokens || [] })
+            if (method === "get_config") return (function(c) { return wrapNet ? ok(c) : JSON.stringify(c) })({ features: ["reveal_name", "request_access_with", "file_sha256", "grant_add_account", "app_note", "test_lez_faucet"].concat((%(mock)s).noSettings ? [] : ["app_settings"]).concat((%(mock)s).addToken ? ["add_token"] : []).concat((%(mock)s).swap ? ["swap"] : []), bridge_programs: ["JECKBkvoc2e3dC18Wm6zZJEC2BGMwUwLsdZiQzYTnUx7", "4eaeK3yiqATXhpCEYEFMMtjUn1bS7HLxPwfrH31mXCvr", "BKXe3q5JcKeiSrKv9FUBjZw3AowbvYgyHZ3SYPgDxJBf", "CuV1ctZ2qJG4wQcXP4TBudVGKzNmdoYT3DpP1veHnDMA"], names_network: { id: root.mockNet || (%(mock)s).names_network || "lez-0.3" }, network_choice: (%(mock)s).network_choice || null, custom_network: (%(mock)s).custom_network || null, custom_network_last: (%(mock)s).custom_network_last || null, lez04_chain: "2da7f7dfb6e51a28c942ea80391aa518253ec515e98d28cb4d83cc9e16ff5374", network_reset_at: (%(mock)s).network_reset_at || 0, zone: (%(mock)s).zone || { id: "home", name: "Home", channel: "%(home_channel)s", home: true }, names_sequencer: "http://127.0.0.1:3040", registry: %(registry)s, sequencer: (%(mock)s).zone ? "http://127.0.0.1:3041" : "http://127.0.0.1:3040", wallet_config: "/Users/you/wallet/wallet_config.json", wallet_storage: "/Users/you/wallet/storage.json", cli: "/Users/you/.local/bin/names", cli_wallet: "/Users/you/.lee/wallet", bridge_key: "%(bridge_key)s", bridge_node: null, module_version: root.neededModule, tokens: (%(mock)s).tokens || [] })
             if (method === "normalize") return String(args[0]).toLowerCase().replace(/\.lez$/, "")
             if (method === "mine") return ok({ names: names.filter(function(entry) { return !(%(mock)s).noNames && entry.owner === "%(alice)s" }).map(function(entry) {
                 return { name: entry.name, display: entry.name + ".lez", owner: entry.owner, expires: null, never: true, lapsed: false } }).concat((%(mock)s).extraMine || []), pending: ((%(mock)s).pending || []).map(function(p) {
@@ -190,6 +190,9 @@ BRIDGE = r"""
             if (method === "set_bridge_programs") return ok(true)
             if (method === "bridge_net_watch") return ok(args[1] ? [String(args[0])] : [])
             // Add a token (0.21.2), when a scenario gives `addToken`: {added, info, slots}.
+            // Swap (0.22), when a scenario gives `swap`: {quote, quoteError}.
+            if (method === "cli_swap_quote" && mock.swap) return mock.swap.quoteError ? JSON.stringify({ success: false, value: null, error: mock.swap.quoteError }) : ok(mock.swap.quote)
+            if (method === "cli_swap" && mock.swap) return ok({ id: "-wallet-swap1", started: Date.now() - 75000 })
             if (method === "tokens_added" && mock.addToken) return ok(mock.addToken.added || [])
             if (method === "token_info" && mock.addToken) return mock.addToken.info ? ok(mock.addToken.info) : JSON.stringify({ success: false, value: null, error: "That address isn't a token: it's an account with no token data." })
             if (method === "token_slots" && mock.addToken) return ok(mock.addToken.slots || { read: null, updating: true, error: null, fee: null, fund: null })
@@ -1998,6 +2001,28 @@ _AT_MOCK = dict(_TOK_MOCK, addToken={"added": [], "info": {"definition": _AT_DEF
 SCENARIOS["assets-add-token"] = 'root.openWallet("home"); Qt.callLater(function() { root.setWalletNet("0.4"); root.againAfter(300, function() { root.tokAddOpen = true; root.tokAddReset(); root.tokAddCheck(%s) }) })' % json.dumps(_AT_DEF)
 MOCKS["assets-add-token"] = _AT_MOCK
 HEIGHTS["assets-add-token"] = 1800
+
+# Names 0.22: Swap. The main account holds 1.5 TKNA; the profile lists TKNA and TKNB.
+_TKB = "TKNBdefFWX22222222222222222222222222222222"
+_SWAP_QUOTE = {"from": _TK, "to": _TKB, "amount": "1000000000000000000", "amount_out": "1964205495805418", "min_out": "1944563440847363",
+               "pay_shown": "1 TKNA", "get_shown": "0.001964205495805418 TKNB", "min_shown": "0.001944563440847363 TKNB", "fee_shown": "0.003 TKNA",
+               "impact_shown": "0.30%", "impact_high": False, "slippage_shown": "1%"}
+_SWAP_MOCK = dict(_TOK_MOCK, swap={"quote": _SWAP_QUOTE},
+                  tokens=_TOK_MOCK["tokens"] + [{"symbol": "TKNB", "name": "Token B", "definition": _TKB, "decimals": 18}])
+_SWAP_GO = 'root.openWallet("home"); Qt.callLater(function() { root.setWalletNet("0.4"); root.againAfter(400, function() { root.swapOpen = true; %s }) })'
+_SWAP_PICK = 'if (root.swapFromNow.length > 0) root.swapPickFrom(root.swapFromNow[0]); root.swapTo = "%s"; swapAmountField.text = "1"; ' % _TKB
+for _name, _js, _mock in [
+    ("swap-open", _SWAP_GO % "", _SWAP_MOCK),
+    ("swap-quoted", _SWAP_GO % (_SWAP_PICK + "root.swapGetQuote(0)"), _SWAP_MOCK),
+    ("swap-impact", _SWAP_GO % (_SWAP_PICK + "root.swapGetQuote(0)"), dict(_SWAP_MOCK, swap={"quote": dict(_SWAP_QUOTE, impact_shown="7.40%", impact_high=True)})),
+    ("swap-noquote", _SWAP_GO % (_SWAP_PICK + "root.swapGetQuote(0)"), dict(_SWAP_MOCK, swap={"quoteError": "pool 9xQ… has zero liquidity"})),
+    ("swap-swapping", _SWAP_GO % (_SWAP_PICK + "root.swapQuote = " + json.dumps(_SWAP_QUOTE) + "; root.swapJob = { id: '-wallet-swap1', label: 'Swapping 1 TKNA for at least 0.001944563440847363 TKNB', started: Date.now() - 75000 }"), dict(_SWAP_MOCK, walletJob={"id": "-wallet-swap1", "name": "-wallet", "kind": "swap", "state": "running"})),
+    ("swap-failed", _SWAP_GO % (_SWAP_PICK + "root.swapQuote = " + json.dumps(_SWAP_QUOTE) + "; root.swapJob = { id: '-wallet-swap1', label: 'Swapping 1 TKNA', started: Date.now() - 75000 }; root.swapCheckJob()"),
+     dict(_SWAP_MOCK, walletJob={"id": "-wallet-swap1", "name": "-wallet", "kind": "swap", "state": "failed", "log_tail": "plan (2 steps)\nError: the price moved: the swap now gives about 1900000000000000 base units, less than the 1944563440847363 you agreed to; nothing was sent, get a new quote"})),
+]:
+    SCENARIOS[_name] = _js
+    MOCKS[_name] = _mock
+    HEIGHTS[_name] = 1700
 
 def main():
     qml, out_dir = sys.argv[1], sys.argv[2]

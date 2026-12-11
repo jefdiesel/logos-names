@@ -67,9 +67,48 @@ pub struct SwapArgs {
     #[arg(long, value_parser = parse_account)]
     pub payer: Option<AccountId>,
 
+    /// The wallet's public account holding the input token (defaults to the token account this
+    /// wallet keeps for it). Names 0.22: the Names app passes the account its Assets row shows.
+    #[arg(long, value_parser = parse_account)]
+    pub input_account: Option<AccountId>,
+
+    /// The wallet's public account that receives the output token (defaults to the token account
+    /// this wallet keeps for it, made when missing). Set up first when it holds no token yet.
+    #[arg(long, value_parser = parse_account)]
+    pub output_account: Option<AccountId>,
+
+    /// The least output, in base units, the person agreed to (from a quote they saw). The swap
+    /// signs exactly this minimum and stops before sending anything if a fresh quote is lower.
+    #[arg(long, value_parser = parse_amount)]
+    pub min_out: Option<u128>,
+
     /// Print JSON.
     #[arg(long)]
     pub json: bool,
+}
+
+/// Which accounts a swap uses and the minimum the person agreed to (`--input-account`,
+/// `--output-account`, `--min-out`); each None keeps the default.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct SwapChoices {
+    pub input_account: Option<AccountId>,
+    pub output_account: Option<AccountId>,
+    pub min_out: Option<u128>,
+}
+
+/// The minimum a swap signs: the one the person agreed to (`agreed`), refused when the fresh
+/// quote (`expected`) is already below it; otherwise the slippage minimum (`by_slippage`).
+pub(crate) fn agreed_min_out(agreed: Option<u128>, expected: u128, by_slippage: u128, show: impl Fn(u128) -> String) -> Result<u128> {
+    match agreed {
+        None => Ok(by_slippage),
+        Some(0) => bail!("--min-out must be more than 0"),
+        Some(min) if expected < min => bail!(
+            "the price moved: the swap now gives about {}, less than the {} you agreed to; nothing was sent, get a new quote",
+            show(expected),
+            show(min)
+        ),
+        Some(min) => Ok(min),
+    }
 }
 
 #[derive(Debug, Clone, Subcommand)]
@@ -448,6 +487,11 @@ impl Client {
                     amount,
                     slippage_bps,
                     args.payer,
+                    SwapChoices {
+                        input_account: args.input_account,
+                        output_account: args.output_account,
+                        min_out: args.min_out,
+                    },
                     args.json,
                     &env.amounts,
                 )
@@ -612,9 +656,18 @@ impl Client {
         amount_in: u128,
         slippage_bps: u16,
         payer: Option<AccountId>,
+        choices: SwapChoices,
         json: bool,
         amounts: &crate::amounts::Amounts,
     ) -> Result<()> {
+        for id in [choices.input_account, choices.output_account].into_iter().flatten() {
+            if self.wallet.get_account_initial_key(id).is_none() {
+                bail!("Public/{id} isn't an account of this wallet");
+            }
+        }
+        if choices.input_account.is_some() && choices.input_account == choices.output_account {
+            bail!("the input and output accounts must differ: an account holds only one token");
+        }
         let config = self.read_amm_config(amm_program, amm_config).await?;
         let (pool_id, pool) = self.read_amm_pool(amm_program, amm_config, from, to).await?;
         let token_program = pool.token_program_id;
@@ -625,13 +678,18 @@ impl Client {
             );
         }
         let quote = compute_quote(pool_id, &pool, from, to, amount_in)?;
-        let min_amount_out = min_amount_out_for_slippage(quote.amount_out, slippage_bps)?;
+        let min_amount_out = agreed_min_out(
+            choices.min_out,
+            quote.amount_out,
+            min_amount_out_for_slippage(quote.amount_out, slippage_bps)?,
+            |amount| amounts.show(to, amount, &to.to_string()),
+        )?;
         let deadline = self.now().await.saturating_add(SWAP_DEADLINE_MS);
 
         let owner = self.default_public_account()?;
         let fee_payer = payer.unwrap_or(owner);
 
-        let existing_in_ta = self.find_token_account(from);
+        let existing_in_ta = choices.input_account.or_else(|| self.find_token_account(from));
         let (in_ta_initialized, in_ta_balance) = match existing_in_ta {
             Some(ta) => match self.official_holding_state(token_program, ta).await? {
                 Some(h) if h.definition_id == from => (true, h.balance),
@@ -655,7 +713,7 @@ impl Client {
             None => (None, 0),
         };
 
-        let existing_out_ta = self.find_token_account(to);
+        let existing_out_ta = choices.output_account.or_else(|| self.find_token_account(to));
         let out_ta_initialized = match existing_out_ta {
             Some(ta) => match self.official_holding_state(token_program, ta).await? {
                 Some(h) if h.definition_id == to => true,
@@ -733,9 +791,14 @@ impl Client {
             }
             match *step {
                 SwapStep::InitializeInputTokenAccount { definition } => {
-                    let (ta, _) = self
-                        .ensure_token_account(token_program, definition, fee_payer)
-                        .await?;
+                    let ta = match choices.input_account {
+                        Some(ta) => {
+                            self.initialize_official_holding(token_program, ta, definition, fee_payer)
+                                .await?;
+                            ta
+                        }
+                        None => self.ensure_token_account(token_program, definition, fee_payer).await?.0,
+                    };
                     input_ta = Some(ta);
                 }
                 SwapStep::MoveAtaToTokenAccount { definition, amount } => {
@@ -757,9 +820,14 @@ impl Client {
                     .await?;
                 }
                 SwapStep::InitializeOutputTokenAccount { definition } => {
-                    let (ta, _) = self
-                        .ensure_token_account(token_program, definition, fee_payer)
-                        .await?;
+                    let ta = match choices.output_account {
+                        Some(ta) => {
+                            self.initialize_official_holding(token_program, ta, definition, fee_payer)
+                                .await?;
+                            ta
+                        }
+                        None => self.ensure_token_account(token_program, definition, fee_payer).await?.0,
+                    };
                     output_ta = Some(ta);
                 }
                 SwapStep::Swap {
@@ -925,6 +993,17 @@ mod tests {
             reserve_b,
         };
         (pool_id, pool)
+    }
+
+    #[test]
+    fn agreed_min_out_signs_what_the_person_saw() {
+        let show = |amount: u128| format!("{amount} units");
+        assert_eq!(agreed_min_out(None, 1000, 990, show).unwrap(), 990);
+        assert_eq!(agreed_min_out(Some(950), 1000, 990, show).unwrap(), 950);
+        assert_eq!(agreed_min_out(Some(1000), 1000, 990, show).unwrap(), 1000);
+        let moved = agreed_min_out(Some(1001), 1000, 990, show).unwrap_err().to_string();
+        assert!(moved.contains("price moved") && moved.contains("about 1000 units") && moved.contains("the 1001 units"), "{moved}");
+        assert!(agreed_min_out(Some(0), 1000, 990, show).is_err());
     }
 
     #[test]

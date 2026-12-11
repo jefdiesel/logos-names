@@ -4317,6 +4317,29 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     L.privateNetRows([{ kind: "private", account: "Private/X", balance: "1" }], [])[0].assets[0].name, "Native");
 }
 
+// 0.22 Swap screen helpers.
+{
+  const L = await import("./qml/logic.mjs");
+  const known = [{ symbol: "TKNA", definition: "DA", decimals: 18 }, { symbol: "TKNB", definition: "DB", decimals: 18 }];
+  const rows = [
+    { account: "Public/A1", definition: "DA", symbol: "TKNA", amount: "1.5", canonical: true, priv: false, short: "A1" },
+    { account: "Private/P1", definition: "DA", symbol: "TKNA", amount: "3", canonical: true, priv: true },
+    { account: "Public/W1", definition: "DA", symbol: "TKNA", amount: "3", canonical: true, watched: true },
+    { account: "Public/B1", definition: "DB", symbol: "TKNB", amount: "0", canonical: true },
+    { account: "Public/X1", definition: "DX", symbol: "PEPE", amount: "9", canonical: true },
+    { account: "Public/L1", definition: "", symbol: "LEZ", amount: "9", lez: true },
+  ];
+  check("swapFromRows: own public profile tokens that hold something", L.swapFromRows(rows, known).map((r) => r.account), ["Public/A1"]);
+  check("swapToTokens: the profile's less the paid one", L.swapToTokens(known, "DA").map((t) => t.symbol), ["TKNB"]);
+  check("swapOutputAccount: an account set up for it, even at 0", L.swapOutputAccount(rows, "DB", "Public/A1"), "Public/B1");
+  check("swapOutputAccount: none, so the tool makes one", L.swapOutputAccount(rows, "DC", "Public/A1"), "");
+  check("swapQuoteLines", L.swapQuoteLines({ pay_shown: "1 TKNA", get_shown: "2 TKNB", min_shown: "1.98 TKNB", fee_shown: "0.003 TKNA", impact_shown: "0.12%", slippage_shown: "1%" }).map((l) => l.value),
+    ["1 TKNA", "2 TKNB", "1.98 TKNB (1% price move allowed)", "0.003 TKNA", "0.12%"]);
+  check("activityLine swap", (({ title, sub, sign }) => ({ title, sub, sign }))(L.activityLine({ kind: "swap", chain: "lez", from: "Public/A1", amount: "1 TKNA", least: "1.98 TKNB", state: "in_block", at: 1000 }, 2000)),
+    { title: "Swapped 1 TKNA", sub: "on LEZ 0.3, for at least 1.98 TKNB", sign: "" });
+  check("swapQuoteLines null", L.swapQuoteLines(null), []);
+}
+
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
 process.exit(failures ? 1 : 0);
 
