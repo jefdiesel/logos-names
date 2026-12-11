@@ -192,9 +192,9 @@ Item {
     property bool configKnown: false   // the names module has answered once
     // The names module this app needs: the same release (metadata.json asks for it
     // at install, but an older module can still be the one Basecamp loaded).
-    readonly property string neededModule: "0.21.13"
+    readonly property string neededModule: "0.21.14"
     // This app's own version, as in basecamp/metadata.json (a module test keeps them equal).
-    readonly property string appVersion: "0.21.13"
+    readonly property string appVersion: "0.21.14"
     property string buildCommit: ""   // the module's build commit (get_config build_commit), "" for a dev build
     property var moduleFeatures: []    // get_config features: what this build of the names module can do
     property real machineMemory: 0     // get_config memory_bytes: this computer's memory (0: unknown)
@@ -11739,7 +11739,8 @@ Item {
                 value: {
                     if (sheetBody.kind !== "call")
                         return ""
-                    var est = Logic.callFeeEstimate(root.feeQuote, sheetBody.request.instruction_len, sheetBody.request.fee)
+                    // The chosen account's own dry run (0.21.14: the first account's was kept after another was picked).
+                    var est = Logic.callFeeEstimate(root.feeQuote, sheetBody.request.instruction_len, Logic.feeForChosen(sheetBody.request, root.appChosen))
                     return est !== "" ? est : "Reading the chain's fees… (sized when it's tried, just before sending; if the call would fail, nothing is sent)"
                 }
             }
@@ -22103,9 +22104,10 @@ Item {
     }
 
     // The app's version, bottom right of the main screen, under any sheet. Hidden on a narrow
-    // window (R5-3, 0.21): at 700 and 390 it was drawn over the content; Settings says the version.
+    // window (R5-3, 0.21): at 700 and 390 it was drawn over the content; and off at every width
+    // since 0.21.14 (it covered a line, a button or a Copy link at 1280 too). Settings says the version.
     Text {
-        visible: !root.narrowWindow && root.width >= 760
+        visible: false
         textFormat: Text.PlainText
         anchors.right: parent.right
         anchors.bottom: parent.bottom

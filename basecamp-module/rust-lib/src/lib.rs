@@ -2299,7 +2299,7 @@ const WALLET_SDK_VERSION: &str = "1.1";
 /// `get_config` reports it so the Names app can refuse a module from another
 /// release (the app's own metadata asks for at least this at install, but an
 /// older module can still be the one loaded).
-const MODULE_VERSION: &str = "0.21.13";
+const MODULE_VERSION: &str = "0.21.14";
 
 /// Whether a commit's failed send may still have reached the chain (no answer in time, submitted
 /// but not seen final): its kept commitment then stays for the next ask to look for. A refusal,
@@ -10496,6 +10496,13 @@ impl NamesModule for Names {
                 if let Some(fee) = self.public_call_fee_estimate(view) {
                     view["fee"] = fee;
                 }
+                // The fee as tried with each public account the person may choose (0.21.14: the
+                // sheet showed the first account's dry run after another was picked, and a set-up
+                // charged 337,168 against "at most 279,297"). The sheet shows the chosen one's.
+                let fees = self.call_fees_by_account(view);
+                if !fees.as_object().is_some_and(serde_json::Map::is_empty) {
+                    view["fees"] = fees;
+                }
                 // What a call that reaches token accounts moves, from the same trial run: Approve
                 // waits for it (Names 0.21).
                 if view["reaches_tokens"] == true {
@@ -12836,6 +12843,22 @@ impl Names {
             trials.insert(account.to_owned(), trial);
         }
         Value::Object(trials)
+    }
+
+    /// The dry-run fee (`{about, at_most}`) of call `request` tried with each public account it
+    /// offers (at most `MAX_TOKEN_TRIALS`), by account; an account whose trial hasn't answered yet
+    /// is left out (the sheet then says the fee is being sized).
+    fn call_fees_by_account(&self, request: &Value) -> Value {
+        let choices = request["choices"].as_array().map(Vec::as_slice).unwrap_or_default();
+        let mut fees = Map::new();
+        for account in choices.iter().filter(|c| c["account_kind"] == "public").filter_map(|c| c["account"].as_str()).take(MAX_TOKEN_TRIALS) {
+            if let Some(val) = self.call_trial_as(request, account).and_then(|snap| snap.value) {
+                if val["about"].is_string() && val["at_most"].is_string() {
+                    fees.insert(account.to_owned(), val.clone());
+                }
+            }
+        }
+        Value::Object(fees)
     }
 
     /// Non-blocking public-call fee estimate for a pending `CALL` request: runs a dry-run

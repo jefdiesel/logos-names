@@ -6202,7 +6202,9 @@ export function callFeeShortfall(request, chosen, feeQuote, walletNet, bridgeNet
     var acct = Array.isArray(chosen) && chosen.length > 0 ? String(chosen[0] || "") : ""
     if (acct === "")
         return null
-    var reqFee = request.fee && typeof request.fee === "object" ? request.fee : null
+    // The chosen account's own dry run when there is one (0.21.14).
+    var chosenFee = feeForChosen(request, chosen)
+    var reqFee = chosenFee && typeof chosenFee === "object" ? chosenFee : null
     if (reqFee && reqFee.estimating === true && !/^\d+$/.test(String(reqFee.at_most || "")))
         return null
     var atMost = ""
@@ -6678,4 +6680,16 @@ export function makeMainLabel(feeQuote) {
     if (base > 0 && isFinite(base))
         return "Make main (may cost a fee of about " + grouped(String(Math.ceil(CALL_CYCLES.change * base / 1000) * 1000)) + ")"
     return "Make main (may cost a network fee)"
+}
+
+/// The fee to show on a call's sheet (0.21.14): the dry run with the account the person chose
+/// (`request.fees[account]`), else the request's own estimate (tried with the first account).
+export function feeForChosen(request, chosen) {
+    if (!request || typeof request !== "object")
+        return null
+    var picked = Array.isArray(chosen) && chosen.length > 0 ? String(chosen[0] || "") : ""
+    var fees = request.fees && typeof request.fees === "object" ? request.fees : null
+    if (picked !== "" && fees && fees[picked] && typeof fees[picked] === "object")
+        return fees[picked]
+    return request.fee || null
 }
