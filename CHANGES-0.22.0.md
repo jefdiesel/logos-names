@@ -28,3 +28,4 @@ Tested live on the official LEZ v0.4.1 testnet with the 0.22.0 CLI:
 - **Amounts are typed in base units.** Whole amounts are only displayed.
 - **`names token list` shows only the default account's ATA.** Other accounts of the wallet are not listed.
 - **There is no Swap screen in the app yet.** Swap is in the CLI only for now.
+- **The app can't move an ATA balance into the account's own holding yet.** Some programs, such as Vest's create, spend only from the account's own holding. A send to an account that already holds the token goes straight into that holding.
