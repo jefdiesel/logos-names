@@ -269,7 +269,9 @@ BRIDGE = r"""
                 { account: "Private/yGrPEbP3Go89i1Cy5EDMqtXxUFjKbe6FuA5VNiRfe4Z", kind: "private", label: "Everyday", balance: "250000000", "default": true, public_key: null },
                 { account: "Private/2RHZhw9h534Zr3eq2RGhQete2Hh667foECzXPmSkGni2", kind: "private", label: "Savings", balance: "40000000", "default": false, public_key: null },
                 { account: "Private/HqRvXf9Lw3jQm5nYc2KpT8sDzV6bR4aE1uGhJ7kNoP2x", kind: "private", label: null, balance: "1000000", "default": false, public_key: null, npk: "b2f49d03" },
-                { account: "Private/5tUiY8oPa2sDf4gHj6kLz9xCv3bNm1qWe7rTyUiOpAs4", kind: "private", label: null, balance: "0", "default": false, public_key: null, npk: "7e".repeat(32) }])
+                { account: "Private/5tUiY8oPa2sDf4gHj6kLz9xCv3bNm1qWe7rTyUiOpAs4", kind: "private", label: null, balance: "0", "default": false, public_key: null, npk: "7e".repeat(32) }
+                // 0.21.17: a wallet with many empty private accounts (Jef's MacBook): the balance list leaves them out.
+               , { account: "Private/7pQwErTyUiAsDfGhJkLzXcVbNm123456789ABCDEFGHJ", kind: "private", label: null, balance: "0", "default": false, public_key: null }, { account: "Private/8KmNbVcXzLkJhGfDsApOiUyTrEwQ987654321abcdefg", kind: "private", label: null, balance: "0", "default": false, public_key: null }, { account: "Private/9aBcDeFgHiJkLmNoPqRsTuVwXyZ12345678912345678", kind: "private", label: null, balance: "0", "default": false, public_key: null }, { account: "Private/3zXyWvUtSrQpOnMlKjIhGfEdCbA98765432198765432", kind: "private", label: null, balance: "0", "default": false, public_key: null }, { account: "Private/4QwErTy2UiOp3AsDf4GhJk5LzXc6VbNm7QwEr8TyUi9O", kind: "private", label: null, balance: "0", "default": false, public_key: null }, { account: "Private/5MnBvCxZ6LkJhGf7DsApOi8UyTrE9wQaSdFgHjKlZxCv", kind: "private", label: null, balance: "0", "default": false, public_key: null }, { account: "Private/6PoIuYtRe1WqAsDfGhJk2LzXcVbN3mQwErTyUiOpAsDf", kind: "private", label: null, balance: "0", "default": false, public_key: null }])
             if (method === "cli_fee") return ok({ height: 31012, base_fee_exec: 8, base_fee_stor: 8,
                 public_transfer: { about: "8000", at_most: "18000" }, private_transfer: { about: "1601600", at_most: "2002000" } })
             if (method === "cli_account_use" || method === "cli_account_new" || method === "cli_account_label")
@@ -1888,6 +1890,16 @@ HEIGHTS["vesting-menu"] = 900
 HEIGHTS["vesting-finished-open"] = 1800
 HEIGHTS["vesting-narrow"] = 1900
 WIDTHS = {"vesting-narrow": 760}
+
+# 0.21.17 (Jef: "zero point to show 10 rows of 0"): the LEZ 0.4 balance list with 8 empty private
+# accounts in the wallet (the mock's), which it leaves out, at 1280, 700 and 390.
+for _w in (1280, 700, 390):
+    _name = "wallet-net04-empty-%d" % _w
+    SCENARIOS[_name] = SCENARIOS["wallet-net04"]
+    if "wallet-net04" in MOCKS:
+        MOCKS[_name] = MOCKS["wallet-net04"]
+    HEIGHTS[_name] = 1500
+    WIDTHS[_name] = _w
 
 
 # ── The card kept tidy (Jef, 21 Nov; tidy.mjs) ──

@@ -488,8 +488,8 @@ Item {
             Card {
                 Heading { text: root.folderMode ? "1. Publish a folder on LEZ" : "1. Store a file on LEZ" }
                 Body { text: root.folderMode
-                    ? "Choose a folder: a whole site, up to " + Logic.MAX_FOLDER_FILES + " files and " + Logic.formatBytes(Logic.MAX_FOLDER_BYTES) + " in all, each file up to 8 MiB. Names Wallet stores every file, then one folder list per folder, and gives you one address for the whole site. Put an index.html at the top for its front page."
-                    : "Choose any file up to 8 MiB, or a whole folder. Names Wallet reads it, shows the piece count, time estimate and approximate LEZ fee, and stores up to 15 pieces at a time once you approve." }
+                    ? "Choose a folder: a whole site, up to " + Logic.MAX_FOLDER_FILES + " files and " + Logic.formatBytes(Logic.MAX_FOLDER_BYTES) + " in all, each file up to " + Logic.formatBytes(Logic.MAX_FILE_BYTES) + ". Names Wallet stores every file, then one folder list per folder, and gives you one address for the whole site. Put an index.html at the top for its front page."
+                    : "Choose any file up to " + Logic.formatBytes(Logic.MAX_FILE_BYTES) + ", or a whole folder. Names Wallet reads it, shows the piece count, time estimate and approximate LEZ fee, and stores up to 15 pieces at a time once you approve." }
 
                 RowLayout {
                     Layout.fillWidth: true
@@ -784,7 +784,7 @@ Item {
                 summary: root.walletInfo.lezChunk !== "" ? "lez-chunk · Names " + root.moduleVersion : "Names Wallet Provider SDK"
                 FactRow { look: root.look; key: "lez-chunk program"; monospace: true; value: root.walletInfo.lezChunk || "Not configured on this network" }
                 FactRow { look: root.look; key: "Names module"; value: root.moduleVersion !== "" ? root.moduleVersion : "Connecting…" }
-                FactRow { look: root.look; key: "Piece size"; value: "64 KiB (up to 8 MiB per file, up to 8 in flight)" }
+                FactRow { look: root.look; key: "Piece size"; value: "64 KiB (up to " + Logic.formatBytes(Logic.MAX_FILE_BYTES) + " per file, up to 15 in flight)" }
                 FactRow { look: root.look; key: "Text record key"; monospace: true; value: "cid" }
             }
         }

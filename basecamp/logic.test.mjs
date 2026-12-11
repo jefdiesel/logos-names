@@ -3329,7 +3329,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     L.callFeeEstimate({ base_fee_exec: 8, base_fee_stor: 8 }, 200, null),
     L.callFeeEstimate(null, 200, null),
     qml.includes('if (request.kind === "transfer" || request.kind === "call")'),
-    qml.includes("Logic.callFeeEstimate(root.feeQuote, sheetBody.request.instruction_len, sheetBody.request.fee)"),
+    qml.includes("Logic.callFeeEstimate(root.feeQuote, sheetBody.request.instruction_len, Logic.feeForChosen(sheetBody.request, root.appChosen))"),
   ], [
     "about 1,209,600, at most 2,035,800 LEZ (sized when it's tried, just before sending; if the call would fail, nothing is sent)",
     "about 1,209,600, at most 2,035,800 LEZ (sized when it's tried, just before sending; if the call would fail, nothing is sent)",
@@ -3715,7 +3715,8 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   check("private accounts: none listed, none shown", [L.privateNetRows(null, null), L.privateNetRows([{ account: main, kind: "public" }], holdings)], [[], []]);
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   check("R6-3: the 0.4 Assets card draws the canonical rows and the private accounts, no faucet for a private one", [
-    qml.includes("model: root.walletTab === \"assets\" ? root.bridgeNetView.shown.concat(root.privateNetBlocks) : []"),
+    // 0.21.17: the private accounts drawn are the folded view of them (privateNetShown).
+    qml.includes("model: root.walletTab === \"assets\" ? root.bridgeNetView.shown.concat(root.privateNetView.shown) : []"),
     qml.includes("model: netAccount.modelData.canonical || []"),
     qml.includes("visible: !!netToken.modelData.older") && qml.includes('text: "older token program"'),
     qml.includes("!netAccount.modelData.viewOnly && !netAccount.modelData.isPrivate"),
@@ -3745,7 +3746,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     (homeCard.match(/wrapMode: TextEdit.WrapAnywhere/g) || []).length,
     !homeCard.includes("Layout.maximumWidth: Math.max(0, parent.width - homeDetailsLink.implicitWidth - 12)"),
     qml.includes('Layout.preferredWidth: 0; wrapMode: Text.WordWrap; color: root.ink; text: "No name yet.'),
-    footer.includes("visible: !root.narrowWindow && root.width >= 760"),
+    footer.includes("visible: false"),
   ], [true, true, true, 2, true, true, true]);
 }
 
@@ -3853,7 +3854,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
      L.commitFollowState(follow, [], [{ name: "nwtest5337" }], 2000),
      L.commitFollowState(follow, [{ name: "other" }], [], 1000 + 60000),
      L.commitFollowState(follow, [], [], 1000 + L.COMMIT_FOLLOW_MS),
-     L.commitFollowState(null, [], [], 0)], ["found", "found", "waiting", "lost", "none"]);
+     L.commitFollowState(null, [], [], 0)], ["found", "found", "not-sent", "not-sent", "none"]);
   check("pendingReadDue: while a commit is looked for or a registration is under way (the reveal timer needs the list)",
     [L.pendingReadDue(follow, []), L.pendingReadDue(null, [{ name: "a" }]), L.pendingReadDue(null, []), L.pendingReadDue(null, null)], [true, true, false, false]);
   check("commitFollowLine: plain, says it carries on and what to do if it never shows",
@@ -4198,8 +4199,69 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
 // 0.21.13: Make main says its fee before the press; a stopped commit call is looked for.
 {
   const L = await import("./qml/logic.mjs");
-  check("makeMainLabel", [L.makeMainLabel({ base_fee_exec: "8" }), L.makeMainLabel(null)], ["Make main (may cost a fee of about 416,000)", "Make main (may cost a network fee)"]);
+  check("makeMainLabel", [L.makeMainLabel({ base_fee_exec: "8" }), L.makeMainLabel(null)], ["Make main (may cost about 416,000)", "Make main (may cost a network fee)"]);
   check("commitFailure: stopped CLI is followed", L.commitFailure("The names CLI took more than 20 s and was stopped.", "", ""), "follow");
+}
+
+// 0.21.14: a call's sheet shows the fee as tried with the chosen account.
+{
+  const L = await import("./qml/logic.mjs");
+  const req = { kind: "call", fee: { about: "106408", at_most: "279297" }, fees: { "Public/B": { about: "341128", at_most: "571005" } } };
+  check("feeForChosen", [L.feeForChosen(req, ["Public/B"]).at_most, L.feeForChosen(req, ["Public/A"]).at_most, L.feeForChosen(req, []).at_most], ["571005", "279297", "279297"]);
+}
+
+// 0.21.15: a commit not kept after two reads was never sent.
+{
+  const L = await import("./qml/logic.mjs");
+  const f = { name: "rten", at: 1000 };
+  check("commitFollowState: not-sent", [L.commitFollowState(f, [], [], 1000 + 20000), L.commitFollowState(f, [], [], 1000 + 60000), L.commitFollowState(f, [{ name: "rten" }], [], 1000 + 60000)], ["waiting", "not-sent", "found"]);
+}
+
+// 0.21.16: a Send from the account an upload pays from waits for the upload's next gap, and says so.
+{
+  const L = await import("./qml/logic.mjs");
+  check("jobWaitNote: the module's note while a send waits for an upload's gap", [
+    L.jobWaitNote({ state: "running", note: "Waiting for the upload to pause (up to a minute)…" }),
+    L.jobWaitNote({ state: "running" }),
+    L.jobWaitNote({ state: "done", note: "Waiting for the upload to pause (up to a minute)…" }),
+    L.jobWaitNote(null),
+  ], ["Waiting for the upload to pause (up to a minute)…", "", "", ""]);
+  const paused = { kind: "store_file", state: "running", total: 7, sent: 7, in_block: 7, started: 1000, progress: "Paused for your Send · 7 of 7 sent · 7 in a block · 1:10 so far" };
+  check("chunkProgressLine: an upload paused for a Send says so; once resumed, the counts", [
+    L.chunkProgressLine(paused, 71000),
+    L.chunkProgressLine(Object.assign({}, paused, { progress: "7 of 7 sent · 7 in a block · 1:10 so far" }), 71000).indexOf("Paused"),
+  ], ["Paused for your Send · 7 of 7 sent · 7 in a block · 1:10 so far", -1]);
+  check("point_name lines while it commits and while it waits to reveal are the module's", [
+    L.chunkProgressLine({ kind: "point_name", state: "running", phase: "commit", name: "mycat", progress: "Step 1 of 2: Committing to mycat.lez (the wallet is free again once it lands)…" }),
+    L.chunkProgressLine({ kind: "point_name", state: "running", phase: "reveal_wait", name: "mycat", progress: "Committed to mycat.lez; registering it in about 5 minutes. You can use the wallet meanwhile." }),
+  ], ["Step 1 of 2: Committing to mycat.lez (the wallet is free again once it lands)…", "Committed to mycat.lez; registering it in about 5 minutes. You can use the wallet meanwhile."]);
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  check("Main.qml shows the note on the Send's line", [
+    qml.includes("Logic.jobWaitNote(value)"),
+    qml.includes('return boardJob.label + ": " + boardJob.note'),
+  ], [true, true]);
+}
+
+// 0.21.17 (Jef: "we didnt fix this multiple wallet crap view"): empty accounts fold into one line.
+{
+  const L = await import("./qml/logic.mjs");
+  const priv = (n, lez, tokens) => ({ account: "Private/P" + n, isPrivate: true, assets: [{ symbol: "LEZ", amount: lez }], canonical: tokens || [] });
+  const rows = [priv(1, "0"), priv(2, "5,000"), priv(3, "0"), priv(4, "Not read yet"), priv(5, "0", [{ amount: "12" }]), priv(6, "0"), priv(7, "0"), priv(8, "0"), priv(9, "0"), priv(10, "0")];
+  const v = L.privateNetShown(rows);
+  check("privateNetShown: holding, unread and token-holding shown; the 7 empty left out", [v.shown.map((r) => r.account), v.empty],
+    [["Private/P2", "Private/P4", "Private/P5"], 7]);
+  check("privateNetShown none", L.privateNetShown([]), { shown: [], empty: 0 });
+  const pub = (id, lez, found) => ({ account: "Public/" + id, found: found !== false, assets: found === false ? [] : [{ symbol: "LEZ", amount: lez }], canonical: [] });
+  const pubs = [pub("MAIN", "0"), pub("RICH", "4,090,000,000"), pub("EMPTY", "0"), pub("NEW", "", false)];
+  const pv = L.bridgeNetShown(pubs, false, [], "MAIN");
+  check("bridgeNetShown: an empty public account is left out unless it is the main one", [pv.shown.map((r) => r.account), pv.empty], [["Public/MAIN", "Public/RICH"], 2]);
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  check("Main.qml: the balance list shows only accounts holding something (and the main one), no line for the rest", [
+    qml.includes("root.bridgeNetView.shown.concat(root.privateNetView.shown)"),
+    qml.includes("Logic.bridgeNetShown(bridgeNetBlocks, bridgeNetShowEmpty, receiveKeepAccounts, myPublic)"),
+    qml.includes("empty private accounts"),
+    qml.includes('"Nothing on this network for "'),
+  ], [true, true, false, false]);
 }
 
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");

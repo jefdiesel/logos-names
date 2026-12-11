@@ -995,7 +995,7 @@ export function activityLine(entry, now, account, labelOf, asItWas, finalityHour
             break
         }
         title = "Committed " + (e.name || "a name")
-        sub = "on LEZ, step 1 of 2" + (e.from ? " · from " + whoShown(e.from) : "")
+        sub = "on LEZ, step 1 of 2" + (e.from ? " · from " + whoShown(e.from) : "") + (e.note ? " · " + String(e.note) : "")
         var commitFee = e.fee && typeof e.fee === "object" ? e.fee.paid : e.fee
         amount = commitFee ? grouped(commitFee) : ""
         sign = commitFee ? "-" : ""
@@ -1675,11 +1675,32 @@ export function bridgeNetStatus(value, clock, name) {
 /// there, and every watched one; the wallet's accounts the network has never seen are folded
 /// into one line (`empty`, how many) unless `showEmpty`.
 /// `keep`: accounts shown even with nothing there yet (where a receive arrives), `Public/` or bare.
-export function bridgeNetShown(rows, showEmpty, keep) {
+/// Whether an account block holds anything: an amount that isn't 0 (LEZ, a bridged token, a
+/// token of the token program), or one not read yet. A block with no amounts at all is taken as
+/// holding something (nothing to judge by).
+export function blockHolds(r) {
+    if (!r)
+        return false
+    var amounts = [].concat(Array.isArray(r.assets) ? r.assets : [], Array.isArray(r.canonical) ? r.canonical : [])
+    if (!Array.isArray(r.assets) && !Array.isArray(r.canonical))
+        return true
+    return amounts.some(function(a) {
+        var t = String(a && a.amount !== undefined && a.amount !== null ? a.amount : "")
+        return t === "" || /[1-9]/.test(t) || !/^[0-9.,\s]*$/.test(t)
+    }) || Number(r.other) > 0
+}
+
+/// The public account blocks shown on the Assets card's balance list, and how many are left out:
+/// shown are those that hold something, the main (Pays) account (`main`, even at 0, so the list is
+/// never blank and Receive works), watched ones and the ones a receive keeps in view (`keep`);
+/// with `showEmpty`, all. Since 0.21.17 an account the network has seen that holds nothing is
+/// left out too, as one never seen was.
+export function bridgeNetShown(rows, showEmpty, keep, main) {
     var list = Array.isArray(rows) ? rows : []
     var bare = function(a) { return String(a || "").replace(/^Public\//, "") }
     var kept = (Array.isArray(keep) ? keep : []).map(bare)
-    var shows = function(r) { return r.found || r.watched || kept.indexOf(bare(r.account)) >= 0 }
+    var mainId = bare(main)
+    var shows = function(r) { return (r.found && blockHolds(r)) || r.watched || kept.indexOf(bare(r.account)) >= 0 || (mainId !== "" && bare(r.account) === mainId) }
     var empty = list.filter(function(r) { return !shows(r) })
     return { shown: showEmpty ? list : list.filter(shows), empty: empty.length }
 }
@@ -2057,6 +2078,15 @@ export function privateNetRows(accounts, holdings) {
                     canonical: canonicalAssets(tokens) })
     })
     return rows
+}
+
+/// The wallet's private account blocks on the Assets card's balance list (0.21.17, Jef: "we
+/// should hide empy wallets. there is zero point to show 10 rows of 0"): only those holding
+/// something (LEZ, a token, or not read yet), with no line for the rest. {shown, empty}.
+export function privateNetShown(rows) {
+    var list = Array.isArray(rows) ? rows : []
+    var shown = list.filter(blockHolds)
+    return { shown: shown, empty: list.length - shown.length }
 }
 
 /// A token amount in base units shown with its decimals: ("100000000", 6) → "100".
@@ -5625,6 +5655,9 @@ export function chunkPointSteps(request) {
     })
 }
 
+/// How the module's line for an upload starts while it is paused for a Send (0.21.16).
+export const CHUNK_PAUSED_FOR_SEND = "Paused for your Send"
+
 /// Plain progress line for a running or finished `store_file` / `point_name` request outcome.
 /// Counts pieces in flight and in blocks with live elapsed time and remaining estimate.
 export function chunkProgressLine(outcome, nowMs) {
@@ -5632,6 +5665,10 @@ export function chunkProgressLine(outcome, nowMs) {
         return ""
     var progress = clean(outcome.progress || "")
     if (outcome.kind === "store_file") {
+        // Paused between batches so a Send from the same account goes first (0.21.16): the
+        // module's line says so, with the counts.
+        if (outcome.state !== "done" && progress.indexOf(CHUNK_PAUSED_FOR_SEND) === 0)
+            return progress
         var total = Math.max(0, Math.floor(Number(outcome.total || outcome.pieces || 0)))
         var sent = Math.max(0, Math.floor(Number(outcome.sent || 0)))
         var inBlock = Math.max(0, Math.floor(Number(outcome.in_block !== undefined ? outcome.in_block : (outcome.piece || 0))))
@@ -6208,7 +6245,9 @@ export function callFeeShortfall(request, chosen, feeQuote, walletNet, bridgeNet
     var acct = Array.isArray(chosen) && chosen.length > 0 ? String(chosen[0] || "") : ""
     if (acct === "")
         return null
-    var reqFee = request.fee && typeof request.fee === "object" ? request.fee : null
+    // The chosen account's own dry run when there is one (0.21.14).
+    var chosenFee = feeForChosen(request, chosen)
+    var reqFee = chosenFee && typeof chosenFee === "object" ? chosenFee : null
     if (reqFee && reqFee.estimating === true && !/^\d+$/.test(String(reqFee.at_most || "")))
         return null
     var atMost = ""
@@ -6437,6 +6476,10 @@ export const COMMIT_FOLLOW_MS = 12 * 60 * 1000
 /// Where a commit whose answer didn't come (`follow`: {name, at}) stands, from the module's
 /// lists: "found" once the name is a registration under way (`pendingNames`) or a name held
 /// (`myNames`); "waiting" until `limitMs` after it was asked; then "lost". "none" without one.
+/// How long after a commit's answer was lost its absence from the registrations means it was
+/// never sent (two 20 s reads, plus slack).
+export const COMMIT_NOT_KEPT_MS = 50000
+
 export function commitFollowState(follow, pendingNames, myNames, now, limitMs) {
     if (!follow || !follow.name)
         return "none"
@@ -6444,15 +6487,30 @@ export function commitFollowState(follow, pendingNames, myNames, now, limitMs) {
     var has = function(list) { return (Array.isArray(list) ? list : []).some(function(e) { return e && e.name === name }) }
     if (has(pendingNames) || has(myNames))
         return "found"
+    // Since 0.21.13 a commit is kept before it is sent, so one not in the registrations after
+    // two reads was never sent: said now, not after 12 minutes (0.21.15).
+    if (Number(now) - Number(follow.at || 0) >= COMMIT_NOT_KEPT_MS)
+        return "not-sent"
     var limit = Number(limitMs) > 0 ? Number(limitMs) : COMMIT_FOLLOW_MS
     return Number(now) - Number(follow.at || 0) >= limit ? "lost" : "waiting"
 }
 
 /// The line for a commit still being looked for (said under Register and in Names).
+/// What a running job's state says it waits for, shown on its line, or "": a Send from the
+/// account an upload pays from waits for the upload's next gap between batches (0.21.16, the
+/// module's `note`).
+export function jobWaitNote(state) {
+    if (!state || state.state !== "running" || typeof state.note !== "string")
+        return ""
+    return clean(state.note)
+}
+
 export function commitFollowLine(follow, state) {
     var name = follow && follow.name ? String(follow.name) : "the name"
     if (state === "lost")
         return "Step 1 of 2 for " + name + " hasn't shown on the chain after 12 minutes, so it most likely didn't go through. Look in Activity, then register it again."
+    if (state === "not-sent")
+        return "Step 1 of 2 for " + name + " wasn't sent: the wallet stopped before sending it. Nothing was charged. Press Register again."
     return "Step 1 of 2 for " + name + " was handed to the wallet; the chain is slow to answer. Checking every 20 seconds: it continues by itself once it shows. Keep Names open."
 }
 
@@ -6682,6 +6740,18 @@ export function payingIndex(wallet, address) {
 export function makeMainLabel(feeQuote) {
     var base = feeQuote ? Number(feeQuote.base_fee_exec) : NaN
     if (base > 0 && isFinite(base))
-        return "Make main (may cost a fee of about " + grouped(String(Math.ceil(CALL_CYCLES.change * base / 1000) * 1000)) + ")"
+        return "Make main (may cost about " + grouped(String(Math.ceil(CALL_CYCLES.change * base / 1000) * 1000)) + ")"
     return "Make main (may cost a network fee)"
+}
+
+/// The fee to show on a call's sheet (0.21.14): the dry run with the account the person chose
+/// (`request.fees[account]`), else the request's own estimate (tried with the first account).
+export function feeForChosen(request, chosen) {
+    if (!request || typeof request !== "object")
+        return null
+    var picked = Array.isArray(chosen) && chosen.length > 0 ? String(chosen[0] || "") : ""
+    var fees = request.fees && typeof request.fees === "object" ? request.fees : null
+    if (picked !== "" && fees && fees[picked] && typeof fees[picked] === "object")
+        return fees[picked]
+    return request.fee || null
 }

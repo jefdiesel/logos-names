@@ -458,6 +458,9 @@ impl Client {
 
     async fn module_account_use(&self, account: &str) -> Result<()> {
         let (private, id) = self.owned(account)?;
+        // One read-modify-write of names.json under the wallet's lock (0.21.16): a registration's
+        // commit saves it too, now beside this.
+        let lock = crate::defaults_lock()?;
         let mut defaults = load_defaults();
         if private {
             defaults.private = Some(id.to_string());
@@ -465,6 +468,7 @@ impl Client {
             defaults.public = Some(id.to_string());
         }
         save_defaults(&defaults)?;
+        drop(lock);
         println!("{}", self.account_entry(private, id, &defaults).await);
         Ok(())
     }

@@ -149,6 +149,26 @@ last two need `../lez-nft` on the same LEZ tag), rebuild the `lez-tx.js` bundle,
   sheet has facts for both kinds. ChunkTech pays from the saved main public account, else the
   wallet's only public one (`cli::paying_public`, for a wallet whose `names.json` has `"public": null`).
 
+- Size limits (0.21.17, `provider_chunk.rs`): 128 MiB a file and 128 MiB a folder in all, as
+  the gateway and LNS Browser 0.5.10 read. The names tool holds a file, its pieces and its zstd
+  form in memory while it stores it (about 400 MB at the limit).
+
+## One account's transactions at a time (0.21.16)
+
+- `cli/src/turn.rs`: an account's *turn* is a flock on `names-turns/<account>.lock` beside the
+  wallet's storage. A Send (`wallet auth-transfer send --from=Public/…`, `pay --from`) and a
+  registration's commit and reveal take it (`How::Now`: an ask `<account>.want-<pid>`, then the
+  lock). `chunk put` takes it per batch (`How::Polite`: paused while anyone asks or holds it, said
+  every minute as JSON `paused`/`resumed`). Its `start` event says `"turns": true`.
+- Module (`cli.rs` `Jobs`): an upload's job records its paying `account`. `prepare_paid_by` lets a
+  public Send start beside an upload from another account, or from the same one when the upload
+  takes turns (`takes_turns`, read from the log's head). A running job's `note` says it waits.
+- `names register --commit-only` commits and stops, printing `reveal-ready-at <ms>`; `register
+  --wait` resumes the kept commitment and reveals. ChunkTech's `point_name` runs them as two jobs
+  (`point_name_commit`, then `point_name_register` from phase `reveal_wait`), with no job between.
+- An upload's log silent for 5 minutes (`cli::STALL_LIMIT`) is stopped; a Send, commit or reveal
+  never is. Upload progress is kept per file (`Jobs::upload_state`), so storing it again carries on.
+
 ## Building
 
 Never on a small internal disk: a build machine with room, or Colab; Docker guest

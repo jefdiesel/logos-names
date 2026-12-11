@@ -1089,10 +1089,13 @@ Item {
     readonly property double bridgeNetReadAt: bridgeNet && bridgeNet.read ? Number(bridgeNet.read.read_at || 0) : 0
     readonly property var bridgeNetBlocks: Logic.bridgeNetRows(bridgeNet ? bridgeNet.read : null, namesNet === "0.4" ? Logic.publicAccounts(cliBalance, cliAccounts) : null, bridgeTokenTable)
     property bool bridgeNetShowEmpty: false   // the wallet's accounts with nothing there, shown one by one
-    readonly property var bridgeNetView: Logic.bridgeNetShown(bridgeNetBlocks, bridgeNetShowEmpty, receiveKeepAccounts)
+    readonly property var bridgeNetView: Logic.bridgeNetShown(bridgeNetBlocks, bridgeNetShowEmpty, receiveKeepAccounts, myPublic)
     // The wallet's private accounts on the Assets card (0.21.1): what this wallet knows of them
     // (cli_accounts, cli_token_holdings), after the public ones. Not on the bridge test network.
     readonly property var privateNetBlocks: walletNet === "0.4" && !ethBridgeHere ? Logic.privateNetRows(cliAccounts, tokenHoldings) : []
+    // The private accounts that hold something; empty ones aren't listed (0.21.17, Jef: "there is
+    // zero point to show 10 rows of 0"). Pickers and Settings > Accounts still list them all.
+    readonly property var privateNetView: Logic.privateNetShown(privateNetBlocks)
     // ── The card kept tidy (tidy.mjs; Jef, 21 and 22 Nov: "only show current vault") ──
     // Only the current bridge (the one the LEZ Bridge's config uses for new receives and sends)
     // stays on the card. An older bridge's tokens, receives and withdrawals that still need the
@@ -5022,6 +5025,8 @@ Item {
 
     /// What is being sent right now, in one line, or "".
     function sendingLine() {
+        if (boardJob !== null && /^cli_pay/.test(boardJob.kind) && boardJob.note)
+            return boardJob.label + ": " + boardJob.note
         if (boardJob !== null && /^cli_pay/.test(boardJob.kind))
             return (boardJob.kind === "cli_pay_public" || (boardJob.kind === "cli_pay_account" && payingPublicly))
                 ? boardJob.label + ": sending it publicly, one block (" + (namesNet === "0.4" ? "about 60 seconds" : "about 30 seconds") + ")."
@@ -6103,9 +6108,10 @@ Item {
                     if (notice === sentence(Logic.commitFollowLine(commitFollow, "waiting")))
                         say("Step 1 of 2 for " + commitFollow.name + " is on the chain. Step 2 goes out by itself; Names shows when it finishes.", "waiting", "")
                     commitFollow = null
-                } else if (followed === "lost") {
-                    say(Logic.commitFollowLine(commitFollow, "lost"), true)
-                    registerFailed = { name: commitFollow.name, text: Logic.commitFollowLine(commitFollow, "lost") }
+                } else if (followed === "lost" || followed === "not-sent") {
+                    // Not sent: told after this fresh read (0.21.15), not after 12 minutes.
+                    say(Logic.commitFollowLine(commitFollow, followed), true)
+                    registerFailed = { name: commitFollow.name, text: Logic.commitFollowLine(commitFollow, followed) }
                     commitFollow = null
                 }
             }
@@ -8071,8 +8077,17 @@ Item {
         job.asking = true
         askLater("job", [job.id], function(value) {
             job.asking = false
-            if (boardJob !== job || value.state === "running")
+            if (boardJob !== job)
                 return
+            if (value.state === "running") {
+                // A Send from the account an upload pays from waits for the upload's next gap (0.21.16).
+                var note = Logic.jobWaitNote(value)
+                if (note !== (job.note || "")) {
+                    job.note = note
+                    boardJob = Object.assign({}, job)
+                }
+                return
+            }
             boardJob = null
             if (value.state === "done") {
                 var paid = Logic.feePaid(value.fee)
@@ -11739,7 +11754,8 @@ Item {
                 value: {
                     if (sheetBody.kind !== "call")
                         return ""
-                    var est = Logic.callFeeEstimate(root.feeQuote, sheetBody.request.instruction_len, sheetBody.request.fee)
+                    // The chosen account's own dry run (0.21.14: the first account's was kept after another was picked).
+                    var est = Logic.callFeeEstimate(root.feeQuote, sheetBody.request.instruction_len, Logic.feeForChosen(sheetBody.request, root.appChosen))
                     return est !== "" ? est : "Reading the chain's fees… (sized when it's tried, just before sending; if the call would fail, nothing is sent)"
                 }
             }
@@ -15409,7 +15425,7 @@ Item {
                         // One block per public account: native LEZ, then each bridged token, then its holding
                         // of the network's token program; then the wallet's private accounts.
                         Repeater {
-                            model: root.walletTab === "assets" ? root.bridgeNetView.shown.concat(root.privateNetBlocks) : []
+                            model: root.walletTab === "assets" ? root.bridgeNetView.shown.concat(root.privateNetView.shown) : []
                             ColumnLayout {
                                 id: netAccount
                                 required property var modelData
@@ -15636,17 +15652,8 @@ Item {
                         }
                         // The faucet closed for now: its reason, once.
                         StatusLine { visible: root.walletTab === "assets" && root.faucetInfo !== null && root.faucetInfo.available === false; kind: "waiting"; text: root.faucetInfo !== null && root.faucetInfo.reason ? "Test LEZ: " + String(root.faucetInfo.reason) : "The test LEZ faucet is closed just now." }
-                        // The wallet's accounts this network has never seen, in one line.
-                        RowLayout {
-                            visible: (root.walletTab === "assets" || root.walletTab === "accounts") && (root.bridgeNetView.empty > 0 || root.bridgeNetShowEmpty)
-                            Layout.fillWidth: true
-                            spacing: 12
-                            Hint {
-                                font.pixelSize: root.px(15)
-                                text: root.bridgeNetShowEmpty ? "" : "Nothing on this network for " + (root.bridgeNetView.empty === 1 ? "1 other public account." : root.bridgeNetView.empty + " other public accounts.")
-                            }
-                            Link { text: root.bridgeNetShowEmpty ? "Hide empty accounts" : "Show them"; color: root.dim; font.pixelSize: root.px(15); onPressed: root.bridgeNetShowEmpty = !root.bridgeNetShowEmpty }
-                        }
+                        // No line for the accounts the balance list leaves out (0.21.17, Jef: "we should hide
+                        // empy wallets"): the Accounts tab lists every account.
                         Hint {
                             visible: (root.walletTab === "assets" || root.walletTab === "accounts") && root.bridgeNet !== null && root.bridgeNet.not_read > 0
                             font.pixelSize: root.px(14)
@@ -20685,6 +20692,12 @@ Item {
                             onPressed: { root.noticeAt = "register"; root.registerName() }
                         }
                         StatusLine { visible: root.notice !== "" && root.noticeAt === "register"; kind: root.noticeKind; text: root.notice }
+                        // Why Register is off (0.21.15: it was only greyed out while step 1 was on the chain).
+                        Hint {
+                            visible: root.registerWaiting !== root.missing && root.pendingNames.some(function(n) { return n.name === root.missing })
+                            font.pixelSize: root.px(14)
+                            text: "Step 1 of 2 for " + root.missing + " is already on the chain; step 2 goes out by itself while Names is open. Names lists it."
+                        }
                         Hint {
                             visible: root.registerWaiting !== "" && root.registerWaiting === root.missing
                             font.pixelSize: root.px(14)
@@ -22105,9 +22118,10 @@ Item {
     }
 
     // The app's version, bottom right of the main screen, under any sheet. Hidden on a narrow
-    // window (R5-3, 0.21): at 700 and 390 it was drawn over the content; Settings says the version.
+    // window (R5-3, 0.21): at 700 and 390 it was drawn over the content; and off at every width
+    // since 0.21.14 (it covered a line, a button or a Copy link at 1280 too). Settings says the version.
     Text {
-        visible: !root.narrowWindow && root.width >= 760
+        visible: false
         textFormat: Text.PlainText
         anchors.right: parent.right
         anchors.bottom: parent.bottom

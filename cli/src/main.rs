@@ -168,6 +168,28 @@ fn defaults_path() -> Result<PathBuf> {
     Ok(fetch_persistent_storage_path()?.with_file_name("names.json"))
 }
 
+/// How far `names register` goes before it returns.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Finish {
+    /// Commit, wait, reveal (`--wait`).
+    Wait,
+    /// Commit, then a background `names register --wait` finishes it.
+    Background,
+    /// Commit and stop (`--commit-only`): a later `register --wait` resumes it.
+    CommitOnly,
+}
+
+/// Holds names.json for one read-modify-write: the lock beside the wallet that every save of
+/// the wallet takes too (`wallet_lock`), or none when there is no wallet folder yet.
+fn defaults_lock() -> Result<Option<std::fs::File>> {
+    let storage = fetch_persistent_storage_path()?;
+    if storage.parent().is_some_and(|dir| dir.exists()) {
+        wallet_lock(&storage).map(Some)
+    } else {
+        Ok(None)
+    }
+}
+
 fn load_defaults() -> Defaults {
     defaults_path()
         .ok()
@@ -459,6 +481,12 @@ enum Command {
         /// shows when it's done).
         #[arg(long)]
         wait: bool,
+        /// Make the commitment and stop, with nothing left running: a later `register` (with
+        /// `--wait`) for the same owner resumes it and reveals once it is old enough. Prints
+        /// `reveal-ready-at <ms>` (the chain time the reveal may be sent from). The Basecamp
+        /// module runs the two steps as two short jobs, so the wallet is free in between.
+        #[arg(long, conflicts_with = "wait")]
+        commit_only: bool,
         /// Once registered (privately), move it to a new public account funded
         /// privately for gas, as `names make-public` does: its posts then take one
         /// block, and nothing links that account to you.
@@ -1048,6 +1076,7 @@ mod app_secret;
 #[allow(dead_code)] // the module's own parts
 mod text;
 mod swap;
+mod turn;
 mod tokens;
 mod nft;
 /// The NFT program's wire format, one file shared with the Basecamp module (as `deposit.rs` is).
@@ -1749,10 +1778,11 @@ impl Client {
         owner: AccountId,
         term: u8,
         now: Option<u64>,
-        wait: bool,
+        finish: Finish,
         public: bool,
         rpc: Option<&str>,
     ) -> Result<bool> {
+        let wait = finish == Finish::Wait;
         if split_subname(name).is_some() {
             bail!("{name} is a subname; use `names subname create {name}` or `names subname buy {name}`");
         }
@@ -1869,6 +1899,9 @@ impl Client {
                     // fetching it never consumes the 1-minute CommitPublic validity window.
                     let _ = self.program().await?;
                 }
+                // The account's turn (0.21.16) before the time is claimed: waiting for it after
+                // would eat the commit's one-minute window. Let go once the commit has landed.
+                let turn = if is_public_owner { Some(turn::take_now(&owner.to_string())?) } else { None };
                 let mut attempt = 0;
                 let made = loop {
                     attempt += 1;
@@ -1909,7 +1942,13 @@ impl Client {
                     }
                     println!("the commitment did not land ({error:#}); trying again (attempt {} of {COMMIT_ATTEMPTS})", attempt + 1);
                 };
-                defaults.proof_ms = load_defaults().proof_ms;
+                drop(turn);
+                // Read again now: `defaults` was read before the commit, which can take minutes
+                // (a fresh block, then its landing), and saving that copy would undo what another
+                // names run saved meanwhile (a Make main, another registration's commitment).
+                // Under the wallet's lock, as every other read-modify-write of names.json here.
+                let _lock = defaults_lock()?;
+                defaults = load_defaults();
                 defaults.pending.insert(
                     name.to_owned(),
                     Pending { owner: owner.to_string(), secret: hex::encode(secret), made, public: is_public_owner, failed: None },
@@ -1924,6 +1963,11 @@ impl Client {
         // Step 2: reveal, once the commitment is old enough.
         let wait_ms = commit_wait_ms(commit_public);
         let ready = made.saturating_add(wait_ms);
+        if finish == Finish::CommitOnly {
+            println!("{name}{NAME_SUFFIX} is committed; register it again with --wait from {} to reveal it", readable(ready));
+            println!("reveal-ready-at {ready}");
+            return Ok(false);
+        }
         if !wait {
             let log = self.finish_in_background(name, owner, term, public, rpc)?;
             if commit_public {
@@ -1979,6 +2023,8 @@ impl Client {
         }
         let window_ms = commit_window_ms(commit_public);
         let expires_at = made.saturating_add(MAX_COMMIT_AGE_MS);
+        // The account's turn for the reveal, taken before its time is claimed (0.21.16).
+        let turn = if is_public_owner { Some(turn::take_now(&owner.to_string())?) } else { None };
         let mut attempt = 0;
         loop {
             attempt += 1;
@@ -2056,9 +2102,12 @@ impl Client {
             }
             println!("the reveal did not land ({error:#}); trying again (attempt {} of {REVEAL_ATTEMPTS})", attempt + 1);
         }
+        drop(turn);
+        let lock = defaults_lock()?;
         let mut defaults = load_defaults();
         defaults.pending.remove(name);
         save_defaults(&defaults)?;
+        drop(lock);
         println!("{name}{NAME_SUFFIX} is registered");
         Ok(true)
     }
@@ -5002,6 +5051,13 @@ async fn run() -> Result<()> {
         None
     };
     let overrides = sequencer_overrides(&cli, &net, on_home)?;
+    // A public Send takes its account's turn for the whole command (0.21.16, `turn`): an upload
+    // from the same account pauses at its next batch, and the Send goes then.
+    let _turn = match &cli.command {
+        Command::Wallet { args } => turn::wallet_send_from(args).map(|from| turn::take_now(&from)).transpose()?,
+        Command::Pay { from: Some(from), .. } => Some(turn::take_now(&from.to_string())?),
+        _ => None,
+    };
     match cli.command {
         Command::Wallet { args } => {
             // Every --amount is read as every other amount, before anything is sent.
@@ -5430,6 +5486,7 @@ async fn run() -> Result<()> {
             term,
             now,
             wait,
+            commit_only,
             public,
         } => {
             let owner = match owner {
@@ -5441,7 +5498,8 @@ async fn run() -> Result<()> {
             // `register` queues it with the commitment, never before it, so a refused `--public`
             // leaves nothing that a later plain registration would act on.
             let finished = async {
-                if !client.register(&name, owner, term, now, wait, public, cli.rpc.as_deref()).await? {
+                let finish = if commit_only { Finish::CommitOnly } else if wait { Finish::Wait } else { Finish::Background };
+                if !client.register(&name, owner, term, now, finish, public, cli.rpc.as_deref()).await? {
                     return Ok(());
                 }
                 let mut defaults = load_defaults();
@@ -6822,6 +6880,16 @@ mod job_ties_and_failed_reads {
         // What the finisher is started with parses as the command it is.
         let parsed = Cli::try_parse_from(std::iter::once("names".to_owned()).chain(public)).expect("parses");
         assert!(matches!(parsed.command, Command::Register { public: true, wait: true, .. }));
+    }
+
+    /// 0.21.16: the module runs a registration as two short jobs (commit, then a resumed
+    /// `--wait` once the commitment is old enough), so nothing holds the wallet in between.
+    #[test]
+    fn commit_only_parses_and_refuses_wait_with_it() {
+        let owner = AccountId::new([5; 32]).to_string();
+        let parsed = Cli::try_parse_from(["names", "register", "--owner", &owner, "--term=1y", "--commit-only", "--", "alice"]).expect("parses");
+        assert!(matches!(parsed.command, Command::Register { commit_only: true, wait: false, .. }));
+        assert!(Cli::try_parse_from(["names", "register", "--commit-only", "--wait", "--", "alice"]).is_err(), "one or the other");
     }
 
     /// setup-unreachable-says-holds-0: with the sequencer unreachable, `names setup` said

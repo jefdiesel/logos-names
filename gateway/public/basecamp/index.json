@@ -1,33 +1,33 @@
 {
  "schemaVersion": 2,
  "repositoryName": "logos-names",
- "generatedAt": "2026-10-30T17:35:36Z",
+ "generatedAt": "2026-12-11T16:49:22Z",
  "packages": [
   {
    "name": "names",
    "versions": [
     {
-     "releasedAt": "2026-10-30T17:35:36Z",
-     "publisherRef": "basecamp-v0.10.3",
-     "url": "https://github.com/jefdiesel/logos-names/releases/download/basecamp-v0.10.3/names-0.10.0.lgx",
+     "releasedAt": "2026-12-11T16:49:22Z",
+     "publisherRef": "basecamp-v0.21.17",
+     "url": "https://github.com/jefdiesel/logos-names/releases/download/basecamp-v0.21.17/names-0.21.17.lgx",
      "urls": [
-      "https://github.com/jefdiesel/logos-names/releases/download/basecamp-v0.10.3/names-0.10.0.lgx"
+      "https://github.com/jefdiesel/logos-names/releases/download/basecamp-v0.21.17/names-0.21.17.lgx"
      ],
-     "size": 17278446,
-     "sha256": "4c93fa24c51176a35710509d72aa0fa999045971ab7f81e3811ce09d53aa5439",
-     "rootHash": "e3e484abb72956f464115c4482808f54d2744a7b9358d7e94770c332bfbd7f2e",
+     "size": 19092423,
+     "sha256": "0b82e02201c164b694bb82b431e7376cb18b030210d74f72faa84760bb4405a6",
+     "rootHash": "94928b8ab9cb133151bb549e6cd8a2ae31550403755729271d59d65c0a8ab041",
      "manifest": {
-      "author": "",
-      "category": "identity",
+      "author": "lns:names",
+      "category": "wallet",
       "dependencies": [],
-      "description": "Resolve, register and manage private .lez names for any Logos app (registry v5: refundable deposits)",
+      "description": "Resolve, register and manage private .lez names for any Logos app (registry v8)",
       "display_name": "Names",
       "hashes": {
-       "assets": "b83a9ee773a061b0532477a7f02ae4f3e34738f89b00edcfb720f1cc649f08ba",
-       "root": "e3e484abb72956f464115c4482808f54d2744a7b9358d7e94770c332bfbd7f2e",
-       "variants": "40bec3880ce1cf73b419df8eac4f4421c313d59afab3ffcccfd1d5bebfc49c9e",
-       "variants/darwin-arm64": "e493ea1ebc31c6473c2ae2ac898e6c47a5b744f6b687d6f858a4587457781cc9",
-       "variants/linux-amd64": "756224d962a6d2602471bd11614d5ef362a4a1d3dc19df882a14e1f751df91f1"
+       "assets": "4f44dd5dd7a7f51935ce2988dd93dc9f16f15127ccf67ce4fb68fdb2ac5496bb",
+       "root": "94928b8ab9cb133151bb549e6cd8a2ae31550403755729271d59d65c0a8ab041",
+       "variants": "0b5fa3f191ed51b66d0fe6d8e1e94dae8bf5f50401e07bf219049235317d81f5",
+       "variants/darwin-arm64": "745b5ba38dfe25cf6e0e37b03b95f76f7add5818488564443acd7dae65e7a35f",
+       "variants/linux-amd64": "654767bbe83de467d578cc5daae38efeed8a7044dac82b0bd434f26e43aa8913"
       },
       "icon": "",
       "main": {
@@ -37,7 +37,7 @@
       "manifestVersion": "0.6.0",
       "name": "names",
       "type": "core",
-      "version": "0.10.0"
+      "version": "0.21.17"
      }
     }
    ]
@@ -46,50 +46,58 @@
    "name": "names_ui",
    "versions": [
     {
-     "releasedAt": "2026-10-30T17:35:36Z",
-     "publisherRef": "basecamp-v0.10.3",
-     "url": "https://github.com/jefdiesel/logos-names/releases/download/basecamp-v0.10.3/names_ui-0.10.3.lgx",
+     "releasedAt": "2026-12-11T16:49:22Z",
+     "publisherRef": "basecamp-v0.21.17",
+     "url": "https://github.com/jefdiesel/logos-names/releases/download/basecamp-v0.21.17/names_ui-0.21.17.lgx",
      "urls": [
-      "https://github.com/jefdiesel/logos-names/releases/download/basecamp-v0.10.3/names_ui-0.10.3.lgx"
+      "https://github.com/jefdiesel/logos-names/releases/download/basecamp-v0.21.17/names_ui-0.21.17.lgx"
      ],
-     "size": 158008,
-     "sha256": "bf21fa63f5de4bfda2a1239e6b6ea7ecdbb5df153e2652f84e50581ebe8d20af",
-     "rootHash": "5891f1f7db528804f4cb7d31e7b9932c80cb4bf831a69170d8578685cd83f00f",
+     "size": 36884401,
+     "sha256": "3354ad5699002d9743b75ecabc4ff7ecf7398f0e891cc6390e2c4c0a39fa3113",
+     "rootHash": "d3dd2cdc9bddb87e26fc6e3788e825f2704b19fe4f4b88a93baaa7743cf7e6f8",
      "manifest": {
-      "author": "",
+      "author": "lns:names",
       "category": "identity",
       "dependencies": [
        {
         "name": "names",
-        "version": ">=0.10.0"
+        "version": ">=0.21.17"
+       },
+       {
+        "name": "delivery_module",
+        "version": ">=0.3.0"
        }
       ],
       "description": "Your name on Logos: register it, post as it, edit its profile",
-      "display_name": "Names",
+      "display_name": "Names Wallet",
       "hashes": {
-       "assets": "6c3c176312ded49f1a9b72fd4b460d28c68b09196f17e376da8241c8d185ea4e",
-       "root": "5891f1f7db528804f4cb7d31e7b9932c80cb4bf831a69170d8578685cd83f00f",
-       "variants": "7e8951f47cf44d5448f422c171e32e8a0fdecef71031dfb7bd0cb3b16bebe235",
-       "variants/darwin-arm64": "5f77c94f8a85576a06a8b989c53e1782fb625062b998aac728be36a207f341e1",
-       "variants/linux-amd64": "5f77c94f8a85576a06a8b989c53e1782fb625062b998aac728be36a207f341e1"
+       "assets": "d98fe19cd6c9f69e05c2c5a8bd112e98adc530d5984b4cf3f955ef86a25daffa",
+       "root": "d3dd2cdc9bddb87e26fc6e3788e825f2704b19fe4f4b88a93baaa7743cf7e6f8",
+       "variants": "4baa328c4e2c162ea9ea96f364a77c08ac3f20379683a8028d89e001b11bbb5c",
+       "variants/darwin-arm64": "77b1a5977c4300a9673fd04bd885a19b90a3c12043b517c6810b3fc578fa09d0",
+       "variants/linux-amd64": "9a002499e406621ca654e3e995423b5dc0dece14a168e0b57589e70aee759181"
       },
       "icon": "assets/icon.png",
       "main": {},
       "manifestVersion": "0.6.0",
       "name": "names_ui",
+      "optional_dependencies": [
+       "lez_bridge",
+       "vesting"
+      ],
       "provides": [
        {
         "intent": "names.open"
        }
       ],
       "type": "ui_qml",
-      "version": "0.10.3",
+      "version": "0.21.17",
       "view": "qml/Main.qml"
      },
      "icon": {
-      "path": "c251f4e3be913fd3e55f14802e513dfd2368141f4f40587c1efac47a8b9746e5.png",
-      "sha256": "c251f4e3be913fd3e55f14802e513dfd2368141f4f40587c1efac47a8b9746e5",
-      "size": 13805
+      "path": "28a8eade4b5e29efa4bb3782bfb9e46b7bbc70993941f79e8f53b403b610cbcc.png",
+      "sha256": "28a8eade4b5e29efa4bb3782bfb9e46b7bbc70993941f79e8f53b403b610cbcc",
+      "size": 6051
      }
     }
    ]
