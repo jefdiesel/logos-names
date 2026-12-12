@@ -2150,6 +2150,7 @@ pub fn job_problem(kind: &str, log: &str) -> String {
         "like" | "hide" => "It didn't go through",
         "store_file" => "Storing the file didn't finish",
         "store_folder" => "Storing the folder didn't finish",
+        "calls" => "The batch of calls didn't finish",
         _ => "It didn't go through",
     };
     format!("{what}: {}", failure_cause(log))
@@ -3289,6 +3290,13 @@ pub fn waiting_for_upload(log: &str) -> bool {
 /// Job name for concurrent `lez-chunk` file uploads (cannot collide with any LNS name).
 pub const CHUNK_JOB: &str = "-chunk";
 
+/// Job name for a generic `calls` batch (cannot collide with any LNS name).
+pub const BATCH_JOB: &str = crate::provider_batch::BATCH_JOB;
+
+fn is_turn_job(name: Option<&str>) -> bool {
+    matches!(name, Some(CHUNK_JOB | BATCH_JOB))
+}
+
 /// What a new job may run beside ([`Jobs::prepare_beside`]).
 #[derive(Clone, Copy)]
 enum Beside<'a> {
@@ -3340,11 +3348,11 @@ impl Jobs {
     /// its job did not record, still refuses (its pieces hold that account's next nonces).
     pub fn prepare_paid_by(&self, name: &str, payer: &str) -> Result<String, String> {
         let payer = bare_payer(payer);
-        if let Some(upload) = self.running().into_iter().find(|job| job["name"] == CHUNK_JOB && job["account"].as_str().map(bare_payer) == Some(payer)) {
+        if let Some(upload) = self.running().into_iter().find(|job| is_turn_job(job["name"].as_str()) && job["account"].as_str().map(bare_payer) == Some(payer)) {
             let id = upload["id"].as_str().unwrap_or_default();
             if !self.takes_turns(id) {
                 return Err(format!(
-                    "your file upload pays from this same account ({}), and its pieces hold the account's next transactions; send from another account, or once the upload ends (job {id})",
+                    "a batch job pays from this same account ({}), and its transactions hold the account's next nonces; send from another account, or once it ends (job {id})",
                     short_account(payer),
                 ));
             }
@@ -3352,11 +3360,11 @@ impl Jobs {
         self.prepare_beside(name, Beside::UploadsNotFrom(payer, true))
     }
 
-    /// Whether upload job `id` takes its account's turn per batch (its names tool said so as
-    /// it started, 0.21.16): then a send from the same account may start beside it, and the
-    /// names tool runs that send at the upload's next gap between batches.
+    /// Whether job `id` takes its account's turn per step (its start line said `"turns": true`,
+    /// 0.21.16 / 0.23): then a send from the same account may start beside it, and the batch
+    /// pauses between steps for that send.
     pub fn takes_turns(&self, id: &str) -> bool {
-        // The start line is the log's first: read from its head, as a long upload's tail no
+        // The start line is the log's first: read from its head, as a long job's tail no
         // longer holds it (`whole_log` keeps the last FEE_LOG_BYTES).
         self.log_head(id, TURNS_HEAD_BYTES).lines().any(|line| {
             let line = line.trim();
@@ -3364,13 +3372,13 @@ impl Jobs {
         })
     }
 
-    /// The running upload paid by `account` (`Public/<id>` or bare) whose names tool doesn't take
-    /// turns, if any: its pieces hold the account's next nonces until it ends.
+    /// The running batch/upload paid by `account` (`Public/<id>` or bare) that doesn't take
+    /// turns, if any: its transactions hold the account's next nonces until it ends.
     pub fn upload_holding(&self, account: &str) -> Option<String> {
         let account = bare_payer(account);
         self.running()
             .into_iter()
-            .filter(|job| job["name"] == CHUNK_JOB && job["account"].as_str().map(bare_payer) == Some(account))
+            .filter(|job| is_turn_job(job["name"].as_str()) && job["account"].as_str().map(bare_payer) == Some(account))
             .filter_map(|job| job["id"].as_str().map(str::to_owned))
             .find(|id| !self.takes_turns(id))
     }
@@ -3397,6 +3405,7 @@ impl Jobs {
                 INSTALL_JOB => format!("the names program is still being installed (job {running}); wait for it to finish"),
                 WALLET_JOB => format!("your wallet is still busy with something else (job {running}); wait for it to finish"),
                 CHUNK_JOB => format!("a file upload is already running (job {running}); wait for it to finish"),
+                BATCH_JOB => format!("a batch of calls is already running (job {running}); wait for it to finish"),
                 _ => format!("a change to {name}{} is still being saved (job {running}); wait for it to finish", registry::NAME_SUFFIX),
             });
         }
@@ -3410,12 +3419,13 @@ impl Jobs {
                 if job["name"] == INSTALL_JOB {
                     return false;
                 }
-                // A public send from another account than an upload's (`prepare_paid_by`).
+                // A public send from another account than a turn-taking batch/upload, or from the
+                // same account when the batch/upload takes turns (`prepare_paid_by`).
                 if let Beside::UploadsNotFrom(payer, same_if_turns) = beside {
-                    if job["name"] == CHUNK_JOB && job["account"].as_str().is_some_and(|paid| bare_payer(paid) != payer) {
+                    if is_turn_job(job["name"].as_str()) && job["account"].as_str().is_some_and(|paid| bare_payer(paid) != payer) {
                         return false;
                     }
-                    if same_if_turns && job["name"] == CHUNK_JOB && job["account"].as_str().is_some_and(|paid| bare_payer(paid) == payer) {
+                    if same_if_turns && is_turn_job(job["name"].as_str()) && job["account"].as_str().is_some_and(|paid| bare_payer(paid) == payer) {
                         if job["id"].as_str().is_some_and(|id| self.takes_turns(id)) {
                             return false;
                         }

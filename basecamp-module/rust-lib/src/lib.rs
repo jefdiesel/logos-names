@@ -60,6 +60,7 @@ mod peer;
 mod app_secret;
 mod prover_download;
 mod provider;
+mod provider_batch;
 mod provider_chunk;
 mod provider_inscribe;
 mod proof;
@@ -1483,6 +1484,15 @@ pub trait NamesModule: Send + 'static {
     /// `features` lists `call_prefer`.
     fn propose_call_with(&mut self, program_id: String, accounts_json: String, instruction_hex: String, summary: String, options_json: String) -> String;
 
+    /// Asks to run an ordered list of public program calls under one approval (`calls`, Names 0.23).
+    /// `calls_json` is a JSON array of 1..=2,000 call objects, each validated with the exact same
+    /// checks as `propose_call` (`program_id`, `accounts`, `instruction_hex`, optional `label`,
+    /// optional `tx_refs`). `summary` (up to 280 chars) is shown as the app's own words.
+    /// `options_json` is `{}` or `{"prefer": "Public/<id>"}`. Once approved, Names sends items in
+    /// order, keeps per-item progress (`request_status`), pauses politely for the person's own Send,
+    /// resumes across restarts, and stops at the first failure with a plain message.
+    fn propose_calls(&mut self, calls_json: String, summary: String, options_json: String) -> String;
+
     /// How this app's request `request_id` stands: `{request, kind, state,
     /// created, expires, decided, account, tx, error, ...}`. `state` is
     /// `pending` (waiting for the person), `approved` (access given;
@@ -2382,7 +2392,8 @@ const LOCAL_CLOCK_SLACK_MS: u64 = 24 * 60 * 60 * 1000;
 /// `add_token` (0.21.2): the Names app's "Add a token" (`token_info`, `token_slots`, `add_token`,
 /// `token_new_account`, `tokens_added`, `forget_token`); Names app only.
 /// `capabilities` (0.23): `capabilities()` returns `{"api": 1, "kinds": [...], "fields": {...}}`.
-const MODULE_FEATURES: [&str; 29] = ["reveal_name", "request_access_with", "file_sha256", "grant_add_account", "app_note", "app_settings", "bundled_tool", "registry_v8", "test_lez_faucet", "bridge_token_send", "burn_opening", "account_import", "network_custom", "call_reads_clock", "call_reaches_tokens", "address_repair", "app_name_reads", "show_name", "store_file", "store_folder", "point_name", "names_messages", "pending_dismiss", "private_call_signer", "sent_state", "add_token", "call_prefer", "swap", "capabilities"];
+/// `calls` (0.23): `propose_calls` sends an ordered batch of program calls under one approval.
+const MODULE_FEATURES: [&str; 30] = ["reveal_name", "request_access_with", "file_sha256", "grant_add_account", "app_note", "app_settings", "bundled_tool", "registry_v8", "test_lez_faucet", "bridge_token_send", "burn_opening", "account_import", "network_custom", "call_reads_clock", "call_reaches_tokens", "address_repair", "app_name_reads", "show_name", "store_file", "store_folder", "point_name", "names_messages", "pending_dismiss", "private_call_signer", "sent_state", "add_token", "call_prefer", "swap", "capabilities", "calls"];
 
 /// What a call that says it is a burn answers when it isn't one to a bridge a burn may go to.
 const NOT_A_BURN_BRIDGE: &str = "the wallet signs a burn only to a bridge whose vault releases by proof (bridge v4 or v5), and this call isn't one to its token program";
@@ -10472,6 +10483,70 @@ impl NamesModule for Names {
         })())
     }
 
+    fn propose_calls(&mut self, calls_json: String, summary: String, options_json: String) -> String {
+        reply((|| {
+            let prefer = call_options(&options_json)?;
+            let app = asking_app()?;
+            let now = provider::now_ms();
+            {
+                let store = self.store();
+                if store.granted(&app).is_empty() {
+                    return Err(NOT_CONNECTED.to_owned());
+                }
+                store.room_for(&app, now)?;
+            }
+            let token = self.call_token_program();
+            let fee_quote = self.cli_setup().ok().and_then(|setup| {
+                let key = self.served_key("cli_fee", &format!("{}|{}", setup.wallet.display(), setup.sequencer));
+                self.served.peek(&key).value
+            });
+            let mut validated = provider_batch::batch_request(
+                &app,
+                &calls_json,
+                &summary,
+                prefer,
+                self.program.as_ref(),
+                token.as_ref(),
+                fee_quote.as_ref(),
+                now,
+                |prog| program_registry::label(&registry::account_text(prog)),
+            )?;
+            for program in &validated.distinct_programs {
+                let all_setup = token == Some(*program)
+                    && validated
+                        .state
+                        .items
+                        .iter()
+                        .filter(|i| i.program == registry::account_text(program))
+                        .all(|i| i.token_setup.is_some());
+                if !all_setup {
+                    self.call_root_allowed(program)?;
+                }
+                if self.is_listed_nft_program(program) {
+                    if let Some(warnings) = validated.request["warnings"].as_array_mut() {
+                        if !warnings.iter().any(|w| w.as_str() == Some(NFT_ROOT_WARNING)) {
+                            warnings.insert(0, json!(NFT_ROOT_WARNING));
+                        }
+                    }
+                }
+            }
+            let batches_dir = self.batches_dir().ok_or("no folder available to persist batch calls")?;
+            let zones = self.zones_now();
+            validated.state.zone = zones.current_id();
+            let req_id = validated.state.request_id.clone();
+            validated.state.save(&batches_dir)?;
+            let mut request = validated.request;
+            request["items"] = validated.state.progress_view()["items"].clone();
+            match self.queue(&app, request, now) {
+                Ok(view) => Ok(view),
+                Err(why) => {
+                    provider_batch::BatchState::remove_file(&batches_dir, &req_id);
+                    Err(why)
+                }
+            }
+        })())
+    }
+
     fn propose_store_file(&mut self, path: String, mime: String) -> String {
         reply((|| {
             let app = asking_app()?;
@@ -10701,8 +10776,15 @@ impl NamesModule for Names {
             }
             request["state"] = json!("cancelled");
             request["decided"] = json!(now);
+            let is_batch = request["kind"] == provider::CALLS;
+            let req_id = request["id"].as_str().unwrap_or_default().to_owned();
             let view = provider::app_view(request);
             store.save();
+            if is_batch {
+                if let Some(dir) = self.batches_dir() {
+                    provider_batch::BatchState::scrub_instructions(&dir, &req_id);
+                }
+            }
             Ok(view)
         })())
     }
@@ -10756,6 +10838,7 @@ impl NamesModule for Names {
                 let kind = request["kind"].as_str().unwrap_or_default().to_owned();
                 if kind == provider::TRANSFER
                     || kind == provider::CALL
+                    || kind == provider::CALLS
                     || kind == provider::PRIVATE_CALL
                     || kind == provider_chunk::STORE_FILE
                     || kind == provider_chunk::STORE_FOLDER
@@ -10876,6 +10959,28 @@ impl NamesModule for Names {
                     view["token_trials"] = trials;
                 }
             }
+            if view["kind"] == provider::CALLS {
+                if let Ok(setup) = self.cli_setup() {
+                    let key = self.served_key("cli_fee", &format!("{}|{}", setup.wallet.display(), setup.sequencer));
+                    if let Some(quote) = self.served.peek(&key).value {
+                        let total_bytes = view["total_bytes"].as_u64().unwrap_or(0);
+                        let count = view["count"].as_u64().unwrap_or(0) as usize;
+                        let (about, at_most, note) = provider_batch::estimate_batch_fees(total_bytes, count, Some(&quote));
+                        view["fee_about"] = json!(about.to_string());
+                        view["fee_at_most"] = json!(at_most.to_string());
+                        view["fee_note"] = json!(note);
+                    }
+                }
+                if view["reaches_tokens"] == true {
+                    let trials = self.batch_token_trials_view(view);
+                    if let Some(signer) = Self::trial_signer(view) {
+                        if let Some(first) = trials.get(&signer) {
+                            view["token_trial"] = first.clone();
+                        }
+                    }
+                    view["token_trials"] = trials;
+                }
+            }
             if view["kind"] == provider_public::PROGRAMS {
                 let sheet = self.programs_sheet(view);
                 view["sheet"] = sheet;
@@ -10949,8 +11054,15 @@ impl NamesModule for Names {
             } else if request["kind"] == provider::PRIVATE_CALL && matches!(request["check"].as_str(), Some("needs_prover" | "downloading_prover")) {
                 request["error"] = json!("You declined downloading the proving tool. Nothing was sent.");
             }
+            let is_batch = request["kind"] == provider::CALLS;
+            let req_id = request["id"].as_str().unwrap_or_default().to_owned();
             let view = provider::app_view(request);
             store.save();
+            if is_batch {
+                if let Some(dir) = self.batches_dir() {
+                    provider_batch::BatchState::scrub_instructions(&dir, &req_id);
+                }
+            }
             Ok(view)
         })())
     }
@@ -10967,6 +11079,7 @@ impl NamesModule for Names {
                 "id", "app", "kind", "state", "phase", "tx", "error", "error_code", "problem", "decided", "finished", "account",
                 "progress", "address", "cid", "name", "filename", "folder_name", "file_count", "folder_count",
                 "files_done", "folders_done", "current_file", "piece", "total", "step", "steps_total", "fee_spent",
+                "count", "completed", "current", "paused", "items",
             ] {
                 view[key] = request[key].clone();
             }
@@ -12415,7 +12528,7 @@ fn asking_app() -> Result<String, String> {
 fn offered_for(kind: &str, choice: &Value) -> bool {
     match kind {
         provider::TRANSFER => choice["pays"] == true,
-        provider::CALL => choice["account_kind"] == "public",
+        provider::CALL | provider::CALLS => choice["account_kind"] == "public",
         _ => true,
     }
 }
@@ -12586,7 +12699,13 @@ impl Names {
         if self.publisher_of(&app)["status"] == "checking" {
             return Some(format!("who publishes {app}"));
         }
-        let mut programs: Vec<&str> = request["programs"].as_array().map(Vec::as_slice).unwrap_or_default().iter().filter_map(Value::as_str).collect();
+        let mut programs: Vec<&str> = request["programs"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|v| v.as_str().or_else(|| v["program"].as_str()))
+            .collect();
         programs.extend(["program", "token_program"].iter().filter_map(|key| request[*key].as_str()));
         programs.into_iter().find(|program| program_registry::label_state(program) == Looked::Checking).map(|program| format!("program {program}"))
     }
@@ -12705,10 +12824,18 @@ impl Names {
         Ok(id)
     }
 
+    /// Directory holding per-request `calls` batch payloads and progress (`<dir>/batches`).
+    fn batches_dir(&self) -> Option<std::path::PathBuf> {
+        self.provider_path
+            .as_ref()
+            .and_then(|p| p.parent().map(|dir| dir.join("batches")))
+            .or_else(|| config_dir().map(|dir| dir.join("batches")))
+    }
+
     fn queue(&mut self, app: &str, mut request: Value, now: u64) -> Result<Value, String> {
-        // A transfer or a call is for the zone in use when it is asked, and is approved
-        // only there: the same account ID is another account on another zone.
-        if request["kind"] == provider::TRANSFER || request["kind"] == provider::CALL {
+        // A transfer or a call (or batch of calls) is for the zone in use when it is asked, and
+        // is approved only there: the same account ID is another account on another zone.
+        if matches!(request["kind"].as_str(), Some(provider::TRANSFER | provider::CALL | provider::CALLS)) {
             let zones = self.zones_now();
             request["zone"] = json!(zones.current_id());
             request["zone_name"] = json!(zones.zone().name);
@@ -12789,7 +12916,7 @@ impl Names {
         ) {
             return self.approve_chunk(id, &request, account);
         }
-        if kind == provider::TRANSFER || kind == provider::CALL {
+        if matches!(kind.as_str(), provider::TRANSFER | provider::CALL | provider::CALLS) {
             // Stays pending: the person can switch zones and approve it, or reject it.
             self.asked_here(&request)?;
         }
@@ -12844,7 +12971,9 @@ impl Names {
         let others = if kind == provider::TRANSFER && pinned.is_none() { Vec::new() } else { self.held().map(|held| held.public).unwrap_or_default() };
         let choices = self.wallet_choices(&others);
         let offered: Vec<&Value> = choices.iter().filter(|choice| offered_for(&kind, choice)).collect();
-        if (kind == provider::CALL || pinned.is_some()) && !others.iter().any(|id| provider::account_written(false, id) == chosen[0]) {
+        if (kind == provider::CALL || kind == provider::CALLS || pinned.is_some())
+            && !others.iter().any(|id| provider::account_written(false, id) == chosen[0])
+        {
             return Err(format!("{} isn't an account the names wallet can sign with now", chosen[0]));
         }
         if pinned.is_none() {
@@ -12954,6 +13083,42 @@ impl Names {
                     self.forget_balances();
                 }
                 failure
+            }
+            provider::CALLS => {
+                let batches_dir = self.batches_dir().ok_or("no folder available for batch state")?;
+                let mut state = provider_batch::BatchState::load(&batches_dir, id)?;
+                // Re-check every distinct program root now, as `CALL` does.
+                let token = self.call_token_program();
+                let mut checked_roots: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+                for item in &state.items {
+                    if checked_roots.insert(item.program.clone()) {
+                        let prog = registry::parse_account(&item.program)?;
+                        let all_setup = token == Some(prog)
+                            && state
+                                .items
+                                .iter()
+                                .filter(|other| other.program == item.program)
+                                .all(|other| other.token_setup.is_some());
+                        if !all_setup {
+                            self.call_root_allowed(&prog)?;
+                        }
+                    }
+                }
+                let token_limits = self.batch_token_calls_checked(&state, &chosen[0])?;
+                state.signer = Some(chosen[0].clone());
+                state.started = Some(now);
+                state.save(&batches_dir)?;
+                let progress = state.progress_view();
+                let started = self.start_batch_worker(&chosen[0], state, token_limits)?;
+                outcome["state"] = json!("running");
+                outcome["job"] = started["id"].clone();
+                outcome["started"] = json!(now);
+                outcome["completed"] = progress["completed"].clone();
+                outcome["current"] = progress["current"].clone();
+                outcome["paused"] = json!(false);
+                outcome["progress"] = progress["progress"].clone();
+                outcome["items"] = progress["items"].clone();
+                None
             }
             _ => return Err("this request can't be approved".to_owned()),
         };
@@ -13341,6 +13506,147 @@ impl Names {
         Ok((token, shown["limits"].clone(), shown["moves"].clone()))
     }
 
+    /// Token trial runs for every token-reaching item in a pending `calls` batch, aggregated
+    /// per offered public account so the approval sheet shows what moves before approval.
+    fn batch_token_trials_view(&self, request: &Value) -> Value {
+        let Some(dir) = self.batches_dir() else { return json!({}) };
+        let req_id = request["id"].as_str().unwrap_or_default();
+        let Ok(batch) = provider_batch::BatchState::load(&dir, req_id) else { return json!({}) };
+        let choices = request["choices"].as_array().map(Vec::as_slice).unwrap_or_default();
+        let mut accounts: Vec<&str> = choices
+            .iter()
+            .filter(|c| c["account_kind"] == "public" && c["granted"] == true)
+            .filter_map(|c| c["account"].as_str())
+            .collect();
+        accounts.extend(
+            choices
+                .iter()
+                .filter(|c| c["account_kind"] == "public" && c["granted"] != true)
+                .filter_map(|c| c["account"].as_str()),
+        );
+        let mut trials = Map::new();
+        for account in accounts.into_iter().take(MAX_TOKEN_TRIALS) {
+            let mut all_lines: Vec<Value> = Vec::new();
+            let mut all_moves: Vec<Value> = Vec::new();
+            let mut all_ok = true;
+            let mut first_why: Option<String> = None;
+            let mut state_str = "ready";
+            for item in batch.items.iter().filter(|i| i.reaches_tokens) {
+                let mut item_req = item.as_call_request(&item.instruction);
+                item_req["id"] = json!(format!("{req_id}#{}", item.index));
+                item_req["zone_in_use"] = request["zone_in_use"].clone();
+                let trial = match self.call_trial_as(&item_req, account) {
+                    Some(snap) => provider::token_trial(&item_req, account, snap.value.as_ref(), snap.error.as_deref()),
+                    None => json!({ "state": "failed", "ok": false, "signer": account, "lines": [], "why": "The wallet can't try this call with this account, so it can't show what it moves in tokens.", "limits": [] }),
+                };
+                if trial["state"] == "trying" {
+                    state_str = "trying";
+                }
+                if trial["ok"] != true {
+                    all_ok = false;
+                    if first_why.is_none() {
+                        first_why = trial["why"].as_str().map(|w| format!("Call #{}: {w}", item.index + 1));
+                    }
+                }
+                for line in trial["lines"].as_array().into_iter().flatten() {
+                    all_lines.push(line.clone());
+                }
+                for mv in trial["moves"].as_array().into_iter().flatten() {
+                    all_moves.push(mv.clone());
+                }
+            }
+            trials.insert(
+                account.to_owned(),
+                json!({
+                    "state": if all_ok { "ready" } else { state_str },
+                    "ok": all_ok,
+                    "signer": account,
+                    "lines": all_lines,
+                    "why": first_why,
+                    "moves": all_moves,
+                }),
+            );
+        }
+        Value::Object(trials)
+    }
+
+    /// Verifies token trial runs for every token-reaching item in `batch` before approving it,
+    /// returning per-item `(token_program, limits)` to enforce right before each item is signed.
+    fn batch_token_calls_checked(
+        &self,
+        batch: &provider_batch::BatchState,
+        account: &str,
+    ) -> Result<HashMap<usize, (AccountId, Value)>, String> {
+        let mut limits_by_item = HashMap::new();
+        for item in batch.items.iter().filter(|i| i.reaches_tokens) {
+            let mut item_req = item.as_call_request(&item.instruction);
+            item_req["id"] = json!(format!("{}#{}", batch.request_id, item.index));
+            let (token, limits, _) = self
+                .token_call_checked(&item_req, account)
+                .map_err(|why| format!("Call #{}: {why}", item.index + 1))?;
+            limits_by_item.insert(item.index, (token, limits));
+        }
+        Ok(limits_by_item)
+    }
+
+    /// Starts (or resumes after a restart) the background thread worker for an approved `calls`
+    /// batch, yielding the signing account's turn politely between items so the person's own Send
+    /// can run without nonce collisions.
+    fn start_batch_worker(
+        &self,
+        signer: &str,
+        mut state: provider_batch::BatchState,
+        token_limits: HashMap<usize, (AccountId, Value)>,
+    ) -> Result<Value, String> {
+        let setup = self.cli_setup()?;
+        setup.wallet_ready()?;
+        let batches_dir = self.batches_dir().ok_or("no folder available for batch state")?;
+        let bare_account = signer.strip_prefix("Public/").unwrap_or(signer).to_owned();
+        let turns_dir = provider_batch::turns_dir(&setup.wallet);
+        let jobs = self.jobs()?;
+        let job_id = jobs.prepare_paid_by(cli::BATCH_JOB, &bare_account)?;
+        let signer_owned = signer.to_owned();
+        jobs.start_thread_job_paid(&job_id, cli::BATCH_JOB, "calls", Some(signer), move |log_path, _| {
+            provider_batch::run_batch(
+                &mut state,
+                &batches_dir,
+                Some(log_path),
+                |st| {
+                    let bdir = batches_dir.clone();
+                    let file = provider_batch::take_polite_turn(
+                        &turns_dir,
+                        &bare_account,
+                        provider_batch::BATCH_MAX_PAUSE,
+                        |paused| {
+                            if st.paused != paused {
+                                st.paused = paused;
+                                let _ = st.save(&bdir);
+                            }
+                        },
+                    )?;
+                    Ok(Some(file))
+                },
+                |item, resolved_bytes| {
+                    let item_req = item.as_call_request(&registry::hex(resolved_bytes));
+                    let (program, change, _reads_clock) = Self::build_public_call_change(&item_req, &signer_owned)?;
+                    let mut item_setup = setup.clone();
+                    item_setup.registry = Some(registry::account_text(&program));
+                    let limits = token_limits.get(&item.index).map(|(tok, lim)| (tok, lim));
+                    let sent = wallet::send_batch_call(&item_setup, &change, limits)?;
+                    let fee_paid = sent.fee["paid"]
+                        .as_str()
+                        .and_then(|s| s.parse::<u128>().ok())
+                        .unwrap_or(0);
+                    Ok(provider_batch::SentItem {
+                        tx: sent.tx,
+                        fee: sent.fee,
+                        fee_paid,
+                    })
+                },
+            )
+        })
+    }
+
     /// Ends the requests whose payment job has ended. The app that asked is
     /// told only whether it went through; the CLI's own words, which may name
     /// the person's accounts and balances, go only to the Names app.
@@ -13348,6 +13654,7 @@ impl Names {
         let private_changed = self.private_refresh();
         let jobs = self.jobs().ok();
         let now = provider::now_ms();
+        let batches_dir = self.batches_dir();
         let store = self.store();
         let mut changed = private_changed;
         let mut tokens_moved = false;
@@ -13362,6 +13669,8 @@ impl Names {
         let mut old_tool_registrations: Vec<(String, String, String)> = Vec::new();
         // (zone, entry): settled/failed private app calls to record in Names Activity after the loop.
         let mut private_activities: Vec<(Option<String>, Value)> = Vec::new();
+        // (req_id, signer): `calls` batches interrupted by a restart, to resume automatically.
+        let mut resume_batches: Vec<(String, String)> = Vec::new();
         for request in store.requests.iter_mut().filter(|request| request["state"] == "running") {
             let kind = request["kind"].as_str().unwrap_or_default().to_owned();
 
@@ -13412,6 +13721,71 @@ impl Names {
                 }
             }
             let state = job_id.as_deref().and_then(|job| jobs.as_ref()?.state(job).ok());
+
+            // Live progress, completion, failure, and restart-resume for running `calls` batches.
+            if kind == provider::CALLS {
+                let req_id = request["id"].as_str().unwrap_or_default().to_owned();
+                if let Some(dir) = &batches_dir {
+                    if let Ok(batch) = provider_batch::BatchState::load(dir, &req_id) {
+                        let pv = batch.progress_view();
+                        for key in ["completed", "current", "paused", "progress", "fee_spent", "items"] {
+                            if request[key] != pv[key] {
+                                request[key] = pv[key].clone();
+                                changed = true;
+                            }
+                        }
+                        if let Some(last_tx) = batch.last_tx() {
+                            if request["tx"].as_str() != Some(last_tx) {
+                                request["tx"] = json!(last_tx);
+                                changed = true;
+                            }
+                        }
+                        let job_running = state.as_ref().is_some_and(|s| s["state"] == "running");
+                        if batch.all_done() {
+                            request["state"] = json!("done");
+                            request["finished"] = json!(batch.finished.unwrap_or(now));
+                            provider_batch::BatchState::scrub_instructions(dir, &req_id);
+                            tokens_moved |= request["reaches_tokens"] == true;
+                            let mut line = json!({
+                                "kind": "app_calls",
+                                "chain": "lez",
+                                "app": request["app"],
+                                "from": request["account"],
+                                "count": batch.items.len(),
+                                "state": "done",
+                            });
+                            if let Some(tx) = batch.last_tx() {
+                                line["tx"] = json!(tx);
+                            }
+                            private_activities.push((request["zone"].as_str().map(str::to_owned), line));
+                            changed = true;
+                            continue;
+                        }
+                        if let Some(failed_at) = batch.stopped_at {
+                            let why = batch
+                                .items
+                                .get(failed_at)
+                                .and_then(|i| i.error.as_deref())
+                                .unwrap_or("a call in the batch didn't go through")
+                                .to_owned();
+                            request["state"] = json!("failed");
+                            request["finished"] = json!(batch.finished.unwrap_or(now));
+                            request["error"] = json!(format!("Call {} of {} failed: {why}", failed_at + 1, batch.items.len()));
+                            request["problem"] = json!(why);
+                            provider_batch::BatchState::scrub_instructions(dir, &req_id);
+                            changed = true;
+                            continue;
+                        }
+                        if !job_running {
+                            // Interrupted (for example by a Basecamp restart): schedule resume.
+                            if let Some(signer) = batch.signer.clone().or_else(|| request["account"].as_str().map(str::to_owned)) {
+                                resume_batches.push((req_id, signer));
+                            }
+                        }
+                        continue;
+                    }
+                }
+            }
 
             // Live progress for running `store_file` jobs (sent / in a block + elapsed/ETA).
             if kind == provider_chunk::STORE_FILE {
@@ -14013,6 +14387,43 @@ impl Names {
                         request["progress"] = json!(line);
                         changed = true;
                     }
+                }
+            }
+        }
+        // Resume any `calls` batch whose worker died (for example after a Basecamp restart).
+        for (req_id, signer) in resume_batches {
+            let Some(dir) = self.batches_dir() else { continue };
+            let Ok(mut batch) = provider_batch::BatchState::load(&dir, &req_id) else { continue };
+            if batch.all_done() || batch.stopped_at.is_some() {
+                continue;
+            }
+            // Never silently auto-resume an unfinished token-moving item without fresh trial limits.
+            if batch.items.iter().any(|i| i.state != "done" && i.reaches_tokens) {
+                let store = self.store();
+                if let Some(request) = store.get_mut(&req_id) {
+                    request["state"] = json!("failed");
+                    request["finished"] = json!(now);
+                    request["error"] = json!("this batch reached token accounts and was interrupted by a restart; ask the app to propose the remaining calls again");
+                    provider_batch::BatchState::scrub_instructions(&dir, &req_id);
+                    changed = true;
+                }
+                continue;
+            }
+            // Any item left in `"sending"` without a confirmed tx resets to `"pending"` so it runs.
+            for item in &mut batch.items {
+                if item.state == "sending" {
+                    item.state = "pending".to_owned();
+                }
+            }
+            batch.paused = false;
+            if batch.save(&dir).is_err() {
+                continue;
+            }
+            if let Ok(started) = self.start_batch_worker(&signer, batch, HashMap::new()) {
+                let store = self.store();
+                if let Some(request) = store.get_mut(&req_id) {
+                    request["job"] = started["id"].clone();
+                    changed = true;
                 }
             }
         }

@@ -552,13 +552,15 @@ impl Client {
                 }
             }
         }
-        // The module's change is any registry call: priced as a profile change's cycles.
+        // The module's change is any registry call (priced by its instruction), or another
+        // program's call (fallback scales with message length when r0vm cannot simulate).
+        let fallback_cycles = 65_590u64.max(10_000u64.saturating_add((message.len() as u64).saturating_mul(2)));
         let cycles = decoded
             .and_then(|message| match message {
                 names_core::Message::Instruction(instruction) => Some(crate::call_cycles(&instruction)),
                 _ => None,
             })
-            .unwrap_or(65_590);
+            .unwrap_or(fallback_cycles);
         // A v8 change to a name reaches its tied NFT (Register/Claim mint it, a transfer moves
         // it, a release burns it): `programs_for` adds the NFT program the mentions name, and an
         // unchecked send (no r0vm here) is priced for its run too.
@@ -600,12 +602,13 @@ impl Client {
         let spent = change.spent.parse().context("the amount spent is not a number")?;
         let mut programs = self.programs_for(&mentions).await?;
         let decoded = borsh::from_slice::<names_core::Message>(&message).ok();
+        let fallback_cycles = 65_590u64.max(10_000u64.saturating_add((message.len() as u64).saturating_mul(2)));
         let cycles = decoded
             .and_then(|message| match message {
                 names_core::Message::Instruction(instruction) => Some(crate::call_cycles(&instruction)),
                 _ => None,
             })
-            .unwrap_or(65_590);
+            .unwrap_or(fallback_cycles);
         let nft = programs.len() > 1;
         if reads_clock(&change.mentions)? && crate::prover::can_run() {
             let clock = clock_core::clock_account_id();

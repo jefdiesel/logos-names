@@ -31,7 +31,7 @@ Callable by any app without prior access. Returns:
 {
   "api": 1,
   "kinds": [
-    "connect", "transfer", "call", "private_call", "relayed_call",
+    "connect", "transfer", "call", "calls", "private_call", "relayed_call",
     "programs", "secret", "token_source", "inscribe",
     "nft_list", "nft_transfers", "nft_transfer", "membership_proof"
   ],
@@ -39,6 +39,7 @@ Callable by any app without prior access. Returns:
     "connect": ["reason", "account_hint"],
     "transfer": ["asset", "amount", "destination", "token_program_prefix"],
     "call": ["program_id", "accounts", "instruction_hex", "summary", "prefer", "reads_clock", "reaches_tokens", "holding_setup"],
+    "calls": ["calls", "summary", "prefer", "label", "tx_refs"],
     "private_call": ["account", "programs", "accounts", "message", "openings", "fee_payer", "declared", "reveal_account", "signer", "authorizes", "summary"],
     "relayed_call": ["account", "program", "message", "accounts", "fee", "privacy", "summary", "resign"],
     "programs": ["programs", "reason"],
@@ -121,6 +122,20 @@ For non-Names apps, returns the public network configuration (never private wall
   - `options_json` (in `propose_call_with`): `{}` or `{"prefer": "Public/<id>"}`. Must match any `"prefer"` in `accounts_json`.
   - Names Wallet validates all accounts, looks up the Program Registry label (or profile label), runs a local token trial (`token_trial`) when token accounts are reached to show exact asset movements before approval, and marks `summary` as the app's own words.
   - Status fields: `program`, `zone`, `zone_channel`, `account`, `tx`.
+
+### 3.3b `calls` — Ordered Batch of Public Program Calls (One Approval)
+- `propose_calls(calls_json: String, summary: String, options_json: String)`
+  - Requires prior `connect` access.
+  - `calls_json`: JSON array of **1..=2,000** call objects (empty or > 2,000 refused; total decoded instruction bytes capped at **140 MiB**; single-item instruction capped at **512 KiB** to match LEZ's per-block storage-gas target while bounding memory, disk, and runtime). Each item accepts:
+    - `program_id`: base58 program ID (validated identically to `call`).
+    - `accounts` (optional, default `[]`): same actor array rules as `call` (max 16 actors, clock/token rules, `prefer` hint).
+    - `instruction_hex`: non-empty hex bytes (up to 512 KiB).
+    - `label` (optional, max 80 chars): short human-readable label for progress reporting.
+    - `tx_refs` (optional): `[{"offset": <byte offset>, "from_item": <index < current_index>}]`. Before sending this item, Names writes the confirmed 32-byte transaction hash of earlier item `from_item` at `offset..offset+32`. Non-overlapping, bounds-checked, and refused on any item that reaches token accounts, signer LEZ balance, or `token_setup`.
+  - `options_json`: `{}` or `{"prefer": "Public/<id>"}`. Must agree with any item-level `prefer` hint.
+  - One approval sheet displays: transaction count, distinct programs and Program Registry labels, total estimated fees (`fee_about`, `fee_at_most`, `fee_note`), every touched account across the batch, token trial runs for any token-reaching item, and `summary` marked as the app's own words.
+  - After approval, Names sends items strictly in order, persists per-item progress atomically so a restart resumes automatically from the first unfinished item, yields the signing account's turn between items (`names-turns/<account>.lock`) so the person's own Send can run (`paused: true`, `"Paused for your Send"`), and **stops at the first failure** with a plain message (remaining items marked `skipped`).
+  - Status fields: `count`, `completed`, `current`, `paused`, `progress`, `fee_about`, `fee_at_most`, `fee_note`, `fee_spent`, `items` (`[{index, label?, state, tx?, error?}]`), `programs`, `started`, `finished`, `zone`, `zone_channel`, `account`, `tx` (last confirmed tx hash).
 
 ### 3.4 `private_call` — Privacy-Preserving Call
 - `propose_private_call(account: String, call_json: String, summary: String)`

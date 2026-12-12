@@ -58,6 +58,8 @@ pub const SIGNER: &str = "signer";
 pub const CONNECT: &str = "connect";
 pub const TRANSFER: &str = "transfer";
 pub const CALL: &str = "call";
+/// Ordered batch of public program calls, approved in one sheet (provider_batch.rs).
+pub use crate::provider_batch::CALLS;
 /// A testimonial inscribed on the Logos Blockchain (LP-0022, provider_inscribe.rs).
 pub const INSCRIBE: &str = "inscribe";
 /// A private call, a secret grant and a token source (provider_private.rs).
@@ -77,6 +79,7 @@ pub fn capabilities() -> Value {
             CONNECT,
             TRANSFER,
             CALL,
+            CALLS,
             PRIVATE_CALL,
             crate::provider_public::RELAYED_CALL,
             crate::provider_public::PROGRAMS,
@@ -92,6 +95,7 @@ pub fn capabilities() -> Value {
             CONNECT: ["reason", "account_hint"],
             TRANSFER: ["asset", "amount", "destination", "token_program_prefix"],
             CALL: ["program_id", "accounts", "instruction_hex", "summary", "prefer", "reads_clock", "reaches_tokens", "holding_setup"],
+            CALLS: ["calls", "summary", "prefer", "label", "tx_refs"],
             PRIVATE_CALL: ["account", "programs", "accounts", "message", "openings", "fee_payer", "declared", "reveal_account", "signer", "authorizes", "summary"],
             crate::provider_public::RELAYED_CALL: ["account", "program", "message", "accounts", "fee", "privacy", "summary", "resign"],
             crate::provider_public::PROGRAMS: ["programs", "reason"],
@@ -562,19 +566,24 @@ fn reached(entry: &Value, program: &AccountId, token_programs: &[AccountId]) -> 
     Ok(Reached { account, seed, balance, reads: false, token: None })
 }
 
-/// A call's message, checked: hexadecimal, not empty, at most `MAX_INSTRUCTION` bytes.
-fn checked_instruction(instruction_hex: &str) -> Result<Vec<u8>, String> {
-    if instruction_hex.len() > MAX_INSTRUCTION * 2 + 2 {
-        return Err(format!("the message is at most {MAX_INSTRUCTION} bytes"));
+/// A call's message, checked: hexadecimal, not empty, at most `max_bytes` bytes.
+fn checked_instruction_limit(instruction_hex: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
+    if instruction_hex.len() > max_bytes * 2 + 2 {
+        return Err(format!("the message is at most {max_bytes} bytes"));
     }
     let instruction = registry::unhex(instruction_hex).map_err(|_| "the message is hexadecimal bytes".to_owned())?;
     if instruction.is_empty() {
         return Err("the message is empty".to_owned());
     }
-    if instruction.len() > MAX_INSTRUCTION {
-        return Err(format!("the message is at most {MAX_INSTRUCTION} bytes"));
+    if instruction.len() > max_bytes {
+        return Err(format!("the message is at most {max_bytes} bytes"));
     }
     Ok(instruction)
+}
+
+/// A call's message, checked: hexadecimal, not empty, at most `MAX_INSTRUCTION` bytes.
+fn checked_instruction(instruction_hex: &str) -> Result<Vec<u8>, String> {
+    checked_instruction_limit(instruction_hex, MAX_INSTRUCTION)
 }
 
 /// A request to run `program` with the message `instruction_hex`, without the network's token
@@ -616,6 +625,24 @@ pub fn call_request_with(
     token_program: Option<&AccountId>,
     now: u64,
 ) -> Result<Value, String> {
+    call_request_with_limit(app, program_id, accounts_json, instruction_hex, summary, label, names_registry, token_program, MAX_INSTRUCTION, now)
+}
+
+/// Like [`call_request_with`], with an explicit maximum instruction byte length (used by
+/// `provider_batch` for `calls` batches, which may carry LEZ block-sized payloads up to 512 KiB).
+#[allow(clippy::too_many_arguments)]
+pub fn call_request_with_limit(
+    app: &str,
+    program_id: &str,
+    accounts_json: &str,
+    instruction_hex: &str,
+    summary: &str,
+    label: Option<&Value>,
+    names_registry: Option<&AccountId>,
+    token_program: Option<&AccountId>,
+    max_instruction: usize,
+    now: u64,
+) -> Result<Value, String> {
     let program = registry::parse_account(program_id.trim().strip_prefix("Public/").unwrap_or(program_id.trim()))?;
     if program == registry::NATIVE_TOKEN {
         return Err("that is the native token; send LEZ with propose_transfer".to_owned());
@@ -650,7 +677,7 @@ pub fn call_request_with(
     if reached_tokens.len() > 1 {
         return Err("a call reaches the accounts of one token program at most; this one lists two".to_owned());
     }
-    let instruction = checked_instruction(instruction_hex)?;
+    let instruction = checked_instruction_limit(instruction_hex, max_instruction)?;
     let prefer = preferred_signer(listed)?;
 
     let label = label_fields(label);
@@ -1156,7 +1183,7 @@ impl Store {
                     && request["app"].as_str().is_some_and(|app| app_name(app).is_ok())
                     && matches!(
                         request["kind"].as_str(),
-                        Some(CONNECT | TRANSFER | CALL | INSCRIBE | PRIVATE_CALL | SECRET | TOKEN_SOURCE)
+                        Some(CONNECT | TRANSFER | CALL | CALLS | INSCRIBE | PRIVATE_CALL | SECRET | TOKEN_SOURCE)
                             | Some(crate::provider_public::RELAYED_CALL | crate::provider_public::PROGRAMS)
                             | Some(
                                 crate::provider_chunk::STORE_FILE
@@ -1411,6 +1438,26 @@ pub fn app_view(request: &Value) -> Value {
         }
         Some(CALL) => {
             view["program"] = request["program"].clone();
+            zone_view(&mut view, request);
+        }
+        Some(CALLS) => {
+            for key in [
+                "count",
+                "completed",
+                "current",
+                "paused",
+                "progress",
+                "fee_about",
+                "fee_at_most",
+                "fee_note",
+                "fee_spent",
+                "items",
+                "programs",
+                "started",
+                "finished",
+            ] {
+                view[key] = request[key].clone();
+            }
             zone_view(&mut view, request);
         }
         Some(INSCRIBE) => {

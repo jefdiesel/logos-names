@@ -236,6 +236,13 @@ pub fn send_app_call(setup: &Setup, change: &Change, tokens: Option<(&AccountId,
     interpret_send_outcome(outcome)
 }
 
+/// [`send_with_fee`] for one item of an approved `calls` batch: waits up to `SEND` for the
+/// item to confirm in a block (each subsequent item needs the prior nonce and, if referenced
+/// via `tx_refs`, the confirmed transaction hash), enforcing `tokens` limits when present.
+pub fn send_batch_call(setup: &Setup, change: &Change, tokens: Option<(&AccountId, &Value)>) -> Result<Sent, String> {
+    send_with_fee_within(setup, change, SEND, tokens)
+}
+
 /// What `names module send` reads: the change, and a token call's limits.
 fn send_input(change: &Change, tokens: Option<(&AccountId, &Value)>) -> Value {
     let mut input = change_json(change);

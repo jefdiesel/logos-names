@@ -12016,6 +12016,91 @@ Item {
             }
         }
 
+        // An ordered batch of program calls (`calls`, Names 0.23): one approval for the whole list.
+        ColumnLayout {
+            visible: sheetBody.kind === "calls"
+            Layout.fillWidth: true
+            spacing: 6
+            Fact { visible: root.zoneFact(sheetBody.request) !== ""; label: "Zone"; value: root.zoneFact(sheetBody.request) }
+            Fact {
+                label: "Transactions"
+                value: {
+                    if (sheetBody.kind !== "calls") return ""
+                    var n = Number(sheetBody.request.count || 0)
+                    return n + (n === 1 ? " transaction (sent in order)" : " transactions (sent in order)")
+                }
+            }
+            Repeater {
+                model: sheetBody.kind === "calls" ? (sheetBody.request.programs || []) : []
+                ColumnLayout {
+                    required property var modelData
+                    Layout.fillWidth: true
+                    spacing: 2
+                    Fact { label: "Program"; code: true; value: root.shorten(String(modelData.program || "")); full: String(modelData.program || "") }
+                    Fact { label: "Program status"; value: root.programStatus(modelData.label) }
+                }
+            }
+            Fact {
+                label: "Estimated total fee"
+                value: sheetBody.kind === "calls" ? Logic.clean(sheetBody.request.fee_note || "Sized when sent") : ""
+            }
+            Part { visible: sheetBody.kind === "calls" && (sheetBody.request.touched_accounts || []).length > 0; text: "Accounts touched" }
+            Repeater {
+                model: sheetBody.kind === "calls" ? (sheetBody.request.touched_accounts || []) : []
+                Hint {
+                    required property var modelData
+                    textFormat: Text.PlainText
+                    color: root.ink
+                    text: "•  " + (modelData.account === "signer" ? "The account you choose" : root.shorten(String(modelData.account || "")))
+                        + (modelData.balance === true ? " (LEZ balance)" : "")
+                }
+            }
+            Part { text: "What these calls can do" }
+            Repeater {
+                model: sheetBody.kind === "calls" ? (sheetBody.request.effects || []) : []
+                Hint {
+                    required property string modelData
+                    textFormat: Text.PlainText
+                    color: root.ink
+                    text: "•  " + root.withNames(modelData)
+                }
+            }
+            Repeater {
+                model: sheetBody.kind === "calls" ? (sheetBody.request.warnings || []) : []
+                Hint {
+                    required property string modelData
+                    textFormat: Text.PlainText
+                    color: root.ink
+                    text: "!  " + modelData
+                }
+            }
+            Part {
+                visible: sheetBody.kind === "calls" && sheetBody.request.reaches_tokens === true
+                text: "What they move (the wallet's trial run)"
+            }
+            Repeater {
+                model: sheetBody.kind === "calls" ? Logic.tokenTrialLines(sheetBody.request, root.appChosen) : []
+                Hint {
+                    required property string modelData
+                    textFormat: Text.PlainText
+                    color: root.ink
+                    text: "•  " + root.withNames(modelData)
+                }
+            }
+            StatusLine {
+                readonly property string tokenWhy: sheetBody.kind === "calls" ? Logic.tokenTrialProblem(sheetBody.request, root.appChosen) : ""
+                visible: tokenWhy !== "" && root.installJob === null && Logic.tokenTrialFor(sheetBody.request, root.appChosen) !== null && Logic.tokenTrialFor(sheetBody.request, root.appChosen).state !== "trying"
+                kind: "problem"
+                text: tokenWhy
+            }
+            Hint {
+                visible: sheetBody.kind === "calls" && sheetBody.request.app_summary !== ""
+                textFormat: Text.PlainText
+                font.pixelSize: root.px(15)
+                text: sheetBody.kind === "calls" ? "The app describes it as: “" + sheetBody.request.app_summary + "” (its own words, not checked)" : ""
+            }
+        }
+
         // A private call: what the wallet's own simulation shows it does. The app's
         // words are shown apart and never decide anything.
         ColumnLayout {
@@ -12248,12 +12333,12 @@ Item {
         }
 
         // The account to use.
-        Part { text: sheetBody.kind === "connect" ? "Accounts it may see" : sheetBody.kind === "call" || sheetBody.kind === "relayed_call" ? "Sign with" : sheetBody.kind === "private_call" || sheetBody.kind === "secret" ? "Account" : sheetBody.kind === "token_source" || sheetBody.kind === "programs" ? "Confirm" : "Pay from" }
+        Part { text: sheetBody.kind === "connect" ? "Accounts it may see" : sheetBody.kind === "call" || sheetBody.kind === "calls" || sheetBody.kind === "relayed_call" ? "Sign with" : sheetBody.kind === "private_call" || sheetBody.kind === "secret" ? "Account" : sheetBody.kind === "token_source" || sheetBody.kind === "programs" ? "Confirm" : "Pay from" }
         AccountChoices { request: sheetBody.request; kind: sheetBody.kind }
         StatusLine {
             visible: sheetBody.request !== null && (sheetBody.request.choices || []).length === 0
             kind: "problem"
-            text: sheetBody.kind === "call" ? "No account can sign this yet. Your wallet's public accounts are being read; if none shows, create your wallet first (Create my wallet)."
+            text: sheetBody.kind === "call" || sheetBody.kind === "calls" ? "No account can sign this yet. Your wallet's public accounts are being read; if none shows, create your wallet first (Create my wallet)."
                 : "Your wallet has no accounts yet. Create your wallet first (Create my wallet)."
         }
 
@@ -12293,7 +12378,7 @@ Item {
             Layout.topMargin: 8
             spacing: 10
             Action {
-                label: sheetBody.request !== null && sheetBody.request.checking === true ? "Waiting for the check…" : sheetBody.kind === "connect" ? "Share" : sheetBody.kind === "call" ? "Approve and sign" : sheetBody.kind === "private_call" ? "Approve, prove and send" : sheetBody.kind === "secret" ? "Allow" : sheetBody.kind === "token_source" ? "Show these tokens" : sheetBody.kind === "relayed_call" ? "Approve" : sheetBody.kind === "programs" ? "Allow these programs" : sheetBody.kind === "store_file" || sheetBody.kind === "store_folder" ? "Approve and store" : sheetBody.kind === "point_name" ? (sheetBody.request && sheetBody.request.action === "register_and_set" ? "Register and point" : "Approve and point") : "Approve and send"
+                label: sheetBody.request !== null && sheetBody.request.checking === true ? "Waiting for the check…" : sheetBody.kind === "connect" ? "Share" : sheetBody.kind === "call" ? "Approve and sign" : sheetBody.kind === "calls" ? "Approve and send all" : sheetBody.kind === "private_call" ? "Approve, prove and send" : sheetBody.kind === "secret" ? "Allow" : sheetBody.kind === "token_source" ? "Show these tokens" : sheetBody.kind === "relayed_call" ? "Approve" : sheetBody.kind === "programs" ? "Allow these programs" : sheetBody.kind === "store_file" || sheetBody.kind === "store_folder" ? "Approve and store" : sheetBody.kind === "point_name" ? (sheetBody.request && sheetBody.request.action === "register_and_set" ? "Register and point" : "Approve and point") : "Approve and send"
                 strong: true
                 enabledNow: root.appCanApprove()
                 onPressed: root.answerAppRequest(true)
@@ -12305,7 +12390,7 @@ Item {
             }
         }
         WhyLine { visible: !root.appSheetCompact && text !== "" && !root.appBusy; text: root.appApproveWhy() }
-        StatusLine { visible: !root.appSheetCompact && root.appBusy; kind: sheetBody.kind === "call" ? "waiting" : "working"; text: sheetBody.kind === "call" ? "Trying it, then signing and sending it. It waits for its block, usually one to three minutes…" : sheetBody.kind === "store_file" ? "Starting file upload on LEZ…" : sheetBody.kind === "store_folder" ? "Starting folder upload on LEZ…" : sheetBody.kind === "point_name" ? "Starting name update…" : "Answering it…" }
+        StatusLine { visible: !root.appSheetCompact && root.appBusy; kind: sheetBody.kind === "call" ? "waiting" : "working"; text: sheetBody.kind === "call" ? "Trying it, then signing and sending it. It waits for its block, usually one to three minutes…" : sheetBody.kind === "calls" ? "Starting batch of transactions…" : sheetBody.kind === "store_file" ? "Starting file upload on LEZ…" : sheetBody.kind === "store_folder" ? "Starting folder upload on LEZ…" : sheetBody.kind === "point_name" ? "Starting name update…" : "Answering it…" }
         StatusLine { visible: !root.appSheetCompact && root.appError !== ""; kind: root.appErrorKind; text: root.appError }
     }
 
