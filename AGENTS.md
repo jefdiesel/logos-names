@@ -104,12 +104,16 @@ builds on GitHub Actions (`.github/workflows/lns-repro-images.yml`, a `repro/**`
 ## Token pay (Names token)
 
 Protocol: SPEC.md section 8.11. Rollout, repro build and known limits: `docs/token-pay.md`.
-The engine test (`tools/engine-test`, now with Logos's token and ATA guests) runs without
-`r0vm` in-process:
+The engine test (`tools/engine-test`, now with Logos's token and ATA guests, and real
+privacy-preserving transactions for private payers) runs without `r0vm` in-process, with
+dev-mode receipts:
 
 ```
-RISC0_SKIP_BUILD_KERNELS=1 cargo run --release --locked --manifest-path tools/engine-test/Cargo.toml --features lee/prove
+RISC0_SKIP_BUILD_KERNELS=1 RISC0_DEV_MODE=1 cargo run --release --locked --manifest-path tools/engine-test/Cargo.toml --features lee/prove,stub-cpu-kernels
 ```
+
+Private payers: `PayFrom { source, instruction }` (SPEC 8.11). The guest's entry point is
+`names_core::receive` (raw): it also takes the token program's `StateReply`.
 
 ## JS tests
 

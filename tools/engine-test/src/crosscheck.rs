@@ -115,4 +115,28 @@ pub fn run() {
         ata_core::get_associated_token_account_id(&ata, &seed)
     );
     println!("ok   cross-check: the ATA Create/Transfer messages and holding addresses agree with ata_core");
+
+    // Private payers: the token messages the registry sends and the token state it reads.
+    let ours = borsh::to_vec(&names_core::TokenMessage::Transfer { to, amount: 77 }).expect("bytes");
+    let theirs = borsh::to_vec(&token_core::Message::Transfer { to, amount: 77 }).expect("bytes");
+    assert_eq!(ours, theirs, "token Transfer");
+    let ours = borsh::to_vec(&names_core::TokenMessage::ReadState).expect("bytes");
+    let theirs = borsh::to_vec(&token_core::Message::ReadState).expect("bytes");
+    assert_eq!(ours, theirs, "token ReadState");
+    let holding = token_core::TokenState::Holding(token_core::TokenHolding { definition_id: definition, balance: 9 }).encode();
+    assert_eq!(
+        borsh::from_slice::<names_core::TokenState>(&holding).expect("a holding"),
+        names_core::TokenState::Holding { definition_id: definition, balance: 9 }
+    );
+    let definition_state = token_core::TokenState::Definition(token_core::TokenDefinition {
+        name: "Names".into(),
+        total_supply: 5,
+        authority: Some(account),
+    })
+    .encode();
+    assert_eq!(
+        borsh::from_slice::<names_core::TokenState>(&definition_state).expect("a definition"),
+        names_core::TokenState::Definition { name: "Names".into(), total_supply: 5, authority: Some(account) }
+    );
+    println!("ok   cross-check: the token Transfer/ReadState messages and token state agree with token_core");
 }

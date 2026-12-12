@@ -531,6 +531,7 @@ So the bytes of a transaction's message are the tag `00`, then the `Instruction`
 | 31 | `RenewWithToken` | `id` (`slot_id`), `term: u8, fee: u128, now: u64, route: TokenRoute` | as `Renew` without balances, plus NamesPay, and if `fee > 0` the payment actors to `route.treasury` |
 | 32 | `BuyWithToken` | `id` (`slot_id`), `price: u128, pay_to: AccountId, expected_nonce: u64, now: u64, route: TokenRoute` | as `Buy` without balances, plus NamesPay and the payment actors to `pay_to` and `route.treasury` (one holding when they are the same) |
 | 33 | `BuySubnameWithToken` | `parent_id`, `sub_id`, `sealed: Vec<u8>`, `price: u128`, `payout: Option<AccountId>`, `now: u64`, `secret: [u8; 32]`, `route: TokenRoute` | parent record, subname record, subname page, commitment, and if `price > 0` settings, NamesPay and the payment actors to `payout` |
+| 34 | `PayFrom` | `source: TokenSource`, `instruction: Box<Instruction>` (one of 30–33) | as the wrapped instruction, with the payment actors for `source` (section 8.11, private payers) |
 
 Rules:
 
@@ -546,8 +547,12 @@ Rules:
   effects on the public accounts (record, page, settings, treasury) and the
   fee arriving in the treasury, not the private account. On LEZ 0.4 such a
   transaction pays its own fee inside the proof. The client needs the registry's
-  exact bytecode; the sequencer refuses a proof of any other. This path has not
-  yet been run on LEZ 0.4.
+  exact bytecode; the sequencer refuses a proof of any other. Private senders must
+  be shown to public actors under a blinded alias (the LEZ wallet does this); a
+  canonical presentation shows the account's id. A private `Commit` and a private
+  `PayFrom { Own, RegisterWithToken }` have been run through the LEZ 0.4.1
+  circuit and state machine (`tools/engine-test`, dev-mode receipts); the
+  native-LEZ private `Register` has not yet been run on LEZ 0.4.
 - **Time.** `now` is the sender's claim of the current time in milliseconds. The
   program makes the transaction valid only in a block whose timestamp is at
   least `now`, so `now` is never in the future, and uses it as the time. A
@@ -998,6 +1003,40 @@ off every native path is byte for byte what it was.
   `(signer, ata_program)` (the signer's authority covers it), `(holding(signer),
   token_program)`, `(holding(r), token_program)` for each recipient, and
   `(definition, token_program)` when a recipient's holding does not exist yet.
+- **Private payers (`PayFrom`, instruction 34).** `PayFrom { source, instruction }` runs one
+  of instructions 30–33 unchanged (the signer still becomes the owner or buyer, with the
+  same owner tag and commitment) but pays from `source`:
+
+  ```rust
+  enum TokenSource { Own,                        // 0
+                     Ata { payer: AccountId } }  // 1
+  ```
+
+  - `Own`: the signer's own token actor `(signer, token_program)`, which is how a private
+    account holds a token (a public account can hold one this way too). Its address is not
+    derived from the token, so the registry checks the token itself: before the first payment
+    it sends `token::ReadState` (`06`) to that actor, the token program replies with a
+    `StateReply` carrying the actor's state, and the registry (the reply decodes as no
+    `Message`; the guest's entry point takes it) has NamesPay refuse anything but
+    `route.token_program`'s holding of `route.definition` ("the paying holding holds another
+    token: pay from a holding of the registry's token"). Each payment is then
+    `ata::Create` through `(signer, ata_program)` as above, and
+    `token::Transfer { to: holding(recipient), amount }` (`02` ‖ to ‖ amount) to
+    `(signer, token_program)` with the grant the signer lent over it. The `Create` makes the
+    transaction declare the recipient's holding, so the credit lands in the same transaction,
+    where the token program also refuses another token. Payment actors: `(signer,
+    ata_program)`, `(signer, token_program)` (both on the signer's account), the recipients'
+    holdings and, when one does not exist yet, the definition.
+  - `Ata { payer }`: `payer`'s ATA holding pays, `payer` signing as well; the payment actors
+    are `payer`'s instead of the signer's. A public payer can pay for a private owner.
+  - **Privately**: a private signer sends `PayFrom { Own, … }` as a privacy-preserving
+    transaction (see "Private holders"): the registry root, the read, the reply, the `Create`
+    and the debit run on the private account inside the proof; only the registry's public
+    effects, the recipients' holdings (and the definition if a holding is created) are public,
+    and the credit's sender is shown under a blinded alias. Never declare the private
+    account's ATA holding (its address is derived from the account). The account first needs
+    a private holding of the Names token (`token::InitializeHolding` on its token actor, with
+    the definition public) and Names in it.
 
 ## 9. Events
 
@@ -1151,6 +1190,11 @@ With `program` = 32 × 0x07, `names_pay_address(program)` is `AgLpfdUeDqo1xq6EV9
 | `NamesPay { version: 8, enabled: true, route, prices: [[1..4],[5..8],[9..12]], premium_start: 4000000000 }` (state) | `08` ‖ `01` ‖ route ‖ twelve 16-byte LE numbers ‖ `00286bee000000000000000000000000` |
 | `ata::Create { token_program_id: 32 × 0x70, owner: 32 × 0x01, definition: 32 × 0x4e }` | `00` ‖ `70` × 32 ‖ `01` × 32 ‖ `4e` × 32 |
 | `ata::Transfer { token_program_id: 32 × 0x70, definition: 32 × 0x4e, to: 32 × 0x03, amount: 100000 }` | `01` ‖ `70` × 32 ‖ `4e` × 32 ‖ `03` × 32 ‖ `a0860100000000000000000000000000` |
+| `PayFrom { source: Own, instruction: <inner> }` | `22` ‖ `00` ‖ inner (its own encoding, from `1e`–`21`) |
+| `PayFrom { source: Ata { payer: 32 × 0x02 }, instruction: <inner> }` | `22` ‖ `01` ‖ `02` × 32 ‖ inner |
+| `token::Transfer { to: 32 × 0x03, amount: 100000 }` | `02` ‖ `03` × 32 ‖ `a0860100000000000000000000000000` |
+| `token::ReadState` | `06` |
+| `TokenState::Holding { definition_id: 32 × 0x4e, balance: 9 }` (a token actor's state) | `01` ‖ `4e` × 32 ‖ `09000000000000000000000000000000` |
 
 Cross-program messages (v8):
 

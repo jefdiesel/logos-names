@@ -8,6 +8,9 @@
 //! burned, new one minted).
 
 mod crosscheck;
+#[cfg(feature = "stub-cpu-kernels")]
+mod kernel_stubs;
+mod private;
 mod token_pay;
 
 use std::collections::{BTreeMap, BTreeSet};

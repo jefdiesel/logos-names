@@ -15,6 +15,13 @@ vectors in section 10); this page is the rollout and the build.
 - The route (ATA program, token program, Names definition, treasury) and the token prices live
   in the NamesPay PDA (seed `sha256("logos-names/v8/names-pay")`). Starting prices are the LEZ
   table (`DEFAULT_PRICES`) and `DEFAULT_PREMIUM_START`, read as whole Names (0 decimals).
+- Private payers (upgrade 2, `lns-names-pay-2`): `PayFrom { source, instruction }` (instruction
+  34) wraps any of the four `*WithToken` instructions. `source = Own` pays from the signer's own
+  token actor, which is how a private account holds Names, so a private account registers,
+  renews and buys in Names inside a privacy-preserving transaction and owns the name by its
+  owner tag, as with private LEZ. The registry reads that holding first (`ReadState`) and
+  refuses any other token. `source = Ata { payer }` lets a second signer pay from its ATA
+  holding (a public payer for a private owner). SPEC 8.11, "Private payers".
 
 ## Rollout (in place, no migration)
 
@@ -22,7 +29,8 @@ vectors in section 10); this page is the rollout and the build.
    switch is off: nothing changes for anyone.
 2. Clients ship the `*WithToken` instructions and the payment actors (SPEC 8.11).
 3. Clients also declare settings on a paid LEZ `BuySubname` (the live code accepts it).
-4. On switch-on day: upgrade 2 (`lns-names-pay-2`, paid LEZ `BuySubname` refused while on),
+4. On switch-on day: upgrade 2 (`lns-names-pay-2`: paid LEZ `BuySubname` refused while on,
+   private payers; the guest's entry point now also takes the token program's `StateReply`),
    then the admin switches it on:
    `SetTokenPay { route: { ata_program: CvZx4r…, token_program: FWX7CE…aK2Y, definition: F21heg…XEnk, treasury }, enabled: true }`,
    declaring settings and NamesPay, signed by the admin. Check the three ids against the chain
@@ -51,16 +59,26 @@ Only the registry guest changes; lez_nft does not. Same recipe as the RUNBOOK (s
 ## Tests
 
 - `cargo test --locked -p names_core`: the mock harness has an ATA + token program
-  (`handle_mock_ata`, with the token program's checks); 32 token tests plus the native goldens.
+  (`handle_mock_ata`, with the token program's checks) and an own-holding token actor
+  (`handle_mock_token`: `ReadState` replies, `Transfer`); the token tests plus the native
+  goldens (181 tests on `lns-names-pay-2`).
 - `tools/engine-test`: a token phase (`src/token_pay.rs`) runs the registry, lez_nft v3 and
   Logos's real token and ATA guests (lez-programs 1a549ea) on the LEZ v0.4.1 state machine.
-  Each token instruction's actor list is checked by leaving each actor out in turn. On a
-  laptop without `r0vm`, run it in-process:
+  Each token instruction's actor list is checked by leaving each actor out in turn. Its
+  private-payer part sends real privacy-preserving transactions (`src/private.rs`, adapted
+  from lez-programs' integration harness): a private account initializes a private Names
+  holding, is paid into it, commits privately and registers privately with
+  `PayFrom { Own, RegisterWithToken }`; the test checks its id appears nowhere in the
+  transaction. The circuit and every program in it really execute; the receipt is risc0's
+  dev-mode fake (`RISC0_DEV_MODE=1`), so the proof's cryptography is the one thing not
+  exercised. On a laptop without `r0vm` or Xcode's Metal compiler, run it in-process:
   ```
-  RISC0_SKIP_BUILD_KERNELS=1 cargo run --release --locked --manifest-path tools/engine-test/Cargo.toml --features lee/prove
+  RISC0_SKIP_BUILD_KERNELS=1 RISC0_DEV_MODE=1 cargo run --release --locked --manifest-path tools/engine-test/Cargo.toml --features lee/prove,stub-cpu-kernels
   ```
-  (needs `../lez-nft` next to this repo; `RISC0_SKIP_BUILD_KERNELS` skips the Metal kernels,
-  which only proving uses). risc0-build drops `CARGO_HOME` when it builds the guests, so they
+  (needs `../lez-nft` next to this repo). `RISC0_SKIP_BUILD_KERNELS` skips the Metal and CPU
+  proving kernels; `stub-cpu-kernels` gives the linker stand-ins for the CPU ones, which the
+  dev-mode prover never calls (`src/kernel_stubs.rs`; leave the feature off where the real
+  kernels are built). risc0-build drops `CARGO_HOME` when it builds the guests, so they
   use `$HOME/.cargo` whatever `CARGO_HOME` says: on a laptop whose cargo home is on another
   disk, run it with `HOME` pointing at a folder whose `.cargo` links to that cargo home, or the
   guest builds fill the internal disk.
@@ -91,5 +109,17 @@ Only the registry guest changes; lez_nft does not. Same recipe as the RUNBOOK (s
 - Paying creates the recipient's holding when it has none (ATA `Create`); the transaction must
   then also declare the token definition. A recipient holding that is not declared fails the
   whole transaction (nothing is paid, no partial credit).
-- Private payers (privacy-preserving transactions) are not tested with token pay.
+- Private payers: the privacy-preserving path ran on the engine with dev-mode receipts, not
+  with a real proof and not on the chain. Its public part metered 220,027 cycles for a private
+  token registration (the CLI prices a LEZ reveal at 165,000), and the token and ATA guests run
+  inside the proof too, so proving takes longer than a private LEZ registration.
+- Funding a private Names holding from a public one (`token::Transfer { to: <private id> }`)
+  names the private account as the recipient in public. To stay unlinked, fund it from another
+  private holding (the credit waits sealed in the mailbox until received).
+- A private account's token actor holds one token (the token program's rule), so a private
+  account that pays in Names holds only Names there.
+- With `Ata { payer }`, the payer is public and linked to the purchase; only the owner stays
+  private.
+- The credit's sender is shown under a blinded alias only if the client presents private
+  senders blinded (the LEZ wallet does); a canonical presentation shows the private id.
 - Clients that read `settings.mode` must accept `2`.

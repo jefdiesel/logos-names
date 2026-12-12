@@ -19,13 +19,16 @@ use lez_nft_core as nft;
 use names_core::{
     GRACE_MS, Instruction, MIN_COMMIT_AGE_MS, MODE_FEE, MODE_TOKEN, Message, NamesPay, NameId,
     PRICE_TIER_8_PLUS, PUBLIC_MIN_COMMIT_AGE_MS, SubnameRecord, SubnameSale, TERM_1Y, TERM_30D,
-    TERM_5Y, TERM_LENGTHS_MS, TokenRoute, commitment_address, commitment_seed,
+    TERM_5Y, TERM_LENGTHS_MS, TokenRoute, TokenSource, commitment_address, commitment_seed,
     market_bucket_address, market_bucket_seed, bucket_of, names_pay_address, names_pay_seed,
     owner_tag, record_address, rerelease_premium, sale_split, settings_address, settings_seed,
     subname_commitment, subname_page_address, subname_record_address, subname_seeds,
 };
 
-use super::{DAY, DEPOSIT, FUNDS, PRICES, Registration, Run, T0, Who, who};
+use super::{
+    DAY, DEPOSIT, FUNDS, PRICES, Registration, Run, T0, Who, short_list, who,
+    private::{PrivateAccount, PrivateCall, contains},
+};
 
 const NAMES_SUPPLY: u128 = 69_420_000_000;
 const PREMIUM_START: u128 = 64_000_000;
@@ -579,6 +582,8 @@ pub fn run() {
     assert!(run.record(&dep_reg.slot).is_none());
     println!("ok   the {DEPOSIT} LEZ deposit came back in LEZ");
 
+    private_payers(&mut run, &route, other_def_id, &mut issuer, &mut other_issuer, &mut alice, &mut bob, at);
+
     // ── Lapse and re-release: the token premium on top of the token price.
     let short: NameId = [0xA5; 32];
     let month = PRICES[usize::from(PRICE_TIER_8_PLUS)][usize::from(TERM_30D)];
@@ -677,4 +682,270 @@ pub fn run() {
     );
     assert_eq!((run.balance(carol_id), run.balance(dave_id)), (carol0 - 300_000, dave0 + 300_000));
     println!("ok   300000 LEZ went to the parent's payout");
+}
+
+/// A Names token holding's state, as the token program writes it.
+fn holding_state(definition: AccountId, balance: u128) -> Vec<u8> {
+    token_core::TokenState::Holding(token_core::TokenHolding { definition_id: definition, balance }).encode()
+}
+
+impl Run {
+    /// The registration of `base` by `owner` (a private account's id) revealed at `reveal_at`,
+    /// with its PDAs known to the public transactions that follow.
+    fn private_registration(&mut self, owner: AccountId, base: NameId, secret: [u8; 32], reveal_at: u64) -> Registration {
+        let slot = names_core::tiered_id(&base, PRICE_TIER_8_PLUS);
+        let tag = owner_tag(&slot, &owner);
+        let token_id = names_core::nft_token_id(&slot, &names_core::register_generation(&slot, &tag, reveal_at, &secret));
+        self.seeds.extend(names_core::name_seeds(&slot).map(|seed| (self.registry, seed)));
+        self.seeds.push((self.registry, commitment_seed(&names_core::commitment(&slot, &tag, &secret))));
+        self.seeds.push((self.nft, names_core::nft_token_seed(&token_id)));
+        let length = short_list().prove(&base).expect("a proof");
+        Registration { base, slot, secret, token_id, length }
+    }
+
+    /// The public actors of a token registration by a private `owner` paying from `source`:
+    /// none on the owner's account, and not the owner's ATA holding (whose address would name it).
+    fn private_registering(&self, reg: &Registration, owner: AccountId, route: &TokenRoute, payer: Option<AccountId>) -> Vec<Actor> {
+        let mut actors: Vec<Actor> = self
+            .registering_with_token(reg, owner, route, None)
+            .into_iter()
+            .filter(|actor| actor.account_id != owner && actor.account_id != route.holding(&owner))
+            .collect();
+        if let Some(payer) = payer {
+            actors.extend(payment(route, payer, &[]));
+        }
+        actors
+    }
+
+    fn programs(&self, route: &TokenRoute) -> [(AccountId, &'static [u8]); 4] {
+        [
+            (self.registry, names_methods::LOGOS_NAMES_ELF),
+            (self.nft, lez_nft_methods::LEZ_NFT_GUEST_ELF),
+            (route.token_program, token_methods::TOKEN_ELF),
+            (route.ata_program, ata_methods::ATA_ELF),
+        ]
+    }
+
+    fn prove(&mut self, call: PrivateCall<'_>, route: &TokenRoute, now: u64) -> Result<(lee::PrivacyPreservingTransaction, u64), String> {
+        let programs = self.programs(route);
+        let wanted = call.public_accounts();
+        let evidence = self
+            .seeds
+            .iter()
+            .map(|(program, seed)| PublicAccountEvidence::Pda { program: *program, seed: *seed })
+            .filter(|evidence| evidence.account_id().is_some_and(|id| wanted.contains(&id)))
+            .collect();
+        let call = call.evidence(evidence);
+        self.block += 1;
+        call.submit(&mut self.state, &programs, self.block, now).map_err(|error| format!("{error:?}"))
+    }
+
+    /// `holder` (private) initializes its own holding of `definition` and `funder` (a public
+    /// account holding that token in its own token actor) pays `amount` into it, the credit
+    /// promoted into the same transaction.
+    fn fund_private(&mut self, holder: &mut PrivateAccount, funder: &mut Who, definition: AccountId, amount: u128, route: &TokenRoute, now: u64) {
+        let token = route.token_program;
+        let init = PrivateCall::to(Actor::new(holder.id(), token), &token_core::Message::InitializeHolding { definition })
+            .authorized(holder)
+            .public([Actor::new(definition, token)]);
+        self.prove(init, route, now).expect("a private holding is initialized");
+        holder.settle(&self.state, token, holding_state(definition, 0));
+        let pay = PrivateCall::to(Actor::new(funder.id, token), &token_core::Message::Transfer { to: holder.id(), amount })
+            .signer(funder)
+            .public([Actor::new(funder.id, token)])
+            .witnessed(holder)
+            .promote(holder);
+        self.prove(pay, route, now).expect("a public holding pays into a private one");
+        funder.nonce += 1;
+        holder.settle(&self.state, token, holding_state(definition, amount));
+    }
+
+    /// `owner` (private) commits privately to `reg` at `at`.
+    fn commit_private(&mut self, owner: &mut PrivateAccount, reg: &Registration, route: &TokenRoute, at: u64) {
+        let promised = names_core::commitment(&reg.slot, &owner_tag(&reg.slot, &owner.id()), &reg.secret);
+        let call = PrivateCall::to(
+            self.reg(owner.id()),
+            &Message::Instruction(Instruction::Commit { commitment: promised, now: at }),
+        )
+        .authorized(owner)
+        .public([self.reg(commitment_address(&self.registry, &promised))]);
+        self.prove(call, route, at).expect("a private commitment");
+        owner.settle(&self.state, self.registry, Vec::new());
+    }
+}
+
+/// Private payers (`PayFrom`): a private account pays in Names from its own private holding
+/// and becomes the owner exactly as a private LEZ registration does; a public account holding
+/// Names in its own token actor does the same publicly; a public payer pays for another owner.
+#[allow(clippy::too_many_arguments)]
+fn private_payers(
+    run: &mut Run,
+    route: &TokenRoute,
+    other_definition: AccountId,
+    issuer: &mut Who,
+    other_issuer: &mut Who,
+    alice: &mut Who,
+    bob: &mut Who,
+    t: u64,
+) {
+    let route = *route;
+    let (token, treasury, registry) = (route.token_program, route.treasury, run.registry);
+    let year = PRICES[usize::from(PRICE_TIER_8_PLUS)][usize::from(TERM_1Y)];
+    let register = |reg: &Registration, now: u64, source| {
+        Instruction::PayFrom {
+            source,
+            instruction: Box::new(Instruction::RegisterWithToken {
+                id: reg.base,
+                sealed: b"private".to_vec(),
+                term: TERM_1Y,
+                fee: year,
+                now,
+                secret: reg.secret,
+                length: reg.length.clone(),
+                price_tier: PRICE_TIER_8_PLUS,
+                route,
+            }),
+        }
+    };
+    println!("\n-- token pay: private payers (PayFrom) --");
+
+    // ── A public account holding Names in its own token actor (the issuer, since the
+    // definition's supply went there) pays from it: the registry reads it first.
+    let own_name: NameId = [0xC1; 32];
+    let reg = run.commit(issuer, own_name, [11; 32], t, t + MIN_COMMIT_AGE_MS);
+    let at = t + MIN_COMMIT_AGE_MS;
+    let mut actors: Vec<Actor> = run
+        .registering_with_token(&reg, issuer.id, &route, None)
+        .into_iter()
+        .filter(|actor| *actor != Actor::new(route.holding(&issuer.id), token))
+        .collect();
+    actors.push(Actor::new(issuer.id, token));
+    let (issuer0, treasury0) = (run.data(issuer.id, token), run.names(&route, treasury));
+    run.needs_exactly("the issuer registers, paying from its own (non-ATA) holding", issuer, register(&reg, at, TokenSource::Own), actors, at);
+    assert_eq!(run.names(&route, treasury), treasury0 + year);
+    assert_ne!(run.data(issuer.id, token), issuer0, "its own holding was debited");
+    assert_eq!(run.record(&reg.slot).expect("registered").owner, owner_tag(&reg.slot, &issuer.id));
+    run.assert_lockstep(&reg.slot);
+
+    // Another token in its own token actor is refused by the registry itself.
+    let junk_name: NameId = [0xC2; 32];
+    let reg = run.commit(other_issuer, junk_name, [12; 32], t, t + MIN_COMMIT_AGE_MS);
+    let mut actors: Vec<Actor> = run
+        .registering_with_token(&reg, other_issuer.id, &route, None)
+        .into_iter()
+        .filter(|actor| *actor != Actor::new(route.holding(&other_issuer.id), token))
+        .collect();
+    actors.push(Actor::new(other_issuer.id, token));
+    run.refuse(
+        "paying from an own holding of another token is refused",
+        "the paying holding holds another token",
+        other_issuer,
+        Message::Instruction(register(&reg, at, TokenSource::Own)),
+        actors,
+        at,
+    );
+
+    // ── A public payer pays for another owner: alice owns, bob pays from his ATA, both sign.
+    let gift: NameId = [0xC3; 32];
+    let reg = run.commit(alice, gift, [13; 32], t, t + MIN_COMMIT_AGE_MS);
+    let mut actors: Vec<Actor> = run
+        .registering_with_token(&reg, alice.id, &route, None)
+        .into_iter()
+        .filter(|actor| actor.account_id != route.holding(&alice.id) && *actor != Actor::new(alice.id, route.ata_program))
+        .collect();
+    actors.extend(payment(&route, bob.id, &[]));
+    let (alice0, bob0) = (run.names(&route, alice.id), run.names(&route, bob.id));
+    let bytes = borsh::to_vec(&Message::Instruction(register(&reg, at, TokenSource::Ata { payer: bob.id }))).expect("bytes");
+    let root = run.reg(alice.id);
+    let unsigned = run.try_send(alice, registry, bytes.clone(), actors.clone(), at).expect_err("bob must sign");
+    assert!(unsigned.contains("ATA owner must authorize spending"), "{unsigned}");
+    run.try_send_signed(&mut [&mut *alice, &mut *bob], root, bytes, actors, at).expect("bob pays for alice's name");
+    assert_eq!((run.names(&route, alice.id), run.names(&route, bob.id)), (alice0, bob0 - year));
+    assert_eq!(run.record(&reg.slot).expect("registered").owner, owner_tag(&reg.slot, &alice.id));
+    run.assert_lockstep(&reg.slot);
+    println!("ok   bob paid {year} Names for alice's name (both signed; without bob's signature: refused)");
+
+    // ── A private account: holds Names privately, commits privately, registers privately
+    // paying from its private holding. All of it in privacy-preserving transactions.
+    let mut paula = PrivateAccount::new(40);
+    let funded = 3 * year;
+    run.fund_private(&mut paula, issuer, route.definition, funded, &route, t);
+    println!("ok   paula (private) initialized a private Names holding and received {funded} Names into it");
+    let secret_name: NameId = [0xC4; 32];
+    let reg = run.private_registration(paula.id(), secret_name, [14; 32], at);
+    run.commit_private(&mut paula, &reg, &route, t);
+    println!("ok   paula committed privately");
+    let public = run.private_registering(&reg, paula.id(), &route, None);
+    let treasury0 = run.names(&route, treasury);
+    let call = PrivateCall::to(run.reg(paula.id()), &Message::Instruction(register(&reg, at, TokenSource::Own)))
+        .authorized(&paula)
+        .public(public.clone());
+    let (tx, cycles) = run.prove(call, &route, at).expect("paula registers privately, paying from her private holding");
+    paula.settle(&run.state, token, holding_state(route.definition, funded - year));
+    assert_eq!(run.names(&route, treasury), treasury0 + year);
+    let record = run.record(&reg.slot).expect("registered");
+    assert_eq!(record.owner, owner_tag(&reg.slot, &paula.id()), "owned by the private account's owner tag");
+    run.assert_lockstep(&reg.slot);
+    let seen = borsh::to_vec(&tx).expect("the transaction's bytes");
+    assert!(!contains(&seen, paula.id().value()), "the private payer's id is nowhere in the transaction");
+    assert!(!contains(&seen, route.holding(&paula.id()).value()), "nor its ATA holding's address");
+    assert!(contains(&seen, route.holding(&treasury).value()), "the treasury's holding is public");
+    println!(
+        "ok   paula registered privately in Names: {year} to the treasury, her holding now {}, record owned by her owner tag; \
+         her id is nowhere in the {}-byte transaction; its public part metered {cycles} cycles",
+        funded - year,
+        seen.len()
+    );
+
+    // Leaving out the treasury's holding fails: the payment's `Create` must reach it, so the
+    // credit always lands in the same transaction.
+    let again: NameId = [0xC5; 32];
+    let reg2 = run.private_registration(paula.id(), again, [15; 32], at);
+    run.commit_private(&mut paula, &reg2, &route, t);
+    let without_treasury: Vec<Actor> = run
+        .private_registering(&reg2, paula.id(), &route, None)
+        .into_iter()
+        .filter(|actor| *actor != Actor::new(route.holding(&treasury), token))
+        .collect();
+    let call = PrivateCall::to(run.reg(paula.id()), &Message::Instruction(register(&reg2, at, TokenSource::Own)))
+        .authorized(&paula)
+        .public(without_treasury);
+    let error = run.prove(call, &route, at).expect_err("the treasury's holding must be declared");
+    println!("ok   a private registration without the treasury's holding declared: refused ({})", short(&error));
+
+    // A private holding of another token is refused by the registry.
+    let mut oscar = PrivateAccount::new(50);
+    run.fund_private(&mut oscar, other_issuer, other_definition, year, &route, t);
+    let junk: NameId = [0xC6; 32];
+    let reg = run.private_registration(oscar.id(), junk, [16; 32], at);
+    run.commit_private(&mut oscar, &reg, &route, t);
+    let call = PrivateCall::to(run.reg(oscar.id()), &Message::Instruction(register(&reg, at, TokenSource::Own)))
+        .authorized(&oscar)
+        .public(run.private_registering(&reg, oscar.id(), &route, None));
+    let error = run.prove(call, &route, at).expect_err("another token");
+    assert!(error.contains("the paying holding holds another token"), "{error}");
+    println!("ok   a private holding of another token: refused (the paying holding holds another token)");
+
+    // ── A public payer for a private owner: bob pays from his ATA, priya (private) owns.
+    let mut priya = PrivateAccount::new(60);
+    let gift: NameId = [0xC7; 32];
+    let reg = run.private_registration(priya.id(), gift, [17; 32], at);
+    run.commit_private(&mut priya, &reg, &route, t);
+    let bob0 = run.names(&route, bob.id);
+    let call = PrivateCall::to(run.reg(priya.id()), &Message::Instruction(register(&reg, at, TokenSource::Ata { payer: bob.id })))
+        .authorized(&priya)
+        .signer(bob)
+        .public(run.private_registering(&reg, priya.id(), &route, Some(bob.id)));
+    let (tx, _) = run.prove(call, &route, at).expect("bob pays for priya's name");
+    bob.nonce += 1;
+    priya.settle(&run.state, registry, Vec::new());
+    assert_eq!(run.names(&route, bob.id), bob0 - year);
+    assert_eq!(run.record(&reg.slot).expect("registered").owner, owner_tag(&reg.slot, &priya.id()));
+    run.assert_lockstep(&reg.slot);
+    assert!(!contains(&borsh::to_vec(&tx).expect("bytes"), priya.id().value()), "the private owner's id is nowhere in it");
+    println!("ok   bob (public) paid {year} Names for priya's (private) name; her id is nowhere in the transaction");
+}
+
+fn short(error: &str) -> String {
+    error.chars().take(160).collect()
 }
