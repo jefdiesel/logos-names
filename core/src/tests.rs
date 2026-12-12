@@ -4714,3 +4714,168 @@ fn the_admin_switches_modes_and_changes_deposits() {
     assert_eq!(chain.settings().expect("configured").deposits, [5, 50]);
     chain.register_with_deposit(&JEF, ALICE, 5, NOW);
 }
+
+// ── Byte-for-byte guard for the native (LEZ) payment paths ───────────────
+//
+// Pinned on the untouched v8 code (12c44637, the live registry's source) before token pay was
+// added: the full borsh encoding of every `Response` the native payment paths produce, so the
+// refactors behind `RegisterWithToken` / `RenewWithToken` cannot move a byte while token pay is
+// off.
+
+fn golden_input(signer: AccountId) -> ReceiveInput {
+    ReceiveInput {
+        receiver: Actor::new(signer, PROGRAM),
+        from: None,
+        grants: BTreeSet::from([Actor::new(signer, PROGRAM), Actor::native_balance(signer)]),
+        pre_state: Default::default(),
+        message: Vec::new(),
+    }
+}
+
+fn golden_hash(response: &Response) -> String {
+    sha256(&borsh::to_vec(response).expect("a response serializes"))
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn golden_settings(mode: u8) -> Vec<u8> {
+    to_bytes(&Settings {
+        version: VERSION,
+        admin: CAROL,
+        treasury: BOB,
+        prices: PRICES,
+        mode,
+        deposits: DEPOSITS,
+        claims_root: [0; 32],
+        claims_until: 0,
+        claims_program: OLD_PROGRAM,
+        premium_start: DEFAULT_PREMIUM_START,
+        nft_program: NFT_PROGRAM,
+    })
+}
+
+fn golden_record(expires: u64, listed: bool) -> Vec<u8> {
+    to_bytes(&NameRecord {
+        version: VERSION,
+        owner: owner_tag(&slot(&JEF), &ALICE),
+        expires,
+        sealed: b"sealed".to_vec(),
+        claimed: false,
+        price_tier: DEFAULT_TIER,
+        generation: [0x47; 32],
+        subname_sale: Some(SubnameSale { price: 777, payout: DAVE }),
+        nft_token_id: [0x44; 32],
+        nft_shielded: false,
+        listing: listed.then_some(Listing {
+            price: 10_000_000,
+            pay_to: DAVE,
+            expires_at: None,
+            nonce: 3,
+            in_market: true,
+        }),
+        listing_nonce: 3,
+        site_listed: Some(1),
+    })
+}
+
+fn native_path_goldens() -> Vec<(&'static str, String)> {
+    let s = slot(&JEF);
+    let mut out = Vec::new();
+    let mut ins = |what: &'static str, signer: AccountId, instruction: Instruction| {
+        out.push((what, golden_hash(&instruct(&golden_input(signer), instruction))));
+    };
+    ins("register-fee", ALICE, Instruction::Register {
+        id: JEF, sealed: b"p".to_vec(), term: TERM_1Y, fee: 1_000_000, treasury: Some(BOB),
+        now: NOW, secret: SECRET, deposit: false, length: length_of(&JEF), price_tier: DEFAULT_TIER,
+    });
+    ins("register-free", ALICE, register(JEF, b"p".to_vec()));
+    ins("register-deposit", ALICE, deposit_registration(JEF, DEPOSITS[0], NOW));
+    ins("renew-fee", ALICE, Instruction::Renew { id: s, term: TERM_5Y, fee: 4_000_000, treasury: Some(BOB), now: NOW });
+    ins("renew-free", ALICE, Instruction::Renew { id: s, term: TERM_30D, fee: 0, treasury: None, now: NOW });
+    ins("buy-split", CAROL, Instruction::Buy { id: s, price: 3_000_017, pay_to: DAVE, treasury: BOB, expected_nonce: 3, now: NOW });
+    ins("buy-treasury", CAROL, Instruction::Buy { id: s, price: 3_000_017, pay_to: BOB, treasury: BOB, expected_nonce: 3, now: NOW });
+    ins("buy-subname-paid", CAROL, Instruction::BuySubname {
+        parent_id: s, sub_id: BLOG_SUB, sealed: b"sub".to_vec(), price: 777, payout: Some(DAVE), now: NOW, secret: SECRET,
+    });
+    ins("buy-subname-free", CAROL, Instruction::BuySubname {
+        parent_id: s, sub_id: BLOG_SUB, sealed: Vec::new(), price: 0, payout: None, now: NOW, secret: SECRET,
+    });
+    ins("configure", CAROL, Instruction::Configure {
+        admin: CAROL, treasury: BOB, prices: PRICES, mode: MODE_FEE, deposits: [0, 0], claims_root: [0; 32],
+        claims_until: 0, claims_program: OLD_PROGRAM, premium_start: 5, nft_program: NFT_PROGRAM,
+    });
+    ins("set-price", CAROL, Instruction::SetPrice { price_tier: 1, term: 2, price: 9 });
+    ins("set-premium", CAROL, Instruction::SetPremium { premium_start: 9 });
+
+    let mut eff = |what: &'static str, effect: Effect, pre: Vec<u8>| {
+        out.push((what, golden_hash(&apply(&PROGRAM, effect, &pre))));
+    };
+    let register_effect = |fee: u128, deposit: bool| Effect::Register {
+        id: s, owner: owner_tag(&s, &CAROL), now: NOW, expires: NOW + YEAR, sealed: b"p".to_vec(),
+        price_tier: DEFAULT_TIER, generation: [0x48; 32], token_id: [0x45; 32], fee,
+        treasury: (!deposit).then_some(BOB), term: TERM_1Y, deposit, shortlist_tier: TIER_NORMAL,
+    };
+    eff("effect-register-fresh", register_effect(1_000_000, false), Vec::new());
+    // Lapsed one day past grace: inside the re-release premium window, listed and in the directory.
+    eff("effect-register-lapsed", register_effect(1_000_000, false), golden_record(NOW - GRACE_MS - DAY_MS, true));
+    eff("effect-register-deposit", register_effect(DEPOSITS[0], true), Vec::new());
+    eff("effect-renew-active", Effect::Renew {
+        id: s, payer: owner_tag(&s, &ALICE), treasury: Some(BOB), term: TERM_1Y, fee: 1_000_000, now: NOW,
+    }, golden_record(NOW + DAY_MS, true));
+    eff("effect-renew-grace", Effect::Renew {
+        id: s, payer: owner_tag(&s, &ALICE), treasury: Some(BOB), term: TERM_PERMANENT, fee: 20_000_000, now: NOW,
+    }, golden_record(NOW - DAY_MS, true));
+    eff("effect-require-price", Effect::RequirePrice {
+        id: s, payer: owner_tag(&s, &ALICE), treasury: Some(BOB), term: TERM_1Y, fee: 2_001_000_000,
+        deposit: false, shortlist_tier: TIER_NORMAL, price_tier: DEFAULT_TIER, premium_elapsed: Some(DAY_MS),
+    }, golden_settings(MODE_FEE));
+    eff("effect-require-treasury", Effect::RequireTreasury { treasury: BOB }, golden_settings(MODE_FEE));
+    eff("effect-write-settings", Effect::WriteSettings {
+        signer: CAROL, by_program: false, admin: CAROL, treasury: DAVE, prices: PRICES, mode: MODE_DEPOSIT,
+        deposits: [1, 2], claims_root: [3; 32], claims_until: 4, claims_program: OLD_PROGRAM, premium_start: 5,
+        nft_program: NFT_PROGRAM,
+    }, golden_settings(MODE_FEE));
+    eff("effect-buy", Effect::Buy {
+        id: s, buyer: owner_tag(&s, &CAROL), price: 10_000_000, pay_to: DAVE, expected_nonce: 3, now: NOW,
+    }, golden_record(NOW + YEAR, true));
+    eff("effect-authorize-buy-subname", Effect::AuthorizeBuySubname {
+        parent_id: s, sub_id: BLOG_SUB, owner: owner_tag(&BLOG_SUB, &CAROL), sealed: b"sub".to_vec(), price: 777,
+        payout: Some(DAVE), now: NOW,
+    }, golden_record(NOW + YEAR, false));
+    out
+}
+
+#[test]
+fn native_payment_paths_are_byte_for_byte_the_live_registry() {
+    let got = native_path_goldens();
+    let expected: &[(&str, &str)] = &[
+        ("register-fee", "16bbc6af7d0ae33d7014696489f7decbc2bfe6ce289f9695daf01634a2cd0faa"),
+        ("register-free", "a5abaa9933fc6c6860d89c92da880d0faa1c314f681fc4f365e7033f069a568b"),
+        ("register-deposit", "a5c18fb1f920affc6fdf868c575076d3cc1286ed0eae056c17df7129ba90ff1a"),
+        ("renew-fee", "25634dd88669d3431d497b047ccaba0fe3b5e415770202147c85ee3bab5476e8"),
+        ("renew-free", "e2fb877c67b35c44cd5ac4f71bd7b48bb349624c92c4418dddc8d1d7fe36015c"),
+        ("buy-split", "8782c630cd27f15f53620a0b41c91a090d33ffbf4fe976c671738a8ca675b4d6"),
+        ("buy-treasury", "b1d9054accd0d81f65b532894915fc3805a7157c1a58e43182e29ad84bbb2ac4"),
+        ("buy-subname-paid", "cd53bcc0b555bd049cd390c85edfa4be93b4e6bd073608c4c5c86c678352fb11"),
+        ("buy-subname-free", "dd09ae225d3c7c936e3ed5bc992b69c07719c2084892b9a57013e3eca76c0ced"),
+        ("configure", "c5bab68ce9e1d7e8865d03fde8c81177eca0545d2d7ffbf4b4f400555fd872a6"),
+        ("set-price", "8766be2380e244e56bae2f8dcf496ef3470c72f2ccc57d5954a93b3bf0c8c736"),
+        ("set-premium", "90884c89b1d780e32717d6d43bd5bf796bbee2eab57dc2e935d26427e2226c36"),
+        ("effect-register-fresh", "c41f0805375ff7555758d9fbd09484ad009ae5ff3aad1cfa216cc2de1d7da8d2"),
+        ("effect-register-lapsed", "cc872ea37ab08e7c8d621592446d997b9b303cc3277374ee846d7feee7464e12"),
+        ("effect-register-deposit", "80768c3abe09bc9baf1ad30c1f2d6354cad972351eb4dca2caaa7086e04920c6"),
+        ("effect-renew-active", "2a38c17d8ad0cb2b4a4af8a2b56abdca86e7e268678a262af148be165b74b855"),
+        ("effect-renew-grace", "9231ffe1d388bc341ddf3e9f9686cc121e695e3b3183446426642fcc61703204"),
+        ("effect-require-price", "0a88111852095cae045340ea1f0b279944b2a756a213d9b50107d7489771e159"),
+        ("effect-require-treasury", "0a88111852095cae045340ea1f0b279944b2a756a213d9b50107d7489771e159"),
+        ("effect-write-settings", "cc980648444c3411c1db963d9fc9bd7611a96feaf4507c201753f8d09e6b157c"),
+        ("effect-buy", "ab09718aba5e40994f5430334b3c35803c76606704738f6c291e7cc6a84735ee"),
+        ("effect-authorize-buy-subname", "2ac578f2e38f509495a089f1f62deffae65fe94af8086704c6e4dd2f38c27a93"),
+    ];
+    assert_eq!(got.len(), expected.len());
+    for ((what, hash), (want_what, want_hash)) in got.iter().zip(expected) {
+        assert_eq!(what, want_what);
+        assert_eq!(hash, want_hash, "{what} changed");
+    }
+}
