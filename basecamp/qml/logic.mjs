@@ -2308,6 +2308,17 @@ export function assetRows(blocks, known, keep, main, wrappedNative, added) {
                     lookalikeWarning: "", block: null, lez: false, bridged: false, canonical: true, definition: def, older: t.older === true, ata: "",
                     wrappedNative: !!wn && wn.definition === def, asset: null, added: true, addedState: t.state === "setting_up" ? "setting_up" : "ready", fee: "" })
     })
+    // One token, one row (Jef 2026-12-12, "why two"): a token account made by Add a token that
+    // still holds 0 isn't listed while the same token is held elsewhere in this wallet (its
+    // receive address, usually); swaps and pools still use it and top it up from there.
+    var heldDefs = {}
+    rows.forEach(function(r) {
+        if (r.canonical && r.definition && /[1-9]/.test(String(r.amount)))
+            heldDefs[r.definition] = true
+    })
+    rows = rows.filter(function(r) {
+        return !(r.added && r.canonical && heldDefs[r.definition] && !/[1-9]/.test(String(r.amount)) && r.addedState !== "setting_up")
+    })
     if (rows.length === 0 && mainRow !== null)
         rows.push(mainRow)
     var rank = function(r) { return r.lez ? (r.priv ? 1 : 0) : 2 }

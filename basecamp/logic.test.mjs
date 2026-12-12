@@ -4776,6 +4776,17 @@ check("poolAgreedText: add and remove carry the plan; bad or missing values ask 
   L.poolAgreedText({ agreed: { lp: "5", min_a: "1" } }, "remove")],
   [",max_a=100,max_b=400,min_lp=190", ",lp=50,min_a=9,min_b=30", "", null, null, null, null]); }
 
+// 0.23.5 (Jef, "why two"): an added token account at 0 isn't listed while the token is held at the receive address.
+{ const L = await import("./qml/logic.mjs");
+  const A = "27KREuzK1cUiEhKH1Y4sH9295dBRJJ3jE8UrcxJ6dE7F", B = "HeQzqXzpAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAARrQ7", D = "F21hegrubm5UKSFQ8MienJXEqMrHL4J46GZUy9MBXEnk";
+  const known = [{ symbol: "NAMES", name: "Names", definition: D, decimals: 0 }];
+  const blocks = [{ account: "Public/" + A, assets: [], canonical: [{ definition: D, base: "69420000000", ata: "9rkoj4", symbol: "NAMES" }] }, { account: "Public/" + B, assets: [], canonical: [] }];
+  const added = [{ account: "Public/" + B, definition: D, state: "ready", symbol: "NAMES" }];
+  const rows = L.assetRows(blocks, known, [], A, null, added).filter(r => r.definition === D);
+  const empty = L.assetRows([blocks[1]], known, [], A, null, added).filter(r => r.definition === D);
+  check("assetRows: one NAMES row while the receive address holds it; the empty added account shows when nothing else does",
+    [rows.length, rows[0] && rows[0].amount, empty.length], [1, "69,420,000,000", 1]); }
+
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
 process.exit(failures ? 1 : 0);
 
