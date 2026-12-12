@@ -247,6 +247,9 @@ struct Settings      { version: u8, admin: AccountId, treasury: AccountId,
                        prices: [[u128; 4]; 3], mode: u8, deposits: [u128; 2],
                        claims_root: [u8; 32], claims_until: u64, claims_program: AccountId,
                        premium_start: u128, nft_program: AccountId }
+                     // mode: 0 = fee (LEZ), 1 = deposit, 2 = token pay (section 8.11)
+struct NamesPay      { version: u8, enabled: bool, route: TokenRoute,
+                       prices: [[u128; 4]; 3], premium_start: u128 }   // section 8.11
 struct MarketEntry   { id: [u8; 32], price: u128, pay_to: AccountId, expires_at: Option<u64>,
                        name_expires: u64, price_tier: u8, nonce: u64, nft_token_id: [u8; 32],
                        display_name: Option<String> }
@@ -521,6 +524,13 @@ So the bytes of a transaction's message are the tag `00`, then the `Instruction`
 | 24 | `ShieldDeed` | `id` (`slot_id`), `deed_account: AccountId`, `now: u64` | record, settings, `(token_pda, nft_program)`, private `deed_account` witness |
 | 25 | `UnshieldDeed` | `id` (`slot_id`) | record, settings, `(token_pda, nft_program)`, private `deed_account` witness |
 | 26 | `RefreshShieldedDeed` | `id` (`slot_id`) | record, settings, `(token_pda, nft_program)`, private `deed_account` witness |
+| 27 | `SetTokenPay` | `route: TokenRoute, enabled: bool` | settings, NamesPay; signer must be the admin (section 8.11) |
+| 28 | `SetTokenPrices` | `prices: [[u128; 4]; 3]` | settings, NamesPay; signer must be the admin |
+| 29 | `SetTokenPremium` | `premium_start: u128` | settings, NamesPay; signer must be the admin |
+| 30 | `RegisterWithToken` | `id` (base id), `sealed: Vec<u8>, term: u8, fee: u128, now: u64, secret: [u8; 32], length: LengthProof, price_tier: u8, route: TokenRoute` | as `Register` without balances, plus NamesPay, and if `fee > 0` the payment actors (section 8.11) to `route.treasury` |
+| 31 | `RenewWithToken` | `id` (`slot_id`), `term: u8, fee: u128, now: u64, route: TokenRoute` | as `Renew` without balances, plus NamesPay, and if `fee > 0` the payment actors to `route.treasury` |
+| 32 | `BuyWithToken` | `id` (`slot_id`), `price: u128, pay_to: AccountId, expected_nonce: u64, now: u64, route: TokenRoute` | as `Buy` without balances, plus NamesPay and the payment actors to `pay_to` and `route.treasury` (one holding when they are the same) |
+| 33 | `BuySubnameWithToken` | `parent_id`, `sub_id`, `sealed: Vec<u8>`, `price: u128`, `payout: Option<AccountId>`, `now: u64`, `secret: [u8; 32]`, `route: TokenRoute` | parent record, subname record, subname page, commitment, and if `price > 0` settings, NamesPay and the payment actors to `payout` |
 
 Rules:
 
@@ -936,6 +946,56 @@ paginated `SiteBucket(bucket, page)` PDAs (`bucket = slot_id[0] & 0x0f`,
 - **Mandatory client spoof check:** Readers MUST normalize `entry.name`, run
   Argon2id + `tiered_id`, and drop any entry whose derived `slot_id != entry.id`.
 
+### 8.11 Paying in the Names token (v8, token pay)
+
+The registry can take its fees in a fungible token (the Names token) through Logos's
+ATA program instead of native LEZ. It is an admin switch, off by default; while it is
+off every native path is byte for byte what it was.
+
+- **The switch** is `settings.mode == MODE_TOKEN` (`2`). `SetTokenPay { route, enabled }`
+  (admin) sets it (`enabled`) or puts back `MODE_FEE`, and is refused in deposit mode.
+  `Configure` keeps `MODE_TOKEN` when it asks for `MODE_FEE`, and refuses `MODE_DEPOSIT`
+  while token pay is on.
+- **NamesPay** is a registry PDA, `names_pay_address(program)` with seed
+  `sha256("logos-names/v8/names-pay")`:
+
+  ```rust
+  struct TokenRoute { ata_program: AccountId, token_program: AccountId,
+                      definition: AccountId, treasury: AccountId }
+  struct NamesPay   { version: u8, enabled: bool, route: TokenRoute,
+                      prices: [[u128; 4]; 3], premium_start: u128 }
+  ```
+
+  The first `SetTokenPay` creates it with `prices = DEFAULT_PRICES` and
+  `premium_start = DEFAULT_PREMIUM_START` (the LEZ numbers, read as whole Names). Later
+  `SetTokenPay` calls keep the prices; `SetTokenPrices` and `SetTokenPremium` (admin)
+  change them. `enabled` mirrors the switch.
+- **While on**, `Register` and `Renew` are refused ("this registry takes Names tokens: use
+  RegisterWithToken or RenewWithToken"), and `Buy` too ("use BuyWithToken"). While off, the
+  `*WithToken` instructions are refused ("token payment is off").
+- **Prices.** `RegisterWithToken` and `RenewWithToken` keep every `Register`/`Renew` rule
+  (commitment, locked names, tiers, terms, grace) and owe
+  `names_pay.prices[price_tier][term]`, plus `rerelease_premium(names_pay.premium_start, elapsed)`
+  when re-registering a lapsed name; the treasury (`settings.treasury` or `route.treasury`)
+  owes nothing. `fee >= owed` when `owed > 0`, else `fee == 0`. `BuyWithToken` pays
+  `price - fee` to `pay_to` and the 2.5% `fee` to `route.treasury` (one payment of `price`
+  when `pay_to == route.treasury`). `BuySubnameWithToken` pays the parent's `sale.price`
+  to its `payout`.
+- **The route** is named in the instruction (the root call cannot read accounts) and
+  NamesPay refuses any route other than the stored one, so the token, its programs and
+  the treasury are fixed by the admin.
+- **A payment** of `amount` to `recipient` is two calls from the signer's registry actor
+  to the signer's ATA actor `(signer, route.ata_program)`, in this order:
+  `ata::Create { token_program_id, owner: recipient, definition }` (a no-op when the
+  recipient's holding exists), then
+  `ata::Transfer { token_program_id, definition, to: holding(recipient), amount }` with
+  the grant the signer lent over its ATA actor. `holding(owner)` is the ATA program's
+  PDA with seed `sha256(token_program ‖ owner ‖ definition)`, computed by the registry.
+- **Payment actors** to declare for a payment from `signer` to recipients `R…`:
+  `(signer, ata_program)` (the signer's authority covers it), `(holding(signer),
+  token_program)`, `(holding(r), token_program)` for each recipient, and
+  `(definition, token_program)` when a recipient's holding does not exist yet.
+
 ## 9. Events
 
 The registry emits LEZ program events. The selector is the first 8 bytes of
@@ -1072,6 +1132,22 @@ transaction's message is `00` followed by the encoding:
 | `ShieldDeed { id, deed_account: 32 × 0x0a, now: 1700000000000 }` | `18` ‖ id ‖ `0a` × 32 ‖ `0068e5cf8b010000` |
 | `UnshieldDeed { id }` | `19` ‖ id |
 | `RefreshShieldedDeed { id }` | `1a` ‖ id |
+
+`route` below is `TokenRoute { ata_program: 32 × 0xa7, token_program: 32 × 0x70, definition: 32 × 0x4e, treasury: 32 × 0x02 }`, encoded `a7` × 32 ‖ `70` × 32 ‖ `4e` × 32 ‖ `02` × 32.
+With `program` = 32 × 0x07, `names_pay_address(program)` is `AgLpfdUeDqo1xq6EV9tJVKFpHoXPsWWroSYKaf19HRFd`.
+
+| Token pay | Encoding |
+|---|---|
+| `SetTokenPay { route, enabled: true }` | `1b` ‖ route ‖ `01` |
+| `SetTokenPrices { prices: [[1,2,3,4],[5,6,7,8],[9,10,11,12]] }` | `1c` ‖ twelve 16-byte LE numbers (`01..0c`) |
+| `SetTokenPremium { premium_start: 4000000000 }` | `1d00286bee000000000000000000000000` |
+| `RegisterWithToken { id, sealed: [ee, ff], term: 1, fee: 100000, now: 1700000000000, secret: 32 × 0x5a, length: Membership { index: 7, tier: 3, path: [] }, price_tier: 2, route }` | `1e` ‖ id ‖ `02000000eeff` ‖ `01` ‖ `a0860100000000000000000000000000` ‖ `0068e5cf8b010000` ‖ `5a` × 32 ‖ `00` ‖ `07000000` ‖ `03` ‖ `00000000` ‖ `02` ‖ route |
+| `RenewWithToken { id, term: 2, fee: 0, now: 1700000000000, route }` | `1f` ‖ id ‖ `02` ‖ `00` × 16 ‖ `0068e5cf8b010000` ‖ route |
+| `BuyWithToken { id, price: 10000000, pay_to: 32 × 0x02, expected_nonce: 1, now: 1700000000000, route }` | `20` ‖ id ‖ `80969800000000000000000000000000` ‖ `02` × 32 ‖ `0100000000000000` ‖ `0068e5cf8b010000` ‖ route |
+| `BuySubnameWithToken { parent_id: id, sub_id: 32 × 0x33, sealed: [ee], price: 100000, payout: Some(32 × 0x02), now: 1700000000000, secret: 32 × 0x5a, route }` | `21` ‖ id ‖ `33` × 32 ‖ `01000000ee` ‖ `a0860100000000000000000000000000` ‖ `01` ‖ `02` × 32 ‖ `0068e5cf8b010000` ‖ `5a` × 32 ‖ route |
+| `NamesPay { version: 8, enabled: true, route, prices: [[1..4],[5..8],[9..12]], premium_start: 4000000000 }` (state) | `08` ‖ `01` ‖ route ‖ twelve 16-byte LE numbers ‖ `00286bee000000000000000000000000` |
+| `ata::Create { token_program_id: 32 × 0x70, owner: 32 × 0x01, definition: 32 × 0x4e }` | `00` ‖ `70` × 32 ‖ `01` × 32 ‖ `4e` × 32 |
+| `ata::Transfer { token_program_id: 32 × 0x70, definition: 32 × 0x4e, to: 32 × 0x03, amount: 100000 }` | `01` ‖ `70` × 32 ‖ `4e` × 32 ‖ `03` × 32 ‖ `a0860100000000000000000000000000` |
 
 Cross-program messages (v8):
 

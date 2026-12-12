@@ -62,6 +62,7 @@ const DEPOSITS: [u128; 2] = [100_000_000, 2_000_000_000];
 const SECRET: [u8; 32] = [5; 32];
 const RECORD_VECTOR: &str = "7bwwvMLtxqqNYiXsd5bYaq8e31E1odYf6jAK5z7tmUdd";
 const PAGE_VECTOR: &str = "8M4vmdxCXL4eS8QXiHSdbeUUPt5Vbx1UVjLcv2cPk9Y5";
+const NAMES_PAY_VECTOR: &str = "AgLpfdUeDqo1xq6EV9tJVKFpHoXPsWWroSYKaf19HRFd";
 
 fn slot(base: &NameId) -> NameId {
     tiered_id(base, DEFAULT_TIER)
@@ -5700,4 +5701,113 @@ fn token_instructions_reach_exactly_the_documented_accounts() {
     ]);
     want.extend(payment(ALICE, &[DAVE]));
     assert_eq!(reached(&chain), want, "BuySubnameWithToken");
+}
+
+#[test]
+fn token_pay_encodings_match_the_specification() {
+    let id: NameId = core::array::from_fn(|index| index as u8);
+    let hex = |bytes: Vec<u8>| -> String { bytes.iter().map(|byte| format!("{byte:02x}")).collect() };
+    let inst_hex = |instruction: &Instruction| hex(borsh::to_vec(instruction).expect("serializes"));
+    let id_hex = hex(id.to_vec());
+    let r = TokenRoute {
+        ata_program: AccountId::new([0xa7; 32]),
+        token_program: AccountId::new([0x70; 32]),
+        definition: AccountId::new([0x4e; 32]),
+        treasury: AccountId::new([0x02; 32]),
+    };
+    let r_hex = format!("{}{}{}{}", "a7".repeat(32), "70".repeat(32), "4e".repeat(32), "02".repeat(32));
+    let now = "0068e5cf8b010000";
+    let secret = "5a".repeat(32);
+
+    assert_eq!(names_pay_address(&PROGRAM).to_string(), NAMES_PAY_VECTOR);
+    assert_eq!(
+        inst_hex(&Instruction::SetTokenPay { route: r, enabled: true }),
+        format!("1b{r_hex}01")
+    );
+    let twelve: String = (1u128..=12).map(|n| hex(n.to_le_bytes().to_vec())).collect();
+    assert_eq!(
+        inst_hex(&Instruction::SetTokenPrices { prices: [[1, 2, 3, 4], [5, 6, 7, 8], [9, 10, 11, 12]] }),
+        format!("1c{twelve}")
+    );
+    assert_eq!(
+        inst_hex(&Instruction::SetTokenPremium { premium_start: 4_000_000_000 }),
+        "1d00286bee000000000000000000000000"
+    );
+    assert_eq!(
+        inst_hex(&Instruction::RegisterWithToken {
+            id,
+            sealed: vec![0xEE, 0xFF],
+            term: 1,
+            fee: 100_000,
+            now: NOW,
+            secret: [0x5A; 32],
+            length: LengthProof::Membership(shortlist::Membership { index: 7, tier: TIER_THREE, path: Vec::new() }),
+            price_tier: PRICE_TIER_8_PLUS,
+            route: r,
+        }),
+        format!("1e{id_hex}02000000eeff01a0860100000000000000000000000000{now}{secret}00070000000300000000 02{r_hex}")
+            .replace(' ', "")
+    );
+    assert_eq!(
+        inst_hex(&Instruction::RenewWithToken { id, term: 2, fee: 0, now: NOW, route: r }),
+        format!("1f{id_hex}02{}{now}{r_hex}", "00".repeat(16))
+    );
+    assert_eq!(
+        inst_hex(&Instruction::BuyWithToken {
+            id,
+            price: 10_000_000,
+            pay_to: AccountId::new([0x02; 32]),
+            expected_nonce: 1,
+            now: NOW,
+            route: r,
+        }),
+        format!("20{id_hex}80969800000000000000000000000000{}0100000000000000{now}{r_hex}", "02".repeat(32))
+    );
+    assert_eq!(
+        inst_hex(&Instruction::BuySubnameWithToken {
+            parent_id: id,
+            sub_id: [0x33; 32],
+            sealed: vec![0xEE],
+            price: 100_000,
+            payout: Some(AccountId::new([0x02; 32])),
+            now: NOW,
+            secret: [0x5A; 32],
+            route: r,
+        }),
+        format!(
+            "21{id_hex}{}01000000eea086010000000000000000000000000001{}{now}{secret}{r_hex}",
+            "33".repeat(32),
+            "02".repeat(32)
+        )
+    );
+    // The NamesPay account and the two ATA messages the registry sends.
+    assert_eq!(
+        hex(to_bytes(&NamesPay {
+            version: VERSION,
+            enabled: true,
+            route: r,
+            prices: [[1, 2, 3, 4], [5, 6, 7, 8], [9, 10, 11, 12]],
+            premium_start: 4_000_000_000,
+        })),
+        format!("0801{r_hex}{twelve}00286bee000000000000000000000000")
+    );
+    assert_eq!(
+        hex(borsh::to_vec(&AtaMessage::Create {
+            token_program_id: r.token_program,
+            owner: AccountId::new([0x01; 32]),
+            definition: r.definition,
+        })
+        .expect("serializes")),
+        format!("00{}{}{}", "70".repeat(32), "01".repeat(32), "4e".repeat(32))
+    );
+    assert_eq!(
+        hex(borsh::to_vec(&AtaMessage::Transfer {
+            token_program_id: r.token_program,
+            definition: r.definition,
+            to: AccountId::new([0x03; 32]),
+            amount: 100_000,
+        })
+        .expect("serializes")),
+        format!("01{}{}{}a0860100000000000000000000000000", "70".repeat(32), "4e".repeat(32), "03".repeat(32))
+    );
 }
