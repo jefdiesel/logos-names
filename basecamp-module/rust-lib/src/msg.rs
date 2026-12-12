@@ -2544,7 +2544,7 @@ mod tests {
         let (topic, wire) = test_stand_in::with(|d| d.sent.last().unwrap().clone());
         assert_eq!(topic, alice2.topic());
         assert!(
-            msg_crypto::open(&alice1, &wire).is_err(),
+            msg_crypto::open(&alice1, &wire).is_none(),
             "old key must not open retried message"
         );
         let opened = msg_crypto::open(&alice2, &wire).expect("new key opens retried message");
