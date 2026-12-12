@@ -147,7 +147,9 @@ NR() { LEE_WALLET_HOME_DIR=$OWNER "$NAMES" "$@"; }
 NFT() { LEE_WALLET_HOME_DIR=$1 "$NFT_CLI" --rpc "$RPC" --program "$NFTP" "${@:2}"; }
 
 # A new wallet, without printing a recovery phrase (these are throwaway keys anyway). The
-# config is written first: the wallet's built-in default sequencer is the public testnet.
+# config is written first: the wallet's built-in default sequencer is the public testnet. The
+# wallet polls a sent transaction seq_tx_poll_max_blocks - 1 times, seq_poll_timeout apart:
+# 30 gives about 6 minutes, several of this chain's 40 s blocks (5 gave 48 s, under two).
 new_wallet() {
   mkdir -p "$1"
   cat > "$1/wallet_config.json" <<EOF
@@ -157,7 +159,7 @@ new_wallet() {
   "seq_block_poll_max_amount": 100,
   "seq_poll_max_retries": 5,
   "seq_poll_timeout": "12s",
-  "seq_tx_poll_max_blocks": 5,
+  "seq_tx_poll_max_blocks": 30,
   "sequencer": { "sequencer_addr": "$RPC/" }
 }
 EOF
