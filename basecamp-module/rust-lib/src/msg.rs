@@ -1712,10 +1712,107 @@ impl Messenger {
 
     /// Re-queues a failed outgoing message by its id.
     pub fn retry(&self, dir: &Path, message_id: &str) -> Result<Value, String> {
-        let _ = self.ensure_identity(dir)?;
+        self.retry_with(dir, message_id, |_| {
+            Err("couldn't read the recipient's post-quantum messaging key; try again".to_owned())
+        })
+    }
+
+    /// Re-queues a failed outgoing message by its id, re-sealing it to the contact's accepted
+    /// messaging key when the stored ciphertext is missing or was sealed to an earlier key.
+    pub fn retry_with(
+        &self,
+        dir: &Path,
+        message_id: &str,
+        mut resolve: impl FnMut(&str) -> Result<NameLookup, String>,
+    ) -> Result<Value, String> {
+        let identity = self.ensure_identity(dir)?;
+        // 0.21.18: using Messages (a Retry) is what starts the transport.
         self.want_transport();
         self.pump(dir);
         let id = message_id.trim();
+
+        let reseal_job = {
+            let st = self.lock_state();
+            let msg = st
+                .store
+                .messages
+                .iter()
+                .find(|m| m.id == id && m.direction == "out")
+                .ok_or_else(|| "Message not found.".to_owned())?;
+            if msg.state != "failed" {
+                return Ok(
+                    json!({ "conversation_id": msg.conversation_id, "message": message_json(msg) }),
+                );
+            }
+            if let Some(name) = msg.conversation_id.strip_prefix("d:") {
+                if let Some(pin) = st.store.pins.get(name) {
+                    if pin.changed {
+                        return Err(format!(
+                            "{name}'s messaging address changed. Accept the new address before sending."
+                        ));
+                    }
+                    let expected_topic =
+                        msg_crypto::parse_hex32(&pin.address).map(|b| msg_crypto::inbox_topic(&b));
+                    let version_mismatch =
+                        pin.pq_hash.is_some() != (msg.version == msg_crypto::MSG_VERSION_V2);
+                    if msg.payload_b64.is_none()
+                        || msg.to_topic != expected_topic
+                        || version_mismatch
+                    {
+                        Some((
+                            name.to_owned(),
+                            pin.clone(),
+                            msg.from.clone(),
+                            msg.text.clone(),
+                            msg.ts,
+                        ))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+
+        let resealed = if let Some((name, pin, from, text, ts)) = reseal_job {
+            let pq_ek = if let Some(expected_hash) = pin.pq_hash.as_deref() {
+                match resolve(&name)? {
+                    NameLookup::Address {
+                        address,
+                        pq_ek: Some(ek),
+                    } if address == pin.address
+                        && msg_crypto::ek_sha256_hex(&ek) == expected_hash =>
+                    {
+                        Some(ek)
+                    }
+                    NameLookup::Address { .. } => {
+                        return Err(format!(
+                            "{name}'s messaging address changed. Accept the new address before sending."
+                        ));
+                    }
+                    NameLookup::NotRegistered => return Err(format!("{name} isn't registered")),
+                    NameLookup::NoMsgEntry => {
+                        return Err(format!("{name} hasn't turned on messages"))
+                    }
+                }
+            } else {
+                None
+            };
+            Some(seal_outgoing(
+                &identity,
+                &pin.address,
+                pq_ek.as_ref(),
+                &from,
+                &text,
+                ts,
+            )?)
+        } else {
+            None
+        };
+
         let convo_id = {
             let mut st = self.lock_state();
             // Refuse retry if the conversation's pinned name has an unaccepted address change.
@@ -1733,22 +1830,39 @@ impl Messenger {
                     ));
                 }
             }
-            let msg = st
-                .store
-                .messages
-                .iter_mut()
-                .find(|m| m.id == id && m.direction == "out")
-                .ok_or_else(|| "Message not found.".to_owned())?;
-            if msg.state != "failed" {
-                return Ok(json!({ "conversation_id": target_cid, "message": message_json(msg) }));
+            let new_version = {
+                let msg = st
+                    .store
+                    .messages
+                    .iter_mut()
+                    .find(|m| m.id == id && m.direction == "out")
+                    .ok_or_else(|| "Message not found.".to_owned())?;
+                if msg.state != "failed" {
+                    return Ok(
+                        json!({ "conversation_id": target_cid, "message": message_json(msg) }),
+                    );
+                }
+                let mut new_version = None;
+                if let Some((to_topic, payload_b64, version)) = resealed {
+                    msg.to_topic = Some(to_topic);
+                    msg.payload_b64 = Some(payload_b64);
+                    msg.version = version;
+                    new_version = Some(version);
+                }
+                if msg.payload_b64.is_none() || msg.to_topic.is_none() {
+                    return Err("This message can't be retried; send it again.".to_owned());
+                }
+                msg.state = "waiting".to_owned();
+                msg.error = None;
+                msg.request_id = None;
+                msg.sent_dispatched_at = None;
+                new_version
+            };
+            if let Some(version) = new_version {
+                if let Some(convo) = st.store.conversations.get_mut(&target_cid) {
+                    convo.last_out_version = Some(version);
+                }
             }
-            if msg.payload_b64.is_none() || msg.to_topic.is_none() {
-                return Err("This message can't be retried; send it again.".to_owned());
-            }
-            msg.state = "waiting".to_owned();
-            msg.error = None;
-            msg.request_id = None;
-            msg.sent_dispatched_at = None;
             st.save_store();
             target_cid
         };
@@ -1766,18 +1880,19 @@ impl Messenger {
     }
 
     /// Accepts a pinned LNS name's changed messaging address (or post-quantum key), updating the
-    /// pin and allowing sending to resume.
+    /// pin, re-sealing any unsent/failed messages to the new key, and allowing sending to resume.
     pub fn accept_address(
         &self,
         dir: &Path,
         name: &str,
         mut resolve: impl FnMut(&str) -> Result<NameLookup, String>,
     ) -> Result<Value, String> {
-        let _ = self.ensure_identity(dir)?;
+        let identity = self.ensure_identity(dir)?;
         let name = registry::parse_name(name)?;
         let resolved = match resolve(&name) {
             Ok(NameLookup::Address { address, pq_ek }) => {
-                Some((address, pq_ek.as_ref().map(msg_crypto::ek_sha256_hex)))
+                let pq_hash = pq_ek.as_ref().map(msg_crypto::ek_sha256_hex);
+                Some((address, pq_ek, pq_hash))
             }
             Ok(NameLookup::NotRegistered) => return Err(format!("{name} isn't registered")),
             Ok(NameLookup::NoMsgEntry) => return Err(format!("{name} hasn't turned on messages")),
@@ -1787,20 +1902,21 @@ impl Messenger {
                 match st.store.pins.get(&name).filter(|p| p.changed) {
                     Some(pin) => Some((
                         pin.changed_to.clone().unwrap_or_else(|| pin.address.clone()),
+                        None,
                         pin.changed_to_pq_hash.clone(),
                     )),
                     None => return Err(why),
                 }
             }
         };
-        let (new_addr, new_pq_hash) =
+        let (new_addr, new_pq_ek, new_pq_hash) =
             resolved.ok_or_else(|| format!("{name} hasn't turned on messages"))?;
         let mut st = self.lock_state();
         st.store.pins.insert(
             name.clone(),
             PinRecord {
                 address: new_addr.clone(),
-                pq_hash: new_pq_hash,
+                pq_hash: new_pq_hash.clone(),
                 pinned_at: now_ms(),
                 changed_to: None,
                 changed_to_pq_hash: None,
@@ -1808,8 +1924,48 @@ impl Messenger {
             },
         );
         let cid = format!("d:{name}");
+        let mut resealed_version = None;
+        for m in st.store.messages.iter_mut() {
+            if m.conversation_id != cid
+                || m.direction != "out"
+                || !matches!(m.state.as_str(), "waiting" | "failed")
+            {
+                continue;
+            }
+            if new_pq_ek.is_some() || new_pq_hash.is_none() {
+                match seal_outgoing(
+                    &identity,
+                    &new_addr,
+                    new_pq_ek.as_ref(),
+                    &m.from,
+                    &m.text,
+                    m.ts,
+                ) {
+                    Ok((to_topic, payload_b64, version)) => {
+                        m.to_topic = Some(to_topic);
+                        m.payload_b64 = Some(payload_b64);
+                        m.version = version;
+                        resealed_version = Some(version);
+                        continue;
+                    }
+                    Err(_) => {}
+                }
+            }
+            // Could not re-seal yet (e.g. offline PQ accept): drop the stale ciphertext so it
+            // can never be sent to the old key; Retry will re-seal once the key is read.
+            m.to_topic = None;
+            m.payload_b64 = None;
+            if m.state == "waiting" {
+                m.state = "failed".to_owned();
+                m.error =
+                    Some("Recipient's messaging key changed; retry to re-encrypt.".to_owned());
+            }
+        }
         if let Some(convo) = st.store.conversations.get_mut(&cid) {
             convo.peer_address = Some(new_addr.clone());
+            if let Some(version) = resealed_version {
+                convo.last_out_version = Some(version);
+            }
         }
         st.save_store();
         Ok(json!({
@@ -1818,6 +1974,34 @@ impl Messenger {
             "short_address": msg_crypto::short_fp(&new_addr),
         }))
     }
+}
+
+fn seal_outgoing(
+    identity: &Identity,
+    to_addr_hex: &str,
+    pq_ek: Option<&[u8; msg_crypto::MLKEM_EK_LEN]>,
+    from_field: &str,
+    text: &str,
+    ts: u64,
+) -> Result<(String, String, u8), String> {
+    let to_bytes = msg_crypto::parse_hex32(to_addr_hex)
+        .ok_or_else(|| "Invalid recipient messaging address.".to_owned())?;
+    let (wire, wire_version) = if let Some(ek) = pq_ek {
+        (
+            msg_crypto::seal_v2_padded(&to_bytes, ek, from_field, identity.secret(), text, ts)?,
+            msg_crypto::MSG_VERSION_V2,
+        )
+    } else {
+        (
+            msg_crypto::seal_padded(&to_bytes, from_field, identity.secret(), text, ts)?,
+            msg_crypto::MSG_VERSION,
+        )
+    };
+    Ok((
+        msg_crypto::inbox_topic(&to_bytes),
+        BASE64.encode(&wire),
+        wire_version,
+    ))
 }
 
 // ── JSON formatting helpers ─────────────────────────────────────────────
@@ -2497,6 +2681,54 @@ mod tests {
         assert_eq!(raw_sent["message"]["version"], 1);
         let raw_wire = test_stand_in::with(|d| d.sent.last().unwrap().1.clone());
         assert_eq!(raw_wire[0], msg_crypto::MSG_VERSION);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn retry_after_accept_address_reseals_to_new_key() {
+        let dir = temp_dir("retry-reseal");
+        test_stand_in::reset(true);
+
+        let alice1 = msg_crypto::new_identity().unwrap();
+        let alice2 = msg_crypto::new_identity().unwrap();
+        let alice2_ek = *alice2.mlkem_ek().unwrap();
+
+        let m = Messenger::new();
+        for _ in 0..4 {
+            let _ = m.status(&dir, Some("bob"), None, false, false).unwrap();
+        }
+
+        // Send fails to alice1 (v1).
+        test_stand_in::with(|d| d.send_error = Some("offline".to_owned()));
+        let failed = m
+            .send(&dir, "alice", "secret note", Some("bob"), |_| {
+                Ok(NameLookup::v1(alice1.public_hex()))
+            })
+            .unwrap();
+        assert_eq!(failed["message"]["state"], "failed");
+        let msg_id = failed["message"]["id"].as_str().unwrap().to_owned();
+
+        // Alice rotates to alice2 (v2 PQ); accept the new key and retry.
+        test_stand_in::with(|d| d.send_error = None);
+        m.accept_address(&dir, "alice", |_| {
+            Ok(NameLookup::v2(alice2.public_hex(), alice2_ek))
+        })
+        .unwrap();
+        let retried = m.retry(&dir, &msg_id).unwrap();
+        assert_eq!(retried["message"]["state"], "sent");
+        assert_eq!(retried["message"]["version"], 2);
+
+        // Must have been delivered to alice2's inbox and sealed to alice2, not alice1.
+        let (topic, wire) = test_stand_in::with(|d| d.sent.last().unwrap().clone());
+        assert_eq!(topic, alice2.topic());
+        assert!(
+            msg_crypto::open(&alice1, &wire).is_none(),
+            "old key must not open retried message"
+        );
+        let opened = msg_crypto::open(&alice2, &wire).expect("new key opens retried message");
+        assert_eq!(opened.text, "secret note");
+        assert_eq!(opened.version, msg_crypto::MSG_VERSION_V2);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -14,6 +14,8 @@ use aes_gcm::{
 use argon2::{Algorithm, Argon2, Params, Version};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// How names are shown: bare, `jef` (SPEC 2).
@@ -81,7 +83,9 @@ pub const SALE_FEE_DIVISOR: u128 = 40;
 pub const SALE_FEE_BPS: u16 = 250;
 pub const MIN_SALE_PRICE: u128 = SALE_FEE_DIVISOR;
 pub const MARKET_BUCKETS: u8 = 16;
+pub const MAX_MARKET_BUCKET_ENTRIES: usize = 64;
 pub const SITE_BUCKETS: u8 = 16;
+pub const MAX_SITE_BUCKET_ENTRIES: usize = 32;
 /// The registry charges a fee per term, paid to its treasury; names lapse
 /// (unless registered or renewed with [`TERM_PERMANENT`]).
 pub const MODE_FEE: u8 = 0;
@@ -257,18 +261,37 @@ pub struct Derived {
     pub key: [u8; 32],
 }
 
+const MAX_DERIVE_CACHE: usize = 2_048;
+
+fn derive_cache() -> &'static Mutex<HashMap<String, Derived>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Derived>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 /// Derives a name's identifier and key (SPEC.md section 3):
 /// `master = Argon2id(name, "logos-names/v5", 64 MiB, 3 passes, 1 lane)`, then
 /// `id = SHA-256("logos-names/v5/id" ‖ master)` and
 /// `key = SHA-256("logos-names/v5/key" ‖ master)`. Slow and memory-hard on
 /// purpose, to slow down guessing (short and common names stay cheap to
-/// guess); callers that ask repeatedly should keep the result.
+/// guess); cached per name for the lifetime of this module run.
 pub fn derive(name: &str) -> Derived {
+    if let Ok(cache) = derive_cache().lock() {
+        if let Some(found) = cache.get(name) {
+            return found.clone();
+        }
+    }
     let master = master(name);
-    Derived {
+    let derived = Derived {
         id: sha256(&[ID_DOMAIN, &master]),
         key: sha256(&[KEY_DOMAIN, &master]),
+    };
+    if let Ok(mut cache) = derive_cache().lock() {
+        if cache.len() >= MAX_DERIVE_CACHE && !cache.contains_key(name) {
+            cache.clear();
+        }
+        cache.insert(name.to_owned(), derived.clone());
     }
+    derived
 }
 
 fn master(name: &str) -> [u8; 32] {
@@ -731,7 +754,12 @@ impl MarketBucket {
         let mut reader = Reader { bytes };
         let version = reader.u8()?;
         let count = reader.u32()?;
-        let mut entries = Vec::with_capacity(count.min(128));
+        if count > MAX_MARKET_BUCKET_ENTRIES {
+            return Err(format!(
+                "market bucket has {count} entries, over the {MAX_MARKET_BUCKET_ENTRIES} limit"
+            ));
+        }
+        let mut entries = Vec::with_capacity(count);
         for _ in 0..count {
             let id = reader.account()?;
             let price = reader.u128()?;
@@ -779,7 +807,12 @@ impl SiteBucket {
         let mut reader = Reader { bytes };
         let version = reader.u8()?;
         let count = reader.u32()?;
-        let mut entries = Vec::with_capacity(count.min(64));
+        if count > MAX_SITE_BUCKET_ENTRIES {
+            return Err(format!(
+                "site bucket has {count} entries, over the {MAX_SITE_BUCKET_ENTRIES} limit"
+            ));
+        }
+        let mut entries = Vec::with_capacity(count);
         for _ in 0..count {
             let id = reader.account()?;
             let name = reader.string()?;
@@ -2346,6 +2379,9 @@ impl Registry {
                 }
                 let Ok(bucket) = SiteBucket::decode(&bytes) else { continue };
                 for entry in bucket.entries {
+                    if self.deadline.passed() {
+                        break;
+                    }
                     if !is_valid_label(&entry.name) {
                         continue;
                     }
@@ -2387,6 +2423,9 @@ impl Registry {
             }
             let Ok(bucket) = MarketBucket::decode(&bytes) else { continue };
             for entry in bucket.entries {
+                if self.deadline.passed() {
+                    break;
+                }
                 if entry.name_expires != NEVER && now >= entry.name_expires {
                     continue;
                 }

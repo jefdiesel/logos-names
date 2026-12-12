@@ -145,6 +145,9 @@ pub const REGISTER_NETWORK_FEE_ESTIMATE: u128 = 1_500_000;
 /// Approximate network fee for setting a text record on a public name.
 pub const SET_TEXT_NETWORK_FEE_ESTIMATE: u128 = 600_000;
 
+/// Approximate network fee reserved in the proof for setting a text record on a private name.
+pub const PRIVATE_SET_TEXT_NETWORK_FEE_ESTIMATE: u128 = 5_400_000;
+
 /// LNS text record key read by LNS Browser for `lez-chunk` CIDs.
 pub const CID_TEXT_KEY: &str = "cid";
 
@@ -593,6 +596,7 @@ pub fn store_file_request(
 ) -> Result<Value, String> {
     let app = provider::app_name(app)?;
     let info = inspect_file(raw_path, raw_mime)?;
+    let sha256 = sha256_file(Path::new(&info.path), info.size)?;
     let (private, id) = provider::account_ref(paying_account)?;
     if private {
         return Err("storing files on LEZ pays from your main public account".to_owned());
@@ -612,6 +616,7 @@ pub fn store_file_request(
         "created": now,
         "expires": now.saturating_add(provider::PENDING_FOR_MS),
         "path": info.path,
+        "sha256": sha256,
         "filename": info.filename,
         "size": info.size,
         "pieces": pieces,
@@ -756,9 +761,33 @@ pub fn point_name_request(
     }))
 }
 
+/// Updates a `point_name` `ACTION_SET_TEXT` view's fee fields when the holding account is private.
+pub fn apply_private_set_text_fee(request: &mut Value) {
+    let fee = PRIVATE_SET_TEXT_NETWORK_FEE_ESTIMATE;
+    request["network_fee_estimate"] = json!(fee.to_string());
+    request["fee_estimate"] = json!(fee.to_string());
+    request["fee_note"] = json!(format!("about {} LEZ", grouped_u128(fee)));
+    if let Some(step0) = request["steps"]
+        .as_array_mut()
+        .and_then(|steps| steps.first_mut())
+    {
+        step0["fee_estimate"] = json!(fee.to_string());
+        step0["fee_note"] = json!(format!(
+            "about {} LEZ network fee (private transaction)",
+            grouped_u128(fee)
+        ));
+    }
+}
+
 /// CLI arguments for `names chunk put --json`.
-pub fn chunk_put_args(account: &str, mime: &str, state_path: &Path, file_path: &str) -> Vec<String> {
-    vec![
+pub fn chunk_put_args(
+    account: &str,
+    mime: &str,
+    state_path: &Path,
+    file_path: &str,
+    max_fee: Option<u128>,
+) -> Vec<String> {
+    let mut args = vec![
         "chunk".to_owned(),
         "put".to_owned(),
         "--from".to_owned(),
@@ -768,9 +797,14 @@ pub fn chunk_put_args(account: &str, mime: &str, state_path: &Path, file_path: &
         "--state".to_owned(),
         state_path.display().to_string(),
         "--json".to_owned(),
-        "--".to_owned(),
-        file_path.to_owned(),
-    ]
+    ];
+    if let Some(cap) = max_fee {
+        args.push("--max-fee".to_owned());
+        args.push(cap.to_string());
+    }
+    args.push("--".to_owned());
+    args.push(file_path.to_owned());
+    args
 }
 
 /// CLI arguments for step 1 of `point_name` when the name is free (`register --owner <id> --term=1y --wait`).
@@ -1114,6 +1148,8 @@ pub struct FolderFile {
     pub pieces: u64,
     /// Guessed MIME type.
     pub mime: String,
+    /// SHA-256 hex digest of the file's content when inspected.
+    pub sha256: String,
 }
 
 /// Metadata checked from disk for `store_folder`.
@@ -1246,6 +1282,7 @@ fn walk_folder(
                 size,
                 pieces,
                 mime,
+                sha256: String::new(),
             });
         }
     }
@@ -1325,11 +1362,19 @@ pub fn inspect_folder(raw_path: &str) -> Result<FolderCheck, String> {
         .sum();
     let has_index = files.iter().any(|f| f.rel_path == DEFAULT_INDEX);
 
+    for f in &mut files {
+        f.sha256 = sha256_file_checked(Path::new(&f.abs_path), f.size)
+            .map_err(|why| format!("couldn't read '{}': {why}", f.rel_path))?;
+    }
+    let mut ordered: Vec<&FolderFile> = files.iter().collect();
+    ordered.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
     let mut hasher = Sha256::new();
-    for f in &files {
+    for f in ordered {
         hasher.update(f.rel_path.as_bytes());
         hasher.update(b"\0");
         hasher.update(f.size.to_le_bytes());
+        hasher.update(b"\0");
+        hasher.update(f.sha256.as_bytes());
         hasher.update(b"\n");
     }
     let plan_digest = registry::hex(&hasher.finalize());
@@ -1356,8 +1401,18 @@ pub fn store_folder_request(
     paying_account: &str,
     now: u64,
 ) -> Result<Value, String> {
-    let app = provider::app_name(app)?;
     let info = inspect_folder(raw_path)?;
+    store_folder_request_from(app, &info, paying_account, now)
+}
+
+/// Builds a `store_folder` request from an already-inspected [`FolderCheck`].
+pub fn store_folder_request_from(
+    app: &str,
+    info: &FolderCheck,
+    paying_account: &str,
+    now: u64,
+) -> Result<Value, String> {
+    let app = provider::app_name(app)?;
     let (private, id) = provider::account_ref(paying_account)?;
     if private {
         return Err("storing folders on LEZ pays from your main public account".to_owned());
@@ -1832,6 +1887,40 @@ fn append_log_line(log_path: &Path, line: &str) {
     }
 }
 
+/// Computes the SHA-256 hex digest of a regular file (capped at `MAX_FILE_BYTES`), checking
+/// its exact byte length against `expected_size`.
+pub fn sha256_file(path: &Path, expected_size: u64) -> Result<String, String> {
+    let meta = std::fs::metadata(path).map_err(|_| "that file wasn't found".to_owned())?;
+    if !meta.is_file() {
+        return Err("choose a regular file, not a folder".to_owned());
+    }
+    let mut file =
+        std::fs::File::open(path).map_err(|_| "that file couldn't be opened".to_owned())?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 16_384];
+    let mut total = 0u64;
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|_| "couldn't read the file".to_owned())?;
+        if n == 0 {
+            break;
+        }
+        total = total.saturating_add(n as u64);
+        if total > MAX_FILE_BYTES {
+            return Err(format!(
+                "that file is larger than the {} limit",
+                mib(MAX_FILE_BYTES)
+            ));
+        }
+        hasher.update(&buf[..n]);
+    }
+    if total != expected_size {
+        return Err("that file changed on disk".to_owned());
+    }
+    Ok(registry::hex(&hasher.finalize()))
+}
+
 fn sha256_file_checked(path: &Path, expected_size: u64) -> Result<String, String> {
     let meta = std::fs::symlink_metadata(path)
         .map_err(|_| "the file is no longer on disk".to_owned())?;
@@ -1864,6 +1953,7 @@ fn sha256_file_checked(path: &Path, expected_size: u64) -> Result<String, String
 
 /// Runs one `names chunk put --json` step for `file_path` (same code path as `store_file`),
 /// streaming its JSON lines into `log_path` as it runs.
+#[allow(clippy::too_many_arguments)]
 pub fn run_chunk_put_step(
     setup: &cli::Setup,
     bare_account: &str,
@@ -1871,10 +1961,11 @@ pub fn run_chunk_put_step(
     mime: &str,
     state_path: &Path,
     expected_pieces: u64,
+    max_fee: Option<u128>,
     log_path: &Path,
 ) -> Result<PutOutcome, String> {
     let file_str = file_path.to_string_lossy().into_owned();
-    let args = chunk_put_args(bare_account, mime, state_path, &file_str);
+    let args = chunk_put_args(bare_account, mime, state_path, &file_str, max_fee);
     let mut cmd = setup.command(args);
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
     let mut tries = 0;
@@ -1991,7 +2082,13 @@ where
             .to_string(),
         );
         let file_path = Path::new(&file.abs_path);
-        let file_sha = match sha256_file_checked(file_path, file.size) {
+        let file_sha = match sha256_file_checked(file_path, file.size).and_then(|sha| {
+            if !file.sha256.is_empty() && sha != file.sha256 {
+                Err("the file changed on disk since you approved storing it".to_owned())
+            } else {
+                Ok(sha)
+            }
+        }) {
             Ok(sha) => sha,
             Err(why) => {
                 let msg = format!("couldn't store {}: {why}", file.rel_path);
@@ -2891,5 +2988,67 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(root);
         let _ = std::fs::remove_dir_all(work);
+    }
+
+    #[test]
+    fn content_hashes_detect_same_size_changes_and_put_args_pass_max_fee() {
+        let file = temp_file("hash-swap", "data.bin", b"aaaaaaaa");
+        let r1 = store_file_request(
+            "chunktech",
+            file.to_str().unwrap(),
+            "",
+            VALID_ACCOUNT,
+            1_000,
+            None,
+        )
+        .unwrap();
+        std::fs::write(&file, b"bbbbbbbb").unwrap();
+        let r2 = store_file_request(
+            "chunktech",
+            file.to_str().unwrap(),
+            "",
+            VALID_ACCOUNT,
+            1_000,
+            None,
+        )
+        .unwrap();
+        assert_eq!(r1["size"], r2["size"]);
+        assert_ne!(
+            r1["sha256"], r2["sha256"],
+            "same-size content change must change sha256"
+        );
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
+
+        let dir = temp_folder("digest-swap");
+        std::fs::write(dir.join("a.txt"), b"1111").unwrap();
+        let f1 = inspect_folder(dir.to_str().unwrap()).unwrap();
+        std::fs::write(dir.join("a.txt"), b"2222").unwrap();
+        let f2 = inspect_folder(dir.to_str().unwrap()).unwrap();
+        assert_eq!(f1.total_size, f2.total_size);
+        assert_ne!(
+            f1.plan_digest, f2.plan_digest,
+            "same-size folder edit must change plan_digest"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+
+        let args = chunk_put_args(
+            "ACC",
+            "text/plain",
+            Path::new("/tmp/s.json"),
+            "/tmp/f.txt",
+            Some(9_000_000),
+        );
+        assert!(
+            args.windows(2).any(|w| w == ["--max-fee", "9000000"]),
+            "{args:?}"
+        );
+        let no_cap = chunk_put_args(
+            "ACC",
+            "text/plain",
+            Path::new("/tmp/s.json"),
+            "/tmp/f.txt",
+            None,
+        );
+        assert!(!no_cap.iter().any(|a| a == "--max-fee"), "{no_cap:?}");
     }
 }

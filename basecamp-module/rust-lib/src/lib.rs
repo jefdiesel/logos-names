@@ -10537,6 +10537,9 @@ impl NamesModule for Names {
     fn propose_store_file(&mut self, path: String, mime: String) -> String {
         reply((|| {
             let app = asking_app()?;
+            if self.store().granted(&app).is_empty() {
+                return Err(NOT_CONNECTED.to_owned());
+            }
             let now = provider::now_ms();
             if self.net != Net::Lez04 {
                 return Err("storing files on LEZ needs the official LEZ testnet (LEZ 0.4); switch to LEZ 0.4 in Names Wallet first".to_owned());
@@ -10553,8 +10556,13 @@ impl NamesModule for Names {
             // The CLI's plan (compressed or not, what is stored, the fee about and at most);
             // without one the sheet shows the uncompressed pieces and a rough guess.
             let info = provider_chunk::inspect_file(&path, &mime)?;
+            let before_sha =
+                provider_chunk::sha256_file(std::path::Path::new(&info.path), info.size)?;
             let plan = provider_chunk::run_chunk_plan(&setup, &default_pub, &info);
             let mut request = provider_chunk::store_file_request(&app, &path, &mime, &paying, now, plan.as_ref())?;
+            if request["sha256"].as_str() != Some(before_sha.as_str()) {
+                return Err("that file changed on disk while checking it; try again".to_owned());
+            }
             let zones = self.zones_now();
             request["zone"] = json!(zones.current_id());
             request["zone_name"] = json!(zones.zone().name);
@@ -10571,6 +10579,9 @@ impl NamesModule for Names {
     fn propose_store_folder(&mut self, path: String) -> String {
         reply((|| {
             let app = asking_app()?;
+            if self.store().granted(&app).is_empty() {
+                return Err(NOT_CONNECTED.to_owned());
+            }
             let now = provider::now_ms();
             if self.net != Net::Lez04 {
                 return Err("storing folders on LEZ needs the official LEZ testnet (LEZ 0.4); switch to LEZ 0.4 in Names Wallet first".to_owned());
@@ -10583,11 +10594,17 @@ impl NamesModule for Names {
             setup.wallet_ready()?;
             let default_pub = cli::paying_public(&setup)?;
             let paying = format!("Public/{default_pub}");
-            let mut request = provider_chunk::store_folder_request(&app, &path, &paying, now)?;
+            let info = provider_chunk::inspect_folder(&path)?;
+            let mut request = provider_chunk::store_folder_request_from(&app, &info, &paying, now)?;
             // The CLI's plan for every file and list at once (what compresses, the fee about
             // and at most); without one the sheet keeps the rough guess.
-            let info = provider_chunk::inspect_folder(&path)?;
             if let Some(plan) = provider_chunk::ask_folder_plan(&setup, &info) {
+                let after = provider_chunk::inspect_folder(&path)?;
+                if after.plan_digest != info.plan_digest {
+                    return Err(
+                        "that folder changed on disk while checking it; try again".to_owned()
+                    );
+                }
                 provider_chunk::apply_folder_plan(&mut request, &plan);
             }
             let zones = self.zones_now();
@@ -10606,6 +10623,9 @@ impl NamesModule for Names {
     fn propose_point_name(&mut self, name: String, address: String) -> String {
         reply((|| {
             let app = asking_app()?;
+            if self.store().granted(&app).is_empty() {
+                return Err(NOT_CONNECTED.to_owned());
+            }
             let now = provider::now_ms();
             self.names_here()?;
             let name = registry::parse_name(&name)?;
@@ -10649,34 +10669,18 @@ impl NamesModule for Names {
             let setup = self.names_setup()?;
             setup.wallet_ready()?;
             let default_pub = cli::default_public(&setup)?;
-            let main_pub_id = registry::parse_account(&default_pub)?;
             let paying = format!("Public/{default_pub}");
             let registry = self.registry()?;
             let derived = self.derived(&name);
             let resolved = registry.resolve(&name, &derived)?;
             let chain_now = registry.now().unwrap_or_else(|_| registry::local_now());
 
-            let (action, reg_price, reg_mode, clear_old_chunk) = if let Some(rec) = resolved.as_ref().filter(|r| !r.gone(chain_now)) {
-                let mut wallet_ids = vec![main_pub_id];
-                if let Ok(held) = self.held() {
-                    for id in held.public {
-                        if !wallet_ids.contains(&id) {
-                            wallet_ids.push(id);
-                        }
-                    }
-                    for (id, _) in held.private {
-                        if !wallet_ids.contains(&id) {
-                            wallet_ids.push(id);
-                        }
-                    }
-                }
-                let held_here = wallet_ids.iter().any(|acct| rec.is_held_by_name(&name, &derived, acct));
-                if !held_here {
-                    return Err(format!("{name}{} is already held by someone else; choose another name", registry::NAME_SUFFIX));
-                }
-                if rec.in_grace(chain_now) {
-                    return Err(format!("{name}{} has lapsed and is in its grace period; renew it in Names Wallet first", registry::NAME_SUFFIX));
-                }
+            // Never reveal before a request exists whether this wallet holds `name` (private
+            // names included): queue the request either way, and check ownership on the sheet
+            // and at approval.
+            let (action, reg_price, reg_mode, clear_old_chunk) = if let Some(rec) =
+                resolved.as_ref().filter(|r| !r.gone(chain_now))
+            {
                 let has_old_chunk = rec
                     .profile
                     .texts
@@ -10867,19 +10871,18 @@ impl NamesModule for Names {
                         }
                     }
                 }
-                // A request to add an account to a grant offers that one account only (ticked first).
+                // A request to add an account to a grant offers that one account only (checked
+                // against the wallet below so unheld hints never leak at propose time).
                 if request["adding"] == true {
                     let hint = request["account_hint"].clone();
                     offered.retain(|choice| choice["account"] == hint);
-                    if offered.is_empty() {
-                        if let Some(account) = hint.as_str() {
-                            offered.push(json!({ "account": account, "account_kind": kind_of(account), "pays": false, "label": "the account the app asked for", "granted": false }));
-                        }
-                    }
                 }
                 // An access request's hint is shown only when the wallet offers that account; it
                 // only says which box is ticked first (the person still chooses).
-                if request["account_hint"].is_string() && !offered.iter().any(|choice| choice["account"] == request["account_hint"]) {
+                if request["adding"] != true
+                    && request["account_hint"].is_string()
+                    && !offered.iter().any(|choice| choice["account"] == request["account_hint"])
+                {
                     if let Some(fields) = request.as_object_mut() {
                         fields.remove("account_hint");
                     }
@@ -10905,6 +10908,7 @@ impl NamesModule for Names {
                     if let Some(fields) = request.as_object_mut() {
                         fields.remove("path");
                         fields.remove("plan_digest");
+                        fields.remove("sha256");
                     }
                 }
                 request
@@ -10918,6 +10922,54 @@ impl NamesModule for Names {
             let checking = self.still_checking(view);
             view["checking"] = json!(checking.is_some());
             view["checking_what"] = json!(checking);
+            if view["adding"] == true {
+                if let Some(hint) = view["account_hint"].as_str().map(str::to_owned) {
+                    if self.wallet_holds(&hint).unwrap_or(false) {
+                        if view["choices"].as_array().is_none_or(Vec::is_empty) {
+                            view["choices"] = json!([{ "account": hint, "account_kind": kind_of(&hint), "pays": false, "label": "the account the app asked for", "granted": false }]);
+                        }
+                    } else {
+                        view["choices"] = json!([]);
+                        view["account_not_held"] = json!(format!(
+                            "This wallet doesn't hold {hint}, so it can't be added."
+                        ));
+                    }
+                }
+            }
+            if view["kind"] == provider_chunk::POINT_NAME
+                && view["action"] == provider_chunk::ACTION_SET_TEXT
+            {
+                let name = view["name"].as_str().unwrap_or_default().to_owned();
+                match self.resolve_point_name_holder(&name) {
+                    Ok((private, holder)) => {
+                        let written = provider::account_written(private, &holder);
+                        let acct_kind = if private { "private" } else { "public" };
+                        let is_main_pub = !private
+                            && self
+                                .names_setup()
+                                .ok()
+                                .and_then(|s| cli::default_public(&s).ok())
+                                .is_some_and(|pub_id| pub_id == registry::account_text(&holder));
+                        let label = if private {
+                            "Names wallet, private account"
+                        } else if is_main_pub {
+                            "Names wallet, main public account"
+                        } else {
+                            "Names wallet, public account"
+                        };
+                        view["account"] = json!(written);
+                        view["choices"] = json!([{ "account": written, "account_kind": acct_kind, "pays": true, "label": label, "granted": true }]);
+                        if private {
+                            provider_chunk::apply_private_set_text_fee(view);
+                        }
+                    }
+                    Err(why) => {
+                        view["account"] = Value::Null;
+                        view["choices"] = json!([]);
+                        view["point_error"] = json!(why);
+                    }
+                }
+            }
             if view["kind"] == provider::CALL {
                 if let Some(fee) = self.public_call_fee_estimate(view) {
                     view["fee"] = fee;
@@ -12132,7 +12184,12 @@ impl NamesModule for Names {
         }
         reply((|| {
             let dir = self.msg_dir()?;
-            self.msg.retry(&dir, &message_id)
+            let reg = self.registry();
+            self.msg.retry_with(&dir, &message_id, |n| {
+                let reg = reg.as_ref().map_err(Clone::clone)?;
+                let derived = derived_kept(n);
+                resolve_msg_entry(reg, n, &derived)
+            })
         })())
     }
 
@@ -12616,13 +12673,9 @@ impl Names {
                 net["version"].as_str().unwrap_or("this network")
             ));
         }
-        // Adding to a grant: only an account the wallet holds (the sheet could offer nothing else).
+        // Adding to a grant: queue the request whatever the hint so a connected app can't
+        // test whether an unshared account belongs to this wallet; the sheet and approval check it.
         let adding = !granted.is_empty();
-        if let Some(hint) = hint.as_deref().filter(|_| adding) {
-            if !self.wallet_holds(hint)? {
-                return Err(format!("the Names wallet doesn't hold {hint}, so it can't be added to this app's access"));
-            }
-        }
         // What this app had until it dropped its own access: ticked again on the sheet (0.21.1).
         let shared_before = if adding { Vec::new() } else { self.shared_before(&app, now) };
         let store = self.store();
@@ -13641,6 +13694,7 @@ impl Names {
                     }
                     if let Some(fields) = request.as_object_mut() {
                         fields.remove("path");
+                        fields.remove("sha256");
                     }
                     changed = true;
                     continue;
@@ -13989,7 +14043,16 @@ impl Names {
                 }
                 LinkedCid::Ready(cid, hex) => {
                     let step_start = (|| -> Result<Value, String> {
-                        let setup = self.names_public_setup()?;
+                        let is_private = self
+                            .store()
+                            .get(&req_id)
+                            .and_then(|r| r["account"].as_str())
+                            .is_some_and(|a| a.starts_with("Private/"));
+                        let setup = if is_private {
+                            self.names_setup()?
+                        } else {
+                            self.names_public_setup()?
+                        };
                         let jobs = self.jobs()?;
                         let job_id = jobs.prepare_chunk_concurrent(&name)?;
                         let args = provider_chunk::set_cid_text_args(&name, &cid, clear_old_chunk);
@@ -14348,6 +14411,67 @@ impl Names {
         }
     }
 
+    /// Finds which account of this wallet actually holds `name` (public or private) for a
+    /// `point_name` `ACTION_SET_TEXT` sheet or approval. Returns a plain refusal if the name is
+    /// not registered, held by someone else, or in its grace period.
+    fn resolve_point_name_holder(&mut self, name: &str) -> Result<(bool, AccountId), String> {
+        let registry = self.registry()?;
+        let derived = self.derived(name);
+        let resolved = registry.resolve(name, &derived)?;
+        let chain_now = registry.now().unwrap_or_else(|_| registry::local_now());
+        let Some(rec) = resolved.as_ref().filter(|r| !r.gone(chain_now)) else {
+            return Err(format!("{name}{} is not registered", registry::NAME_SUFFIX));
+        };
+        let setup = self.names_setup()?;
+        let mut public_ids = Vec::new();
+        let mut private_ids = Vec::new();
+        if let Ok(default_pub) =
+            cli::default_public(&setup).and_then(|s| registry::parse_account(&s))
+        {
+            public_ids.push(default_pub);
+        }
+        if let Some(default_priv) = cli::saved_account(&setup.wallet, "private")
+            .and_then(|s| registry::parse_account(&s).ok())
+        {
+            private_ids.push(default_priv);
+        }
+        if let Ok(held) = wallet::accounts(&setup) {
+            for id in held.public {
+                if !public_ids.contains(&id) {
+                    public_ids.push(id);
+                }
+            }
+            for (id, _) in held.private {
+                if !private_ids.contains(&id) {
+                    private_ids.push(id);
+                }
+            }
+        }
+        let found = public_ids
+            .into_iter()
+            .find(|acct| rec.is_held_by_name(name, &derived, acct))
+            .map(|id| (false, id))
+            .or_else(|| {
+                private_ids
+                    .into_iter()
+                    .find(|acct| rec.is_held_by_name(name, &derived, acct))
+                    .map(|id| (true, id))
+            });
+        let Some((private, holder)) = found else {
+            return Err(format!(
+                "{name}{} is already held by someone else; choose another name",
+                registry::NAME_SUFFIX
+            ));
+        };
+        if rec.in_grace(chain_now) {
+            return Err(format!(
+                "{name}{} has lapsed and is in its grace period; renew it in Names Wallet first",
+                registry::NAME_SUFFIX
+            ));
+        }
+        Ok((private, holder))
+    }
+
     /// Approves a ChunkTech `store_file`, `store_folder`, or `point_name` request.
     fn approve_chunk(&mut self, id: &str, request: &Value, account: &str) -> Result<Value, String> {
         let now = provider::now_ms();
@@ -14356,15 +14480,15 @@ impl Names {
         self.asked_here(request)?;
         let (private, chosen) = provider::account_ref(account)?;
         let written = provider::account_written(private, &chosen);
-        if private || request["account"] != written.as_str() {
-            return Err("approve it with the account it names".to_owned());
-        }
         let bare_account = registry::account_text(&chosen);
         self.no_background_job()?;
         let mut outcome = json!({ "decided": now, "started": now, "account": written });
 
         match kind.as_str() {
             provider_chunk::STORE_FILE => {
+                if private || request["account"] != written.as_str() {
+                    return Err("approve it with the account it names".to_owned());
+                }
                 if self.net != Net::Lez04 {
                     return Err("switch to LEZ 0.4 to store files on LEZ".to_owned());
                 }
@@ -14374,7 +14498,14 @@ impl Names {
                 // `pieces` is what will be stored (fewer when compressed); `raw_pieces` the file uncut.
                 let raw_pieces = request["raw_pieces"].as_u64().or_else(|| request["pieces"].as_u64()).unwrap_or(0);
                 let pieces = request["pieces"].as_u64().filter(|n| *n > 0).unwrap_or(info.pieces);
-                if info.size != request["size"].as_u64().unwrap_or(0) || info.pieces != raw_pieces {
+                let expected_sha = request["sha256"].as_str().unwrap_or_default();
+                let actual_sha = provider_chunk::sha256_file(std::path::Path::new(&info.path), info.size)
+                    .map_err(|_| "that file changed on disk since you asked to store it; reject this and try again".to_owned())?;
+                if info.size != request["size"].as_u64().unwrap_or(0)
+                    || info.pieces != raw_pieces
+                    || expected_sha.is_empty()
+                    || actual_sha != expected_sha
+                {
                     return Err("that file changed on disk since you asked to store it; reject this and try again".to_owned());
                 }
                 let setup = self.public_setup()?;
@@ -14388,8 +14519,25 @@ impl Names {
                     .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
                     .map_or(0, |since| since.as_secs());
                 let state_path = jobs.upload_state(&info.path, info.size, modified, &written);
-                let args = provider_chunk::chunk_put_args(&bare_account, &info.mime, &state_path, &info.path);
-                let started = jobs.start_paid(&setup, &job_id, cli::CHUNK_JOB, "store_file", args, None, &written)?;
+                let max_fee = request["fee_at_most"]
+                    .as_str()
+                    .and_then(|s| s.parse::<u128>().ok());
+                let args = provider_chunk::chunk_put_args(
+                    &bare_account,
+                    &info.mime,
+                    &state_path,
+                    &info.path,
+                    max_fee,
+                );
+                let started = jobs.start_paid(
+                    &setup,
+                    &job_id,
+                    cli::CHUNK_JOB,
+                    "store_file",
+                    args,
+                    None,
+                    &written,
+                )?;
                 outcome["state_file"] = json!(state_path.to_string_lossy());
                 self.log_started(
                     &reply(Ok(started.clone())),
@@ -14413,6 +14561,9 @@ impl Names {
                 outcome["progress"] = json!(provider_chunk::format_store_progress(0, 0, pieces, "pieces", 0));
             }
             provider_chunk::STORE_FOLDER => {
+                if private || request["account"] != written.as_str() {
+                    return Err("approve it with the account it names".to_owned());
+                }
                 if self.net != Net::Lez04 {
                     return Err("switch to LEZ 0.4 to store folders on LEZ".to_owned());
                 }
@@ -14421,7 +14572,8 @@ impl Names {
                 let info = provider_chunk::inspect_folder(path)?;
                 let file_count = info.files.len() as u64;
                 let folder_count = info.dirs.len() as u64;
-                if (!expected_digest.is_empty() && info.plan_digest != expected_digest)
+                if expected_digest.is_empty()
+                    || info.plan_digest != expected_digest
                     || file_count != request["file_count"].as_u64().unwrap_or(0)
                     || info.total_size != request["size"].as_u64().unwrap_or(0)
                     || info.total_pieces != request["pieces"].as_u64().unwrap_or(0)
@@ -14435,6 +14587,9 @@ impl Names {
                 let info_for_job = info.clone();
                 let setup_for_job = setup.clone();
                 let bare_for_job = bare_account.clone();
+                let mut remaining_fee = request["fee_at_most"]
+                    .as_str()
+                    .and_then(|s| s.parse::<u128>().ok());
                 let started = jobs.start_thread_job_paid(
                     &job_id,
                     cli::CHUNK_JOB,
@@ -14448,6 +14603,7 @@ impl Names {
                             |file_path, mime, state_path, expected_pieces| {
                                 // A slow block can fail one send; the second run resumes from the
                                 // saved state, so pieces already on chain are not paid twice.
+                                let cap = remaining_fee;
                                 let put = || {
                                     provider_chunk::run_chunk_put_step(
                                         &setup_for_job,
@@ -14456,10 +14612,21 @@ impl Names {
                                         mime,
                                         state_path,
                                         expected_pieces,
+                                        cap,
                                         log_path,
                                     )
                                 };
-                                put().or_else(|_| put())
+                                let result = put().or_else(|_| put());
+                                if let (Ok(out), Some(rem)) = (&result, &mut remaining_fee) {
+                                    if let Some(spent) = out
+                                        .fee_spent
+                                        .as_deref()
+                                        .and_then(|s| s.parse::<u128>().ok())
+                                    {
+                                        *rem = rem.saturating_sub(spent);
+                                    }
+                                }
+                                result
                             },
                         )
                         .map(|_| ())
@@ -14510,7 +14677,23 @@ impl Names {
             }
             provider_chunk::POINT_NAME => {
                 self.names_here()?;
-                let name = request["name"].as_str().ok_or("this request has no name")?.to_owned();
+                let name = request["name"]
+                    .as_str()
+                    .ok_or("this request has no name")?
+                    .to_owned();
+                let action = request["action"]
+                    .as_str()
+                    .unwrap_or(provider_chunk::ACTION_SET_TEXT);
+                if action == provider_chunk::ACTION_REGISTER_AND_SET {
+                    if private || request["account"] != written.as_str() {
+                        return Err("approve it with the account it names".to_owned());
+                    }
+                } else {
+                    let (holder_private, holder_id) = self.resolve_point_name_holder(&name)?;
+                    if private != holder_private || chosen != holder_id {
+                        return Err("approve it with the account it names".to_owned());
+                    }
+                }
                 let mut cid = request["cid"]
                     .as_str()
                     .or_else(|| request["address"].as_str())
@@ -14549,8 +14732,11 @@ impl Names {
                         return Err("this request has no file CID".to_owned());
                     }
                 }
-                let action = request["action"].as_str().unwrap_or(provider_chunk::ACTION_SET_TEXT);
-                let setup = self.names_public_setup()?;
+                let setup = if private {
+                    self.names_setup()?
+                } else {
+                    self.names_public_setup()?
+                };
                 setup.wallet_ready()?;
                 let jobs = self.jobs()?;
                 if action == provider_chunk::ACTION_REGISTER_AND_SET && self.account_uploading(&written) {
@@ -17729,6 +17915,7 @@ mod tests {
         names.net = Net::Lez04;
         names.sequencer = registry::stub_chain_at(1_800_000_000_000);
 
+        connect(&mut names, "chunktech", &format!("Public/{PUBLIC}"));
         as_caller(app("chunktech"));
         let proposed = parsed(&names.propose_point_name("mycat".into(), expected_cid.to_owned()));
         let req_id = proposed["value"]["request"].as_str().unwrap().to_owned();
@@ -17807,6 +17994,7 @@ mod tests {
         std::fs::write(setup.wallet.join("names.json"), format!("{{\"public\":\"{PUBLIC}\",\"private\":\"{PRIVATE}\"}}")).unwrap();
         names.net = Net::Lez04;
         names.sequencer = registry::stub_chain_at(1_800_000_000_000);
+        connect(&mut names, "chunktech", &format!("Public/{PUBLIC}"));
         as_caller(app("chunktech"));
         let proposed = parsed(&names.propose_point_name("mycat".into(), expected_cid.to_owned()));
         let req_id = proposed["value"]["request"].as_str().unwrap().to_owned();
@@ -20668,11 +20856,36 @@ mod tests {
         as_caller(app("lez_bridge"));
         let again = parsed(&names.request_access_with("to claim deposits".into(), json!({ "account_hint": format!("Public/{PUBLIC}") }).to_string()));
         assert_eq!((again["value"]["state"].as_str(), again["value"]["request"].is_null()), (Some("approved"), true), "{again}");
-        // (Adding an account the wallet can't be shown to hold is refused: here its CLI lists nothing.)
+        // Asking to add an account the wallet doesn't hold queues the same pending request (no
+        // ownership oracle to the app); the sheet shows it isn't held and approval refuses it.
         let more = parsed(&names.request_access_with("to receive".into(), json!({ "account_hint": format!("Public/{OTHER}") }).to_string()));
-        assert_eq!(more["success"], false, "{more}");
+        assert_eq!(more["success"], true, "{more}");
+        assert_eq!(more["value"]["state"], "pending", "{more}");
+        let more_id = more["value"]["request"].as_str().unwrap().to_owned();
         as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
-        assert!(names.store().requests.iter().all(|r| !(r["app"] == "lez_bridge" && r["state"] == "pending")));
+        let more_views = parsed(&names.pending_requests())["value"].clone();
+        let more_sheet = more_views
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["id"] == more_id.as_str())
+            .unwrap()
+            .clone();
+        assert_eq!(more_sheet["choices"], json!([]), "{more_sheet}");
+        assert!(
+            more_sheet["account_not_held"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("doesn't hold"),
+            "{more_sheet}"
+        );
+        assert!(
+            approve(&mut names, &more_id, &format!("Public/{OTHER}"))["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("isn't one of the accounts")
+        );
+        parsed(&names.reject_request(more_id));
         // A hint for an account the wallet doesn't hold is not shown.
         as_caller(app("other_ui"));
         parsed(&names.request_access_with("x".into(), json!({ "account_hint": format!("Public/{OTHER}") }).to_string()));
@@ -20710,9 +20923,36 @@ mod tests {
         as_caller(app("lez_bridge"));
         let same = parsed(&names.request_access_with("to claim deposits".into(), hint(&private)));
         assert_eq!((same["value"]["state"].as_str(), same["value"]["request"].is_null()), (Some("approved"), true), "{same}");
-        // One the wallet doesn't hold: refused plainly, nothing asked.
+        // One the wallet doesn't hold: queues the same pending request as a held unshared account
+        // (no ownership oracle to the app); only the wallet's sheet says it isn't held.
         let stray = parsed(&names.request_access_with("to receive".into(), hint(&format!("Public/{unlisted}"))));
-        assert!(stray["error"].as_str().unwrap_or_default().contains("doesn't hold"), "{stray}");
+        assert_eq!(stray["success"], true, "{stray}");
+        assert_eq!(stray["value"]["state"], "pending", "{stray}");
+        let stray_id = stray["value"]["request"].as_str().unwrap().to_owned();
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let stray_sheet = parsed(&names.pending_requests())["value"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["id"] == stray_id.as_str())
+            .cloned()
+            .unwrap();
+        assert_eq!(stray_sheet["choices"], json!([]), "{stray_sheet}");
+        assert!(
+            stray_sheet["account_not_held"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("doesn't hold"),
+            "{stray_sheet}"
+        );
+        assert!(
+            approve(&mut names, &stray_id, &format!("Public/{unlisted}"))["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("isn't one of the accounts")
+        );
+        parsed(&names.reject_request(stray_id));
+        as_caller(app("lez_bridge"));
         // One it holds and the bridge doesn't see: a request to add it, offering that one only.
         let more = parsed(&names.request_access_with("to receive".into(), hint(&other)));
         let add = more["value"]["request"].as_str().unwrap_or_else(|| panic!("{more}")).to_owned();
@@ -27014,6 +27254,15 @@ mod tests {
         let sample = dir.join("cat.png");
         std::fs::write(&sample, vec![9u8; 70_000]).unwrap();
 
+        // Refused before the app has been granted access
+        as_caller(app("chunktech"));
+        let unconnected =
+            parsed(&names.propose_store_file(sample.to_string_lossy().into_owned(), String::new()));
+        assert_eq!(unconnected["success"], false, "{unconnected}");
+        assert_eq!(unconnected["error"], NOT_CONNECTED, "{unconnected}");
+
+        connect(&mut names, "chunktech", &format!("Public/{PUBLIC}"));
+
         // Refused on LEZ 0.3
         as_caller(app("chunktech"));
         let on03 = parsed(&names.propose_store_file(sample.to_string_lossy().into_owned(), String::new()));
@@ -27107,6 +27356,7 @@ mod tests {
         names.net = Net::Lez04;
         names.sequencer = registry::stub_chain_at(1_800_000_000_000);
 
+        connect(&mut names, "chunktech", &format!("Public/{PUBLIC}"));
         as_caller(app("chunktech"));
         // Invalid address refused
         let bad_addr = parsed(&names.propose_point_name("mycat".into(), "lezchunk:short".into()));
@@ -27193,6 +27443,7 @@ mod tests {
         let sample = dir.join("pic.png");
         std::fs::write(&sample, vec![7u8; 2_048]).unwrap();
 
+        connect(&mut names, "chunktech", &format!("Public/{PUBLIC}"));
         as_caller(app("chunktech"));
         let sf = parsed(&names.propose_store_file(sample.to_string_lossy().into_owned(), String::new()));
         assert_eq!(sf["success"], true, "{sf}");
@@ -27320,6 +27571,7 @@ mod tests {
         std::os::unix::fs::symlink(&outside, site.join("escape.txt")).unwrap();
 
         // Refused on LEZ 0.3
+        connect(&mut names, "chunktech", &format!("Public/{PUBLIC}"));
         as_caller(app("chunktech"));
         let on03 = parsed(&names.propose_store_folder(site.to_string_lossy().into_owned()));
         assert_eq!(on03["success"], false, "{on03}");
@@ -27481,6 +27733,7 @@ mod tests {
         std::fs::write(site.join("b.txt"), b"second").unwrap();
         std::fs::write(site.join("c.txt"), b"third").unwrap();
 
+        connect(&mut names, "chunktech", &format!("Public/{PUBLIC}"));
         as_caller(app("chunktech"));
         let sf = parsed(&names.propose_store_folder(site.to_string_lossy().into_owned()));
         assert_eq!(sf["success"], true, "{sf}");
@@ -27528,6 +27781,190 @@ mod tests {
         assert!(!argv_all.contains("register"), "must not register name on failed folder upload: {argv_all}");
         assert!(!argv_all.contains("set-text"), "must not set-text on failed folder upload: {argv_all}");
 
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn chunktech_security_gates_content_hashes_and_private_holder() {
+        let expected_cid = "zz3MgqSM51NLftJAXR78DJxXHjVKvugoDyb1fcqPqWemgNZVEAxNp";
+        let (mut names, dir) = with_fake_cli("chunk-sec", "exit 0");
+        let setup = names.cli_setup().unwrap();
+        let script = "#!/bin/sh\n\
+            if [ \"$1\" = \"--version\" ]; then echo \"names 0.21.18 (LEZ v0.4.1)\"; exit 0; fi\n\
+            exit 0\n";
+        std::fs::write(&setup.program, script).unwrap();
+        std::fs::write(
+            setup.wallet.join("names.json"),
+            format!("{{\"public\":\"{PUBLIC}\",\"private\":\"{PRIVATE}\"}}"),
+        )
+        .unwrap();
+        names.net = Net::Lez04;
+        names.sequencer = registry::stub_chain_at(1_800_000_000_000);
+
+        let file = dir.join("note.txt");
+        std::fs::write(&file, b"aaaaaaaa").unwrap();
+        let folder = dir.join("site");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("index.html"), b"11111111").unwrap();
+
+        // 1. Unconnected app is refused for all three ChunkTech propose methods (7a).
+        as_caller(app("stranger"));
+        for res in [
+            parsed(&names.propose_store_file(file.to_string_lossy().into_owned(), String::new())),
+            parsed(&names.propose_store_folder(folder.to_string_lossy().into_owned())),
+            parsed(&names.propose_point_name("mycat".into(), expected_cid.to_owned())),
+        ] {
+            assert_eq!(res["success"], false, "{res}");
+            assert_eq!(res["error"], NOT_CONNECTED, "{res}");
+        }
+
+        // Connect `chunktech` with Public/{PUBLIC}.
+        connect(&mut names, "chunktech", &format!("Public/{PUBLIC}"));
+
+        // 2. Same-size content swap between propose and approve is refused for file and folder (1a + 1b).
+        as_caller(app("chunktech"));
+        let sf =
+            parsed(&names.propose_store_file(file.to_string_lossy().into_owned(), String::new()));
+        assert_eq!(sf["success"], true, "{sf}");
+        assert!(
+            sf["value"]["account"].is_null(),
+            "pending store_file must not expose account: {sf}"
+        );
+        let sf_id = sf["value"]["request"].as_str().unwrap().to_owned();
+        std::fs::write(&file, b"bbbbbbbb").unwrap();
+        let sf_err = approve(&mut names, &sf_id, &format!("Public/{PUBLIC}"));
+        assert_eq!(sf_err["success"], false, "{sf_err}");
+        assert!(
+            sf_err["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("changed on disk"),
+            "{sf_err}"
+        );
+        parsed(&names.reject_request(sf_id));
+
+        as_caller(app("chunktech"));
+        let sd = parsed(&names.propose_store_folder(folder.to_string_lossy().into_owned()));
+        assert_eq!(sd["success"], true, "{sd}");
+        assert!(
+            sd["value"]["account"].is_null(),
+            "pending store_folder must not expose account: {sd}"
+        );
+        let sd_id = sd["value"]["request"].as_str().unwrap().to_owned();
+        std::fs::write(folder.join("index.html"), b"22222222").unwrap();
+        let sd_err = approve(&mut names, &sd_id, &format!("Public/{PUBLIC}"));
+        assert_eq!(sd_err["success"], false, "{sd_err}");
+        assert!(
+            sd_err["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("changed on disk"),
+            "{sd_err}"
+        );
+        parsed(&names.reject_request(sd_id));
+
+        // 3. point_name: no ownership oracle before a request exists (7b), and private holder on sheet (3).
+        let priv_id = registry::parse_account(PRIVATE).unwrap();
+        let held_name = "privheld";
+        let held_derived = registry::derive(held_name);
+        let held_slot = registry::slot_id(held_name, &held_derived.id);
+        let held_owner = registry::owner_tag(&held_slot, &priv_id);
+        let other_name = "elseheld";
+        let other_derived = registry::derive(other_name);
+        registry::RECORDS.with(|records| {
+            records.borrow_mut().push((
+                held_derived.id,
+                registry::Resolved::simple(
+                    held_owner,
+                    registry::NEVER,
+                    registry::Profile::bare(held_name),
+                    false,
+                ),
+            ));
+            records.borrow_mut().push((
+                other_derived.id,
+                registry::Resolved::simple(
+                    [0x99; 32],
+                    registry::NEVER,
+                    registry::Profile::bare(other_name),
+                    false,
+                ),
+            ));
+        });
+
+        as_caller(app("chunktech"));
+        let p_other = parsed(&names.propose_point_name(other_name.into(), expected_cid.to_owned()));
+        assert_eq!(
+            p_other["success"], true,
+            "must queue even when held by someone else: {p_other}"
+        );
+        assert!(p_other["value"]["account"].is_null(), "{p_other}");
+        let other_id = p_other["value"]["request"].as_str().unwrap().to_owned();
+
+        let p_priv = parsed(&names.propose_point_name(held_name.into(), expected_cid.to_owned()));
+        assert_eq!(p_priv["success"], true, "{p_priv}");
+        assert!(p_priv["value"]["account"].is_null(), "{p_priv}");
+        let priv_req_id = p_priv["value"]["request"].as_str().unwrap().to_owned();
+
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let pending = parsed(&names.pending_requests())["value"].clone();
+        let other_sheet = pending
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == other_id.as_str())
+            .cloned()
+            .unwrap();
+        assert_eq!(other_sheet["choices"], json!([]), "{other_sheet}");
+        assert!(
+            other_sheet["point_error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("someone else"),
+            "{other_sheet}"
+        );
+        assert!(
+            approve(&mut names, &other_id, &format!("Public/{PUBLIC}"))["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("someone else")
+        );
+
+        let priv_sheet = pending
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == priv_req_id.as_str())
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            priv_sheet["account"],
+            format!("Private/{PRIVATE}"),
+            "{priv_sheet}"
+        );
+        assert_eq!(
+            priv_sheet["choices"][0]["account"],
+            format!("Private/{PRIVATE}"),
+            "{priv_sheet}"
+        );
+        assert_eq!(
+            priv_sheet["choices"][0]["account_kind"], "private",
+            "{priv_sheet}"
+        );
+        assert_eq!(
+            priv_sheet["fee_estimate"],
+            provider_chunk::PRIVATE_SET_TEXT_NETWORK_FEE_ESTIMATE.to_string(),
+            "{priv_sheet}"
+        );
+        assert_eq!(
+            approve(&mut names, &priv_req_id, &format!("Public/{PUBLIC}"))["success"],
+            false
+        );
+        let approved_priv = approve(&mut names, &priv_req_id, &format!("Private/{PRIVATE}"));
+        assert_eq!(approved_priv["success"], true, "{approved_priv}");
+
+        registry::RECORDS.with(|records| records.borrow_mut().clear());
         as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
         let _ = std::fs::remove_dir_all(dir);
     }
