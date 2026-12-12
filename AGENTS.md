@@ -218,6 +218,15 @@ last two need `../lez-nft` on the same LEZ tag), rebuild the `lez-tx.js` bundle,
 - `Messenger::pump_sends` holds queued sends while RLN is on and the pass isn't usable (`holds_sends`).
 - `rln::plain_send_error` turns RLN send failures into plain words.
 
+## Release 0.21.21
+
+- Branch `names-release-0221`: 0.21.18 (names-privacy-0218, round 2 to 36b38f0), 0.21.19
+  (names-rln-0219), 0.21.20 (names-fixes-0220) and `names-review-fixes` (an independent security
+  review, 13bc01d), released together as 0.21.21. CHANGES-0.21.21.md rolls them up. Mini build
+  `neon-build-pc/tc/run-names33.sh` (lgx: `build-lgx-names-02121.sh`, out `tc/out/names33/`).
+- Merge note: `msg.rs` `retry` is the review's `retry_with` (re-seal to the accepted key) and
+  still calls `want_transport` (0.21.18).
+
 ## Sent changes: "not seen yet", never "not applied" (0.21.20)
 
 - The sequencer keeps a change it hasn't taken (no expiry) and the testnet's sequencers take
