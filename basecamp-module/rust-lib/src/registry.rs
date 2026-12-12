@@ -14,6 +14,8 @@ use aes_gcm::{
 use argon2::{Algorithm, Argon2, Params, Version};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// How names are shown: bare, `jef` (SPEC 2).
@@ -83,7 +85,9 @@ pub const SALE_FEE_DIVISOR: u128 = 40;
 pub const SALE_FEE_BPS: u16 = 250;
 pub const MIN_SALE_PRICE: u128 = SALE_FEE_DIVISOR;
 pub const MARKET_BUCKETS: u8 = 16;
+pub const MAX_MARKET_BUCKET_ENTRIES: usize = 64;
 pub const SITE_BUCKETS: u8 = 16;
+pub const MAX_SITE_BUCKET_ENTRIES: usize = 32;
 /// The registry charges a fee per term, paid to its treasury; names lapse
 /// (unless registered or renewed with [`TERM_PERMANENT`]).
 pub const MODE_FEE: u8 = 0;
@@ -350,18 +354,37 @@ pub struct Derived {
     pub key: [u8; 32],
 }
 
+const MAX_DERIVE_CACHE: usize = 2_048;
+
+fn derive_cache() -> &'static Mutex<HashMap<String, Derived>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Derived>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 /// Derives a name's identifier and key (SPEC.md section 3):
 /// `master = Argon2id(name, "logos-names/v5", 64 MiB, 3 passes, 1 lane)`, then
 /// `id = SHA-256("logos-names/v5/id" ‖ master)` and
 /// `key = SHA-256("logos-names/v5/key" ‖ master)`. Slow and memory-hard on
 /// purpose, to slow down guessing (short and common names stay cheap to
-/// guess); callers that ask repeatedly should keep the result.
+/// guess); cached per name for the lifetime of this module run.
 pub fn derive(name: &str) -> Derived {
+    if let Ok(cache) = derive_cache().lock() {
+        if let Some(found) = cache.get(name) {
+            return found.clone();
+        }
+    }
     let master = master(name);
-    Derived {
+    let derived = Derived {
         id: sha256(&[ID_DOMAIN, &master]),
         key: sha256(&[KEY_DOMAIN, &master]),
+    };
+    if let Ok(mut cache) = derive_cache().lock() {
+        if cache.len() >= MAX_DERIVE_CACHE && !cache.contains_key(name) {
+            cache.clear();
+        }
+        cache.insert(name.to_owned(), derived.clone());
     }
+    derived
 }
 
 fn master(name: &str) -> [u8; 32] {
@@ -831,7 +854,12 @@ impl MarketBucket {
         let mut reader = Reader { bytes };
         let version = reader.u8()?;
         let count = reader.u32()?;
-        let mut entries = Vec::with_capacity(count.min(128));
+        if count > MAX_MARKET_BUCKET_ENTRIES {
+            return Err(format!(
+                "market bucket has {count} entries, over the {MAX_MARKET_BUCKET_ENTRIES} limit"
+            ));
+        }
+        let mut entries = Vec::with_capacity(count);
         for _ in 0..count {
             let id = reader.account()?;
             let price = reader.u128()?;
@@ -879,7 +907,12 @@ impl SiteBucket {
         let mut reader = Reader { bytes };
         let version = reader.u8()?;
         let count = reader.u32()?;
-        let mut entries = Vec::with_capacity(count.min(64));
+        if count > MAX_SITE_BUCKET_ENTRIES {
+            return Err(format!(
+                "site bucket has {count} entries, over the {MAX_SITE_BUCKET_ENTRIES} limit"
+            ));
+        }
+        let mut entries = Vec::with_capacity(count);
         for _ in 0..count {
             let id = reader.account()?;
             let name = reader.string()?;
@@ -2125,7 +2158,8 @@ thread_local! {
 pub enum TxStatus {
     Pending,
     Applied { block: Option<u64> },
-    Reverted { block: Option<u64> },
+    /// Ran and reverted: its fee (`fee`, base fee and tip, when the receipt says) was charged.
+    Reverted { block: Option<u64>, fee: Option<u128> },
 }
 
 /// Interprets the JSON-RPC `result` of `getTransactionReceipt`: `null` means not in a block yet,
@@ -2137,7 +2171,11 @@ pub fn tx_receipt_status(result: &Value) -> Option<TxStatus> {
     let map = result.as_object()?;
     let success = map.get("success")?.as_bool()?;
     let block = map.get("block_id").or_else(|| map.get("block")).and_then(Value::as_u64);
-    Some(if success { TxStatus::Applied { block } } else { TxStatus::Reverted { block } })
+    // The v0.4.1 receipt: `{success, fee: {gas_exec, gas_stor, fee_base, tip, refund}}`; the fee
+    // charged is the base fee and the tip.
+    let amount = |value: &Value| value.as_u64().map(u128::from).or_else(|| value.as_str()?.parse().ok());
+    let fee = map.get("fee").and_then(|fee| Some(amount(&fee["fee_base"])?.saturating_add(amount(&fee["tip"]).unwrap_or(0))));
+    Some(if success { TxStatus::Applied { block } } else { TxStatus::Reverted { block, fee } })
 }
 
 /// Reads whether transaction `hash` has landed on `sequencer` by `deadline`: asks
@@ -2460,6 +2498,9 @@ impl Registry {
                 }
                 let Ok(bucket) = SiteBucket::decode(&bytes) else { continue };
                 for entry in bucket.entries {
+                    if self.deadline.passed() {
+                        break;
+                    }
                     if !is_valid_label(&entry.name) {
                         continue;
                     }
@@ -2501,6 +2542,9 @@ impl Registry {
             }
             let Ok(bucket) = MarketBucket::decode(&bytes) else { continue };
             for entry in bucket.entries {
+                if self.deadline.passed() {
+                    break;
+                }
                 if entry.name_expires != NEVER && now >= entry.name_expires {
                     continue;
                 }
@@ -3348,7 +3392,18 @@ mod tests {
     fn tx_status_reads_pending_applied_reverted_and_fallback() {
         assert_eq!(tx_receipt_status(&Value::Null), Some(TxStatus::Pending));
         assert_eq!(tx_receipt_status(&json!({ "success": true, "block_id": 42 })), Some(TxStatus::Applied { block: Some(42) }));
-        assert_eq!(tx_receipt_status(&json!({ "success": false, "block_id": 43 })), Some(TxStatus::Reverted { block: Some(43) }));
+        assert_eq!(tx_receipt_status(&json!({ "success": false, "block_id": 43 })), Some(TxStatus::Reverted { block: Some(43), fee: None }));
+        // The v0.4.1 testnet's own receipt for spike S3's reverted deposit (faaca9db…, block 13695).
+        assert_eq!(
+            tx_receipt_status(&json!({ "success": false, "fee": { "gas_exec": 300000, "gas_stor": 937, "fee_base": 2407496, "tip": 0, "refund": 0 } })),
+            Some(TxStatus::Reverted { block: None, fee: Some(2_407_496) })
+        );
+        // S6's late private call (00c6f1a7…), and S5's that never landed (198d6c5c…: null).
+        assert_eq!(
+            tx_receipt_status(&json!({ "success": true, "fee": { "gas_exec": 462760, "gas_stor": 238640, "fee_base": 5611200, "tip": 0, "refund": 0 } })),
+            Some(TxStatus::Applied { block: None })
+        );
+        assert_eq!(tx_receipt_status(&Value::Null), Some(TxStatus::Pending));
         assert_eq!(tx_receipt_status(&json!({ "success": true })), Some(TxStatus::Applied { block: None }));
 
         let url = stub_rpc(|req| {
@@ -3366,7 +3421,7 @@ mod tests {
         let deadline = Deadline::after(Duration::from_secs(5));
         assert_eq!(tx_status_live(&url, "pending", deadline), Ok(TxStatus::Pending));
         assert_eq!(tx_status_live(&url, "applied", deadline), Ok(TxStatus::Applied { block: Some(100) }));
-        assert_eq!(tx_status_live(&url, "reverted", deadline), Ok(TxStatus::Reverted { block: Some(101) }));
+        assert_eq!(tx_status_live(&url, "reverted", deadline), Ok(TxStatus::Reverted { block: Some(101), fee: None }));
         assert_eq!(tx_status_live(&url, "fallback", deadline), Ok(TxStatus::Applied { block: Some(102) }));
     }
 }

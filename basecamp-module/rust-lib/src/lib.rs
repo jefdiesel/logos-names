@@ -36,6 +36,7 @@
 mod account_import;
 mod activity;
 mod avatar;
+mod balance_book;
 mod backup;
 mod bridge_net;
 mod bridge_send;
@@ -71,6 +72,7 @@ mod spell;
 mod swap;
 mod text;
 mod registry;
+mod rln;
 mod served;
 mod shortlist;
 mod sigterm;
@@ -1941,6 +1943,18 @@ pub trait NamesModule: Send + 'static {
     /// Marks all messages in `conversation_id` as read. Names app only.
     fn msg_mark_read(&mut self, conversation_id: String) -> String;
 
+    /// Looks again for this computer's messaging pass (RLN membership) now, forgetting the last
+    /// refusal (the Retry on the Messages page). The pass itself shows in `msg_status`'s `rln`.
+    /// Names app only.
+    fn msg_rln_retry(&mut self) -> String;
+
+    /// auth_vector producer contract for `lez-lns-holder` (0.21.19): `{auth_type, domain,
+    /// action_hex, args?}` → `{payload_hex}` or `{error}`. Signs, with the main name's holder
+    /// account (through `names rln-auth`), a request for the free messaging pass that comes
+    /// with an LNS name. Only `membership_allocation_client_module` may call it, and only while
+    /// Names itself has such a request open (a few minutes, a few signatures).
+    fn produce_auth(&mut self, args_json: String) -> String;
+
     /// Removes a failed or stuck registration for `name` from this wallet's pending list
     /// (`pending.json` and the wallet's `names.json` `"pending"` map). Edits only the pending
     /// list — never wallet keys or `names.json`'s held `"names"`. Refuses while a registration
@@ -2081,10 +2095,77 @@ struct Names {
     /// In-flight `msg_turn_on` job id and its cached `msg-entry:` served key, so the cache is
     /// invalidated as soon as the `set_text` job finishes.
     msg_turn_on_job: Option<(String, String)>,
+    /// When `msg_status` reads the main name's holder and `msg` entry again (0.21.18).
+    main_reads: SlowReads,
+    /// When Messages last asked for its list (`msg_conversations`): a list asked after a gap is
+    /// Messages being opened, which reads the main name again.
+    msg_list_at: Option<std::time::Instant>,
+    /// Whether the last LEZ balance read left the public accounts to the balance book (0.21.18):
+    /// each is then read on its own, spaced (`lez_account_tick`).
+    lez_split: bool,
+    /// The one public account read under way: its served key, account, the wallet's read
+    /// generation when it began (a read begun before a send is dropped), and its plan's time.
+    acct_read: Option<(String, String, (u64, u64), u64)>,
 }
 
 /// How long a cached read about a name is used before it is read again.
 const READ_FRESH: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The main name's holder and `msg` entry, as `msg_status` (asked every 15 s by the app for its
+/// unread count) reads them (0.21.18): not every 30 s any more, but at the first ask, when
+/// Messages is opened, after the person's own change (turning messages on, another main name:
+/// their cached reads are forgotten), and otherwise every 5 minutes plus up to 3 minutes of
+/// jitter, so the sequencer doesn't see this name asked for on a fixed beat.
+const MAIN_REREAD_EVERY: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+const MAIN_REREAD_JITTER_SECS: u64 = 3 * 60;
+/// A main-name read that failed is tried again this soon (not at the slow beat).
+const MAIN_REREAD_RETRY: std::time::Duration = std::time::Duration::from_secs(60);
+/// Between the reads `SlowReads` plans, the last read is used as it is.
+const MAIN_READ_KEEP: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+/// Messages' list is asked every 5 s while it is open; one asked after a longer gap is an open.
+const MESSAGES_OPEN_GAP: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// The wait before the next slow re-read: `MAIN_REREAD_EVERY` plus `random` spread over the jitter.
+fn main_reread_after(random: u64) -> std::time::Duration {
+    MAIN_REREAD_EVERY + std::time::Duration::from_secs(random % (MAIN_REREAD_JITTER_SECS + 1))
+}
+
+/// A random number for the jitter (0 when the system has none: the base interval then).
+fn jitter_random() -> u64 {
+    let mut bytes = [0u8; 8];
+    getrandom::getrandom(&mut bytes).map(|()| u64::from_le_bytes(bytes)).unwrap_or(0)
+}
+
+/// When a slowly re-read value is due again: at the first ask, at `due_now`, and then at the
+/// time each read planned for the next one (its interval drawn once per read, never per ask).
+#[derive(Debug, Default)]
+struct SlowReads {
+    next: Option<std::time::Instant>,
+}
+
+impl SlowReads {
+    /// Whether a read is due at `now`; if so, the next one is planned `after` from now.
+    fn take(&mut self, now: std::time::Instant, after: std::time::Duration) -> bool {
+        if self.next.is_some_and(|at| now < at) {
+            return false;
+        }
+        self.next = Some(now + after);
+        true
+    }
+
+    /// The next ask reads again (Messages opened).
+    fn due_now(&mut self) {
+        self.next = None;
+    }
+
+    /// A read that failed: tried again within `soon`, if that is earlier than planned.
+    fn retry_within(&mut self, now: std::time::Instant, soon: std::time::Duration) {
+        let at = now + soon;
+        if self.next.is_none_or(|next| at < next) {
+            self.next = Some(at);
+        }
+    }
+}
 /// Another app's reads of names and accounts (`app_read`): how many may be under way at once
 /// (one more is answered busy, nothing started), and how many are kept.
 const APP_READS_IN_FLIGHT: usize = 4;
@@ -2330,6 +2411,10 @@ impl Default for Names {
             msg: msg::Messenger::new(),
             msg_dir: None,
             msg_turn_on_job: None,
+            main_reads: SlowReads::default(),
+            msg_list_at: None,
+            lez_split: false,
+            acct_read: None,
         };
         // Files saved by versions before 0.10 were readable by every account on the
         // machine; this closes them up once.
@@ -2360,7 +2445,7 @@ const WALLET_SDK_VERSION: &str = "1.1";
 /// `get_config` reports it so the Names app can refuse a module from another
 /// release (the app's own metadata asks for at least this at install, but an
 /// older module can still be the one loaded).
-const MODULE_VERSION: &str = "0.23.4";
+const MODULE_VERSION: &str = "0.23.6";
 
 /// Whether a commit's failed send may still have reached the chain (no answer in time, submitted
 /// but not seen final): its kept commitment then stays for the next ask to look for. A refusal,
@@ -2596,6 +2681,43 @@ const NOT_A_SEQUENCER: &str = "a sequencer's address starts with https://, or wi
 
 /// Puts a LEZ job that started (its reply `out`) in the Wallet's history, as `entry` with
 /// the job's id; it settles when the job ends (`activity`).
+/// The public accounts an Activity entry moves money for: its `from`, `to` and `received`.
+fn entry_public_accounts(entry: &Value) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut add = |text: Option<&str>| {
+        if let Some(text) = text.filter(|text| text.starts_with("Public/")) {
+            if !out.iter().any(|known| known == text) {
+                out.push(text.to_owned());
+            }
+        }
+    };
+    add(entry["from"].as_str());
+    add(entry["to"].as_str());
+    if let Some(received) = entry["received"].as_object() {
+        for account in received.keys() {
+            add(Some(account));
+        }
+    }
+    out
+}
+
+/// The public accounts with something on their way (0.21.18), read again within 20 to 40 s: those
+/// of LEZ entries still sending or in a block (a name's change, which names no account, is paid
+/// from `default`), and those a followed bridge goes to.
+fn pending_public(entries: &[Value], default: Option<&str>, followed: &[(String, AccountId)]) -> std::collections::BTreeSet<String> {
+    let mut out = std::collections::BTreeSet::new();
+    // Any chain's: a bridge from the Logos Blockchain goes to a public LEZ account (`to`).
+    for entry in entries.iter().filter(|entry| matches!(entry["state"].as_str(), Some("sending" | "in_block"))) {
+        let accounts = entry_public_accounts(entry);
+        if accounts.is_empty() && entry["chain"] == "lez" {
+            out.extend(default.map(str::to_owned));
+        }
+        out.extend(accounts);
+    }
+    out.extend(followed.iter().map(|(to, _)| to.clone()).filter(|to| to.starts_with("Public/")));
+    out
+}
+
 fn log_started(out: &str, mut entry: Value) {
     let started: Value = serde_json::from_str(out).unwrap_or(Value::Null);
     if started["success"] != true {
@@ -2693,13 +2815,19 @@ fn resolve_recipient(setup: Option<&cli::Setup>, to: &str, has_key: bool, start:
     }
 }
 
+/// Whether `account` (`Public/…`) is one of `setup`'s wallet's own: from the wallet's own list
+/// (`module accounts`, read on this computer), never a balance read of every account (0.21.18).
+fn holds_public(setup: &cli::Setup, account: &str) -> bool {
+    wallet::accounts(setup).is_ok_and(|held| held.public.iter().any(|id| format!("Public/{}", registry::account_text(id)) == account))
+}
+
 fn payable_account(setup: &cli::Setup, to: &str, start: &mut Start) -> Result<(), String> {
     let id = registry::parse_account(to)?;
     start.not_down()?;
     let seen = registry::account_seen(&setup.sequencer, &id, start.deadline).map_err(|why| start_refused(&why))?;
     start.account_read = true;
     // Only an unseen account needs the wallet's own list, the slowest read.
-    if seen || cli::balances_by(setup, start.deadline).is_ok_and(|rows| rows.iter().any(|(account, _)| *account == format!("Public/{to}"))) {
+    if seen || holds_public(setup, &format!("Public/{to}")) {
         return Ok(());
     }
     Err(pay_address::UNSEEN_ACCOUNT_MSG.to_owned())
@@ -4474,9 +4602,22 @@ impl Names {
 
     /// `log_started`, with the entry said to be on the zone in use.
     fn log_started(&self, out: &str, entry: Value) {
+        let accounts = entry_public_accounts(&entry);
         log_started(out, activity::in_zone(entry, &self.zones.current_id()));
         // A send was logged: a balance read made before it is never noted after it.
         self.forget_balances();
+        // The accounts it moves money for are read again within seconds, on their own (0.21.18).
+        self.read_soon(&accounts);
+    }
+
+    /// `accounts` (of this wallet's) read again within seconds: the person's own send (0.21.18).
+    fn read_soon(&self, accounts: &[String]) {
+        if accounts.is_empty() {
+            return;
+        }
+        if let Some(wallet) = self.resolve_wallet(self.cli_wallet.as_deref()) {
+            balance_book::soon_in_wallet(&wallet, accounts);
+        }
     }
 
     /// Notes what the zone in use's LEZ accounts hold now, in the Wallet's history (arrivals).
@@ -6256,7 +6397,7 @@ impl Names {
             let seen = registry::account_seen(&setup.sequencer, &id, start.deadline).map_err(|why| start_refused(&why))?;
             start.account_read = true;
             // Only an unseen account needs the wallet's own list, the slowest read.
-            if !seen && !cli::balances_by(&setup, start.deadline).is_ok_and(|rows| rows.iter().any(|(account, _)| account == to)) {
+            if !seen && !holds_public(&setup, to) {
                 return Err(format!(
                     "Public/{bare} has never been used on LEZ: check the ID, since a mistyped one would leave the name held by nobody. A new account can receive any payment first."
                 ));
@@ -6307,7 +6448,9 @@ impl Names {
     /// the registry. Clears `self.main_name` (and records it in `self.cleared_main_name`) when
     /// affirmatively no longer held (transferred away, lapsed, or unregistered).
     /// Returns `(active_main_name, checking)`.
-    fn verify_saved_main_name(&mut self) -> (Option<String>, bool) {
+    /// `every`: how old a kept read may be (`READ_FRESH` when the person acts, the slow plan's
+    /// `MAIN_READ_KEEP` or zero for `msg_status`).
+    fn verify_saved_main_name(&mut self, every: std::time::Duration) -> (Option<String>, bool) {
         let Some(saved) = self.main_name.clone() else {
             return (None, false);
         };
@@ -6317,7 +6460,7 @@ impl Names {
         let (sequencer, program) = (reg.sequencer.clone(), reg.program);
         let key = Self::main_hold_key(&setup, &sequencer, &program, &saved);
         let name_owned = saved.clone();
-        let snap = self.served.read(&key, READ_FRESH, served::Lane::Cli, move || {
+        let snap = self.served.read(&key, every, served::Lane::Cli, move || {
             let reg = Registry::new(&sequencer, program);
             let derived = derived_kept(&name_owned);
             match check_wallet_holds_name(&setup, &reg, &name_owned, &derived) {
@@ -6426,7 +6569,9 @@ impl Names {
     /// accounts hold) is done once, in order, here on the call's thread: it writes the History,
     /// which only this thread does.
     fn lez_read(&mut self) -> Result<served::Snap, String> {
-        let setup = self.cli_setup()?;
+        // The bundled tool when one sits beside an older proving tool (0.21.18): it reads no
+        // public account itself (`balance --no-public`), so each is read on its own here.
+        let setup = self.public_setup()?;
         setup.wallet_ready()?;
         let key = self.served_key(LEZ_BALANCE_KEY, &format!("{}|{}|{}", setup.program.display(), setup.wallet.display(), setup.sequencer));
         Ok(self.lez_serve(key, Some(setup), self.sequencer.clone()))
@@ -6448,7 +6593,11 @@ impl Names {
             self.lez_noted(&key, &kept);
         }
         let sequencer = setup.as_ref().map_or(fallback_sequencer, |setup| setup.sequencer.clone());
-        let plan = dir.as_ref().map(|dir| self.receipt_plan(dir, &sequencer));
+        // With the public accounts read one by one (0.21.18), a bridge to one is asked after with
+        // that account's own read; this read asks only for the rest.
+        let split = self.lez_split && setup.is_some();
+        let plan = dir.as_ref().map(|dir| self.receipt_plan(dir, &sequencer)).map(|plan| if split { plan.keeping(|to| !to.starts_with("Public/"), true) } else { plan });
+        let tick_setup = setup.clone();
         let lane = if setup.is_some() { served::Lane::Cli } else { served::Lane::Host(sequencer) };
         let snap = self.served.read(&key, BALANCE_EVERY, lane, move || {
             let deadline = registry::Deadline::after(cli::CALL_BUDGET);
@@ -6469,10 +6618,91 @@ impl Names {
                 "complete": complete,
                 "plan_at": plan.as_ref().map(|plan| plan.at),
                 "asked": ReceiptPlan::asked_value(&asked),
+                "split": read.as_ref().is_some_and(cli::BalanceRead::split),
             }))
         });
         self.lez_noted(&key, &snap);
+        if let Some(value) = &snap.value {
+            self.lez_split = value["split"] == true;
+        }
+        if let (true, Some(setup), Some(value)) = (self.lez_split, tick_setup, snap.value.clone()) {
+            self.lez_account_tick(&setup, &value["value"]);
+        }
         snap
+    }
+
+    /// 0.21.18: the public accounts, each read on its own (one id per read), at most one per call
+    /// and spaced (`balance_book`): first the History work of a read that ended, on this thread
+    /// (dropped if the wallet changed since it began), then the next read if one is due. `read` is
+    /// the last balance read's value (its `accounts` list the wallet's accounts).
+    fn lez_account_tick(&mut self, setup: &cli::Setup, read: &Value) {
+        let Some(dir) = config_dir() else { return };
+        let scope = balance_book::scope_of(&setup.wallet, &setup.sequencer);
+        if let Some((key, account, generation, at)) = self.acct_read.clone() {
+            let snap = self.served.peek(&key);
+            if snap.updating {
+                return;
+            }
+            self.acct_read = None;
+            self.served.forget_key(&key);
+            self.account_read_ended(&dir, &setup.wallet, &scope, &account, generation, at, &snap);
+        }
+        let rows = read["accounts"].as_array().map(Vec::as_slice).unwrap_or_default();
+        let publics: Vec<String> = rows.iter().filter(|row| row["kind"] == "public").filter_map(|row| row["account"].as_str().map(str::to_owned)).collect();
+        let default = rows.iter().find(|row| row["kind"] == "public" && row["default"] == true).and_then(|row| row["account"].as_str());
+        let plan = self.receipt_plan(&dir, &setup.sequencer);
+        let pending = pending_public(&activity::all(&dir), default, &plan.followed);
+        let Some(account) = balance_book::plan(&scope, &publics, &pending) else { return };
+        let plan = plan.keeping(|to| to == account, false);
+        let home = self.on_home().then_some(self.program).flatten();
+        let key = format!("lez-acct:{scope}:{account}");
+        let at = plan.at;
+        self.served.forget_key(&key);
+        self.acct_read = Some((key.clone(), account.clone(), cli::balance_gen(&setup.wallet), at));
+        let account = account.clone();
+        let sequencer = setup.sequencer.clone();
+        let generation = cli::balance_gen(&setup.wallet);
+        let (account_read, dir_read) = (account.clone(), dir.clone());
+        let snap = self.served.read(&key, std::time::Duration::ZERO, served::Lane::Host(sequencer.clone()), move || {
+            let (account, dir) = (account_read, dir_read);
+            let deadline = registry::Deadline::after(cli::CALL_BUDGET);
+            let id = registry::parse_account(account.trim_start_matches("Public/"))?;
+            let (balance, name) = match home {
+                Some(program) => {
+                    let summary = Registry::by(&sequencer, program, deadline).account_summary(&id)?;
+                    let balance = summary["balance"].as_str().and_then(|text| text.parse::<u128>().ok()).ok_or("no balance in the account's summary")?;
+                    (balance, summary["name"].clone())
+                }
+                None => (registry::public_balance(&sequencer, &id, deadline)?, Value::Null),
+            };
+            let asked = plan.run(&dir, &[(account.clone(), balance)], deadline);
+            Ok(json!({ "asked": ReceiptPlan::asked_value(&asked), "name": name, "home": home.is_some() }))
+        });
+        // A read that answered at once (in tests, or a quick sequencer) is taken now.
+        if !snap.updating {
+            self.acct_read = None;
+            self.served.forget_key(&key);
+            self.account_read_ended(&dir, &setup.wallet, &scope, &account, generation, at, &snap);
+        }
+    }
+
+    /// One public account's read ended (`snap`): its History work on this thread and its balance
+    /// kept, unless the wallet changed since it began (`generation`: a send started), when nothing
+    /// of it is kept or noted and the account is read again soon. Returns whether it was kept.
+    #[allow(clippy::too_many_arguments)]
+    fn account_read_ended(&mut self, dir: &std::path::Path, wallet: &std::path::Path, scope: &str, account: &str, generation: (u64, u64), at: u64, snap: &served::Snap) -> bool {
+        let mut ok = false;
+        if let (Some(value), true) = (&snap.value, cli::balance_gen(wallet) == generation) {
+            let rows = self.apply_receipts(dir, at, ReceiptPlan::asked_of(&value["asked"]));
+            if let Some((_, balance)) = rows.iter().find(|(read, _)| read == account) {
+                self.note_lez(&rows);
+                let name = (value["home"] == true).then(|| value["name"].clone());
+                balance_book::keep(dir, scope, account, *balance, name, now());
+                ok = true;
+            }
+        }
+        balance_book::done(scope, account, ok);
+        ok
     }
 
     /// A LEZ balance read's History work, once per read (`lez_applied`).
@@ -6548,12 +6778,21 @@ impl Names {
                 }
                 _ => {}
             }
-            // A LEZ job: as the job ended.
-            if entry["chain"] == "lez" && entry["state"] == "sending" {
+            // A LEZ job: as the job ended. One followed by its receipt (below) is settled there.
+            if entry["chain"] == "lez" && entry["state"] == "sending" && entry["follow"] != true {
                 if let (Some(job), Ok(jobs)) = (entry["job"].as_str(), self.jobs()) {
                     match jobs.state(job) {
                         Ok(state) if state["state"] != "running" => {
                             let log = jobs.whole_log(job);
+                            // Sent, and the wait for its block ended without it: it may still land,
+                            // so it is followed by its receipt (`provider_refresh`), never shown
+                            // failed meanwhile (0.21.20).
+                            if state["state"] != "done" && cli::not_seen_yet(&log) {
+                                if let Some(hash) = cli::job_tx_hash(&log) {
+                                    activity::update(dir, &id, &json!({ "follow": true, "hash": hash, "fee": cli::parse_fee(&log) }));
+                                    continue;
+                                }
+                            }
                             settled = json!({
                                 "state": match state["state"].as_str() { Some("done") => "done", Some("unknown") => "unknown", _ => "failed" },
                                 "fee": cli::parse_fee(&log),
@@ -6620,6 +6859,14 @@ impl Names {
             }
             if settled.is_object() {
                 activity::update(dir, &id, &settled);
+                // Settled: its accounts are read again now, on their own (0.21.18).
+                if entry["chain"] == "lez" {
+                    let mut merged = entry.clone();
+                    if let (Some(into), Some(from)) = (merged.as_object_mut(), settled.as_object()) {
+                        into.extend(from.clone());
+                    }
+                    self.read_soon(&entry_public_accounts(&merged));
+                }
             }
         }
         // Rows settled by an earlier version without their transaction: read once from their
@@ -6741,6 +6988,20 @@ struct ReceiptsAsked {
 }
 
 impl ReceiptPlan {
+    /// This plan for the bridges whose account `keep` takes only, with or without the bridges to
+    /// other zones (0.21.18: a public account's are asked with its own read).
+    fn keeping(&self, keep: impl Fn(&str) -> bool, elsewhere: bool) -> ReceiptPlan {
+        ReceiptPlan {
+            at: self.at,
+            sequencer: self.sequencer.clone(),
+            scope: self.scope.clone(),
+            here: self.here.clone(),
+            followed: self.followed.iter().filter(|(to, _)| keep(to)).cloned().collect(),
+            due: self.due.iter().filter(|to| keep(to)).cloned().collect(),
+            elsewhere: if elsewhere { self.elsewhere.clone() } else { Vec::new() },
+        }
+    }
+
     /// The asks, against `rows` (what the wallet's LEZ accounts hold as read): network reads only,
     /// and History files read, never written. Every read here shares `deadline`, so the read ends
     /// in time however many bridges wait; one past it is unread, and the bridge waits a round.
@@ -6819,11 +7080,22 @@ impl ReceiptPlan {
 
 /// `wallet`'s read: the wallet's accounts and what each public one holds, as `{accounts,
 /// private_accounts}`.
-fn wallet_read(setup: &cli::Setup, registry: &Registry, home: bool) -> Result<Value, String> {
+fn wallet_read(setup: &cli::Setup, registry: &Registry, home: bool, book: Option<(std::path::PathBuf, String)>) -> Result<Value, String> {
     {
         let held = wallet::accounts(setup)?;
+        // 0.21.18: the balance book's last reads, never a read of every account at once.
+        let known = book.as_ref().map(|(dir, scope)| balance_book::known(dir, scope));
         let summary = |account: &AccountId| -> Result<Value, String> {
-            let mut row = if home {
+            let text = format!("Public/{}", registry::account_text(account));
+            let mut row = if let Some(known) = &known {
+                match known.get(&text) {
+                    Some(found) => {
+                        let funded = found.balance.bytes().any(|b| b != b'0');
+                        json!({ "account": registry::account_text(account), "balance": found.balance, "funded": funded, "name": if home { found.name.clone() } else { Value::Null } })
+                    }
+                    None => json!({ "account": registry::account_text(account), "balance": null, "funded": false, "name": null }),
+                }
+            } else if home {
                 registry.account_summary(account)?
             } else {
                 let balance = registry.balance(account)?;
@@ -7403,7 +7675,9 @@ impl NamesModule for Names {
         // The CLI lists the accounts (seconds when it catches the wallet up), then each is read
         // over the network: on a thread of its own, the call answering with the last read.
         let key = self.served_key("wallet", &format!("{}|{}|{}", setup.wallet.display(), registry.sequencer, registry::account_text(&registry.program)));
-        let snap = self.served.read(&key, WALLET_EVERY, served::Lane::Cli, move || wallet_read(&setup, &Registry::new(&registry.sequencer, registry.program), home));
+        // 0.21.18: with the public accounts read one by one, the wallet's are shown as last read.
+        let book = if self.lez_split { config_dir().map(|dir| (dir, balance_book::scope_of(&setup.wallet, &setup.sequencer))) } else { None };
+        let snap = self.served.read(&key, WALLET_EVERY, served::Lane::Cli, move || wallet_read(&setup, &Registry::new(&registry.sequencer, registry.program), home, book));
         served::reply_of(&snap, "Your wallet", |_| Value::Null)
     }
 
@@ -8591,8 +8865,16 @@ impl NamesModule for Names {
             );
             let (fetch_url, fetch_dir) = (url.clone(), dir.clone());
             let marked = watched_now.clone();
-            let read = self.read_in_background(key, bridge_net::EVERY, move || {
-                let mut read = bridge_net::read_with_atas(&fetch_url, &programs, &accounts, &canonical, atas.as_ref(), &fetch_dir, now())?;
+            // 0.21.18: one account per read at most, on the balance book's spaced plan; the rest as
+            // last read. The scope starts with the wallet's folder, so the person's own send reads
+            // its accounts again here too (`read_soon`). The receive addresses (ATAs, Names 0.22)
+            // are read only for the account read.
+            let wallet = self.resolve_wallet(self.cli_wallet.as_deref()).unwrap_or_default();
+            let scope = format!("{}|bridge:{url}", wallet.display());
+            let pending = pending_public(&activity::all(&dir), None, &[]);
+            let read = self.read_in_background(key, bridge_net::SPLIT_EVERY, move || {
+                let split = bridge_net::Split { scope: &scope, pending: &pending };
+                let mut read = bridge_net::read_with_atas(&fetch_url, &programs, &accounts, &canonical, atas.as_ref(), &fetch_dir, now(), Some(split))?;
                 for row in read["accounts"].as_array_mut().into_iter().flatten() {
                     if row["account"].as_str().is_some_and(|account| marked.iter().any(|m| m == account)) {
                         row["watched"] = Value::Bool(true);
@@ -8853,7 +9135,7 @@ impl NamesModule for Names {
         if let Err(refused) = only_the_names_app() {
             return reply(Err(refused));
         }
-        let (active, _) = self.verify_saved_main_name();
+        let (active, _) = self.verify_saved_main_name(READ_FRESH);
         reply(Ok(json!(active)))
     }
 
@@ -9066,7 +9348,7 @@ impl NamesModule for Names {
                         Err(why) => return reply(Err(start_refused(&why))),
                     };
                     start.account_read = true;
-                    if !seen && !cli::balances_by(&setup, start.deadline).is_ok_and(|rows| rows.iter().any(|(acct, _)| *acct == format!("Public/{}", registry::account_text(&to)))) {
+                    if !seen && !holds_public(&setup, &format!("Public/{}", registry::account_text(&to))) {
                         let Some(pay_addr) = resolved.payment_address() else {
                             return reply(Err(pay_address::UNSEEN_ACCOUNT_MSG.to_owned()));
                         };
@@ -9749,7 +10031,8 @@ impl NamesModule for Names {
         }
         // Accounts whose balance the sequencer didn't give are listed with it null, and
         // named beside the list (balance-accounts-zeroed-with-success-on-partial-failure).
-        let setup = match self.cli_setup() {
+        // The bundled tool beside an older proving tool (0.21.18): it reads no public balance.
+        let setup = match self.public_setup() {
             Ok(setup) => setup,
             Err(why) => return busy_or_reply(Err(why)),
         };
@@ -10733,6 +11016,9 @@ impl NamesModule for Names {
         reply((|| {
             let prefer = call_options(&options_json)?;
             let app = asking_app()?;
+            if self.store().granted(&app).is_empty() {
+                return Err(NOT_CONNECTED.to_owned());
+            }
             let now = provider::now_ms();
             {
                 let store = self.store();
@@ -10796,6 +11082,9 @@ impl NamesModule for Names {
     fn propose_set_text(&mut self, name: String, key: String, value: String, summary: String, options_json: String) -> String {
         reply((|| {
             let app = asking_app()?;
+            if self.store().granted(&app).is_empty() {
+                return Err(NOT_CONNECTED.to_owned());
+            }
             let now = provider::now_ms();
             self.names_here()?;
             let name = registry::parse_name(&name)?;
@@ -10813,33 +11102,17 @@ impl NamesModule for Names {
             let setup = self.names_setup()?;
             setup.wallet_ready()?;
             let default_pub = cli::default_public(&setup)?;
-            let main_pub_id = registry::parse_account(&default_pub)?;
             let paying = format!("Public/{default_pub}");
             let registry = self.registry()?;
             let derived = self.derived(&name);
             let resolved = registry.resolve(&name, &derived)?;
             let chain_now = registry.now().unwrap_or_else(|_| registry::local_now());
 
+            // Never reveal before a request exists whether this wallet holds `name` (private
+            // names included; independent review, 0.21.21): queue the request either way. The
+            // sheet names the holder (or why it can't be changed: held by someone else, in its
+            // grace period), and approval checks it again (`resolve_name_holder`).
             let (register_first, reg_price, reg_mode, clear_keys) = if let Some(rec) = resolved.as_ref().filter(|r| !r.gone(chain_now)) {
-                let mut wallet_ids = vec![main_pub_id];
-                if let Ok(held) = self.held() {
-                    for id in held.public {
-                        if !wallet_ids.contains(&id) {
-                            wallet_ids.push(id);
-                        }
-                    }
-                    for (id, _) in held.private {
-                        if !wallet_ids.contains(&id) {
-                            wallet_ids.push(id);
-                        }
-                    }
-                }
-                if !wallet_ids.iter().any(|acct| rec.is_held_by_name(&name, &derived, acct)) {
-                    return Err(format!("{name}{} is already held by someone else; choose another name", registry::NAME_SUFFIX));
-                }
-                if rec.in_grace(chain_now) {
-                    return Err(format!("{name}{} has lapsed and is in its grace period; renew it in Names Wallet first", registry::NAME_SUFFIX));
-                }
                 // Only include requested `clear_keys` that are actually set on chain right now.
                 let present_clears: Vec<String> = opts
                     .clear_keys
@@ -11059,19 +11332,18 @@ impl NamesModule for Names {
                         }
                     }
                 }
-                // A request to add an account to a grant offers that one account only (ticked first).
+                // A request to add an account to a grant offers that one account only (checked
+                // against the wallet below so unheld hints never leak at propose time).
                 if request["adding"] == true {
                     let hint = request["account_hint"].clone();
                     offered.retain(|choice| choice["account"] == hint);
-                    if offered.is_empty() {
-                        if let Some(account) = hint.as_str() {
-                            offered.push(json!({ "account": account, "account_kind": kind_of(account), "pays": false, "label": "the account the app asked for", "granted": false }));
-                        }
-                    }
                 }
                 // An access request's hint is shown only when the wallet offers that account; it
                 // only says which box is ticked first (the person still chooses).
-                if request["account_hint"].is_string() && !offered.iter().any(|choice| choice["account"] == request["account_hint"]) {
+                if request["adding"] != true
+                    && request["account_hint"].is_string()
+                    && !offered.iter().any(|choice| choice["account"] == request["account_hint"])
+                {
                     if let Some(fields) = request.as_object_mut() {
                         fields.remove("account_hint");
                     }
@@ -11114,6 +11386,55 @@ impl NamesModule for Names {
                 if on_current {
                     if let Some(lns) = view["asset"].as_str().and_then(|def| lns_map.get(def)) {
                         view["token_lns"] = json!(lns);
+                    }
+                }
+            }
+            if view["adding"] == true {
+                if let Some(hint) = view["account_hint"].as_str().map(str::to_owned) {
+                    if self.wallet_holds(&hint).unwrap_or(false) {
+                        if view["choices"].as_array().is_none_or(Vec::is_empty) {
+                            view["choices"] = json!([{ "account": hint, "account_kind": kind_of(&hint), "pays": false, "label": "the account the app asked for", "granted": false }]);
+                        }
+                    } else {
+                        view["choices"] = json!([]);
+                        view["account_not_held"] = json!(format!(
+                            "This wallet doesn't hold {hint}, so it can't be added."
+                        ));
+                    }
+                }
+            }
+            // A text change on a registered name is signed and paid by the account of this wallet
+            // that holds it, public or private (independent review, 0.21.21, ported from
+            // `point_name` to the generic `set_text`): the sheet names it, approval checks it again.
+            if view["kind"] == provider::SET_TEXT && view["action"] == "set_text" {
+                let name = view["name"].as_str().unwrap_or_default().to_owned();
+                match self.resolve_name_holder(&name) {
+                    Ok((private, holder)) => {
+                        let written = provider::account_written(private, &holder);
+                        let acct_kind = if private { "private" } else { "public" };
+                        let is_main_pub = !private
+                            && self
+                                .names_setup()
+                                .ok()
+                                .and_then(|s| cli::default_public(&s).ok())
+                                .is_some_and(|pub_id| pub_id == registry::account_text(&holder));
+                        let label = if private {
+                            "Names wallet, private account"
+                        } else if is_main_pub {
+                            "Names wallet, main public account"
+                        } else {
+                            "Names wallet, public account"
+                        };
+                        view["account"] = json!(written);
+                        view["choices"] = json!([{ "account": written, "account_kind": acct_kind, "pays": true, "label": label, "granted": true }]);
+                        if private {
+                            provider::apply_private_set_text_fee(view);
+                        }
+                    }
+                    Err(why) => {
+                        view["account"] = Value::Null;
+                        view["choices"] = json!([]);
+                        view["point_error"] = json!(why);
                     }
                 }
             }
@@ -12177,7 +12498,10 @@ impl NamesModule for Names {
             let dir = self.msg_dir()?;
             let identity = self.msg.ensure_identity(&dir)?;
             self.invalidate_done_turn_on();
-            let (main_name, hold_checking) = self.verify_saved_main_name();
+            // The main name is read again only when due (0.21.18): this is asked every 15 s.
+            let now = std::time::Instant::now();
+            let every = if self.main_reads.take(now, main_reread_after(jitter_random())) { std::time::Duration::ZERO } else { MAIN_READ_KEEP };
+            let (main_name, hold_checking) = self.verify_saved_main_name(every);
             let mut main_msg: Option<String> = None;
             let mut main_pq_ok = false;
             let mut main_checking = hold_checking;
@@ -12188,7 +12512,7 @@ impl NamesModule for Names {
                         let key = Self::msg_entry_key(&sequencer, &program, main);
                         let lane = served::Lane::Own(format!("names@{}", served::host_of(&sequencer)));
                         let main_owned = main.clone();
-                        let snap = self.served.read(&key, READ_FRESH, lane, move || {
+                        let snap = self.served.read(&key, every, lane, move || {
                             let reg = Registry::new(&sequencer, program);
                             let derived = derived_kept(&main_owned);
                             resolve_msg_entry_json(&reg, &main_owned, &derived)
@@ -12200,6 +12524,8 @@ impl NamesModule for Names {
                             }
                         } else if snap.updating {
                             main_checking = true;
+                        } else {
+                            self.main_reads.retry_within(now, MAIN_REREAD_RETRY);
                         }
                     }
                 }
@@ -12242,6 +12568,8 @@ impl NamesModule for Names {
             Ok(id) => id,
             Err(why) => return reply(Err(why)),
         };
+        // Turning messages on is the person using Messages: the delivery network is joined (0.21.18).
+        self.msg.want_transport();
         let our_addr = identity.public_hex();
         let entry_key = self
             .registry()
@@ -12313,6 +12641,12 @@ impl NamesModule for Names {
         if let Err(refused) = only_the_names_app() {
             return reply(Err(refused));
         }
+        // Messages' list asked after a gap: Messages was opened, and the main name is read again.
+        let now = std::time::Instant::now();
+        if self.msg_list_at.is_none_or(|at| now.duration_since(at) > MESSAGES_OPEN_GAP) {
+            self.main_reads.due_now();
+        }
+        self.msg_list_at = Some(now);
         reply((|| {
             let dir = self.msg_dir()?;
             let list = self.msg.conversations(&dir)?;
@@ -12338,7 +12672,7 @@ impl NamesModule for Names {
         }
         reply((|| {
             let dir = self.msg_dir()?;
-            let (main_name, _) = self.verify_saved_main_name();
+            let (main_name, _) = self.verify_saved_main_name(READ_FRESH);
             let reg = self.registry();
             self.msg.send(&dir, &to, &text, main_name.as_deref(), |name| {
                 let reg = reg.as_ref().map_err(Clone::clone)?;
@@ -12354,7 +12688,12 @@ impl NamesModule for Names {
         }
         reply((|| {
             let dir = self.msg_dir()?;
-            self.msg.retry(&dir, &message_id)
+            let reg = self.registry();
+            self.msg.retry_with(&dir, &message_id, |n| {
+                let reg = reg.as_ref().map_err(Clone::clone)?;
+                let derived = derived_kept(n);
+                resolve_msg_entry(reg, n, &derived)
+            })
         })())
     }
 
@@ -12371,6 +12710,37 @@ impl NamesModule for Names {
                 resolve_msg_entry(reg, n, &derived)
             })
         })())
+    }
+
+    fn msg_rln_retry(&mut self) -> String {
+        if let Err(refused) = only_the_names_app() {
+            return reply(Err(refused));
+        }
+        self.msg.rln_retry();
+        reply(Ok(self.msg.rln_status()))
+    }
+
+    fn produce_auth(&mut self, args_json: String) -> String {
+        let caller = calling();
+        let allowed = caller.is_module(rln::ALLOCATION_CLIENT_MODULE)
+            || matches!(caller, logos_rust_sdk::LogosCaller::HostAnchor);
+        let out = (|| -> Result<Value, String> {
+            if !allowed {
+                return Err(format!("only {} may ask Names to sign; refused for {}", rln::ALLOCATION_CLIENT_MODULE, caller.describe_for_human()));
+            }
+            let (action, asked_name) = rln::produce_request(&args_json)?;
+            let (name, device) = self.msg.rln_take_arm(&asked_name)?;
+            // The bundled (public) tool: a kept proving tool from before 0.21.19 has no rln-auth.
+            let setup = self.public_setup()?;
+            let command = vec!["rln-auth".to_owned(), name, "--action".to_owned(), action, "--device".to_owned(), device.to_string()];
+            // A read that signs: no wallet lock, two chain reads. The allocation client waits 190 s in all.
+            let printed = cli::run_capture_text(&setup, command, std::time::Duration::from_secs(30))?;
+            rln::produced(&printed)
+        })();
+        match out {
+            Ok(v) => v.to_string(),
+            Err(e) => json!({ "error": e }).to_string(),
+        }
     }
 
     fn msg_mark_read(&mut self, conversation_id: String) -> String {
@@ -12650,6 +13020,9 @@ const NFT_ROOT_WARNING: &str = "This is an NFT program: a call can send, print o
 
 /// What the app that asked is told when its call wasn't sent (`request_status` `error`).
 const CALL_NOT_SENT: &str = "the wallet couldn't send it";
+/// What the app is told of a call that was sent and reverted on chain: it ran, failed, and its
+/// fee was charged (0.21.20; it was told CALL_NOT_SENT, which isn't so).
+const CALL_REVERTED: &str = "it was sent and failed on chain; its fee was charged";
 const CALL_NEEDS_UPDATE: &str = "Names Wallet needs an update to send this";
 const CALL_NOT_SET_UP: &str = "Names Wallet isn't set up to send this yet";
 /// Non-revealing app-facing reason code (`error_code`) when a public call is refused because the
@@ -12804,13 +13177,9 @@ impl Names {
                 net["version"].as_str().unwrap_or("this network")
             ));
         }
-        // Adding to a grant: only an account the wallet holds (the sheet could offer nothing else).
+        // Adding to a grant: queue the request whatever the hint so a connected app can't
+        // test whether an unshared account belongs to this wallet; the sheet and approval check it.
         let adding = !granted.is_empty();
-        if let Some(hint) = hint.as_deref().filter(|_| adding) {
-            if !self.wallet_holds(hint)? {
-                return Err(format!("the Names wallet doesn't hold {hint}, so it can't be added to this app's access"));
-            }
-        }
         // What this app had until it dropped its own access: ticked again on the sheet (0.21.1).
         let shared_before = if adding { Vec::new() } else { self.shared_before(&app, now) };
         let store = self.store();
@@ -13489,7 +13858,7 @@ impl Names {
                             if let Some(to) = resolved.profile.account {
                                 let seen = registry::account_seen(&setup.sequencer, &to, start.deadline).map_err(|why| start_refused(&why))?;
                                 start.account_read = true;
-                                if !seen && !cli::balances_by(&setup, start.deadline).is_ok_and(|rows| rows.iter().any(|(acct, _)| *acct == format!("Public/{}", registry::account_text(&to)))) {
+                                if !seen && !holds_public(&setup, &format!("Public/{}", registry::account_text(&to))) {
                                     let Some(pay_addr) = resolved.payment_address() else {
                                         return Err(pay_address::UNSEEN_ACCOUNT_MSG.to_owned());
                                     };
@@ -13998,6 +14367,10 @@ impl Names {
         let jobs = self.jobs().ok();
         let now = provider::now_ms();
         let batches_dir = self.batches_dir();
+        let sequencer_now = self.sequencer.clone();
+        // (req_id, zone, entry): private calls sent and not seen in a block yet; their History
+        // line is kept by id so the chain read below settles it (0.21.20).
+        let mut private_sent: Vec<(String, Option<String>, Value)> = Vec::new();
         let store = self.store();
         let mut changed = private_changed;
         let mut tokens_moved = false;
@@ -14161,6 +14534,44 @@ impl Names {
                     continue;
                 }
 
+                // A private call the names tool sent and didn't see fail may still land: its wait
+                // ends long before a private call can (deal-room spike S6 landed 3 minutes after
+                // 0.21.19 said "not applied ... ask again"). It stays open as "sent", with its hash,
+                // until its receipt is read below, and is never offered again (0.21.20). Keyed on
+                // the log's `submitted <hash>`, so the older proving tool's words count too.
+                if kind == provider::PRIVATE_CALL && !done {
+                    let whole = job_id.as_deref().and_then(|job| jobs.as_ref().map(|j| j.whole_log(job))).unwrap_or_default();
+                    if let Some(tx) = provider_private::sent_maybe_landing(&whole) {
+                        request["state"] = json!("sent");
+                        request["tx"] = json!(tx);
+                        request["error"] = Value::Null;
+                        request["sequencer"] = json!(sequencer_now.clone());
+                        request["progress"] = json!(provider_private::NOT_SEEN_YET_LINE);
+                        let payer = request["fee_payer_account"]
+                            .as_str()
+                            .or_else(|| request["report"]["fee"]["payer"].as_str())
+                            .or_else(|| request["signer"].as_str())
+                            .or_else(|| request["account"].as_str())
+                            .unwrap_or_default()
+                            .to_owned();
+                        let mut line = json!({
+                            "kind": "app_private_call",
+                            "chain": "lez",
+                            "app": request["app"],
+                            "from": payer,
+                            "to": request["account"],
+                            "state": "sending",
+                            "tx": tx,
+                        });
+                        let fee = cli::parse_fee(&whole);
+                        if !fee.is_null() {
+                            line["fee"] = fee;
+                        }
+                        private_sent.push((request["id"].as_str().unwrap_or_default().to_owned(), request["zone"].as_str().map(str::to_owned), line));
+                        changed = true;
+                        continue;
+                    }
+                }
                 request["state"] = json!(if done { "done" } else { "failed" });
                 request["finished"] = json!(now);
                 if !done {
@@ -14226,6 +14637,17 @@ impl Names {
                 }
                 tokens_moved |= request["asset_kind"] == provider::TOKEN;
                 changed = true;
+            }
+        }
+        if !private_sent.is_empty() {
+            let fallback_zone = self.zones.current_id().to_owned();
+            for (req_id, zone, line) in private_sent {
+                let Some(dir) = config_dir() else { break };
+                let zone = zone.as_deref().unwrap_or(&fallback_zone);
+                let act_id = activity::add(&dir, now / 1000, activity::in_zone(line, zone));
+                if let Some(request) = self.store().get_mut(&req_id) {
+                    request["activity_id"] = json!(act_id);
+                }
             }
         }
         // Generic `set_text`: advance step 1 (commit -> reveal) and step 2 (register -> set_text).
@@ -14350,6 +14772,55 @@ impl Names {
                 Some((id, tx, seq, act))
             })
             .collect();
+        // History lines of sends whose job ended before their block (0.21.20): read the same way,
+        // and settled by their receipt.
+        let followed: Vec<(String, String)> = config_dir()
+            .map(|dir| {
+                activity::all(&dir)
+                    .into_iter()
+                    .filter(|entry| entry["follow"] == true && entry["state"] == "sending")
+                    .filter_map(|entry| Some((entry["id"].as_str()?.to_owned(), entry["hash"].as_str().filter(|h| !h.is_empty())?.to_owned())))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for (act_id, tx) in followed {
+            let seq = default_seq.clone();
+            let key = format!("provider:tx:{seq}:{tx}");
+            let (poll_seq, poll_tx) = (seq.clone(), tx.clone());
+            let snap = self.served.read(&key, std::time::Duration::from_secs(5), served::Lane::Host(seq), move || {
+                let status = registry::tx_status(&poll_seq, &poll_tx, registry::Deadline::after(std::time::Duration::from_secs(10)))?;
+                Ok(match status {
+                    registry::TxStatus::Pending => json!({ "status": "pending" }),
+                    registry::TxStatus::Applied { block } => json!({ "status": "applied", "block": block }),
+                    registry::TxStatus::Reverted { block, fee } => json!({ "status": "reverted", "block": block, "fee": fee.map(|fee| fee.to_string()) }),
+                })
+            });
+            let Some(val) = snap.value else { continue };
+            let Some(dir) = config_dir() else { continue };
+            match val["status"].as_str() {
+                Some("applied") => {
+                    activity::update(&dir, &act_id, &json!({ "state": "done", "follow": Value::Null }));
+                    self.served.forget_key(&key);
+                    balances_changed = true;
+                }
+                Some("reverted") => {
+                    let fee = val["fee"].as_str().map(str::to_owned);
+                    let fee_text = fee.as_deref().map_or_else(|| "its fee".to_owned(), |fee| format!("its fee of {fee}"));
+                    let mut settled = json!({
+                        "state": "failed",
+                        "follow": Value::Null,
+                        "problem": format!("{tx} was included in a block but reverted: it failed on chain; {fee_text} was charged and nothing else applied"),
+                    });
+                    if let Some(fee) = fee {
+                        settled["fee"] = json!({ "about": Value::Null, "at_most": Value::Null, "paid": fee });
+                    }
+                    activity::update(&dir, &act_id, &settled);
+                    self.served.forget_key(&key);
+                    balances_changed = true;
+                }
+                _ => {}
+            }
+        }
         for (req_id, tx, seq, act_id) in sent_calls {
             let key = format!("provider:tx:{seq}:{tx}");
             let poll_seq = seq.clone();
@@ -14367,7 +14838,7 @@ impl Names {
                     Ok(match status {
                         registry::TxStatus::Pending => json!({ "status": "pending" }),
                         registry::TxStatus::Applied { block } => json!({ "status": "applied", "block": block }),
-                        registry::TxStatus::Reverted { block } => json!({ "status": "reverted", "block": block }),
+                        registry::TxStatus::Reverted { block, fee } => json!({ "status": "reverted", "block": block, "fee": fee.map(|fee| fee.to_string()) }),
                     })
                 },
             );
@@ -14378,6 +14849,14 @@ impl Names {
                         request["state"] = json!("done");
                         request["finished"] = json!(now);
                         request["error"] = Value::Null;
+                        // A private call followed here (0.21.20): what its job's end would have done.
+                        if request["kind"] == provider::PRIVATE_CALL {
+                            tokens_moved = true;
+                            if let Some(fields) = request.as_object_mut() {
+                                fields.remove("message");
+                                fields.remove("progress");
+                            }
+                        }
                     }
                     if let (Some(dir), Some(aid)) = (config_dir(), act_id.as_deref()) {
                         activity::update(&dir, aid, &json!({ "state": "done" }));
@@ -14388,15 +14867,28 @@ impl Names {
                 }
                 Some("reverted") => {
                     let block_text = val["block"].as_u64().map_or_else(String::new, |b| format!(" in block {b}"));
-                    let problem = format!("{tx} was included{block_text} but reverted: it failed on chain or raced with another change; its fee was charged and nothing else applied");
+                    let fee = val["fee"].as_str().map(str::to_owned);
+                    let fee_text = fee.as_deref().map_or_else(|| "its fee".to_owned(), |fee| format!("its fee of {fee}"));
+                    let problem = format!("{tx} was included{block_text} but reverted: it failed on chain or raced with another change; {fee_text} was charged and nothing else applied");
                     if let Some(request) = self.store().get_mut(&req_id) {
                         request["state"] = json!("failed");
                         request["finished"] = json!(now);
-                        request["error"] = json!(CALL_NOT_SENT);
+                        request["error"] = json!(CALL_REVERTED);
                         request["problem"] = json!(problem.clone());
+                        if request["kind"] == provider::PRIVATE_CALL {
+                            tokens_moved = true;
+                            if let Some(fields) = request.as_object_mut() {
+                                fields.remove("message");
+                                fields.remove("progress");
+                            }
+                        }
                     }
                     if let (Some(dir), Some(aid)) = (config_dir(), act_id.as_deref()) {
-                        activity::update(&dir, aid, &json!({ "state": "failed", "problem": problem }));
+                        let mut settled = json!({ "state": "failed", "problem": problem });
+                        if let Some(fee) = fee {
+                            settled["fee"] = json!({ "about": Value::Null, "at_most": Value::Null, "paid": fee });
+                        }
+                        activity::update(&dir, aid, &settled);
                     }
                     self.served.forget_key(&key);
                     changed = true;
@@ -14432,6 +14924,68 @@ impl Names {
         }
     }
 
+    /// Finds which account of this wallet actually holds `name` (public or private) for a
+    /// `set_text` sheet or approval (independent review, 0.21.21: `point_name`'s, now the generic
+    /// `set_text`'s). Returns a plain refusal if the name is not registered, held by someone
+    /// else, or in its grace period.
+    fn resolve_name_holder(&mut self, name: &str) -> Result<(bool, AccountId), String> {
+        let registry = self.registry()?;
+        let derived = self.derived(name);
+        let resolved = registry.resolve(name, &derived)?;
+        let chain_now = registry.now().unwrap_or_else(|_| registry::local_now());
+        let Some(rec) = resolved.as_ref().filter(|r| !r.gone(chain_now)) else {
+            return Err(format!("{name}{} is not registered", registry::NAME_SUFFIX));
+        };
+        let setup = self.names_setup()?;
+        let mut public_ids = Vec::new();
+        let mut private_ids = Vec::new();
+        if let Ok(default_pub) =
+            cli::default_public(&setup).and_then(|s| registry::parse_account(&s))
+        {
+            public_ids.push(default_pub);
+        }
+        if let Some(default_priv) = cli::saved_account(&setup.wallet, "private")
+            .and_then(|s| registry::parse_account(&s).ok())
+        {
+            private_ids.push(default_priv);
+        }
+        if let Ok(held) = wallet::accounts(&setup) {
+            for id in held.public {
+                if !public_ids.contains(&id) {
+                    public_ids.push(id);
+                }
+            }
+            for (id, _) in held.private {
+                if !private_ids.contains(&id) {
+                    private_ids.push(id);
+                }
+            }
+        }
+        let found = public_ids
+            .into_iter()
+            .find(|acct| rec.is_held_by_name(name, &derived, acct))
+            .map(|id| (false, id))
+            .or_else(|| {
+                private_ids
+                    .into_iter()
+                    .find(|acct| rec.is_held_by_name(name, &derived, acct))
+                    .map(|id| (true, id))
+            });
+        let Some((private, holder)) = found else {
+            return Err(format!(
+                "{name}{} is already held by someone else; choose another name",
+                registry::NAME_SUFFIX
+            ));
+        };
+        if rec.in_grace(chain_now) {
+            return Err(format!(
+                "{name}{} has lapsed and is in its grace period; renew it in Names Wallet first",
+                registry::NAME_SUFFIX
+            ));
+        }
+        Ok((private, holder))
+    }
+
     /// Approves a generic `set_text` request (either setting a text record directly on an owned
     /// name, or registering a free name via commit + reveal wait + register and then setting it).
     fn approve_set_text(&mut self, id: &str, request: &Value, account: &str) -> Result<Value, String> {
@@ -14439,15 +14993,8 @@ impl Names {
         self.asked_here(request)?;
         self.names_here()?;
         let (private, acct_id) = provider::account_ref(account)?;
-        if private {
-            return Err("updating an LNS name uses a public account".to_owned());
-        }
-        let written = provider::account_written(false, &acct_id);
+        let written = provider::account_written(private, &acct_id);
         let bare_account = registry::account_text(&acct_id);
-        let expected_acct = request["account"].as_str().unwrap_or_default();
-        if !expected_acct.is_empty() && expected_acct != written {
-            return Err(format!("this request pays from {expected_acct}"));
-        }
         let name = request["name"].as_str().unwrap_or_default().to_owned();
         let key = request["key"].as_str().unwrap_or_default().to_owned();
         let value = request["value"].as_str().unwrap_or_default().to_owned();
@@ -14460,7 +15007,25 @@ impl Names {
             .collect();
         let term = request["term"].as_str().unwrap_or("1y").to_owned();
         let action = request["action"].as_str().unwrap_or("set_text");
-        let setup = self.names_public_setup()?;
+        if action == "register_and_set" {
+            // A registration is paid by the public account the request names.
+            if private {
+                return Err("updating an LNS name uses a public account".to_owned());
+            }
+            let expected_acct = request["account"].as_str().unwrap_or_default();
+            if !expected_acct.is_empty() && expected_acct != written {
+                return Err(format!("this request pays from {expected_acct}"));
+            }
+        } else {
+            // The account that holds the name signs and pays, public or private, and only the one
+            // the sheet named (independent review, 0.21.21); held by someone else or in its grace
+            // period is refused here, as on the sheet.
+            let (holder_private, holder_id) = self.resolve_name_holder(&name)?;
+            if private != holder_private || acct_id != holder_id {
+                return Err("approve it with the account it names".to_owned());
+            }
+        }
+        let setup = if private { self.names_setup()? } else { self.names_public_setup()? };
         let jobs = self.jobs()?;
 
         let mut outcome = json!({
@@ -17152,6 +17717,10 @@ mod tests {
             msg: msg::Messenger::new(),
             msg_dir: None,
             msg_turn_on_job: None,
+            main_reads: SlowReads::default(),
+            msg_list_at: None,
+            lez_split: false,
+            acct_read: None,
         }
     }
 
@@ -17749,6 +18318,7 @@ mod tests {
         names.net = Net::Lez04;
         names.sequencer = registry::stub_chain_at(1_800_000_000_000);
 
+        connect(&mut names, "demo_app", &format!("Public/{PUBLIC}"));
         as_caller(app("demo_app"));
         let proposed = parsed(&names.propose_set_text(
             "mycat".into(),
@@ -17824,6 +18394,7 @@ mod tests {
         std::fs::write(setup.wallet.join("names.json"), format!("{{\"public\":\"{PUBLIC}\",\"private\":\"{PRIVATE}\"}}")).unwrap();
         names.net = Net::Lez04;
         names.sequencer = registry::stub_chain_at(1_800_000_000_000);
+        connect(&mut names, "demo_app", &format!("Public/{PUBLIC}"));
         as_caller(app("demo_app"));
         let proposed = parsed(&names.propose_set_text(
             "mycat".into(),
@@ -18256,6 +18827,15 @@ mod tests {
             (200, fixture(file))
         });
         std::env::set_var("LOGOS_NAMES_BRIDGE_RPC", &url);
+        // Set back however the test ends: another test reading the bridge network would ask this
+        // stand-in otherwise.
+        struct Unset;
+        impl Drop for Unset {
+            fn drop(&mut self) {
+                std::env::remove_var("LOGOS_NAMES_BRIDGE_RPC");
+            }
+        }
+        let _unset = Unset;
         let mut names = fresh();
         let asked = json!([format!("Public/{owner}"), "Private/4wBqpZM9xaSheZzJSMawUKKwhdpChKbZ5eu5ky4Vigw"]).to_string();
         let first = parsed(&names.bridge_net_balances(asked.clone()));
@@ -18268,8 +18848,25 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(50));
             value = parsed(&names.bridge_net_balances(asked.clone()))["value"].clone();
         }
+        // 0.21.18: an account is read on its own, when the balance book's plan says it is due (its
+        // first read at a random time in the first 2 minutes): until then its row says `unread`
+        // (never a balance of 0 noted in the History). Made due now here, the next read fills it.
+        let account = value["read"]["accounts"][0].clone();
+        assert!(account["unread"] == true || account["native"] == "23786858", "{value}");
+        let bridge_scope = format!("|bridge:{url}");
+        balance_book::all_due_now_where(|scope| scope.ends_with(&bridge_scope));
+        let fresh_ask = json!({ "accounts": serde_json::from_str::<Value>(&asked).unwrap(), "fresh": true }).to_string();
+        value = parsed(&names.bridge_net_balances(fresh_ask))["value"].clone();
+        for _ in 0..100 {
+            if value["read"]["accounts"][0]["native"] == "23786858" {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            value = parsed(&names.bridge_net_balances(asked.clone()))["value"].clone();
+        }
         let account = &value["read"]["accounts"][0];
         assert_eq!((account["native"].as_str(), account["tokens"][1]["symbol"].as_str(), account["tokens"][1]["amount"].as_str()), (Some("23786858"), Some("wETH"), Some("100000000000000000")), "{value}");
+        assert_ne!(account["kept"], true, "this read read it");
         assert_eq!(value["read"]["accounts"].as_array().map(Vec::len), Some(1), "the private account isn't read");
         assert!(parsed(&names.bridge_net_balances("[\"Public/abc\"]".into()))["error"].as_str().unwrap().contains("public account"));
         // A watched account that isn't the wallet's: read too, marked, nothing there.
@@ -18293,7 +18890,6 @@ mod tests {
         as_caller(logos_rust_sdk::LogosCaller::Module { name: "evil_ui".into(), instance: None });
         assert_eq!(parsed(&names.bridge_net_balances(asked))["success"], false);
         as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
-        std::env::remove_var("LOGOS_NAMES_BRIDGE_RPC");
     }
 
     // ── The Logos Blockchain, against a stand-in node ──────────────────
@@ -20336,6 +20932,81 @@ mod tests {
         logos_rust_sdk::LogosCaller::Module { name: name.into(), instance: None }
     }
 
+    /// 0.21.18: with a names tool that reads no public account (`balance --no-public`), the wallet's
+    /// public accounts are shown as last read at once, and read one per ask, each on its own; a
+    /// read begun before a send is dropped.
+    #[test]
+    fn split_balance_shows_the_book_at_once_and_reads_one_public_account_per_ask() {
+        let tail = format!(
+            "case \"$*\" in\n*no-public*) echo 'public accounts (seen on chain):'; echo '  Public/{PUBLIC}  not-read  (default)'; echo '  Public/{OTHER}  not-read'; echo 'private accounts (only this wallet sees them):'; echo '  Private/{PRIVATE}  250  (default)'; echo 'private total: 250' ;;\n*balance*) echo 'old read' > \"$(dirname \"$0\")/burst\"; echo '  Public/{PUBLIC}  9' ;;\nesac"
+        );
+        let (mut names, dir) = with_fake_cli("split-balance", &tail);
+        names.program = None; // off the registry: a read is the balance alone
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let config = config_dir().unwrap();
+        let _ = std::fs::remove_dir_all(&config);
+        std::fs::create_dir_all(&config).unwrap();
+        let setup = names.public_setup().unwrap();
+        let scope = balance_book::scope_of(&setup.wallet, &setup.sequencer);
+        // OTHER was read before (a book from an earlier run): shown at once; PUBLIC never was.
+        balance_book::keep(&config, &scope, &format!("Public/{OTHER}"), 5, None, 1);
+        registry::BALANCES.with(|held| {
+            let mut held = held.borrow_mut();
+            held.push((registry::parse_account(PUBLIC).unwrap(), 1_500));
+            held.push((registry::parse_account(OTHER).unwrap(), 7));
+        });
+        let first = parsed(&names.cli_balance());
+        assert_eq!(first["success"], true, "{first}");
+        let row = |reply: &Value, id: &str| reply["value"]["accounts"].as_array().unwrap().iter().find(|row| row["account"] == format!("Public/{id}")).cloned().unwrap();
+        assert_eq!(row(&first, OTHER)["balance"], "5", "{first}");
+        assert_eq!(row(&first, PUBLIC)["balance"], Value::Null, "never read: unknown, not 0");
+        assert!(!dir.join("burst").exists(), "never the read of every public account");
+        assert!(names.lez_split);
+
+        // Due now: one account per ask (the gap holds the next one back), its answer kept.
+        balance_book::all_due_now(&scope);
+        let _ = names.cli_balance();
+        let _ = names.cli_balance();
+        let kept = balance_book::known(&config, &scope);
+        let fresh: Vec<&String> = kept.iter().filter(|(_, known)| known.at > 1).map(|(account, _)| account).collect();
+        assert_eq!(fresh.len(), 1, "one account per ask, then the gap: {kept:?}");
+        let reading = fresh[0].clone();
+        assert_eq!(kept[&reading].balance, if reading.ends_with(PUBLIC) { "1500" } else { "7" });
+        // The next ask after the gap reads the other one, on its own.
+        balance_book::no_gap(&scope);
+        let _ = names.cli_balance();
+        let kept = balance_book::known(&config, &scope);
+        assert_eq!(kept.iter().filter(|(_, known)| known.at > 1).count(), 2, "{kept:?}");
+        assert!(!dir.join("burst").exists());
+
+        // A read begun before a send (the wallet's read generation moved on) is dropped, never kept.
+        let account = format!("Public/{OTHER}");
+        let before = cli::balance_gen(&setup.wallet);
+        names.forget_balances(); // what a send's start does
+        let stale = served::Snap { value: Some(json!({ "asked": { "rows": [[account, "99"]], "minted": [] }, "home": false })), ..served::Snap::default() };
+        assert!(!names.account_read_ended(&config, &setup.wallet, &scope, &account, before, now(), &stale));
+        assert_ne!(balance_book::known(&config, &scope)[&account].balance, "99");
+        let current = cli::balance_gen(&setup.wallet);
+        assert!(names.account_read_ended(&config, &setup.wallet, &scope, &account, current, now(), &stale));
+        assert_eq!(balance_book::known(&config, &scope)[&account].balance, "99");
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(config);
+    }
+
+    #[test]
+    fn pending_accounts_are_those_of_moving_entries_and_followed_bridges() {
+        let a = format!("Public/{PUBLIC}");
+        let b = format!("Public/{OTHER}");
+        let entries = vec![
+            json!({ "chain": "lez", "state": "sending", "kind": "pay_account", "from": a, "to": format!("Private/{PRIVATE}") }),
+            json!({ "chain": "lez", "state": "done", "kind": "pay_account", "from": b, "to": "Public/X" }),
+            json!({ "chain": "lez", "state": "in_block", "kind": "renew", "name": "alice" }),
+        ];
+        let pending = pending_public(&entries, Some("Public/DEF"), &[("Public/BR".to_owned(), [1; 32]), ("Private/P".to_owned(), [2; 32])]);
+        assert_eq!(pending.into_iter().collect::<Vec<_>>(), vec!["Public/BR".to_owned(), a.clone(), "Public/DEF".to_owned()]);
+        assert_eq!(entry_public_accounts(&json!({ "from": a, "to": b, "received": { "Public/R": "1" } })), vec![a, b, "Public/R".to_owned()]);
+    }
+
     /// A module with a fake CLI whose wallet has a public and a private
     /// account, a provider store of its own, and a sequencer nobody answers.
     fn with_wallet(label: &str, tail: &str) -> (Names, std::path::PathBuf) {
@@ -20604,11 +21275,36 @@ mod tests {
         as_caller(app("lez_bridge"));
         let again = parsed(&names.request_access_with("to claim deposits".into(), json!({ "account_hint": format!("Public/{PUBLIC}") }).to_string()));
         assert_eq!((again["value"]["state"].as_str(), again["value"]["request"].is_null()), (Some("approved"), true), "{again}");
-        // (Adding an account the wallet can't be shown to hold is refused: here its CLI lists nothing.)
+        // Asking to add an account the wallet doesn't hold queues the same pending request (no
+        // ownership oracle to the app); the sheet shows it isn't held and approval refuses it.
         let more = parsed(&names.request_access_with("to receive".into(), json!({ "account_hint": format!("Public/{OTHER}") }).to_string()));
-        assert_eq!(more["success"], false, "{more}");
+        assert_eq!(more["success"], true, "{more}");
+        assert_eq!(more["value"]["state"], "pending", "{more}");
+        let more_id = more["value"]["request"].as_str().unwrap().to_owned();
         as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
-        assert!(names.store().requests.iter().all(|r| !(r["app"] == "lez_bridge" && r["state"] == "pending")));
+        let more_views = parsed(&names.pending_requests())["value"].clone();
+        let more_sheet = more_views
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["id"] == more_id.as_str())
+            .unwrap()
+            .clone();
+        assert_eq!(more_sheet["choices"], json!([]), "{more_sheet}");
+        assert!(
+            more_sheet["account_not_held"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("doesn't hold"),
+            "{more_sheet}"
+        );
+        assert!(
+            approve(&mut names, &more_id, &format!("Public/{OTHER}"))["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("isn't one of the accounts")
+        );
+        parsed(&names.reject_request(more_id));
         // A hint for an account the wallet doesn't hold is not shown.
         as_caller(app("other_ui"));
         parsed(&names.request_access_with("x".into(), json!({ "account_hint": format!("Public/{OTHER}") }).to_string()));
@@ -20646,9 +21342,36 @@ mod tests {
         as_caller(app("lez_bridge"));
         let same = parsed(&names.request_access_with("to claim deposits".into(), hint(&private)));
         assert_eq!((same["value"]["state"].as_str(), same["value"]["request"].is_null()), (Some("approved"), true), "{same}");
-        // One the wallet doesn't hold: refused plainly, nothing asked.
+        // One the wallet doesn't hold: queues the same pending request as a held unshared account
+        // (no ownership oracle to the app); only the wallet's sheet says it isn't held.
         let stray = parsed(&names.request_access_with("to receive".into(), hint(&format!("Public/{unlisted}"))));
-        assert!(stray["error"].as_str().unwrap_or_default().contains("doesn't hold"), "{stray}");
+        assert_eq!(stray["success"], true, "{stray}");
+        assert_eq!(stray["value"]["state"], "pending", "{stray}");
+        let stray_id = stray["value"]["request"].as_str().unwrap().to_owned();
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let stray_sheet = parsed(&names.pending_requests())["value"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["id"] == stray_id.as_str())
+            .cloned()
+            .unwrap();
+        assert_eq!(stray_sheet["choices"], json!([]), "{stray_sheet}");
+        assert!(
+            stray_sheet["account_not_held"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("doesn't hold"),
+            "{stray_sheet}"
+        );
+        assert!(
+            approve(&mut names, &stray_id, &format!("Public/{unlisted}"))["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("isn't one of the accounts")
+        );
+        parsed(&names.reject_request(stray_id));
+        as_caller(app("lez_bridge"));
         // One it holds and the bridge doesn't see: a request to add it, offering that one only.
         let more = parsed(&names.request_access_with("to receive".into(), hint(&other)));
         let add = more["value"]["request"].as_str().unwrap_or_else(|| panic!("{more}")).to_owned();
@@ -22515,6 +23238,79 @@ mod tests {
         // The programs are remembered for the app: the next call's sheet doesn't flag them as new.
         as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
         assert_eq!(names.store().private.programs_of("lez_bridge").len(), 3);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 0.21.20 (deal-room spike S6): the names tool gave up waiting for a private call that
+    /// landed 3 minutes later and said "not applied ... ask again"; the module called it failed.
+    /// A private call submitted and not seen to fail is now followed as "sent" until its receipt
+    /// says: pending keeps it "sent" (never "didn't go through"), applied makes it "done".
+    #[test]
+    fn a_private_call_sent_and_not_seen_yet_is_followed_until_it_lands() {
+        let report = include_str!("../testdata/bridge-claim-leaf1.report.json").replace("2if1EJVcZwFT3oXxF4uewB2mk2XDXpmCWwTtBwUQ6HUC", PRIVATE);
+        let report: Value = serde_json::from_str(&report).unwrap();
+        let tx = "00c6f1a77fb31ab2a43df7eb371d1723054e8e138fb15f0af4d3e85bcf02ec20";
+        // The proving tool Basecamp has today (names 0.21.0) says the old words.
+        let tail = format!(
+            "case \"$*\" in\n\
+             *\"private-call plan\"*) cat > /dev/null; echo 'phase: simulate'; echo '{}' ;;\n\
+             *\"private-call send\"*) echo 'phase: prove'; echo 'phase: submit'; echo 'submitted {tx}'; echo 'phase: confirm'; echo 'Error: the transaction was not applied: it is in no block. Nothing was spent and nothing was used up: ask again.' >&2; exit 1 ;;\n\
+             esac",
+            json!({ "report": report })
+        );
+        let (mut names, dir) = with_wallet("provider-private-late", &tail);
+        let account = format!("Private/{PRIVATE}");
+        let (bridge, token, attest, dusdc) = (
+            "JECKBkvoc2e3dC18Wm6zZJEC2BGMwUwLsdZiQzYTnUx7",
+            "4VScJ7mtwaanQ5gcSZZw2iAMHYAbLrVmbYKwEGx2eSex",
+            "4VhxvwLN5n3u3rZbsz2VNFVavLwc1niNvgxq8JJ15veK",
+            "FBqNAwJs9T4eNDw9pQXxXrLZNcnR1sTnnBEYzhudLQZJ",
+        );
+        let call = json!({
+            "programs": [bridge, token, attest],
+            "accounts": [
+                { "seed": "11".repeat(32), "of": attest, "program": attest },
+                { "seed": "22".repeat(32), "of": bridge },
+                { "account": dusdc, "program": token },
+                { "actor": "account", "program": token, "openings": true },
+                { "actor": "account", "program": "native", "openings": true },
+            ],
+            "message": "07".repeat(6595),
+            "openings": ["33".repeat(32)],
+            "fee_payer": "account",
+            "declared": { "credits": [{ "asset": dusdc, "amount": "100000000" }], "max_fee": "20000000" },
+        });
+        connect(&mut names, "lez_bridge", &format!("Public/{PUBLIC}"));
+        names.store().grant("lez_bridge", &[account.clone()], 0).unwrap();
+        as_caller(app("lez_bridge"));
+        let asked = parsed(&names.propose_private_call(account.clone(), call.to_string(), "Claim 100 dUSDC".into()))["value"].clone();
+        let id = asked["request"].as_str().unwrap().to_owned();
+        waited(&mut names, |names| names.request_status(id.clone()), |v| v["check"] == "ready");
+        registry::TX_STATUS.with(|m| m.borrow_mut().insert(tx.to_owned(), Ok(registry::TxStatus::Pending)));
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        assert_eq!(approve(&mut names, &id, &account)["value"]["state"], "running");
+        as_caller(app("lez_bridge"));
+        let sent = waited(&mut names, |names| names.request_status(id.clone()), |v| v["state"] != "running");
+        assert_eq!((sent["state"].as_str(), sent["tx"].as_str()), (Some("sent"), Some(tx)), "{sent}");
+        assert!(sent["error"].is_null(), "{sent}");
+        // Still not in a block: still "sent", and nothing says it failed or offers it again.
+        let still = parsed(&names.request_status(id.clone()))["value"].clone();
+        assert_eq!(still["state"], "sent", "{still}");
+        let kept = std::fs::read_to_string(dir.join("provider.json")).unwrap();
+        assert!(!kept.contains("didn't go through") && !kept.contains("not applied"), "{kept}");
+        let config = config_dir().unwrap();
+        let line = activity::all(&config).into_iter().find(|entry| entry["tx"] == tx).expect("a History line");
+        assert_eq!(line["state"], "sending", "{line}");
+        // It lands: "done", and its History line too.
+        registry::TX_STATUS.with(|m| m.borrow_mut().insert(tx.to_owned(), Ok(registry::TxStatus::Applied { block: None })));
+        let done = parsed(&names.request_status(id.clone()))["value"].clone();
+        assert_eq!(done["state"], "done", "{done}");
+        let line = activity::all(&config).into_iter().find(|entry| entry["tx"] == tx).unwrap();
+        assert_eq!(line["state"], "done", "{line}");
+        let kept = std::fs::read_to_string(dir.join("provider.json")).unwrap();
+        assert!(!kept.contains(&"07".repeat(64)), "the message is dropped once it settles");
+        registry::TX_STATUS.with(|m| m.borrow_mut().clear());
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -24795,8 +25591,11 @@ mod tests {
             assert_eq!(parsed(&claim)["value"]["code"], "pending", "{claim}");
         }
         // The reads end on their own threads: within the reads' own budgets, the calls answer with
-        // what they read (or why they couldn't), never busy for good.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        // what they read (or why they couldn't), never busy for good. Since 0.21.18 the accounts
+        // are read one at a time a few seconds apart, so with an 8 s endpoint this takes longer
+        // than a minute; each call still answers within a second (poll_once checks that).
+        let read_from = std::time::Instant::now();
+        let deadline = read_from + std::time::Duration::from_secs(240);
         let ended = loop {
             std::thread::sleep(std::time::Duration::from_millis(500));
             let answers = poll_once(&mut names, &calls);
@@ -24813,6 +25612,7 @@ mod tests {
             }
             assert!(std::time::Instant::now() < deadline, "the reads never ended: {answers:?}");
         };
+        eprintln!("the reads ended after {:?}", read_from.elapsed());
         assert_eq!(ended["faucet_info"]["value"]["amount"], "10000000", "{}", ended["faucet_info"]);
         // A read that ran out of time says so, in words; it isn't shown as a value.
         assert!(ended["settings"]["error"].as_str().unwrap_or_default().contains("didn't answer"), "{}", ended["settings"]);
@@ -25384,15 +26184,18 @@ mod tests {
         let (balances, sheet) = read(&mut names);
         assert_eq!(balances["value"]["read"]["bridges"].as_array().unwrap().len(), 6, "{balances}");
         let cold = std::mem::take(&mut *asked.lock().unwrap());
-        // The first read of a chain: the chain (2), each account (4), each bridge's Config once (6,
+        // The first read of a chain: the chain (2), at most one of the 4 accounts (0.21.18: each is
+        // read on its own when the balance book's plan says it is due, never all 4 together; its
+        // first read comes at a random time in the first 2 minutes), each bridge's Config once (6,
         // shared by the sheet), at most 4 definitions' names (the rest on the next reads), the
-        // faucet (1) and the registry's settings (3 `getAccountView`s: its settings and the clock);
-        // the wallet's own accounts come from the CLI, which this stand-in lists none of: 20.
+        // faucet (1) and the registry's settings (2 `getAccountView`s: its settings and the clock);
+        // the wallet's own accounts come from the CLI, which this stand-in lists none of: 15 or 16.
         let configs = cold.iter().filter(|method| method.contains("a Config")).count();
         assert_eq!(configs, 6, "each Config once, for the balances and the sheet: {cold:?}");
         // v8 (0.19): the registry's settings and the clock, read as 2 `getAccountView`s.
         assert_eq!(cold.iter().filter(|method| *method == "getAccountView").count(), 2, "{cold:?}");
-        assert_eq!(cold.len(), 2 + 4 + 6 + 4 + 1 + 2, "{cold:?}");
+        let base = 2 + 6 + 4 + 1 + 2;
+        assert!(cold.len() == base || cold.len() == base + 1, "at most one account a read: {cold:?}");
         // The sheet was made from those same reads: v5's burn checked against v5's Config.
         assert_eq!(sheet["burn"]["bridge_label"], "bridge v5", "{sheet}");
         // The next reads (every 30 s while the Wallet shows): the chain, the accounts and the
@@ -25405,7 +26208,8 @@ mod tests {
             let _ = read(&mut names);
             let warm = std::mem::take(&mut *asked.lock().unwrap());
             assert_eq!(warm.iter().filter(|method| method.contains("a Config")).count(), 0, "{warm:?}");
-            assert_eq!(warm.len(), 2 + accounts.len() + left, "{warm:?}");
+            // 0.21.18: at most one account a read (was all 4).
+            assert!(warm.len() == 2 + left || warm.len() == 2 + 1 + left, "{warm:?}");
         }
         BRIDGE_HTTP.with(|on| on.set(false));
         let _ = std::fs::remove_dir_all(dir);
@@ -27034,6 +27838,154 @@ mod tests {
     }
 
     #[test]
+    fn set_text_needs_a_connected_app_has_no_ownership_oracle_and_names_the_private_holder() {
+        // Independent review (0.21.21), ported from ChunkTech's `point_name` to the generic
+        // `set_text`. The store_file/store_folder content-hash part left Names with ChunkTech.
+        let expected_cid = "zz3MgqSM51NLftJAXR78DJxXHjVKvugoDyb1fcqPqWemgNZVEAxNp";
+        let (mut names, dir) = with_fake_cli("set-text-sec", "exit 0");
+        let setup = names.cli_setup().unwrap();
+        let script = "#!/bin/sh\n\
+            if [ \"$1\" = \"--version\" ]; then echo \"names 0.21.18 (LEZ v0.4.1)\"; exit 0; fi\n\
+            exit 0\n";
+        std::fs::write(&setup.program, script).unwrap();
+        std::fs::write(
+            setup.wallet.join("names.json"),
+            format!("{{\"public\":\"{PUBLIC}\",\"private\":\"{PRIVATE}\"}}"),
+        )
+        .unwrap();
+        names.net = Net::Lez04;
+        names.sequencer = registry::stub_chain_at(1_800_000_000_000);
+
+        // 1. An unconnected app is refused (7a).
+        as_caller(app("stranger"));
+        let res = parsed(&names.propose_set_text(
+            "mycat".into(),
+            "cid".into(),
+            expected_cid.to_owned(),
+            "Point mycat.lez".into(),
+            r#"{"register_if_free":true}"#.into(),
+        ));
+        assert_eq!(res["success"], false, "{res}");
+        assert_eq!(res["error"], NOT_CONNECTED, "{res}");
+
+        // Connect `chunktech` with Public/{PUBLIC}.
+        connect(&mut names, "chunktech", &format!("Public/{PUBLIC}"));
+
+        // 2. set_text: no ownership oracle before a request exists (7b), and the private holder on the sheet (3).
+        let priv_id = registry::parse_account(PRIVATE).unwrap();
+        let held_name = "privheld";
+        let held_derived = registry::derive(held_name);
+        let held_slot = registry::slot_id(held_name, &held_derived.id);
+        let held_owner = registry::owner_tag(&held_slot, &priv_id);
+        let other_name = "elseheld";
+        let other_derived = registry::derive(other_name);
+        registry::RECORDS.with(|records| {
+            records.borrow_mut().push((
+                held_derived.id,
+                registry::Resolved::simple(
+                    held_owner,
+                    registry::NEVER,
+                    registry::Profile::bare(held_name),
+                    false,
+                ),
+            ));
+            records.borrow_mut().push((
+                other_derived.id,
+                registry::Resolved::simple(
+                    [0x99; 32],
+                    registry::NEVER,
+                    registry::Profile::bare(other_name),
+                    false,
+                ),
+            ));
+        });
+
+        as_caller(app("chunktech"));
+        let set_cid = |names: &mut Names, name: &str| {
+            parsed(&names.propose_set_text(
+                name.into(),
+                "cid".into(),
+                expected_cid.to_owned(),
+                "Point the name".into(),
+                "{}".into(),
+            ))
+        };
+        let p_other = set_cid(&mut names, other_name);
+        assert_eq!(
+            p_other["success"], true,
+            "must queue even when held by someone else: {p_other}"
+        );
+        assert!(p_other["value"]["account"].is_null(), "{p_other}");
+        let other_id = p_other["value"]["request"].as_str().unwrap().to_owned();
+
+        let p_priv = set_cid(&mut names, held_name);
+        assert_eq!(p_priv["success"], true, "{p_priv}");
+        assert!(p_priv["value"]["account"].is_null(), "{p_priv}");
+        let priv_req_id = p_priv["value"]["request"].as_str().unwrap().to_owned();
+
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let pending = parsed(&names.pending_requests())["value"].clone();
+        let other_sheet = pending
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == other_id.as_str())
+            .cloned()
+            .unwrap();
+        assert_eq!(other_sheet["choices"], json!([]), "{other_sheet}");
+        assert!(
+            other_sheet["point_error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("someone else"),
+            "{other_sheet}"
+        );
+        assert!(
+            approve(&mut names, &other_id, &format!("Public/{PUBLIC}"))["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("someone else")
+        );
+
+        let priv_sheet = pending
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == priv_req_id.as_str())
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            priv_sheet["account"],
+            format!("Private/{PRIVATE}"),
+            "{priv_sheet}"
+        );
+        assert_eq!(
+            priv_sheet["choices"][0]["account"],
+            format!("Private/{PRIVATE}"),
+            "{priv_sheet}"
+        );
+        assert_eq!(
+            priv_sheet["choices"][0]["account_kind"], "private",
+            "{priv_sheet}"
+        );
+        assert_eq!(
+            priv_sheet["fee_estimate"],
+            provider::PRIVATE_SET_TEXT_FEE_ESTIMATE.to_string(),
+            "{priv_sheet}"
+        );
+        assert_eq!(
+            approve(&mut names, &priv_req_id, &format!("Public/{PUBLIC}"))["success"],
+            false
+        );
+        let approved_priv = approve(&mut names, &priv_req_id, &format!("Private/{PRIVATE}"));
+        assert_eq!(approved_priv["success"], true, "{approved_priv}");
+
+        registry::RECORDS.with(|records| records.borrow_mut().clear());
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn names_messages_methods_enforce_caller_and_round_trip() {
         let (mut names, dir) = with_fake_cli("names-msg", "exit 0");
         names.msg_dir = Some(dir.clone());
@@ -27054,6 +28006,15 @@ mod tests {
 
         // Names app can check status, send to an address, read back, and mark read
         as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        // 0.21.18: messages off and Messages not opened: the status (asked every 15 s) joins nothing.
+        for _ in 0..4 {
+            let st = parsed(&names.msg_status());
+            assert_eq!(st["success"], true, "{st}");
+            assert_eq!(st["value"]["transport_wanted"], false, "{st}");
+        }
+        assert_eq!(msg::test_stand_in::with(|d| d.calls.clone()), Vec::<String>::new());
+        // Opening Messages (its list) joins the delivery network.
+        assert_eq!(parsed(&names.msg_conversations())["success"], true);
         for _ in 0..4 {
             let st = parsed(&names.msg_status());
             assert_eq!(st["success"], true, "{st}");
@@ -27081,6 +28042,80 @@ mod tests {
         let marked = parsed(&names.msg_mark_read(cid));
         assert_eq!(marked["success"], true, "{marked}");
 
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 0.21.18: the main name's slow re-read is 5 to 8 minutes, drawn once per read.
+    #[test]
+    fn main_name_reread_interval_is_minutes_with_jitter_never_15_s() {
+        let min = std::time::Duration::from_secs(5 * 60);
+        let max = std::time::Duration::from_secs(8 * 60);
+        for random in [0, 1, 59, 180, 181, 12_345, u64::MAX] {
+            let after = main_reread_after(random);
+            assert!(after >= min && after <= max, "{random}: {after:?}");
+        }
+        assert_eq!(main_reread_after(0), min);
+        assert_eq!(main_reread_after(180), max);
+        // Different draws give different waits (not a fixed beat).
+        let waits: std::collections::BTreeSet<_> = (0..64u64).map(|r| main_reread_after(r * 7)).collect();
+        assert!(waits.len() > 30, "{waits:?}");
+        // jitter_random gives numbers, so two plans rarely match.
+        let plans: std::collections::BTreeSet<_> = (0..16).map(|_| main_reread_after(jitter_random())).collect();
+        assert!(plans.len() > 1, "{plans:?}");
+    }
+
+    #[test]
+    fn slow_reads_read_at_first_then_only_when_due_or_opened() {
+        let start = std::time::Instant::now();
+        let every = std::time::Duration::from_secs(400);
+        let mut reads = SlowReads::default();
+        assert!(reads.take(start, every), "the first ask reads");
+        // Asked every 15 s (the app's unread-count timer) for 6 minutes: no read.
+        for tick in 1..=24u64 {
+            assert!(!reads.take(start + std::time::Duration::from_secs(15 * tick), every), "tick {tick}");
+        }
+        // Due at the planned time, then planned again from then.
+        assert!(reads.take(start + every, every));
+        assert!(!reads.take(start + every + std::time::Duration::from_secs(15), every));
+        // Messages opened: the next ask reads.
+        reads.due_now();
+        assert!(reads.take(start + every + std::time::Duration::from_secs(30), every));
+        // A failed read is tried again within a minute, never later than planned.
+        let at = start + every + std::time::Duration::from_secs(30);
+        reads.retry_within(at, MAIN_REREAD_RETRY);
+        assert!(!reads.take(at + std::time::Duration::from_secs(59), every));
+        assert!(reads.take(at + MAIN_REREAD_RETRY, every));
+        let at = at + MAIN_REREAD_RETRY;
+        reads.retry_within(at, std::time::Duration::from_secs(10 * 3600));
+        assert!(reads.take(at + every, every), "a retry never delays the plan");
+    }
+
+    /// msg_status plans the main-name reads (once per read, not per ask) and opening Messages
+    /// makes the next ask read again.
+    #[test]
+    fn msg_status_plans_main_reads_and_opening_messages_reads_again() {
+        let (mut names, dir) = with_fake_cli("msg-main-reads", "exit 0");
+        names.msg_dir = Some(dir.clone());
+        msg::test_stand_in::reset(true);
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        assert_eq!(names.main_reads.next, None);
+        assert_eq!(parsed(&names.msg_status())["success"], true);
+        let planned = names.main_reads.next.expect("the first ask reads and plans the next");
+        let wait = planned.saturating_duration_since(std::time::Instant::now());
+        assert!(wait > std::time::Duration::from_secs(4 * 60) && wait <= std::time::Duration::from_secs(8 * 60), "{wait:?}");
+        for _ in 0..5 {
+            assert_eq!(parsed(&names.msg_status())["success"], true);
+            assert_eq!(names.main_reads.next, Some(planned), "an ask before the plan doesn't read");
+        }
+        // Messages opened (its list, after a gap): the next ask reads again.
+        assert_eq!(parsed(&names.msg_conversations())["success"], true);
+        assert_eq!(names.main_reads.next, None);
+        assert_eq!(parsed(&names.msg_status())["success"], true);
+        assert!(names.main_reads.next.is_some(), "read again and planned again");
+        // The list again within seconds (Messages open, its 5 s timer) is not another open.
+        let replanned = names.main_reads.next;
+        assert_eq!(parsed(&names.msg_conversations())["success"], true);
+        assert_eq!(names.main_reads.next, replanned);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -27776,11 +28811,14 @@ mod tests {
         as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
         let approved2 = parsed(&names.approve_request(req_id2.clone(), format!("Public/{PUBLIC}")));
         assert_eq!(approved2["value"]["state"], "sent", "{approved2}");
-        registry::TX_STATUS.with(|m| m.borrow_mut().insert("deadbeef42".to_owned(), Ok(registry::TxStatus::Reverted { block: Some(89) })));
+        registry::TX_STATUS.with(|m| m.borrow_mut().insert("deadbeef42".to_owned(), Ok(registry::TxStatus::Reverted { block: Some(89), fee: Some(2_407_496) })));
         as_caller(app("vesting_ui"));
-        let st3 = parsed(&names.request_status(req_id2));
+        let st3 = parsed(&names.request_status(req_id2.clone()));
         assert_eq!(st3["value"]["state"], "failed", "{st3}");
-        assert_eq!(st3["value"]["error"], CALL_NOT_SENT);
+        // 0.21.20: sent and charged, not "couldn't send it"; the Names app's own record has the fee.
+        assert_eq!(st3["value"]["error"], CALL_REVERTED);
+        let problem = names.store().get(&req_id2).unwrap()["problem"].as_str().unwrap().to_owned();
+        assert!(problem.contains("but reverted") && problem.contains("its fee of 2407496 was charged"), "{problem}");
 
         registry::TX_STATUS.with(|m| m.borrow_mut().clear());
         as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
@@ -28306,6 +29344,11 @@ mod tests {
         names.sequencer = registry::stub_rpc(|request| {
             registry::rpc_ok(if request["method"] == "getLastBlockId" { json!(7) } else { Value::Null })
         });
+        // An app must be connected first (independent review, 0.21.21).
+        as_caller(app("chunktech"));
+        let unconnected = parsed(&names.propose_set_text("mycat".into(), "cid".into(), "zTestCid".into(), "Point mycat.lez".into(), r#"{"register_if_free":true}"#.into()));
+        assert_eq!(unconnected["error"], NOT_CONNECTED, "{unconnected}");
+        connect(&mut names, "chunktech", &format!("Public/{PUBLIC}"));
         as_caller(app("chunktech"));
 
         // Bad key, bad option, and reserved 1-char name are refused immediately.

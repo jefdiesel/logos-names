@@ -89,7 +89,7 @@ newest without); the CLI uses its build version.
 node scripts/networks.mjs check
 ```
 Fails on anything out of step: profile fields, every `logos-execution-zone.git` tag in a
-Cargo.toml against the table's `build` (the wallet-e2e workflow pins its own sequencer tag), the generated
+Cargo.toml against the table's `build` (the wallet-e2e workflow pins its own sequencer tag and lez-nft commit), the generated
 `networks.json`, the module's `network.json`, the two signer bundle copies. Also run by
 `deploy/test-dry-run.sh`.
 
@@ -168,6 +168,122 @@ last two need `../lez-nft` on the same LEZ tag), rebuild the `lez-tx.js` bundle,
   (`point_name_commit`, then `point_name_register` from phase `reveal_wait`), with no job between.
 - An upload's log silent for 5 minutes (`cli::STALL_LIMIT`) is stopped; a Send, commit or reveal
   never is. Upload progress is kept per file (`Jobs::upload_state`), so storing it again carries on.
+
+## What Names sends on its own (0.21.18)
+
+- Messages (`msg.rs`): `Messenger::pump` asks `delivery_module` nothing (no probe, node, start or
+  inbox topic) until `transport_wanted`: set by opening or using Messages (`conversations`,
+  `read`, `start_chat`, `send`, `retry`, `msg_turn_on`), or when `status` sees the main name's
+  `msg` entry is this device's. That last one is kept as `messages_on` in the encrypted store, so
+  the next launch joins at once; the entry naming another device clears it. Never off again in a
+  session.
+- `msg_status` (asked every 15 s by the app for the unread count) reads the main name's holder and
+  `msg` entry on `SlowReads`: the first ask, Messages opened (`msg_conversations` after a 20 s
+  gap), the person's own change (their keys forgotten, as before), else every 5 min plus 0-3 min of
+  jitter drawn once per read (`main_reread_after`); a failed read again within a minute.
+  `READ_FRESH` (30 s) is unchanged for everything else.
+- App: a wallet that answered "no funds" is asked again every 3-5 min (`Logic.walletRecheckMs`),
+  not every 6 s; a balance read that shows funds asks it at once.
+- Public accounts are never read together (0.21.18). The names tool's `balance --no-public` and
+  `module account-list --no-public-balances` read no public account (sync, `getBlockRange`,
+  `getPublications` and the fee state send no account id). The module runs them on the bundled
+  tool (`public_setup`); a tool that refuses the flag is remembered (`cli::NO_SPLIT`) and read the
+  old way. `balance_book.rs` keeps each public account's last read (`balances-known.json`, 600)
+  and plans its reads: one at a time, a 4-10 s gap, first reads spread over 90 s, then every
+  5-10 min; accounts of moving entries and followed bridges every 20-40 s; the person's own send
+  and a settled entry's accounts within 5 s (`read_soon`). `lez_account_tick` (on each
+  `cli_balance`; the app asks quietly every 10 s) starts at most one read, notes its History work
+  on the call thread, and drops a read begun before a send (`cli::balance_gen`). Book values are
+  shown (`from_book`), never noted. "Is this one of mine" reads the local list (`holds_public`).
+
+## Messaging pass: RLN on (0.21.19)
+
+- `msg.rs` `DELIVERY_NODE_CFG`: preset `logos.test`, `mix:false`, shard 7, explicit `entryNodes`. RLN on:
+  every message carries a proof; sending needs an RLN membership ("messaging pass") on the relay
+  registry `logos:testnet:e7224061…8071c834`.
+- `rln.rs` (pumped from `Messenger::pump` once the node is Ready, one ask per tick): reads
+  `delivery_module.rlnState` and `rln_module.get_membership_state`. Public allocators first (the
+  node's own provisioning, `peer-any`); after 4 min stalled, `awaiting_funding`/`refused`, or a
+  failed membership, it asks OUR allocator: `rln_module.register_membership` delegated, auth type
+  `lez-lns-holder`, `auth_provider` `names`, `auth_args {name, device}`; device 1 after "credential
+  already used" on 0. `msg_status.rln` = `{state: off|checking|active|in_progress|needs_funds|refused, text, …}`;
+  `msg_rln_retry` forgets a refusal and looks again.
+- `produce_auth` (module): callers other than `membership_allocation_client_module` (and the host)
+  refused; signs only while `rln.rs` has a request armed (4 min, 6 signatures), by running
+  `names rln-auth <name> --action <hex> --device N` (names tool, `cli/src/rln_auth.rs`; digest and
+  payload must match the allocator's verifier `lns_holder`).
+- Our allocator: Mac mini, LaunchAgent `local.lns-rln-allocator` (logosctl session
+  `/Volumes/exos162/logos/rln/alloc-session`, kit `allocator.sh`). `rln::OUR_ALLOCATOR_ADDR` is empty
+  (no public TCP address yet), so the fallback runs only with `NAMES_RLN_ALLOCATOR=<peer>@<multiaddr>`.
+- `Messenger::pump_sends` holds queued sends while RLN is on and the pass isn't usable (`holds_sends`).
+- `rln::plain_send_error` turns RLN send failures into plain words.
+
+## Release 0.21.21
+
+- Branch `names-release-0221`: 0.21.18 (names-privacy-0218, round 2 to 36b38f0), 0.21.19
+  (names-rln-0219), 0.21.20 (names-fixes-0220) and `names-review-fixes` (an independent security
+  review, 13bc01d), released together as 0.21.21. CHANGES-0.21.21.md rolls them up. Mini build
+  `neon-build-pc/tc/run-names33.sh` (lgx: `build-lgx-names-02121.sh`, out `tc/out/names33/`).
+- Merge note: `msg.rs` `retry` is the review's `retry_with` (re-seal to the accepted key) and
+  still calls `want_transport` (0.21.18).
+
+## Release 0.23.6: 0.21.18-0.21.21 merged into the 0.23 line
+
+- Branch `names-0235-merge`: names-decouple (0.23.4/0.23.5) with origin/main's 0.21.18-0.21.21.
+- The review's `point_name` fixes live in the generic `set_text` (`lib.rs`): `propose_set_text`
+  needs a connected app (`NOT_CONNECTED`), never answers whether the wallet holds the name (no
+  "held by someone else" before a request exists), and the sheet and `approve_set_text` resolve the
+  holder (`resolve_name_holder`, public or private; a private holder runs on `names_setup` with
+  `provider::apply_private_set_text_fee`). `provider::app_view` hides `account` of a `set_text`
+  request until it runs. ChunkTech's `submitSetText` connects first.
+- Not carried: the review's store_file/store_folder SHA-256 binding and `chunk put --max-fee` from
+  the module (`provider_chunk.rs` is gone; ChunkTech's bytes are in the approved `calls`).
+- `bridge_net::read_with_atas(…, atas, dir, now, split)`: the 0.21.18 split read (one account per
+  read) also reads the receive addresses (ATAs) of that account only; kept rows keep theirs.
+
+## Sent changes: "not seen yet", never "not applied" (0.21.20)
+
+- The sequencer keeps a change it hasn't taken (no expiry) and the testnet's sequencers take
+  turns, so a change's wait ending without it proves nothing (deal-room spike S6: landed 3 min
+  after 0.21.19 said "not applied ... ask again"). Names tool: `watch_inclusion` /
+  `wait_for_inclusion` (`getTransaction` every 5 s, `inclusion_given_up` as before) end with
+  `NotSeenYet` ("not seen yet, still checking: <hash> … don't send it again; check it with
+  `names receipt <hash>`"); `outcome_in` reads `getTransactionReceipt` (`success`, fee) before the
+  block; a revert prints `fee paid: N` and says "its fee of N was charged". `.unapplied("the X")`
+  replaces `.context("the X was not applied")`: it adds that line only when the change can't still
+  land (`may_still_land`: `NotSeenYet`, `OutcomeUnread`). The LEZ wallet's own give-up ("not found
+  in preconfigured amount of blocks") is `WALLET_NOT_SEEN_YET`. `names receipt <hash>` reads one.
+  `chunk::send_one` never resends a piece that may still land.
+- Module: a private call whose job ended with `submitted <hash>` and no `but reverted`
+  (`provider_private::sent_maybe_landing`, any tool's words) goes to `"sent"` with `tx`,
+  `sequencer` and a History line (`activity_id`), settled by the same receipt poll as public
+  calls (`provider_refresh`). A LEZ wallet job (Send) that ended `cli::not_seen_yet` keeps its
+  History line `sending` with `follow: true` and its hash; the poll settles it. A reverted call's
+  app error is `CALL_REVERTED` ("it was sent and failed on chain; its fee was charged"), with the
+  fee in `problem` (`TxStatus::Reverted { fee }`).
+- App: `Logic.publicSendLine(label, seconds, net)` is every public send's running line (never
+  "about 60 seconds" after 60 s; "network is slow … don't send it again" after 2 min; "not in a
+  block yet, still checking" after `PUBLIC_SEND_WAIT_S`); `Logic.jobNotSeenYet` makes an ended
+  job's line a wait (`NOT_SEEN_YET_LINE`). Activity: `Logic.activityFiltered`; earlier networks'
+  rows (module `earlier`) open from a link under the rows (`activityEarlierLink`), not a tab.
+- Known limit: the chain gives no "dropped" signal (a null receipt is all), so a change that never
+  lands stays "sent"/sending.
+
+## Sync batches (0.21.20)
+
+- `rpc::Rpc::get_block_range` asks in pieces: a range refused as too big (-32008 "Response is too
+  big", 10 MiB on the v0.4.1 testnet; 100 blocks fail near 13165) is halved down to one block, and
+  the smaller size is kept for the process (`block_cap`, `blocks_in_pieces`). New wallet configs
+  get `seq_block_poll_max_amount` 20 (`NEW_WALLET_BLOCK_BATCH`); existing ones keep theirs.
+
+## Private senders in the plan (0.21.20)
+
+- `private-call plan`'s `account_public` no longer counts the account as the sender the replay
+  shows (it runs the private account as public; the proof presents it under a fresh alias, the
+  wallet's presenter always blinds). Taken out only where known: a clear publication's `from`, and
+  bytes 32..64 of a `token::Transferred`/`nft::Transferred` event (`public_event_bytes`). Anything
+  else naming the account still counts. Basecamp's private calls run on the downloaded proving
+  tool (`prover_tool.json`, names 0.21.0), so this reaches them only with a new proving tool.
 
 ## Building
 

@@ -646,7 +646,7 @@ impl Client {
             .transfer(self.signer(from), self.signer(account), fee, CreditDelivery::Automatic)
             .await
             .context("the sequencer did not accept the transfer")?;
-        let block = self.finish(hash).await.context("the transfer was not applied")?;
+        let block = self.finish(hash).await.unapplied("the transfer")?;
         println!("funded in block {block}");
         let mut defaults = load_defaults();
         defaults.anon = Some(name.clone());
@@ -754,7 +754,7 @@ impl Client {
                     .transfer(self.signer(gas_from), AccountIdentity::Public(public), PUBLIC_GAS_FUND, CreditDelivery::Automatic)
                     .await
                     .map_err(|error| crate::refused_or(error, "the sequencer did not accept the transfer"))?;
-                let (block, block_fee) = self.finish_landed(hash).await.context("the transfer was not applied")?;
+                let (block, block_fee) = self.finish_landed(hash).await.unapplied("the transfer")?;
                 println!("funded in block {block}");
                 let after = self.private_wealth().await;
                 println!("{}", crate::private_fee_line(block_fee, crate::private_fee_paid(before.as_ref(), after.as_ref(), 0, PUBLIC_GAS_FUND)));

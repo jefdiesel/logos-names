@@ -12,6 +12,7 @@ use crate::cli;
 use crate::msg_crypto::{self, Identity};
 use crate::peer::{self, Failure, Presence};
 use crate::registry;
+use crate::rln;
 use crate::text;
 
 /// Basecamp module name for Logos Delivery (Waku).
@@ -29,12 +30,13 @@ const MAX_SEEN: usize = 4000;
 
 /// Node configuration passed to `delivery_module.createNode` when no node is already running.
 /// Matches Android (`Messaging.kt`: preset `logos.test`, mode `Core`, shard 7, filter/lightpush false).
-/// The logos.test network with RLN and Mix off, as Loam builds it (vpavlin/loam `delivery_transport.hpp`
-/// `nodeConfig`, a mirror of logos-delivery `networks_config.nim` LogosTestConf): with `preset: "logos.test"` the node
-/// turns RLN and Mix on and every send fails until it holds a membership (delivery_module `rln.md`). Relays don't
-/// validate RLN proofs yet, so these messages reach Android's node (preset logos.test, shard 7) the same. Random
-/// ports, so a second node on the machine doesn't fail with "Address already in use".
-pub const DELIVERY_NODE_CFG: &str = r#"{"mode":"Core","preset":"","clusterId":2,"numShardsInNetwork":8,"maxMessageSize":"150KiB","discv5Discovery":true,"enableKadDiscovery":true,"reliabilityEnabled":true,"mix":false,"tcpPort":0,"discv5UdpPort":0,"nat":"none","shard":[7],"filter":false,"lightpush":false,"entryNodes":["/dns4/node-01.do-ams3.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmN2cCRGr3UWnuvrguHWGPbey2KjCwiCRHE1ELYiPob9uH","/dns4/node-02.do-ams3.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmPafWwkUdmfNmm9agyNaKhHPkwLKRJx2WzP4YxCtZpsGT","/dns4/node-01.gc-us-central1-a.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmF2zynDrd5N4C3feScpojZy7B7guRcqtVhvynTrmUWqcG","/dns4/node-02.gc-us-central1-a.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmNaXL7SXLyAyqAPxpBDayVnD9R9S5AyMZUhoK6C2L5uEc","/dns4/node-01.ac-cn-hongkong-c.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmLMrXFsmuf8vB9hffn9DuKmjeY1uTsCjZwDrVyBtcBB45","/dns4/node-02.ac-cn-hongkong-c.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmUZVardTBhqmmTK6wHUAm3SB66mEv5SdfoKwf2X77wTk9"]}"#;
+/// 0.21.19: RLN on. The preset `logos.test` turns on relay RLN (rate-limit proofs on every message), so
+/// this keeps working when relays start checking them; `rln.rs` follows the node's membership (its
+/// messaging pass) and asks our allocator when Logos's free one doesn't come. Mix stays off
+/// (`"mix":false`): Mix would need a second membership on the Mix registry. The cluster and shard
+/// count come from the preset; the explicit entry nodes stay (the preset's list went stale once,
+/// Android 0.5.46). Random ports, so a second node on the machine doesn't fail with "Address already in use".
+pub const DELIVERY_NODE_CFG: &str = r#"{"mode":"Core","preset":"logos.test","maxMessageSize":"150KiB","discv5Discovery":true,"enableKadDiscovery":true,"reliabilityEnabled":true,"mix":false,"tcpPort":0,"discv5UdpPort":0,"nat":"none","shard":[7],"filter":false,"lightpush":false,"entryNodes":["/dns4/node-01.do-ams3.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmN2cCRGr3UWnuvrguHWGPbey2KjCwiCRHE1ELYiPob9uH","/dns4/node-02.do-ams3.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmPafWwkUdmfNmm9agyNaKhHPkwLKRJx2WzP4YxCtZpsGT","/dns4/node-01.gc-us-central1-a.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmF2zynDrd5N4C3feScpojZy7B7guRcqtVhvynTrmUWqcG","/dns4/node-02.gc-us-central1-a.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmNaXL7SXLyAyqAPxpBDayVnD9R9S5AyMZUhoK6C2L5uEc","/dns4/node-01.ac-cn-hongkong-c.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmLMrXFsmuf8vB9hffn9DuKmjeY1uTsCjZwDrVyBtcBB45","/dns4/node-02.ac-cn-hongkong-c.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmUZVardTBhqmmTK6wHUAm3SB66mEv5SdfoKwf2X77wTk9"]}"#;
 
 const DELIVERY_EVENTS: [&str; 6] = [
     "messageReceived",
@@ -205,6 +207,9 @@ struct MsgStore {
     messages: Vec<StoredMessage>,
     seen_hashes: VecDeque<String>,
     seen_eph_ids: VecDeque<String>,
+    /// Messages were last seen on for this device (the main name's `msg` entry matched it), so the
+    /// delivery node is joined at launch without waiting for that name to be read again (0.21.18).
+    messages_on: bool,
 }
 
 impl MsgStore {
@@ -276,6 +281,7 @@ impl MsgStore {
             "messages": msgs,
             "seen_hashes": seen_hashes,
             "seen_eph_ids": seen_eph_ids,
+            "messages_on": self.messages_on,
         })
     }
 
@@ -286,6 +292,7 @@ impl MsgStore {
         }
         let mut store = MsgStore {
             next_seq: obj.get("next_seq").and_then(Value::as_u64).unwrap_or(0),
+            messages_on: obj.get("messages_on").and_then(Value::as_bool).unwrap_or(false),
             ..MsgStore::default()
         };
         if let Some(pins) = obj.get("pins").and_then(Value::as_object) {
@@ -534,6 +541,13 @@ struct SharedState {
     in_flight_msg_id: Option<String>,
     /// True once event subscriptions to `delivery_module` have been installed on the call thread.
     events_wired: bool,
+    /// Whether this session may join the delivery network (0.21.18). Joining sends this computer's
+    /// IP to the network's nodes and subscribes this device's inbox topic, so it happens only once
+    /// messages are on for the main name (now, or when last seen: `MsgStore::messages_on`), or the
+    /// person opened Messages. Never turned off again in a session.
+    transport_wanted: bool,
+    /// The main name, when messages are on for it: what a free messaging pass is asked with.
+    main_name: Option<String>,
     #[cfg(not(test))]
     drain_thread_started: bool,
 }
@@ -553,6 +567,8 @@ impl Default for SharedState {
             last_send_at: None,
             in_flight_msg_id: None,
             events_wired: false,
+            transport_wanted: false,
+            main_name: None,
             #[cfg(not(test))]
             drain_thread_started: false,
         }
@@ -659,7 +675,11 @@ impl SharedState {
                     let matches_hash = !hash.is_empty() && msg.message_hash.as_deref() == Some(hash.as_str());
                     if matches_req || matches_hash {
                         msg.state = "failed".to_owned();
-                        msg.error = Some(if err.is_empty() { "Could not send message.".to_owned() } else { err.clone() });
+                        msg.error = Some(if err.is_empty() {
+                            "Could not send message.".to_owned()
+                        } else {
+                            rln::plain_send_error(&err).unwrap_or_else(|| err.clone())
+                        });
                         msg.request_id = None;
                         msg.sent_dispatched_at = None;
                         dirty = true;
@@ -783,6 +803,8 @@ impl SharedState {
 pub struct Messenger {
     state: Arc<Mutex<SharedState>>,
     subs: Arc<Mutex<Vec<peer::Subscription>>>,
+    /// This node's messaging pass (RLN membership), 0.21.19.
+    rln: Arc<Mutex<rln::Rln>>,
 }
 
 impl Default for Messenger {
@@ -796,6 +818,7 @@ impl Messenger {
         Self {
             state: Arc::new(Mutex::new(SharedState::default())),
             subs: Arc::new(Mutex::new(Vec::new())),
+            rln: Arc::new(Mutex::new(rln::Rln::default())),
         }
     }
 
@@ -816,9 +839,40 @@ impl Messenger {
         let store = load_store(dir, &identity);
         st.dir = Some(dir.to_path_buf());
         st.identity = Some(identity.clone());
+        if store.messages_on {
+            st.transport_wanted = true;
+        }
         st.store = store;
         st.store_loaded = true;
         Ok(identity)
+    }
+
+    /// What `status` learnt of the main name's `msg` entry: on for this device (the delivery
+    /// network is joined now, and at the next launch at once), or pointing at another device's
+    /// address (off: the next launch waits until messages are on again or Messages is opened).
+    /// An entry not read (`main_msg` None) changes nothing.
+    fn note_messages_on(&self, turned_on: bool, main_msg: Option<&str>) {
+        let mut st = self.lock_state();
+        let was = st.store.messages_on;
+        if turned_on {
+            st.transport_wanted = true;
+            st.store.messages_on = true;
+        } else if main_msg.is_some() {
+            st.store.messages_on = false;
+        }
+        if st.store.messages_on != was {
+            st.save_store();
+        }
+    }
+
+    /// The person opened Messages (or used it): this session may join the delivery network.
+    pub fn want_transport(&self) {
+        self.lock_state().transport_wanted = true;
+    }
+
+    /// Whether this session may join the delivery network (`want_transport`, or messages on).
+    pub fn transport_wanted(&self) -> bool {
+        self.lock_state().transport_wanted
     }
 
     /// Drains all buffered events from `delivery_module` subscriptions without touching the SDK.
@@ -843,8 +897,13 @@ impl Messenger {
 
     /// Call-thread-only pump: wires `delivery_module` event subscriptions, starts or reuses
     /// the delivery node, subscribes to our inbox topic, and dispatches queued outbound sends.
+    /// Nothing at all, not even a look at whether a node runs, until the transport is wanted
+    /// (`transport_wanted`): with messages off, Names never joins the network (0.21.18).
     pub fn pump(&self, dir: &Path) {
         if self.ensure_identity(dir).is_err() {
+            return;
+        }
+        if !self.transport_wanted() {
             return;
         }
         self.drain_events();
@@ -863,6 +922,26 @@ impl Messenger {
         self.ensure_subscriptions();
         self.advance_transport();
         self.pump_sends();
+        let ready = self.lock_state().phase == TransportPhase::Ready;
+        if ready {
+            let main = self.lock_state().main_name.clone();
+            rln::pump(&self.rln, main.as_deref());
+        }
+    }
+
+    /// The messaging pass in plain words (`rln::Rln::status_json`).
+    pub fn rln_status(&self) -> Value {
+        self.rln.lock().unwrap_or_else(|e| e.into_inner()).status_json()
+    }
+
+    /// Retry for the messaging pass (the Messages page's button).
+    pub fn rln_retry(&self) {
+        rln::retry(&self.rln);
+    }
+
+    /// `produce_auth`: the name and device slot Names asked a pass for, if a request is open.
+    pub fn rln_take_arm(&self, name: &str) -> Result<(String, u8), String> {
+        self.rln.lock().unwrap_or_else(|e| e.into_inner()).take_arm(name)
     }
 
     /// Subscribes to `delivery_module` events once on the call thread, and spawns a single
@@ -1125,6 +1204,10 @@ impl Messenger {
             if st.phase != TransportPhase::Ready || st.in_flight_msg_id.is_some() {
                 return;
             }
+            // RLN on and no usable messaging pass yet: a send would only fail, so it waits (0.21.19).
+            if self.rln.lock().unwrap_or_else(|e| e.into_inner()).holds_sends() {
+                return;
+            }
             if st.last_send_at.is_some_and(|t| t.elapsed() < SEND_GAP) {
                 return;
             }
@@ -1194,7 +1277,7 @@ impl Messenger {
                     Err(Failure::Refused(why)) => {
                         if let Some(m) = st.store.messages.iter_mut().find(|m| m.id == msg_id) {
                             m.state = "failed".to_owned();
-                            m.error = Some(text::clean_remote(&why, 240));
+                            m.error = Some(rln::plain_send_error(&why).unwrap_or_else(|| text::clean_remote(&why, 240)));
                             m.request_id = None;
                             dirty = true;
                         }
@@ -1221,17 +1304,20 @@ impl Messenger {
         main_checking: bool,
     ) -> Result<Value, String> {
         let identity = self.ensure_identity(dir)?;
-        self.pump(dir);
-        let presence = peer::presence(DELIVERY_MODULE);
-        let st = self.lock_state();
         let addr = identity.public_hex();
-        let topic = identity.topic();
         let main_canon = main_msg
             .and_then(msg_crypto::parse_msg_address)
             .map(|b| registry::hex(&b));
         let turned_on = main_name.is_some()
             && main_canon.as_deref() == Some(addr.as_str())
             && (identity.mlkem_ek().is_none() || main_pq_ok);
+        self.note_messages_on(turned_on, main_canon.as_deref());
+        // The free messaging pass is signed for by the main name's holder (any held main name will do).
+        self.lock_state().main_name = main_name.map(str::to_owned);
+        self.pump(dir);
+        let presence = peer::presence(DELIVERY_MODULE);
+        let st = self.lock_state();
+        let topic = identity.topic();
         let unread_total: usize = st.store.conversations.values().map(|c| c.unread).sum();
         Ok(json!({
             "state": st.ui_network_state(presence),
@@ -1245,10 +1331,14 @@ impl Messenger {
             "main_msg": main_canon,
             "main_checking": main_checking,
             "turned_on": turned_on,
+            // Whether this session has joined (or may join) the delivery network (0.21.18).
+            "transport_wanted": st.transport_wanted,
             "unread_total": unread_total,
             "error": st.last_error,
             // Whether Basecamp's messaging module answers at all, so "Offline" can say why (0.21.6).
             "presence": match presence { peer::Presence::Up => "up", peer::Presence::Down => "down", peer::Presence::Unknown => "unknown" },
+            // This computer's messaging pass (RLN membership): Active / In progress / Needs funds / Refused (0.21.19).
+            "rln": self.rln_status(),
         }))
     }
 
@@ -1331,6 +1421,7 @@ impl Messenger {
 
     pub fn conversations(&self, dir: &Path) -> Result<Value, String> {
         let _ = self.ensure_identity(dir)?;
+        self.want_transport();
         self.pump(dir);
         let st = self.lock_state();
         let mut rows: Vec<(&Conversation, Option<&StoredMessage>, usize, usize)> = st
@@ -1363,6 +1454,7 @@ impl Messenger {
 
     pub fn read(&self, dir: &Path, conversation_id: &str) -> Result<Value, String> {
         let _ = self.ensure_identity(dir)?;
+        self.want_transport();
         self.pump(dir);
         let cid = conversation_id.trim();
         if cid.is_empty() {
@@ -1420,6 +1512,7 @@ impl Messenger {
         mut resolve: impl FnMut(&str) -> Result<NameLookup, String>,
     ) -> Result<Value, String> {
         let _ = self.ensure_identity(dir)?;
+        self.want_transport();
         self.pump(dir);
         let target = parse_target(to)?;
         let now = now_ms();
@@ -1493,6 +1586,7 @@ impl Messenger {
         mut resolve: impl FnMut(&str) -> Result<NameLookup, String>,
     ) -> Result<Value, String> {
         let identity = self.ensure_identity(dir)?;
+        self.want_transport();
         self.pump(dir);
 
         if text.trim().is_empty() {
@@ -1618,9 +1712,107 @@ impl Messenger {
 
     /// Re-queues a failed outgoing message by its id.
     pub fn retry(&self, dir: &Path, message_id: &str) -> Result<Value, String> {
-        let _ = self.ensure_identity(dir)?;
+        self.retry_with(dir, message_id, |_| {
+            Err("couldn't read the recipient's post-quantum messaging key; try again".to_owned())
+        })
+    }
+
+    /// Re-queues a failed outgoing message by its id, re-sealing it to the contact's accepted
+    /// messaging key when the stored ciphertext is missing or was sealed to an earlier key.
+    pub fn retry_with(
+        &self,
+        dir: &Path,
+        message_id: &str,
+        mut resolve: impl FnMut(&str) -> Result<NameLookup, String>,
+    ) -> Result<Value, String> {
+        let identity = self.ensure_identity(dir)?;
+        // 0.21.18: using Messages (a Retry) is what starts the transport.
+        self.want_transport();
         self.pump(dir);
         let id = message_id.trim();
+
+        let reseal_job = {
+            let st = self.lock_state();
+            let msg = st
+                .store
+                .messages
+                .iter()
+                .find(|m| m.id == id && m.direction == "out")
+                .ok_or_else(|| "Message not found.".to_owned())?;
+            if msg.state != "failed" {
+                return Ok(
+                    json!({ "conversation_id": msg.conversation_id, "message": message_json(msg) }),
+                );
+            }
+            if let Some(name) = msg.conversation_id.strip_prefix("d:") {
+                if let Some(pin) = st.store.pins.get(name) {
+                    if pin.changed {
+                        return Err(format!(
+                            "{name}'s messaging address changed. Accept the new address before sending."
+                        ));
+                    }
+                    let expected_topic =
+                        msg_crypto::parse_hex32(&pin.address).map(|b| msg_crypto::inbox_topic(&b));
+                    let version_mismatch =
+                        pin.pq_hash.is_some() != (msg.version == msg_crypto::MSG_VERSION_V2);
+                    if msg.payload_b64.is_none()
+                        || msg.to_topic != expected_topic
+                        || version_mismatch
+                    {
+                        Some((
+                            name.to_owned(),
+                            pin.clone(),
+                            msg.from.clone(),
+                            msg.text.clone(),
+                            msg.ts,
+                        ))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+
+        let resealed = if let Some((name, pin, from, text, ts)) = reseal_job {
+            let pq_ek = if let Some(expected_hash) = pin.pq_hash.as_deref() {
+                match resolve(&name)? {
+                    NameLookup::Address {
+                        address,
+                        pq_ek: Some(ek),
+                    } if address == pin.address
+                        && msg_crypto::ek_sha256_hex(&ek) == expected_hash =>
+                    {
+                        Some(ek)
+                    }
+                    NameLookup::Address { .. } => {
+                        return Err(format!(
+                            "{name}'s messaging address changed. Accept the new address before sending."
+                        ));
+                    }
+                    NameLookup::NotRegistered => return Err(format!("{name} isn't registered")),
+                    NameLookup::NoMsgEntry => {
+                        return Err(format!("{name} hasn't turned on messages"))
+                    }
+                }
+            } else {
+                None
+            };
+            Some(seal_outgoing(
+                &identity,
+                &pin.address,
+                pq_ek.as_ref(),
+                &from,
+                &text,
+                ts,
+            )?)
+        } else {
+            None
+        };
+
         let convo_id = {
             let mut st = self.lock_state();
             // Refuse retry if the conversation's pinned name has an unaccepted address change.
@@ -1638,22 +1830,39 @@ impl Messenger {
                     ));
                 }
             }
-            let msg = st
-                .store
-                .messages
-                .iter_mut()
-                .find(|m| m.id == id && m.direction == "out")
-                .ok_or_else(|| "Message not found.".to_owned())?;
-            if msg.state != "failed" {
-                return Ok(json!({ "conversation_id": target_cid, "message": message_json(msg) }));
+            let new_version = {
+                let msg = st
+                    .store
+                    .messages
+                    .iter_mut()
+                    .find(|m| m.id == id && m.direction == "out")
+                    .ok_or_else(|| "Message not found.".to_owned())?;
+                if msg.state != "failed" {
+                    return Ok(
+                        json!({ "conversation_id": target_cid, "message": message_json(msg) }),
+                    );
+                }
+                let mut new_version = None;
+                if let Some((to_topic, payload_b64, version)) = resealed {
+                    msg.to_topic = Some(to_topic);
+                    msg.payload_b64 = Some(payload_b64);
+                    msg.version = version;
+                    new_version = Some(version);
+                }
+                if msg.payload_b64.is_none() || msg.to_topic.is_none() {
+                    return Err("This message can't be retried; send it again.".to_owned());
+                }
+                msg.state = "waiting".to_owned();
+                msg.error = None;
+                msg.request_id = None;
+                msg.sent_dispatched_at = None;
+                new_version
+            };
+            if let Some(version) = new_version {
+                if let Some(convo) = st.store.conversations.get_mut(&target_cid) {
+                    convo.last_out_version = Some(version);
+                }
             }
-            if msg.payload_b64.is_none() || msg.to_topic.is_none() {
-                return Err("This message can't be retried; send it again.".to_owned());
-            }
-            msg.state = "waiting".to_owned();
-            msg.error = None;
-            msg.request_id = None;
-            msg.sent_dispatched_at = None;
             st.save_store();
             target_cid
         };
@@ -1671,18 +1880,19 @@ impl Messenger {
     }
 
     /// Accepts a pinned LNS name's changed messaging address (or post-quantum key), updating the
-    /// pin and allowing sending to resume.
+    /// pin, re-sealing any unsent/failed messages to the new key, and allowing sending to resume.
     pub fn accept_address(
         &self,
         dir: &Path,
         name: &str,
         mut resolve: impl FnMut(&str) -> Result<NameLookup, String>,
     ) -> Result<Value, String> {
-        let _ = self.ensure_identity(dir)?;
+        let identity = self.ensure_identity(dir)?;
         let name = registry::parse_name(name)?;
         let resolved = match resolve(&name) {
             Ok(NameLookup::Address { address, pq_ek }) => {
-                Some((address, pq_ek.as_ref().map(msg_crypto::ek_sha256_hex)))
+                let pq_hash = pq_ek.as_ref().map(msg_crypto::ek_sha256_hex);
+                Some((address, pq_ek, pq_hash))
             }
             Ok(NameLookup::NotRegistered) => return Err(format!("{name} isn't registered")),
             Ok(NameLookup::NoMsgEntry) => return Err(format!("{name} hasn't turned on messages")),
@@ -1692,20 +1902,21 @@ impl Messenger {
                 match st.store.pins.get(&name).filter(|p| p.changed) {
                     Some(pin) => Some((
                         pin.changed_to.clone().unwrap_or_else(|| pin.address.clone()),
+                        None,
                         pin.changed_to_pq_hash.clone(),
                     )),
                     None => return Err(why),
                 }
             }
         };
-        let (new_addr, new_pq_hash) =
+        let (new_addr, new_pq_ek, new_pq_hash) =
             resolved.ok_or_else(|| format!("{name} hasn't turned on messages"))?;
         let mut st = self.lock_state();
         st.store.pins.insert(
             name.clone(),
             PinRecord {
                 address: new_addr.clone(),
-                pq_hash: new_pq_hash,
+                pq_hash: new_pq_hash.clone(),
                 pinned_at: now_ms(),
                 changed_to: None,
                 changed_to_pq_hash: None,
@@ -1713,8 +1924,48 @@ impl Messenger {
             },
         );
         let cid = format!("d:{name}");
+        let mut resealed_version = None;
+        for m in st.store.messages.iter_mut() {
+            if m.conversation_id != cid
+                || m.direction != "out"
+                || !matches!(m.state.as_str(), "waiting" | "failed")
+            {
+                continue;
+            }
+            if new_pq_ek.is_some() || new_pq_hash.is_none() {
+                match seal_outgoing(
+                    &identity,
+                    &new_addr,
+                    new_pq_ek.as_ref(),
+                    &m.from,
+                    &m.text,
+                    m.ts,
+                ) {
+                    Ok((to_topic, payload_b64, version)) => {
+                        m.to_topic = Some(to_topic);
+                        m.payload_b64 = Some(payload_b64);
+                        m.version = version;
+                        resealed_version = Some(version);
+                        continue;
+                    }
+                    Err(_) => {}
+                }
+            }
+            // Could not re-seal yet (e.g. offline PQ accept): drop the stale ciphertext so it
+            // can never be sent to the old key; Retry will re-seal once the key is read.
+            m.to_topic = None;
+            m.payload_b64 = None;
+            if m.state == "waiting" {
+                m.state = "failed".to_owned();
+                m.error =
+                    Some("Recipient's messaging key changed; retry to re-encrypt.".to_owned());
+            }
+        }
         if let Some(convo) = st.store.conversations.get_mut(&cid) {
             convo.peer_address = Some(new_addr.clone());
+            if let Some(version) = resealed_version {
+                convo.last_out_version = Some(version);
+            }
         }
         st.save_store();
         Ok(json!({
@@ -1723,6 +1974,34 @@ impl Messenger {
             "short_address": msg_crypto::short_fp(&new_addr),
         }))
     }
+}
+
+fn seal_outgoing(
+    identity: &Identity,
+    to_addr_hex: &str,
+    pq_ek: Option<&[u8; msg_crypto::MLKEM_EK_LEN]>,
+    from_field: &str,
+    text: &str,
+    ts: u64,
+) -> Result<(String, String, u8), String> {
+    let to_bytes = msg_crypto::parse_hex32(to_addr_hex)
+        .ok_or_else(|| "Invalid recipient messaging address.".to_owned())?;
+    let (wire, wire_version) = if let Some(ek) = pq_ek {
+        (
+            msg_crypto::seal_v2_padded(&to_bytes, ek, from_field, identity.secret(), text, ts)?,
+            msg_crypto::MSG_VERSION_V2,
+        )
+    } else {
+        (
+            msg_crypto::seal_padded(&to_bytes, from_field, identity.secret(), text, ts)?,
+            msg_crypto::MSG_VERSION,
+        )
+    };
+    Ok((
+        msg_crypto::inbox_topic(&to_bytes),
+        BASE64.encode(&wire),
+        wire_version,
+    ))
 }
 
 // ── JSON formatting helpers ─────────────────────────────────────────────
@@ -1961,6 +2240,7 @@ pub mod test_stand_in {
         pub next_req: u64,
         pub send_error: Option<String>,
         pub auto_ack_send: bool,
+        pub rln_state: Option<Value>,
         listeners: HashMap<String, Vec<Sender<Event>>>,
     }
 
@@ -1976,6 +2256,7 @@ pub mod test_stand_in {
                 next_req: 1,
                 send_error: None,
                 auto_ack_send: true,
+                rln_state: None,
                 listeners: HashMap::new(),
             }
         }
@@ -2043,6 +2324,8 @@ pub mod test_stand_in {
                     mock.node_created = true;
                     Ok(json!("ok"))
                 }
+                // RLN off unless a test says otherwise (rln.rs).
+                "rlnState" => Ok(mock.rln_state.clone().unwrap_or_else(|| json!({"state": "Disabled", "message": ""}))),
                 "start" => {
                     mock.node_started = true;
                     mock.emit("nodeStarted", json!([true, "started", 1]));
@@ -2093,6 +2376,80 @@ mod tests {
         dir
     }
 
+    /// 0.21.18: with messages off and Messages never opened, Names asks `delivery_module` nothing
+    /// (no node made or started, no inbox topic), however often the status is read.
+    #[test]
+    fn no_delivery_calls_while_messages_are_off_until_messages_is_opened() {
+        let dir = temp_dir("off");
+        for already_running in [false, true] {
+            test_stand_in::reset(already_running);
+            let m = Messenger::new();
+            for _ in 0..8 {
+                // No main name; a main name not read yet; a main name whose `msg` is another device's.
+                let _ = m.status(&dir, None, None, false, false).unwrap();
+                let _ = m.status(&dir, Some("bob"), None, false, true).unwrap();
+                let other = msg_crypto::new_identity().unwrap().public_hex();
+                let st = m.status(&dir, Some("bob"), Some(&other), true, false).unwrap();
+                assert_eq!(st["turned_on"], false);
+                assert_eq!(st["transport_wanted"], false);
+            }
+            let calls = test_stand_in::with(|d| (d.calls.clone(), d.subscribed.clone(), d.node_created, d.node_started));
+            assert!(calls.0.is_empty(), "no delivery_module call with messages off: {:?}", calls.0);
+            assert!(calls.1.is_empty());
+            assert_eq!((calls.2, calls.3), (already_running, already_running), "the node is left as it was");
+
+            // Opening Messages (its list) joins: probe, create/start when needed, subscribe.
+            let _ = m.conversations(&dir).unwrap();
+            for _ in 0..6 {
+                let _ = m.status(&dir, None, None, false, false).unwrap();
+            }
+            let calls = test_stand_in::with(|d| d.calls.clone());
+            assert!(calls.contains(&"getConnectionStatus".to_owned()), "{calls:?}");
+            assert!(calls.contains(&"subscribe".to_owned()), "{calls:?}");
+            assert_eq!(m.status(&dir, None, None, false, false).unwrap()["transport_wanted"], true);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 0.21.18: messages on for the main name joins at once, and is remembered (in the encrypted
+    /// store) so the next launch joins before the name is read again; the entry moving to another
+    /// device forgets it.
+    #[test]
+    fn messages_on_joins_and_is_remembered_across_a_restart() {
+        let dir = temp_dir("on");
+        test_stand_in::reset(false);
+        let m = Messenger::new();
+        let me = m.ensure_identity(&dir).unwrap();
+        let ours = me.public_hex();
+        for _ in 0..6 {
+            let st = m.status(&dir, Some("bob"), Some(&ours), true, false).unwrap();
+            assert_eq!(st["turned_on"], true);
+        }
+        let calls = test_stand_in::with(|d| d.calls.clone());
+        assert!(calls.contains(&"createNode".to_owned()) && calls.contains(&"subscribe".to_owned()), "{calls:?}");
+
+        // A restart: nothing read yet about the main name, and the node is joined anyway.
+        test_stand_in::reset(false);
+        let again = Messenger::new();
+        for _ in 0..6 {
+            let _ = again.status(&dir, Some("bob"), None, false, true).unwrap();
+        }
+        let calls = test_stand_in::with(|d| d.calls.clone());
+        assert!(calls.contains(&"subscribe".to_owned()), "remembered on: {calls:?}");
+
+        // The main name's `msg` now names another device: the next launch doesn't join by itself.
+        let other = msg_crypto::new_identity().unwrap().public_hex();
+        let _ = again.status(&dir, Some("bob"), Some(&other), true, false).unwrap();
+        test_stand_in::reset(false);
+        let third = Messenger::new();
+        for _ in 0..6 {
+            let _ = third.status(&dir, Some("bob"), None, false, true).unwrap();
+        }
+        let calls = test_stand_in::with(|d| d.calls.clone());
+        assert!(calls.is_empty(), "off again: {calls:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn reuses_existing_delivery_node_and_creates_when_absent() {
         let dir = temp_dir("reuse");
@@ -2100,6 +2457,7 @@ mod tests {
         // 1. Delivery node already running -> skip createNode & start, just subscribe.
         test_stand_in::reset(true);
         let m1 = Messenger::new();
+        m1.want_transport(); // as when Messages is opened (0.21.18)
         for _ in 0..4 {
             let _ = m1.status(&dir, Some("bob"), None, false, false).unwrap();
         }
@@ -2113,6 +2471,7 @@ mod tests {
         // 2. Delivery node not created yet -> createNode, start, subscribe.
         test_stand_in::reset(false);
         let m2 = Messenger::new();
+        m2.want_transport(); // as when Messages is opened (0.21.18)
         for _ in 0..6 {
             let _ = m2.status(&dir, Some("bob"), None, false, false).unwrap();
         }
@@ -2134,6 +2493,7 @@ mod tests {
         let alice1 = msg_crypto::new_identity().unwrap();
         let alice2 = msg_crypto::new_identity().unwrap();
         let m = Messenger::new();
+        m.want_transport(); // as when Messages is opened (0.21.18)
         // Bring transport to Ready.
         for _ in 0..4 {
             let _ = m.status(&dir, Some("bob"), None, false, false).unwrap();
@@ -2202,6 +2562,7 @@ mod tests {
         let dir = temp_dir("retry");
         test_stand_in::reset(true);
         let m = Messenger::new();
+        m.want_transport(); // as when Messages is opened (0.21.18)
         for _ in 0..4 {
             let _ = m.status(&dir, None, None, false, false).unwrap();
         }
@@ -2244,6 +2605,7 @@ mod tests {
         let other_ek = *other.mlkem_ek().unwrap();
 
         let m = Messenger::new();
+        m.want_transport(); // as when Messages is opened (0.21.18)
         for _ in 0..4 {
             let _ = m.status(&dir, Some("bob"), None, false, false).unwrap();
         }
@@ -2319,6 +2681,55 @@ mod tests {
         assert_eq!(raw_sent["message"]["version"], 1);
         let raw_wire = test_stand_in::with(|d| d.sent.last().unwrap().1.clone());
         assert_eq!(raw_wire[0], msg_crypto::MSG_VERSION);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn retry_after_accept_address_reseals_to_new_key() {
+        let dir = temp_dir("retry-reseal");
+        test_stand_in::reset(true);
+
+        let alice1 = msg_crypto::new_identity().unwrap();
+        let alice2 = msg_crypto::new_identity().unwrap();
+        let alice2_ek = *alice2.mlkem_ek().unwrap();
+
+        let m = Messenger::new();
+        m.want_transport(); // as when Messages is opened (0.21.18)
+        for _ in 0..4 {
+            let _ = m.status(&dir, Some("bob"), None, false, false).unwrap();
+        }
+
+        // Send fails to alice1 (v1).
+        test_stand_in::with(|d| d.send_error = Some("offline".to_owned()));
+        let failed = m
+            .send(&dir, "alice", "secret note", Some("bob"), |_| {
+                Ok(NameLookup::v1(alice1.public_hex()))
+            })
+            .unwrap();
+        assert_eq!(failed["message"]["state"], "failed");
+        let msg_id = failed["message"]["id"].as_str().unwrap().to_owned();
+
+        // Alice rotates to alice2 (v2 PQ); accept the new key and retry.
+        test_stand_in::with(|d| d.send_error = None);
+        m.accept_address(&dir, "alice", |_| {
+            Ok(NameLookup::v2(alice2.public_hex(), alice2_ek))
+        })
+        .unwrap();
+        let retried = m.retry(&dir, &msg_id).unwrap();
+        assert_eq!(retried["message"]["state"], "sent");
+        assert_eq!(retried["message"]["version"], 2);
+
+        // Must have been delivered to alice2's inbox and sealed to alice2, not alice1.
+        let (topic, wire) = test_stand_in::with(|d| d.sent.last().unwrap().clone());
+        assert_eq!(topic, alice2.topic());
+        assert!(
+            msg_crypto::open(&alice1, &wire).is_none(),
+            "old key must not open retried message"
+        );
+        let opened = msg_crypto::open(&alice2, &wire).expect("new key opens retried message");
+        assert_eq!(opened.text, "secret note");
+        assert_eq!(opened.version, msg_crypto::MSG_VERSION_V2);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

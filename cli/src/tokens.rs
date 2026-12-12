@@ -29,6 +29,7 @@ use lee_core::{
 use wallet::{AccountIdentity, AccountMention, AsyncDelivery, WalletSequencerClient as _};
 
 use crate::{Client, gas_limit_for, load_defaults, parse_account, parse_name};
+use crate::Unapplied as _;
 
 /// Balance per token definition.
 pub type Holdings = BTreeMap<AccountId, u128>;
@@ -1895,7 +1896,7 @@ impl Client {
             let block = self
                 .finish(hash)
                 .await
-                .context("the receipt was not applied")?;
+                .unapplied("the receipt")?;
             println!("applied in block {block}");
             received.push((hash, block, credit, to));
         }
@@ -2067,7 +2068,7 @@ impl Client {
         let block = self
             .finish(hash)
             .await
-            .context("the transaction was not applied")?;
+            .unapplied("the transaction")?;
         println!("applied in block {block}");
         // A token call moves no native tokens: all that left the payers is the fee.
         if let Some(line) = crate::fees::paid_line_of(before, self.held_by(&paying).await, 0) {

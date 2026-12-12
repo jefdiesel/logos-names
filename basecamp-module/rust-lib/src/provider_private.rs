@@ -1200,6 +1200,21 @@ pub fn may_stop(phase: Option<&str>) -> bool {
     matches!(phase, None | Some("plan" | "simulate" | "prove"))
 }
 
+/// What a private call that was sent and isn't in a block yet says while it is followed.
+pub const NOT_SEEN_YET_LINE: &str = "Sent; not seen in a block yet, still checking. A private call can take 15 minutes or more to land; it isn't sent again.";
+
+/// The transaction of a private call whose job ended without seeing it land, when it may still
+/// land: the log has `submitted <hash>` and no revert after it (0.21.20). The names tool's wait
+/// gives up long before the chain does (deal-room spike S6), whatever it said then ("not seen
+/// yet", or an older tool's "not applied ... ask again"), and a job stopped while it waited
+/// sent it too. A revert (`but reverted`) ran on chain and was charged: not this.
+pub fn sent_maybe_landing(log: &str) -> Option<String> {
+    let tx = crate::cli::job_tx_hash(log)?;
+    let after = &log[log.rfind("submitted ")?..];
+    let lower = after.to_ascii_lowercase();
+    (!lower.contains("but reverted") && !lower.contains("applied in block")).then_some(tx)
+}
+
 /// The report the CLI's last JSON line carries (`{"report": …}`), if any.
 pub fn report_of(output: &str) -> Option<Value> {
     output.lines().rev().find_map(|line| serde_json::from_str::<Value>(line.trim()).ok().filter(|v| v.get("report").is_some())).map(|v| v["report"].clone())
@@ -1563,6 +1578,20 @@ mod tests {
         // The name is the app's text: cleaned.
         let made = token_source_request("app", TOKEN, &json!([{ "definition": DUSDC, "name": "USD\u{202E}C" }]).to_string(), 1).unwrap();
         assert_eq!(made["definitions"][0]["name"], "USD C");
+    }
+
+    /// 0.21.20 (deal-room spike S6): a private call submitted and then given up on by the names
+    /// tool, in its new words or the old proving tool's, may still land; a revert ran and didn't.
+    #[test]
+    fn a_submitted_private_call_not_seen_may_still_land() {
+        let tx = "00c6f1a77fb31ab2a43df7eb371d1723054e8e138fb15f0af4d3e85bcf02ec20";
+        let old_tool = format!("phase: submit\nsubmitted {tx}\nphase: confirm\nError: the transaction was not applied: it is in no block. Most often the chain's fee rose past what it reserved before a block took it, or another change from the same account went first. Nothing was spent and nothing was used up: ask again.\n");
+        assert_eq!(sent_maybe_landing(&old_tool).as_deref(), Some(tx));
+        let new_tool = format!("submitted {tx}\nphase: confirm\nError: not seen yet, still checking: the private call was sent\n\nCaused by:\n    not seen yet, still checking: {tx} was sent and is in no block yet after 130 s.\n");
+        assert_eq!(sent_maybe_landing(&new_tool).as_deref(), Some(tx));
+        let reverted = format!("submitted {tx}\nfee paid: 5611200\nError: {tx} was included in block 13809 but reverted: it failed on chain or raced with another change; its fee of 5611200 was charged and nothing else applied\n");
+        assert_eq!(sent_maybe_landing(&reverted), None);
+        assert_eq!(sent_maybe_landing("phase: prove\nError: refused: the wallet's dry run of this call reverts\n"), None, "nothing was sent");
     }
 
     #[test]

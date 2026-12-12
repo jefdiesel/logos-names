@@ -1594,7 +1594,9 @@ import { inscribeTitle, inscribeChoice, inscribeFirstChoice, inscribeFee, inscri
   // 0.21.6 adds two: the registrations are read every 20 s while one is under way or looked for,
   // and a Copy link says "Copied" for a moment.
   // 0.23 (names-decouple) removes 3: Vesting's 2 timers and chunkProgressTimer.
-  check("wallet-next: no new timer", (qml.match(/^\s*Timer \{/gm) || []).length, 58);
+  // 0.21.18 adds one: the quiet balance tick (every 10 s, a local ask; the module reads at most one
+  // public account per tick, spaced).
+  check("wallet-next: no new timer", (qml.match(/^\s*Timer \{/gm) || []).length, 59);
   check("address step: the box is always shown, nothing pre-filled", [/Field \{ id: sbCodeField; Layout\.fillWidth: true; size: 15; code: true;/.test(qml), /Send to " \+ root\.sbSaved/.test(qml), /\(used before\)/.test(qml)], [true, false, false]);
   check("address step: the button is the tick's", /Action \{ label: root\.sbAsking \? "Getting it ready…" : Logic\.ADDRESS_CONTINUE; strong: true; enabledNow: sbAddressStep\.a\.canContinue; onPressed: root\.sbContinue\(\) \}/.test(qml), true);
   check("address step: the plan refuses an unticked or other value, and says so", /if \(!sbTicked \|\| sbCheck\.key !== Logic\.addressBoxKey\(sbCodeInput\)\) \{\s*\n\s*sbError = /.test(qml), true);
@@ -2630,8 +2632,8 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
 
   // Version 0.21.2 in Main.qml and metadata.json.
   check("Main.qml version: app 0.21.7, module 0.21.7", [
-    qml.includes('readonly property string neededModule: "0.23.4"'),
-    qml.includes('readonly property string appVersion: "0.23.4"'),
+    qml.includes('readonly property string neededModule: "0.23.6"'),
+    qml.includes('readonly property string appVersion: "0.23.6"'),
   ], [true, true]);
 }
 
@@ -2673,7 +2675,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   const logicSrc = readFileSync(new URL("./qml/logic.mjs", import.meta.url), "utf8");
   const meta = JSON.parse(readFileSync(new URL("./metadata.json", import.meta.url), "utf8"));
-  check("metadata.json version 0.23.4 (module 0.23.4)", [meta.version, meta.dependencies[0].version], ["0.23.4", ">=0.23.4"]);
+  check("metadata.json version 0.23.6 (module 0.23.6)", [meta.version, meta.dependencies[0].version], ["0.23.6", ">=0.23.6"]);
   check("Main.qml stops calling it payment address (lezpay:...)", [
     qml.includes("payment address (lezpay:"),
     qml.includes("Your payment address"),
@@ -2737,8 +2739,8 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes("chunkProgressTimer"),
     qml.includes('import "vesting.mjs"'),
     qml.includes('id: vestFlick'),
-    qml.includes('readonly property string neededModule: "0.23.4"'),
-    qml.includes('readonly property string appVersion: "0.23.4"'),
+    qml.includes('readonly property string neededModule: "0.23.6"'),
+    qml.includes('readonly property string appVersion: "0.23.6"'),
     !qml.includes("!value.cli && cliPath === \"\" && !toolAutoTried"),
   ], [true, true, true, true, false, false, false, false, false, false, true, true, true]);
 }
@@ -2838,7 +2840,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     modMeta.version,
     Array.isArray(modMeta.dependencies) && modMeta.dependencies.length === 0,
     (appMeta.dependencies || []).some(d => d.name === "delivery_module"),
-  ], ["0.23.4", true, true]);
+  ], ["0.23.6", true, true]);
 
   check("Main.qml removes chat_module completely", [
     qml.includes("chat_module"),
@@ -3565,13 +3567,16 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   // 0.21.3 to 0.21.5 were app-only releases; 0.21.6 (first Names Wallet test round) changes the
   // module too (Activity hashes and arrivals, profile saves logged, Messages presence).
   // 0.21.8 and 0.21.9 were app-only; 0.21.10 changes the module too (rollback not an arrival).
+  // 0.21.20: not seen yet instead of "not applied", sync batches, private senders as aliases.
+  // 0.21.21: 0.21.18-0.21.20 and an independent security review's fixes, released together.
   // 0.22.0: Logos's token program (FWX7CE) with DtFUN7 legacy, swap and faucet; module and app both change.
-  check("0.23.4: app, module and Rust lib 0.23.4", [
+  // 0.23.6: 0.23.5 with 0.21.18-0.21.21 merged in.
+  check("0.23.6: app, module and Rust lib 0.23.6", [
     appMeta.version,
     appMeta.dependencies[0].version,
     modMeta.version,
-    libRs.includes('const MODULE_VERSION: &str = "0.23.4";'),
-  ], ["0.23.4", ">=0.23.4", "0.23.4", true]);
+    libRs.includes('const MODULE_VERSION: &str = "0.23.6";'),
+  ], ["0.23.6", ">=0.23.6", "0.23.6", true]);
 }
 
 // Names 0.21 (call_reaches_tokens): a public call that reaches token accounts shows what its trial
@@ -3954,6 +3959,26 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     ["Handed to the messaging node", "Sent", "Sent"]);
   const msgRs = readFileSync(new URL("../basecamp-module/rust-lib/src/msg.rs", import.meta.url), "utf8");
   check("module #11: msg_status says whether the messaging module answers", msgRs.includes('"presence": match presence {'), true);
+  // 0.21.19: the messaging pass (RLN membership) line.
+  const P = "ab".repeat(32);
+  check("msgRlnLine: nothing when RLN is off or the node is offline; the four states with their kinds",
+    [L.msgRlnLine({ state: "online", rln: { state: "off" } }).state,
+     L.msgRlnLine({ state: "offline", rln: { state: "active", text: "x" } }).state,
+     L.msgRlnLine(null).state,
+     L.msgRlnLine({ state: "online", rln: { state: "active", text: "Messaging pass active: up to 100 messages every 10 minutes." } }).kind,
+     L.msgRlnLine({ state: "online", rln: { state: "in_progress", text: "Getting…" } }).kind,
+     L.msgRlnLine({ state: "online", rln: { state: "refused", text: "No messaging pass yet: x.", retry: true } }).kind,
+     L.msgRlnLine({ state: "online", rln: { state: "refused", text: "y", retry: false } }).retry],
+    ["", "", "", "done", "working", "problem", false]);
+  const nf = L.msgRlnLine({ state: "online", rln: { state: "needs_funds", text: "No free messaging pass (z).", payer: P, required: "182000000", balance: "5" } });
+  check("msgRlnLine: needs funds names the account and amounts from the fields",
+    [nf.kind, nf.retry, nf.funds, nf.text.endsWith("Send 182,000,000 to " + P + " (it holds 5).")],
+    ["waiting", true, { payer: P, required: "182000000", balance: "5" }, true]);
+  check("msgRlnLine: a malformed account or amount shows no account",
+    [L.msgRlnLine({ state: "online", rln: { state: "needs_funds", payer: "nope", required: "1" } }).funds,
+     L.msgRlnLine({ state: "online", rln: { state: "needs_funds", payer: P, required: "1e9" } }).funds], [null, null]);
+  check("module 0.21.19: RLN on (preset logos.test, Mix off) and msg_status carries the pass",
+    [msgRs.includes('"preset":"logos.test"'), msgRs.includes('"mix":false'), msgRs.includes('"rln": self.rln_status()')], [true, true, true]);
 }
 
 // 0.21.6 #12/#13: narrow pages (700 and 390 px windows) stack what was side by side; a free
@@ -4776,7 +4801,113 @@ check("poolAgreedText: add and remove carry the plan; bad or missing values ask 
   L.poolAgreedText({ agreed: { lp: "5", min_a: "1" } }, "remove")],
   [",max_a=100,max_b=400,min_lp=190", ",lp=50,min_a=9,min_b=30", "", null, null, null, null]); }
 
+// Names 0.21.18: the wallet's accounts are not read every 6 s while none has funds.
+{
+  const L = await import("./qml/logic.mjs");
+  check("walletRecheckMs: no funds is 3 to 5 minutes, spread by the draw", [
+    L.walletRecheckMs(L.WALLET_NO_FUNDS, 0), L.walletRecheckMs(L.WALLET_NO_FUNDS, 0.5), L.walletRecheckMs(L.WALLET_NO_FUNDS, 0.999999),
+    L.walletRecheckMs(L.WALLET_NO_FUNDS, NaN), L.walletRecheckMs(L.WALLET_NO_FUNDS, 7),
+  ], [180000, 240000, 299999, 180000, 180000]);
+  check("walletRecheckMs: never the old 6 s once the wallet said no funds", [0, 0.1, 0.3, 0.7, 0.9].every((r) => L.walletRecheckMs(L.WALLET_NO_FUNDS, r) >= 180000), true);
+  check("walletRecheckMs: a wallet module not running (no account read) 30 s; before the first answer 6 s", [
+    L.walletRecheckMs("The wallet module is not running.", 0.4), L.walletRecheckMs("", 0.4), L.walletRecheckMs(undefined, 0.4),
+  ], [30000, 6000, 6000]);
+  check("balanceShowsFunds: a public account holding LEZ; private, zero, unknown and nothing don't count", [
+    L.balanceShowsFunds({ accounts: [{ account: "Public/A", kind: "public", balance: "0" }, { account: "Public/B", kind: "public", balance: "1500" }] }),
+    L.balanceShowsFunds({ accounts: [{ account: "Public/A", kind: "public", balance: "000" }, { account: "Private/P", kind: "private", balance: "9" }] }),
+    L.balanceShowsFunds({ accounts: [{ account: "Public/A", kind: "public", balance: null }] }),
+    L.balanceShowsFunds(null), L.balanceShowsFunds(undefined), L.balanceShowsFunds({}),
+  ], [true, false, false, false, false, false]);
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  check("Main.qml: the no-funds wallet re-check is slow and drawn again at each ask; funds seen ask at once", [
+    qml.includes("interval: Logic.walletRecheckMs(root.walletProblem, root.walletRecheckDraw)"),
+    qml.includes("onTriggered: { root.walletRecheckDraw = Logic.walletRecheckDraw(); root.loadWallet(false) }"),
+    qml.includes('walletProblem = funded.length > 0 ? "" : Logic.WALLET_NO_FUNDS'),
+    qml.includes("if (wallet.length === 0 && walletProblem === Logic.WALLET_NO_FUNDS && Logic.balanceShowsFunds(value))"),
+    qml.includes("interval: /not running/.test(root.walletProblem) ? 30000 : 6000"),
+  ], [true, true, true, true, false]);
+  // The unread-count timer stays at 15 s: msg_status reads the main name only on the module's
+  // slow plan (5-8 min, lib.rs main_reread_after) and joins Waku only when messages are on.
+  const lib = readFileSync(new URL("../basecamp-module/rust-lib/src/lib.rs", import.meta.url), "utf8");
+  const msgRs = readFileSync(new URL("../basecamp-module/rust-lib/src/msg.rs", import.meta.url), "utf8");
+  check("module: msg_status's main-name reads follow the slow plan; the delivery node waits for messages on or Messages opened", [
+    lib.includes("let every = if self.main_reads.take(now, main_reread_after(jitter_random())) { std::time::Duration::ZERO } else { MAIN_READ_KEEP };"),
+    lib.includes("const MAIN_REREAD_EVERY: std::time::Duration = std::time::Duration::from_secs(5 * 60);"),
+    /pub fn pump\(&self, dir: &Path\) \{\n\s+if self\.ensure_identity\(dir\)\.is_err\(\) \{\n\s+return;\n\s+\}\n\s+if !self\.transport_wanted\(\) \{\n\s+return;/.test(msgRs),
+  ], [true, true, true]);
+}
+
+// Names 0.21.18: a quiet balance tick drives the module's one-account-at-a-time reads.
+{
+  const L = await import("./qml/logic.mjs");
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  const tick = qml.slice(qml.indexOf("function tickCliBalance()"), qml.indexOf("function tickCliBalance()") + 400);
+  check("balance tick: every 10 s, quiet (never blanks, never asks again on updating)", [
+    L.BALANCE_TICK_MS,
+    qml.includes("interval: Logic.BALANCE_TICK_MS"),
+    qml.includes("onTriggered: root.tickCliBalance()"),
+    tick.includes('askLater("cli_balance"'),
+    tick.includes("cliBalance = undefined"),
+    tick.includes("againWhenFree"),
+  ], [10000, true, true, true, false, false]);
+  const lib = readFileSync(new URL("../basecamp-module/rust-lib/src/lib.rs", import.meta.url), "utf8");
+  const cliRs = readFileSync(new URL("../basecamp-module/rust-lib/src/cli.rs", import.meta.url), "utf8");
+  check("module: no public account read in the balance or account-list reads; membership from the wallet's own list", [
+    cliRs.includes('run_split(setup, vec!["balance".to_owned()], "--no-public"'),
+    cliRs.includes('"--no-public-balances"'),
+    lib.includes("cli::balances_by("),
+    lib.includes("fn lez_account_tick(&mut self, setup: &cli::Setup, read: &Value)"),
+  ], [true, true, false, true]);
+}
+
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
+// 0.21.20 (deal-room spike S6): a Send that was sent and not seen in a block yet is a wait, never
+// "didn't go through"; an older tool's words count too; a revert is still a failure.
+{
+  const Logic = await import("./qml/logic.mjs");
+  const late = { state: "failed", log_tail: "Transaction hash is ab\nError: not seen yet, still checking: the transaction was sent" }
+  const old = { state: "failed", log_tail: "submitted ab\nError: the transfer was not applied\n\nCaused by:\n    ab was not applied: it was not in a block after 120 s." }
+  const reverted = { state: "failed", problem: "ab was included in block 9 but reverted: its fee of 300000 was charged" }
+  check("0.21.20: sent and not seen yet is a wait, a revert is a failure",
+    [Logic.jobNotSeenYet(late), Logic.jobNotSeenYet(old), Logic.jobNotSeenYet(reverted), Logic.jobProblem(late, "It didn't go through"), /didn't go through/.test(Logic.jobProblem(late, "It didn't go through")), /reverted/.test(Logic.jobProblem(reverted, "It didn't go through"))],
+    [true, true, false, Logic.NOT_SEEN_YET_LINE, false, true])
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8")
+  check("0.21.20: the Send's line waits on a change not seen yet",
+    [qml.includes('Logic.jobNotSeenYet(value) ? "waiting" : true')], [true])
+  // Jef's screen, 17:53-17:56: "one block (about 60 seconds)" for minutes on a slow testnet.
+  const who = "Your payment to 4gqTipjN…dFxwND"
+  const at = s => Logic.publicSendLine(who, s, "0.4")
+  check("0.21.20: a public send's line follows the time",
+    [at(0), at(20), at(75), at(180), at(599), at(700)],
+    [who + ": sending it publicly, one block (about 60 seconds).",
+     who + ": sending it publicly, one block (about 60 seconds), 20s so far.",
+     who + ": sending it publicly; its block is taking longer than the usual 60 seconds, 75s so far.",
+     who + ": taking longer than usual: the network is slow. It's sent; don't send it again. 3 min so far.",
+     who + ": taking longer than usual: the network is slow. It's sent; don't send it again. 9 min so far.",
+     who + ": not in a block yet, still checking. It's sent; don't send it again. 11 min so far."])
+  check("0.21.20: never \"about 60 seconds\" once 60 s have passed",
+    [60, 61, 90, 119, 120, 300, 1200].some(s => /about 60 seconds/.test(at(s))), false)
+  // Jef's screen: current LEZ 0.4.1 rows sat "under" the Earlier network tab, wrapped onto its own line.
+  const rows = [
+    { kind: "pay_account", chain: "lez", zone: "lez-0.4.1", earlier: false },     // the LEZ testnet in use
+    { kind: "arrived", chain: "lez", zone: "lez-0.4.1", while_closed: true },     // the module leaves `earlier` out
+    { kind: "pay_account", chain: "lez", zone: "bridge-0.4", earlier: true },     // our old rc3 chain
+    { kind: "pay", chain: "lez", earlier: true },                                 // LEZ 0.3 (home, no zone)
+    { kind: "send", chain: "logos" },                                             // the Logos Blockchain
+    { kind: "bridge", chain: "lez", zone: "lez-0.4.1" },
+  ]
+  const kinds = f => Logic.activityFiltered(rows, f).map(r => r.zone || r.chain)
+  check("0.21.20: Activity shows this network's rows, earlier ones only on their own",
+    [kinds(""), kinds("lez"), kinds("logos"), kinds("bridge"), kinds("earlier")],
+    [["lez-0.4.1", "lez-0.4.1", "logos", "lez-0.4.1"], ["lez-0.4.1", "lez-0.4.1", "lez-0.4.1"], ["logos"], ["lez-0.4.1"], ["bridge-0.4", "lez"]])
+  check("0.21.20: earlier networks are a link under the rows, not a tab above them",
+    [Logic.activityEarlierLink(rows, ""), Logic.activityEarlierLink(rows, "earlier"), Logic.activityEarlierLink(rows.slice(0, 2), ""),
+     qml.includes('label: "Earlier network (our test network)"'), qml.includes("Logic.activityEarlierLink(root.activityRows, root.activityFilter)")],
+    ["Show 2 entries from earlier test networks (our old LEZ 0.4 test chain, LEZ 0.3)", "", "", false, true])
+  check("0.21.20: the public send lines all come from publicSendLine",
+    [/sending it publicly, one block \(" \+ \(namesNet/.test(qml), /"Sending the change publicly, one block/.test(qml)], [false, false])
+}
+
 process.exit(failures ? 1 : 0);
 
 // 0.19.20 (Jef, 2026-12-05): names already on LEZ 0.4.1 are not listed for moving; versions, not "old chain".

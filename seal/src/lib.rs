@@ -146,6 +146,11 @@ pub fn validate_page(page: &PageContent) -> Result<(), &'static str> {
     if page.content_type.is_empty() || page.content_type.len() > MAX_CONTENT_TYPE_LEN {
         return Err("content type must be 1-64 bytes");
     }
+    if page.content_type.bytes().any(|b| b < 0x20 || b == 0x7f)
+        || page.content_type.chars().any(char::is_control)
+    {
+        return Err("content type must not contain control characters");
+    }
     if NONCE_LEN + to_bytes(page).len() + TAG_LEN > MAX_SEALED_PAGE_LEN {
         return Err("the sealed page is too large; a page holds about 80 KiB");
     }
@@ -477,6 +482,15 @@ mod tests {
         assert!(validate_page(&page).is_err());
         page.content_type = "t".repeat(MAX_CONTENT_TYPE_LEN + 1);
         assert!(validate_page(&page).is_err());
+        for bad in [
+            "text/html\r\nX: 1",
+            "text/html\n",
+            "text/plain\0",
+            "text/plain\x7f",
+        ] {
+            page.content_type = bad.to_owned();
+            assert!(validate_page(&page).is_err(), "{bad:?}");
+        }
 
         page.content_type = "text/plain".to_owned();
         page.body = vec![0; MAX_SEALED_PAGE_LEN - NONCE_LEN - TAG_LEN - 18];

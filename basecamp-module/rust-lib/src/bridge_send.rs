@@ -510,6 +510,8 @@ mod tests {
             "submitted ab12\nError: the transaction was not applied\n\nCaused by:\n    ab12 was not applied: it was not in a block after 120 s; a slow chain may still apply it\n",
             "submitted ab12\nError: the transaction was not applied\n\nCaused by:\n    0: couldn't poll\n    1: Connection refused (os error 61)\n",
             "submitted ab12\nError: the transaction was not applied\n\nCaused by:\n    block 5 is missing\n",
+            // 0.21.20's words.
+            "submitted ab12\nError: not seen yet, still checking: ab12 was sent and is in no block yet after 130 s. It may still land, so don't send it again; check it with `names receipt ab12`.\n",
         ] {
             let said = problem(later);
             assert!(said.starts_with("The move was sent but isn't confirmed yet"), "{said}");

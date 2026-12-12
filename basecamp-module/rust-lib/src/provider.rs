@@ -204,6 +204,18 @@ pub fn set_text_request(
     Ok(Value::Object(request))
 }
 
+/// Approximate network fee reserved in the proof for setting a text record on a name a private
+/// account holds (independent review, 0.21.21).
+pub const PRIVATE_SET_TEXT_FEE_ESTIMATE: u128 = 5_400_000;
+
+/// A `set_text` sheet whose name a private account of the wallet holds: the fee shown is the
+/// private transaction's (independent review, 0.21.21; was `point_name`'s).
+pub fn apply_private_set_text_fee(request: &mut Value) {
+    let fee = PRIVATE_SET_TEXT_FEE_ESTIMATE;
+    request["fee_estimate"] = json!(fee.to_string());
+    request["fee_note"] = json!(format!("about {} LEZ (network fee, private transaction)", grouped(fee)));
+}
+
 /// CLI arguments for setting `key` = `value` on `name` (and clearing `clear_keys`, or clearing
 /// `key` itself when `value` is empty).
 pub fn set_text_cli_args(name: &str, key: &str, value: &str, clear_keys: &[String]) -> Vec<String> {
@@ -1863,6 +1875,13 @@ impl Store {
 /// A request as the app that made it sees it: what it asked, and how it
 /// went. Never the job's log, which may show the person's accounts.
 pub fn app_view(request: &Value) -> Value {
+    // A `set_text` request names the paying/holding account only on the wallet's sheet until
+    // approved, so a pending/rejected/cancelled request never exposes wallet accounts
+    // (independent review, 0.21.21: ChunkTech's requests then; `set_text` replaced `point_name`).
+    let hide_account = request["kind"].as_str() == Some(SET_TEXT) && !matches!(
+        request["state"].as_str(),
+        Some("running" | "done" | "failed")
+    );
     let mut view = json!({
         "request": request["id"],
         "kind": request["kind"],
@@ -1870,7 +1889,7 @@ pub fn app_view(request: &Value) -> Value {
         "created": request["created"],
         "expires": request["expires"],
         "decided": request["decided"],
-        "account": request["account"],
+        "account": if hide_account { Value::Null } else { request["account"].clone() },
         "tx": request["tx"],
         "error": request["error"],
     });

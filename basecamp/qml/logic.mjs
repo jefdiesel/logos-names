@@ -162,8 +162,75 @@ export function feePaid(fee) {
 /// What a job that failed says, in one line: the module's `problem` (built from the CLI's
 /// error), else `lead` and the CLI's `Error:` line, never the last line of its cause chain
 /// ("2: Connection refused (os error 61)", transfer-failure-text-is-last-cause-line).
+/// The Activity rows a filter shows: "" (this network's rows and the Logos Blockchain's), "logos",
+/// "lez", "bridge", or "earlier" (only rows the module marks `earlier`: our old rc3 chain or
+/// LEZ 0.3, never the current LEZ testnet's). 0.19.2's rule, moved here to be tested (0.21.20).
+export function activityFiltered(rows, filter) {
+    return (rows || []).filter(function(e) {
+        if (filter === "earlier") return e.earlier === true
+        if (e.earlier === true) return false
+        return filter === "" || filter === undefined || (filter === "bridge" ? (e.kind === "bridge" || e.kind === "split") : e.chain === filter)
+    })
+}
+
+/// The link under Activity's rows to the rows of earlier test networks, or "" when there are
+/// none or they are shown. 0.21.20: it was a fifth tab, "Earlier network (our test network)",
+/// which wrapped onto a line of its own right above the current rows and read as their heading
+/// (Jef's screen: current LEZ 0.4.1 payments "under" it).
+export function activityEarlierLink(rows, filter) {
+    if (filter === "earlier")
+        return ""
+    var n = (rows || []).filter(function(e) { return e.earlier === true }).length
+    if (n === 0)
+        return ""
+    return "Show " + n + (n === 1 ? " entry" : " entries") + " from earlier test networks (our old LEZ 0.4 test chain, LEZ 0.3)"
+}
+
+/// What heads Activity while the earlier networks' rows are shown.
+export const ACTIVITY_EARLIER_HEADING = "From earlier test networks (our old LEZ 0.4 test chain, LEZ 0.3), not the LEZ testnet in use."
+
+/// How long the names tool waits for a sent change's block before it says "not seen yet, still
+/// checking" (cli INCLUSION_MAX_WAIT_S), in seconds.
+export const PUBLIC_SEND_WAIT_S = 600
+
+/// A public send's line while its job runs, following the time since it started (0.21.20, Jef's
+/// screen: "one block (about 60 seconds)" stayed up for minutes while the testnet was slow).
+/// `label` names it ("Your payment to …"); `net` is "0.4" (a block about 60 s) or older (30 s).
+/// Never "about 60 seconds" once that has passed; after 2 min it says the network is slow and
+/// that it is sent, so it isn't sent again; after the tool's wait, "not in a block yet".
+export function publicSendLine(label, seconds, net) {
+    var s = Math.max(0, Math.floor(Number(seconds) || 0))
+    var block = net === "0.4" ? 60 : 30
+    var minutes = Math.floor(s / 60)
+    var sofar = minutes >= 1 ? " " + minutes + " min so far." : ""
+    if (s < block)
+        return label + ": sending it publicly, one block (about " + block + " seconds)" + (s >= 5 ? ", " + s + "s so far." : ".")
+    if (s < 120)
+        return label + ": sending it publicly; its block is taking longer than the usual " + block + " seconds, " + s + "s so far."
+    if (s < PUBLIC_SEND_WAIT_S)
+        return label + ": taking longer than usual: the network is slow. It's sent; don't send it again." + sofar
+    return label + ": not in a block yet, still checking. It's sent; don't send it again." + sofar
+}
+
+/// Whether a job sent its change and then stopped waiting for its block without seeing it
+/// (0.21.20 "not seen yet, still checking"; an older tool's "was not applied: it was not in a
+/// block"; the LEZ wallet's "not found in preconfigured amount of blocks"). It may still land:
+/// never "didn't go through", and nothing invites sending it again. A revert is not this.
+export function jobNotSeenYet(job) {
+    var value = job || {}
+    var text = String(value.problem || "") + "\n" + String(value.log_tail || "")
+    if (/reverted/.test(text))
+        return false
+    return /not seen yet|still checking|not found in preconfigured amount of blocks|not in a block|in no block|was not included|not found in a block/.test(text)
+}
+
+/// What a job that may still land says (`jobNotSeenYet`).
+export const NOT_SEEN_YET_LINE = "Sent, but not seen in a block yet; still checking. It may still go through, so don't send it again. History shows it when it lands."
+
 export function jobProblem(job, lead) {
     var value = job || {}
+    if (jobNotSeenYet(value))
+        return NOT_SEEN_YET_LINE
     // The module's problem and the CLI's log carry the chain's own words: cleaned before they show.
     // Another send from the same account still waiting for its block: the mempool refuses the
     // next one ("nonce 39 is already pending"). Said plainly, with what to do (0.21.6).
@@ -5831,6 +5898,38 @@ export function msgOfflineLine(status) {
     return "The messaging node isn't connected to the network yet. It keeps trying by itself; what you write waits and goes out once it's online."
 }
 
+/// This computer's messaging pass (RLN membership, 0.21.19) as one line for the Messages page:
+/// {state, kind, text, retry, funds}. state is "" (nothing to show: RLN off, or still offline),
+/// "active", "in_progress", "needs_funds", "refused" or "checking". funds carries the account to
+/// fund and the amounts (base units) only for "needs_funds", from the module's fields, never parsed
+/// from the sentence.
+export function msgRlnLine(status) {
+    var st = status && typeof status === "object" ? status : {}
+    var r = st.rln && typeof st.rln === "object" ? st.rln : {}
+    var state = String(r.state || "")
+    var none = { state: "", kind: "", text: "", retry: false, funds: null }
+    if (state === "" || state === "off" || String(st.state || "") === "offline")
+        return none
+    var text = clean(r.text || "").trim()
+    if (state === "active")
+        return { state: state, kind: "done", text: text || "Messaging pass active.", retry: false, funds: null }
+    if (state === "in_progress" || state === "checking")
+        return { state: state, kind: "working", text: text || "Getting a messaging pass for this computer…", retry: false, funds: null }
+    if (state === "needs_funds") {
+        var payer = clean(r.payer || "").toLowerCase()
+        var required = clean(r.required || "")
+        var funds = /^[0-9a-f]{64}$/.test(payer) && /^[0-9]+$/.test(required)
+            ? { payer: payer, required: required, balance: /^[0-9]+$/.test(clean(r.balance || "")) ? clean(r.balance) : "" }
+            : null
+        if (funds)
+            text += " Send " + grouped(funds.required) + " to " + funds.payer + (funds.balance !== "" ? " (it holds " + grouped(funds.balance) + ")." : ".")
+        return { state: state, kind: "waiting", text: text || "No free messaging pass yet.", retry: true, funds: funds }
+    }
+    if (state === "refused")
+        return { state: state, kind: "problem", text: text || "No messaging pass yet.", retry: r.retry !== false, funds: null }
+    return none
+}
+
 /// Short readable fingerprint for a 64-hex messaging address ("abcd1234…ef567890").
 export function msgShortAddress(addr) {
     var s = clean(addr || "").replace(/^msg:/i, "").replace(/^k:/i, "").toLowerCase()
@@ -7488,3 +7587,45 @@ export function poolProblemMessage(message) {
         return m.replace(/:\s*add to it instead.*$/, "").trim() + ". Use Add in the list above."
     return m === "" ? "That didn't work. Try again." : m
 }
+
+// ── Names 0.21.18: fewer reads of every account ─────────────────────────────────────────────
+
+/// What `loadWallet` says when the wallet answered and none of its accounts holds anything.
+export const WALLET_NO_FUNDS = "None of the wallet's accounts has funds."
+
+/// How long before the wallet is asked again while it has no funded account (Names 0.21.18).
+/// The ask reads every public account of the wallet from the sequencer, so once the wallet has
+/// answered "no funds" it is asked again only every 3 to 5 minutes (`random` in [0, 1) spreads
+/// it), not every 6 s; money arriving is noticed sooner by the balance read (`loadCliBalance`
+/// asks the wallet again when it sees funds). A wallet module that isn't running reads no
+/// account, and is asked every 30 s as before; anything else (the first answer) every 6 s.
+export function walletRecheckMs(problem, random) {
+    if (problem === WALLET_NO_FUNDS) {
+        var r = Number(random)
+        if (!(r >= 0 && r < 1)) r = 0
+        return 180000 + Math.floor(r * 120000)
+    }
+    if (/not running/.test(String(problem || ""))) return 30000
+    return 6000
+}
+
+/// A new draw in [0, 1) for `walletRecheckMs` (kept here: Main.qml draws nothing itself).
+export function walletRecheckDraw() {
+    return Math.random()
+}
+
+/// Whether a balance read (`cli_balance`'s value) shows a public account holding LEZ, so a
+/// wallet read "no funds" is out of date and worth asking again now.
+export function balanceShowsFunds(value) {
+    var rows = value && Array.isArray(value.accounts) ? value.accounts : (Array.isArray(value) ? value : [])
+    return rows.some(function(row) {
+        if (!row || String(row.kind || "public") !== "public") return false
+        var b = String(row.balance == null ? "" : row.balance).replace(/,/g, "")
+        return /^[0-9]+$/.test(b) && /[1-9]/.test(b)
+    })
+}
+
+/// How often the app asks the module for the balances quietly (Names 0.21.18). The ask is local:
+/// the module answers with what it last read and reads at most one public account per ask when
+/// one is due on its spaced plan, never every account together.
+export const BALANCE_TICK_MS = 10000

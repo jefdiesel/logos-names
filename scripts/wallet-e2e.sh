@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
-# End-to-end test of the Names Wallet against a real LEZ v0.4.0-rc3 sequencer in standalone
+# End-to-end test of the Names Wallet against a real LEZ v0.4.1 sequencer in standalone
 # mode, on a fresh throwaway chain. CI (.github/workflows/wallet-e2e.yml) and a local rehearsal
 # run this same script.
 #
-#   1. Registry: deploy the Names registry guest through the program loader, configure it
-#      (deposit mode), register a name publicly (commit, the 15-minute wait, reveal). A locked
+#   1. Registry: deploy lez_nft v3 and the Names registry guest through the program loader,
+#      then configure them as deploy/deploy.sh does: lez_nft first (it reserves the LNS
+#      collection for the registry), then the registry (deposit mode, bound for good to that
+#      NFT program: every top-level name gets a tied 1-of-1 NFT). Register a name publicly
+#      (commit, the 5-minute public wait, reveal) and check its tied NFT is minted in the LNS
+#      collection with the deed metadata, as deploy/rehearse.sh does. A locked
 #      name (`apps`: four characters) is refused to anyone but the admin; the admin registers
 #      it and transfers it to R, the launch-day path for the locked list.
 #   2. Payments: `names pay` to the name's public account, and a plain transfer to an account;
@@ -23,7 +27,8 @@
 #      `lezreg app verify` finds that package verified and a copy with another root a mismatch.
 #
 # Steps 3 and 4 run while the registration waits out its commitment, from another wallet, so
-# the 15 minutes the registry program enforces (MIN_COMMIT_AGE_MS) are not added on top.
+# the 5 minutes the registry program enforces for a public commit (PUBLIC_MIN_COMMIT_AGE_MS)
+# are not added on top.
 #
 # Private flows are not run here: each one proves on this machine for several minutes
 # (see docs/wallet/TOKENS.md section 9 for the private token run).
@@ -32,10 +37,13 @@
 # fresh chain made from networks/local.json funds. Never point this at a public network.
 #
 # Inputs (environment):
-#   SEQ_BIN          sequencer_service built with `--features standalone` (LEZ v0.4.0-rc3)
+#   SEQ_BIN          sequencer_service built with `--features standalone` (LEZ v0.4.1)
 #   SEQ_CONFIG       its networks/local.json
 #   NAMES            the `names` CLI from this checkout (cargo build --release -p names_cli)
 #   NAMES_ELF        the registry guest (logos_names.bin, from cargo build -p names_methods)
+#   NFT_CLI          the `lez-nft` CLI of jefdiesel/lez-nft (lez_nft v3) at its LEZ v0.4.1 commit
+#                    (branch lez-041-netcfg; cargo build --release -p lez_nft_cli)
+#   NFT_ELF          its guest (lez_nft_guest.bin, from cargo build --release -p lez_nft_methods)
 #   WALLET_TOKENS    the prototype token CLI (cargo build --release --manifest-path wallet-tokens/Cargo.toml)
 #   TESTIMONIAL      the testimonial client (cargo build --release -p testimonial_client)
 #   TESTIMONIAL_ELF  the testimonial guest (testimonial-imageid <path> writes it)
@@ -44,19 +52,23 @@
 #                    CID and installs it with `lezreg app get` (checked by sha256 and root)
 #   WORK             a new, empty directory for the chain and the wallets
 #   RPC_PORT, METRICS_PORT  (default 3230, 9230), bound to 127.0.0.1 only
+#   BLOCK_TIME       the sequencer's block_create_timeout (default 40s: the names CLI's public
+#                    calls claim the last block's time plus 30 s, so blocks must come slower)
 set -euo pipefail
 # The locked-name list: the repository's copy, so no run downloads the published one.
 export NAMES_SHORTLIST="${NAMES_SHORTLIST:-$(cd "$(dirname "$0")/.." && pwd)/shortlist/shortlist.bin}"
 
-for v in SEQ_BIN SEQ_CONFIG NAMES NAMES_ELF WALLET_TOKENS TESTIMONIAL TESTIMONIAL_ELF WORK; do
+for v in SEQ_BIN SEQ_CONFIG NAMES NAMES_ELF NFT_CLI NFT_ELF WALLET_TOKENS TESTIMONIAL TESTIMONIAL_ELF WORK; do
   [ -n "${!v:-}" ] || { echo "set $v" >&2; exit 2; }
 done
-for f in "$SEQ_BIN" "$SEQ_CONFIG" "$NAMES" "$NAMES_ELF" "$WALLET_TOKENS" "$TESTIMONIAL" "$TESTIMONIAL_ELF"; do
+for f in "$SEQ_BIN" "$SEQ_CONFIG" "$NAMES" "$NAMES_ELF" "$NFT_CLI" "$NFT_ELF" "$WALLET_TOKENS" "$TESTIMONIAL" "$TESTIMONIAL_ELF"; do
   [ -f "$f" ] || { echo "no such file: $f" >&2; exit 2; }
 done
 RPC_PORT=${RPC_PORT:-3230}
 METRICS_PORT=${METRICS_PORT:-9230}
+BLOCK_TIME=${BLOCK_TIME:-40s}
 RPC=http://127.0.0.1:$RPC_PORT
+REPO=$(cd "$(dirname "$0")/.." && pwd)
 # LEZ's published local-test key (PRIVATE_KEY_PUB_ACC_A in lez/testnet_initial_state): local chains only.
 LOCAL_TEST_KEY=$("$(git -C "$(dirname "$0")" rev-parse --show-toplevel)/tools/lez-test-key.sh" PRIVATE_KEY_PUB_ACC_A)
 SEGMENT=$((96 * 1024)) # program_loader_core::MAX_SEGMENT_DATA_LEN
@@ -91,8 +103,25 @@ cleanup() {
 }
 trap cleanup EXIT
 
-say "fresh standalone sequencer on $RPC"
-"$SEQ_BIN" setup "$WORK/seq" --config "$SEQ_CONFIG" \
+say "fresh standalone sequencer on $RPC (a block every $BLOCK_TIME)"
+# The names CLI claims a public call's time as the last block's plus 30 s, and the registry
+# takes it only in a block dated within the minute after that (tuned for the official
+# testnet's 60 s blocks): with local.json's 15 s blocks every public commit and reveal
+# reverts. A copy of the config with slower blocks puts the next block inside that minute.
+python3 - "$SEQ_CONFIG" "$WORK/sequencer-config.json" "$BLOCK_TIME" <<'PY'
+import json, sys
+config = json.load(open(sys.argv[1]))
+assert "block_create_timeout" in config, "no block_create_timeout in the sequencer config"
+config["block_create_timeout"] = sys.argv[3]
+# The sequencer keeps its turn only with blocks faster than the channel's posting_timeout
+# (genesis channel params, in 1 s slots; 25 in local.json): raise it to match.
+block_s = int(sys.argv[3].rstrip("s"))
+params = config["genesis"]["channel_params"]
+params["posting_timeout"] = max(params["posting_timeout"], block_s + 20)
+assert params["posting_timeout"] < params["posting_timeframe"], params
+json.dump(config, open(sys.argv[2], "w"), indent=2)
+PY
+"$SEQ_BIN" setup "$WORK/seq" --config "$WORK/sequencer-config.json" \
   --funding-public-key 0101010101010101010101010101010101010101010101010101010101010100 --create-channel \
   > "$WORK/seq-setup.log" 2>&1 || { cat "$WORK/seq-setup.log"; fail "sequencer setup"; }
 start_sequencer() {
@@ -110,13 +139,18 @@ export LEE_WALLET_PASSWORD=
 export LOGOS_NAMES_RPC=$RPC
 export WALLET_TOKENS_SEQUENCER=$RPC
 export TESTIMONIAL_RPC=$RPC
+export LEZ_NFT_RPC=$RPC
 MAIN=$WORK/wallet       # F (funded), B, X, the program headers and segments
 OWNER=$WORK/wallet-r    # R, who registers the name (its own wallet: it runs in parallel)
 N() { LEE_WALLET_HOME_DIR=$MAIN "$NAMES" "$@"; }
 NR() { LEE_WALLET_HOME_DIR=$OWNER "$NAMES" "$@"; }
+# lez-nft against this chain and the lez_nft deployed here (its defaults are the public testnet's).
+NFT() { LEE_WALLET_HOME_DIR=$1 "$NFT_CLI" --rpc "$RPC" --program "$NFTP" "${@:2}"; }
 
 # A new wallet, without printing a recovery phrase (these are throwaway keys anyway). The
-# config is written first: the wallet's built-in default sequencer is the public testnet.
+# config is written first: the wallet's built-in default sequencer is the public testnet. The
+# wallet polls a sent transaction seq_tx_poll_max_blocks - 1 times, seq_poll_timeout apart:
+# 30 gives about 6 minutes, several of this chain's 40 s blocks (5 gave 48 s, under two).
 new_wallet() {
   mkdir -p "$1"
   cat > "$1/wallet_config.json" <<EOF
@@ -126,7 +160,7 @@ new_wallet() {
   "seq_block_poll_max_amount": 100,
   "seq_poll_max_retries": 5,
   "seq_poll_timeout": "12s",
-  "seq_tx_poll_max_blocks": 5,
+  "seq_tx_poll_max_blocks": 30,
   "sequencer": { "sequencer_addr": "$RPC/" }
 }
 EOF
@@ -144,10 +178,24 @@ transfer() { # from to amount [--to-key]: --to names an account this wallet hold
   [ "${4:-}" = --to-key ] && to=(--to-initial-key "$R_PK")
   N wallet auth-transfer send --from "Public/$1" "${to[@]}" --amount "$3" | grep -vE '^(Stored|Transaction data)' | cut -c1-200
 }
+# How many segments the program loader splits a guest into. LEZ v0.4.1 segments only the
+# risc0 ProgramBinary's user ELF (the kernel is the protocol's), so the count comes from its
+# length: b"R0BF", version u32, header length u32 + header, user ELF length u32 + user ELF.
+segments_of() {
+  python3 - "$1" "$SEGMENT" <<'PY'
+import struct, sys
+b = open(sys.argv[1], "rb").read()
+assert b[:4] == b"R0BF" and struct.unpack_from("<I", b, 4)[0] == 1, "not a risc0 ProgramBinary"
+at = 12 + struct.unpack_from("<I", b, 8)[0]
+user = struct.unpack_from("<I", b, at)[0]
+assert len(b) >= at + 4 + user, "the program binary is cut short"
+print(-(-user // int(sys.argv[2])))
+PY
+}
 deploy_program() { # elf -> header id (the program's account ID)
   local elf=$1 size count header segs=() i
   size=$(wc -c < "$elf" | tr -d ' ')
-  count=$(( (size + SEGMENT - 1) / SEGMENT ))
+  count=$(segments_of "$elf") || fail "$elf is not a program binary"
   header=$(new_public "$MAIN")
   for i in $(seq 1 "$count"); do segs+=("Public/$(new_public "$MAIN")"); done
   echo "deploying $(basename "$elf") ($size bytes, $count segments) at $header" >&2
@@ -173,23 +221,51 @@ echo "F holds $F0"
 [ "${F0:-0}" -gt 0 ] || fail "the local-test account is not funded on this chain"
 
 # ---------------------------------------------------------------- 1. registry
-say "1. deploy the Names registry"
+say "1. deploy lez_nft v3, then the Names registry (deploy/deploy.sh: deploy-nft, deploy-registry)"
+NFTP=$(deploy_program "$NFT_ELF")
+for _ in $(seq 1 30); do python3 "$REPO/deploy/lib.py" header-image "$RPC" "$NFTP" >/dev/null 2>&1 && break; sleep 5; done
+python3 "$REPO/deploy/lib.py" header-image "$RPC" "$NFTP" >/dev/null || fail "lez_nft is not deployed at $NFTP"
+echo "lez_nft $NFTP"
 REG=$(deploy_program "$NAMES_ELF")
 export LOGOS_NAMES_PROGRAM=$REG
 for _ in $(seq 1 30); do N settings >/dev/null 2>&1 && break; sleep 5; done
 echo "registry $REG"
+python3 "$REPO/deploy/lib.py" ids "$REG" "$NFTP" > "$WORK/ids.json"
+COLL=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["lns_collection_id"])' "$WORK/ids.json")
+NFT_CONFIG=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["nft_config"])' "$WORK/ids.json")
+echo "LNS collection $COLL"
 
 say "fund the registry's own account (it signs the first Configure) and R"
 transfer "$F" "$REG" 10000000
 transfer "$F" "$R" 50000000 --to-key
 [ "$(balance "$R")" = 50000000 ] || fail "R was not funded"
 
-say "configure: deposit mode, admin and treasury F, deposits 1000000 (a normal name) / 3000000 (three characters)"
-N configure --admin "$F" --treasury "$F" --mode deposit --deposits 1000000,3000000 | grep -vE '^(Stored|Transaction data)'
+say "configure lez_nft (deploy.sh configure-nft): admin F, authorise the registry, reserve its LNS collection"
+NFT "$MAIN" configure --from "Public/$F" --admin "Public/$F" --authority "$REG:$COLL" | grep -vE '^(Stored|Transaction data)' | cut -c1-200
+nft_config() {
+  python3 - "$REPO/deploy" "$RPC" "$NFT_CONFIG" "$NFTP" <<'PY' 2>/dev/null
+import sys
+sys.path.insert(0, sys.argv[1])
+import lib
+print(lib.get_actor_state(sys.argv[2], sys.argv[3], sys.argv[4]).hex())
+PY
+}
+[ -n "$(nft_config)" ] || fail "the lez_nft Config account is still empty after Configure"
+echo "lez_nft configured (Config $NFT_CONFIG)"
+
+say "configure the registry (deploy.sh configure-registry): deposit mode, admin and treasury F, deposits 1000000 (a normal name) / 3000000 (three characters), NFT program $NFTP"
+N configure --signer "$REG" --admin "$F" --treasury "$F" --mode deposit --deposits 1000000,3000000 --nft-program "$NFTP" \
+  | grep -vE '^(Stored|Transaction data)'
 N settings | tee "$WORK/settings.json"
 grep -q "$F" "$WORK/settings.json" || fail "the settings do not name F as admin"
+python3 - "$WORK/settings.json" "$NFTP" <<'PY' || fail "the registry is not bound to lez_nft $NFTP"
+import json, sys
+s = json.load(open(sys.argv[1]))
+assert s.get("nft_program") == sys.argv[2], s.get("nft_program")
+print("registry bound to lez_nft", s["nft_program"])
+PY
 
-say "register $NAME publicly to R (commit now, reveal after 15 minutes, in the background)"
+say "register $NAME publicly to R (commit now, reveal after 5 minutes, in the background)"
 NR register "$NAME" --owner "Public/$R" --wait > "$WORK/register.log" 2>&1 &
 REG_PID=$!
 
@@ -259,13 +335,28 @@ echo "refused to R: $(grep -o 'is locked[^:]*' "$WORK/locked-refused.log" | head
 N register "$LOCKED" --owner "Public/$F" --wait > "$WORK/locked.log" 2>&1 &
 LOCKED_PID=$!
 
-say "wait for the registration (the commitment must be 15 minutes old)"
+say "wait for the registration (the commitment must be 5 minutes old)"
 R0=50000000
 if ! wait "$REG_PID"; then REG_PID=; cat "$WORK/register.log"; fail "register"; fi
 REG_PID=
 grep -vE '^(Stored|Transaction data)' "$WORK/register.log" | cut -c1-200
 N resolve "$NAME" | tee "$WORK/resolve.json"
 NR mine
+# The tied NFT (deploy/rehearse.sh step 4): minted with the registration, in the LNS collection
+# lez_nft reserved for this registry, naming the deed image. Read from R's wallet: F's is busy
+# with the admin's registration in the background.
+python3 - "$WORK/resolve.json" "$NFTP" > "$WORK/token.txt" <<'PY' || fail "resolve shows no tied NFT in lez_nft $NFTP for $NAME"
+import json, sys
+nft = json.load(open(sys.argv[1])).get("nft") or {}
+assert nft.get("token_id"), nft
+assert nft.get("program") == sys.argv[2], nft
+print(nft["token_id"])
+PY
+TOKEN=$(cat "$WORK/token.txt")
+NFT "$OWNER" --json info --token-id "$TOKEN" > "$WORK/nft.json" 2>&1 || { cat "$WORK/nft.json"; fail "lez-nft info $TOKEN"; }
+grep -q "$COLL" "$WORK/nft.json" || { cat "$WORK/nft.json"; fail "$NAME's NFT $TOKEN is not in the LNS collection $COLL"; }
+grep -q 'lns://deed/<name>' "$WORK/nft.json" || { cat "$WORK/nft.json"; fail "$NAME's NFT $TOKEN does not name the deed image"; }
+echo "$NAME: tied NFT $TOKEN minted in the LNS collection, deed lns://deed/<name>"
 # The account the name is paid into is told apart in the account list by its npk, the key
 # the name's profile publishes: it must be the receiving account's own (`module keys`).
 RECEIVING=$(sed -nE "s/^payments to $NAME(\.lez)? will arrive privately at (Private\/[^ ]+)$/\2/p" "$WORK/register.log" | tail -1)
@@ -343,7 +434,7 @@ for kind in ("public_transfer", "private_transfer"):
     about, most = int(fee[kind]["about"]), int(fee[kind]["at_most"])
     assert 0 < about <= most, (kind, fee)
 # The first public account made in a wallet with no default became the default.
-assert new["label"] == "Shop" and new["default"] is True and len(new["public_key"]) == 64, new
+assert new["label"] == "Shop" and new["default"] is True and len(new["public_key"]) in (64, 66), new  # v0.4.1: a key-type byte, then the key
 by = {row["account"]: row for row in accounts}
 assert by[f"Public/{S}"]["label"] == "Shop 2", by[f"Public/{S}"]
 assert by[f"Public/{F}"]["default"] is True and by[f"Public/{S}"]["default"] is False, accounts
@@ -476,4 +567,4 @@ echo "$LOCKED: B -> R, B's account cleared"
 say "the chain is still healthy"
 rpc getLastBlockId
 echo
-say "PASS: registry, payments, tokens, testimonial, accounts and fees, a drop and a restart${LEZREG:+, apps by publisher}${STORAGE_BIN:+ and by CID}, sends back and forth, a name handed on and back, on a fresh rc3 standalone chain"
+say "PASS: registry, payments, tokens, testimonial, accounts and fees, a drop and a restart${LEZREG:+, apps by publisher}${STORAGE_BIN:+ and by CID}, sends back and forth, a name handed on and back, on a fresh v0.4.1 standalone chain"

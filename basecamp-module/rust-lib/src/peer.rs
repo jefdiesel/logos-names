@@ -583,6 +583,7 @@ pub mod stand_in {
             match module {
                 crate::chain::MODULE => crate::node::answer(method, args),
                 crate::msg::DELIVERY_MODULE => crate::msg::test_stand_in::answer(method, args),
+                crate::rln::RLN_MODULE => crate::rln::test_stand_in::answer(method, args),
                 _ => Err(Failure::NoAnswer(format!("no stand-in for {module}"))),
             }
         }
@@ -601,6 +602,7 @@ pub mod stand_in {
             let answer = match module {
                 crate::chain::MODULE => crate::node::answer(method, args),
                 crate::msg::DELIVERY_MODULE => crate::msg::test_stand_in::answer(method, args),
+                crate::rln::RLN_MODULE => crate::rln::test_stand_in::answer(method, args),
                 _ => Err(Failure::NoAnswer(format!("no stand-in for {module}"))),
             };
             if DEFERRED.with(|set| set.borrow().contains(module)) {

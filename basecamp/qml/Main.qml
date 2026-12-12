@@ -158,6 +158,7 @@ Item {
     property string publicAsk: ""      // the name Settings is asking to confirm making public
     property bool registerPublic: false // a new registration then moves to its own public account
     // Messages: Names Messages v1 over delivery_module (managed by the names module).
+    property bool msgRlnRetrying: false
     property var msgStatus: null        // {state, address, short_address, share_address, main_name, main_msg, main_checking, turned_on, unread_total, error}
     property var msgConvos: []          // [{id, peer_name, peer_address, short_address, pinned, address_changed, changed_to, unread, message_count, last_text, last_ts, last_activity_ms, unverified_count}]
     property string msgOpenId: ""       // open conversation id ("d:<name>" or "k:<64hex>")
@@ -191,9 +192,9 @@ Item {
     property bool configKnown: false   // the names module has answered once
     // The names module this app needs: the same release (metadata.json asks for it
     // at install, but an older module can still be the one Basecamp loaded).
-    readonly property string neededModule: "0.23.4"
+    readonly property string neededModule: "0.23.6"
     // This app's own version, as in basecamp/metadata.json (a module test keeps them equal).
-    readonly property string appVersion: "0.23.4"
+    readonly property string appVersion: "0.23.6"
     property string buildCommit: ""   // the module's build commit (get_config build_commit), "" for a dev build
     property var moduleFeatures: []    // get_config features: what this build of the names module can do
     property real machineMemory: 0     // get_config memory_bytes: this computer's memory (0: unknown)
@@ -1014,6 +1015,10 @@ Item {
         cliBalance = undefined
         askLater("cli_balance", [], onNet(function(value, reply) {
             cliBalance = value
+            // Money arrived in a wallet that said "no funds": asked again now, not at its slow
+            // re-check (Names 0.21.18).
+            if (wallet.length === 0 && walletProblem === Logic.WALLET_NO_FUNDS && Logic.balanceShowsFunds(value))
+                loadWallet(false)
             // Balances the sequencer didn't give show as unknown, and this says which.
             balanceNote = Logic.readNote(reply)
             // The module answered with its last read while a newer one is under way: asked again.
@@ -5040,11 +5045,7 @@ Item {
     property string activityFilter: ""    // Activity: "", "logos", "lez", "bridge" or "earlier"
     // 0.19.2: LEZ entries of another network (`earlier`, from the module) show only under "Earlier
     // network"; the Logos Blockchain's own entries show everywhere they did.
-    readonly property var activityShown: activityRows.filter(function(e) {
-        if (activityFilter === "earlier") return e.earlier === true
-        if (e.earlier === true) return false
-        return activityFilter === "" || (activityFilter === "bridge" ? (e.kind === "bridge" || e.kind === "split") : e.chain === activityFilter)
-    })
+    readonly property var activityShown: Logic.activityFiltered(activityRows, activityFilter)
     readonly property string walletAddress: {
         // The paying account from the accounts list first: it changes at once with "Pay from this" (0.21.7).
         var paying = (cliAccounts || []).filter(function(entry) { return entry.kind === "public" && entry["default"] })
@@ -5136,6 +5137,30 @@ Item {
         repeat: true
         running: root.section === "wallet" && root.activityMoving
         onTriggered: { root.loadActivity(); root.loadCliBalance() }
+    }
+
+    // Names 0.21.18: the module reads the wallet's public accounts one at a time, spaced, and
+    // keeps what it last read. This quiet ask (no "Reading…", no asking again) lets it start the
+    // next due read and shows what the last ones found. The ask itself is local.
+    Timer {
+        interval: Logic.BALANCE_TICK_MS
+        repeat: true
+        running: root.bridgeReady && root.cliPath !== "" && !root.needsWelcome
+        onTriggered: root.tickCliBalance()
+    }
+
+    function tickCliBalance() {
+        askLater("cli_balance", [], onNet(function(value, reply) {
+            if (value !== undefined && value !== null)
+                cliBalance = value
+            balanceNote = Logic.readNote(reply)
+        }), function() {})
+        // The LEZ 0.4 balance list: the module reads one account per ask at most there too.
+        if (walletNet === "0.4" && bridgeNetOnView)
+            askLater("bridge_net_balances", [JSON.stringify(bridgeNetAccounts)], onNet(function(value) {
+                if (value)
+                    bridgeNet = value
+            }), function() {})
     }
 
     /// A row's subtitle with only its kind marked: "Private" in brass, the rest dim.
@@ -5444,7 +5469,7 @@ Item {
             return boardJob.label + ": " + boardJob.note
         if (boardJob !== null && /^cli_pay/.test(boardJob.kind))
             return (boardJob.kind === "cli_pay_public" || (boardJob.kind === "cli_pay_account" && payingPublicly))
-                ? boardJob.label + ": sending it publicly, one block (" + (namesNet === "0.4" ? "about 60 seconds" : "about 30 seconds") + ")."
+                ? Logic.publicSendLine(boardJob.label, (Math.max(clockTick, Date.now()) - boardJob.started) / 1000, namesNet)
                 : boardJob.label + ": proving it on this computer. Usually 5–12 min, " + Math.max(0, Math.floor((Math.max(clockTick, Date.now()) - boardJob.started) / 60000)) + " so far."
         if (tokenJob !== null)
             return tokenJobLine(tokenJob)
@@ -6765,7 +6790,7 @@ Item {
             privateWallet = (value.private_accounts || []).filter(function(account) { return account.funded })
             if (senderIndex >= funded.length + privateWallet.length)
                 senderIndex = 0
-            walletProblem = funded.length > 0 ? "" : "None of the wallet's accounts has funds."
+            walletProblem = funded.length > 0 ? "" : Logic.WALLET_NO_FUNDS
             if (fromIndex >= funded.length)
                 fromIndex = 0
             console.log("names_ui: wallet has", funded.length, "funded account(s)")
@@ -7276,7 +7301,7 @@ Item {
         if (job.kind === "add_name")
             return "Checking on chain that this wallet holds " + job.name + "…"
         if (heldPublicly(job.name) || namesNet === "0.4")
-            return "Sending the change publicly, one block (" + (namesNet === "0.4" ? "about 60 seconds" : "about 30 seconds") + ")."
+            return Logic.publicSendLine("The change", (Date.now() - job.started) / 1000, namesNet)
         return "Proving the change on this computer, so the chain never learns your account. Usually 5–12 min" + sofar + "."
     }
 
@@ -8327,9 +8352,9 @@ Item {
     function boardJobLine(job) {
         var seconds = Math.max(0, Math.floor((Math.max(clockTick, Date.now()) - job.started) / 1000))
         if (job.kind === "cli_pay_public" || (job.kind === "cli_pay_account" && payingPublicly))
-            return job.label + ": sending it publicly, one block (" + (namesNet === "0.4" ? "about 60 seconds" : "about 30 seconds") + "), " + seconds + "s so far."
+            return Logic.publicSendLine(job.label, seconds, namesNet)
         if (heldPublicly(job.name) && (job.kind === "board_post" || job.kind === "board_toggle_like" || job.kind === "board_hide"))
-            return job.label + ": sending it publicly, one block (" + (namesNet === "0.4" ? "about 60 seconds" : "about 30 seconds") + "), " + seconds + "s so far."
+            return Logic.publicSendLine(job.label, seconds, namesNet)
         return job.label + ": proving it on this computer, so the chain never learns your account. Usually 5–12 min, " + Math.floor(seconds / 60) + " so far."
     }
 
@@ -8513,7 +8538,8 @@ Item {
             } else {
                 // The module's own words, never the CLI's "Error:" prefix or its last cause line
                 // (send-failure-text-raw-and-no-balance-check, transfer-failure-text-is-last-cause-line).
-                say(sentence(Logic.jobProblem(value, "It didn't go through")), true)
+                // Sent and not seen yet: it may still land, so it is a wait, not an error (0.21.20).
+                say(sentence(Logic.jobProblem(value, "It didn't go through")), Logic.jobNotSeenYet(value) ? "waiting" : true)
             }
         }, function() { job.asking = false })
     }
@@ -8697,6 +8723,22 @@ Item {
             msgRead()
             msgLoad()
         }, 25000)
+    }
+
+    /// The messaging pass's Try again: the module looks again now and asks the free-pass allocator anew.
+    function msgRlnRetry() {
+        if (msgRlnRetrying)
+            return
+        msgRlnRetrying = true
+        askLater("msg_rln_retry", [], function(value) {
+            msgRlnRetrying = false
+            if (msgStatus && value)
+                msgStatus = Object.assign({}, msgStatus, { rln: value })
+            msgLoad()
+        }, function(message) {
+            msgRlnRetrying = false
+            say(Logic.clean(message), true)
+        })
     }
 
     function msgRetry(messageId) {
@@ -8886,11 +8928,14 @@ Item {
     // A wallet opened after this screen is noticed without a click. Asking is
     // quick while the wallet module runs; when it does not, each ask waits a
     // few seconds inside the names module, so those are spaced well apart.
+    // Each ask reads every public account, so a wallet that answered "no funds" is asked again
+    // only every 3 to 5 minutes, drawn again at each ask (Names 0.21.18; it was every 6 s).
+    property real walletRecheckDraw: Logic.walletRecheckDraw()
     Timer {
-        interval: /not running/.test(root.walletProblem) ? 30000 : 6000
+        interval: Logic.walletRecheckMs(root.walletProblem, root.walletRecheckDraw)
         repeat: true
         running: root.bridgeReady && root.registry !== "" && root.wallet.length === 0 && !root.busy
-        onTriggered: root.loadWallet(false)
+        onTriggered: { root.walletRecheckDraw = Logic.walletRecheckDraw(); root.loadWallet(false) }
     }
 
     Timer {
@@ -9090,7 +9135,7 @@ Item {
     function tokenJobLine(job) {
         var seconds = Math.max(0, Math.floor((Math.max(clockTick, Date.now()) - job.started) / 1000))
         if (!job.proves)
-            return job.label + ": sending it publicly, one block (" + (namesNet === "0.4" ? "about 60 seconds" : "about 30 seconds") + "), " + seconds + "s so far."
+            return Logic.publicSendLine(job.label, seconds, namesNet)
         var each = job.kind === "token_receive" && job.count > 1 ? " each" : ""
         return job.label + ": proving it on this computer, so the chain never learns the private side. This takes 7-12 minutes" + each
             + " on a fast computer; " + Math.floor(seconds / 60) + " min so far. You can keep using Names meanwhile."
@@ -12280,7 +12325,9 @@ Item {
         StatusLine {
             visible: sheetBody.request !== null && (sheetBody.request.choices || []).length === 0
             kind: "problem"
-            text: sheetBody.kind === "call" || sheetBody.kind === "calls" ? "No account can sign this yet. Your wallet's public accounts are being read; if none shows, create your wallet first (Create my wallet)."
+            text: sheetBody.kind === "set_text" && sheetBody.request.point_error ? Logic.clean(sheetBody.request.point_error)
+                : sheetBody.kind === "connect" && sheetBody.request.account_not_held ? Logic.clean(sheetBody.request.account_not_held)
+                : sheetBody.kind === "call" || sheetBody.kind === "calls" ? "No account can sign this yet. Your wallet's public accounts are being read; if none shows, create your wallet first (Create my wallet)."
                 : "Your wallet has no accounts yet. Create your wallet first (Create my wallet)."
         }
 
@@ -14471,7 +14518,9 @@ Item {
                     Layout.fillWidth: true
                     spacing: 8
                     Repeater {
-                        model: [{ key: "", label: "All" }, { key: "logos", label: "Logos Blockchain" }, { key: "lez", label: "LEZ" }, { key: "bridge", label: "Bridges" }].concat(root.activityHasEarlier ? [{ key: "earlier", label: "Earlier network (our test network)" }] : [])
+                        // 0.21.20: earlier networks are not a tab (it wrapped above the current rows
+                        // and read as their heading); a link under the rows opens them.
+                        model: [{ key: "", label: "All" }, { key: "logos", label: "Logos Blockchain" }, { key: "lez", label: "LEZ" }, { key: "bridge", label: "Bridges" }]
                         Tab {
                             required property var modelData
                             label: modelData.label
@@ -14481,6 +14530,18 @@ Item {
                     }
                 }
                 Hint {
+                    visible: root.activityFilter === "earlier"
+                    font.pixelSize: root.px(15)
+                    text: Logic.ACTIVITY_EARLIER_HEADING
+                }
+                Link {
+                    visible: root.activityFilter === "earlier"
+                    text: "Back to this network"
+                    color: root.faint
+                    font.pixelSize: root.px(15)
+                    onPressed: root.activityFilter = ""
+                }
+                Hint {
                     visible: root.activityShown.length === 0
                     font.pixelSize: root.px(15)
                     text: "Nothing yet. What you send, bridge or receive shows here."
@@ -14488,6 +14549,14 @@ Item {
                 Repeater {
                     model: root.activityShown
                     ActivityRow { required property var modelData; entry: modelData }
+                }
+                Link {
+                    readonly property string line: Logic.activityEarlierLink(root.activityRows, root.activityFilter)
+                    visible: line !== ""
+                    text: line
+                    color: root.faint
+                    font.pixelSize: root.px(14)
+                    onPressed: root.activityFilter = "earlier"
                 }
             }
         }
@@ -14536,6 +14605,17 @@ Item {
                     Layout.fillWidth: true
                     kind: ""
                     text: Logic.msgOfflineLine(root.msgStatus)
+                }
+                // This computer's messaging pass (RLN membership): Active / In progress / Needs funds / Refused (0.21.19).
+                StatusLine {
+                    readonly property var rlnLine: Logic.msgRlnLine(root.msgStatus)
+                    visible: rlnLine.state !== ""
+                    Layout.fillWidth: true
+                    kind: rlnLine.kind
+                    text: rlnLine.text
+                    actionLabel: rlnLine.retry ? (root.msgRlnRetrying ? "Checking…" : "Try again") : ""
+                    actionEnabled: !root.msgRlnRetrying
+                    onAct: root.msgRlnRetry()
                 }
                 // Top switch card: Turn on messages for the main name, or link to Names if none yet.
                 Rectangle {

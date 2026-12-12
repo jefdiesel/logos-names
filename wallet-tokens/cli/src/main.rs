@@ -30,9 +30,29 @@ use wallet::{
     utils::{fetch_config_path, fetch_persistent_storage_path, read_password},
 };
 
-/// `program_loader_core::MAX_SEGMENT_DATA_LEN` at v0.4.0-rc1
-/// (lez/programs/program_loader/core/src/lib.rs:24).
+/// `program_loader_core::MAX_SEGMENT_DATA_LEN` at v0.4.1 (lee/program_loader/src/lib.rs:24).
 const MAX_SEGMENT_DATA_LEN: usize = 96 * 1024;
+
+/// How many segments the program loader splits `bytecode` into. Since LEZ v0.4.1 only the
+/// `user_elf` of the risc0 `ProgramBinary` is segmented on-chain (the kernel is the protocol's
+/// default), as `ProgramLoader::deploy` and LEZ's examples/program_deployment count it. The
+/// layout (risc0_binfmt 3, `ProgramBinary::decode`): b"R0BF", format version u32, header
+/// length u32 + header, user ELF length u32 + user ELF, kernel ELF; integers little endian.
+fn segment_count(bytecode: &[u8]) -> Result<usize> {
+    let u32_at = |at: usize| -> Result<usize> {
+        let bytes = bytecode.get(at..at + 4).ok_or_else(|| anyhow!("the program binary is cut short"))?;
+        Ok(u32::from_le_bytes(bytes.try_into().expect("4 bytes")) as usize)
+    };
+    if bytecode.get(..4) != Some(b"R0BF".as_slice()) || u32_at(4)? != 1 {
+        bail!("not a risc0 ProgramBinary (R0BF, version 1)");
+    }
+    let user_at = 12 + u32_at(8)?;
+    let user_len = u32_at(user_at)?;
+    if bytecode.len() < user_at + 4 + user_len {
+        bail!("the program binary is cut short");
+    }
+    Ok(user_len.div_ceil(MAX_SEGMENT_DATA_LEN))
+}
 
 #[derive(Parser)]
 #[command(name = "wallet-tokens", about = "Prototype token client for LEZ 0.4")]
@@ -248,7 +268,7 @@ async fn run(wallet: &mut WalletCore<SequencerClient>, command: Command) -> Resu
             // As lez examples/program_deployment/src/lib.rs: a header and one account per segment.
             let header = wallet.create_new_account_public(None).0;
             let segments: Vec<AccountId> = std::iter::repeat_with(|| wallet.create_new_account_public(None).0)
-                .take(bytecode.len().div_ceil(MAX_SEGMENT_DATA_LEN))
+                .take(segment_count(&bytecode)?)
                 .collect();
             wallet.store_persistent_data()?;
             println!("deploying {} bytes in {} segment(s) at header {header}", bytecode.len(), segments.len());

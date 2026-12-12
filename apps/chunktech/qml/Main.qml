@@ -218,16 +218,22 @@ Item {
         if (!st || !st.name)
             return
         pointAsking = true
-        callNames("propose_set_text", [st.name, st.key, st.value, st.summary, st.options_json], function(pVal) {
+        // Names 0.23.6 (independent review): set_text needs a connected app, as calls does.
+        ensureConnected(function() {
+            callNames("propose_set_text", [st.name, st.key, st.value, st.summary, st.options_json], function(pVal) {
+                pointAsking = false
+                pointRequestId = String(pVal.request || "")
+                pointRequest = pVal
+                openNamesWallet()
+            }, function(pErr) {
+                pointAsking = false
+                pointError = pErr
+                openNamesWallet()
+            }, 30000)
+        }, function(err) {
             pointAsking = false
-            pointRequestId = String(pVal.request || "")
-            pointRequest = pVal
-            openNamesWallet()
-        }, function(pErr) {
-            pointAsking = false
-            pointError = pErr
-            openNamesWallet()
-        }, 30000)
+            pointError = err
+        })
     }
 
     function startStore() {

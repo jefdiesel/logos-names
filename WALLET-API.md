@@ -140,14 +140,15 @@ For non-Names apps, returns the public network configuration (never private wall
 
 ### 3.3c `set_text` — LNS Text Record Update
 - `propose_set_text(name: String, key: String, value: String, summary: String, options_json: String)`
-  - Generic request to set or clear a text record on an LNS name (no prior account access required; the person approves in Names Wallet).
+  - Generic request to set or clear a text record on an LNS name. Requires prior `connect` access (Names 0.23.6, from 0.21.21's independent security review); the person approves in Names Wallet.
   - `name`: LNS name (`.lez` optional).
   - `key`: 1..=64 printable ASCII characters without spaces or `=`.
   - `value`: up to 512 bytes, no control characters (empty string clears `key`).
   - `options_json`: `{}` or `{"clear_keys": [<= 4 keys], "register_if_free": bool, "term": "30d"|"1y"|"5y"|"permanent"}`.
-    - When `name` is held by this wallet, sets `key` (and clears any present `clear_keys`) in one transaction.
-    - When `name` is free and `register_if_free: true`, shows one approval sheet with the registration price and runs commit → reveal → register → set-text.
-    - When held by someone else (or free without `register_if_free`), refuses immediately.
+    - When `name` is registered, the request is queued whoever holds it, so an app can't learn whether this wallet holds a name. The approval sheet names the wallet account that holds it (public or private; a private holder signs and pays a private transaction, fee about 5,400,000) or says why it can't be changed (held by someone else, or in its grace period: no account to choose). Approval checks the holder again, then sets `key` (and clears any present `clear_keys`) in one transaction.
+    - When `name` is free and `register_if_free: true`, shows one approval sheet with the registration price and runs commit → reveal → register → set-text (paid by the main public account).
+    - When free without `register_if_free`, refuses immediately.
+  - `account` in the status is empty until the request is approved.
   - Status fields: `name`, `display`, `key`, `value`, `clear_keys`, `action` (`"set_text"` | `"register_and_set"`), `term`, `registry_price`, `registry_mode`, `fee_estimate`, `fee_note`, `step`, `steps_total`, `phase`, `started`, `finished`, `progress`, `zone`, `zone_channel`, `account`.
 
 ### 3.4 `private_call` — Privacy-Preserving Call

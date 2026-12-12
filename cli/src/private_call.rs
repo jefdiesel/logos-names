@@ -173,11 +173,18 @@ pub fn declared_fee_line(approved: Option<&str>, reserve: u128) -> Option<String
     ))
 }
 
-/// A private call that was sent but is in no block: most often the chain's fee rose past its
-/// reserve before a block took it, or another change from the account went first. Either way
-/// nothing was spent and no claim or nullifier was used up (a nullifier is spent only by an
-/// applied transaction).
-pub const PRIVATE_NOT_APPLIED: &str = "the transaction was not applied: it is in no block. Most often the chain's fee rose past what it reserved before a block took it, or another change from the same account went first. Nothing was spent and nothing was used up: ask again.";
+/// What a private call's confirm step ends with when the wait for its block ends without it.
+/// It may still land (deal-room spike S6: it landed 3 minutes after 0.21.19 said "the
+/// transaction was not applied ... Nothing was spent ... ask again"), so this is
+/// [`crate::NotSeenYet`] with a word on why a private call can take long, never "not applied"
+/// or "ask again" (0.21.20). A revert keeps its own words: its fee was charged.
+pub fn private_confirm_error(error: anyhow::Error) -> anyhow::Error {
+    if crate::may_still_land(&error) {
+        error.context(format!("{}: the private call was sent; a private call can take 15 minutes or more to land, and it must not be sent again while it may", crate::NOT_SEEN_YET))
+    } else {
+        error
+    }
+}
 
 /// Puts the wallet's headroom back to its configured value after a private call. Only the
 /// headroom is touched, so a fee payer or refund target set on this wallet (`set_private_fee_payer`)
@@ -344,6 +351,48 @@ fn dry_text<'a>(text: &'a str, label: &str) -> Option<&'a str> {
 }
 
 /// Whether `needle` occurs in `haystack`.
+/// `sha256("<program>::<Event>")[..8]`, the LEZ event selector convention.
+fn event_selector(name: &str) -> [u8; 8] {
+    let digest = Sha256::digest(name.as_bytes());
+    let mut selector = [0; 8];
+    selector.copy_from_slice(&digest[..8]);
+    selector
+}
+
+/// Whether an event with `selector` names, in data bytes 32..64 (after its definition), the
+/// sender its program was sent from: the token and NFT programs' `Transferred { definition,
+/// from, to, .. }` (lez-programs `programs/{token,nft}/core/src/event.rs`, `from` is the credit's
+/// envelope sender).
+fn names_its_sender(selector: &[u8; 8]) -> bool {
+    *selector == event_selector("token::Transferred") || *selector == event_selector("nft::Transferred")
+}
+
+/// What `event` makes public of the private account `account`, for `account_public` (0.21.20,
+/// deal-room spike S2). The replay runs the private account as a public one, so a program it
+/// sends to sees the account itself as the sender; the proof presents a private sender under a
+/// fresh alias instead (the wallet's presenter always blinds a private account), so the chain
+/// never sees the account there. Only that sender field is taken out, and only in the events
+/// known to carry it; anything else that names the account still counts, so a call that really
+/// publishes the ID (in a message, in an account's data, in any other event) is still flagged.
+fn public_event_bytes(event: &lee_core::program::TransactionEvent, account: &AccountId) -> Vec<u8> {
+    let mut event = event.clone();
+    if names_its_sender(&event.event.selector) && event.event.data.get(32..64) == Some(account.value().as_slice()) {
+        event.event.data[32..64].fill(0);
+    }
+    borsh::to_vec(&event).unwrap_or_default()
+}
+
+/// What a clear publication to a public address makes public of `account`: as
+/// [`public_event_bytes`], its sender is the proof's alias when the replay shows the account
+/// there; its recipient and message count as they are.
+fn public_publication_bytes(body: &lee_core::program::MessageBody, account: &AccountId) -> Vec<u8> {
+    let mut body = body.clone();
+    if body.from.account_id == *account {
+        body.from = Actor::new(AccountId::new([0; 32]), body.from.program_account_id);
+    }
+    borsh::to_vec(&body).unwrap_or_default()
+}
+
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
     !needle.is_empty() && haystack.windows(needle.len()).any(|window| window == needle)
 }
@@ -812,7 +861,7 @@ impl Client {
                             "definition": definition.to_string(), "amount": amount.to_string() }));
                     }
                 }
-                public_bytes.extend_from_slice(&borsh::to_vec(&body).unwrap_or_default());
+                public_bytes.extend_from_slice(&public_publication_bytes(&body, &call.account));
             }
         }
 
@@ -846,12 +895,6 @@ impl Client {
                     alias_data_changed.insert(*program);
                 }
             }
-        }
-
-        // A message to the account that isn't a credit the wallet reads (a transfer out of its
-        // LEZ or tokens, say) is taken in by the proof too: never shown as nothing.
-        if let Some(program) = unread_to_own.iter().find(|program| **program == native_program() || token_programs.contains(program)) {
-            bail!("refused: the wallet can't explain this call: it sends the account a message under {program} that isn't a credit");
         }
 
         // Cache decoded token definition names across own, public, and credit rows so each
@@ -931,6 +974,7 @@ impl Client {
                 || (!before.is_empty() && (token_supply(&before).is_some() || token_holdings_with_declared(&before, &call.declared_tokens).is_some()))
                 || (!after.is_empty() && (token_supply(&after).is_some() || token_holdings_with_declared(&after, &call.declared_tokens).is_some()))
             {
+                token_programs.insert(program);
                 match (
                     token_supply(&before),
                     token_supply(&after),
@@ -962,6 +1006,19 @@ impl Client {
             };
             public_rows.push(row);
         }
+
+        // A message to the account that isn't a credit the wallet reads (a transfer out of its
+        // LEZ or tokens, say) is taken in by the proof too: never shown as nothing. Checked after
+        // every program has been classified so a declared token program is refused too.
+        if let Some(program) = unread_to_own
+            .iter()
+            .find(|program| **program == native_program() || token_programs.contains(program))
+        {
+            bail!(
+                "refused: the wallet can't explain this call: it sends the account a message under {program} that isn't a credit"
+            );
+        }
+
         // Make sure the public signer's native row is always present in `public` so the wallet's
         // review checks any native delta on the signer.
         if let Some(signer_id) = call.signer {
@@ -989,7 +1046,7 @@ impl Client {
         }
         public_rows.extend(public_credits);
         for event in &events {
-            public_bytes.extend_from_slice(&borsh::to_vec(event).unwrap_or_default());
+            public_bytes.extend_from_slice(&public_event_bytes(event, &call.account));
         }
         let account_public = contains(&public_bytes, call.account.value());
 
@@ -1165,7 +1222,7 @@ impl Client {
             }
         }
         println!("phase: confirm");
-        let (block, block_fee) = self.finish_landed(hash).await.map_err(|_| anyhow!(PRIVATE_NOT_APPLIED))?;
+        let (block, block_fee) = self.finish_landed(hash).await.map_err(private_confirm_error)?;
         println!("applied in block {block}");
         if let Some(paid) = block_fee {
             println!("fee paid: {paid}");
@@ -1649,7 +1706,69 @@ mod tests {
         // After the send: a reserve above the approved value is said plainly, never silent.
         assert_eq!(declared_fee_line(Some(&ceiling.to_string()), ceiling), None);
         assert!(declared_fee_line(Some(&ceiling.to_string()), ceiling + 1).unwrap().contains("more than the"));
-        assert!(PRIVATE_NOT_APPLIED.contains("Nothing was spent"));
+    }
+
+    /// 0.21.20 (deal-room spike S2): a private sender's deposit into a vault emits the token's
+    /// `Transferred { from: <sender> }` at the vault. On chain the sender is the proof's one-time
+    /// alias, so the replay's own account there is not "account_public"; the account named
+    /// anywhere else in an event, or as the recipient, still is.
+    #[test]
+    fn a_private_sender_in_a_transfer_event_is_its_alias_not_its_id() {
+        use lee_core::program::{ProgramEvent, TransactionEvent};
+        let p2 = AccountId::new([0x93; 32]);
+        let (definition, vault, token) = (AccountId::new([0x11; 32]), AccountId::new([0xdf; 32]), AccountId::new([0xf7; 32]));
+        let transferred = |from: AccountId, to: AccountId| {
+            let mut data = Vec::new();
+            data.extend_from_slice(definition.value());
+            data.extend_from_slice(from.value());
+            data.extend_from_slice(to.value());
+            data.extend_from_slice(&1_000_000_000_000_000_000u128.to_le_bytes());
+            TransactionEvent { account_id: token, event: ProgramEvent { selector: event_selector("token::Transferred"), data } }
+        };
+        // S2: P2 -> vault A. The sender field is the alias on chain.
+        let deposit = public_event_bytes(&transferred(p2, vault), &p2);
+        assert!(!contains(&deposit, p2.value()), "the sender as presented is an alias");
+        assert!(contains(&deposit, vault.value()) && contains(&deposit, definition.value()), "the rest is kept");
+        // The account as the recipient of a public transfer is public.
+        assert!(contains(&public_event_bytes(&transferred(vault, p2), &p2), p2.value()));
+        // Another event that carries the ID (an app writing it into its own event) is public.
+        let mut written = transferred(p2, vault);
+        written.event.selector = event_selector("deal::Recorded");
+        assert!(contains(&public_event_bytes(&written, &p2), p2.value()));
+        // An NFT transfer's sender is presented the same way.
+        let mut nft = transferred(p2, vault);
+        nft.event.selector = event_selector("nft::Transferred");
+        assert!(!contains(&public_event_bytes(&nft, &p2), p2.value()));
+        // The selector is the token program's own (sha256("token::Transferred")[..8]).
+        assert_eq!(hex::encode(event_selector("token::Transferred")), hex::encode(&Sha256::digest(b"token::Transferred")[..8]));
+    }
+
+    /// A clear publication's sender is the alias too; its recipient and message are kept.
+    #[test]
+    fn a_publications_private_sender_is_its_alias() {
+        let p2 = AccountId::new([0x93; 32]);
+        let (program, vault) = (AccountId::new([0xf7; 32]), AccountId::new([0xdf; 32]));
+        let body = lee_core::program::MessageBody { from: Actor::new(p2, program), to: Actor::new(vault, program), message: vec![1, 2, 3] };
+        assert!(!contains(&public_publication_bytes(&body, &p2), p2.value()));
+        let mut naming = body.clone();
+        naming.message = p2.value().to_vec();
+        assert!(contains(&public_publication_bytes(&naming, &p2), p2.value()), "a message that names the account is public");
+        let to_p2 = lee_core::program::MessageBody { from: Actor::new(vault, program), to: Actor::new(p2, program), message: vec![] };
+        assert!(contains(&public_publication_bytes(&to_p2, &p2), p2.value()));
+    }
+
+    /// 0.21.20 (deal-room spike S6): a private call not in a block when the wait ends is "not seen
+    /// yet, still checking", never "not applied ... ask again"; a revert says its fee was charged.
+    #[test]
+    fn a_private_call_not_seen_yet_is_never_called_not_applied() {
+        let hash = common::HashType([0x0c; 32]);
+        let late = private_confirm_error(crate::NotSeenYet { hash, waited: Some(130), last_error: None }.into());
+        let text = format!("{late:#}");
+        assert!(text.starts_with(crate::NOT_SEEN_YET), "{text}");
+        assert!(!text.contains("not applied") && !text.contains("ask again") && !text.contains("Nothing was spent"), "{text}");
+        assert!(text.contains("don't send it again") && text.contains("names receipt"), "{text}");
+        let reverted = private_confirm_error(anyhow!(crate::reverted_text(hash, Some(13843), Some(5_291_656))));
+        assert!(format!("{reverted:#}").contains("but reverted") && format!("{reverted:#}").contains("its fee of 5291656 was charged"));
     }
 
     /// rfp-022 `docs/privacy-m5/repeat-claimers.md`: a private call reserves the fee at the head,
