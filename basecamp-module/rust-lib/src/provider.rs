@@ -64,6 +64,48 @@ pub const INSCRIBE: &str = "inscribe";
 pub use crate::provider_private::{PRIVATE_CALL, SECRET, TOKEN_SOURCE};
 use crate::provider_private::grouped;
 
+/// Version of the frozen Wallet Provider interface (`WALLET-API.md`).
+/// From v1 on, only optional fields and new request kinds are added.
+pub const API_VERSION: u64 = 1;
+
+/// What request kinds and optional fields this wallet build implements (`NamesModule::capabilities`).
+/// Apps check this at runtime instead of requiring a matching Names Wallet release.
+pub fn capabilities() -> Value {
+    json!({
+        "api": API_VERSION,
+        "kinds": [
+            CONNECT,
+            TRANSFER,
+            CALL,
+            PRIVATE_CALL,
+            crate::provider_public::RELAYED_CALL,
+            crate::provider_public::PROGRAMS,
+            SECRET,
+            TOKEN_SOURCE,
+            INSCRIBE,
+            "nft_list",
+            "nft_transfers",
+            "nft_transfer",
+            "membership_proof",
+        ],
+        "fields": {
+            CONNECT: ["reason", "account_hint"],
+            TRANSFER: ["asset", "amount", "destination", "token_program_prefix"],
+            CALL: ["program_id", "accounts", "instruction_hex", "summary", "prefer", "reads_clock", "reaches_tokens", "holding_setup"],
+            PRIVATE_CALL: ["account", "programs", "accounts", "message", "openings", "fee_payer", "declared", "reveal_account", "signer", "authorizes", "summary"],
+            crate::provider_public::RELAYED_CALL: ["account", "program", "message", "accounts", "fee", "privacy", "summary", "resign"],
+            crate::provider_public::PROGRAMS: ["programs", "reason"],
+            SECRET: ["account", "scope", "context_hex", "tag", "first", "count"],
+            TOKEN_SOURCE: ["token_program", "definitions"],
+            INSCRIBE: ["text"],
+            "nft_list": ["reason"],
+            "nft_transfers": ["reason"],
+            "nft_transfer": ["program_id", "from", "destination", "summary"],
+            "membership_proof": ["program", "collection", "purpose", "nonce", "ttl"],
+        },
+    })
+}
+
 pub fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

@@ -1371,12 +1371,17 @@ pub trait NamesModule: Send + 'static {
     /// Refused for any other key, and for one holding anything.
     fn chain_account_remove(&mut self, key: String) -> String;
 
-    // ── Wallet Provider SDK: for any app (docs/wallet/PROVIDER-SDK.md) ──
+    // ── Wallet Provider SDK: for any app (WALLET-API.md) ──
     //
     // Any app may ask; the person decides in the Names app. The asking app
     // is the one Basecamp names as the caller, never one an argument names.
     // Each request answers `{request, kind, state, ...}` (see
     // `request_status`); `state` starts `pending` and the app polls it.
+
+    /// What this wallet build supports (`WALLET-API.md`): `{"api": 1, "kinds": [...],
+    /// "fields": {...}}`. Any app may call it at any time so it can feature-detect request
+    /// kinds and optional fields instead of needing a matching Names Wallet release.
+    fn capabilities(&mut self) -> String;
 
     /// Asks to see some of the person's accounts. `reason` (at most 280
     /// characters) is shown in the prompt as the app's own words. If the app
@@ -2376,7 +2381,8 @@ const LOCAL_CLOCK_SLACK_MS: u64 = 24 * 60 * 60 * 1000;
 /// than the CLI wait in open state `"sent"` with its `tx` hash, polling the chain until `"done"` or `"failed"`.
 /// `add_token` (0.21.2): the Names app's "Add a token" (`token_info`, `token_slots`, `add_token`,
 /// `token_new_account`, `tokens_added`, `forget_token`); Names app only.
-const MODULE_FEATURES: [&str; 28] = ["reveal_name", "request_access_with", "file_sha256", "grant_add_account", "app_note", "app_settings", "bundled_tool", "registry_v8", "test_lez_faucet", "bridge_token_send", "burn_opening", "account_import", "network_custom", "call_reads_clock", "call_reaches_tokens", "address_repair", "app_name_reads", "show_name", "store_file", "store_folder", "point_name", "names_messages", "pending_dismiss", "private_call_signer", "sent_state", "add_token", "call_prefer", "swap"];
+/// `capabilities` (0.23): `capabilities()` returns `{"api": 1, "kinds": [...], "fields": {...}}`.
+const MODULE_FEATURES: [&str; 29] = ["reveal_name", "request_access_with", "file_sha256", "grant_add_account", "app_note", "app_settings", "bundled_tool", "registry_v8", "test_lez_faucet", "bridge_token_send", "burn_opening", "account_import", "network_custom", "call_reads_clock", "call_reaches_tokens", "address_repair", "app_name_reads", "show_name", "store_file", "store_folder", "point_name", "names_messages", "pending_dismiss", "private_call_signer", "sent_state", "add_token", "call_prefer", "swap", "capabilities"];
 
 /// What a call that says it is a burn answers when it isn't one to a bridge a burn may go to.
 const NOT_A_BURN_BRIDGE: &str = "the wallet signs a burn only to a bridge whose vault releases by proof (bridge v4 or v5), and this call isn't one to its token program";
@@ -10328,6 +10334,10 @@ impl NamesModule for Names {
     }
 
     // ── Wallet Provider SDK ─────────────────────────────────────────────
+
+    fn capabilities(&mut self) -> String {
+        reply(Ok(provider::capabilities()))
+    }
 
     fn request_access(&mut self, reason: String) -> String {
         reply(self.access_asked(&reason, None))
