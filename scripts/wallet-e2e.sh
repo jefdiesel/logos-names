@@ -51,6 +51,8 @@
 #                    CID and installs it with `lezreg app get` (checked by sha256 and root)
 #   WORK             a new, empty directory for the chain and the wallets
 #   RPC_PORT, METRICS_PORT  (default 3230, 9230), bound to 127.0.0.1 only
+#   BLOCK_TIME       the sequencer's block_create_timeout (default 40s: the names CLI's public
+#                    calls claim the last block's time plus 30 s, so blocks must come slower)
 set -euo pipefail
 # The locked-name list: the repository's copy, so no run downloads the published one.
 export NAMES_SHORTLIST="${NAMES_SHORTLIST:-$(cd "$(dirname "$0")/.." && pwd)/shortlist/shortlist.bin}"
@@ -63,6 +65,7 @@ for f in "$SEQ_BIN" "$SEQ_CONFIG" "$NAMES" "$NAMES_ELF" "$NFT_CLI" "$NFT_ELF" "$
 done
 RPC_PORT=${RPC_PORT:-3230}
 METRICS_PORT=${METRICS_PORT:-9230}
+BLOCK_TIME=${BLOCK_TIME:-40s}
 RPC=http://127.0.0.1:$RPC_PORT
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 # LEZ's published local-test key (PRIVATE_KEY_PUB_ACC_A in lez/testnet_initial_state): local chains only.
@@ -99,8 +102,19 @@ cleanup() {
 }
 trap cleanup EXIT
 
-say "fresh standalone sequencer on $RPC"
-"$SEQ_BIN" setup "$WORK/seq" --config "$SEQ_CONFIG" \
+say "fresh standalone sequencer on $RPC (a block every $BLOCK_TIME)"
+# The names CLI claims a public call's time as the last block's plus 30 s, and the registry
+# takes it only in a block dated within the minute after that (tuned for the official
+# testnet's 60 s blocks): with local.json's 15 s blocks every public commit and reveal
+# reverts. A copy of the config with slower blocks puts the next block inside that minute.
+python3 - "$SEQ_CONFIG" "$WORK/sequencer-config.json" "$BLOCK_TIME" <<'PY'
+import json, sys
+config = json.load(open(sys.argv[1]))
+assert "block_create_timeout" in config, "no block_create_timeout in the sequencer config"
+config["block_create_timeout"] = sys.argv[3]
+json.dump(config, open(sys.argv[2], "w"), indent=2)
+PY
+"$SEQ_BIN" setup "$WORK/seq" --config "$WORK/sequencer-config.json" \
   --funding-public-key 0101010101010101010101010101010101010101010101010101010101010100 --create-channel \
   > "$WORK/seq-setup.log" 2>&1 || { cat "$WORK/seq-setup.log"; fail "sequencer setup"; }
 start_sequencer() {
