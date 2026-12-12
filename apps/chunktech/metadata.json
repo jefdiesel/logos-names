@@ -35,5 +35,10 @@
       "extra_include_dirs": [],
       "extra_link_libraries": []
     }
+  },
+  "dependency_overrides": {
+    "names": {
+      "file": "lidl/names.lidl"
+    }
   }
 }
