@@ -7387,6 +7387,26 @@ export function poolAccountFor(fromRows, definition) {
     return best ? String(best.account) : ""
 }
 
+/// What a checked pool plan's send carries back (",max_a=…,max_b=…,min_lp=…" for an add,
+/// ",lp=…,min_a=…,min_b=…" for a removal; "" for a new pool), so the send never goes through at
+/// a worse price than the plan showed. null when the plan lacks them: check again.
+export function poolAgreedText(plan, kind) {
+    if (kind !== "add" && kind !== "remove")
+        return ""
+    var agreed = plan && plan.agreed
+    if (!agreed || typeof agreed !== "object")
+        return null
+    var keys = kind === "add" ? ["max_a", "max_b", "min_lp"] : ["lp", "min_a", "min_b"]
+    var out = ""
+    for (var i = 0; i < keys.length; i++) {
+        var v = String(agreed[keys[i]] === undefined || agreed[keys[i]] === null ? "" : agreed[keys[i]])
+        if (!/^[0-9]{1,39}$/.test(v))
+            return null
+        out += "," + keys[i] + "=" + v
+    }
+    return out
+}
+
 /// One pool as its list row reads: "TKNA / wLEZ · 10,000 TKNA and 10,000 wLEZ · yours 99.99%".
 export function poolRowText(pool, known) {
     if (!pool)

@@ -191,9 +191,9 @@ Item {
     property bool configKnown: false   // the names module has answered once
     // The names module this app needs: the same release (metadata.json asks for it
     // at install, but an older module can still be the one Basecamp loaded).
-    readonly property string neededModule: "0.23.3"
+    readonly property string neededModule: "0.23.4"
     // This app's own version, as in basecamp/metadata.json (a module test keeps them equal).
-    readonly property string appVersion: "0.23.3"
+    readonly property string appVersion: "0.23.4"
     property string buildCommit: ""   // the module's build commit (get_config build_commit), "" for a dev build
     property var moduleFeatures: []    // get_config features: what this build of the names module can do
     property real machineMemory: 0     // get_config memory_bytes: this computer's memory (0: unknown)
@@ -1496,7 +1496,8 @@ Item {
     property string poolKind: "create"    // "create" | "add" | "remove"
     property string poolA: ""             // the two tokens' definitions
     property string poolB: ""
-    property string poolAmountA: ""       // whole tokens (remove: LP tokens, "" = all)
+    property string poolAmountA: ""       // whole tokens
+    property string poolLp: ""            // remove: LP tokens ("" = all)
     property string poolAmountB: ""
     property var poolPlan: null           // cli_pool_check's value for exactly the fields above
     property string poolPlanAccounts: ""  // the paying accounts it was checked with
@@ -1556,12 +1557,14 @@ Item {
             poolB = ""
         if (poolA === "" && poolB !== "" && b === undefined)
             poolB = wn
+        poolLp = ""
+        poolLpField.text = ""
         poolAmountA = kind === "create" ? "10000" : ""
         poolAmountB = kind === "create" ? "10000" : ""
         poolAmountAField.text = poolAmountA
         poolAmountBField.text = poolAmountB
-        poolLpField.text = ""
         poolPlan = null
+        poolChecking = false
         poolProblem = ""
         poolOpen = true
         loadPools(false)
@@ -1569,7 +1572,13 @@ Item {
 
     function poolEdited() {
         poolPlan = null
+        poolChecking = false      // a reply for the old inputs is dropped; Check works again at once
         poolProblem = ""
+    }
+
+    // What this pool step's first amount field holds (a removal: the LP tokens).
+    function poolFirstAmount() {
+        return (poolKind === "remove" ? poolLp : poolAmountA).trim()
     }
 
     function poolPickToken(definition) {
@@ -1586,10 +1595,10 @@ Item {
     function poolCheck(tries) {
         if (poolA === "" || poolB === "" || poolJob !== null)
             return
-        var asked = { kind: poolKind, a: poolA, b: poolB, amountA: poolAmountA.trim(), amountB: poolAmountB.trim() }
+        var asked = { kind: poolKind, a: poolA, b: poolB, amountA: poolFirstAmount(), amountB: poolAmountB.trim() }
         var accounts = poolKind === "remove" ? "" : Logic.poolAccountFor(swapFromNow, poolA) + "," + Logic.poolAccountFor(swapFromNow, poolB)
         var same = function() {
-            return asked.kind === poolKind && asked.a === poolA && asked.b === poolB && asked.amountA === poolAmountA.trim() && asked.amountB === poolAmountB.trim()
+            return asked.kind === poolKind && asked.a === poolA && asked.b === poolB && asked.amountA === poolFirstAmount() && asked.amountB === poolAmountB.trim()
         }
         poolChecking = true
         poolProblem = ""
@@ -1622,8 +1631,16 @@ Item {
     }
 
     function poolSend() {
-        if (poolPlan === null || poolJob !== null)
+        if (poolPlan === null || poolJob !== null || poolChecking)
             return
+        // The send carries what the checked plan showed, so it can't go through at a worse price.
+        var agreed = Logic.poolAgreedText(poolPlan, poolKind)
+        if (agreed === null) {
+            poolPlan = null
+            poolProblem = "Check it again first."
+            return
+        }
+        var options = (poolPlanAccounts === "" ? "," : poolPlanAccounts) + agreed
         var job = {
             id: "",
             label: Logic.poolJobLabel(poolKind, poolSymbol(poolA), poolSymbol(poolB)),
@@ -1631,12 +1648,13 @@ Item {
         }
         poolJob = job
         poolProblem = ""
-        askLater("cli_pool", [poolKind, poolA, poolB, poolAmountA.trim(), poolAmountB.trim(), poolPlanAccounts], function(value) {
+        askLater("cli_pool", [poolKind, poolA, poolB, poolFirstAmount(), poolAmountB.trim(), options], function(value) {
             job.id = value.id
             job.started = value.started || Date.now()
             clockTick = Date.now()
         }, function(message) {
             poolJob = null
+            poolPlan = null      // check again before another press
             poolProblem = sentence(Logic.poolProblemMessage(message))
         })
     }
@@ -1658,7 +1676,9 @@ Item {
                 poolAmountBField.text = ""
                 poolLpField.text = ""
             } else {
-                poolProblem = sentence(Logic.jobProblem(value, "The pool step didn't go through")) + " Anything not sent is still in your accounts; check Assets."
+                // It may still land after the tool stopped waiting: check again (and see Assets) before another press.
+                poolPlan = null
+                poolProblem = sentence(Logic.jobProblem(value, "The pool step didn't go through")) + " Anything not sent is still in your accounts; check Assets and the pool list before trying again."
             }
             loadPools(true)
             loadBridgeNet(true)
@@ -9079,7 +9099,7 @@ Item {
     Timer {
         interval: 5000
         repeat: true
-        running: root.tokenJob !== null || root.swapJob !== null
+        running: root.tokenJob !== null || root.swapJob !== null || root.poolJob !== null
         onTriggered: { root.clockTick = Date.now(); root.tokenCheckJob(); root.swapCheckJob(); root.poolCheckJob() }
     }
     // While the module reads the wallet's tokens, ask again until the read ends.
@@ -16026,7 +16046,7 @@ Item {
                                     longNumbers: true
                                     hint: "LP tokens to take out (empty: all of yours)"
                                     enabled: root.poolJob === null
-                                    onTextChanged: { if (text !== root.poolAmountA) { root.poolAmountA = text; root.poolEdited() } }
+                                    onTextChanged: { if (text !== root.poolLp) { root.poolLp = text; root.poolEdited() } }
                                     onAccepted: root.poolCheck(0)
                                 }
                                 Action {
@@ -16043,7 +16063,7 @@ Item {
                                     spacing: 4
                                     Part { Layout.topMargin: 0; text: "checked before you sign" }
                                     Repeater {
-                                        model: Logic.poolPlanLines(root.poolPlan, root.poolKind, root.poolSymbol(root.poolA), root.poolSymbol(root.poolB), root.poolAmountA, root.poolAmountB)
+                                        model: Logic.poolPlanLines(root.poolPlan, root.poolKind, root.poolSymbol(root.poolA), root.poolSymbol(root.poolB), root.poolKind === "remove" ? root.poolLp : root.poolAmountA, root.poolAmountB)
                                         RowLayout {
                                             id: poolLine
                                             required property var modelData

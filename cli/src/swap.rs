@@ -184,6 +184,10 @@ pub enum SwapAction {
         /// The wallet's public account holding the second token (defaults to its token account).
         #[arg(long, value_parser = parse_account)]
         account_b: Option<AccountId>,
+        /// The fewest LP tokens the person agreed to (from a dry run they saw, `agreed.min_lp`):
+        /// refused before sending when the pool's price moved below it.
+        #[arg(long, value_parser = parse_amount)]
+        min_lp: Option<u128>,
         /// Check everything and print the plan; send nothing and make no account.
         #[arg(long)]
         dry_run: bool,
@@ -203,6 +207,12 @@ pub enum SwapAction {
         /// LP tokens to burn, in base units (default: all this wallet holds of the pool).
         #[arg(long, value_parser = parse_amount)]
         lp_amount: Option<u128>,
+        /// The least of the first token (`--a`) the person agreed to get back (`agreed.min_a`).
+        #[arg(long, value_parser = parse_amount)]
+        min_a: Option<u128>,
+        /// The least of the second token (`--b`) the person agreed to get back (`agreed.min_b`).
+        #[arg(long, value_parser = parse_amount)]
+        min_b: Option<u128>,
         /// Check everything and print the plan; send nothing and make no account.
         #[arg(long)]
         dry_run: bool,
@@ -633,12 +643,12 @@ impl Client {
                 self.pool_create(amm_program, amm_config, env.ata_program, a, b, amount_a, amount_b, account_a, account_b, args.payer, dry_run, json, &env.amounts)
                     .await
             }
-            Some(SwapAction::Add { a, b, amount_a, amount_b, account_a, account_b, dry_run, json }) => {
-                self.pool_add(amm_program, amm_config, env.ata_program, a, b, amount_a, amount_b, account_a, account_b, args.payer, dry_run, json, &env.amounts)
+            Some(SwapAction::Add { a, b, amount_a, amount_b, account_a, account_b, min_lp, dry_run, json }) => {
+                self.pool_add(amm_program, amm_config, env.ata_program, a, b, amount_a, amount_b, account_a, account_b, min_lp, args.payer, dry_run, json, &env.amounts)
                     .await
             }
-            Some(SwapAction::Remove { a, b, lp_amount, dry_run, json }) => {
-                self.pool_remove(amm_program, amm_config, a, b, lp_amount, args.payer, dry_run, json, &env.amounts)
+            Some(SwapAction::Remove { a, b, lp_amount, min_a, min_b, dry_run, json }) => {
+                self.pool_remove(amm_program, amm_config, a, b, lp_amount, min_a, min_b, args.payer, dry_run, json, &env.amounts)
                     .await
             }
             Some(SwapAction::Pools { tokens, json }) => self.pools_list(amm_program, amm_config, tokens, json, &env.amounts).await,
@@ -1311,17 +1321,48 @@ impl Client {
     }
 
     /// The LP account for a pool: one already holding its LP token (with its balance), else an
-    /// unused one left by an earlier try (balance None), else None (make one).
-    async fn find_lp_account(&self, token_program: AccountId, pool_id: AccountId, lp_definition: AccountId) -> Result<Option<(AccountId, Option<u128>)>> {
+    /// unused one left by an earlier try (balance None), else None (make one). With `scan`, an
+    /// unlabelled public account of this wallet holding the LP token is found too (after a restore
+    /// from the recovery phrase the labels are gone, the LP tokens are not); at most 64 are read.
+    async fn find_lp_account(&self, token_program: AccountId, pool_id: AccountId, lp_definition: AccountId, scan: bool) -> Result<Option<(AccountId, Option<u128>)>> {
         let mut spare = None;
-        for id in self.lp_accounts(pool_id) {
-            match self.official_holding_state(token_program, id).await? {
-                Some(h) if h.definition_id == lp_definition => return Ok(Some((id, Some(h.balance)))),
+        let labelled = self.lp_accounts(pool_id);
+        for id in &labelled {
+            match self.official_holding_state(token_program, *id).await? {
+                Some(h) if h.definition_id == lp_definition => return Ok(Some((*id, Some(h.balance)))),
                 Some(_) => {}
-                None => spare = spare.or(Some(id)),
+                None => spare = spare.or(Some(*id)),
+            }
+        }
+        if scan {
+            let others: Vec<AccountId> = self
+                .wallet
+                .storage()
+                .key_chain()
+                .public_account_ids()
+                .map(|(id, _)| id)
+                .filter(|id| !labelled.contains(id))
+                .take(64)
+                .collect();
+            for id in others {
+                if let Some(h) = self.official_holding_state(token_program, id).await.ok().flatten() {
+                    if h.definition_id == lp_definition {
+                        return Ok(Some((id, Some(h.balance))));
+                    }
+                }
             }
         }
         Ok(spare.map(|id| (id, None)))
+    }
+
+    /// The pool's LP supply as the AMM program counts it: the LP token's own total supply (it
+    /// replaces the pool's stored figure before an add or a removal), else the stored figure.
+    async fn real_lp_supply(&self, token_program: AccountId, pool: &amm_core::PoolDefinition) -> u128 {
+        let state = self.actor_state_of(pool.liquidity_pool_id, token_program).await.unwrap_or_default();
+        match borsh::from_slice::<official_token_core::TokenState>(&state) {
+            Ok(official_token_core::TokenState::Definition(def)) => def.total_supply,
+            _ => pool.liquidity_pool_supply,
+        }
     }
 
     /// Plans a deposit of `amount` of `definition`: from `given` (it must hold it all), else
@@ -1344,7 +1385,8 @@ impl Client {
                 None => Ok(0),
             }
         };
-        if let Some(id) = given {
+        let own = self.find_token_account(definition);
+        if let Some(id) = given.filter(|id| Some(*id) != own) {
             if self.wallet.get_account_initial_key(id).is_none() {
                 bail!("Public/{id} isn't an account of this wallet");
             }
@@ -1358,7 +1400,8 @@ impl Client {
             }
             return Ok(Deposit { holding: Some(id), from_ata: 0 });
         }
-        let ta = self.find_token_account(definition);
+        // The token's own account (given or not) is topped up from the receive address when short.
+        let ta = own;
         let held = match ta {
             Some(id) => held_in(self.official_holding_state(token_program, id).await?, id)?,
             None => 0,
@@ -1549,6 +1592,7 @@ impl Client {
         amount_b: Option<u128>,
         account_a: Option<AccountId>,
         account_b: Option<AccountId>,
+        agreed_min_lp: Option<u128>,
         payer: Option<AccountId>,
         dry_run: bool,
         json: bool,
@@ -1556,19 +1600,28 @@ impl Client {
     ) -> Result<()> {
         let config = self.read_amm_config(amm_program, amm_config).await?;
         let token_program = config.token_program_id;
-        let (pool_id, pool) = self.read_amm_pool(amm_program, amm_config, token_program, a, b, amounts).await?;
+        let (pool_id, mut pool) = self.read_amm_pool(amm_program, amm_config, token_program, a, b, amounts).await?;
+        pool.liquidity_pool_supply = self.real_lp_supply(token_program, &pool).await;
         // Everything below is in the pool's own A/B order.
         let swapped = pool_order(&pool, a);
         let (pa, pb) = (pool.definition_token_a_id, pool.definition_token_b_id);
         let (max_a, max_b, acc_a, acc_b) = if swapped { (amount_b, amount_a, account_b, account_a) } else { (amount_a, amount_b, account_a, account_b) };
         let (max_a, max_b, put_a, put_b, liquidity) = add_amounts(pool.reserve_a, pool.reserve_b, pool.liquidity_pool_supply, max_a, max_b)?;
-        let min_lp = one_percent_less(liquidity);
+        // The minimum the person agreed to (from the plan they saw), refused when already missed.
+        let min_lp = match agreed_min_lp {
+            None => one_percent_less(liquidity),
+            Some(0) => bail!("--min-lp must be more than 0"),
+            Some(min) if liquidity < min => bail!(
+                "the pool's price moved: this add now gives about {liquidity} LP tokens, less than the {min} you agreed to; nothing was sent, check again"
+            ),
+            Some(min) => min,
+        };
         let name_a = self.token_label_for(token_program, pa, amounts).await;
         let name_b = self.token_label_for(token_program, pb, amounts).await;
         let fee_payer = self.checked_payer(payer)?;
         let dep_a = self.plan_deposit(ata_program, token_program, pa, acc_a, max_a, &name_a, amounts).await?;
         let dep_b = self.plan_deposit(ata_program, token_program, pb, acc_b, max_b, &name_b, amounts).await?;
-        let lp = self.find_lp_account(token_program, pool_id, pool.liquidity_pool_id).await?;
+        let lp = self.find_lp_account(token_program, pool_id, pool.liquidity_pool_id, true).await?;
         let show_a = amounts.show(pa, put_a, &name_a);
         let show_b = amounts.show(pb, put_b, &name_b);
         let share_after = format_bps_pct(u32::try_from(amm_core::mul_div_floor(10_000, liquidity, pool.liquidity_pool_supply + liquidity)).unwrap_or(10_000));
@@ -1591,6 +1644,14 @@ impl Client {
                         "shown_b": show_b,
                         "lp_minted": liquidity.to_string(),
                         "lp_min": min_lp.to_string(),
+                        "from_receive_a": dep_a.from_ata.to_string(),
+                        "from_receive_b": dep_b.from_ata.to_string(),
+                        // What to send back to agree to this plan, in the caller's --a/--b order.
+                        "agreed": {
+                            "max_a": (if swapped { max_b } else { max_a }).to_string(),
+                            "max_b": (if swapped { max_a } else { max_b }).to_string(),
+                            "min_lp": min_lp.to_string(),
+                        },
                         "share_of_new": share_after,
                         "lp_account": lp.map(|(id, _)| format!("Public/{id}")),
                         "fee_payer": format!("Public/{fee_payer}"),
@@ -1653,6 +1714,8 @@ impl Client {
         a: AccountId,
         b: AccountId,
         lp_amount: Option<u128>,
+        agreed_min_a: Option<u128>,
+        agreed_min_b: Option<u128>,
         payer: Option<AccountId>,
         dry_run: bool,
         json: bool,
@@ -1660,11 +1723,12 @@ impl Client {
     ) -> Result<()> {
         let config = self.read_amm_config(amm_program, amm_config).await?;
         let token_program = config.token_program_id;
-        let (pool_id, pool) = self.read_amm_pool(amm_program, amm_config, token_program, a, b, amounts).await?;
+        let (pool_id, mut pool) = self.read_amm_pool(amm_program, amm_config, token_program, a, b, amounts).await?;
+        pool.liquidity_pool_supply = self.real_lp_supply(token_program, &pool).await;
         let (pa, pb) = (pool.definition_token_a_id, pool.definition_token_b_id);
         let name_a = self.token_label_for(token_program, pa, amounts).await;
         let name_b = self.token_label_for(token_program, pb, amounts).await;
-        let (holding_lp, held) = match self.find_lp_account(token_program, pool_id, pool.liquidity_pool_id).await? {
+        let (holding_lp, held) = match self.find_lp_account(token_program, pool_id, pool.liquidity_pool_id, true).await? {
             Some((id, Some(held))) if held > 0 => (id, held),
             _ => bail!("this wallet holds no LP tokens of the {name_a}/{name_b} pool"),
         };
@@ -1681,7 +1745,19 @@ impl Client {
         if out_a == 0 || out_b == 0 {
             bail!("that many LP tokens give back nothing of one token: remove more");
         }
-        let (min_a, min_b) = (one_percent_less(out_a), one_percent_less(out_b));
+        // The minimums the person agreed to (given in their --a/--b order), refused when missed.
+        let swapped = pool_order(&pool, a);
+        let (agreed_a, agreed_b) = if swapped { (agreed_min_b, agreed_min_a) } else { (agreed_min_a, agreed_min_b) };
+        let pick = |agreed: Option<u128>, out: u128, name: &str| -> Result<u128> {
+            match agreed {
+                None => Ok(one_percent_less(out)),
+                Some(0) => bail!("the agreed minimums must be more than 0"),
+                Some(min) if out < min => bail!("the pool's price moved: this now gives back {out} base units of {name}, less than the {min} you agreed to; nothing was sent, check again"),
+                Some(min) => Ok(min),
+            }
+        };
+        let min_a = pick(agreed_a, out_a, &name_a)?;
+        let min_b = pick(agreed_b, out_b, &name_b)?;
         let show_a = amounts.show(pa, out_a, &name_a);
         let show_b = amounts.show(pb, out_b, &name_b);
         let fee_payer = self.checked_payer(payer)?;
@@ -1698,6 +1774,12 @@ impl Client {
                         "name_b": name_b,
                         "lp": lp.to_string(),
                         "lp_held": held.to_string(),
+                        // What to send back to agree to this plan, in the caller's --a/--b order.
+                        "agreed": {
+                            "lp": lp.to_string(),
+                            "min_a": (if swapped { min_b } else { min_a }).to_string(),
+                            "min_b": (if swapped { min_a } else { min_b }).to_string(),
+                        },
                         "amount_a": out_a.to_string(),
                         "amount_b": out_b.to_string(),
                         "shown_a": show_a,
@@ -1758,13 +1840,14 @@ impl Client {
                 if state.is_empty() {
                     continue;
                 }
-                let Ok(amm_core::AmmState::Pool(pool)) = borsh::from_slice::<amm_core::AmmState>(&state) else {
+                let Ok(amm_core::AmmState::Pool(mut pool)) = borsh::from_slice::<amm_core::AmmState>(&state) else {
                     continue;
                 };
                 if pool.config_id != amm_config {
                     continue;
                 }
-                let mine = match self.find_lp_account(token_program, pool_id, pool.liquidity_pool_id).await? {
+                pool.liquidity_pool_supply = self.real_lp_supply(token_program, &pool).await;
+                let mine = match self.find_lp_account(token_program, pool_id, pool.liquidity_pool_id, false).await? {
                     Some((id, Some(held))) => Some((id, held)),
                     _ => None,
                 };

@@ -457,10 +457,48 @@ pub fn pool_kind(kind: &str) -> Result<&'static str, String> {
     }
 }
 
-/// Splits the app's "account_a,account_b" (either side may be empty: the token's own account,
-/// topped up from the receive address) into checked `Public/<id>` texts.
-pub fn pool_accounts(accounts: &str) -> Result<(String, String), String> {
-    let (a, b) = accounts.split_once(',').unwrap_or((accounts, ""));
+/// What a person agreed to on a checked pool plan (`agreed` in the names tool's dry run), in base
+/// units and in the app's a/b order: sent back so the send can't move at a worse price.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PoolAgreed {
+    pub max_a: Option<u128>,
+    pub max_b: Option<u128>,
+    pub min_lp: Option<u128>,
+    pub lp: Option<u128>,
+    pub min_a: Option<u128>,
+    pub min_b: Option<u128>,
+}
+
+/// Splits the app's "account_a,account_b[,key=value…]" (either account may be empty: the token's
+/// own account, topped up from the receive address; keys max_a, max_b, min_lp, lp, min_a, min_b
+/// in base-unit digits) into checked `Public/<id>` texts and the agreed values.
+pub fn pool_options(options: &str) -> Result<(String, String, PoolAgreed), String> {
+    let mut parts = options.split(',');
+    let (a, b) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+    let mut agreed = PoolAgreed::default();
+    for part in parts.map(str::trim).filter(|p| !p.is_empty()) {
+        let (key, value) = part.split_once('=').ok_or_else(|| "the checked plan's values are written key=value".to_owned())?;
+        let value = value.trim();
+        if value.is_empty() || value.len() > 39 || !value.bytes().all(|c| c.is_ascii_digit()) {
+            return Err(format!("the checked plan's {key} isn't a whole number"));
+        }
+        let value = value.parse::<u128>().map_err(|_| format!("the checked plan's {key} is too large"))?;
+        let slot = match key.trim() {
+            "max_a" => &mut agreed.max_a,
+            "max_b" => &mut agreed.max_b,
+            "min_lp" => &mut agreed.min_lp,
+            "lp" => &mut agreed.lp,
+            "min_a" => &mut agreed.min_a,
+            "min_b" => &mut agreed.min_b,
+            _ => return Err("the checked plan has an unknown value".to_owned()),
+        };
+        *slot = Some(value);
+    }
+    let (a, b) = pool_accounts_pair(a, b)?;
+    Ok((a, b, agreed))
+}
+
+fn pool_accounts_pair(a: &str, b: &str) -> Result<(String, String), String> {
     let one = |text: &str| -> Result<String, String> {
         let text = text.trim();
         if text.is_empty() {
@@ -479,8 +517,20 @@ pub fn pool_accounts(accounts: &str) -> Result<(String, String), String> {
 /// the deposits (create: both; add: one or both, 0 = worked out at the pool's ratio); for
 /// remove, `base_a` is the LP tokens to burn (0 = all).
 #[allow(clippy::too_many_arguments)]
-pub fn pool_args(kind: &str, a: &SwapToken, b: &SwapToken, base_a: u128, base_b: u128, account_a: &str, account_b: &str, dry_run: bool) -> Result<Vec<String>, String> {
+pub fn pool_args(kind: &str, a: &SwapToken, b: &SwapToken, base_a: u128, base_b: u128, account_a: &str, account_b: &str, agreed: PoolAgreed, dry_run: bool) -> Result<Vec<String>, String> {
     let command = pool_kind(kind)?;
+    // A send of an add or a removal carries what the checked plan showed (never recomputed).
+    if !dry_run && command == "add" && (agreed.max_a.is_none() || agreed.max_b.is_none() || agreed.min_lp.is_none()) {
+        return Err("check it first".to_owned());
+    }
+    if !dry_run && command == "remove" && (agreed.lp.is_none() || agreed.min_a.is_none() || agreed.min_b.is_none()) {
+        return Err("check it first".to_owned());
+    }
+    let (base_a, base_b) = match command {
+        "add" if !dry_run => (agreed.max_a.unwrap_or(0), agreed.max_b.unwrap_or(0)),
+        "remove" if !dry_run => (agreed.lp.unwrap_or(0), 0),
+        _ => (base_a, base_b),
+    };
     let (a_id, b_id) = pair(a, b)?;
     let mut args = vec!["swap".to_owned(), command.to_owned(), format!("--a={a_id}"), format!("--b={b_id}")];
     match command {
@@ -505,6 +555,14 @@ pub fn pool_args(kind: &str, a: &SwapToken, b: &SwapToken, base_a: u128, base_b:
             if base_a > 0 {
                 args.push(format!("--lp-amount={base_a}"));
             }
+        }
+    }
+    if !dry_run {
+        if let (Some(min), "add") = (agreed.min_lp, command) {
+            args.push(format!("--min-lp={min}"));
+        }
+        if command == "remove" {
+            args.extend([format!("--min-a={}", agreed.min_a.unwrap_or(0)), format!("--min-b={}", agreed.min_b.unwrap_or(0))]);
         }
     }
     if command != "remove" {
@@ -692,6 +750,35 @@ mod tests {
         assert!(swap_args(&a, &b, 5, &input, "", 0).is_err());
         let from_ata = swap_args(&a, &b, 5, "", &output, 4).unwrap();
         assert!(from_ata.iter().all(|arg| !arg.starts_with("--input-account=")), "the receive address: no input account");
+    }
+
+    #[test]
+    fn a_pool_send_carries_the_checked_plan_and_never_recomputes_it() {
+        let (a, b) = (token("TKNA", 1, 0), token("TKNB", 2, 0));
+        let (sa, sb) = (SwapToken::from_known(&a), SwapToken::from_known(&b));
+        let (acct_a, acct_b, agreed) = pool_options(",,max_a=100,max_b=400,min_lp=190").unwrap();
+        assert_eq!((acct_a.as_str(), acct_b.as_str()), ("", ""));
+        assert_eq!(agreed, PoolAgreed { max_a: Some(100), max_b: Some(400), min_lp: Some(190), ..PoolAgreed::default() });
+        // A send of an add uses the plan's maxima and minimum, not the typed amount.
+        let args = pool_args("add", &sa, &sb, 100, 0, "", "", agreed, false).unwrap();
+        for want in ["--amount-a=100", "--amount-b=400", "--min-lp=190"] {
+            assert!(args.contains(&want.to_owned()), "{want} in {args:?}");
+        }
+        // Without a checked plan the send is refused; a dry run needs none.
+        assert_eq!(pool_args("add", &sa, &sb, 100, 0, "", "", PoolAgreed::default(), false).unwrap_err(), "check it first");
+        assert!(pool_args("add", &sa, &sb, 100, 0, "", "", PoolAgreed::default(), true).unwrap().contains(&"--dry-run".to_owned()));
+        let (_, _, removal) = pool_options(",,lp=50,min_a=9,min_b=30").unwrap();
+        let args = pool_args("remove", &sa, &sb, 50, 0, "", "", removal, false).unwrap();
+        for want in ["--lp-amount=50", "--min-a=9", "--min-b=30"] {
+            assert!(args.contains(&want.to_owned()), "{want} in {args:?}");
+        }
+        assert!(pool_args("remove", &sa, &sb, 50, 0, "", "", PoolAgreed { lp: Some(50), ..PoolAgreed::default() }, false).is_err());
+        // Hostile plan values are refused.
+        for bad in [",,max_a=-1", ",,max_a=1e9", ",,evil=1", ",,max_a", ",,max_a=999999999999999999999999999999999999999999"] {
+            assert!(pool_options(bad).is_err(), "{bad}");
+        }
+        let id = registry::account_text(&[7; 32]);
+        assert_eq!(pool_options(&format!("Public/{id},")).unwrap().0, id);
     }
 
     #[test]

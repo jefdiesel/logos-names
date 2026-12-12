@@ -1292,6 +1292,9 @@ pub trait NamesModule: Send + 'static {
     /// ("add": either may be "", worked out at the pool's ratio; "remove": `amount_a` is LP
     /// tokens, "" = all). `accounts` = "<paying account for a>,<for b>", either "" for the
     /// token's own account (topped up from the receive address). A read: may answer busy.
+    /// Its value's `agreed` ({max_a, max_b, min_lp} for an add, {lp, min_a, min_b} for a removal,
+    /// base units in this call's a/b order) goes back to `cli_pool` after the accounts as
+    /// `,key=value` pairs: the send then never moves at a worse price than the plan showed.
     fn cli_pool_check(&mut self, kind: String, a: String, b: String, amount_a: String, amount_b: String, accounts: String) -> String;
 
     /// Names 0.23.3: the pool action `cli_pool_check` showed, sent, as a wallet job (`job_status`).
@@ -2357,7 +2360,7 @@ const WALLET_SDK_VERSION: &str = "1.1";
 /// `get_config` reports it so the Names app can refuse a module from another
 /// release (the app's own metadata asks for at least this at install, but an
 /// older module can still be the one loaded).
-const MODULE_VERSION: &str = "0.23.3";
+const MODULE_VERSION: &str = "0.23.4";
 
 /// Whether a commit's failed send may still have reached the chain (no answer in time, submitted
 /// but not seen final): its kept commitment then stays for the next ask to look for. A refusal,
@@ -14663,8 +14666,8 @@ impl Names {
         let setup = self.cli_setup()?;
         let line = self.cli_line(&setup.program)?;
         match parse_cli_semver(&line) {
-            Some((version, _)) if version >= (0, 23, 3) => Ok(()),
-            _ => Err(format!("Pools need the names tool 0.23.3 or newer; {} is {}. Update the Names module, then open Swap again.", setup.program.display(), line.trim())),
+            Some((version, _)) if version >= (0, 23, 4) => Ok(()),
+            _ => Err(format!("Pools need the names tool 0.23.4 or newer; {} is {}. Update the Names module, then open Swap again.", setup.program.display(), line.trim())),
         }
     }
 
@@ -14680,7 +14683,7 @@ impl Names {
         // Remove: `amount_a` counts LP tokens (base units).
         let base_a = amount(amount_a, if command == "remove" { Some(0) } else { a.decimals })?;
         let base_b = if command == "remove" { 0 } else { amount(amount_b, b.decimals)? };
-        let (account_a, account_b) = swap::pool_accounts(accounts)?;
+        let (account_a, account_b, agreed) = swap::pool_options(accounts)?;
         for account in [&account_a, &account_b] {
             if account.is_empty() {
                 continue;
@@ -14690,7 +14693,7 @@ impl Names {
                 return Err(format!("{} isn't an account of this wallet.", provider::account_written(false, &id)));
             }
         }
-        swap::pool_args(kind, &a, &b, base_a, base_b, &account_a, &account_b, dry_run)
+        swap::pool_args(kind, &a, &b, base_a, base_b, &account_a, &account_b, agreed, dry_run)
     }
 
     fn token_read(&self) -> Result<(AccountId, Value), String> {
