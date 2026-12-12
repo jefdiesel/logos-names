@@ -124,7 +124,7 @@ fn folder_walk_skips_dotfiles_and_formats_lns_links_v1() {
     )
     .unwrap();
     let text = String::from_utf8(list).unwrap();
-    assert!(text.starts_with(&format!("{LINKS_HEADER}\nindex\tindex.html\nfile\tindex.html\t{cid}\t{sha}\t11\n")));
+    assert_eq!(text, format!("{LINKS_HEADER}\n# index index.html\nindex.html {cid} {sha}\n"));
     assert!(!is_valid_segment_name("bad\u{202E}name"));
     let _ = fs::remove_dir_all(&dir);
 }

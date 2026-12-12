@@ -66,7 +66,14 @@ pub fn is_valid_sha256(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// Formats a canonical `# lns-links/1` folder list (UTF-8, LF endings, sorted by name).
+/// Formats a canonical `# lns-links/1` folder list (UTF-8, LF endings, sorted by name),
+/// matching the exact wire format LNS Browser reads:
+/// ```text
+/// # lns-links/1
+/// # index index.html
+/// docs/ <cid> <sha256>
+/// index.html <cid> <sha256>
+/// ```
 pub fn format_links_list(index: Option<&str>, entries: &[LinkEntry]) -> Result<Vec<u8>, String> {
     let mut lines = Vec::with_capacity(entries.len() + 2);
     lines.push(LINKS_HEADER.to_owned());
@@ -74,7 +81,7 @@ pub fn format_links_list(index: Option<&str>, entries: &[LinkEntry]) -> Result<V
         if !is_valid_segment_name(idx) {
             return Err(format!("invalid index filename: {idx}"));
         }
-        lines.push(format!("index\t{idx}"));
+        lines.push(format!("# index {idx}"));
     }
     let mut sorted = entries.to_vec();
     sorted.sort_by(|a, b| a.name.cmp(&b.name));
@@ -90,16 +97,14 @@ pub fn format_links_list(index: Option<&str>, entries: &[LinkEntry]) -> Result<V
         if !is_valid_sha256(&entry.sha256) {
             return Err(format!("invalid SHA-256 for {}", entry.name));
         }
-        let tag = match entry.kind {
-            LinkKind::File => "file",
-            LinkKind::Dir => "dir",
+        let shown = match entry.kind {
+            LinkKind::File => entry.name.clone(),
+            LinkKind::Dir => format!("{}/", entry.name),
         };
         lines.push(format!(
-            "{tag}\t{}\t{}\t{}\t{}",
-            entry.name,
+            "{shown} {} {}",
             entry.cid,
             entry.sha256.to_ascii_lowercase(),
-            entry.size
         ));
     }
     let mut text = lines.join("\n");
