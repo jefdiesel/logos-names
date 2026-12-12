@@ -185,3 +185,168 @@ fn module_end_to_end_file_upload_and_pending_point_name() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn segment_name_validation_rejects_spaces_and_special_chars() {
+    assert!(is_valid_segment_name("index.html"));
+    assert!(is_valid_segment_name("style-v2.min.css"));
+    for bad in [
+        "",
+        ".",
+        "..",
+        "my file.txt",
+        "tab\tname",
+        "a/b",
+        "a\\b",
+        "a?b",
+        "a#b",
+        "a<b>c",
+        "a\"b",
+        "a'b",
+        "bad\u{202E}name",
+        "ctrl\nname",
+    ] {
+        assert!(!is_valid_segment_name(bad), "expected {bad:?} to be rejected");
+    }
+}
+
+#[test]
+fn file_and_folder_validation_refuses_bad_inputs_and_decodes_file_urls() {
+    let dir = temp_dir("validate");
+    let empty_file = dir.join("empty.txt");
+    fs::write(&empty_file, b"").unwrap();
+    assert!(chunking::inspect_file(empty_file.to_str().unwrap(), "").is_err());
+    assert!(chunking::inspect_file("relative/path.txt", "").is_err());
+    assert!(chunking::inspect_file(dir.join("missing.txt").to_str().unwrap(), "").is_err());
+
+    let spaced_dir = dir.join("hello world");
+    fs::create_dir_all(&spaced_dir).unwrap();
+    let sample = spaced_dir.join("note.txt");
+    fs::write(&sample, b"hello").unwrap();
+    let url = format!("file://{}/hello%20world/note.txt", dir.display());
+    let checked = chunking::inspect_file(&url, "").unwrap();
+    assert_eq!(checked.filename, "note.txt");
+    assert_eq!(checked.mime, "text/plain; charset=utf-8");
+
+    let empty_dir = dir.join("empty-site");
+    fs::create_dir_all(&empty_dir).unwrap();
+    assert!(inspect_folder(empty_dir.to_str().unwrap()).is_err());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn folder_end_to_end_nested_dirs_links_lists_and_pending_name() {
+    let dir = temp_dir("folder-e2e");
+    let site = dir.join("demo-site");
+    fs::create_dir_all(site.join("assets")).unwrap();
+    fs::write(site.join("index.html"), b"<h1>Hello LEZ</h1>").unwrap();
+    fs::write(site.join("assets").join("app.js"), b"console.log(1);").unwrap();
+
+    let mut module = Module::new(dir.join("data"));
+    let prep: Value = serde_json::from_str(&module.prepare_folder(site.to_str().unwrap(), "")).unwrap();
+    assert_eq!(prep["success"], true, "{prep}");
+    let upload_id = prep["value"]["upload_id"].as_str().unwrap().to_owned();
+    assert_eq!(prep["value"]["file_count"], 2);
+    assert_eq!(prep["value"]["folder_count"], 2);
+    assert_eq!(prep["value"]["has_index"], true);
+
+    // Phase 1: 2 small files => 2 calls each (piece + manifest) = 4 calls total.
+    let phase1_calls: Value = serde_json::from_str(prep["value"]["calls_json"].as_str().unwrap()).unwrap();
+    assert_eq!(phase1_calls.as_array().unwrap().len(), 4);
+
+    // Bind a pending LNS name before phase 1 finishes.
+    let bound: Value = serde_json::from_str(&module.prepare_point_name(
+        "demosite.lez",
+        &format!("pending:{upload_id}"),
+        false,
+    ))
+    .unwrap();
+    assert_eq!(bound["success"], true, "{bound}");
+    assert_eq!(bound["value"]["ready"], false);
+
+    // Finish Phase 1 (both files confirmed).
+    let p1_status = json!({
+        "state": "done",
+        "completed": 4,
+        "count": 4,
+        "items": [
+            { "index": 0, "state": "done", "tx": "10".repeat(32) },
+            { "index": 1, "state": "done", "tx": "11".repeat(32) },
+            { "index": 2, "state": "done", "tx": "20".repeat(32) },
+            { "index": 3, "state": "done", "tx": "21".repeat(32) }
+        ]
+    });
+    let after_files: Value = serde_json::from_str(&module.update_upload(&upload_id, &p1_status.to_string())).unwrap();
+    assert_eq!(after_files["success"], true, "{after_files}");
+    // Next batch should be the child directory (`assets`) links list first.
+    let assets_batch = after_files["value"]["next_batch"].clone();
+    assert!(assets_batch["calls_json"].is_string(), "{after_files}");
+    let assets_calls: Value = serde_json::from_str(assets_batch["calls_json"].as_str().unwrap()).unwrap();
+    assert_eq!(assets_calls.as_array().unwrap().len(), 2);
+
+    // Finish child directory links list batch -> should produce root directory links list batch.
+    let p2_status = json!({
+        "state": "done",
+        "completed": 2,
+        "count": 2,
+        "items": [
+            { "index": 0, "state": "done", "tx": "30".repeat(32) },
+            { "index": 1, "state": "done", "tx": "31".repeat(32) }
+        ]
+    });
+    let after_assets: Value = serde_json::from_str(&module.update_upload(&upload_id, &p2_status.to_string())).unwrap();
+    assert_eq!(after_assets["success"], true, "{after_assets}");
+    let root_batch = after_assets["value"]["next_batch"].clone();
+    assert!(root_batch["calls_json"].is_string(), "{after_assets}");
+    let root_calls: Value = serde_json::from_str(root_batch["calls_json"].as_str().unwrap()).unwrap();
+    assert_eq!(root_calls.as_array().unwrap().len(), 2);
+
+    // Verify the root `# lns-links/1` payload (handling either raw or zstd-compressed storage)
+    // contains both `assets/` and `index.html`.
+    let root_piece_bytes = hex::decode(root_calls[0]["instruction_hex"].as_str().unwrap()).unwrap();
+    let root_manifest_bytes = hex::decode(root_calls[1]["instruction_hex"].as_str().unwrap()).unwrap();
+    let root_piece_data = match borsh::from_slice::<Instruction>(&root_piece_bytes).unwrap() {
+        Instruction::Piece { data, .. } => data,
+        _ => panic!("expected Piece for root links list"),
+    };
+    let root_manifest = match borsh::from_slice::<Instruction>(&root_manifest_bytes).unwrap() {
+        Instruction::Manifest(m) => m,
+        _ => panic!("expected Manifest for root links list"),
+    };
+    let decoded_links = lez_chunk_core::verify_raw_pieces(&root_manifest, &[&root_piece_data]).unwrap();
+    let text = String::from_utf8(decoded_links).unwrap();
+    assert!(text.starts_with("# lns-links/1\n# index index.html\n"), "{text}");
+    assert!(text.contains(&format!("assets/ {}", encode_cid(&[0x31; 32]))), "{text}");
+    assert!(text.contains("index.html "), "{text}");
+
+    // Finish root links list batch -> upload completes with root CID and `ready_set_text`.
+    let p3_status = json!({
+        "state": "done",
+        "completed": 2,
+        "count": 2,
+        "items": [
+            { "index": 0, "state": "done", "tx": "40".repeat(32) },
+            { "index": 1, "state": "done", "tx": "41".repeat(32) }
+        ]
+    });
+    let done: Value = serde_json::from_str(&module.update_upload(&upload_id, &p3_status.to_string())).unwrap();
+    let expected_root_cid = encode_cid(&[0x41; 32]);
+    assert_eq!(done["value"]["state"], "done", "{done}");
+    assert_eq!(done["value"]["cid"], expected_root_cid);
+    assert!(done["value"]["next_batch"].is_null());
+    assert_eq!(done["value"]["ready_set_text"]["name"], "demosite");
+    assert_eq!(done["value"]["ready_set_text"]["key"], "cid");
+    assert_eq!(done["value"]["ready_set_text"]["value"], expected_root_cid);
+
+    // Pending store persists across reload and removes on `forget_upload`.
+    let mut reloaded = Module::new(dir.join("data"));
+    let listed: Value = serde_json::from_str(&reloaded.list_pending()).unwrap();
+    assert_eq!(listed["value"].as_array().unwrap().len(), 1);
+    let forgot: Value = serde_json::from_str(&reloaded.forget_upload(&upload_id)).unwrap();
+    assert_eq!(forgot["value"]["removed"], true);
+    let listed2: Value = serde_json::from_str(&reloaded.list_pending()).unwrap();
+    assert!(listed2["value"].as_array().unwrap().is_empty());
+
+    let _ = fs::remove_dir_all(&dir);
+}

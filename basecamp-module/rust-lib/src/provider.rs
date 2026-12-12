@@ -2496,4 +2496,112 @@ mod tests {
         assert_eq!((program, rest), (Some(registry::parse_account(legacy).unwrap()), DEF));
         assert!(transfer_asset_program(&format!("nope/{DEF}")).unwrap_err().contains("is not"));
     }
+
+    #[test]
+    fn capabilities_advertises_v1_frozen_kinds_and_omits_removed_chunk_kinds() {
+        let cap = capabilities();
+        assert_eq!(cap["api"], API_VERSION);
+        let kinds: Vec<&str> = cap["kinds"]
+            .as_array()
+            .expect("kinds array")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        for required in [
+            CONNECT,
+            TRANSFER,
+            CALL,
+            CALLS,
+            SET_TEXT,
+            PRIVATE_CALL,
+            crate::provider_public::RELAYED_CALL,
+            crate::provider_public::PROGRAMS,
+            SECRET,
+            TOKEN_SOURCE,
+            INSCRIBE,
+            "nft_list",
+            "nft_transfers",
+            "nft_transfer",
+            "membership_proof",
+        ] {
+            assert!(kinds.contains(&required), "missing kind {required} in {kinds:?}");
+            let fields = cap["fields"][required].as_array().unwrap_or_else(|| panic!("missing fields for {required}"));
+            assert!(!fields.is_empty(), "empty fields for {required}");
+        }
+        for removed in ["store_file", "store_folder", "point_name"] {
+            assert!(!kinds.contains(&removed), "removed kind {removed} must not be advertised");
+            assert!(cap["fields"][removed].is_null(), "removed kind {removed} must not have fields");
+        }
+        assert_eq!(cap["fields"][CALLS], json!(["calls", "summary", "prefer", "label", "tx_refs"]));
+        assert_eq!(cap["fields"][SET_TEXT], json!(["name", "key", "value", "summary", "clear_keys", "register_if_free", "term"]));
+    }
+
+    #[test]
+    fn set_text_validation_options_request_and_cli_args() {
+        assert_eq!(validate_text_key(" cid ").unwrap(), "cid");
+        assert!(validate_text_key("").is_err());
+        assert!(validate_text_key(&"a".repeat(MAX_TEXT_KEY + 1)).is_err());
+        assert!(validate_text_key("bad key").is_err());
+        assert!(validate_text_key("bad=key").is_err());
+
+        assert_eq!(validate_text_value(" z123 ").unwrap(), "z123");
+        assert_eq!(validate_text_value("").unwrap(), "");
+        assert!(validate_text_value(&"x".repeat(MAX_TEXT_VALUE + 1)).is_err());
+        assert!(validate_text_value("line\nbreak").is_err());
+
+        assert_eq!(
+            parse_set_text_options("").unwrap(),
+            SetTextOptions { clear_keys: vec![], register_if_free: false, term: "1y".to_owned() }
+        );
+        assert_eq!(
+            parse_set_text_options(r#"{"clear_keys":["chunk","chunk","old"],"register_if_free":true,"term":"5y"}"#).unwrap(),
+            SetTextOptions { clear_keys: vec!["chunk".to_owned(), "old".to_owned()], register_if_free: true, term: "5y".to_owned() }
+        );
+        assert!(parse_set_text_options(r#"{"unknown":1}"#).is_err());
+        assert!(parse_set_text_options(r#"{"term":"2y"}"#).is_err());
+        assert!(parse_set_text_options(r#"{"register_if_free":"yes"}"#).is_err());
+        assert!(parse_set_text_options(r#"{"clear_keys":["a","b","c","d","e"]}"#).is_err());
+
+        let req = set_text_request(
+            "chunktech",
+            "mycat",
+            "cid",
+            "zTestCid",
+            "Point mycat.lez at file",
+            &["chunk".to_owned()],
+            &format!("Public/{TWO}"),
+            true,
+            "1y",
+            10_000_000,
+            "fee",
+            500,
+        )
+        .unwrap();
+        assert_eq!(req["kind"], SET_TEXT);
+        assert_eq!(req["action"], "register_and_set");
+        assert_eq!(req["steps_total"], 2);
+        assert_eq!(req["display"], format!("mycat{}", registry::NAME_SUFFIX));
+        let view = app_view(&req);
+        assert_eq!(view["kind"], SET_TEXT);
+        assert_eq!(view["name"], "mycat");
+        assert_eq!(view["key"], "cid");
+        assert_eq!(view["value"], "zTestCid");
+        assert_eq!(view["clear_keys"], json!(["chunk"]));
+        assert_eq!(view["steps_total"], 2);
+
+        assert_eq!(
+            set_text_cli_args("mycat", "cid", "zTestCid", &[]),
+            vec!["set-text", "--", "mycat", "cid", "zTestCid"]
+        );
+        assert_eq!(
+            set_text_cli_args("mycat", "cid", "zTestCid", &["chunk".to_owned(), "cid".to_owned()]),
+            vec!["profile", "--set=cid=zTestCid", "--clear=chunk", "--", "mycat"]
+        );
+        assert_eq!(
+            set_text_cli_args("mycat", "cid", "", &[]),
+            vec!["profile", "--clear=cid", "--", "mycat"]
+        );
+        assert_eq!(parse_reveal_ready_at("committed\nreveal-ready-at 1792000123456\ndone\n"), Some(1792000123456));
+        assert_eq!(parse_reveal_ready_at("no timestamp here"), None);
+    }
 }

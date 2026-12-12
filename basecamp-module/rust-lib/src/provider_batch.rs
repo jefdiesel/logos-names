@@ -909,7 +909,7 @@ where
 
     loop {
         let asked = other_wants_turn(dir, bare_account);
-        if (!asked || started.elapsed() >= max_pause) {
+        if !asked || started.elapsed() >= max_pause {
             if let Some(file) = try_lock_turn(&lock_path)? {
                 if paused {
                     on_pause(false);
@@ -1088,6 +1088,124 @@ mod tests {
         assert_eq!(resumed_indices, vec![1, 2]);
         assert!(resumed.all_done());
         assert_eq!(resumed.items[0].tx.as_deref(), Some(&format!("{:064x}", 1)[..]));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn progress_view_tracks_running_paused_failed_and_done() {
+        let p = prog(12);
+        let calls = json!([
+            { "program_id": p, "accounts": [], "instruction_hex": "01", "label": "Piece 1" },
+            { "program_id": p, "accounts": [], "instruction_hex": "02", "label": "Piece 2" },
+            { "program_id": p, "accounts": [], "instruction_hex": "03", "label": "Manifest" },
+        ])
+        .to_string();
+        let mut validated = batch_request("demo", &calls, "Upload", None, None, None, None, 100, |_| None).unwrap();
+
+        let pv0 = validated.state.progress_view();
+        assert_eq!(pv0["count"], 3);
+        assert_eq!(pv0["completed"], 0);
+        assert_eq!(pv0["current"], 0);
+        assert_eq!(pv0["paused"], false);
+        assert_eq!(pv0["progress"], "Sending 1 of 3 (0 done)…");
+
+        validated.state.items[0].state = "done".to_owned();
+        validated.state.items[0].tx = Some("aa".repeat(32));
+        validated.state.items[1].state = "sending".to_owned();
+        validated.state.paused = true;
+        validated.state.fee_spent = 12_345;
+        let pv1 = validated.state.progress_view();
+        assert_eq!(pv1["completed"], 1);
+        assert_eq!(pv1["current"], 1);
+        assert_eq!(pv1["paused"], true);
+        assert_eq!(pv1["fee_spent"], "12345");
+        assert_eq!(pv1["progress"], format!("{PAUSED_FOR_SEND} (1 of 3 done)"));
+        assert_eq!(pv1["items"][0]["label"], "Piece 1");
+        assert_eq!(pv1["items"][0]["tx"], "aa".repeat(32));
+
+        validated.state.paused = false;
+        validated.state.items[1].state = "failed".to_owned();
+        validated.state.items[1].error = Some("gas too low".to_owned());
+        validated.state.items[2].state = "skipped".to_owned();
+        validated.state.stopped_at = Some(1);
+        let pv2 = validated.state.progress_view();
+        assert_eq!(pv2["current"], Value::Null);
+        assert_eq!(pv2["progress"], "Stopped at call 2 of 3 (1 done)");
+
+        validated.state.stopped_at = None;
+        validated.state.items[1].state = "done".to_owned();
+        validated.state.items[1].error = None;
+        validated.state.items[2].state = "done".to_owned();
+        let pv3 = validated.state.progress_view();
+        assert_eq!(pv3["completed"], 3);
+        assert_eq!(pv3["current"], Value::Null);
+        assert_eq!(pv3["progress"], "Done: 3 transactions confirmed");
+    }
+
+    #[test]
+    fn tx_refs_refused_on_signer_lez_overlapping_or_out_of_bounds_and_scrub_keeps_progress() {
+        let p = prog(13);
+        // Overlapping tx_refs refused.
+        let overlap = json!([
+            { "program_id": p, "accounts": [], "instruction_hex": "01" },
+            {
+                "program_id": p,
+                "accounts": [],
+                "instruction_hex": "00".repeat(48),
+                "tx_refs": [{"offset": 0, "from_item": 0}, {"offset": 16, "from_item": 0}]
+            }
+        ])
+        .to_string();
+        assert!(batch_request("demo", &overlap, "overlap", None, None, None, None, 100, |_| None).unwrap_err().contains("overlap"));
+
+        // Out-of-bounds tx_ref refused.
+        let oob = json!([
+            { "program_id": p, "accounts": [], "instruction_hex": "01" },
+            {
+                "program_id": p,
+                "accounts": [],
+                "instruction_hex": "00".repeat(31),
+                "tx_refs": [{"offset": 0, "from_item": 0}]
+            }
+        ])
+        .to_string();
+        assert!(batch_request("demo", &oob, "oob", None, None, None, None, 100, |_| None).unwrap_err().contains("exceeds instruction length"));
+
+        // tx_refs on a call touching signer's native balance is refused.
+        let touches_lez = json!([
+            { "program_id": p, "accounts": [], "instruction_hex": "01" },
+            {
+                "program_id": p,
+                "accounts": [{ "account": "signer", "balance": true }],
+                "instruction_hex": "00".repeat(40),
+                "tx_refs": [{"offset": 0, "from_item": 0}]
+            }
+        ])
+        .to_string();
+        assert!(batch_request("demo", &touches_lez, "lez", None, None, None, None, 100, |_| None).unwrap_err().contains("tx_refs is not allowed"));
+
+        // Conflicting preferred signers across items are refused.
+        let a1 = format!("Public/{}", prog(21));
+        let a2 = format!("Public/{}", prog(22));
+        let conflict = json!([
+            { "program_id": p, "accounts": [{ "account": "signer", "prefer": a1 }], "instruction_hex": "01" },
+            { "program_id": p, "accounts": [{ "account": "signer", "prefer": a2 }], "instruction_hex": "02" },
+        ])
+        .to_string();
+        assert!(batch_request("demo", &conflict, "conflict", None, None, None, None, 100, |_| None).unwrap_err().contains("at most one signer"));
+
+        // scrub_instructions clears raw instruction hex while keeping tx/state.
+        let good = json!([{ "program_id": p, "accounts": [], "instruction_hex": "deadbeef" }]).to_string();
+        let mut validated = batch_request("demo", &good, "scrub", None, None, None, None, 100, |_| None).unwrap();
+        validated.state.items[0].state = "done".to_owned();
+        validated.state.items[0].tx = Some("ff".repeat(32));
+        let dir = temp_dir("scrub");
+        validated.state.save(&dir).unwrap();
+        BatchState::scrub_instructions(&dir, &validated.state.request_id);
+        let reloaded = BatchState::load(&dir, &validated.state.request_id).unwrap();
+        assert!(reloaded.items[0].instruction.is_empty());
+        assert_eq!(reloaded.items[0].state, "done");
+        assert_eq!(reloaded.items[0].tx.as_deref(), Some(&"ff".repeat(32)[..]));
         let _ = fs::remove_dir_all(&dir);
     }
 }

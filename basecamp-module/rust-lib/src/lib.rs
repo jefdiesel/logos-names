@@ -27522,4 +27522,242 @@ mod tests {
         assert!(sheet["lines"].to_string().contains(&format!("receives 8,816,817 {label}.")), "{sheet:#}");
         assert!(sheet["public_changes"].to_string().contains(&format!("{label} 49,393,999 → 40,577,182")), "{sheet:#}");
     }
+
+    #[test]
+    fn capabilities_is_readable_by_any_app_without_access_and_matches_v1() {
+        let (mut names, dir) = with_wallet("cap-v1", "exit 0");
+        as_caller(app("fresh_app"));
+        let res = parsed(&names.capabilities());
+        assert_eq!(res["success"], true, "{res}");
+        assert_eq!(res["value"]["api"], 1, "{res}");
+        let kinds = res["value"]["kinds"].as_array().expect("kinds array");
+        assert!(kinds.iter().any(|k| k == "calls"), "{res}");
+        assert!(kinds.iter().any(|k| k == "set_text"), "{res}");
+        assert!(!kinds.iter().any(|k| k == "store_file" || k == "store_folder" || k == "point_name"), "{res}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn removed_chunk_methods_return_plain_update_message() {
+        let (mut names, dir) = with_wallet("removed-chunk", "exit 0");
+        as_caller(app("chunktech"));
+        for raw in [
+            names.propose_store_file("/tmp/a.png".into(), "image/png".into()),
+            names.propose_store_folder("/tmp/site".into()),
+            names.propose_point_name("mycat".into(), "zTestCid".into()),
+        ] {
+            let res = parsed(&raw);
+            assert_eq!(res["success"], false, "{res}");
+            assert_eq!(res["error"], provider::REMOVED_CHUNK_KIND_MSG, "{res}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn propose_calls_validates_items_caps_progress_failure_and_restart_safety() {
+        let (mut names, dir) = with_wallet("propose-calls", "exit 0");
+        let prog = registry::account_text(&[0x33; 32]);
+
+        // Unconnected app is refused.
+        as_caller(app("chunktech"));
+        let early = parsed(&names.propose_calls(
+            json!([{ "program_id": prog, "accounts": [], "instruction_hex": "01" }]).to_string(),
+            "Upload".into(),
+            "{}".into(),
+        ));
+        assert_eq!(early["success"], false, "{early}");
+        assert!(early["error"].as_str().unwrap_or_default().contains("request_access"), "{early}");
+
+        connect(&mut names, "chunktech", &format!("Public/{PUBLIC}"));
+        as_caller(app("chunktech"));
+
+        // Empty list refused.
+        let empty = parsed(&names.propose_calls("[]".into(), "Empty".into(), "{}".into()));
+        assert_eq!(empty["success"], false, "{empty}");
+        assert!(empty["error"].as_str().unwrap_or_default().contains("at least one"), "{empty}");
+
+        // Over-cap list refused.
+        let one = json!({ "program_id": prog, "accounts": [], "instruction_hex": "01" });
+        let over_cap = Value::Array(vec![one; provider_batch::MAX_BATCH_CALLS + 1]).to_string();
+        let too_many = parsed(&names.propose_calls(over_cap, "Too many".into(), "{}".into()));
+        assert_eq!(too_many["success"], false, "{too_many}");
+        assert!(too_many["error"].as_str().unwrap_or_default().contains("at most"), "{too_many}");
+
+        // Invalid item (native token as root) refused just like `call`.
+        let native = registry::account_text(&registry::NATIVE_TOKEN);
+        let bad_item = parsed(&names.propose_calls(
+            json!([
+                { "program_id": prog, "accounts": [], "instruction_hex": "01" },
+                { "program_id": native, "accounts": [], "instruction_hex": "02" },
+            ])
+            .to_string(),
+            "Bad".into(),
+            "{}".into(),
+        ));
+        assert_eq!(bad_item["success"], false, "{bad_item}");
+        assert!(bad_item["error"].as_str().unwrap_or_default().contains("call #2"), "{bad_item}");
+
+        // Valid 2-item batch with tx_refs queues cleanly and persists sidecar state.
+        let good_calls = json!([
+            { "program_id": prog, "accounts": [], "instruction_hex": "aa01", "label": "Piece 1" },
+            {
+                "program_id": prog,
+                "accounts": [],
+                "instruction_hex": format!("01020304{}ff", "00".repeat(32)),
+                "label": "Manifest",
+                "tx_refs": [{ "offset": 4, "from_item": 0 }]
+            }
+        ])
+        .to_string();
+        let proposed = parsed(&names.propose_calls(good_calls, "Store cat.png".into(), "{}".into()));
+        assert_eq!(proposed["success"], true, "{proposed}");
+        let req_id = proposed["value"]["request"].as_str().unwrap().to_owned();
+        assert_eq!(proposed["value"]["kind"], "calls");
+        assert_eq!(proposed["value"]["state"], "pending");
+        assert_eq!(proposed["value"]["count"], 2);
+        assert_eq!(proposed["value"]["completed"], 0);
+        assert_eq!(proposed["value"]["items"].as_array().unwrap().len(), 2);
+
+        // Asking app sees status; another app gets "there is no such request".
+        let st = parsed(&names.request_status(req_id.clone()));
+        assert_eq!(st["value"]["count"], 2, "{st}");
+        as_caller(app("other_app"));
+        assert!(parsed(&names.request_status(req_id.clone()))["error"].as_str().unwrap_or_default().contains("no such request"));
+
+        // Names UI sees full sheet details (fee_about, fee_at_most, app_summary, programs).
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let pending = parsed(&names.pending_requests());
+        let sheet = pending["value"].as_array().unwrap().iter().find(|r| r["id"] == req_id).expect("queued batch");
+        assert_eq!(sheet["kind"], "calls");
+        assert_eq!(sheet["app_summary"], "Store cat.png");
+        assert!(sheet["fee_about"].is_string() && sheet["fee_at_most"].is_string());
+
+        // Simulate a finished batch on disk and verify provider_refresh settles it and scrubs hex.
+        let batches_dir = names.batches_dir().expect("batches_dir");
+        let mut batch = provider_batch::BatchState::load(&batches_dir, &req_id).unwrap();
+        batch.signer = Some(format!("Public/{PUBLIC}"));
+        batch.items[0].state = "done".to_owned();
+        batch.items[0].tx = Some("11".repeat(32));
+        batch.items[1].state = "done".to_owned();
+        batch.items[1].tx = Some("22".repeat(32));
+        batch.fee_spent = 9_999;
+        batch.finished = Some(provider::now_ms());
+        batch.save(&batches_dir).unwrap();
+        {
+            let store = names.store();
+            let req = store.get_mut(&req_id).unwrap();
+            req["state"] = json!("running");
+            req["account"] = json!(format!("Public/{PUBLIC}"));
+        }
+        names.provider_refresh();
+        as_caller(app("chunktech"));
+        let done = parsed(&names.request_status(req_id.clone()));
+        assert_eq!(done["value"]["state"], "done", "{done}");
+        assert_eq!(done["value"]["completed"], 2, "{done}");
+        assert_eq!(done["value"]["tx"], "22".repeat(32), "{done}");
+        assert_eq!(done["value"]["fee_spent"], "9999", "{done}");
+        let scrubbed = provider_batch::BatchState::load(&batches_dir, &req_id).unwrap();
+        assert!(scrubbed.items.iter().all(|i| i.instruction.is_empty()));
+
+        // Simulate a batch stopped at call #2 and verify provider_refresh marks it failed plainly.
+        let proposed2 = parsed(&names.propose_calls(
+            json!([
+                { "program_id": prog, "accounts": [], "instruction_hex": "aa01" },
+                { "program_id": prog, "accounts": [], "instruction_hex": "aa02" },
+            ])
+            .to_string(),
+            "Two calls".into(),
+            "{}".into(),
+        ));
+        let req_id2 = proposed2["value"]["request"].as_str().unwrap().to_owned();
+        let mut batch2 = provider_batch::BatchState::load(&batches_dir, &req_id2).unwrap();
+        batch2.items[0].state = "done".to_owned();
+        batch2.items[0].tx = Some("33".repeat(32));
+        batch2.items[1].state = "failed".to_owned();
+        batch2.items[1].error = Some("insufficient fee".to_owned());
+        batch2.stopped_at = Some(1);
+        batch2.finished = Some(provider::now_ms());
+        batch2.save(&batches_dir).unwrap();
+        {
+            let store = names.store();
+            let req = store.get_mut(&req_id2).unwrap();
+            req["state"] = json!("running");
+        }
+        names.provider_refresh();
+        let failed = parsed(&names.request_status(req_id2.clone()));
+        assert_eq!(failed["value"]["state"], "failed", "{failed}");
+        assert_eq!(failed["value"]["completed"], 1, "{failed}");
+        assert!(failed["value"]["error"].as_str().unwrap_or_default().contains("Call 2 of 2 failed: insufficient fee"), "{failed}");
+
+        // Simulate a token-reaching batch interrupted by a restart: must fail safely rather than
+        // silently re-sending without fresh token trial limits.
+        let proposed3 = parsed(&names.propose_calls(
+            json!([{ "program_id": prog, "accounts": [], "instruction_hex": "bb01" }]).to_string(),
+            "Token batch".into(),
+            "{}".into(),
+        ));
+        let req_id3 = proposed3["value"]["request"].as_str().unwrap().to_owned();
+        let mut batch3 = provider_batch::BatchState::load(&batches_dir, &req_id3).unwrap();
+        batch3.signer = Some(format!("Public/{PUBLIC}"));
+        batch3.items[0].reaches_tokens = true;
+        batch3.save(&batches_dir).unwrap();
+        {
+            let store = names.store();
+            let req = store.get_mut(&req_id3).unwrap();
+            req["state"] = json!("running");
+            req["account"] = json!(format!("Public/{PUBLIC}"));
+        }
+        names.provider_refresh();
+        let restart_fail = parsed(&names.request_status(req_id3.clone()));
+        assert_eq!(restart_fail["value"]["state"], "failed", "{restart_fail}");
+        assert!(restart_fail["value"]["error"].as_str().unwrap_or_default().contains("interrupted by a restart"), "{restart_fail}");
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn propose_set_text_validates_inputs_and_queues_free_name_when_allowed() {
+        let (mut names, dir) = with_wallet("propose-set-text", "exit 0");
+        names.sequencer = registry::stub_rpc(|request| {
+            registry::rpc_ok(if request["method"] == "getLastBlockId" { json!(7) } else { Value::Null })
+        });
+        as_caller(app("chunktech"));
+
+        // Bad key, bad option, and reserved 1-char name are refused immediately.
+        let bad_key = parsed(&names.propose_set_text("mycat".into(), "bad=key".into(), "val".into(), "Update".into(), "{}".into()));
+        assert_eq!(bad_key["success"], false, "{bad_key}");
+        let bad_opt = parsed(&names.propose_set_text("mycat".into(), "cid".into(), "val".into(), "Update".into(), r#"{"nope":true}"#.into()));
+        assert_eq!(bad_opt["success"], false, "{bad_opt}");
+
+        // Unregistered name with register_if_free=false is refused.
+        let no_reg = parsed(&names.propose_set_text("mycat".into(), "cid".into(), "zTestCid".into(), "Point mycat.lez".into(), "{}".into()));
+        assert_eq!(no_reg["success"], false, "{no_reg}");
+        assert!(no_reg["error"].as_str().unwrap_or_default().contains("register_if_free"), "{no_reg}");
+
+        // Unregistered name with register_if_free=true queues a 2-step `set_text` request.
+        let queued = parsed(&names.propose_set_text(
+            "mycat.lez".into(),
+            "cid".into(),
+            "zTestCid".into(),
+            "Point mycat.lez at file".into(),
+            r#"{"clear_keys":["chunk"],"register_if_free":true,"term":"1y"}"#.into(),
+        ));
+        assert_eq!(queued["success"], true, "{queued}");
+        let req_id = queued["value"]["request"].as_str().unwrap().to_owned();
+        assert_eq!(queued["value"]["kind"], "set_text");
+        assert_eq!(queued["value"]["name"], "mycat");
+        assert_eq!(queued["value"]["key"], "cid");
+        assert_eq!(queued["value"]["value"], "zTestCid");
+        assert_eq!(queued["value"]["action"], "register_and_set");
+        assert_eq!(queued["value"]["steps_total"], 2);
+        assert_eq!(queued["value"]["state"], "pending");
+
+        // Asking app can read status; another app cannot.
+        let st = parsed(&names.request_status(req_id.clone()));
+        assert_eq!(st["value"]["name"], "mycat", "{st}");
+        as_caller(app("stranger"));
+        assert!(parsed(&names.request_status(req_id))["error"].as_str().unwrap_or_default().contains("no such request"));
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

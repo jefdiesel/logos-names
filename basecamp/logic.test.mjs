@@ -1593,7 +1593,8 @@ import { inscribeTitle, inscribeChoice, inscribeFirstChoice, inscribeFee, inscri
   // is in) and the set-up or funding followed (4 s, only while one of those requests is open).
   // 0.21.6 adds two: the registrations are read every 20 s while one is under way or looked for,
   // and a Copy link says "Copied" for a moment.
-  check("wallet-next: no new timer", (qml.match(/^\s*Timer \{/gm) || []).length, 61);
+  // 0.23 (names-decouple) removes 3: Vesting's 2 timers and chunkProgressTimer.
+  check("wallet-next: no new timer", (qml.match(/^\s*Timer \{/gm) || []).length, 58);
   check("address step: the box is always shown, nothing pre-filled", [/Field \{ id: sbCodeField; Layout\.fillWidth: true; size: 15; code: true;/.test(qml), /Send to " \+ root\.sbSaved/.test(qml), /\(used before\)/.test(qml)], [true, false, false]);
   check("address step: the button is the tick's", /Action \{ label: root\.sbAsking \? "Getting it ready…" : Logic\.ADDRESS_CONTINUE; strong: true; enabledNow: sbAddressStep\.a\.canContinue; onPressed: root\.sbContinue\(\) \}/.test(qml), true);
   check("address step: the plan refuses an unticked or other value, and says so", /if \(!sbTicked \|\| sbCheck\.key !== Logic\.addressBoxKey\(sbCodeInput\)\) \{\s*\n\s*sbError = /.test(qml), true);
@@ -2168,8 +2169,8 @@ check("nameNftOf: a v8 resolve answer's nft, in the card's shape", [
   check("returnApp: a Basecamp app that asked", returnApp({ app: "vesting_ui" }, 0), "vesting_ui");
   check("returnApp: stays when another request waits, or when that is not known", [returnApp({ app: "vesting_ui" }, 1), returnApp({ app: "vesting_ui" }, -1)], ["", ""]);
   check("returnApp: known core modules, this app, the host, nobody: nowhere",
-    [returnApp({ app: "vesting" }, 0), returnApp({ app: "lez_bridge" }, 0), returnApp({ app: "names" }, 0), returnApp({ app: "names_ui" }, 0), returnApp({ app: "host" }, 0), returnApp({ app: "" }, 0), returnApp(null, 0)],
-    ["", "", "", "", "", "", ""]);
+    [returnApp({ app: "lez_bridge" }, 0), returnApp({ app: "names" }, 0), returnApp({ app: "names_ui" }, 0), returnApp({ app: "host" }, 0), returnApp({ app: "" }, 0), returnApp(null, 0)],
+    ["", "", "", "", "", ""]);
 }
 
 {
@@ -2686,113 +2687,60 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   ], [false, false]);
 }
 
-// 0.19.10: ChunkTech approval sheets (`store_file` and `point_name`), timed & concurrent progress, and bundled tool auto-upgrade.
+// 0.23: generic `calls` batch and `set_text` approval sheets (ChunkTech & Vesting decoupled).
 {
   const L = await import("./qml/logic.mjs");
-  check("formatBytes", [
-    L.formatBytes(0),
-    L.formatBytes(512),
-    L.formatBytes(1536),
-    L.formatBytes(65536),
-    L.formatBytes(1572864),
-  ], ["0 B", "512 B", "1.5 KiB", "64 KiB", "1.50 MiB"]);
+  const acct = "Public/G6P3usoP91WiTi8ZnvtMLfPgayK5z8wCtoXqC4uJmCHE";
+  const choices = [{ account: acct, account_kind: "public", pays: true, granted: true }];
 
-  check("formatDuration & chunkSheetPiecesNote", [
-    L.formatDuration(0),
-    L.formatDuration(40),
-    L.formatDuration(125),
-    L.chunkSheetPiecesNote(1),
-    L.chunkSheetPiecesNote(16),
-  ], ["0:00", "0:40", "2:05", "1 piece, about 1 min", "16 pieces, about 16 min"]);
-
-  // 0.20.5: the sheet says what compression does, and a folder's files.
-  check("chunkCompressNote & chunkFolderFiles", [
-    L.chunkCompressNote({ compressed: true, compress_note: "compressed: 100.0 KiB → 2.5 KiB" }),
-    L.chunkCompressNote({ compressed: false, compress_note: "compressed: 1 → 1" }),
-    L.chunkCompressNote(null),
-    L.chunkFolderFiles({ file_count: 3, folder_count: 1 }),
-    L.chunkFolderFiles({ file_count: 1, folder_count: 1 }),
-    L.chunkFolderFiles({ file_count: 5, folder_count: 2 }),
-  ], ["compressed: 100.0 KiB → 2.5 KiB", "", "", "3 files", "1 file", "5 files in 2 folders"]);
-  {
-    const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8")
-    check("store_folder has its own sheet, title, button and progress", [
-      qml.includes('visible: sheetBody.kind === "store_folder"'),
-      qml.includes('request.kind === "store_folder")\n            return'),
-      qml.includes('sheetBody.kind === "store_file" || sheetBody.kind === "store_folder" ? "Approve and store"'),
-      qml.includes('approve && request.kind === "store_folder"'),
-      qml.includes('label: "Stored as"'),
-      qml.includes("up to 8 pieces"),
-    ], [true, true, true, true, true, false])
-  }
-
-  const storeReq = {
-    id: "r-chunk-1",
-    kind: "store_file",
+  const callsReq = {
+    id: "r-calls-1",
+    kind: "calls",
     app: "chunktech",
-    filename: "cat.png",
-    size: 1048576,
-    pieces: 16,
-    time_note: "16 pieces, about 16 min",
-    mime: "image/png",
+    count: 16,
+    summary: "Store cat.png (15 pieces + manifest)",
     fee_note: "about 44,800,000 LEZ",
-    account: "Public/G6P3usoP91WiTi8ZnvtMLfPgayK5z8wCtoXqC4uJmCHE",
-    choices: [{ account: "Public/G6P3usoP91WiTi8ZnvtMLfPgayK5z8wCtoXqC4uJmCHE", account_kind: "public", pays: true, granted: true }],
+    account: acct,
+    choices,
   };
-  check("preTicked pre-ticks paying account for store_file", L.preTicked(storeReq, false), [storeReq.account]);
-  check("canApprove allows store_file with paying account", L.canApprove({ request: storeReq, busy: false, chosen: [storeReq.account], risky: false, understood: false }), true);
+  check("preTicked pre-ticks paying account for calls", L.preTicked(callsReq, false), [acct]);
+  check("canApprove allows calls with paying account", L.canApprove({ request: callsReq, busy: false, chosen: [acct], risky: false, understood: false }), true);
 
-  const pointReq = {
-    id: "r-chunk-2",
-    kind: "point_name",
+  const setTextReq = {
+    id: "r-text-1",
+    kind: "set_text",
     app: "chunktech",
     name: "mycat",
     display: "mycat.lez",
+    key: "cid",
+    value: "zz3MgqSM51VEAxNp",
     action: "register_and_set",
-    account: storeReq.account,
-    choices: storeReq.choices,
-    steps: [
-      { step: 1, title: "Register mycat.lez (1 year)", detail: "Registry price: 10,000,000 LEZ (1 year)", fee_note: "about 1,500,000 LEZ network fees" },
-      { step: 2, title: "Point mycat.lez at the file", detail: "Set text record cid = zz3MgqSM51…VEAxNp", fee_note: "about 600,000 LEZ network fee" },
-    ],
+    account: acct,
+    choices,
   };
-  check("chunkPointSteps formats both steps", L.chunkPointSteps(pointReq).map((s) => s.step + ":" + s.title), [
-    "1:Register mycat.lez (1 year)",
-    "2:Point mycat.lez at the file",
-  ]);
-  check("preTicked pre-ticks paying account for point_name", L.preTicked(pointReq, false), [pointReq.account]);
-
-  const t0 = 1792000000000;
-  check("chunkProgressLine timed & concurrent", [
-    L.chunkProgressLine({ kind: "store_file", state: "running", total: 2, sent: 0, in_block: 0, started: t0 }, t0 + 10000),
-    L.chunkProgressLine({ kind: "store_file", state: "running", total: 2, sent: 2, in_block: 1, started: t0 }, t0 + 40000),
-    L.chunkProgressLine({ kind: "store_file", state: "done", total: 2, started: t0, finished: t0 + 75000 }, t0 + 80000),
-    L.chunkProgressLine({ kind: "point_name", state: "done", name: "mycat" }, t0),
-  ], [
-    "Piece 1 of 2 · 0:10 so far · about 2:00 left",
-    "2 of 2 sent · 1 in a block · 0:40 so far · about 0:40 left",
-    "Stored in 2 pieces · 1:15",
-    "Done: lns://mycat shows your file in the LNS Browser",
-  ]);
+  check("preTicked pre-ticks paying account for set_text", L.preTicked(setTextReq, false), [acct]);
+  check("canApprove allows set_text with paying account", L.canApprove({ request: setTextReq, busy: false, chosen: [acct], risky: false, understood: false }), true);
 
   const now = 1792000000000;
-  check("activityLine store_file", L.activityLine({ kind: "store_file", chain: "lez", zone: "lez-0.4.1", filename: "cat.png", pieces: 16, app: "chunktech", state: "done", at: now }, now).title, "Stored cat.png on LEZ 0.4");
-  check("activityLine point_name", L.activityLine({ kind: "point_name", chain: "lez", name: "mycat", action: "register_and_set", app: "chunktech", state: "done", at: now }, now).title, "Pointed mycat at a file");
+  check("activityLine app_calls", L.activityLine({ kind: "app_calls", chain: "lez", zone: "lez-0.4.1", count: 16, app: "chunktech", state: "done", at: now }, now).title, "Program batch for chunktech");
+  check("activityLine set_text", L.activityLine({ kind: "set_text", chain: "lez", name: "mycat", key: "cid", action: "register_and_set", app: "chunktech", state: "done", at: now }, now).title, "Updated mycat");
 
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
-  check("Main.qml 0.19.10 ChunkTech approval sheets, progress, and bundled tool upgrade", [
+  check("Main.qml 0.23 generic calls & set_text sheets; no ChunkTech or Vesting app code", [
+    qml.includes('sheetBody.kind === "calls"'),
+    qml.includes('sheetBody.kind === "set_text"'),
+    qml.includes('"Approve and send all"'),
+    qml.includes('"Register and update"'),
     qml.includes('sheetBody.kind === "store_file"'),
+    qml.includes('sheetBody.kind === "store_folder"'),
     qml.includes('sheetBody.kind === "point_name"'),
-    qml.includes('"Approve and store"'),
-    qml.includes('"Register and point"'),
-    qml.includes("Logic.chunkPointSteps("),
-    qml.includes("Logic.chunkProgressLine("),
-    qml.includes("Logic.chunkSheetPiecesNote("),
     qml.includes("chunkProgressTimer"),
+    qml.includes('import "vesting.mjs"'),
+    qml.includes('id: vestFlick'),
     qml.includes('readonly property string neededModule: "0.22.0"'),
     qml.includes('readonly property string appVersion: "0.22.0"'),
     !qml.includes("!value.cli && cliPath === \"\" && !toolAutoTried"),
-  ], [true, true, true, true, true, true, true, true, true, true, true]);
+  ], [true, true, true, true, false, false, false, false, false, false, true, true, true]);
 }
 
 // Names Messages v1: pure helpers + removal of chat_module from Main.qml.
@@ -3154,27 +3102,24 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   const L = await import("./qml/logic.mjs");
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   const logicSrc = readFileSync(new URL("./qml/logic.mjs", import.meta.url), "utf8");
-  const vestSrc = readFileSync(new URL("./qml/vesting.mjs", import.meta.url), "utf8");
   const metaSrc = readFileSync(new URL("./metadata.json", import.meta.url), "utf8");
   const meta = JSON.parse(metaSrc);
   const uses = (meta.uses || []).map((u) => u.intent);
   check("no package_manager, package_downloader or confirm_install in QML/JS/metadata", [
     /package_manager|package_downloader|confirm_install/.test(qml),
     /package_manager|package_downloader|confirm_install/.test(logicSrc),
-    /package_manager|package_downloader|confirm_install/.test(vestSrc),
     /package_manager|package_downloader|confirm_install/.test(metaSrc),
-  ], [false, false, false, false]);
+  ], [false, false, false]);
   check("metadata.json uses apps.install instead of basecamp.packages.confirm_install", [
     uses.includes("apps.install"),
     uses.includes("basecamp.packages.confirm_install"),
   ], [true, false]);
-  check("Main.qml installs LEZ Bridge and Vest through apps.install and drops loadInstalled/installedList", [
+  check("Main.qml installs LEZ Bridge through apps.install and drops loadInstalled/installedList", [
     qml.includes('logos.request("apps.install", { name: "lez_bridge" }'),
-    qml.includes('logos.request("apps.install", { name: "vesting_ui" }'),
     qml.includes("loadInstalled"),
     qml.includes("installedList"),
     qml.includes('enabledNow: setupBox.setup.action !== "" && setupBox.setup.state !== "busy"'),
-  ], [true, true, false, false, true]);
+  ], [true, false, false, true]);
   check("setupKind: manual and reopen are plain lines, never red problems", [
     L.setupKind("manual"),
     L.setupKind("reopen"),
@@ -3977,7 +3922,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   const L = await import("./qml/logic.mjs");
   check("NETWORK_CHOICES: LEZ 0.3 is marked retired, LEZ 0.4.1 is not", L.NETWORK_CHOICES.map((c) => !!c.retired), [false, true, false]);
   check("networkSwitchLine: to the retired one says so and what goes away; back says nothing is moved",
-    [L.networkSwitchLine("lez-0.4", "lez-0.3").startsWith("LEZ 0.3 is retired"), L.networkSwitchLine("lez-0.4", "lez-0.3").includes("Collectibles, Vesting and the bridge from Logos aren't there"),
+    [L.networkSwitchLine("lez-0.4", "lez-0.3").startsWith("LEZ 0.3 is retired"), L.networkSwitchLine("lez-0.4", "lez-0.3").includes("Collectibles and the bridge from Logos aren't there"),
      L.networkSwitchLine("lez-0.3", "lez-0.4")],
     [true, true, "Switching shows LEZ 0.4.1's wallet, names and balances instead of LEZ 0.3's. Nothing is moved or sent, and you can switch back here at any time."]);
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
@@ -4225,21 +4170,12 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
 // 0.21.16: a Send from the account an upload pays from waits for the upload's next gap, and says so.
 {
   const L = await import("./qml/logic.mjs");
-  check("jobWaitNote: the module's note while a send waits for an upload's gap", [
-    L.jobWaitNote({ state: "running", note: "Waiting for the upload to pause (up to a minute)…" }),
+  check("jobWaitNote: the module's note while a send waits for a batch's gap", [
+    L.jobWaitNote({ state: "running", note: "Waiting for the batch to pause (up to a minute)…" }),
     L.jobWaitNote({ state: "running" }),
-    L.jobWaitNote({ state: "done", note: "Waiting for the upload to pause (up to a minute)…" }),
+    L.jobWaitNote({ state: "done", note: "Waiting for the batch to pause (up to a minute)…" }),
     L.jobWaitNote(null),
-  ], ["Waiting for the upload to pause (up to a minute)…", "", "", ""]);
-  const paused = { kind: "store_file", state: "running", total: 7, sent: 7, in_block: 7, started: 1000, progress: "Paused for your Send · 7 of 7 sent · 7 in a block · 1:10 so far" };
-  check("chunkProgressLine: an upload paused for a Send says so; once resumed, the counts", [
-    L.chunkProgressLine(paused, 71000),
-    L.chunkProgressLine(Object.assign({}, paused, { progress: "7 of 7 sent · 7 in a block · 1:10 so far" }), 71000).indexOf("Paused"),
-  ], ["Paused for your Send · 7 of 7 sent · 7 in a block · 1:10 so far", -1]);
-  check("point_name lines while it commits and while it waits to reveal are the module's", [
-    L.chunkProgressLine({ kind: "point_name", state: "running", phase: "commit", name: "mycat", progress: "Step 1 of 2: Committing to mycat.lez (the wallet is free again once it lands)…" }),
-    L.chunkProgressLine({ kind: "point_name", state: "running", phase: "reveal_wait", name: "mycat", progress: "Committed to mycat.lez; registering it in about 5 minutes. You can use the wallet meanwhile." }),
-  ], ["Step 1 of 2: Committing to mycat.lez (the wallet is free again once it lands)…", "Committed to mycat.lez; registering it in about 5 minutes. You can use the wallet meanwhile."]);
+  ], ["Waiting for the batch to pause (up to a minute)…", "", "", ""]);
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   check("Main.qml shows the note on the Send's line", [
     qml.includes("Logic.jobWaitNote(value)"),

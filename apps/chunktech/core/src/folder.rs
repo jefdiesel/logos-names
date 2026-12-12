@@ -52,14 +52,14 @@ pub fn is_bidi_or_control(c: char) -> bool {
 
 /// Validates one relative path segment (filename or directory name inside `# lns-links/1`).
 pub fn is_valid_segment_name(name: &str) -> bool {
-    !name.is_empty()
-        && name != "."
-        && name != ".."
-        && name.len() <= MAX_FILENAME
-        && !name.contains('/')
-        && !name.contains('\\')
-        && !name.contains('\t')
-        && !name.chars().any(is_bidi_or_control)
+    if name.is_empty() || name.len() > MAX_FILENAME || name == "." || name == ".." {
+        return false;
+    }
+    !name.chars().any(|c| {
+        is_bidi_or_control(c)
+            || c.is_whitespace()
+            || matches!(c, '/' | '\\' | '?' | '#' | '<' | '>' | '"' | '\'')
+    })
 }
 
 pub fn is_valid_sha256(s: &str) -> bool {
