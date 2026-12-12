@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
-# End-to-end test of the Names Wallet against a real LEZ v0.4.0-rc3 sequencer in standalone
+# End-to-end test of the Names Wallet against a real LEZ v0.4.1 sequencer in standalone
 # mode, on a fresh throwaway chain. CI (.github/workflows/wallet-e2e.yml) and a local rehearsal
 # run this same script.
 #
-#   1. Registry: deploy the Names registry guest through the program loader, configure it
-#      (deposit mode), register a name publicly (commit, the 15-minute wait, reveal). A locked
+#   1. Registry: deploy lez_nft v3 and the Names registry guest through the program loader,
+#      then configure them as deploy/deploy.sh does: lez_nft first (it reserves the LNS
+#      collection for the registry), then the registry (deposit mode, bound for good to that
+#      NFT program: every top-level name gets a tied 1-of-1 NFT). Register a name publicly
+#      (commit, the 15-minute wait, reveal) and check its tied NFT is minted in the LNS
+#      collection with the deed metadata, as deploy/rehearse.sh does. A locked
 #      name (`apps`: four characters) is refused to anyone but the admin; the admin registers
 #      it and transfers it to R, the launch-day path for the locked list.
 #   2. Payments: `names pay` to the name's public account, and a plain transfer to an account;
@@ -32,10 +36,13 @@
 # fresh chain made from networks/local.json funds. Never point this at a public network.
 #
 # Inputs (environment):
-#   SEQ_BIN          sequencer_service built with `--features standalone` (LEZ v0.4.0-rc3)
+#   SEQ_BIN          sequencer_service built with `--features standalone` (LEZ v0.4.1)
 #   SEQ_CONFIG       its networks/local.json
 #   NAMES            the `names` CLI from this checkout (cargo build --release -p names_cli)
 #   NAMES_ELF        the registry guest (logos_names.bin, from cargo build -p names_methods)
+#   NFT_CLI          the `lez-nft` CLI of jefdiesel/lez-nft (lez_nft v3) at its LEZ v0.4.1 commit
+#                    (branch lez-041-netcfg; cargo build --release -p lez_nft_cli)
+#   NFT_ELF          its guest (lez_nft_guest.bin, from cargo build --release -p lez_nft_methods)
 #   WALLET_TOKENS    the prototype token CLI (cargo build --release --manifest-path wallet-tokens/Cargo.toml)
 #   TESTIMONIAL      the testimonial client (cargo build --release -p testimonial_client)
 #   TESTIMONIAL_ELF  the testimonial guest (testimonial-imageid <path> writes it)
@@ -48,15 +55,16 @@ set -euo pipefail
 # The locked-name list: the repository's copy, so no run downloads the published one.
 export NAMES_SHORTLIST="${NAMES_SHORTLIST:-$(cd "$(dirname "$0")/.." && pwd)/shortlist/shortlist.bin}"
 
-for v in SEQ_BIN SEQ_CONFIG NAMES NAMES_ELF WALLET_TOKENS TESTIMONIAL TESTIMONIAL_ELF WORK; do
+for v in SEQ_BIN SEQ_CONFIG NAMES NAMES_ELF NFT_CLI NFT_ELF WALLET_TOKENS TESTIMONIAL TESTIMONIAL_ELF WORK; do
   [ -n "${!v:-}" ] || { echo "set $v" >&2; exit 2; }
 done
-for f in "$SEQ_BIN" "$SEQ_CONFIG" "$NAMES" "$NAMES_ELF" "$WALLET_TOKENS" "$TESTIMONIAL" "$TESTIMONIAL_ELF"; do
+for f in "$SEQ_BIN" "$SEQ_CONFIG" "$NAMES" "$NAMES_ELF" "$NFT_CLI" "$NFT_ELF" "$WALLET_TOKENS" "$TESTIMONIAL" "$TESTIMONIAL_ELF"; do
   [ -f "$f" ] || { echo "no such file: $f" >&2; exit 2; }
 done
 RPC_PORT=${RPC_PORT:-3230}
 METRICS_PORT=${METRICS_PORT:-9230}
 RPC=http://127.0.0.1:$RPC_PORT
+REPO=$(cd "$(dirname "$0")/.." && pwd)
 # LEZ's published local-test key (PRIVATE_KEY_PUB_ACC_A in lez/testnet_initial_state): local chains only.
 LOCAL_TEST_KEY=$("$(git -C "$(dirname "$0")" rev-parse --show-toplevel)/tools/lez-test-key.sh" PRIVATE_KEY_PUB_ACC_A)
 SEGMENT=$((96 * 1024)) # program_loader_core::MAX_SEGMENT_DATA_LEN
@@ -110,10 +118,13 @@ export LEE_WALLET_PASSWORD=
 export LOGOS_NAMES_RPC=$RPC
 export WALLET_TOKENS_SEQUENCER=$RPC
 export TESTIMONIAL_RPC=$RPC
+export LEZ_NFT_RPC=$RPC
 MAIN=$WORK/wallet       # F (funded), B, X, the program headers and segments
 OWNER=$WORK/wallet-r    # R, who registers the name (its own wallet: it runs in parallel)
 N() { LEE_WALLET_HOME_DIR=$MAIN "$NAMES" "$@"; }
 NR() { LEE_WALLET_HOME_DIR=$OWNER "$NAMES" "$@"; }
+# lez-nft against this chain and the lez_nft deployed here (its defaults are the public testnet's).
+NFT() { LEE_WALLET_HOME_DIR=$1 "$NFT_CLI" --rpc "$RPC" --program "$NFTP" "${@:2}"; }
 
 # A new wallet, without printing a recovery phrase (these are throwaway keys anyway). The
 # config is written first: the wallet's built-in default sequencer is the public testnet.
@@ -173,21 +184,49 @@ echo "F holds $F0"
 [ "${F0:-0}" -gt 0 ] || fail "the local-test account is not funded on this chain"
 
 # ---------------------------------------------------------------- 1. registry
-say "1. deploy the Names registry"
+say "1. deploy lez_nft v3, then the Names registry (deploy/deploy.sh: deploy-nft, deploy-registry)"
+NFTP=$(deploy_program "$NFT_ELF")
+for _ in $(seq 1 30); do python3 "$REPO/deploy/lib.py" header-image "$RPC" "$NFTP" >/dev/null 2>&1 && break; sleep 5; done
+python3 "$REPO/deploy/lib.py" header-image "$RPC" "$NFTP" >/dev/null || fail "lez_nft is not deployed at $NFTP"
+echo "lez_nft $NFTP"
 REG=$(deploy_program "$NAMES_ELF")
 export LOGOS_NAMES_PROGRAM=$REG
 for _ in $(seq 1 30); do N settings >/dev/null 2>&1 && break; sleep 5; done
 echo "registry $REG"
+python3 "$REPO/deploy/lib.py" ids "$REG" "$NFTP" > "$WORK/ids.json"
+COLL=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["lns_collection_id"])' "$WORK/ids.json")
+NFT_CONFIG=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["nft_config"])' "$WORK/ids.json")
+echo "LNS collection $COLL"
 
 say "fund the registry's own account (it signs the first Configure) and R"
 transfer "$F" "$REG" 10000000
 transfer "$F" "$R" 50000000 --to-key
 [ "$(balance "$R")" = 50000000 ] || fail "R was not funded"
 
-say "configure: deposit mode, admin and treasury F, deposits 1000000 (a normal name) / 3000000 (three characters)"
-N configure --admin "$F" --treasury "$F" --mode deposit --deposits 1000000,3000000 | grep -vE '^(Stored|Transaction data)'
+say "configure lez_nft (deploy.sh configure-nft): admin F, authorise the registry, reserve its LNS collection"
+NFT "$MAIN" configure --from "Public/$F" --admin "Public/$F" --authority "$REG:$COLL" | grep -vE '^(Stored|Transaction data)' | cut -c1-200
+nft_config() {
+  python3 - "$REPO/deploy" "$RPC" "$NFT_CONFIG" "$NFTP" <<'PY' 2>/dev/null
+import sys
+sys.path.insert(0, sys.argv[1])
+import lib
+print(lib.get_actor_state(sys.argv[2], sys.argv[3], sys.argv[4]).hex())
+PY
+}
+[ -n "$(nft_config)" ] || fail "the lez_nft Config account is still empty after Configure"
+echo "lez_nft configured (Config $NFT_CONFIG)"
+
+say "configure the registry (deploy.sh configure-registry): deposit mode, admin and treasury F, deposits 1000000 (a normal name) / 3000000 (three characters), NFT program $NFTP"
+N configure --signer "$REG" --admin "$F" --treasury "$F" --mode deposit --deposits 1000000,3000000 --nft-program "$NFTP" \
+  | grep -vE '^(Stored|Transaction data)'
 N settings | tee "$WORK/settings.json"
 grep -q "$F" "$WORK/settings.json" || fail "the settings do not name F as admin"
+python3 - "$WORK/settings.json" "$NFTP" <<'PY' || fail "the registry is not bound to lez_nft $NFTP"
+import json, sys
+s = json.load(open(sys.argv[1]))
+assert s.get("nft_program") == sys.argv[2], s.get("nft_program")
+print("registry bound to lez_nft", s["nft_program"])
+PY
 
 say "register $NAME publicly to R (commit now, reveal after 15 minutes, in the background)"
 NR register "$NAME" --owner "Public/$R" --wait > "$WORK/register.log" 2>&1 &
@@ -266,6 +305,21 @@ REG_PID=
 grep -vE '^(Stored|Transaction data)' "$WORK/register.log" | cut -c1-200
 N resolve "$NAME" | tee "$WORK/resolve.json"
 NR mine
+# The tied NFT (deploy/rehearse.sh step 4): minted with the registration, in the LNS collection
+# lez_nft reserved for this registry, naming the deed image. Read from R's wallet: F's is busy
+# with the admin's registration in the background.
+python3 - "$WORK/resolve.json" "$NFTP" > "$WORK/token.txt" <<'PY' || fail "resolve shows no tied NFT in lez_nft $NFTP for $NAME"
+import json, sys
+nft = json.load(open(sys.argv[1])).get("nft") or {}
+assert nft.get("token_id"), nft
+assert nft.get("program") == sys.argv[2], nft
+print(nft["token_id"])
+PY
+TOKEN=$(cat "$WORK/token.txt")
+NFT "$OWNER" --json info --token-id "$TOKEN" > "$WORK/nft.json" 2>&1 || { cat "$WORK/nft.json"; fail "lez-nft info $TOKEN"; }
+grep -q "$COLL" "$WORK/nft.json" || { cat "$WORK/nft.json"; fail "$NAME's NFT $TOKEN is not in the LNS collection $COLL"; }
+grep -q 'lns://deed/<name>' "$WORK/nft.json" || { cat "$WORK/nft.json"; fail "$NAME's NFT $TOKEN does not name the deed image"; }
+echo "$NAME: tied NFT $TOKEN minted in the LNS collection, deed lns://deed/<name>"
 # The account the name is paid into is told apart in the account list by its npk, the key
 # the name's profile publishes: it must be the receiving account's own (`module keys`).
 RECEIVING=$(sed -nE "s/^payments to $NAME(\.lez)? will arrive privately at (Private\/[^ ]+)$/\2/p" "$WORK/register.log" | tail -1)
@@ -476,4 +530,4 @@ echo "$LOCKED: B -> R, B's account cleared"
 say "the chain is still healthy"
 rpc getLastBlockId
 echo
-say "PASS: registry, payments, tokens, testimonial, accounts and fees, a drop and a restart${LEZREG:+, apps by publisher}${STORAGE_BIN:+ and by CID}, sends back and forth, a name handed on and back, on a fresh rc3 standalone chain"
+say "PASS: registry, payments, tokens, testimonial, accounts and fees, a drop and a restart${LEZREG:+, apps by publisher}${STORAGE_BIN:+ and by CID}, sends back and forth, a name handed on and back, on a fresh v0.4.1 standalone chain"

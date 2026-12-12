@@ -89,7 +89,7 @@ newest without); the CLI uses its build version.
 node scripts/networks.mjs check
 ```
 Fails on anything out of step: profile fields, every `logos-execution-zone.git` tag in a
-Cargo.toml against the table's `build` (the wallet-e2e workflow pins its own sequencer tag), the generated
+Cargo.toml against the table's `build` (the wallet-e2e workflow pins its own sequencer tag and lez-nft commit), the generated
 `networks.json`, the module's `network.json`, the two signer bundle copies. Also run by
 `deploy/test-dry-run.sh`.
 

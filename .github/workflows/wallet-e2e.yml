@@ -2,9 +2,12 @@
 # (standalone mode) and are included in CI"). Nothing here needs a secret: the payer is LEZ's
 # own published local-test genesis account, funded by networks/local.json on a fresh chain.
 #
-# Job `chain`: builds LEZ sequencer_service --features standalone at v0.4.1 (cached), the
-# `names` CLI, the registry and testimonial guests and the prototype token CLI from this
-# commit, then runs scripts/wallet-e2e.sh: deploy + configure the registry, register a name
+# Job `chain`: builds LEZ sequencer_service --features standalone at v0.4.1 (cached), lez_nft v3
+# (its `lez-nft` CLI and guest, at the jefdiesel/lez-nft commit the official v0.4.1 testnet
+# deploy used; cached), the `names` CLI, the registry and testimonial guests and the prototype
+# token CLI from this commit, then runs scripts/wallet-e2e.sh: deploy lez_nft and the registry,
+# configure lez_nft (it reserves the LNS collection for the registry) and then the registry
+# (bound to that NFT program, as deploy/deploy.sh does), register a name
 # (commit, the program's 15-minute wait, reveal), `names pay` and a transfer with balances
 # checked, `names token` create/mint/send/list and a refused overspend, and a testimonial
 # posted and listed. Private (proven) flows are left out: each takes minutes of proving.
@@ -23,6 +26,9 @@ on:
 env:
   LEZ_TAG: v0.4.1
   LEZ_COMMIT: "34782113"  # quoted: a hex commit can read as a number in YAML (1806e873 did)
+  # jefdiesel/lez-nft branch lez-041-netcfg: lez_nft v3 built for LEZ v0.4.1, the commit the
+  # official testnet deploy pinned (deploy/expected-image-ids.txt, deploy/RUNBOOK.md).
+  LEZ_NFT_COMMIT: "425e68a2fbb04d4200b61d3290bdce54e8703e75"
   CARGO_TERM_COLOR: never
 
 jobs:
@@ -70,9 +76,43 @@ jobs:
           path: ~/lez-seq
           key: lez-seq-standalone-${{ env.LEZ_COMMIT }}
 
+      # lez_nft v3: every top-level name has a tied 1-of-1 NFT there, and the registry's first
+      # Configure binds the NFT program for good, so the e2e deploys it next to the registry.
+      - name: Restore lez_nft v3 (per lez-nft commit)
+        id: nftcache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/lez-nft-bin
+          key: lez-nft-${{ env.LEZ_NFT_COMMIT }}-risc0-3.1.0
+      - name: Build lez_nft v3 (the lez-nft CLI and guest)
+        if: steps.nftcache.outputs.cache-hit != 'true'
+        run: |
+          src="$RUNNER_TEMP/lez-nft"
+          git init --quiet "$src"
+          git -C "$src" fetch --quiet --depth 1 https://github.com/jefdiesel/lez-nft.git "$LEZ_NFT_COMMIT"
+          git -C "$src" checkout --quiet FETCH_HEAD
+          test "$(git -C "$src" rev-parse HEAD)" = "$LEZ_NFT_COMMIT"
+          (cd "$src" && cargo build --release -p lez_nft_cli -p lez_nft_methods)
+          elf=$(find "$src/target/riscv-guest" -path '*lez_nft_methods*' -name lez_nft_guest.bin | head -1)
+          test -n "$elf"
+          mkdir -p ~/lez-nft-bin
+          cp "$src/target/release/lez-nft" "$elf" ~/lez-nft-bin/
+          ls -l ~/lez-nft-bin
+          rm -rf "$src"
+          df -h / | tail -1
+      - name: Save lez_nft v3
+        if: steps.nftcache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/lez-nft-bin
+          key: lez-nft-${{ env.LEZ_NFT_COMMIT }}-risc0-3.1.0
+
       # wallet-tokens/ is its own workspace (same toolchain, same LEZ pin): it builds into the
-      # same target directory, so the LEZ crates are compiled and cached once.
+      # same target directory, so the LEZ crates are compiled and cached once. Saved when a
+      # later step fails too: a failing e2e must not throw away a 20-minute build.
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - name: Build names, the registry and testimonial guests, the testimonial client
         run: |
           cargo build --release -p names_cli -p names_methods -p testimonial_client -p testimonial_engine_test
@@ -93,6 +133,8 @@ jobs:
           export SEQ_CONFIG="$HOME/lez-seq/local.json"
           export NAMES="$PWD/target/release/names"
           export NAMES_ELF="$RUNNER_TEMP/logos_names.bin"
+          export NFT_CLI="$HOME/lez-nft-bin/lez-nft"
+          export NFT_ELF="$HOME/lez-nft-bin/lez_nft_guest.bin"
           export WALLET_TOKENS="$PWD/target/release/wallet-tokens"
           export TESTIMONIAL="$PWD/target/release/testimonial"
           export TESTIMONIAL_ELF="$RUNNER_TEMP/testimonial.bin"
