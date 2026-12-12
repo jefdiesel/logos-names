@@ -194,7 +194,7 @@ Item {
     // at install, but an older module can still be the one Basecamp loaded).
     readonly property string neededModule: "0.23.7"
     // This app's own version, as in basecamp/metadata.json (a module test keeps them equal).
-    readonly property string appVersion: "0.23.7"
+    readonly property string appVersion: "0.23.8"
     property string buildCommit: ""   // the module's build commit (get_config build_commit), "" for a dev build
     property var moduleFeatures: []    // get_config features: what this build of the names module can do
     property real machineMemory: 0     // get_config memory_bytes: this computer's memory (0: unknown)
@@ -1133,7 +1133,9 @@ Item {
         if (!r.canonical || r.older || (r.ata && String(r.account).replace(/^Public\//, "") !== String(myPublic).replace(/^Public\//, "")))
             return null
         var all = walletGroups.reduce(function(rows, g) { return rows.concat(g.rows) }, [])
-        return all.filter(function(x) { return x.kind === "token" && x.definition === r.definition && x.fromPrivate === r.priv })[0] || null
+        var found = all.filter(function(x) { return x.kind === "token" && x.definition === r.definition && x.fromPrivate === r.priv })[0] || null
+        // 0.23.8: what waits at the receive address counts too (the names tool moves it in first).
+        return r.priv ? found : Logic.tokenSendRow(found, assetRowsNow, r.definition, myPublic, r.symbol)
     }
     /// Whether Receive shows this row's own account: the main public account's LEZ, or a token
     /// added with "Add a token" to this account.
@@ -5205,6 +5207,22 @@ Item {
 
     /// Every address that can send, for Send's From choices.
     readonly property var walletRows: walletGroups.reduce(function(rows, group) { return rows.concat(group.rows.filter(function(row) { return row.canSend })) }, [])
+    // Send's "from" list (0.23.8): public tokens count what waits at the main account's receive
+    // address too, and a token held only there is listed.
+    readonly property var sendFromRows: {
+        var base = walletRows.map(function(row) {
+            return row.kind === "token" && !row.fromPrivate ? Logic.tokenSendRow(row, assetRowsNow, row.definition, myPublic, row.title) : row
+        })
+        var seen = {}
+        base.forEach(function(row) { if (row.kind === "token" && !row.fromPrivate) seen[row.definition] = true })
+        assetRowsNow.forEach(function(r) {
+            if (!r || !r.ata || r.priv || r.older || seen[r.definition] || String(r.account).replace(/^Public\//, "") !== String(myPublic).replace(/^Public\//, ""))
+                return
+            var extra = Logic.tokenSendRow(null, assetRowsNow, r.definition, myPublic, r.symbol)
+            if (extra !== null) { seen[r.definition] = true; base.push(extra) }
+        })
+        return base.filter(function(row) { return row.balance !== null && row.balance !== "0" && !(namesNet === "0.4" && row.fromPrivate) })
+    }
 
     /// Opens the Wallet at `view` (home by default) and reads every balance.
     function openWallet(view) {
@@ -16820,7 +16838,7 @@ Item {
                         Layout.leftMargin: root.px(14)
                         spacing: 4
                         Repeater {
-                            model: root.walletRows.filter(function(row) { return row.balance !== null && row.balance !== "0" && !(root.namesNet === "0.4" && row.fromPrivate) })
+                            model: root.sendFromRows
                             PickRow {
                                 required property var modelData
                                 compact: true

@@ -7738,3 +7738,39 @@ export function balanceShowsFunds(value) {
 /// the module answers with what it last read and reads at most one public account per ask when
 /// one is due on its spaced plan, never every account together.
 export const BALANCE_TICK_MS = 10000
+
+/// What a public token Send can spend (0.23.8, Jef: "fix the wallet so it sends"): the token
+/// account's balance plus what waits at the main account's receive address for the same token
+/// (the names tool moves that in first). Base-unit digits, "0" when nothing.
+export function tokenSendable(held, rows, definition, main) {
+    var bare = function(a) { return String(a || "").replace(/^(Public|Private)\//, "") }
+    var sum = /^\d+$/.test(String(held === null || held === undefined ? "" : held)) ? String(held) : "0"
+    ;(Array.isArray(rows) ? rows : []).forEach(function(r) {
+        if (!r || !r.canonical || r.older || r.priv || !r.ata || String(r.definition) !== String(definition) || bare(r.account) !== bare(main))
+            return
+        var c = r.asset || {}
+        var base = c.base !== undefined && c.base !== null ? String(c.base) : String(c.amount || "").replace(/,/g, "")
+        if (/^\d+$/.test(base))
+            sum = addDigits(sum, base)
+    })
+    return sum.replace(/^0+(?=\d)/, "")
+}
+
+/// The Send row for a public token on Assets (0.23.8): the wallet's token row with what the main
+/// account's receive address holds added in, or a new one when only the receive address holds it.
+/// null when nothing can be sent.
+export function tokenSendRow(found, rows, definition, main, symbol) {
+    var sendable = tokenSendable(found ? found.balance : "0", rows, definition, main)
+    if (/^0*$/.test(sendable))
+        return found
+    var out = {}
+    if (found) {
+        for (var k in found) out[k] = found[k]
+    } else {
+        out = { id: "token-received-" + definition, kind: "token", title: String(symbol || ("token " + idShort(String(definition)))), sub: "Public · token on LEZ",
+                address: String(definition), fromPrivate: false, definition: String(definition), key: "", account: "" }
+    }
+    out.balance = sendable
+    out.canSend = true
+    return out
+}

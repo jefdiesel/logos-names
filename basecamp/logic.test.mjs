@@ -2633,7 +2633,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   // Version 0.21.2 in Main.qml and metadata.json.
   check("Main.qml version: app 0.21.7, module 0.21.7", [
     qml.includes('readonly property string neededModule: "0.23.7"'),
-    qml.includes('readonly property string appVersion: "0.23.7"'),
+    qml.includes('readonly property string appVersion: "0.23.8"'),
   ], [true, true]);
 }
 
@@ -2675,7 +2675,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   const logicSrc = readFileSync(new URL("./qml/logic.mjs", import.meta.url), "utf8");
   const meta = JSON.parse(readFileSync(new URL("./metadata.json", import.meta.url), "utf8"));
-  check("metadata.json version 0.23.7 (module 0.23.7)", [meta.version, meta.dependencies[0].version], ["0.23.7", ">=0.23.7"]);
+  check("metadata.json version 0.23.8 (module 0.23.7)", [meta.version, meta.dependencies[0].version], ["0.23.8", ">=0.23.7"]);
   check("Main.qml stops calling it payment address (lezpay:...)", [
     qml.includes("payment address (lezpay:"),
     qml.includes("Your payment address"),
@@ -2740,7 +2740,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes('import "vesting.mjs"'),
     qml.includes('id: vestFlick'),
     qml.includes('readonly property string neededModule: "0.23.7"'),
-    qml.includes('readonly property string appVersion: "0.23.7"'),
+    qml.includes('readonly property string appVersion: "0.23.8"'),
     !qml.includes("!value.cli && cliPath === \"\" && !toolAutoTried"),
   ], [true, true, true, true, false, false, false, false, false, false, true, true, true]);
 }
@@ -3572,12 +3572,12 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   // 0.22.0: Logos's token program (FWX7CE) with DtFUN7 legacy, swap and faucet; module and app both change.
   // 0.23.6: 0.23.5 with 0.21.18-0.21.21 merged in.
   // 0.23.7: pool shares out of the token list, "Your pools" and a page for each.
-  check("0.23.7: app, module and Rust lib 0.23.7", [
+  check("0.23.8: app 0.23.8 on module and Rust lib 0.23.7 (an app-only fix)", [
     appMeta.version,
     appMeta.dependencies[0].version,
     modMeta.version,
     libRs.includes('const MODULE_VERSION: &str = "0.23.7";'),
-  ], ["0.23.7", ">=0.23.7", "0.23.7", true]);
+  ], ["0.23.8", ">=0.23.7", "0.23.7", true]);
 }
 
 // Names 0.21 (call_reaches_tokens): a public call that reaches token accounts shows what its trial
@@ -4910,6 +4910,38 @@ check("poolAgreedText: add and remove carry the plan; bad or missing values ask 
   const known = [{ symbol: "TKNA", definition: "DA", decimals: 18 }, { symbol: "TKNB", definition: "DB", decimals: 18 }];
   check("poolRowText: at most 4 decimals", [L.poolRowText({ a: "DA", b: "DB", reserve_a: "503497600000000000000", reserve_b: "496537382485198630026" }, known)],
     ["TKNA / TKNB · 503.4976 TKNA and 496.5373 TKNB"]); }
+
+// 0.23.8 (Jef 2026-12-12, "theres no buttins for send in the tokens", "fix the wallet so it sends"):
+// a public token's Send counts what waits at the main account's receive address.
+{
+  const L = await import("./qml/logic.mjs");
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  const MAIN = "27KREuzK1cUiEhKH1Y4sH9295dBRJJ3jE8UrcxJ6dE7F", D = "F21hegrubm5UKSFQ8MienJXEqMrHL4J46GZUy9MBXEnk";
+  const ata = { account: "Public/" + MAIN, priv: false, canonical: true, older: false, ata: "9rkoj4EshYV5d5nkXoF5mkyCPBudCxvjhsU7gxyhLrUe", definition: D, symbol: "NAMES", asset: { base: "69410000000" } };
+  const other = Object.assign({}, ata, { account: "Public/HeQzqXzpAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAARrQ7" });
+  const found = { id: "t", kind: "token", title: "NAMES", definition: D, fromPrivate: false, balance: "0", canSend: false };
+  check("0.23.8: tokenSendable adds the main receive address", [
+    L.tokenSendable("0", [ata], D, MAIN),
+    L.tokenSendable("5", [ata], D, "Public/" + MAIN),
+    L.tokenSendable("5", [other], D, MAIN),
+    L.tokenSendable(null, [], D, MAIN),
+    L.tokenSendable("7", [Object.assign({}, ata, { priv: true })], D, MAIN),
+    L.tokenSendable("0", [Object.assign({}, ata, { asset: { amount: "1,000" } })], D, MAIN),
+  ], ["69410000000", "69410000005", "5", "0", "7", "1000"]);
+  const r1 = L.tokenSendRow(found, [ata], D, MAIN, "NAMES");
+  const r2 = L.tokenSendRow(null, [ata], D, MAIN, "NAMES");
+  check("0.23.8: tokenSendRow: Send shows for tokens at the receive address", [
+    r1.balance, r1.canSend, r1.id, found.balance,
+    r2.kind, r2.definition, r2.balance, r2.fromPrivate, r2.title,
+    L.tokenSendRow(null, [], D, MAIN, "NAMES"),
+    L.tokenSendRow(found, [], D, MAIN, "NAMES") === found,
+  ], ["69410000000", true, "t", "0", "token", D, "69410000000", false, "NAMES", null, true]);
+  check("0.23.8: Main.qml wires it (row Send + Send's from list)", [
+    qml.includes("return r.priv ? found : Logic.tokenSendRow(found, assetRowsNow, r.definition, myPublic, r.symbol)"),
+    qml.includes("readonly property var sendFromRows: {"),
+    qml.includes("model: root.sendFromRows"),
+  ], [true, true, true]);
+}
 
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
 // 0.21.20 (deal-room spike S6): a Send that was sent and not seen in a block yet is a wait, never
