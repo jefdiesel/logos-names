@@ -2920,6 +2920,8 @@ mod tests {
             "{:?}",
             real_req["warnings"]
         );
+    }
+
     /// Step 10: verified `lns:<name>` label appears in `token_trial_with_lns` only on the matching
     /// definition of the current token program, never on an unverified token or an older program.
     #[test]
