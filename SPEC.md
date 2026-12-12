@@ -485,6 +485,7 @@ application-defined and should be namespaced, for example `myapp.setting`.
 | `blockchain` | The holder's Logos Blockchain public key, 64 lowercase hex characters, where `names chain send <amount> <name>` sends. It is followed through a `forward` like any payment. |
 | `pay` | The holder's LEZ v0.4.1 payment address (`lezpay:<base58-account-id>+<66-lowercase-hex-initial-key>`). Allows paying the name's public account even before that account has appeared on chain; clients accept it only when the embedded key hashes to `profile.account`. Written automatically when a wallet sets its main name. |
 | `forward` | Another name this one points to, written bare (`names`). See [Forwarding](#forwarding). |
+| `token` | A token definition address (base58 account ID) on the network's token program, or `<definition>@<token program>` when the token lives on another program. One entry per name; the holder vouches for that token, like `forward` vouches for a name. See [Naming a token](#naming-a-token). |
 | `app.<module>` | An app this name publishes: JSON with the package's root hash, as the LEZ Program Registry defines it ([APPS.md](https://github.com/jefdiesel/lez-program-registry/blob/main/docs/APPS.md)). |
 | `discover` | Site directory opt-out flag (`discover=off`, trimmed and case-insensitive, mirroring `gateway=off`). Publishing a top-level website lists it in `SiteBucket` by default unless `discover=off` is set (section 8.10). |
 
@@ -492,8 +493,8 @@ application-defined and should be namespaced, for example `myapp.setting`.
 
 A name can point to another name with the `forward` entry, so a brand name or an
 old name leads to the one in use: `nameswallet` forwards to `names`. A client
-that **uses** a name follows it: to pay it, message it, show its profile, or check
-an app it publishes. With `A` the name asked for:
+that **uses** a name follows it: to pay it, message it, show its profile, check
+an app it publishes, or resolve a token it names. With `A` the name asked for:
 
 1. Resolve `A`. If its profile has no `forward`, use `A`.
 2. Otherwise the value, normalised, is `B`. If `B` is not a valid name, or is `A`
@@ -508,6 +509,29 @@ Changing a name (its profile, page, holder, release) never follows a forward: it
 changes `A`. Only `A`'s holder can set or remove its `forward`, so a forward says
 as much as a payment address in the same profile: whoever holds `A` vouches for
 `B`.
+
+### Naming a token
+
+Logos's token program checks only that a token's name is 1 to 64 bytes, so anyone
+can create another token with the same on-chain name; a token's real identity is
+its definition address. An LNS name fixes that because only its holder can set or
+change its entries: setting `token` vouches for that token definition, just as
+`forward` vouches for another name.
+
+- **Value:** a bare 32-byte base58 account ID (`<definition>`) for a token on the
+  network's token program, or `<definition>@<token program>` (two bare 32-byte
+  base58 account IDs, with no whitespace or prefix) when the token lives on
+  another token program. Surrounding whitespace is trimmed; the all-zero account
+  ID (`1111…`) is invalid.
+- **Validation:** a value that does not parse as above is ignored (the name
+  resolves with no `token`).
+- **One entry per name:** a profile with more than one `token` text entry is
+  ambiguous and MUST be refused, as duplicate `app.<module>` entries are.
+- **Forwarding:** resolving a name to find its token follows `forward` one hop
+  under the same rules as payments, and shows that it did (`alias → target`).
+- **Verified label:** a wallet may show `lns:<name>` next to a token's symbol
+  only when the token's definition (and token program, when named) matches the
+  `token` entry of the name it was added by.
 
 ### Linking a name to a Logos account
 

@@ -1182,6 +1182,44 @@ pub const TOKEN_TRIAL_NEEDS_PROVER: &str = "Names needs its updated proving tool
 /// and `limits` the most each signing account's holding may lose when it is sent (what the trial
 /// showed: the send is refused if it would take more).
 pub fn token_trial(request: &Value, signer: &str, trial: Option<&Value>, error: Option<&str>) -> Value {
+    token_trial_labeled(request, signer, trial, error, &std::collections::HashMap::new())
+}
+
+/// Like [`token_trial`], attaching verified LNS labels (`definition -> "lns:<name>"`) next to
+/// matching token names on the network's current token program.
+pub fn token_trial_with_lns(
+    request: &Value,
+    signer: &str,
+    trial: Option<&Value>,
+    error: Option<&str>,
+    lns_labels: &std::collections::HashMap<String, String>,
+) -> Value {
+    token_trial_labeled(request, signer, trial, error, lns_labels)
+}
+
+fn token_label_with_lns(
+    name: Option<&str>,
+    definition: &str,
+    older: bool,
+    lns_labels: &std::collections::HashMap<String, String>,
+) -> String {
+    let base = token_label(name, definition);
+    if older {
+        return base;
+    }
+    match lns_labels.get(definition).map(String::as_str).filter(|s| !s.is_empty()) {
+        Some(lns) => format!("{base} ({lns})"),
+        None => base,
+    }
+}
+
+fn token_trial_labeled(
+    request: &Value,
+    signer: &str,
+    trial: Option<&Value>,
+    error: Option<&str>,
+    lns_labels: &std::collections::HashMap<String, String>,
+) -> Value {
     let not_ok = |state: &str, why: String| json!({ "state": state, "ok": false, "signer": signer, "lines": [], "why": why, "limits": [] });
     let Some(trial) = trial.filter(|trial| trial["estimating"] != true) else {
         return match error {
@@ -1260,7 +1298,7 @@ pub fn token_trial(request: &Value, signer: &str, trial: Option<&Value>, error: 
     for row in tokens["changes"].as_array().map(Vec::as_slice).unwrap_or_default() {
         let account = row["account"].as_str().unwrap_or_default();
         let definition = row["definition"].as_str().unwrap_or_default();
-        let raw = token_label(row["name"].as_str(), definition);
+        let raw = token_label_with_lns(row["name"].as_str(), definition, older, lns_labels);
         let label = format!("{raw}{older_tag}");
         let (Some(before), Some(after)) = (number(&row["before"]), number(&row["after"])) else {
             return unreadable();
@@ -1301,7 +1339,7 @@ pub fn token_trial(request: &Value, signer: &str, trial: Option<&Value>, error: 
     for row in tokens["later"].as_array().map(Vec::as_slice).unwrap_or_default() {
         let account = row["account"].as_str().unwrap_or_default();
         let definition = row["definition"].as_str().unwrap_or_default();
-        let raw = token_label(row["name"].as_str(), definition);
+        let raw = token_label_with_lns(row["name"].as_str(), definition, older, lns_labels);
         let label = format!("{raw}{older_tag}");
         let Some(amount) = number(&row["amount"]) else {
             return unreadable();
@@ -2603,5 +2641,47 @@ mod tests {
         );
         assert_eq!(parse_reveal_ready_at("committed\nreveal-ready-at 1792000123456\ndone\n"), Some(1792000123456));
         assert_eq!(parse_reveal_ready_at("no timestamp here"), None);
+    }
+
+    /// Step 10: verified `lns:<name>` label appears in `token_trial_with_lns` only on the matching
+    /// definition of the current token program, never on an unverified token or an older program.
+    #[test]
+    fn token_trial_with_lns_shows_label_only_on_matching_definition() {
+        let token = registry::parse_account("FWX7CEBW3fkYDYgrJUVvuhDgEP1XEk7QmnVkAjAbaK2Y").unwrap();
+        let legacy = registry::parse_account("DtFUN7joKQBivAnKkRhDzrsr54UggtV9bDyhngCS8BzD").unwrap();
+        let def = registry::account_text(&[21u8; 32]);
+        let other = registry::account_text(&[22u8; 32]);
+        let signer_id = registry::account_text(&[23u8; 32]);
+        let signer = format!("Public/{signer_id}");
+        let req = own_token_setup_request("names_ui", &token, &[21u8; 32], "Mint", &signer, 10).unwrap();
+        let trial = json!({
+            "about": "5",
+            "at_most": "9",
+            "simulated": true,
+            "tokens": {
+                "token_program": registry::account_text(&token),
+                "changes": [
+                    { "account": signer_id, "definition": def, "name": "Mint", "before": "0", "after": "100", "new": true },
+                    { "account": signer_id, "definition": other, "name": "Mint", "before": "0", "after": "50", "new": false }
+                ],
+                "later": [],
+                "unreadable": []
+            }
+        });
+        let mut lns = std::collections::HashMap::new();
+        lns.insert(def.clone(), "lns:mint".to_owned());
+        let shown = token_trial_with_lns(&req, &signer, Some(&trial), None, &lns);
+        assert_eq!(shown["ok"], true, "{shown}");
+        let lines = shown["lines"].as_array().unwrap();
+        assert!(lines[0].as_str().unwrap().contains("Mint (lns:mint)"), "{shown}");
+        assert!(!lines[1].as_str().unwrap().contains("lns:mint"), "unmatched definition must not get label: {shown}");
+
+        // Older token program never shows a current-program verified LNS label.
+        let mut old_req = req.clone();
+        old_req["token_program"] = json!(registry::account_text(&legacy));
+        let mut old_trial = trial.clone();
+        old_trial["tokens"]["token_program"] = json!(registry::account_text(&legacy));
+        let shown_old = token_trial_with_lns(&old_req, &signer, Some(&old_trial), None, &lns);
+        assert!(!shown_old["lines"][0].as_str().unwrap().contains("lns:mint"), "{shown_old}");
     }
 }

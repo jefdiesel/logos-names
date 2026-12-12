@@ -6951,3 +6951,130 @@ export function swapQuoteLines(quote) {
         { label: "Price impact", value: String(quote.impact_shown) }
     ]
 }
+
+// ── LNS-named tokens (SPEC.md §7 `token` text entry) ──
+
+function validLnsLabel(label) {
+    return /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/.test(label) && label.indexOf("--") < 0
+}
+
+/// Normalises an LNS name (SPEC.md §2) for verified token labels; returns "" if invalid.
+export function lnsTokenNameValid(raw) {
+    if (typeof raw !== "string")
+        return ""
+    var t = clean(raw).trim().replace(/[A-Z]/g, function(ch) { return ch.toLowerCase() })
+    if (t.indexOf("lns://") === 0)
+        t = t.slice(6)
+    else if (t.indexOf("lns:") === 0)
+        t = t.slice(4)
+    if (t.indexOf("@") === 0)
+        t = t.slice(1)
+    if (t.length > 4 && t.slice(-4) === ".lez")
+        t = t.slice(0, -4)
+    if (t === "")
+        return ""
+    var dot = t.indexOf(".")
+    if (dot < 0)
+        return validLnsLabel(t) ? t : ""
+    if (t.length > 62 || t.indexOf(".", dot + 1) >= 0)
+        return ""
+    var left = t.slice(0, dot)
+    var right = t.slice(dot + 1)
+    return validLnsLabel(left) && validLnsLabel(right) ? t : ""
+}
+
+/// Verified LNS label ("lns:<name>") for an added-token entry: shown ONLY when the entry is on
+/// the current token program, `lns_verified === true`, `lns_name` is a valid LNS name, and the
+/// token's definition matches (including `lns_definition` if supplied).
+export function tokenLnsLabel(entry, definition) {
+    if (!entry || typeof entry !== "object" || entry.older === true || entry.lns_verified !== true)
+        return ""
+    var name = lnsTokenNameValid(entry.lns_name)
+    if (name === "")
+        return ""
+    var def = definition !== undefined && definition !== null && String(definition).trim() !== ""
+        ? String(definition).trim()
+        : (entry.definition ? String(entry.definition).trim() : "")
+    if (def !== "" && entry.definition && String(entry.definition).trim() !== def)
+        return ""
+    if (entry.lns_definition !== undefined && entry.lns_definition !== null && String(entry.lns_definition).trim() !== def)
+        return ""
+    return "lns:" + name
+}
+
+/// Map of `definition -> "lns:<name>"` for verified LNS-named tokens in `added` (`tokens_added`).
+export function tokenLnsLabels(added) {
+    var map = {}
+    ;(Array.isArray(added) ? added : []).forEach(function(t) {
+        if (!t || !t.definition)
+            return
+        var def = String(t.definition).trim()
+        if (def === "" || map[def])
+            return
+        var label = tokenLnsLabel(t, def)
+        if (label !== "")
+            map[def] = label
+    })
+    return map
+}
+
+/// What "Add a token" shows when the pasted input was an LNS name:
+/// `"<name> → <short address>"`, or `"<from> → <name> → <short address> (forwarded from <from>)"`
+/// when a `forward` entry was followed one hop. Empty when checked by raw address.
+export function addTokenResolvedLine(info) {
+    if (!info || !info.definition || !info.lns_name || info.lns_verified === false)
+        return ""
+    var name = lnsTokenNameValid(info.lns_name)
+    if (name === "")
+        return ""
+    var short = idShort(String(info.definition))
+    var from = info.forwarded_from ? lnsTokenNameValid(info.forwarded_from) : ""
+    if (from !== "" && from !== name)
+        return from + " → " + name + " → " + short + " (forwarded from " + from + ")"
+    return name + " → " + short
+}
+
+/// How a Swap "Pay with" row reads when the token has a verified `lns:<name>` label: delegates
+/// to `swapFromLabel` with ` (<lns>)` next to the symbol.
+export function swapFromLabelWithLns(row, lnsMap) {
+    if (!row)
+        return ""
+    var lns = row.definition && lnsMap && lnsMap[String(row.definition)] ? String(lnsMap[String(row.definition)]) : ""
+    if (lns === "")
+        return swapFromLabel(row)
+    var copy = {}
+    for (var k in row)
+        copy[k] = row[k]
+    copy.symbol = String(row.symbol || "") + " (" + lns + ")"
+    return swapFromLabel(copy)
+}
+
+/// Verified `lns:<name>` label for a token transfer approval request, from the module's
+/// `request.token_lns` or `lnsMap[request.asset]`.
+export function tokenLnsForRequest(request, lnsMap) {
+    if (!request)
+        return ""
+    if (typeof request.token_lns === "string" && request.token_lns.indexOf("lns:") === 0) {
+        var name = lnsTokenNameValid(request.token_lns)
+        if (name !== "")
+            return "lns:" + name
+    }
+    if (request.asset && lnsMap && lnsMap[String(request.asset)])
+        return String(lnsMap[String(request.asset)])
+    return ""
+}
+
+/// The "Token" fact on a token transfer approval sheet: shows the verified `lns:<name>` label
+/// next to the token name when matched, otherwise keeps "(named by its maker; not LEZ)".
+export function tokenTransferFact(request, lnsMap) {
+    var shown = tokenShown(request ? request.token_name : null)
+    var lns = tokenLnsForRequest(request, lnsMap)
+    return lns !== "" ? shown + " · " + lns + " (not LEZ)" : shown + " (named by its maker; not LEZ)"
+}
+
+/// Formats a token transfer amount with an optional verified `lns:<name>` label next to its symbol.
+export function tokenAmountShownWithLns(known, definition, base, name, lns) {
+    var shown = tokenAmountShown(known, definition, base, name)
+    var tag = typeof lns === "string" ? clean(lns).trim() : ""
+    return tag !== "" ? shown + " (" + tag + ")" : shown
+}

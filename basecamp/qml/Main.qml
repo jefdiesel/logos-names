@@ -1309,7 +1309,9 @@ Item {
     // new account is made, funded from an account they pick, then set up. Module: token_info,
     // token_slots, add_token, token_new_account, tokens_added, forget_token.
     readonly property bool tokAddHere: moduleFeatures.indexOf("add_token") >= 0 && walletNet === "0.4" && !ethBridgeHere
-    property var addedTokens: []           // tokens_added: [{definition, name, account, state, request}]
+    property var addedTokens: []           // tokens_added: [{definition, name, account, state, request, lns_name?, lns_verified?}]
+    readonly property var tokenLnsMap: Logic.tokenLnsLabels(addedTokens)
+    function tokenLnsFor(def) { return def && tokenLnsMap[String(def)] ? String(tokenLnsMap[String(def)]) : "" }
     property double addedTokensAt: 0
     // Added tokens not yet held (set up, or still 0): those held are rows of the Assets list (0.22).
     readonly property var addedTokenView: Logic.addedTokenRows(addedTokens, bridgeNetBlocks).filter(function(t) { return t.state === "setting_up" || !Logic.amountHolds(t.amount) })
@@ -1478,7 +1480,7 @@ Item {
         var address = String(text || "").trim()
         tokAddReset()
         if (address === "") {
-            tokAddProblem = "Paste the token's address first."
+            tokAddProblem = "Paste the token's address or LNS name first."
             return
         }
         tokAddText = address
@@ -10184,7 +10186,7 @@ Item {
 
     /// What a transfer request sends, in words: "1,000 LEZ" or "1,000 Demo".
     function appSends(request) {
-        return appIsToken(request) ? Logic.tokenAmountShown(knownTokens, request.asset, request.amount, Logic.tokenShown(request.token_name)) : grouped(request.amount) + " " + request.asset
+        return appIsToken(request) ? Logic.tokenAmountShownWithLns(knownTokens, request.asset, request.amount, Logic.tokenShown(request.token_name), Logic.tokenLnsForRequest(request, tokenLnsMap)) : grouped(request.amount) + " " + request.asset
     }
 
     /// The token sheet's summary: "Send 1,000 Demo from Private/… to ada".
@@ -11496,7 +11498,7 @@ Item {
             visible: root.appIsToken(sheetBody.request)
             Layout.fillWidth: true
             spacing: 6
-            Fact { label: "Token"; value: root.appIsToken(sheetBody.request) ? Logic.tokenShown(sheetBody.request.token_name) + " (named by its maker; not LEZ)" : "" }
+            Fact { label: "Token"; value: root.appIsToken(sheetBody.request) ? Logic.tokenTransferFact(sheetBody.request, root.tokenLnsMap) : "" }
             Fact { label: "Token ID"; code: true; value: root.appIsToken(sheetBody.request) ? root.shorten(sheetBody.request.asset) : ""; full: root.appIsToken(sheetBody.request) ? sheetBody.request.asset : "" }
             Fact {
                 label: "Program"
@@ -11536,7 +11538,7 @@ Item {
             Fact {
                 label: "To"
                 code: sheetBody.kind === "transfer" && sheetBody.request.destination_kind === "account"
-                value: sheetBody.kind !== "transfer" ? "" : root.appIsOwn(sheetBody.request) && sheetBody.request.for_account ? "Your new account " + root.accountShort(String(sheetBody.request.for_account)) + " (for " + Logic.clean(String(sheetBody.request.for_token_name || "the token")) + ")"
+                value: sheetBody.kind !== "transfer" ? "" : root.appIsOwn(sheetBody.request) && sheetBody.request.for_account ? "Your new account " + root.accountShort(String(sheetBody.request.for_account)) + " (for " + Logic.clean(String(sheetBody.request.for_token_name || "the token")) + (sheetBody.request.for_token_lns ? " · " + Logic.clean(String(sheetBody.request.for_token_lns)) : (root.tokenLnsFor(sheetBody.request.for_token) !== "" ? " · " + root.tokenLnsFor(sheetBody.request.for_token) : "")) + ")"
                     : sheetBody.request.destination_kind === "name" ? sheetBody.request.destination + " (a name)" : (Logic.namedAccount(sheetBody.request.destination, root.shownAccountNames) || sheetBody.request.destination)
                 full: sheetBody.kind !== "transfer" ? "" : root.appIsOwn(sheetBody.request) && sheetBody.request.for_account ? String(sheetBody.request.for_account) : sheetBody.request.destination
             }
@@ -15303,6 +15305,7 @@ Item {
                                                 Layout.fillWidth: true
                                                 spacing: 6
                                                 Text { Layout.maximumWidth: tokLine.width * 0.4; text: tokRow.modelData.symbol; textFormat: Text.PlainText; color: root.ink; font.family: root.sans; font.pixelSize: root.px(17); font.weight: Font.DemiBold; elide: Text.ElideRight }
+                                                Text { visible: tokRow.modelData.canonical && !tokRow.modelData.older && root.tokenLnsFor(tokRow.modelData.definition) !== ""; text: root.tokenLnsFor(tokRow.modelData.definition); textFormat: Text.PlainText; color: root.brass; font.family: root.sans; font.pixelSize: root.px(13); font.weight: Font.DemiBold }
                                                 LockMark { visible: tokRow.modelData.priv }
                                                 Item { Layout.fillWidth: true }
                                             }
@@ -15461,7 +15464,7 @@ Item {
                                             anchors.rightMargin: 12
                                             spacing: 10
                                             Rectangle { Layout.preferredWidth: 16; Layout.preferredHeight: 16; radius: 8; color: swapFromRow.picked ? root.brass : "transparent"; border.width: 2; border.color: swapFromRow.picked ? root.brass : root.dim }
-                                            Text { id: swapFromText; Layout.fillWidth: true; text: Logic.swapFromLabel(swapFromRow.modelData); textFormat: Text.PlainText; wrapMode: Text.Wrap; color: root.ink; font.family: root.sans; font.pixelSize: root.px(15) }
+                                            Text { id: swapFromText; Layout.fillWidth: true; text: Logic.swapFromLabelWithLns(swapFromRow.modelData, root.tokenLnsMap); textFormat: Text.PlainText; wrapMode: Text.Wrap; color: root.ink; font.family: root.sans; font.pixelSize: root.px(15) }
                                         }
                                         MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; enabled: root.swapJob === null; onClicked: root.swapPickFrom(swapFromRow.modelData) }
                                     }
@@ -15483,7 +15486,13 @@ Item {
                                             color: picked ? root.raised : "transparent"
                                             border.width: 1
                                             border.color: picked ? root.brass : root.line
-                                            Text { id: swapToText; anchors.centerIn: parent; text: swapToChip.modelData.symbol; textFormat: Text.PlainText; color: root.ink; font.family: root.sans; font.pixelSize: root.px(15); font.weight: swapToChip.picked ? Font.DemiBold : Font.Normal }
+                                            Row {
+                                                id: swapToText
+                                                anchors.centerIn: parent
+                                                spacing: 6
+                                                Text { text: swapToChip.modelData.symbol; textFormat: Text.PlainText; color: root.ink; font.family: root.sans; font.pixelSize: root.px(15); font.weight: swapToChip.picked ? Font.DemiBold : Font.Normal }
+                                                Text { visible: root.tokenLnsFor(swapToChip.modelData.definition) !== ""; text: root.tokenLnsFor(swapToChip.modelData.definition); textFormat: Text.PlainText; color: root.brass; font.family: root.sans; font.pixelSize: root.px(13); font.weight: Font.DemiBold; anchors.verticalCenter: parent.verticalCenter }
+                                            }
                                             MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; enabled: root.swapJob === null; onClicked: { root.swapTo = swapToChip.modelData.definition; root.swapEdited() } }
                                         }
                                     }
@@ -15553,8 +15562,10 @@ Item {
                                     spacing: 2
                                     RowLayout {
                                         Layout.fillWidth: true
-                                        spacing: 12
-                                        Text { Layout.fillWidth: true; text: addedRow.modelData.name; textFormat: Text.PlainText; elide: Text.ElideRight; color: root.ink; font.family: root.sans; font.pixelSize: root.px(16); font.weight: Font.DemiBold }
+                                        spacing: 8
+                                        Text { Layout.maximumWidth: parent.width * 0.55; text: addedRow.modelData.name; textFormat: Text.PlainText; elide: Text.ElideRight; color: root.ink; font.family: root.sans; font.pixelSize: root.px(16); font.weight: Font.DemiBold }
+                                        Text { visible: !addedRow.modelData.older && root.tokenLnsFor(addedRow.modelData.definition) !== ""; text: root.tokenLnsFor(addedRow.modelData.definition); textFormat: Text.PlainText; color: root.brass; font.family: root.sans; font.pixelSize: root.px(13); font.weight: Font.DemiBold }
+                                        Item { Layout.fillWidth: true }
                                         Text { text: root.walletHidden ? "••••••" : root.grouped(addedRow.modelData.amount); textFormat: Text.PlainText; color: root.ink; font.family: root.sans; font.pixelSize: root.px(18); font.weight: Font.DemiBold }
                                     }
                                     Text { Layout.fillWidth: true; text: addedRow.modelData.receive; textFormat: Text.PlainText; wrapMode: Text.Wrap; color: root.dim; font.family: root.sans; font.pixelSize: root.px(13) }
@@ -15578,19 +15589,20 @@ Item {
                                     Part { Layout.topMargin: 0; Layout.fillWidth: true; text: "Add a token" }
                                     Link { text: "Close"; color: root.dim; font.pixelSize: root.px(14); onPressed: { root.tokAddOpen = false; root.tokAddReset() } }
                                 }
-                                Hint { font.pixelSize: root.px(15); text: "A token you receive on this network gets an account of its own, set up once. Paste the token's address to start." }
+                                Hint { font.pixelSize: root.px(15); text: "A token you receive on this network gets an account of its own, set up once. Paste the token's address or LNS name to start." }
                                 RowLayout {
                                     Layout.fillWidth: true
                                     spacing: 10
-                                    Field { id: tokAddField; Layout.fillWidth: true; size: 15; code: true; hint: "Add a token: paste its token address"; onAccepted: root.tokAddCheck(tokAddField.text) }
+                                    Field { id: tokAddField; Layout.fillWidth: true; size: 15; code: true; hint: "Add a token: paste its token address or LNS name"; onAccepted: root.tokAddCheck(tokAddField.text) }
                                     Action { label: root.tokAddChecking ? "Checking…" : "Check"; enabledNow: !root.tokAddChecking; onPressed: root.tokAddCheck(tokAddField.text) }
                                 }
-                                StatusLine { visible: root.tokAddChecking; kind: "working"; text: "Checking the address on the network…" }
+                                StatusLine { visible: root.tokAddChecking; kind: "working"; text: "Checking on the network…" }
                                 StatusLine { visible: root.tokAddProblem !== ""; kind: "problem"; text: root.tokAddProblem }
                                 ColumnLayout {
                                     visible: root.tokAddInfo !== null
                                     Layout.fillWidth: true
                                     spacing: 8
+                                    Text { visible: Logic.addTokenResolvedLine(root.tokAddInfo) !== ""; Layout.fillWidth: true; text: Logic.addTokenResolvedLine(root.tokAddInfo); textFormat: Text.PlainText; wrapMode: Text.Wrap; color: root.brass; font.family: root.sans; font.pixelSize: root.px(15); font.weight: Font.DemiBold }
                                     Text { Layout.fillWidth: true; text: Logic.addTokenSummary(root.tokAddInfo); textFormat: Text.PlainText; wrapMode: Text.Wrap; color: root.ink; font.family: root.sans; font.pixelSize: root.px(17); font.weight: Font.DemiBold }
                                     // The technical detail, in Logos' own words.
                                     Text { Layout.fillWidth: true; text: root.tokAddInfo !== null ? "definition account " + root.tokAddInfo.definition : ""; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere; color: root.faint; font.family: root.mono; font.pixelSize: root.px(12) }

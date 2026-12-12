@@ -20,6 +20,8 @@ use std::time::{Duration, Instant};
 pub const NAME_SUFFIX: &str = "";
 /// The text entry that points a name to another (SPEC.md §7, Forwarding).
 pub const FORWARD_KEY: &str = "forward";
+/// The text entry that names a token definition (SPEC.md §7, Naming a token).
+pub const TOKEN_KEY: &str = "token";
 /// The text entry that opts a site out of the public sites directory (`discover=off`).
 pub const DISCOVER_KEY: &str = "discover";
 /// The old suffix, still accepted and removed when typed or pasted.
@@ -239,6 +241,97 @@ pub fn plausible_holder(id: &str, account: &AccountId) -> Result<(), String> {
 
 pub fn account_text(account: &AccountId) -> String {
     bs58::encode(account).into_string()
+}
+
+/// A validated `token` text entry (SPEC.md §7): `<definition>` on the network's token program,
+/// or `<definition>@<token program>` when the token lives on another program.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TokenEntry {
+    pub definition: AccountId,
+    pub program: Option<AccountId>,
+}
+
+/// Result of resolving an LNS name to its `token` entry (SPEC.md §7), with one-hop `forward`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedTokenName {
+    pub name: String,
+    pub forwarded_from: Option<String>,
+    pub entry: TokenEntry,
+}
+
+fn parse_token_entry_account(part: &str) -> Option<AccountId> {
+    if part.is_empty() || part != part.trim() || part.contains('/') || part.contains(char::is_whitespace) {
+        return None;
+    }
+    let id = bare_account(part).ok()?;
+    if id == [0u8; 32] {
+        return None;
+    }
+    Some(id)
+}
+
+/// Parses a `token` text entry value (SPEC.md §7): a bare 32-byte base58 account ID, or
+/// `<definition>@<token program>`. Returns `None` if invalid.
+pub fn parse_token_entry(value: &str) -> Option<TokenEntry> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    match trimmed.split_once('@') {
+        None => Some(TokenEntry { definition: parse_token_entry_account(trimmed)?, program: None }),
+        Some((def, prog)) => {
+            if prog.contains('@') {
+                return None;
+            }
+            Some(TokenEntry {
+                definition: parse_token_entry_account(def)?,
+                program: Some(parse_token_entry_account(prog)?),
+            })
+        }
+    }
+}
+
+/// Extracts and validates the `token` text entry from `texts` (SPEC.md §7).
+/// An invalid value is ignored (`Ok(None)`); more than one `token` entry in the same profile
+/// is ambiguous and refused (`Err`).
+pub fn token_entry_of(name: &str, texts: &[(String, String)]) -> Result<Option<TokenEntry>, String> {
+    let mut found = texts.iter().filter(|(key, _)| key == TOKEN_KEY);
+    let Some((_, value)) = found.next() else {
+        return Ok(None);
+    };
+    if found.next().is_some() {
+        return Err(format!("{name} has more than one token entry, so its profile is ambiguous."));
+    }
+    Ok(parse_token_entry(value))
+}
+
+/// Whether a resolved `token` entry matches `(definition, program)`: the verified `lns:<name>`
+/// label is shown only when this holds.
+pub fn token_entry_matches(entry: &TokenEntry, definition: &AccountId, program: &AccountId) -> bool {
+    entry.definition == *definition && entry.program.is_none_or(|p| p == *program)
+}
+
+/// Resolves `name` to its validated `token` entry using `lookup`, following `forward` at most
+/// one hop (SPEC.md §7). Refuses unregistered names, dangling forwards, ambiguous two-`token`
+/// profiles, and names with no valid `token` entry.
+pub fn resolve_token_with(
+    name: &str,
+    mut lookup: impl FnMut(&str) -> Result<Option<Resolved>, String>,
+) -> Result<ResolvedTokenName, String> {
+    let first = lookup(name)?.ok_or_else(|| format!("{name} isn't registered."))?;
+    let (used, shown, forwarded_from) = match first.forward_target() {
+        Some(target) => {
+            let forwarded = lookup(&target)?
+                .ok_or_else(|| format!("{name} points to {target}, which isn't registered."))?;
+            (forwarded, target, Some(name.to_owned()))
+        }
+        None => (first, name.to_owned(), None),
+    };
+    let entry = used.token_entry()?.ok_or_else(|| match &forwarded_from {
+        Some(from) => format!("{from} forwards to {shown}, which doesn't name a token."),
+        None => format!("{shown} doesn't name a token."),
+    })?;
+    Ok(ResolvedTokenName { name: shown, forwarded_from, entry })
 }
 
 fn sha256(parts: &[&[u8]]) -> [u8; 32] {
@@ -1336,6 +1429,24 @@ impl Resolved {
         parse_name(value).ok().filter(|target| *target != self.profile.name)
     }
 
+    /// The validated `token` entry of this record (SPEC.md §7, Naming a token): `<definition>`
+    /// or `<definition>@<token program>`, ignored if invalid. Refuses an ambiguous profile with
+    /// more than one `token` entry.
+    pub fn token_entry(&self) -> Result<Option<TokenEntry>, String> {
+        token_entry_of(&self.profile.name, &self.profile.texts)
+    }
+
+    /// JSON view of [`Self::token_entry`]: `{definition, program}` or `null`.
+    pub fn token_json(&self) -> Result<Value, String> {
+        Ok(match self.token_entry()? {
+            Some(entry) => json!({
+                "definition": account_text(&entry.definition),
+                "program": entry.program.as_ref().map(account_text),
+            }),
+            None => Value::Null,
+        })
+    }
+
     pub fn to_json(&self) -> Value {
         self.to_json_with(None, local_now())
     }
@@ -1396,6 +1507,7 @@ impl Resolved {
             "vpk": (!profile.vpk.is_empty()).then(|| hex(&profile.vpk)),
             "texts": texts,
             "forward": self.forward_target(),
+            "token": self.token_json().unwrap_or(Value::Null),
             "discover_off": discover_is_off(profile),
             "site_listed": self.site_listed,
             "nft": nft_json,
@@ -2740,6 +2852,129 @@ mod tests {
         assert_eq!(with("not a name").forward_target(), None);
         assert_eq!(with("names").to_json()["forward"], "names");
         assert_eq!(Resolved { profile: sample_profile(), ..with("x") }.to_json()["forward"], Value::Null);
+    }
+
+    /// SPEC.md §7, Naming a token: `<definition>` or `<definition>@<program>` validated as account
+    /// IDs, ignored otherwise; ambiguous profiles with two `token` entries are refused; `forward`
+    /// is followed one hop only; verified label matches only on exact definition + program match.
+    #[test]
+    fn token_entry_validates_refuses_ambiguous_and_follows_one_forward() {
+        let def = [7u8; 32];
+        let other_def = [8u8; 32];
+        let prog = [9u8; 32];
+        let other_prog = [10u8; 32];
+        let def_s = account_text(&def);
+        let prog_s = account_text(&prog);
+        let zero_s = account_text(&[0u8; 32]);
+
+        assert_eq!(parse_token_entry(&format!(" {def_s} ")), Some(TokenEntry { definition: def, program: None }));
+        assert_eq!(parse_token_entry(&format!("{def_s}@{prog_s}")), Some(TokenEntry { definition: def, program: Some(prog) }));
+        for bad in [
+            "",
+            "not-an-account",
+            &zero_s,
+            &format!("{def_s}@{zero_s}"),
+            &format!("{zero_s}@{prog_s}"),
+            &format!("Public/{def_s}"),
+            &format!("{def_s} @ {prog_s}"),
+            &format!("{def_s}@"),
+            &format!("@{prog_s}"),
+            &format!("{def_s}@{prog_s}@{prog_s}"),
+        ] {
+            assert_eq!(parse_token_entry(bad), None, "{bad:?}");
+        }
+
+        let record = |name: &str, texts: Vec<(&str, &str)>| {
+            Resolved::simple(
+                [1; 32],
+                NEVER,
+                Profile {
+                    name: name.into(),
+                    texts: texts.into_iter().map(|(k, v)| (k.into(), v.into())).collect(),
+                    ..Profile::default()
+                },
+                false,
+            )
+        };
+
+        let valid = record("mint", vec![("token", &def_s)]);
+        assert_eq!(valid.token_entry().unwrap(), Some(TokenEntry { definition: def, program: None }));
+        assert_eq!(valid.to_json()["token"]["definition"], def_s);
+        assert_eq!(valid.to_json()["token"]["program"], Value::Null);
+
+        let with_prog = record("mint", vec![("token", &format!("{def_s}@{prog_s}"))]);
+        assert_eq!(with_prog.to_json()["token"]["definition"], def_s);
+        assert_eq!(with_prog.to_json()["token"]["program"], prog_s);
+
+        let invalid = record("mint", vec![("token", "not-a-valid-id")]);
+        assert_eq!(invalid.token_entry().unwrap(), None, "invalid value ignored");
+        assert_eq!(invalid.to_json()["token"], Value::Null);
+
+        let ambiguous = record("mint", vec![("token", &def_s), ("token", &prog_s)]);
+        assert!(ambiguous.token_entry().unwrap_err().contains("ambiguous"));
+
+        // Direct resolution, 1-hop forward, 2-hop forward stopped at 1 hop, dangling forward, ambiguous refused.
+        let direct = resolve_token_with("mint", |n| {
+            Ok(match n {
+                "mint" => Some(record("mint", vec![("token", &def_s)])),
+                _ => None,
+            })
+        })
+        .unwrap();
+        assert_eq!(direct.name, "mint");
+        assert_eq!(direct.forwarded_from, None);
+        assert_eq!(direct.entry.definition, def);
+
+        let forwarded = resolve_token_with("oldmint", |n| {
+            Ok(match n {
+                "oldmint" => Some(record("oldmint", vec![("forward", "mint")])),
+                "mint" => Some(record("mint", vec![("token", &def_s)])),
+                _ => None,
+            })
+        })
+        .unwrap();
+        assert_eq!(forwarded.name, "mint");
+        assert_eq!(forwarded.forwarded_from.as_deref(), Some("oldmint"));
+        assert_eq!(forwarded.entry.definition, def);
+
+        // Two-hop forward is NOT followed beyond one hop.
+        let two_hop = resolve_token_with("hop1", |n| {
+            Ok(match n {
+                "hop1" => Some(record("hop1", vec![("forward", "hop2")])),
+                "hop2" => Some(record("hop2", vec![("forward", "mint")])),
+                "mint" => Some(record("mint", vec![("token", &def_s)])),
+                _ => None,
+            })
+        });
+        assert!(two_hop.unwrap_err().contains("doesn't name a token"));
+
+        // Dangling forward is refused.
+        let dangling = resolve_token_with("oldmint", |n| {
+            Ok(match n {
+                "oldmint" => Some(record("oldmint", vec![("forward", "missing")])),
+                _ => None,
+            })
+        });
+        assert!(dangling.unwrap_err().contains("isn't registered"));
+
+        // Ambiguous target after forward is refused.
+        let fwd_ambiguous = resolve_token_with("oldmint", |n| {
+            Ok(match n {
+                "oldmint" => Some(record("oldmint", vec![("forward", "mint")])),
+                "mint" => Some(record("mint", vec![("token", &def_s), ("token", &prog_s)])),
+                _ => None,
+            })
+        });
+        assert!(fwd_ambiguous.unwrap_err().contains("ambiguous"));
+
+        // Verified label match check: only exact definition + program match.
+        let e_default = TokenEntry { definition: def, program: None };
+        let e_prog = TokenEntry { definition: def, program: Some(prog) };
+        assert!(token_entry_matches(&e_default, &def, &prog));
+        assert!(!token_entry_matches(&e_default, &other_def, &prog));
+        assert!(token_entry_matches(&e_prog, &def, &prog));
+        assert!(!token_entry_matches(&e_prog, &def, &other_prog));
+        assert!(!token_entry_matches(&e_prog, &other_def, &prog));
     }
 
     /// The profile sealed in SPEC.md's vector.

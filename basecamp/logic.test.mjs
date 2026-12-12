@@ -3780,7 +3780,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   check("Main.qml: Add a token wired, pages as wide as the pane, sheet rows wrap, tool line hidden while downloading", [
     qml.includes('askLater("token_info"'), qml.includes('askLater("token_slots"'), qml.includes('askLater("add_token"'), qml.includes('askLater("token_new_account"'), qml.includes('askLater("tokens_added"'),
-    qml.includes('hint: "Add a token: paste its token address"'), qml.includes('"Set up to receive " + Logic.addTokenName(root.tokAddInfo)'),
+    qml.includes('hint: "Add a token: paste its token address or LNS name"'), qml.includes('"Set up to receive " + Logic.addTokenName(root.tokAddInfo)'),
     qml.includes('moduleFeatures.indexOf("add_token") >= 0'),
     /initiali[sz]e holding/i.test(qml),
     qml.includes("width: Math.max(0, Math.min(activityFlick.width - sidePad * 2, 680))"),
@@ -4394,10 +4394,112 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qmlSwap.includes("Logic.swapTokens(knownTokens, addedTokens, assetRowsNow)"),
     qmlSwap.includes("Logic.swapFromRows(assetRowsNow, swapKnownTokens, myPublic)"),
     qmlSwap.includes("Logic.swapToTokens(swapKnownTokens, swapFromDef)"),
-    qmlSwap.includes("Logic.swapFromLabel(swapFromRow.modelData)"),
+    qmlSwap.includes("Logic.swapFromLabelWithLns(swapFromRow.modelData, root.tokenLnsMap)"),
     qmlSwap.includes("Logic.swapDecimalsNote(swapFromToken, swapToToken)"),
     qmlSwap.includes("Logic.swapAmountHint(root.swapFromToken)"),
     qmlSwap.includes("Logic.swapProblemMessage("),
+  ], [true, true, true, true, true, true, true]);
+}
+
+// ── Step 10 (Names 0.23): LNS-named tokens (`token` text entry) ──
+{
+  const L = await import("./qml/logic.mjs");
+  const defA = "PEPEdef1111111111111111111111111111111111";
+  const defB = "MINTdef2222222222222222222222222222222222";
+  const defC = "ACRNdef3333333333333333333333333333333333";
+
+  check("lnsTokenNameValid: normalises bare, @, lns:, lns://, .lez, and subnames; rejects invalid", [
+    L.lnsTokenNameValid("mint"),
+    L.lnsTokenNameValid("@Mint"),
+    L.lnsTokenNameValid("lns:mint"),
+    L.lnsTokenNameValid("lns://Mint.LEZ"),
+    L.lnsTokenNameValid("tok.alice"),
+    L.lnsTokenNameValid("bad--name"),
+    L.lnsTokenNameValid("a.b.c"),
+    L.lnsTokenNameValid("-lead"),
+    L.lnsTokenNameValid(""),
+  ], [
+    "mint",
+    "mint",
+    "mint",
+    "mint",
+    "tok.alice",
+    "",
+    "",
+    "",
+    "",
+  ]);
+
+  check("tokenLnsLabel: shown ONLY on a verified current-program match", [
+    L.tokenLnsLabel({ definition: defA, lns_name: "mint", lns_verified: true, older: false }, defA),
+    L.tokenLnsLabel({ definition: defA, lns_name: "mint", lns_verified: true, lns_definition: defA }, defA),
+    L.tokenLnsLabel({ definition: defA, lns_name: "mint", lns_verified: true, lns_definition: defB }, defA),
+    L.tokenLnsLabel({ definition: defA, lns_name: "mint", lns_verified: false }, defA),
+    L.tokenLnsLabel({ definition: defA, lns_name: "mint" }, defA),
+    L.tokenLnsLabel({ definition: defA, lns_name: "mint", lns_verified: true, older: true }, defA),
+    L.tokenLnsLabel({ definition: defA, lns_name: "mint", lns_verified: true }, defB),
+    L.tokenLnsLabel({ definition: defA }, defA),
+  ], [
+    "lns:mint",
+    "lns:mint",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+  ]);
+
+  const lnsMap = L.tokenLnsLabels([
+    { definition: defA, name: "Mint", account: "Public/A", lns_name: "mint", lns_verified: true, older: false },
+    { definition: defB, name: "Copy", account: "Public/B", lns_name: "mint", lns_verified: false, older: false },
+    { definition: defC, name: "Old", account: "Public/C", lns_name: "oldtok", lns_verified: true, older: true },
+  ]);
+  check("tokenLnsLabels: maps only verified current-program tokens", lnsMap, { [defA]: "lns:mint" });
+
+  check("addTokenResolvedLine: direct LNS name, 1-hop forward shown, raw address empty", [
+    L.addTokenResolvedLine({ definition: defA, lns_name: "mint", lns_verified: true, forwarded_from: null }),
+    L.addTokenResolvedLine({ definition: defA, lns_name: "mint", lns_verified: true, forwarded_from: "oldmint" }),
+    L.addTokenResolvedLine({ definition: defA, lns_name: null, lns_verified: false, forwarded_from: null }),
+    L.addTokenResolvedLine({ definition: defA, lns_name: "mint", lns_verified: false, forwarded_from: null }),
+  ], [
+    "mint → " + L.idShort(defA),
+    "oldmint → mint → " + L.idShort(defA) + " (forwarded from oldmint)",
+    "",
+    "",
+  ]);
+
+  check("swapFromLabelWithLns: appends verified lns label next to symbol only on a match", [
+    L.swapFromLabelWithLns({ definition: defA, symbol: "Mint", amount: "100", short: "7wx3U…LznR", decimals: null, ata: "" }, lnsMap),
+    L.swapFromLabelWithLns({ definition: defB, symbol: "Copy", amount: "100", short: "7wx3U…LznR", decimals: null, ata: "" }, lnsMap),
+  ], [
+    "100 base units of Mint (lns:mint) · 7wx3U…LznR",
+    "100 base units of Copy · 7wx3U…LznR",
+  ]);
+
+  check("tokenTransferFact & tokenAmountShownWithLns: show verified lns label only on match", [
+    L.tokenTransferFact({ asset: defA, token_name: "Mint" }, lnsMap),
+    L.tokenTransferFact({ asset: defB, token_name: "Copy", token_lns: "lns:copy" }, lnsMap),
+    L.tokenTransferFact({ asset: defB, token_name: "Copy" }, lnsMap),
+    L.tokenAmountShownWithLns([], defA, "500", "Mint", L.tokenLnsForRequest({ asset: defA }, lnsMap)),
+    L.tokenAmountShownWithLns([], defB, "500", "Copy", L.tokenLnsForRequest({ asset: defB }, lnsMap)),
+  ], [
+    "Mint · lns:mint (not LEZ)",
+    "Copy · lns:copy (not LEZ)",
+    "Copy (named by its maker; not LEZ)",
+    "500 Mint (lns:mint)",
+    "500 Copy",
+  ]);
+
+  const qmlLns = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  check("Main.qml: wires LNS token resolution and verified lns:<name> labels in Assets, Swap, Add a token, and approval sheets", [
+    qmlLns.includes("Logic.tokenLnsLabels(addedTokens)"),
+    qmlLns.includes("Logic.addTokenResolvedLine(root.tokAddInfo)"),
+    qmlLns.includes("Logic.swapFromLabelWithLns(swapFromRow.modelData, root.tokenLnsMap)"),
+    qmlLns.includes("Logic.tokenTransferFact(sheetBody.request, root.tokenLnsMap)"),
+    qmlLns.includes("Logic.tokenAmountShownWithLns("),
+    qmlLns.includes("root.tokenLnsFor(tokRow.modelData.definition)"),
+    qmlLns.includes("root.tokenLnsFor(swapToChip.modelData.definition)"),
   ], [true, true, true, true, true, true, true]);
 }
 
