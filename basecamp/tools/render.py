@@ -2149,6 +2149,15 @@ SCENARIOS["approve-token-lns"] = (
 )
 MOCKS["approve-token-lns"] = dict(_TOK_MOCK, addToken={"added": _LNS_ADDED})
 HEIGHTS["approve-token-lns"] = 1500
+# Names 0.23.1: added tokens are rows of Assets (no "Tokens you added" list, no second LEZ row),
+# each with a gear; this opens the first added token's gear.
+SCENARIOS["assets-gear"] = (
+    'root.openWallet("home"); Qt.callLater(function() { root.setWalletNet("0.4"); '
+    'root.againAfter(600, function() { var a = root.assetRowsNow.filter(function(r) { return r.added })[0]; '
+    'if (a) root.assetGear = a.key; else console.log("assets-gear: no added row") }) })'
+)
+MOCKS["assets-gear"] = _LNS_ADD_MOCK
+HEIGHTS["assets-gear"] = 1500
 
 def main():
     qml, out_dir = sys.argv[1], sys.argv[2]
