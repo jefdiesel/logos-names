@@ -1778,13 +1778,12 @@ dependencies = [
 
 [[package]]
 name = "ruint"
-version = "1.21.1"
+version = "1.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a0de3fa9b4dac39cc2bd65679bacf9f531899d933605e2963b40c2129cdb55f2"
+checksum = "c141e807189ad38a07276942c6623032d3753c8859c146104ac2e4d68865945a"
 dependencies = [
  "borsh",
  "proptest",
- "rand 0.10.5",
  "rand 0.8.8",
  "rand 0.9.5",
  "ruint-macro",
