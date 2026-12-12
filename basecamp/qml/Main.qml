@@ -191,9 +191,9 @@ Item {
     property bool configKnown: false   // the names module has answered once
     // The names module this app needs: the same release (metadata.json asks for it
     // at install, but an older module can still be the one Basecamp loaded).
-    readonly property string neededModule: "0.23.1"
+    readonly property string neededModule: "0.23.2"
     // This app's own version, as in basecamp/metadata.json (a module test keeps them equal).
-    readonly property string appVersion: "0.23.1"
+    readonly property string appVersion: "0.23.2"
     property string buildCommit: ""   // the module's build commit (get_config build_commit), "" for a dev build
     property var moduleFeatures: []    // get_config features: what this build of the names module can do
     property real machineMemory: 0     // get_config memory_bytes: this computer's memory (0: unknown)
@@ -1342,6 +1342,10 @@ Item {
         ? { symbol: "LEZ", name: "Native LEZ", definition: Logic.NATIVE_LEZ, decimals: 0, native: true, lookalikeWarning: "" }
         : (swapKnownTokens.filter(function(t) { return t && t.definition === swapTo })[0] || null)
     readonly property string swapWrapModeNow: Logic.swapWrapMode(swapFromDef, swapTo, wrappedNative)
+    // 0.23.2: a pool token picked while paying with LEZ (LEZ reaches the pool only as wLEZ).
+    readonly property bool swapToViaWrap: swapToNow.some(function(t) { return t.definition === swapTo && t.viaWrap === true })
+    // The "Pay with" row a flip (⇅) turns to: a holding of the token now in "Get", or null.
+    readonly property var swapFlipTo: Logic.swapFlipRow(swapFromNow, swapTo, myPublic)
     readonly property string swapLookalikeLine: (swapFromToken && swapFromToken.lookalikeWarning ? swapFromToken.lookalikeWarning : "")
         || (swapToToken && swapToToken.lookalikeWarning ? swapToToken.lookalikeWarning : "")
     readonly property string swapDecimalsLine: Logic.swapDecimalsNote(swapFromToken, swapToToken)
@@ -1356,10 +1360,21 @@ Item {
         swapFrom = row.account
         swapFromAta = row.ata !== ""
         swapFromDef = row.definition
-        if (swapTo === row.definition || (row.definition === Logic.NATIVE_LEZ && (!wrappedNative || swapTo !== wrappedNative.definition)))
+        var offered = Logic.swapToTokens(swapKnownTokens, row.definition, addedTokens, wrappedNative)
+        if (swapTo === row.definition || !offered.some(function(t) { return t.definition === swapTo }))
             swapTo = ""
-        if (row.definition === Logic.NATIVE_LEZ && Logic.wrappedNativeActive(wrappedNative))
+        if (swapTo === "" && row.definition === Logic.NATIVE_LEZ && Logic.wrappedNativeActive(wrappedNative))
             swapTo = String(wrappedNative.definition)
+        swapEdited()
+    }
+    /// ⇅: pay with the token that was in "Get", and get the one that was paid (0.23.2).
+    function swapFlip() {
+        var row = swapFlipTo
+        if (row === null || swapJob !== null)
+            return
+        var was = swapFromDef
+        swapPickFrom(row)
+        swapTo = was
         swapEdited()
     }
 
@@ -15609,7 +15624,14 @@ Item {
                                         MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; enabled: root.swapJob === null; onClicked: root.swapPickFrom(swapFromRow.modelData) }
                                     }
                                 }
-                                Hint { visible: root.swapFrom !== ""; color: root.ink; font.pixelSize: root.px(15); text: "Get" }
+                                RowLayout {
+                                    visible: root.swapFrom !== ""
+                                    Layout.fillWidth: true
+                                    spacing: 14
+                                    Hint { Layout.fillWidth: false; color: root.ink; font.pixelSize: root.px(15); text: "Get" }
+                                    Link { visible: root.swapFlipTo !== null && root.swapTo !== ""; text: "⇅ Flip"; font.pixelSize: root.px(15); onPressed: root.swapFlip() }
+                                    Item { Layout.fillWidth: true }
+                                }
                                 Flow {
                                     visible: root.swapFrom !== ""
                                     Layout.fillWidth: true
@@ -15638,9 +15660,12 @@ Item {
                                     }
                                 }
                                 StatusLine { visible: root.swapFrom !== "" && root.swapLookalikeLine !== ""; kind: "caution"; text: root.swapLookalikeLine }
-                                Hint { visible: root.swapFrom !== "" && root.swapTo !== "" && root.swapDecimalsLine !== ""; font.pixelSize: root.px(14); text: root.swapDecimalsLine }
+                                // 0.23.2: a pool token while paying with LEZ: the pool takes wLEZ, so wrap first.
+                                Hint { visible: root.swapToViaWrap; color: root.ink; font.pixelSize: root.px(15); text: "LEZ trades in the pool as " + (root.wrappedNative ? root.wrappedNative.symbol || "wLEZ" : "wLEZ") + ". Wrap your LEZ first (1:1), then pay with " + (root.wrappedNative ? root.wrappedNative.symbol || "wLEZ" : "wLEZ") + " to get " + ((root.swapToNow.filter(function(t) { return t.definition === root.swapTo })[0] || { symbol: "this token" }).symbol) + "." }
+                                Action { visible: root.swapToViaWrap; label: "Wrap LEZ first"; strong: true; enabledNow: root.swapJob === null; onPressed: { root.swapTo = String(root.wrappedNative.definition); root.swapEdited() } }
+                                Hint { visible: root.swapFrom !== "" && root.swapTo !== "" && !root.swapToViaWrap && root.swapDecimalsLine !== ""; font.pixelSize: root.px(14); text: root.swapDecimalsLine }
                                 RowLayout {
-                                    visible: root.swapFrom !== "" && root.swapTo !== ""
+                                    visible: root.swapFrom !== "" && root.swapTo !== "" && !root.swapToViaWrap
                                     Layout.fillWidth: true
                                     spacing: 10
                                     Field {

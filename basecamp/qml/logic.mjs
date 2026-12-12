@@ -7048,8 +7048,15 @@ export function swapFromRows(rows, known, main, added, wrappedNative) {
 export function swapToTokens(known, fromDefinition, added, wrappedNative) {
     var from = String(fromDefinition || "").trim()
     var wn = wrappedNativeToken(wrappedNative)
-    if (from === NATIVE_LEZ)
-        return wn ? [wn] : []
+    // 0.23.2 (Jef: "what if there are other tokens"): paying with LEZ also lists the pool's
+    // tokens, marked `viaWrap`: LEZ reaches the pool only as wLEZ, so picking one says to wrap
+    // first (the sheet never quotes LEZ against a pool directly).
+    if (from === NATIVE_LEZ) {
+        if (!wn)
+            return []
+        var pool = swapTokens(known, added, null, wrappedNative).filter(function(t) { return t.definition !== wn.definition && !t.lookalikeWarning })
+        return [wn].concat(pool.map(function(t) { return Object.assign({}, t, { viaWrap: true }) }))
+    }
     var rest = swapTokens(known, added, null, wrappedNative).filter(function(t) { return t.definition !== from })
     if (wn && from === wn.definition) {
         return [{
@@ -7064,6 +7071,19 @@ export function swapToTokens(known, fromDefinition, added, wrappedNative) {
         }].concat(rest)
     }
     return rest
+}
+
+/// The "Pay with" row a flip (⇅) turns to: one holding the token now in "Get" (the main account's
+/// first), or null when none of the public accounts holds it (0.23.2, Jef: "what if i want to swap
+/// wlez to lez").
+export function swapFlipRow(fromRows, toDefinition, main) {
+    var to = String(toDefinition || "")
+    if (to === "")
+        return null
+    var mainId = String(main || "").replace(/^Public\//, "")
+    var held = (Array.isArray(fromRows) ? fromRows : []).filter(function(r) { return r && String(r.definition) === to })
+    var own = held.filter(function(r) { return String(r.account).replace(/^Public\//, "") === mainId })
+    return own[0] || held[0] || null
 }
 
 /// How a "Pay with" row reads in the Swap panel: whole tokens when decimals are known, or
