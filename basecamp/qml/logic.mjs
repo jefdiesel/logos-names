@@ -7577,7 +7577,8 @@ export function poolShares(rows, pools, known) {
     }
     var shown = function(n) {
         if (!(n > 0)) return "0"
-        return n >= 1000 ? Math.round(n).toLocaleString("en-US") : String(Number(n.toPrecision(4)))
+        // grouped(), not toLocaleString: Qt's JavaScript doesn't group digits ("10000").
+        return n >= 1e21 ? String(Number(n.toPrecision(4))) : n >= 1000 ? grouped(String(Math.round(n))) : String(Number(n.toPrecision(4)))
     }
     var bare = function(a) { return String(a || "").replace(/^(Public|Private)\//, "") }
     var out = []

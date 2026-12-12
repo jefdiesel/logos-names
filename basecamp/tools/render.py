@@ -2183,6 +2183,22 @@ SCENARIOS["assets-gear"] = (
 MOCKS["assets-gear"] = _LNS_ADD_MOCK
 HEIGHTS["assets-gear"] = 1500
 
+# Names 0.23.7 (Jef 2026-12-12, "WTF is LP token", "details on a subpage"): a pool share is under
+# "Your pools", not a token row; Details opens its page.
+_LP_READ = dict(_TOK_READ, accounts=[
+    _TOK_READ["accounts"][0],
+    {"account": "Public/HA7sUvetZu6Ttqe113Y2K9wXAKk4AT7MpDTFPwUWWqbP", "found": True, "native": "0", "tokens": net04_held("0", "0"), "other_tokens": 0,
+     "canonical": [{"program": "FWX7CEBW3fkYDYgrJUVvuhDgEP1XEk7QmnVkAjAbaK2Y", "older": False, "definition": "9C6WfCyjSakmecsbpEiKinjL2dkhJU68qq98KuEFkpay", "name": "LP Token", "decimals": 0, "amount": "9999999999000"}]},
+])
+_LP_MOCK = dict(_POOLS_MOCK, bridgeNet=dict(NET04, read=_LP_READ))
+SCENARIOS["assets-pools"] = 'root.openWallet("home"); Qt.callLater(function() { root.setWalletNet("0.4"); root.againAfter(300, function() { root.loadPools(true) }) })'
+MOCKS["assets-pools"] = _LP_MOCK
+HEIGHTS["assets-pools"] = 1600
+SCENARIOS["pool-detail"] = ('root.openWallet("home"); Qt.callLater(function() { root.setWalletNet("0.4"); root.againAfter(300, function() { root.loadPools(true); '
+    'var s = root.poolSharesNow[0]; if (s) root.poolDetail = s.key; else console.log("pool-detail: no share") }) })')
+MOCKS["pool-detail"] = _LP_MOCK
+HEIGHTS["pool-detail"] = 1600
+
 def main():
     qml, out_dir = sys.argv[1], sys.argv[2]
     wanted = sys.argv[3:] or list(SCENARIOS)
