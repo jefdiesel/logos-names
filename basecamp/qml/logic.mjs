@@ -7530,6 +7530,24 @@ export function swapToWithPools(list, payDefinition, pairs, wrappedNative) {
     })
 }
 
+/// The Get token to keep: `to` when the offered list (already pool-filtered) has it and it isn't the pay token, else "".
+export function swapToKept(offered, to, payDefinition) {
+    var t = String(to || "")
+    if (t === "" || t === String(payDefinition || ""))
+        return ""
+    var list = Array.isArray(offered) ? offered : []
+    return list.some(function(x) { return x && String(x.definition) === t }) ? t : ""
+}
+
+/// Whether a Pay-with row is the chosen one: same account, same token, same receive-address flag.
+export function swapFromPicked(row, from, fromDefinition, fromAta) {
+    if (!row || !from)
+        return false
+    return String(row.account || "") === String(from)
+        && String(row.definition || "") === String(fromDefinition || "")
+        && (String(row.ata || "") !== "") === (fromAta === true)
+}
+
 /// The tokens a pool can be made with: every swappable token but LEZ itself (it pools as wLEZ).
 export function poolTokens(known) {
     return (Array.isArray(known) ? known : []).filter(function(t) { return t && t.definition && t.definition !== NATIVE_LEZ && t.native !== true })

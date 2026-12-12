@@ -4971,6 +4971,46 @@ check("poolAgreedText: add and remove carry the plan; bad or missing values ask 
     "0");
 }
 
+// Pools round — Bug 3: swap clears stale Get token (pool-filtered) and matches Pay row by token too.
+{
+  const L = await import("./qml/logic.mjs");
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  check("swapToKept: keeps offered non-pay token, clears missing/same/empty/null", [
+    L.swapToKept([{ definition: "A" }, { definition: "B" }], "B", "C"),
+    L.swapToKept([{ definition: "A" }, { definition: "B" }], "Z", "C"),
+    L.swapToKept([{ definition: "A" }, { definition: "B" }], "A", "A"),
+    L.swapToKept([], "A", "C"),
+    L.swapToKept(null, "A", "C"),
+  ], ["B", "", "", "", ""]);
+  const WLEZ = "DWLEZ", COLLATERAL = "DCOLL", TKNA = "DTKNA", TKNB = "DTKNB", NAMES = "DNAMES";
+  const wrapped = { symbol: "wLEZ", name: "Wrapped LEZ", definition: WLEZ, decimals: 0 };
+  const known = [
+    { symbol: "COLLATERAL", definition: COLLATERAL, decimals: 0 },
+    { symbol: "TKNA", definition: TKNA, decimals: 18 },
+    { symbol: "TKNB", definition: TKNB, decimals: 18 },
+    { symbol: "NAMES", definition: NAMES, decimals: 0 },
+    wrapped,
+  ];
+  const pairs = L.poolPairs({ pools: [{ a: TKNA, b: TKNB }, { a: WLEZ, b: NAMES }] });
+  check("swapToKept + swapToWithPools: COLLATERAL clears wLEZ once pools are known, keeps it while pools are null", [
+    L.swapToKept(L.swapToWithPools(L.swapToTokens(known, COLLATERAL, [], wrapped), COLLATERAL, pairs, wrapped), WLEZ, COLLATERAL),
+    L.swapToKept(L.swapToWithPools(L.swapToTokens(known, COLLATERAL, [], wrapped), COLLATERAL, null, wrapped), WLEZ, COLLATERAL),
+  ], ["", WLEZ]);
+  check("swapFromPicked: matches account, token, and receive-address flag", [
+    L.swapFromPicked({ account: "Public/M", definition: L.NATIVE_LEZ, ata: "" }, "Public/M", L.NATIVE_LEZ, false),
+    L.swapFromPicked({ account: "Public/M", definition: L.NATIVE_LEZ, ata: "" }, "Public/M", WLEZ, false),
+    L.swapFromPicked({ account: "Public/M", definition: WLEZ, ata: "ATA1" }, "Public/M", WLEZ, false),
+    L.swapFromPicked({ account: "Public/M", definition: WLEZ, ata: "ATA1" }, "Public/M", WLEZ, true),
+  ], [true, false, false, true]);
+  check("Main.qml: swap uses swapToKept, onSwapToNowChanged, and swapFromPicked", [
+    qml.includes("swapTo = Logic.swapToKept(Logic.swapToWithPools("),
+    qml.includes("swapTo = Logic.swapToKept(swapToNow, swapTo, swapFromDef)"),
+    qml.includes("onSwapToNowChanged:"),
+    qml.includes("Logic.swapFromPicked(modelData, root.swapFrom, root.swapFromDef, root.swapFromAta)"),
+    !qml.includes('root.swapFrom === modelData.account && root.swapFromAta === (modelData.ata !== "")'),
+  ], [true, true, true, true, true]);
+}
+
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
 // 0.21.20 (deal-room spike S6): a Send that was sent and not seen in a block yet is a wait, never
 // "didn't go through"; an older tool's words count too; a revert is still a failure.

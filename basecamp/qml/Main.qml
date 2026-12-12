@@ -1342,6 +1342,7 @@ Item {
     readonly property var swapFromNow: Logic.swapFromRows(assetRowsShown, swapKnownTokens, myPublic, addedTokens, wrappedNative)
     property bool swapFromAta: false      // paid from the main account's receive address (its ATA)
     readonly property var swapToNow: Logic.swapToWithPools(Logic.swapToTokens(swapKnownTokens, swapFromDef, addedTokens, wrappedNative), swapFromDef, poolPairsNow, wrappedNative)
+    onSwapToNowChanged: { if (swapJob !== null) return; var kept = Logic.swapToKept(swapToNow, swapTo, swapFromDef); if (kept !== swapTo) { swapTo = kept; swapEdited() } }
     readonly property var swapFromToken: swapFromDef === Logic.NATIVE_LEZ
         ? { symbol: "LEZ", name: "Native LEZ", definition: Logic.NATIVE_LEZ, decimals: 0, native: true, lookalikeWarning: "" }
         : (swapKnownTokens.filter(function(t) { return t && t.definition === swapFromDef })[0] || null)
@@ -1367,9 +1368,7 @@ Item {
         swapFrom = row.account
         swapFromAta = row.ata !== ""
         swapFromDef = row.definition
-        var offered = Logic.swapToTokens(swapKnownTokens, row.definition, addedTokens, wrappedNative)
-        if (swapTo === row.definition || !offered.some(function(t) { return t.definition === swapTo }))
-            swapTo = ""
+        swapTo = Logic.swapToKept(Logic.swapToWithPools(Logic.swapToTokens(swapKnownTokens, row.definition, addedTokens, wrappedNative), row.definition, poolPairsNow, wrappedNative), swapTo, row.definition)
         if (swapTo === "" && row.definition === Logic.NATIVE_LEZ && Logic.wrappedNativeActive(wrappedNative))
             swapTo = String(wrappedNative.definition)
         swapEdited()
@@ -1382,6 +1381,7 @@ Item {
         var was = swapFromDef
         swapPickFrom(row)
         swapTo = was
+        swapTo = Logic.swapToKept(swapToNow, swapTo, swapFromDef)
         swapEdited()
     }
 
@@ -15970,7 +15970,7 @@ Item {
                                     Rectangle {
                                         id: swapFromRow
                                         required property var modelData
-                                        readonly property bool picked: root.swapFrom === modelData.account && root.swapFromAta === (modelData.ata !== "")
+                                        readonly property bool picked: Logic.swapFromPicked(modelData, root.swapFrom, root.swapFromDef, root.swapFromAta)
                                         Layout.fillWidth: true
                                         implicitHeight: swapFromBody.implicitHeight + root.px(16)
                                         radius: 6
