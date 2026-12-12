@@ -10,6 +10,57 @@ export function atLeast(a, b) {
     return a.length !== b.length ? a.length > b.length : a >= b
 }
 
+/// Whether shown amount `a` is more than `b`: decimal text, digit grouping allowed ("29,564" > "1,000";
+/// "1,000.5" > "1,000.25"). Text that isn't a number counts as 0.
+export function shownMore(a, b) {
+    var parse = function(v) {
+        var s = String(v === null || v === undefined ? "" : v).replace(/[, ]+/g, "")
+        if (!/^[0-9]*\.?[0-9]*$/.test(s) || !/[0-9]/.test(s))
+            return { w: "", f: "" }
+        var dot = s.indexOf(".")
+        var w = (dot < 0 ? s : s.slice(0, dot)).replace(/^0+/, "")
+        var f = dot < 0 ? "" : s.slice(dot + 1)
+        return { w: w, f: f }
+    }
+    var x = parse(a), y = parse(b)
+    if (x.w.length !== y.w.length)
+        return x.w.length > y.w.length
+    if (x.w !== y.w)
+        return x.w > y.w
+    var fa = x.f, fb = y.f
+    var n = Math.max(fa.length, fb.length)
+    while (fa.length < n) fa += "0"
+    while (fb.length < n) fb += "0"
+    return fa > fb
+}
+
+/// Total base units across matching `rows` (predicate `isNames(row)`), as decimal text, or ""
+/// when no matching row carries a countable amount. Uses `row.asset.base` when set, else
+/// `row.amount` with commas removed only when it is a whole number (`/^[0-9,]+$/`).
+export function namesHeldInRows(rows, isNames) {
+    var total = "0", found = false
+    ;(Array.isArray(rows) ? rows : []).forEach(function(r) {
+        if (!r || (typeof isNames === "function" && !isNames(r)))
+            return
+        var digits = ""
+        if (r.asset && r.asset.base !== undefined && r.asset.base !== null && /^[0-9]+$/.test(String(r.asset.base))) {
+            digits = String(r.asset.base)
+        } else if (r.amount !== undefined && r.amount !== null && /^[0-9,]+$/.test(String(r.amount))) {
+            var stripped = String(r.amount).replace(/,/g, "")
+            if (/^[0-9]+$/.test(stripped))
+                digits = stripped
+        }
+        if (digits === "")
+            return
+        var next = addDigits(total, digits)
+        if (next !== null) {
+            total = next
+            found = true
+        }
+    })
+    return found ? total : ""
+}
+
 /// What a read says about itself beside its value, to show with it: a partial read (some
 /// balances the sequencer didn't give, shown as unknown) or a stale one (the last list,
 /// kept while reading it again fails). "" for a whole, fresh read or no reply.
@@ -3296,7 +3347,7 @@ export function smallestDenom(list) {
     var byValue = l.every(function(d) { return /^[0-9]+$/.test(String(d.value || "")) })
     var less = byValue
         ? function(a, b) { var x = String(a.value).replace(/^0+(?=.)/, ""), y = String(b.value).replace(/^0+(?=.)/, ""); return x.length !== y.length ? x.length < y.length : x < y }
-        : function(a, b) { return Number(String(a.text || "").replace(/,/g, "")) < Number(String(b.text || "").replace(/,/g, "")) }
+        : function(a, b) { return shownMore(b.text, a.text) }
     var best = l[0]
     l.forEach(function(d) { if (less(d, best)) best = d })
     return Number(best.index)
@@ -7491,7 +7542,7 @@ export function poolAccountFor(fromRows, definition) {
     ;(Array.isArray(fromRows) ? fromRows : []).forEach(function(r) {
         if (!r || String(r.definition) !== String(definition) || r.ata)
             return
-        if (best === null || Number(r.amount) > Number(best.amount))
+        if (best === null || shownMore(r.amount, best.amount))
             best = r
     })
     return best ? String(best.account) : ""
@@ -7594,7 +7645,9 @@ export function poolShares(rows, pools, known) {
         if (!isPoolShareRow(r, pools))
             return
         var p = byLp[String(r.definition)] || null
-        var held = r.asset && r.asset.base !== undefined ? String(r.asset.base) : String(r.amount).replace(/[^0-9]/g, "")
+        var held = r.asset && r.asset.base !== undefined && r.asset.base !== null && /^[0-9]+$/.test(String(r.asset.base))
+            ? String(r.asset.base)
+            : (/^[0-9,]+$/.test(String(r.amount)) && /[0-9]/.test(String(r.amount)) ? String(r.amount).replace(/,/g, "") : "0")
         var s = { key: String(r.key), account: String(r.account), lpDefinition: String(r.definition), held: held, known: p !== null,
                   title: "Pool share", line: "Reading which pool it is…", lines: [], addresses: [], a: "", b: "", pool: "" }
         s.addresses = [{ label: "Held at", id: bare(r.account) }, { label: "Pool token", id: String(r.definition) }]
@@ -7638,7 +7691,7 @@ export function poolStartPrice(amountA, amountB, symbolA, symbolB) {
     if (!(a > 0) || !(b > 0))
         return ""
     var p = b / a
-    var shown = p >= 1000 ? Math.round(p).toLocaleString("en-US") : String(Number(p.toPrecision(6)))
+    var shown = p >= 1000 ? grouped(String(Math.round(p))) : String(Number(p.toPrecision(6)))
     return "1 " + clean(String(symbolA)) + " = " + shown + " " + clean(String(symbolB))
 }
 

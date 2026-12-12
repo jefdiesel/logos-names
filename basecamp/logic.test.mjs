@@ -4932,6 +4932,45 @@ check("poolAgreedText: add and remove carry the plan; bad or missing values ask 
   check("Main.qml: pool and swap both use jobDoneLine", [qml.includes("say(Logic.jobDoneLine(job.label, value), false)"), doneMatches], [true, 2]);
 }
 
+// Pools round — Bug 2: shownMore compares grouped/decimal amounts as text; poolAccountFor, poolStartPrice, poolShares, namesHeldInRows.
+{
+  const L = await import("./qml/logic.mjs");
+  check("shownMore: grouped, decimal, equal, non-number, >2^53", [
+    L.shownMore("29,564", "1,000"),
+    L.shownMore("1,000", "29,564"),
+    L.shownMore("1,000.5", "1,000.25"),
+    L.shownMore("9", "10"),
+    L.shownMore("496.5373", "496.5373"),
+    L.shownMore("x", "0"),
+    L.shownMore("12345678901234567890123", "12345678901234567890122"),
+  ], [true, false, true, false, false, false, true]);
+  check("poolAccountFor: picks grouped 29,564 over 1,000",
+    L.poolAccountFor([
+      { account: "Public/9gV6", definition: "W", amount: "1,000", ata: "" },
+      { account: "Public/4mHX", definition: "W", amount: "29,564", ata: "" },
+    ], "W"),
+    "Public/4mHX");
+  check("poolStartPrice: grouped() for prices >= 1000",
+    L.poolStartPrice("1", "10000", "A", "B"),
+    "1 A = 10,000 B");
+  check("namesHeldInRows: uses asset.base, falls back only on whole grouped amounts, skips decimals without base", [
+    L.namesHeldInRows([
+      { asset: { base: "1500" }, amount: "1.5" },
+      { asset: { base: "250" }, amount: "0.25" },
+    ], () => true),
+    L.namesHeldInRows([{ amount: "1,000" }], () => true),
+    L.namesHeldInRows([{ amount: "1.5" }], () => true),
+    L.namesHeldInRows([], () => true),
+  ], ["1750", "1000", "", ""]);
+  check("poolShares fallback: decimal shown amount without asset.base becomes 0, not stripped digits",
+    L.poolShares(
+      [{ key: "k1", canonical: true, definition: "DLP", symbol: "LP Token", account: "Public/A", amount: "1.5" }],
+      { pools: [{ pool: "P", a: "DA", b: "DB", lp_definition: "DLP", lp_supply: "100", reserve_a: "100", reserve_b: "100", swap_fee_bps: "30" }] },
+      [{ symbol: "A", definition: "DA", decimals: 0 }, { symbol: "B", definition: "DB", decimals: 0 }],
+    )[0].held,
+    "0");
+}
+
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
 // 0.21.20 (deal-room spike S6): a Send that was sent and not seen in a block yet is a wait, never
 // "didn't go through"; an older tool's words count too; a revert is still a failure.
