@@ -31,7 +31,7 @@ Callable by any app without prior access. Returns:
 {
   "api": 1,
   "kinds": [
-    "connect", "transfer", "call", "calls", "private_call", "relayed_call",
+    "connect", "transfer", "call", "calls", "set_text", "private_call", "relayed_call",
     "programs", "secret", "token_source", "inscribe",
     "nft_list", "nft_transfers", "nft_transfer", "membership_proof"
   ],
@@ -40,6 +40,7 @@ Callable by any app without prior access. Returns:
     "transfer": ["asset", "amount", "destination", "token_program_prefix"],
     "call": ["program_id", "accounts", "instruction_hex", "summary", "prefer", "reads_clock", "reaches_tokens", "holding_setup"],
     "calls": ["calls", "summary", "prefer", "label", "tx_refs"],
+    "set_text": ["name", "key", "value", "summary", "clear_keys", "register_if_free", "term"],
     "private_call": ["account", "programs", "accounts", "message", "openings", "fee_payer", "declared", "reveal_account", "signer", "authorizes", "summary"],
     "relayed_call": ["account", "program", "message", "accounts", "fee", "privacy", "summary", "resign"],
     "programs": ["programs", "reason"],
@@ -136,6 +137,18 @@ For non-Names apps, returns the public network configuration (never private wall
   - One approval sheet displays: transaction count, distinct programs and Program Registry labels, total estimated fees (`fee_about`, `fee_at_most`, `fee_note`), every touched account across the batch, token trial runs for any token-reaching item, and `summary` marked as the app's own words.
   - After approval, Names sends items strictly in order, persists per-item progress atomically so a restart resumes automatically from the first unfinished item, yields the signing account's turn between items (`names-turns/<account>.lock`) so the person's own Send can run (`paused: true`, `"Paused for your Send"`), and **stops at the first failure** with a plain message (remaining items marked `skipped`).
   - Status fields: `count`, `completed`, `current`, `paused`, `progress`, `fee_about`, `fee_at_most`, `fee_note`, `fee_spent`, `items` (`[{index, label?, state, tx?, error?}]`), `programs`, `started`, `finished`, `zone`, `zone_channel`, `account`, `tx` (last confirmed tx hash).
+
+### 3.3c `set_text` — LNS Text Record Update
+- `propose_set_text(name: String, key: String, value: String, summary: String, options_json: String)`
+  - Generic request to set or clear a text record on an LNS name (no prior account access required; the person approves in Names Wallet).
+  - `name`: LNS name (`.lez` optional).
+  - `key`: 1..=64 printable ASCII characters without spaces or `=`.
+  - `value`: up to 512 bytes, no control characters (empty string clears `key`).
+  - `options_json`: `{}` or `{"clear_keys": [<= 4 keys], "register_if_free": bool, "term": "30d"|"1y"|"5y"|"permanent"}`.
+    - When `name` is held by this wallet, sets `key` (and clears any present `clear_keys`) in one transaction.
+    - When `name` is free and `register_if_free: true`, shows one approval sheet with the registration price and runs commit → reveal → register → set-text.
+    - When held by someone else (or free without `register_if_free`), refuses immediately.
+  - Status fields: `name`, `display`, `key`, `value`, `clear_keys`, `action` (`"set_text"` | `"register_and_set"`), `term`, `registry_price`, `registry_mode`, `fee_estimate`, `fee_note`, `step`, `steps_total`, `phase`, `started`, `finished`, `progress`, `zone`, `zone_channel`, `account`.
 
 ### 3.4 `private_call` — Privacy-Preserving Call
 - `propose_private_call(account: String, call_json: String, summary: String)`

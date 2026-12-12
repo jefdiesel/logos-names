@@ -24,6 +24,7 @@ names_core.workspace = true
 names_seal.workspace = true
 names_accountlog.workspace = true
 lez_chunk_core = { workspace = true, features = ["zstd"] }
+chunktech_core.workspace = true
 board_core.workspace = true
 lee_core.workspace = true
 program_loader_core.workspace = true

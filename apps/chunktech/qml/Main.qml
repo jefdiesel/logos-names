@@ -1,8 +1,8 @@
-// ChunkTech: store a file permanently on LEZ via lez-chunk and point an LNS name at it.
+// ChunkTech: store a file or folder permanently on LEZ via lez-chunk and point an LNS name at it.
 //
-// Built only on the Names Wallet Provider SDK (`propose_store_file`, `propose_point_name`,
-// `request_status`, `cancel_request`). This app never sees a key; the person approves every
-// spend and name change in Names Wallet.
+// Chunking, zstd compression, lez-chunk v2 instructions, # lns-links/1 folder lists, and pending
+// state live in ChunkTech's own `chunktech_core` module. Names Wallet signs generic `calls` and
+// `set_text` requests (WALLET-API.md v1). ChunkTech never sees a wallet key.
 //
 // Left-aligned column using the shared kit (./kit), matching Names Wallet and Testimonial.
 
@@ -18,18 +18,20 @@ Item {
 
     // ── Wallet / module state ────────────────────────────────────────────────────────
     readonly property bool bridgeReady: typeof logos !== "undefined" && !!logos.callModuleAsync
-    property var walletInfo: ({ ready: false, outdated: false, on04: true, host: "", lezChunk: "", warning: "" })
+    property var walletInfo: ({ ready: false, outdated: false, on04: true, host: "", lezChunk: Logic.DEFAULT_CHUNK_PROGRAM, warning: "" })
     property string moduleVersion: ""
+    property string coreVersion: ""
+    property bool walletConnected: false
     property string configError: ""
     property real clockNow: Date.now()
 
-    // ── Step 1: Store a file on LEZ ──────────────────────────────────────────────────
+    // ── Step 1: Store a file or folder on LEZ (via chunktech_core + Names `calls`) ───
     property string filePath: ""
-    // 0.3.0: a whole folder (files + `# lns-links/1` lists, one root CID) instead of one file
     property bool folderMode: false
     property string customMime: ""
     property bool showMimeField: false
     property bool storeAsking: false
+    property string uploadId: ""
     property string storeRequestId: ""
     property var storeRequest: null
     property string storeError: ""
@@ -45,7 +47,7 @@ Item {
     property string pasteInput: ""
     property string pasteError: ""
 
-    // ── Step 2: Register / point an LNS name at the file (before, during, or after) ──
+    // ── Step 2: Register / point an LNS name (via chunktech_core + Names `set_text`) ─
     property string nameInput: ""
     property bool pointAsking: false
     property string pointRequestId: ""
@@ -63,7 +65,22 @@ Item {
     readonly property string fileProblem: filePath === "" ? "" : (folderMode ? Logic.folderPathProblem(filePath) : Logic.filePathProblem(filePath))
     readonly property string nameValidation: nameInput === "" ? "" : Logic.nameProblem(nameInput)
 
-    // ── Names module calls ───────────────────────────────────────────────────────────
+    // ── Module calls (`chunktech_core` for ChunkTech logic, `names` for signing) ─────
+
+    function callCore(method, args, done, failed, timeoutMs) {
+        if (!bridgeReady) {
+            if (failed) failed("ChunkTech needs to run inside Basecamp with ChunkTech Core installed.")
+            return
+        }
+        logos.callModuleAsync("chunktech_core", method, args, function(reply) {
+            var res = Logic.replyKind(reply)
+            if (res.kind === "ok") {
+                if (done) done(res.value)
+            } else {
+                if (failed) failed(res.error || "ChunkTech Core didn't answer.", res.kind === "busy")
+            }
+        }, timeoutMs || 30000)
+    }
 
     function callNames(method, args, done, failed, timeoutMs) {
         if (!bridgeReady) {
@@ -96,13 +113,51 @@ Item {
 
     function loadConfig() {
         configError = ""
-        callNames("get_config", [], function(value) {
-            if (value && typeof value === "object") {
-                moduleVersion = Logic.clean(value.module_version || "")
-                walletInfo = Logic.walletCapabilities(value)
+        callCore("version", [], function(cv) {
+            if (cv && typeof cv === "object")
+                coreVersion = Logic.clean(cv.version || "")
+        }, function() {}, 10000)
+        callNames("get_config", [], function(cfg) {
+            if (cfg && typeof cfg === "object") {
+                moduleVersion = Logic.clean(cfg.module_version || "")
+                callNames("capabilities", [], function(caps) {
+                    walletInfo = Logic.walletCapabilities(cfg, caps)
+                }, function() {
+                    walletInfo = Logic.walletCapabilities(cfg, null)
+                }, 15000)
             }
         }, function(err) {
             configError = err
+        }, 15000)
+        callNames("granted_accounts", [], function(g) {
+            walletConnected = !!(g && g.connected === true)
+        }, function() {}, 10000)
+    }
+
+    function ensureConnected(onReady, onFail) {
+        if (walletConnected) {
+            onReady()
+            return
+        }
+        callNames("granted_accounts", [], function(g) {
+            if (g && g.connected === true) {
+                walletConnected = true
+                onReady()
+            } else {
+                callNames("request_access", ["Sign lez-chunk transactions for files you store in ChunkTech"], function(req) {
+                    if (req && req.state === "approved") {
+                        walletConnected = true
+                        onReady()
+                    } else {
+                        openNamesWallet()
+                        onFail("Approve account access in Names Wallet first, then press Store on LEZ again.")
+                    }
+                }, function(err) {
+                    onFail(err)
+                }, 15000)
+            }
+        }, function(err) {
+            onFail(err)
         }, 15000)
     }
 
@@ -157,7 +212,23 @@ Item {
         }
     }
 
-    // ── Step 1 actions ───────────────────────────────────────────────────────────────
+    // ── Step 1 actions (chunktech_core prepares calls -> Names Wallet signs via `calls`) ──
+
+    function submitSetText(st) {
+        if (!st || !st.name)
+            return
+        pointAsking = true
+        callNames("propose_set_text", [st.name, st.key, st.value, st.summary, st.options_json], function(pVal) {
+            pointAsking = false
+            pointRequestId = String(pVal.request || "")
+            pointRequest = pVal
+            openNamesWallet()
+        }, function(pErr) {
+            pointAsking = false
+            pointError = pErr
+            openNamesWallet()
+        }, 30000)
+    }
 
     function startStore() {
         if (storeAsking || storeWaiting)
@@ -182,41 +253,55 @@ Item {
         var chosenMime = showMimeField ? customMime.trim() : ""
         var cleanName = wantName ? Logic.normalizeName(nameInput) : ""
         var asFolder = folderMode
-        callNames(asFolder ? "propose_store_folder" : "propose_store_file", asFolder ? [chosenPath] : [chosenPath, chosenMime], function(value) {
-            storeAsking = false
-            var reqId = String(value.request || "")
-            storeRequestId = reqId
-            storeRequest = value
-            clockNow = Date.now()
-            storedAddress = ""
-            storedFilename = Logic.clean(value.folder_name || value.filename || Logic.fileNameOf(chosenPath))
-            storedSize = Number(value.size || 0)
-            storedPieces = Number(value.pieces || 0)
-            storedFeeSpent = ""
-            pointedName = ""
-            pointRequestId = ""
-            pointRequest = null
-            if (wantName && reqId !== "") {
-                // Propose name registration/pointing right away so Names Wallet shows the
-                // name approval sheet immediately and runs registration in parallel.
-                pointAsking = true
-                callNames("propose_point_name", [cleanName, "pending:" + reqId], function(pVal) {
-                    pointAsking = false
-                    pointRequestId = String(pVal.request || "")
-                    pointRequest = pVal
-                    openNamesWallet()
-                }, function(pErr) {
-                    pointAsking = false
-                    pointError = pErr
-                    openNamesWallet()
-                }, 30000)
-            } else {
-                openNamesWallet()
-            }
+        var chunkProg = walletInfo.lezChunk || Logic.DEFAULT_CHUNK_PROGRAM
+
+        ensureConnected(function() {
+            var prepMethod = asFolder ? "prepare_folder" : "prepare_file"
+            var prepArgs = asFolder ? [chosenPath, chunkProg] : [chosenPath, chosenMime, chunkProg]
+            callCore(prepMethod, prepArgs, function(prep) {
+                callNames("propose_calls", [prep.calls_json, prep.summary, prep.options_json || "{}"], function(req) {
+                    storeAsking = false
+                    var reqId = String(req.request || "")
+                    uploadId = String(prep.upload_id || "")
+                    storeRequestId = reqId
+                    storeRequest = Object.assign({}, prep, req, { kind: asFolder ? "store_folder" : "store_file" })
+                    clockNow = Date.now()
+                    storedAddress = ""
+                    storedFilename = Logic.clean(prep.folder_name || prep.filename || Logic.fileNameOf(chosenPath))
+                    storedSize = Number(prep.size || 0)
+                    storedPieces = Number(prep.pieces || 0)
+                    storedFeeSpent = ""
+                    pointedName = ""
+                    pointRequestId = ""
+                    pointRequest = null
+                    callCore("attach_request", [uploadId, reqId], function() {}, function() {}, 10000)
+                    if (wantName && uploadId !== "") {
+                        callCore("prepare_point_name", [cleanName, "pending:" + uploadId, "true"], function(pRes) {
+                            if (pRes && pRes.ready && pRes.set_text) {
+                                submitSetText(pRes.set_text)
+                            } else {
+                                pointRequest = { state: "running", phase: "waiting_upload", name: cleanName, progress: (pRes && pRes.progress) || "" }
+                                openNamesWallet()
+                            }
+                        }, function(pErr) {
+                            pointError = pErr
+                            openNamesWallet()
+                        }, 15000)
+                    } else {
+                        openNamesWallet()
+                    }
+                }, function(err) {
+                    storeAsking = false
+                    storeError = err
+                }, 60000)
+            }, function(err) {
+                storeAsking = false
+                storeError = err
+            }, 60000)
         }, function(err) {
             storeAsking = false
             storeError = err
-        }, 30000)
+        })
     }
 
     function cancelStore() {
@@ -234,6 +319,7 @@ Item {
     function startOver() {
         filePath = ""
         customMime = ""
+        uploadId = ""
         storeRequestId = ""
         storeRequest = null
         storeError = ""
@@ -271,7 +357,7 @@ Item {
         pointError = ""
     }
 
-    // ── Step 2 actions ───────────────────────────────────────────────────────────────
+    // ── Step 2 actions (chunktech_core prepares set_text -> Names Wallet signs) ──────
 
     function startPointName() {
         if (pointAsking || pointWaiting)
@@ -284,8 +370,8 @@ Item {
                 return
             }
             target = addrCheck.cid
-        } else if (storeWaiting && storeRequestId !== "") {
-            target = "pending:" + storeRequestId
+        } else if (storeWaiting && uploadId !== "") {
+            target = "pending:" + uploadId
         } else {
             pointError = "Choose a file and press Store on LEZ (or paste an existing address) first."
             return
@@ -298,12 +384,13 @@ Item {
         pointError = ""
         pointAsking = true
         var cleanName = Logic.normalizeName(nameInput)
-        callNames("propose_point_name", [cleanName, target], function(value) {
+        callCore("prepare_point_name", [cleanName, target, "true"], function(pRes) {
             pointAsking = false
-            pointRequestId = String(value.request || "")
-            pointRequest = value
-            pointedName = ""
-            openNamesWallet()
+            if (pRes && pRes.ready && pRes.set_text) {
+                submitSetText(pRes.set_text)
+            } else {
+                pointRequest = { state: "running", phase: "waiting_upload", name: cleanName, progress: (pRes && pRes.progress) || "" }
+            }
         }, function(err) {
             pointAsking = false
             pointError = err
@@ -329,19 +416,41 @@ Item {
         if (storeWaiting && !storePollBusy) {
             storePollBusy = true
             var sid = storeRequestId
+            var uid = uploadId
             callNames("request_status", [sid], function(value) {
-                storePollBusy = false
-                if (storeRequestId !== sid)
+                if (storeRequestId !== sid) {
+                    storePollBusy = false
                     return
-                storeRequest = value
-                clockNow = Date.now()
-                if (value.state === "done") {
-                    storedAddress = Logic.clean(value.cid || value.address || "")
-                    storedFilename = Logic.clean(value.filename || storedFilename)
-                    storedSize = Number(value.size || storedSize)
-                    storedPieces = Number(value.total || value.pieces || storedPieces)
-                    storedFeeSpent = Logic.clean(value.fee_spent || "")
                 }
+                callCore("update_upload", [uid, JSON.stringify(value)], function(updated) {
+                    storePollBusy = false
+                    if (storeRequestId !== sid)
+                        return
+                    storeRequest = Object.assign({}, storeRequest || {}, updated, { kind: folderMode ? "store_folder" : "store_file" })
+                    clockNow = Date.now()
+                    if (updated && updated.next_batch) {
+                        var nb = updated.next_batch
+                        callNames("propose_calls", [nb.calls_json, nb.summary, nb.options_json || "{}"], function(nextReq) {
+                            var nextId = String(nextReq.request || "")
+                            storeRequestId = nextId
+                            callCore("attach_request", [uid, nextId], function() {}, function() {}, 10000)
+                            openNamesWallet()
+                        }, function(err) {
+                            storeError = err
+                        }, 60000)
+                    } else if (updated && updated.state === "done") {
+                        storedAddress = Logic.clean(updated.cid || updated.address || "")
+                        storedFilename = Logic.clean(updated.filename || storedFilename)
+                        storedSize = Number(updated.size || storedSize)
+                        storedPieces = Number(updated.pieces || storedPieces)
+                        storedFeeSpent = Logic.clean(updated.fee_spent || "")
+                        if (updated.ready_set_text)
+                            submitSetText(updated.ready_set_text)
+                    }
+                }, function() {
+                    storePollBusy = false
+                    storeRequest = Object.assign({}, storeRequest || {}, value)
+                }, 15000)
             }, function() {
                 storePollBusy = false
             }, 15000)

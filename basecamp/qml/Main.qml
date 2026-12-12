@@ -12101,6 +12101,36 @@ Item {
             }
         }
 
+        // Generic LNS text record update (`set_text`, Names 0.23).
+        ColumnLayout {
+            visible: sheetBody.kind === "set_text"
+            Layout.fillWidth: true
+            spacing: 6
+            Fact { visible: root.zoneFact(sheetBody.request) !== ""; label: "Zone"; value: root.zoneFact(sheetBody.request) }
+            Fact { label: "LNS name"; value: sheetBody.kind === "set_text" ? Logic.clean(sheetBody.request.display || sheetBody.request.name || "") : "" }
+            Fact { label: "Record key"; code: true; value: sheetBody.kind === "set_text" ? Logic.clean(sheetBody.request.key || "") : "" }
+            Fact {
+                label: "Record value"
+                code: true
+                value: sheetBody.kind === "set_text"
+                    ? (String(sheetBody.request.value || "") === "" ? "(clear this record)" : root.shorten(String(sheetBody.request.value || "")))
+                    : ""
+                full: sheetBody.kind === "set_text" ? String(sheetBody.request.value || "") : ""
+            }
+            Fact {
+                visible: sheetBody.kind === "set_text" && sheetBody.request.action === "register_and_set"
+                label: "Registration"
+                value: sheetBody.kind === "set_text" ? "Register first (" + Logic.clean(sheetBody.request.term || "1y") + "), then set record" : ""
+            }
+            Fact { label: "Estimated total"; value: sheetBody.kind === "set_text" ? Logic.clean(sheetBody.request.fee_note || "") : "" }
+            Hint {
+                visible: sheetBody.kind === "set_text" && sheetBody.request.app_summary !== ""
+                textFormat: Text.PlainText
+                font.pixelSize: root.px(15)
+                text: sheetBody.kind === "set_text" ? "The app describes it as: “" + sheetBody.request.app_summary + "” (its own words, not checked)" : ""
+            }
+        }
+
         // A private call: what the wallet's own simulation shows it does. The app's
         // words are shown apart and never decide anything.
         ColumnLayout {
@@ -12378,7 +12408,7 @@ Item {
             Layout.topMargin: 8
             spacing: 10
             Action {
-                label: sheetBody.request !== null && sheetBody.request.checking === true ? "Waiting for the check…" : sheetBody.kind === "connect" ? "Share" : sheetBody.kind === "call" ? "Approve and sign" : sheetBody.kind === "calls" ? "Approve and send all" : sheetBody.kind === "private_call" ? "Approve, prove and send" : sheetBody.kind === "secret" ? "Allow" : sheetBody.kind === "token_source" ? "Show these tokens" : sheetBody.kind === "relayed_call" ? "Approve" : sheetBody.kind === "programs" ? "Allow these programs" : sheetBody.kind === "store_file" || sheetBody.kind === "store_folder" ? "Approve and store" : sheetBody.kind === "point_name" ? (sheetBody.request && sheetBody.request.action === "register_and_set" ? "Register and point" : "Approve and point") : "Approve and send"
+                label: sheetBody.request !== null && sheetBody.request.checking === true ? "Waiting for the check…" : sheetBody.kind === "connect" ? "Share" : sheetBody.kind === "call" ? "Approve and sign" : sheetBody.kind === "calls" ? "Approve and send all" : sheetBody.kind === "set_text" ? (sheetBody.request && sheetBody.request.action === "register_and_set" ? "Register and update" : "Approve and update") : sheetBody.kind === "private_call" ? "Approve, prove and send" : sheetBody.kind === "secret" ? "Allow" : sheetBody.kind === "token_source" ? "Show these tokens" : sheetBody.kind === "relayed_call" ? "Approve" : sheetBody.kind === "programs" ? "Allow these programs" : sheetBody.kind === "store_file" || sheetBody.kind === "store_folder" ? "Approve and store" : sheetBody.kind === "point_name" ? (sheetBody.request && sheetBody.request.action === "register_and_set" ? "Register and point" : "Approve and point") : "Approve and send"
                 strong: true
                 enabledNow: root.appCanApprove()
                 onPressed: root.answerAppRequest(true)

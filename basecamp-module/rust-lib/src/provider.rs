@@ -60,11 +60,203 @@ pub const TRANSFER: &str = "transfer";
 pub const CALL: &str = "call";
 /// Ordered batch of public program calls, approved in one sheet (provider_batch.rs).
 pub use crate::provider_batch::CALLS;
+/// Generic LNS text record update (optionally registering a free name first).
+pub const SET_TEXT: &str = "set_text";
 /// A testimonial inscribed on the Logos Blockchain (LP-0022, provider_inscribe.rs).
 pub const INSCRIBE: &str = "inscribe";
 /// A private call, a secret grant and a token source (provider_private.rs).
 pub use crate::provider_private::{PRIVATE_CALL, SECRET, TOKEN_SOURCE};
 use crate::provider_private::grouped;
+
+/// Limits for generic `set_text` requests.
+pub const MAX_TEXT_KEY: usize = 64;
+pub const MAX_TEXT_VALUE: usize = 512;
+pub const MAX_CLEAR_KEYS: usize = 4;
+pub const SET_TEXT_FEE_ESTIMATE: u128 = 600_000;
+pub const REGISTER_FEE_ESTIMATE: u128 = 1_500_000;
+
+/// How long after a registration commitment its reveal is due if the CLI log didn't say.
+#[cfg(not(test))]
+pub const REVEAL_DUE_FALLBACK_MS: u64 = 6 * 60 * 1000;
+#[cfg(test)]
+pub const REVEAL_DUE_FALLBACK_MS: u64 = 0;
+
+/// Parsed options for `propose_set_text`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetTextOptions {
+    pub clear_keys: Vec<String>,
+    pub register_if_free: bool,
+    pub term: String,
+}
+
+/// Validates an LNS text record key (1..=64 printable ASCII, no whitespace or `=`).
+pub fn validate_text_key(raw: &str) -> Result<String, String> {
+    let key = raw.trim();
+    if key.is_empty() || key.len() > MAX_TEXT_KEY {
+        return Err(format!("text record key must be 1 to {MAX_TEXT_KEY} characters"));
+    }
+    if !key.bytes().all(|b| b.is_ascii_graphic() && b != b'=') {
+        return Err("text record key must be printable ASCII without spaces or '='".to_owned());
+    }
+    Ok(key.to_owned())
+}
+
+/// Validates an LNS text record value (up to 512 bytes, no control chars; empty clears the key).
+pub fn validate_text_value(raw: &str) -> Result<String, String> {
+    let val = raw.trim();
+    if val.len() > MAX_TEXT_VALUE {
+        return Err(format!("text record value is at most {MAX_TEXT_VALUE} bytes"));
+    }
+    if val.chars().any(char::is_control) {
+        return Err("text record value must not contain control characters".to_owned());
+    }
+    Ok(val.to_owned())
+}
+
+/// Parses `propose_set_text`'s `options_json`: `{}` or
+/// `{"clear_keys": [...], "register_if_free": bool, "term": "30d"|"1y"|"5y"|"permanent"}`.
+pub fn parse_set_text_options(options_json: &str) -> Result<SetTextOptions, String> {
+    let text = if options_json.trim().is_empty() { "{}" } else { options_json.trim() };
+    let val: Value = serde_json::from_str(text).map_err(|_| "options_json must be a JSON object".to_owned())?;
+    let fields = val.as_object().ok_or("options_json must be a JSON object")?;
+    for key in fields.keys() {
+        if !matches!(key.as_str(), "clear_keys" | "register_if_free" | "term") {
+            return Err(format!("unknown option {key}: propose_set_text accepts clear_keys, register_if_free, term"));
+        }
+    }
+    let mut clear_keys = Vec::new();
+    if let Some(raw) = fields.get("clear_keys").filter(|v| !v.is_null()) {
+        let arr = raw.as_array().ok_or("clear_keys must be a JSON array of strings")?;
+        if arr.len() > MAX_CLEAR_KEYS {
+            return Err(format!("clear_keys has at most {MAX_CLEAR_KEYS} entries"));
+        }
+        for entry in arr {
+            let s = entry.as_str().ok_or("each clear_keys entry must be a string")?;
+            let k = validate_text_key(s)?;
+            if !clear_keys.contains(&k) {
+                clear_keys.push(k);
+            }
+        }
+    }
+    let register_if_free = match fields.get("register_if_free") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err("register_if_free must be a boolean".to_owned()),
+    };
+    let term = match fields.get("term") {
+        None | Some(Value::Null) => "1y".to_owned(),
+        Some(Value::String(t)) if matches!(t.trim(), "30d" | "1y" | "5y" | "permanent") => t.trim().to_owned(),
+        Some(_) => return Err("term must be \"30d\", \"1y\", \"5y\", or \"permanent\"".to_owned()),
+    };
+    Ok(SetTextOptions { clear_keys, register_if_free, term })
+}
+
+/// Builds a pending generic `set_text` request for `name`.
+#[allow(clippy::too_many_arguments)]
+pub fn set_text_request(
+    app: &str,
+    name: &str,
+    key: &str,
+    value: &str,
+    summary: &str,
+    clear_keys: &[String],
+    paying: &str,
+    register_first: bool,
+    term: &str,
+    reg_price: u128,
+    reg_mode: &str,
+    now: u64,
+) -> Result<Value, String> {
+    let key = validate_text_key(key)?;
+    let value = validate_text_value(value)?;
+    let display = format!("{name}{}", registry::NAME_SUFFIX);
+    let action = if register_first { "register_and_set" } else { "set_text" };
+    let fee_est = if register_first {
+        reg_price.saturating_add(REGISTER_FEE_ESTIMATE).saturating_add(SET_TEXT_FEE_ESTIMATE)
+    } else {
+        SET_TEXT_FEE_ESTIMATE
+    };
+    let fee_note = if register_first && reg_price > 0 {
+        format!("about {} LEZ ({} LEZ {} + network fees)", grouped(fee_est), grouped(reg_price), reg_mode)
+    } else {
+        format!("about {} LEZ (network fee)", grouped(fee_est))
+    };
+    let mut request = base(app, SET_TEXT, now)?;
+    request.insert("name".into(), json!(name));
+    request.insert("display".into(), json!(display));
+    request.insert("key".into(), json!(key));
+    request.insert("value".into(), json!(value));
+    request.insert("clear_keys".into(), json!(clear_keys));
+    request.insert("action".into(), json!(action));
+    request.insert("term".into(), json!(term));
+    request.insert("registry_price".into(), json!(reg_price.to_string()));
+    request.insert("registry_mode".into(), json!(reg_mode));
+    request.insert("account".into(), json!(paying));
+    request.insert("fee_estimate".into(), json!(fee_est.to_string()));
+    request.insert("fee_note".into(), json!(fee_note));
+    request.insert("steps_total".into(), json!(if register_first { 2 } else { 1 }));
+    request.insert("step".into(), json!(1));
+    request.insert("app_summary".into(), json!(clean_text(summary, MAX_TEXT)));
+    Ok(Value::Object(request))
+}
+
+/// CLI arguments for setting `key` = `value` on `name` (and clearing `clear_keys`, or clearing
+/// `key` itself when `value` is empty).
+pub fn set_text_cli_args(name: &str, key: &str, value: &str, clear_keys: &[String]) -> Vec<String> {
+    if value.is_empty() || !clear_keys.is_empty() {
+        let mut args = vec!["profile".to_owned()];
+        if value.is_empty() {
+            args.push(format!("--clear={key}"));
+        } else {
+            args.push(format!("--set={key}={value}"));
+        }
+        for k in clear_keys {
+            if k != key {
+                args.push(format!("--clear={k}"));
+            }
+        }
+        args.push("--".to_owned());
+        args.push(name.to_owned());
+        args
+    } else {
+        vec![
+            "set-text".to_owned(),
+            "--".to_owned(),
+            name.to_owned(),
+            key.to_owned(),
+            value.to_owned(),
+        ]
+    }
+}
+
+/// CLI arguments for committing to a public registration (`register --owner <id> --term=<term> --commit-only`).
+pub fn register_commit_cli_args(owner_bare: &str, name: &str, term: &str) -> Vec<String> {
+    vec![
+        "register".to_owned(),
+        format!("--owner={owner_bare}"),
+        format!("--term={term}"),
+        "--commit-only".to_owned(),
+        "--".to_owned(),
+        name.to_owned(),
+    ]
+}
+
+/// CLI arguments for revealing/completing a public registration (`register --owner <id> --term=<term> --wait`).
+pub fn register_reveal_cli_args(owner_bare: &str, name: &str, term: &str) -> Vec<String> {
+    vec![
+        "register".to_owned(),
+        format!("--owner={owner_bare}"),
+        format!("--term={term}"),
+        "--wait".to_owned(),
+        "--".to_owned(),
+        name.to_owned(),
+    ]
+}
+
+/// Parses `reveal-ready-at <ms>` from a `register --commit-only` log.
+pub fn parse_reveal_ready_at(log: &str) -> Option<u64> {
+    log.lines().rev().find_map(|line| line.trim().strip_prefix("reveal-ready-at ")?.trim().parse().ok())
+}
 
 /// Version of the frozen Wallet Provider interface (`WALLET-API.md`).
 /// From v1 on, only optional fields and new request kinds are added.
@@ -80,6 +272,7 @@ pub fn capabilities() -> Value {
             TRANSFER,
             CALL,
             CALLS,
+            SET_TEXT,
             PRIVATE_CALL,
             crate::provider_public::RELAYED_CALL,
             crate::provider_public::PROGRAMS,
@@ -96,6 +289,7 @@ pub fn capabilities() -> Value {
             TRANSFER: ["asset", "amount", "destination", "token_program_prefix"],
             CALL: ["program_id", "accounts", "instruction_hex", "summary", "prefer", "reads_clock", "reaches_tokens", "holding_setup"],
             CALLS: ["calls", "summary", "prefer", "label", "tx_refs"],
+            SET_TEXT: ["name", "key", "value", "summary", "clear_keys", "register_if_free", "term"],
             PRIVATE_CALL: ["account", "programs", "accounts", "message", "openings", "fee_payer", "declared", "reveal_account", "signer", "authorizes", "summary"],
             crate::provider_public::RELAYED_CALL: ["account", "program", "message", "accounts", "fee", "privacy", "summary", "resign"],
             crate::provider_public::PROGRAMS: ["programs", "reason"],
@@ -1183,7 +1377,7 @@ impl Store {
                     && request["app"].as_str().is_some_and(|app| app_name(app).is_ok())
                     && matches!(
                         request["kind"].as_str(),
-                        Some(CONNECT | TRANSFER | CALL | CALLS | INSCRIBE | PRIVATE_CALL | SECRET | TOKEN_SOURCE)
+                        Some(CONNECT | TRANSFER | CALL | CALLS | SET_TEXT | INSCRIBE | PRIVATE_CALL | SECRET | TOKEN_SOURCE)
                             | Some(crate::provider_public::RELAYED_CALL | crate::provider_public::PROGRAMS)
                             | Some(
                                 crate::provider_chunk::STORE_FILE
@@ -1455,6 +1649,30 @@ pub fn app_view(request: &Value) -> Value {
                 "programs",
                 "started",
                 "finished",
+            ] {
+                view[key] = request[key].clone();
+            }
+            zone_view(&mut view, request);
+        }
+        Some(SET_TEXT) => {
+            for key in [
+                "name",
+                "display",
+                "key",
+                "value",
+                "clear_keys",
+                "action",
+                "term",
+                "registry_price",
+                "registry_mode",
+                "fee_estimate",
+                "fee_note",
+                "step",
+                "steps_total",
+                "phase",
+                "started",
+                "finished",
+                "progress",
             ] {
                 view[key] = request[key].clone();
             }

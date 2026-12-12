@@ -9,7 +9,8 @@ export const PIECE_SIZE = 65536
 export const FEE_PER_PIECE = 2800000
 export const ADDRESS_PREFIX = "lezchunk:"
 export const LINKS_CONTENT_TYPE = "text/vnd.logos.lns-links"
-export const NEEDED_MODULE = "0.21.17"
+export const NEEDED_MODULE = "0.23.0"
+export const DEFAULT_CHUNK_PROGRAM = "Gh1qTEPBjXcSTrWFuyG5vH3WqtKYesMCHoALGCjKCRVb"
 export const LEZ_CHUNK_CODEC = 0x300c01
 
 var B58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
@@ -419,27 +420,29 @@ export function replyKind(reply) {
     return { kind: "busy", value: null, error: clean(text || "Names Wallet didn't answer in time.") }
 }
 
-/// Checks `get_config`'s value for `store_file`, `store_folder`, and `point_name` support and LEZ 0.4 network.
+/// Checks Names Wallet's `capabilities()` (and `get_config()`) for generic `calls` and `set_text`
+/// support and LEZ 0.4 network. ChunkTech never requires chunk-specific wallet methods.
 /// Returns `{ ready, outdated, on04, host, lezChunk, warning }`.
-export function walletCapabilities(config) {
+export function walletCapabilities(config, caps) {
     if (!config || typeof config !== "object")
-        return { ready: false, outdated: false, on04: false, host: "", lezChunk: "", warning: "" }
+        return { ready: false, outdated: false, on04: false, host: "", lezChunk: DEFAULT_CHUNK_PROGRAM, warning: "" }
+    var kinds = caps && Array.isArray(caps.kinds) ? caps.kinds : []
     var features = Array.isArray(config.features) ? config.features : []
-    var hasChunk = features.indexOf("store_file") >= 0
-        && features.indexOf("store_folder") >= 0
-        && features.indexOf("point_name") >= 0
+    var hasCalls = kinds.indexOf("calls") >= 0 || features.indexOf("calls") >= 0
+    var hasSetText = kinds.indexOf("set_text") >= 0 || features.indexOf("set_text") >= 0
+    var supported = hasCalls && hasSetText
     var netObj = config.names_network && typeof config.names_network === "object" ? config.names_network : null
     var netId = netObj ? String(netObj.id || "") : ""
     var on04 = netId === "lez-0.4"
     var seq = String(config.sequencer || "")
     var host = hostOf(seq)
-    var lezChunk = config.lez_chunk ? clean(config.lez_chunk) : ""
+    var lezChunk = config.lez_chunk ? clean(config.lez_chunk) : DEFAULT_CHUNK_PROGRAM
     var warning = ""
-    if (!hasChunk)
-        warning = "ChunkTech needs Names " + NEEDED_MODULE + " or later (this build is " + clean(config.module_version || "older") + ")."
+    if (!supported)
+        warning = "ChunkTech needs a wallet supporting API v1 `calls` and `set_text` (Names " + NEEDED_MODULE + " or later; this build is " + clean(config.module_version || "older") + ")."
     else if (!on04)
         warning = "Names Wallet is on LEZ 0.3 right now. Switch to the LEZ testnet (LEZ 0.4) in Names Wallet → Settings → Network."
-    return { ready: hasChunk && on04, outdated: !hasChunk, on04: on04, host: host, lezChunk: lezChunk, warning: warning }
+    return { ready: supported && on04, outdated: !supported, on04: on04, host: host, lezChunk: lezChunk, warning: warning }
 }
 
 /// Extracts `host` from a sequencer URL for the `Runs on` line.

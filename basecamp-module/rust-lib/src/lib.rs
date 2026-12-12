@@ -1493,6 +1493,13 @@ pub trait NamesModule: Send + 'static {
     /// resumes across restarts, and stops at the first failure with a plain message.
     fn propose_calls(&mut self, calls_json: String, summary: String, options_json: String) -> String;
 
+    /// Asks the person to set an LNS text record `key` = `value` on `name` (empty `value` clears
+    /// the key). Optional `options_json`: `{}` or `{"clear_keys": [...], "register_if_free":
+    /// bool, "term": "30d"|"1y"|"5y"|"permanent"}`. `summary` (up to 280 chars) is shown as the
+    /// app's own words. Generic for any app; no prior account access is needed because the person
+    /// approves the change directly in Names Wallet.
+    fn propose_set_text(&mut self, name: String, key: String, value: String, summary: String, options_json: String) -> String;
+
     /// How this app's request `request_id` stands: `{request, kind, state,
     /// created, expires, decided, account, tx, error, ...}`. `state` is
     /// `pending` (waiting for the person), `approved` (access given;
@@ -2393,7 +2400,8 @@ const LOCAL_CLOCK_SLACK_MS: u64 = 24 * 60 * 60 * 1000;
 /// `token_new_account`, `tokens_added`, `forget_token`); Names app only.
 /// `capabilities` (0.23): `capabilities()` returns `{"api": 1, "kinds": [...], "fields": {...}}`.
 /// `calls` (0.23): `propose_calls` sends an ordered batch of program calls under one approval.
-const MODULE_FEATURES: [&str; 30] = ["reveal_name", "request_access_with", "file_sha256", "grant_add_account", "app_note", "app_settings", "bundled_tool", "registry_v8", "test_lez_faucet", "bridge_token_send", "burn_opening", "account_import", "network_custom", "call_reads_clock", "call_reaches_tokens", "address_repair", "app_name_reads", "show_name", "store_file", "store_folder", "point_name", "names_messages", "pending_dismiss", "private_call_signer", "sent_state", "add_token", "call_prefer", "swap", "capabilities", "calls"];
+/// `set_text` (0.23): `propose_set_text` sets an LNS text record (optionally registering a free name).
+const MODULE_FEATURES: [&str; 31] = ["reveal_name", "request_access_with", "file_sha256", "grant_add_account", "app_note", "app_settings", "bundled_tool", "registry_v8", "test_lez_faucet", "bridge_token_send", "burn_opening", "account_import", "network_custom", "call_reads_clock", "call_reaches_tokens", "address_repair", "app_name_reads", "show_name", "store_file", "store_folder", "point_name", "names_messages", "pending_dismiss", "private_call_signer", "sent_state", "add_token", "call_prefer", "swap", "capabilities", "calls", "set_text"];
 
 /// What a call that says it is a burn answers when it isn't one to a bridge a burn may go to.
 const NOT_A_BURN_BRIDGE: &str = "the wallet signs a burn only to a bridge whose vault releases by proof (bridge v4 or v5), and this call isn't one to its token program";
@@ -10547,6 +10555,114 @@ impl NamesModule for Names {
         })())
     }
 
+    fn propose_set_text(&mut self, name: String, key: String, value: String, summary: String, options_json: String) -> String {
+        reply((|| {
+            let app = asking_app()?;
+            let now = provider::now_ms();
+            self.names_here()?;
+            let name = registry::parse_name(&name)?;
+            let key = provider::validate_text_key(&key)?;
+            let value = provider::validate_text_value(&value)?;
+            let opts = provider::parse_set_text_options(&options_json)?;
+            self.store().room_for(&app, now)?;
+            if !self.home_has_wallet() {
+                let net = self.net.shown();
+                return Err(format!(
+                    "the Names wallet has no wallet on {} yet; create it in Names Wallet first",
+                    net["version"].as_str().unwrap_or("this network")
+                ));
+            }
+            let setup = self.names_setup()?;
+            setup.wallet_ready()?;
+            let default_pub = cli::default_public(&setup)?;
+            let main_pub_id = registry::parse_account(&default_pub)?;
+            let paying = format!("Public/{default_pub}");
+            let registry = self.registry()?;
+            let derived = self.derived(&name);
+            let resolved = registry.resolve(&name, &derived)?;
+            let chain_now = registry.now().unwrap_or_else(|_| registry::local_now());
+
+            let (register_first, reg_price, reg_mode, clear_keys) = if let Some(rec) = resolved.as_ref().filter(|r| !r.gone(chain_now)) {
+                let mut wallet_ids = vec![main_pub_id];
+                if let Ok(held) = self.held() {
+                    for id in held.public {
+                        if !wallet_ids.contains(&id) {
+                            wallet_ids.push(id);
+                        }
+                    }
+                    for (id, _) in held.private {
+                        if !wallet_ids.contains(&id) {
+                            wallet_ids.push(id);
+                        }
+                    }
+                }
+                if !wallet_ids.iter().any(|acct| rec.is_held_by_name(&name, &derived, acct)) {
+                    return Err(format!("{name}{} is already held by someone else; choose another name", registry::NAME_SUFFIX));
+                }
+                if rec.in_grace(chain_now) {
+                    return Err(format!("{name}{} has lapsed and is in its grace period; renew it in Names Wallet first", registry::NAME_SUFFIX));
+                }
+                // Only include requested `clear_keys` that are actually set on chain right now.
+                let present_clears: Vec<String> = opts
+                    .clear_keys
+                    .into_iter()
+                    .filter(|ck| rec.profile.texts.iter().any(|(k, v)| k == ck && !v.is_empty()))
+                    .collect();
+                (false, 0_u128, "fee", present_clears)
+            } else {
+                if !opts.register_if_free {
+                    return Err(format!("{name}{} isn't registered yet; pass register_if_free: true to register it first", registry::NAME_SUFFIX));
+                }
+                if name.contains('.') {
+                    return Err("only top-level names (no dots) can be registered here".to_owned());
+                }
+                let tier = shortlist::tier_of_name(&name);
+                if tier == shortlist::TIER_LOCKED {
+                    return Err(format!("{name}{} is a reserved 1-2 character name and can't be registered", registry::NAME_SUFFIX));
+                }
+                let settings = registry.settings()?;
+                let price_tier = registry::price_tier_for_len(name.len());
+                let term_code = match opts.term.as_str() {
+                    "30d" => registry::TERM_30D,
+                    "5y" => registry::TERM_5Y,
+                    "permanent" => registry::TERM_PERMANENT,
+                    _ => registry::TERM_1Y,
+                };
+                let (price, mode) = match settings.as_ref() {
+                    Some(s) if s.deposit_mode() => (s.deposits[usize::from(tier == shortlist::TIER_THREE)], "deposit"),
+                    Some(s) => (s.price_for(price_tier, term_code), "fee"),
+                    None => (0, "unconfigured"),
+                };
+                (true, price, mode, Vec::new())
+            };
+
+            let mut request = provider::set_text_request(
+                &app,
+                &name,
+                &key,
+                &value,
+                &summary,
+                &clear_keys,
+                &paying,
+                register_first,
+                &opts.term,
+                reg_price,
+                reg_mode,
+                now,
+            )?;
+            let zones = self.zones_now();
+            request["zone"] = json!(zones.current_id());
+            request["zone_name"] = json!(zones.zone().name);
+            request["zone_channel"] = json!(zones.zone().channel);
+            request["network"] = json!(self.net.id());
+            let view = provider::app_view(&request);
+            let store = self.store();
+            store.add(request, now)?;
+            store.save();
+            Ok(view)
+        })())
+    }
+
     fn propose_store_file(&mut self, path: String, mime: String) -> String {
         reply((|| {
             let app = asking_app()?;
@@ -10839,6 +10955,7 @@ impl NamesModule for Names {
                 if kind == provider::TRANSFER
                     || kind == provider::CALL
                     || kind == provider::CALLS
+                    || kind == provider::SET_TEXT
                     || kind == provider::PRIVATE_CALL
                     || kind == provider_chunk::STORE_FILE
                     || kind == provider_chunk::STORE_FOLDER
@@ -10915,6 +11032,11 @@ impl NamesModule for Names {
                 if kind == provider::PRIVATE_CALL || kind == provider::SECRET {
                     let account = request["account"].clone();
                     request["choices"] = json!([{ "account": account, "account_kind": "private", "pays": false, "label": "the account the app asked for", "granted": true }]);
+                }
+                if kind == provider::SET_TEXT {
+                    let account = request["account"].clone();
+                    let acct_kind = account.as_str().map(kind_of).unwrap_or("public");
+                    request["choices"] = json!([{ "account": account, "account_kind": acct_kind, "pays": true, "label": "Names wallet, main public account", "granted": true }]);
                 }
                 if kind == provider_chunk::STORE_FILE
                     || kind == provider_chunk::STORE_FOLDER
@@ -12910,6 +13032,9 @@ impl Names {
         if matches!(kind.as_str(), provider_public::RELAYED_CALL | provider_public::PROGRAMS) {
             return self.approve_public(id, &request, account);
         }
+        if kind == provider::SET_TEXT {
+            return self.approve_set_text(id, &request, account);
+        }
         if matches!(
             kind.as_str(),
             provider_chunk::STORE_FILE | provider_chunk::STORE_FOLDER | provider_chunk::POINT_NAME
@@ -13671,8 +13796,23 @@ impl Names {
         let mut private_activities: Vec<(Option<String>, Value)> = Vec::new();
         // (req_id, signer): `calls` batches interrupted by a restart, to resume automatically.
         let mut resume_batches: Vec<(String, String)> = Vec::new();
+        // (req_id, name, account, term, ready_at): generic `set_text` registrations waiting to reveal.
+        let mut set_text_reveals: Vec<(String, String, String, String, u64)> = Vec::new();
+        // (req_id, name, key, value, clear_keys, account): generic `set_text` step 2 after registration.
+        let mut advance_set_text: Vec<(String, String, String, String, Vec<String>, String)> = Vec::new();
         for request in store.requests.iter_mut().filter(|request| request["state"] == "running") {
             let kind = request["kind"].as_str().unwrap_or_default().to_owned();
+
+            if kind == provider::SET_TEXT && request["phase"] == "reveal_wait" {
+                set_text_reveals.push((
+                    request["id"].as_str().unwrap_or_default().to_owned(),
+                    request["name"].as_str().unwrap_or_default().to_owned(),
+                    request["account"].as_str().unwrap_or_default().to_owned(),
+                    request["term"].as_str().unwrap_or("1y").to_owned(),
+                    request["ready_at"].as_u64().unwrap_or(0),
+                ));
+                continue;
+            }
 
             // Committed, waiting until the commitment is old enough: no job, so the wallet is free.
             if kind == provider_chunk::POINT_NAME && request["phase"] == "reveal_wait" {
@@ -13881,6 +14021,64 @@ impl Names {
                 _ => None,
             };
             if let Some((done, problem)) = ended {
+                if kind == provider::SET_TEXT {
+                    if request["phase"] == "commit" {
+                        let whole = job_id
+                            .as_deref()
+                            .and_then(|job| jobs.as_ref().map(|j| j.whole_log(job)))
+                            .unwrap_or_default();
+                        if done {
+                            let ready_at = provider::parse_reveal_ready_at(&whole)
+                                .unwrap_or_else(|| now.saturating_add(provider::REVEAL_DUE_FALLBACK_MS));
+                            let name = request["name"].as_str().unwrap_or_default().to_owned();
+                            request["job"] = Value::Null;
+                            request["phase"] = json!("reveal_wait");
+                            request["ready_at"] = json!(ready_at);
+                            request["progress"] = json!(reveal_wait_progress(&name, ready_at, now, false));
+                        } else {
+                            request["state"] = json!("failed");
+                            request["finished"] = json!(now);
+                            request["error"] = json!("committing to the name didn't finish");
+                            request["problem"] = json!(problem);
+                        }
+                        changed = true;
+                        continue;
+                    }
+                    if done && request["phase"] == "register" {
+                        let req_id = request["id"].as_str().unwrap_or_default().to_owned();
+                        let name = request["name"].as_str().unwrap_or_default().to_owned();
+                        let key = request["key"].as_str().unwrap_or_default().to_owned();
+                        let value = request["value"].as_str().unwrap_or_default().to_owned();
+                        let clear_keys: Vec<String> = request["clear_keys"]
+                            .as_array()
+                            .map(Vec::as_slice)
+                            .unwrap_or_default()
+                            .iter()
+                            .filter_map(|v| v.as_str().map(str::to_owned))
+                            .collect();
+                        let acct = request["account"].as_str().unwrap_or_default().to_owned();
+                        advance_set_text.push((req_id, name, key, value, clear_keys, acct));
+                        continue;
+                    }
+                    request["finished"] = json!(now);
+                    if done {
+                        let name = request["name"].as_str().unwrap_or_default().to_owned();
+                        let key = request["key"].as_str().unwrap_or_default().to_owned();
+                        request["state"] = json!("done");
+                        request["progress"] = json!(format!("Updated {key} on {name}{}", registry::NAME_SUFFIX));
+                        names_changed.push(name);
+                    } else {
+                        request["state"] = json!("failed");
+                        request["error"] = json!(if request["phase"] == "register" {
+                            "registering the name didn't finish"
+                        } else {
+                            "updating the text record didn't finish"
+                        });
+                        request["problem"] = json!(problem);
+                    }
+                    changed = true;
+                    continue;
+                }
                 if kind == provider_chunk::STORE_FILE {
                     let expected = request["pieces"].as_u64().unwrap_or(0);
                     let started = request["started"]
@@ -14390,6 +14588,70 @@ impl Names {
                 }
             }
         }
+        // Generic `set_text`: advance step 1 (commit -> reveal) and step 2 (register -> set_text).
+        for (req_id, name, account, term, ready_at) in set_text_reveals {
+            let bare = account.strip_prefix("Public/").unwrap_or(&account).to_owned();
+            let start = if now >= ready_at {
+                (|| -> Result<Value, String> {
+                    let setup = self.names_public_setup()?;
+                    let jobs = self.jobs()?;
+                    let job_id = jobs.prepare_paid_by(&name, &bare)?;
+                    let args = provider::register_reveal_cli_args(&bare, &name, &term);
+                    jobs.start(&setup, &job_id, &name, "set_text_register", args, None)
+                })()
+                .map_err(Some)
+            } else {
+                Err(None)
+            };
+            let store = self.store();
+            let Some(request) = store.get_mut(&req_id) else { continue };
+            match start {
+                Ok(started) => {
+                    request["job"] = started["id"].clone();
+                    request["phase"] = json!("register");
+                    request["progress"] = json!(format!("Step 1 of 2: Registering {name}{} (the reveal)…", registry::NAME_SUFFIX));
+                    changed = true;
+                }
+                Err(busy) => {
+                    let line = reveal_wait_progress(&name, ready_at, now, busy.is_some());
+                    if request["progress"].as_str() != Some(line.as_str()) {
+                        request["progress"] = json!(line);
+                        changed = true;
+                    }
+                }
+            }
+        }
+        for (req_id, name, key, value, clear_keys, account) in advance_set_text {
+            if let Some(program) = self.program {
+                self.remember(&program, &name);
+            }
+            let bare = account.strip_prefix("Public/").unwrap_or(&account).to_owned();
+            let step_start = (|| -> Result<Value, String> {
+                let setup = self.names_public_setup()?;
+                let jobs = self.jobs()?;
+                let job_id = jobs.prepare_paid_by(&name, &bare)?;
+                let args = provider::set_text_cli_args(&name, &key, &value, &clear_keys);
+                jobs.start(&setup, &job_id, &name, "set_text", args, None)
+            })();
+            let store = self.store();
+            let Some(request) = store.get_mut(&req_id) else { continue };
+            match step_start {
+                Ok(started) => {
+                    request["job"] = started["id"].clone();
+                    request["phase"] = json!("set_text");
+                    request["step"] = json!(2);
+                    request["progress"] = json!(format!("Step 2 of 2: Updating {key} on {name}{}…", registry::NAME_SUFFIX));
+                    changed = true;
+                }
+                Err(why) => {
+                    request["state"] = json!("failed");
+                    request["finished"] = json!(now);
+                    request["error"] = json!(format!("registered {name}{}, but updating {key} didn't start", registry::NAME_SUFFIX));
+                    request["problem"] = json!(why);
+                    changed = true;
+                }
+            }
+        }
         // Resume any `calls` batch whose worker died (for example after a Basecamp restart).
         for (req_id, signer) in resume_batches {
             let Some(dir) = self.batches_dir() else { continue };
@@ -14554,6 +14816,100 @@ impl Names {
             }
             Err(_) => true,
         }
+    }
+
+    /// Approves a generic `set_text` request (either setting a text record directly on an owned
+    /// name, or registering a free name via commit + reveal wait + register and then setting it).
+    fn approve_set_text(&mut self, id: &str, request: &Value, account: &str) -> Result<Value, String> {
+        let now = provider::now_ms();
+        self.asked_here(request)?;
+        self.names_here()?;
+        let (private, acct_id) = provider::account_ref(account)?;
+        if private {
+            return Err("updating an LNS name uses a public account".to_owned());
+        }
+        let written = provider::account_written(false, &acct_id);
+        let bare_account = registry::account_text(&acct_id);
+        let expected_acct = request["account"].as_str().unwrap_or_default();
+        if !expected_acct.is_empty() && expected_acct != written {
+            return Err(format!("this request pays from {expected_acct}"));
+        }
+        let name = request["name"].as_str().unwrap_or_default().to_owned();
+        let key = request["key"].as_str().unwrap_or_default().to_owned();
+        let value = request["value"].as_str().unwrap_or_default().to_owned();
+        let clear_keys: Vec<String> = request["clear_keys"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect();
+        let term = request["term"].as_str().unwrap_or("1y").to_owned();
+        let action = request["action"].as_str().unwrap_or("set_text");
+        let setup = self.names_public_setup()?;
+        let jobs = self.jobs()?;
+
+        let mut outcome = json!({
+            "decided": now,
+            "started": now,
+            "account": written,
+            "state": "running",
+        });
+
+        if action == "register_and_set" {
+            let job_id = jobs.prepare_paid_by(&name, &bare_account)?;
+            let args = provider::register_commit_cli_args(&bare_account, &name, &term);
+            let started = jobs.start(&setup, &job_id, &name, "set_text_commit", args, None)?;
+            self.log_started(
+                &reply(Ok(started.clone())),
+                json!({
+                    "kind": "set_text",
+                    "chain": "lez",
+                    "app": request["app"],
+                    "from": written,
+                    "name": name,
+                    "key": key,
+                    "action": action,
+                }),
+            );
+            outcome["job"] = started["id"].clone();
+            outcome["phase"] = json!("commit");
+            outcome["step"] = json!(1);
+            outcome["progress"] = json!(format!("Step 1 of 2: Committing to {name}{}…", registry::NAME_SUFFIX));
+        } else {
+            let job_id = jobs.prepare_paid_by(&name, &bare_account)?;
+            let args = provider::set_text_cli_args(&name, &key, &value, &clear_keys);
+            let started = jobs.start(&setup, &job_id, &name, "set_text", args, None)?;
+            self.log_started(
+                &reply(Ok(started.clone())),
+                json!({
+                    "kind": "set_text",
+                    "chain": "lez",
+                    "app": request["app"],
+                    "from": written,
+                    "name": name,
+                    "key": key,
+                    "action": action,
+                }),
+            );
+            outcome["job"] = started["id"].clone();
+            outcome["phase"] = json!("set_text");
+            outcome["step"] = json!(1);
+            outcome["progress"] = json!(format!("Updating {key} on {name}{}…", registry::NAME_SUFFIX));
+        }
+
+        let store = self.store();
+        let view = match store.get_mut(id) {
+            Some(stored) => {
+                for (k, v) in outcome.as_object().into_iter().flatten() {
+                    stored[k.as_str()] = v.clone();
+                }
+                merged(provider::app_view(stored), &json!({ "job": stored["job"] }))
+            }
+            None => outcome,
+        };
+        store.save();
+        Ok(view)
     }
 
     /// Approves a ChunkTech `store_file`, `store_folder`, or `point_name` request.

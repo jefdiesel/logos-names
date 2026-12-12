@@ -47,7 +47,7 @@ check("constants", [MAX_FILE_BYTES, PIECE_SIZE, FEE_PER_PIECE, NEEDED_MODULE, LE
   128 * 1024 * 1024,
   65536,
   2800000,
-  "0.21.17",
+  "0.23.0",
   0x300c01,
 ]);
 
@@ -178,26 +178,26 @@ check("replyKind", [
   replyKind(""),
 ].map((r) => r.kind), ["ok", "ok", "error", "busy", "missing", "busy"]);
 
-check("walletCapabilities ready on 0.4", walletCapabilities({
-  module_version: "0.20.4",
-  features: ["store_file", "store_folder", "point_name"],
+check("walletCapabilities ready on 0.4 via capabilities()", walletCapabilities({
+  module_version: "0.23.0",
+  features: [],
   names_network: { id: "lez-0.4" },
   sequencer: "https://testnet.lez.logos.co",
-  lez_chunk: "G6P3usoP91WiTi8ZnvtMLfPgayK5z8wCtoXqC4uJmCHE",
-}), {
+  lez_chunk: "Gh1qTEPBjXcSTrWFuyG5vH3WqtKYesMCHoALGCjKCRVb",
+}, { api: 1, kinds: ["connect", "call", "calls", "set_text"] }), {
   ready: true,
   outdated: false,
   on04: true,
   host: "testnet.lez.logos.co",
-  lezChunk: "G6P3usoP91WiTi8ZnvtMLfPgayK5z8wCtoXqC4uJmCHE",
+  lezChunk: "Gh1qTEPBjXcSTrWFuyG5vH3WqtKYesMCHoALGCjKCRVb",
   warning: "",
 });
-check("walletCapabilities outdated", walletCapabilities({ module_version: "0.19.8", features: [] }).outdated, true);
+check("walletCapabilities outdated", walletCapabilities({ module_version: "0.19.8", features: [] }, null).outdated, true);
 check("walletCapabilities on LEZ 0.3", walletCapabilities({
-  module_version: "0.20.4",
-  features: ["store_file", "store_folder", "point_name"],
+  module_version: "0.23.0",
+  features: ["calls", "set_text"],
   names_network: { id: "lez-0.3" },
-}).on04, false);
+}, { api: 1, kinds: ["calls", "set_text"] }).on04, false);
 check("hostOf", [hostOf("https://testnet.lez.logos.co/rpc"), hostOf("http://127.0.0.1:3040"), hostOf("")], [
   "testnet.lez.logos.co",
   "127.0.0.1:3040",
@@ -252,7 +252,8 @@ check("metadata.json shape", [
   meta.view,
   meta.dependencies[0].name,
   meta.dependencies[0].version,
-], ["chunktech", "ChunkTech", "0.3.2", "ui_qml", "qml/Main.qml", "names", ">=0.21.17"]);
+  meta.optional_dependencies,
+], ["chunktech", "ChunkTech", "0.4.0", "ui_qml", "qml/Main.qml", "chunktech_core", ">=0.1.0", ["names"]]);
 
 const reserved = /\.(public|private|protected|package|interface|implements|static|let|yield|enum|class|const|export|import|extends|super)\b/;
 const stripStrings = (src) => src.replace(/\/\/[^\n]*/g, "").replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, '""');
@@ -265,32 +266,26 @@ for (const rel of ["./qml/Main.qml", "./qml/logic.mjs", "./qml/kit/Look.qml", ".
 }
 
 const mainQml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
-check("Main.qml required flows and strings", [
+check("Main.qml required flows and strings (decoupled via chunktech_core + Names v1)", [
   mainQml.includes('"Store on LEZ"'),
   mainQml.includes('"Register a name for it?"'),
-  mainQml.includes('"propose_store_file"'),
-  mainQml.includes('"propose_point_name"'),
+  mainQml.includes('"chunktech_core"'),
+  mainQml.includes('"prepare_file"'),
+  mainQml.includes('"prepare_folder"'),
+  mainQml.includes('"propose_calls"'),
+  mainQml.includes('"propose_set_text"'),
+  mainQml.includes('"capabilities"'),
   mainQml.includes('"pending:"'),
   mainQml.includes('"request_status"'),
   mainQml.includes('"Copy CID"'),
   mainQml.includes('"Have an address already?"'),
   mainQml.includes('value: "cid"'),
   mainQml.includes("FileDialog"),
-], [true, true, true, true, true, true, true, true, true, true]);
+  mainQml.includes("FolderDialog"),
+  !mainQml.includes("propose_store_file"),
+  !mainQml.includes("propose_store_folder"),
+  !mainQml.includes("propose_point_name"),
+], [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true]);
 
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
 process.exit(failures ? 1 : 0);
-
-
-// 0.3.0: publish a whole folder (store_folder): one plan line, the folder picker, the folder request.
-{
-  check("folder path: empty refused, a folder path accepted",
-    [Logic.folderPathProblem("") !== "", Logic.folderPathProblem("/Users/me/site")], [true, ""])
-  const req = { kind: "store_folder", file_count: 3, folder_count: 2, size: 150000, pieces: 4, estimated_minutes: 2, fee_note: "about 11,200,000 LEZ" }
-  const plan = Logic.folderPlanLine(req)
-  check("folder plan names files and pieces", [/3 files/.test(plan), /4 pieces/.test(plan)], [true, true])
-  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8")
-  check("Main.qml: folder picker, folder request, folder plan, folder-aware name progress",
-    [qml.includes("FolderDialog"), qml.includes('"propose_store_folder"'), qml.includes("Logic.folderPlanLine(root.storeRequest)"), qml.includes("Logic.pointProgressLine(root.pointRequest, root.folderMode)")],
-    [true, true, true, true])
-}

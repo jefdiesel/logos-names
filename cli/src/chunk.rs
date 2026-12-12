@@ -606,38 +606,10 @@ pub fn default_state_path(file: &Path) -> PathBuf {
     PathBuf::from(os)
 }
 
-/// Guesses a MIME media type from `path`'s extension when `--mime` is omitted.
+/// Guesses a MIME media type from `path`'s extension when `--mime` is omitted
+/// (delegates to `chunktech_core::chunking::guess_mime`).
 pub fn guess_mime(path: &Path) -> &'static str {
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|s| s.to_ascii_lowercase());
-    match ext.as_deref() {
-        Some("png") => "image/png",
-        Some("jpg" | "jpeg") => "image/jpeg",
-        Some("gif") => "image/gif",
-        Some("webp") => "image/webp",
-        Some("svg") => "image/svg+xml",
-        Some("ico") => "image/x-icon",
-        Some("pdf") => "application/pdf",
-        Some("txt") => "text/plain; charset=utf-8",
-        Some("md" | "markdown") => "text/markdown; charset=utf-8",
-        Some("html" | "htm") => "text/html; charset=utf-8",
-        Some("css") => "text/css; charset=utf-8",
-        Some("js" | "mjs") => "text/javascript; charset=utf-8",
-        Some("json") => "application/json",
-        Some("xml") => "application/xml",
-        Some("csv") => "text/csv; charset=utf-8",
-        Some("mp3") => "audio/mpeg",
-        Some("wav") => "audio/wav",
-        Some("ogg") => "audio/ogg",
-        Some("mp4") => "video/mp4",
-        Some("webm") => "video/webm",
-        Some("zip") => "application/zip",
-        Some("gz") => "application/gzip",
-        Some("wasm") => "application/wasm",
-        _ => "application/octet-stream",
-    }
+    chunktech_core::chunking::guess_mime(path)
 }
 
 /// The `lez-chunk` programs: `LEZ_CHUNK_PROGRAM` (one, replacing the list) or the network

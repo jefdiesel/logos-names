@@ -1,0 +1,11 @@
+module chunktech_core {
+  method version() -> tstr description "ChunkTech Core version and default lez-chunk v2 program ID."
+  method prepare_file(path: tstr, mime: tstr, program_id: tstr) -> tstr description "Inspects, optionally compresses (zstd), chunks a local file, records it in the pending store, and returns a Names Wallet `propose_calls` payload (pieces + manifest with tx_refs)."
+  method prepare_folder(path: tstr, program_id: tstr) -> tstr description "Walks a local folder, records its plan in the pending store, and returns the first Names Wallet `propose_calls` batch for all files."
+  method attach_request(upload_id: tstr, request_id: tstr) -> tstr description "Links a Names Wallet `calls` request ID to a pending upload."
+  method update_upload(upload_id: tstr, status_json: tstr) -> tstr description "Updates a pending upload from Names Wallet `request_status`, extracting CIDs when done and returning the next links-list batch for folders when needed."
+  method list_pending() -> tstr description "Lists tracked uploads in the local pending store."
+  method forget_upload(upload_id: tstr) -> tstr description "Removes an upload entry from the local pending store."
+  method prepare_point_name(name: tstr, target: tstr, register_if_free: tstr) -> tstr description "Builds a generic Names Wallet `propose_set_text` payload setting `cid` (and clearing old `chunk`), or binds the name to an in-flight upload."
+  method parse_address(raw: tstr) -> tstr description "Normalizes a lez-chunk CID (z...), lezchunk:<hex>, or bare 64-hex hash."
+}
