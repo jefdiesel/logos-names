@@ -1994,6 +1994,8 @@ struct Names {
     token_program: Option<AccountId>,
     /// Recent `cli_token_info` answers, by token program and definition.
     token_info: HashMap<(AccountId, AccountId), (Value, std::time::Instant)>,
+    /// Verified LNS names checked via `token_info` by `(token_program, definition)`.
+    checked_token_names: HashMap<(AccountId, AccountId), String>,
     /// What the Program Registry said about each asking app's publisher, and when (seconds).
     publishers: HashMap<String, (Value, u64)>,
     /// The Names app's notes to itself that outlive its window (`app_note`), in memory only.
@@ -2285,6 +2287,7 @@ impl Default for Names {
             provider_path: None,
             token_program: None,
             token_info: HashMap::new(),
+            checked_token_names: HashMap::new(),
             publishers: HashMap::new(),
             notes: HashMap::new(),
             zones: zones::Zones::new(bare_home(DEFAULT_SEQUENCER)),
@@ -3630,6 +3633,7 @@ impl Names {
     fn after_reset(&mut self, chain: &str, height: u64) {
         self.forget_all_reads();
         self.token_info.clear();
+        self.checked_token_names.clear();
         self.forget_tokens();
         bridge_net::forget_configs(&self.lez04_rpc());
         if let Some(dir) = config_dir() {
@@ -3685,6 +3689,7 @@ impl Names {
         }
         self.forget_all_reads();
         self.token_info.clear();
+        self.checked_token_names.clear();
         self.forget_tokens();
         bridge_net::forget_configs(&left_rpc);
         bridge_net::forget_configs(&rpc);
@@ -3715,6 +3720,7 @@ impl Names {
         self.bridge_programs = Vec::new();
         self.forget_all_reads();
         self.token_info.clear();
+        self.checked_token_names.clear();
         self.forget_tokens();
         bridge_net::forget_configs(&left_rpc);
         if let Some(dir) = config_dir() {
@@ -4375,6 +4381,7 @@ impl Names {
             // Names are read from home's sequencer, everything else from the zone in use's.
             self.forget_all_reads();
             self.token_info.clear();
+            self.checked_token_names.clear();
         }
         self.save();
         Ok(channel)
@@ -6988,6 +6995,8 @@ fn resolve_answer(registry: &Registry, name: &str, derived: &Derived) -> Result<
     let Some(resolved) = registry.resolve(name, derived)? else {
         return Ok(Value::Null);
     };
+    // Refuse an ambiguous profile with more than one `token` entry (SPEC.md §7).
+    resolved.token_entry()?;
     let settings = registry.settings().ok().flatten();
     let mut value = resolved.to_json_with(settings.as_ref(), registry::local_now());
     let slot = registry::slot_id(name, &derived.id);
@@ -8577,6 +8586,7 @@ impl NamesModule for Names {
                     self.reset_handled = Some(reset_at);
                     self.forget_all_reads();
                     self.token_info.clear();
+                    self.checked_token_names.clear();
                     self.forget_tokens();
                 }
             }
@@ -9271,6 +9281,7 @@ impl NamesModule for Names {
                 // Everything read so far was the other zone's.
                 self.forget_all_reads();
                 self.token_info.clear();
+                self.checked_token_names.clear();
                 self.forget_tokens();
                 self.forget_mine();
                 self.save();
@@ -9346,6 +9357,7 @@ impl NamesModule for Names {
         }
         self.forget_tokens();
         self.token_info.clear();
+        self.checked_token_names.clear();
         self.save();
         true
     }
@@ -9439,11 +9451,21 @@ impl NamesModule for Names {
         }
         reply((|| {
             let (url, program) = self.added_token_chain()?;
-            let definition = token_address(&definition)?;
+            let (definition, lns_name, forwarded_from) = self.resolve_token_input(&definition, &program)?;
             let deadline = registry::Deadline::after(TOKEN_READ_WAIT);
             let found = bridge_net::get_account(&url, &definition, deadline).map_err(|why| format!("Couldn't read that address from the network just now ({}). Try again.", why.trim_end_matches('.')))?;
             let mut info = bridge_net::canonical_token(&found, &program, &definition, &self.bridged_token_programs())?;
             info["short"] = json!(provider::short(&registry::account_text(&definition)));
+            if let Some(name) = &lns_name {
+                self.checked_token_names.insert((program, definition), name.clone());
+                info["lns_name"] = json!(name);
+                info["lns_verified"] = json!(true);
+            } else {
+                self.checked_token_names.remove(&(program, definition));
+                info["lns_name"] = Value::Null;
+                info["lns_verified"] = json!(false);
+            }
+            info["forwarded_from"] = forwarded_from.map_or(Value::Null, Value::from);
             Ok(info)
         })())
     }
@@ -9479,7 +9501,8 @@ impl NamesModule for Names {
         }
         reply((|| {
             let (url, program) = self.added_token_chain()?;
-            let definition = token_address(&definition)?;
+            let (definition, resolved_lns, _) = self.resolve_token_input(&definition, &program)?;
+            let lns_name = resolved_lns.or_else(|| self.checked_token_names.get(&(program, definition)).cloned());
             let (private, id) = provider::account_ref(&account)?;
             if private {
                 return Err("Only a public account can receive tokens on this network.".to_owned());
@@ -9502,9 +9525,14 @@ impl NamesModule for Names {
             let at = provider::short(&registry::account_text(&id));
             match bridge_net::slot_of(&found, &program) {
                 bridge_net::Slot::Holds(held, _) if held == definition => {
-                    save_token_added(&self.tokens_added_key(), json!({ "definition": def_text, "name": info["name"], "account": written, "request": null }))?;
+                    let mut saved = json!({ "definition": def_text, "name": info["name"], "account": written, "request": null });
+                    if let Some(lns) = &lns_name {
+                        saved["lns_name"] = json!(lns);
+                        saved["lns_verified"] = json!(true);
+                    }
+                    save_token_added(&self.tokens_added_key(), saved)?;
                     self.refresh_reads(TOKEN_SLOTS_KEY);
-                    Ok(json!({ "state": "added", "account": written, "name": info["name"] }))
+                    Ok(json!({ "state": "added", "account": written, "name": info["name"], "lns_name": lns_name }))
                 }
                 bridge_net::Slot::Holds(other, _) => Err(format!(
                     "{at} already holds another token ({}). An account can hold only one token of the network's token program; choose another account or make a new one.",
@@ -9516,11 +9544,19 @@ impl NamesModule for Names {
                 bridge_net::Slot::Free if bridge_net::native_of(&found).unwrap_or(0) == 0 => Err(format!("{at} has no LEZ to pay the set-up fee. Send it some LEZ first, or make a new account for {shown}.")),
                 bridge_net::Slot::Free => {
                     let now = provider::now_ms();
-                    let request = provider::own_token_setup_request(NAMES_APP, &program, &definition, &name, &written, now)?;
+                    let mut request = provider::own_token_setup_request(NAMES_APP, &program, &definition, &name, &written, now)?;
+                    if let Some(lns) = &lns_name {
+                        request["token_lns"] = json!(format!("lns:{lns}"));
+                    }
                     let request_id = self.queue_own(request, now)?;
-                    save_token_added(&self.tokens_added_key(), json!({ "definition": def_text, "name": info["name"], "account": written, "request": request_id }))?;
+                    let mut saved = json!({ "definition": def_text, "name": info["name"], "account": written, "request": request_id });
+                    if let Some(lns) = &lns_name {
+                        saved["lns_name"] = json!(lns);
+                        saved["lns_verified"] = json!(true);
+                    }
+                    save_token_added(&self.tokens_added_key(), saved)?;
                     self.refresh_reads(TOKEN_SLOTS_KEY);
-                    Ok(json!({ "state": "pending", "request": request_id, "account": written, "name": info["name"] }))
+                    Ok(json!({ "state": "pending", "request": request_id, "account": written, "name": info["name"], "lns_name": lns_name }))
                 }
             }
         })())
@@ -9532,7 +9568,8 @@ impl NamesModule for Names {
         }
         reply((|| {
             let (url, program) = self.added_token_chain()?;
-            let definition = token_address(&definition)?;
+            let (definition, resolved_lns, _) = self.resolve_token_input(&definition, &program)?;
+            let lns_name = resolved_lns.or_else(|| self.checked_token_names.get(&(program, definition)).cloned());
             let (private, from_id) = provider::account_ref(&from)?;
             if private {
                 return Err("On this network a new account is funded from a public account.".to_owned());
@@ -9564,9 +9601,12 @@ impl NamesModule for Names {
                 return Err("the new account's key doesn't match it, so nothing was sent; it is in your accounts".to_owned());
             }
             let now = provider::now_ms();
-            let request = provider::own_token_fund_request(NAMES_APP, &from_written, &key, &account, amount, &definition, &name, now)?;
+            let mut request = provider::own_token_fund_request(NAMES_APP, &from_written, &key, &account, amount, &definition, &name, now)?;
+            if let Some(lns) = &lns_name {
+                request["for_token_lns"] = json!(format!("lns:{lns}"));
+            }
             let request_id = self.queue_own(request, now)?;
-            Ok(json!({ "account": account, "amount": amount.to_string(), "request": request_id, "name": info["name"] }))
+            Ok(json!({ "account": account, "amount": amount.to_string(), "request": request_id, "name": info["name"], "lns_name": lns_name }))
         })())
     }
 
@@ -10970,6 +11010,10 @@ impl NamesModule for Names {
             })
             .collect();
         let mut views = views;
+        let needs_token_lns = views.iter().any(|v| {
+            v["reaches_tokens"] == true || (v["kind"] == provider::TRANSFER && v["asset_kind"] == "token")
+        });
+        let lns_map = if needs_token_lns { self.verified_token_lns_map() } else { HashMap::new() };
         for view in &mut views {
             // M-2: while the Program Registry is still being asked about this request (its app's
             // publisher, a program), it can't be approved; the sheet says so and the next poll
@@ -10977,6 +11021,16 @@ impl NamesModule for Names {
             let checking = self.still_checking(view);
             view["checking"] = json!(checking.is_some());
             view["checking_what"] = json!(checking);
+            if view["kind"] == provider::TRANSFER && view["asset_kind"] == "token" {
+                let on_current = self
+                    .call_token_program()
+                    .is_some_and(|p| view["token_program"].as_str() == Some(registry::account_text(&p).as_str()));
+                if on_current {
+                    if let Some(lns) = view["asset"].as_str().and_then(|def| lns_map.get(def)) {
+                        view["token_lns"] = json!(lns);
+                    }
+                }
+            }
             if view["kind"] == provider::CALL {
                 if let Some(fee) = self.public_call_fee_estimate(view) {
                     view["fee"] = fee;
@@ -10991,9 +11045,16 @@ impl NamesModule for Names {
                 // What a call that reaches token accounts moves, from the same trial run: Approve
                 // waits for it (Names 0.21).
                 if view["reaches_tokens"] == true {
-                    let trial = self.token_trial_view(view);
+                    let mut merged_lns = None;
+                    if let (Some(def), Some(lns)) = (view["token_setup"].as_str(), view["token_lns"].as_str()) {
+                        let mut m = lns_map.clone();
+                        m.entry(def.to_owned()).or_insert_with(|| lns.to_owned());
+                        merged_lns = Some(m);
+                    }
+                    let active_lns = merged_lns.as_ref().unwrap_or(&lns_map);
+                    let trial = self.token_trial_view_with_lns(view, active_lns);
                     view["token_trial"] = trial;
-                    let trials = self.token_trials_view(view);
+                    let trials = self.token_trials_view_with_lns(view, active_lns);
                     view["token_trials"] = trials;
                 }
             }
@@ -11010,7 +11071,7 @@ impl NamesModule for Names {
                     }
                 }
                 if view["reaches_tokens"] == true {
-                    let trials = self.batch_token_trials_view(view);
+                    let trials = self.batch_token_trials_view_with_lns(view, &lns_map);
                     if let Some(signer) = Self::trial_signer(view) {
                         if let Some(first) = trials.get(&signer) {
                             view["token_trial"] = first.clone();
@@ -12796,53 +12857,139 @@ impl Names {
                 .collect(),
             None => vec![(self.tokens_added_key_for(None), String::new(), false)],
         };
-        let store = self.store();
         let mut all = Vec::new();
-        for (key, program_text, older) in keys {
-            let saved = tokens_added_saved(&key);
-            let mut kept = Vec::new();
-            let mut changed = false;
-            for mut entry in saved {
-                let state = match entry["request"].as_str() {
-                    None => "ready",
-                    Some(id) => match store.get(id).map(|request| request["state"].as_str().unwrap_or_default().to_owned()) {
-                        // Long decided and no longer kept: it was set up or not; the card's read says.
+        {
+            let store = self.store();
+            for (key, program_text, older) in keys {
+                let saved = tokens_added_saved(&key);
+                let mut kept = Vec::new();
+                let mut changed = false;
+                for mut entry in saved {
+                    let state = match entry["request"].as_str() {
                         None => "ready",
-                        Some(state) if state == "done" => "ready",
-                        Some(state) if matches!(state.as_str(), "pending" | "running" | "sent") => "setting_up",
-                        Some(_) => {
-                            changed = true;
-                            continue;
-                        }
-                    },
-                };
-                if state == "ready" && entry["request"].is_string() {
-                    entry["request"] = Value::Null;
-                    changed = true;
+                        Some(id) => match store.get(id).map(|request| request["state"].as_str().unwrap_or_default().to_owned()) {
+                            // Long decided and no longer kept: it was set up or not; the card's read says.
+                            None => "ready",
+                            Some(state) if state == "done" => "ready",
+                            Some(state) if matches!(state.as_str(), "pending" | "running" | "sent") => "setting_up",
+                            Some(_) => {
+                                changed = true;
+                                continue;
+                            }
+                        },
+                    };
+                    if state == "ready" && entry["request"].is_string() {
+                        entry["request"] = Value::Null;
+                        changed = true;
+                    }
+                    entry["state"] = json!(state);
+                    entry["program"] = json!(program_text);
+                    entry["older"] = json!(older);
+                    kept.push(entry);
                 }
-                entry["state"] = json!(state);
-                entry["program"] = json!(program_text);
-                entry["older"] = json!(older);
-                kept.push(entry);
+                if changed {
+                    let stored: Vec<Value> = kept
+                        .iter()
+                        .map(|entry| {
+                            let mut entry = entry.clone();
+                            if let Some(fields) = entry.as_object_mut() {
+                                fields.remove("state");
+                                fields.remove("program");
+                                fields.remove("older");
+                                fields.remove("lns_label");
+                            }
+                            entry
+                        })
+                        .collect();
+                    let _ = save_tokens_added(&key, &stored);
+                }
+                all.extend(kept);
             }
-            if changed {
-                let stored: Vec<Value> = kept
-                    .iter()
-                    .map(|entry| {
-                        let mut entry = entry.clone();
-                        if let Some(fields) = entry.as_object_mut() {
-                            fields.remove("state");
-                            fields.remove("program");
-                            fields.remove("older");
-                        }
-                        entry
-                    })
-                    .collect();
-                let _ = save_tokens_added(&key, &stored);
+        }
+        for entry in &mut all {
+            if entry["older"] == true {
+                continue;
             }
-            all.extend(kept);
+            let Some(raw_lns) = entry["lns_name"].as_str().map(str::to_owned) else {
+                continue;
+            };
+            let Ok(lns) = registry::parse_name(&raw_lns) else {
+                entry["lns_verified"] = json!(false);
+                entry["lns_label"] = Value::Null;
+                continue;
+            };
+            let def_text = entry["definition"].as_str().unwrap_or_default().to_owned();
+            let program_text = entry["program"].as_str().unwrap_or_default().to_owned();
+            let saved_ok = entry["lns_verified"] == true;
+            let verified = self.verify_token_lns(&lns, &def_text, &program_text, saved_ok);
+            entry["lns_name"] = json!(lns);
+            entry["lns_verified"] = json!(verified);
+            entry["lns_label"] = if verified { json!(format!("lns:{lns}")) } else { Value::Null };
         }
         all
+    }
+
+    /// Resolves an "Add a token" input (base58 address or LNS name) for `program`:
+    /// `(definition, verified_lns_name, forwarded_from)`. Follows `forward` one hop, refuses
+    /// ambiguous profiles with two `token` entries, and refuses a `token` entry on another program.
+    fn resolve_token_input(&self, text: &str, program: &AccountId) -> Result<(AccountId, Option<String>, Option<String>), String> {
+        match parse_token_input(text)? {
+            TokenInput::Address(id) => Ok((id, None, None)),
+            TokenInput::Name(name) => {
+                let reg = self.registry()?;
+                let resolved = registry::resolve_token_with(&name, |n| reg.resolve(n, &derived_kept(n)))?;
+                if let Some(token_program) = resolved.entry.program {
+                    if token_program != *program {
+                        return Err(format!(
+                            "{} names a token on another token program ({}), not this network's token program.",
+                            resolved.name,
+                            provider::short(&registry::account_text(&token_program))
+                        ));
+                    }
+                }
+                Ok((resolved.entry.definition, Some(resolved.name), resolved.forwarded_from))
+            }
+        }
+    }
+
+    /// Re-verifies in the background that `lns`'s `token` entry on chain still matches
+    /// `(definition, program)` (SPEC.md §7).
+    fn verify_token_lns(&self, lns: &str, definition: &str, program: &str, saved_ok: bool) -> bool {
+        let Ok(reg) = self.registry() else {
+            return saved_ok;
+        };
+        let key = format!("token_lns:{}:{lns}", self.home_sequencer());
+        let name = lns.to_owned();
+        let read = self.read_in_background(key, std::time::Duration::from_secs(120), move || {
+            match registry::resolve_token_with(&name, |n| reg.resolve(n, &derived_kept(n))) {
+                Ok(found) => Ok(json!({
+                    "found": true,
+                    "definition": registry::account_text(&found.entry.definition),
+                    "program": found.entry.program.as_ref().map(registry::account_text),
+                })),
+                Err(_) => Ok(json!({ "found": false })),
+            }
+        });
+        verify_token_lns_value(&read["value"], definition, program, saved_ok)
+    }
+
+    /// Map of `definition -> "lns:<name>"` for tokens on the current token program whose LNS name
+    /// is verified to match their definition.
+    fn verified_token_lns_map(&mut self) -> HashMap<String, String> {
+        let mut map = HashMap::new();
+        for entry in self.tokens_added_now() {
+            if entry["older"] == true || entry["lns_verified"] != true {
+                continue;
+            }
+            let Some(def) = entry["definition"].as_str().filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let Some(lns) = entry["lns_name"].as_str().and_then(|n| registry::parse_name(n).ok()) else {
+                continue;
+            };
+            map.entry(def.to_owned()).or_insert_with(|| format!("lns:{lns}"));
+        }
+        map
     }
 
     /// Puts the Names app's own request (`provider::own_token_*`) with the others waiting for the
@@ -13463,9 +13610,14 @@ impl Names {
 
     /// What a pending call that reaches token accounts moves, for its sheet (Names 0.21): its
     /// trial run read by `provider::token_trial`. A call that can't be tried here says why.
+    #[allow(dead_code)]
     fn token_trial_view(&self, request: &Value) -> Value {
+        self.token_trial_view_with_lns(request, &HashMap::new())
+    }
+
+    fn token_trial_view_with_lns(&self, request: &Value, lns: &HashMap<String, String>) -> Value {
         match self.call_trial(request) {
-            Some((signer, snap)) => provider::token_trial(request, &signer, snap.value.as_ref(), snap.error.as_deref()),
+            Some((signer, snap)) => provider::token_trial_with_lns(request, &signer, snap.value.as_ref(), snap.error.as_deref(), lns),
             None => json!({
                 "state": "failed",
                 "ok": false,
@@ -13481,14 +13633,19 @@ impl Names {
     /// sheet offers (the app's own first, at most `MAX_TOKEN_TRIALS`), by account: the person may
     /// tick another account than the first (a claim needs the beneficiary, a create the creator),
     /// and each is approved only with its own trial (`token_call_checked`).
+    #[allow(dead_code)]
     fn token_trials_view(&self, request: &Value) -> Value {
+        self.token_trials_view_with_lns(request, &HashMap::new())
+    }
+
+    fn token_trials_view_with_lns(&self, request: &Value, lns: &HashMap<String, String>) -> Value {
         let choices = request["choices"].as_array().map(Vec::as_slice).unwrap_or_default();
         let mut accounts: Vec<&str> = choices.iter().filter(|c| c["account_kind"] == "public" && c["granted"] == true).filter_map(|c| c["account"].as_str()).collect();
         accounts.extend(choices.iter().filter(|c| c["account_kind"] == "public" && c["granted"] != true).filter_map(|c| c["account"].as_str()));
         let mut trials = Map::new();
         for account in accounts.into_iter().take(MAX_TOKEN_TRIALS) {
             let trial = match self.call_trial_as(request, account) {
-                Some(snap) => provider::token_trial(request, account, snap.value.as_ref(), snap.error.as_deref()),
+                Some(snap) => provider::token_trial_with_lns(request, account, snap.value.as_ref(), snap.error.as_deref(), lns),
                 None => json!({ "state": "failed", "ok": false, "signer": account, "lines": [], "why": "The wallet can't try this call with this account, so it can't show what it moves in tokens.", "limits": [] }),
             };
             trials.insert(account.to_owned(), trial);
@@ -13603,7 +13760,12 @@ impl Names {
 
     /// Token trial runs for every token-reaching item in a pending `calls` batch, aggregated
     /// per offered public account so the approval sheet shows what moves before approval.
+    #[allow(dead_code)]
     fn batch_token_trials_view(&self, request: &Value) -> Value {
+        self.batch_token_trials_view_with_lns(request, &HashMap::new())
+    }
+
+    fn batch_token_trials_view_with_lns(&self, request: &Value, lns: &HashMap<String, String>) -> Value {
         let Some(dir) = self.batches_dir() else { return json!({}) };
         let req_id = request["id"].as_str().unwrap_or_default();
         let Ok(batch) = provider_batch::BatchState::load(&dir, req_id) else { return json!({}) };
@@ -13631,7 +13793,7 @@ impl Names {
                 item_req["id"] = json!(format!("{req_id}#{}", item.index));
                 item_req["zone_in_use"] = request["zone_in_use"].clone();
                 let trial = match self.call_trial_as(&item_req, account) {
-                    Some(snap) => provider::token_trial(&item_req, account, snap.value.as_ref(), snap.error.as_deref()),
+                    Some(snap) => provider::token_trial_with_lns(&item_req, account, snap.value.as_ref(), snap.error.as_deref(), lns),
                     None => json!({ "state": "failed", "ok": false, "signer": account, "lines": [], "why": "The wallet can't try this call with this account, so it can't show what it moves in tokens.", "limits": [] }),
                 };
                 if trial["state"] == "trying" {
@@ -16016,6 +16178,46 @@ fn token_address(text: &str) -> Result<AccountId, String> {
     registry::bare_account(text.strip_prefix("Public/").unwrap_or(text)).map_err(|_| "That isn't a token address: it's a 32-byte ID in base58 (letters and digits).".to_owned())
 }
 
+/// "Add a token" input: a base58 token address (`<id>` or `Public/<id>`) or an LNS name
+/// (`mytok`, `@mytok`, `lns:mytok`, `lns://mytok`, etc.), following SPEC.md §2.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TokenInput {
+    Address(AccountId),
+    Name(String),
+}
+
+fn parse_token_input(text: &str) -> Result<TokenInput, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("Paste the token's address or LNS name first.".to_owned());
+    }
+    if let Ok(id) = registry::bare_account(text.strip_prefix("Public/").unwrap_or(text)) {
+        return Ok(TokenInput::Address(id));
+    }
+    if let Ok(name) = registry::parse_name(text) {
+        return Ok(TokenInput::Name(name));
+    }
+    Err("That isn't a token address or LNS name: paste a 32-byte base58 ID or an LNS name.".to_owned())
+}
+
+/// Evaluates a background `token_lns` read against `(definition, program)`:
+/// keeps `saved_ok` while pending (`Value::Null`), and returns `true` once answered ONLY when
+/// `found == true`, `definition` matches, and `program` is absent or matches.
+fn verify_token_lns_value(value: &Value, definition: &str, program: &str, saved_ok: bool) -> bool {
+    if value.is_null() {
+        return saved_ok;
+    }
+    if value["found"] != true {
+        return false;
+    }
+    let def_ok = value["definition"].as_str() == Some(definition);
+    let prog_ok = match value["program"].as_str() {
+        None => true,
+        Some(p) => !program.is_empty() && p == program,
+    };
+    def_ok && prog_ok
+}
+
 /// What a new account is sent for its set-up fee (`token_new_account`): three times the fee held
 /// at most at the chain's fees now (a typical call's gas limit; the set-up's own is sized only when
 /// it is tried, and fees may rise before it is sent). What is left stays in the new account.
@@ -16787,6 +16989,7 @@ mod tests {
             provider_path: None,
             token_program: None,
             token_info: HashMap::new(),
+            checked_token_names: HashMap::new(),
             publishers: HashMap::new(),
             notes: HashMap::new(),
             zones: zones::Zones::new(bare_home(DEFAULT_SEQUENCER)),
@@ -27996,6 +28199,71 @@ mod tests {
         as_caller(app("stranger"));
         assert!(parsed(&names.request_status(req_id))["error"].as_str().unwrap_or_default().contains("no such request"));
 
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Step 10: "Add a token" accepts LNS names (`mint`, `@mint`, `lns:mint`, `lns://mint`) as
+    /// well as base58 addresses, verifies `token` entries only on exact definition + program
+    /// match, and exposes `lns:<name>` labels only for verified current-program tokens.
+    #[test]
+    fn add_token_input_and_verified_lns_label_only_on_match() {
+        let id = registry::account_text(&[31u8; 32]);
+        assert_eq!(parse_token_input(&id), Ok(TokenInput::Address([31u8; 32])));
+        assert_eq!(parse_token_input(&format!(" Public/{id} ")), Ok(TokenInput::Address([31u8; 32])));
+        for form in ["mint", "@mint", "lns:mint", "lns://mint", "Mint.LEZ", "  @LNS:Mint  "] {
+            // Note: `@lns:` is not a valid prefix per SPEC.md §2, check valid forms below.
+            if form.trim().starts_with("@LNS:") {
+                assert!(parse_token_input(form).is_err(), "{form:?}");
+            } else {
+                assert_eq!(parse_token_input(form), Ok(TokenInput::Name("mint".to_owned())), "{form:?}");
+            }
+        }
+        assert_eq!(parse_token_input("tok.alice"), Ok(TokenInput::Name("tok.alice".to_owned())));
+        assert!(parse_token_input("").is_err());
+        assert!(parse_token_input("not a token!").is_err());
+
+        let def_a = registry::account_text(&[41u8; 32]);
+        let def_b = registry::account_text(&[42u8; 32]);
+        let prog_a = registry::account_text(&[43u8; 32]);
+        let prog_b = registry::account_text(&[44u8; 32]);
+
+        assert!(verify_token_lns_value(&Value::Null, &def_a, &prog_a, true));
+        assert!(!verify_token_lns_value(&Value::Null, &def_a, &prog_a, false));
+        assert!(verify_token_lns_value(&json!({ "found": true, "definition": def_a, "program": null }), &def_a, &prog_a, false));
+        assert!(verify_token_lns_value(&json!({ "found": true, "definition": def_a, "program": prog_a }), &def_a, &prog_a, false));
+        assert!(!verify_token_lns_value(&json!({ "found": true, "definition": def_b, "program": null }), &def_a, &prog_a, true));
+        assert!(!verify_token_lns_value(&json!({ "found": true, "definition": def_a, "program": prog_b }), &def_a, &prog_a, true));
+        assert!(!verify_token_lns_value(&json!({ "found": false }), &def_a, &prog_a, true));
+
+        // verified_token_lns_map includes only verified current-program entries.
+        let tail = "case \"$*\" in *\"--version\"*) echo 'names 0.22.0 (LEZ v0.4.1)' ;; esac";
+        let (mut names, dir) = with_wallet("token-lns-map", tail);
+        names.net = Net::Lez04;
+        names.sequencer = profile::sequencer().to_owned();
+        names.program = None; // offline: uses saved `lns_verified` without RPC
+        let current = registry::parse_account("FWX7CEBW3fkYDYgrJUVvuhDgEP1XEk7QmnVkAjAbaK2Y").unwrap();
+        let legacy = registry::parse_account("DtFUN7joKQBivAnKkRhDzrsr54UggtV9bDyhngCS8BzD").unwrap();
+        let cur_key = names.tokens_added_key_for(Some(&current));
+        let old_key = names.tokens_added_key_for(Some(&legacy));
+        let _ = save_tokens_added(&cur_key, &[]);
+        let _ = save_tokens_added(&old_key, &[]);
+        let def_verified = registry::account_text(&[51u8; 32]);
+        let def_unverified = registry::account_text(&[52u8; 32]);
+        let def_by_addr = registry::account_text(&[53u8; 32]);
+        let def_legacy = registry::account_text(&[54u8; 32]);
+        save_token_added(&cur_key, json!({ "definition": def_verified, "name": "Mint", "account": format!("Public/{PUBLIC}"), "request": null, "lns_name": "mint", "lns_verified": true })).unwrap();
+        save_token_added(&cur_key, json!({ "definition": def_unverified, "name": "Fake", "account": format!("Public/{OTHER}"), "request": null, "lns_name": "fake", "lns_verified": false })).unwrap();
+        save_token_added(&cur_key, json!({ "definition": def_by_addr, "name": "Bare", "account": format!("Public/{OTHER}"), "request": null })).unwrap();
+        save_token_added(&old_key, json!({ "definition": def_legacy, "name": "Old", "account": format!("Public/{OTHER}"), "request": null, "lns_name": "oldtok", "lns_verified": true })).unwrap();
+
+        let map = names.verified_token_lns_map();
+        assert_eq!(map.get(&def_verified).map(String::as_str), Some("lns:mint"));
+        assert!(!map.contains_key(&def_unverified), "unverified must not get label");
+        assert!(!map.contains_key(&def_by_addr), "added by address must not get label");
+        assert!(!map.contains_key(&def_legacy), "older token program must not get label");
+
+        let _ = save_tokens_added(&cur_key, &[]);
+        let _ = save_tokens_added(&old_key, &[]);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

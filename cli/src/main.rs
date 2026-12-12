@@ -1101,6 +1101,71 @@ mod zones;
 
 /// The text entry that points a name to another (SPEC.md §7, Forwarding).
 const FORWARD_KEY: &str = "forward";
+/// The text entry that names a token definition (SPEC.md §7, Naming a token).
+const TOKEN_KEY: &str = "token";
+
+/// A validated `token` text entry (SPEC.md §7): `<definition>` on the network's token program,
+/// or `<definition>@<token program>` when the token lives on another program.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TokenEntry {
+    pub(crate) definition: AccountId,
+    pub(crate) program: Option<AccountId>,
+}
+
+fn parse_bare_token_account(part: &str) -> Option<AccountId> {
+    if part.is_empty() || part != part.trim() || part.contains('/') || part.contains(char::is_whitespace) {
+        return None;
+    }
+    let id: AccountId = part.parse().ok()?;
+    if id == AccountId::new([0; 32]) {
+        return None;
+    }
+    Some(id)
+}
+
+/// Parses a `token` text entry value: `<definition>` or `<definition>@<token program>`.
+/// Returns `None` if it is not a valid base58 account ID (or pair of IDs).
+pub(crate) fn parse_token_entry(value: &str) -> Option<TokenEntry> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    match trimmed.split_once('@') {
+        None => Some(TokenEntry { definition: parse_bare_token_account(trimmed)?, program: None }),
+        Some((def, prog)) => {
+            if prog.contains('@') {
+                return None;
+            }
+            Some(TokenEntry {
+                definition: parse_bare_token_account(def)?,
+                program: Some(parse_bare_token_account(prog)?),
+            })
+        }
+    }
+}
+
+/// The `token` entry of `profile` (SPEC.md §7): validated as an account ID (or `<def>@<prog>`),
+/// ignored otherwise. Refuses an ambiguous profile with more than one `token` entry.
+pub(crate) fn token_of(name: &str, profile: &Profile) -> Result<Option<TokenEntry>> {
+    let mut found = profile.texts.iter().filter(|text| text.key == TOKEN_KEY);
+    let Some(first) = found.next() else {
+        return Ok(None);
+    };
+    if found.next().is_some() {
+        bail!("{name} has more than one token entry, so its profile is ambiguous");
+    }
+    Ok(parse_token_entry(&first.value))
+}
+
+pub(crate) fn token_entry_json(entry: Option<&TokenEntry>) -> serde_json::Value {
+    match entry {
+        Some(entry) => serde_json::json!({
+            "definition": entry.definition.to_string(),
+            "program": entry.program.map(|p| p.to_string()),
+        }),
+        None => serde_json::Value::Null,
+    }
+}
 
 /// Where `name`'s profile forwards to: a valid name other than `name`, or `None`.
 fn forward_of(name: &str, profile: &Profile) -> Option<String> {
@@ -3397,6 +3462,8 @@ impl Client {
             })
         });
         let discover_off = v8::discover_is_off(&profile);
+        let token = token_of(name, &profile)?;
+        let token_json = token_entry_json(token.as_ref());
         let texts: serde_json::Map<String, serde_json::Value> = profile
             .texts
             .into_iter()
@@ -3450,6 +3517,7 @@ impl Client {
             "subname_sale": subname_sale_json,
             "site_listed": record.site_listed,
             "discover_off": discover_off,
+            "token": token_json,
             "texts": texts,
             "page": page,
         }))
@@ -6418,7 +6486,10 @@ mod lez03_tests {
 
 #[cfg(test)]
 mod pay_tests {
-    use super::{Profile, TextRecord, forward_of, pays_publicly, private_keys_of};
+    use super::{
+        AccountId, Profile, TextRecord, TokenEntry, forward_of, parse_token_entry, pays_publicly,
+        private_keys_of, token_entry_json, token_of,
+    };
 
     /// SPEC.md §7, Forwarding: a valid other name, normalised; anything else is ignored.
     #[test]
@@ -6434,6 +6505,66 @@ mod pay_tests {
             assert_eq!(forward_of("a", &with(bad)), None, "{bad:?}");
         }
         assert_eq!(forward_of("a", &Profile::default()), None);
+    }
+
+    /// SPEC.md §7, Naming a token: `<definition>` or `<definition>@<token program>`, validated as
+    /// base58 account IDs, ignored otherwise; two `token` entries in one profile are ambiguous and refused.
+    #[test]
+    fn a_token_entry_validates_and_refuses_ambiguous_duplicates() {
+        let def = AccountId::new([7; 32]);
+        let prog = AccountId::new([9; 32]);
+        let def_s = def.to_string();
+        let prog_s = prog.to_string();
+        let zero_s = AccountId::new([0; 32]).to_string();
+
+        assert_eq!(
+            parse_token_entry(&format!("  {def_s}  ")),
+            Some(TokenEntry { definition: def, program: None })
+        );
+        assert_eq!(
+            parse_token_entry(&format!("{def_s}@{prog_s}")),
+            Some(TokenEntry { definition: def, program: Some(prog) })
+        );
+        for bad in [
+            "",
+            "   ",
+            "not-an-account",
+            &zero_s,
+            &format!("{def_s}@{zero_s}"),
+            &format!("{zero_s}@{prog_s}"),
+            &format!("Public/{def_s}"),
+            &format!("{def_s} @ {prog_s}"),
+            &format!("{def_s}@"),
+            &format!("@{prog_s}"),
+            &format!("{def_s}@{prog_s}@{prog_s}"),
+        ] {
+            assert_eq!(parse_token_entry(bad), None, "{bad:?}");
+        }
+
+        let single = |value: &str| Profile {
+            texts: vec![TextRecord { key: "token".into(), value: value.into() }],
+            ..Profile::default()
+        };
+        assert_eq!(
+            token_of("mint", &single(&def_s)).unwrap(),
+            Some(TokenEntry { definition: def, program: None })
+        );
+        assert_eq!(token_of("mint", &single("not-valid")).unwrap(), None, "invalid ignored");
+        assert_eq!(token_of("mint", &Profile::default()).unwrap(), None);
+
+        let ambiguous = Profile {
+            texts: vec![
+                TextRecord { key: "token".into(), value: def_s.clone() },
+                TextRecord { key: "token".into(), value: prog_s.clone() },
+            ],
+            ..Profile::default()
+        };
+        assert!(token_of("mint", &ambiguous).unwrap_err().to_string().contains("ambiguous"));
+
+        let json_some = token_entry_json(Some(&TokenEntry { definition: def, program: Some(prog) }));
+        assert_eq!(json_some["definition"], def_s);
+        assert_eq!(json_some["program"], prog_s);
+        assert_eq!(token_entry_json(None), serde_json::Value::Null);
     }
 
     /// `names pay` and `names token send` pick a name's destination the same way.

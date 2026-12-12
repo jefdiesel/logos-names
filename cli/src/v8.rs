@@ -659,6 +659,8 @@ impl Client {
         let page_json = page.map_or(serde_json::Value::Null, |p| {
             serde_json::json!({ "content_type": p.content_type, "bytes": p.body.len() })
         });
+        let token = crate::token_of(name, &profile)?;
+        let token_json = crate::token_entry_json(token.as_ref());
         let texts: serde_json::Map<String, serde_json::Value> = profile
             .texts
             .into_iter()
@@ -684,6 +686,7 @@ impl Client {
             "lapsed": lapsed,
             "payable_privately": profile.npk.is_some() && !profile.vpk.is_empty(),
             "public_account": profile.account.map(|a| AccountId::new(a).to_string()),
+            "token": token_json,
             "texts": texts,
             "page": page_json,
         }))

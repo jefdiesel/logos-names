@@ -2106,6 +2106,49 @@ HEIGHTS["swap-wrap-quoted"] = 1700
 SCENARIOS["assets-lookalike"] = 'root.openWallet("home"); Qt.callLater(function() { root.setWalletNet("0.4"); root.againAfter(400, function() { root.swapOpen = true }) })'
 MOCKS["assets-lookalike"] = _LOOKALIKE_MOCK
 HEIGHTS["assets-lookalike"] = 1700
+# Names 0.23 Step 10: LNS-named tokens (`token` text entry): resolving an LNS name (with 1-hop
+# forward) in "Add a token", and verified `lns:<name>` labels in Assets, Swap, and approval sheets.
+_LNS_ADDED = [
+    {"definition": _ADDED_A, "name": "Pepe", "account": "Public/7wx3U7qMRWopjKXH67t9WpuNiNyB12pXUhB6CNA1LznR",
+     "state": "ready", "older": False, "lns_name": "pepe", "lns_verified": True, "lns_label": "lns:pepe"},
+    {"definition": _ADDED_B, "name": "Mint", "account": "Public/9aBcD1234567890123456789012345678901234567",
+     "state": "ready", "older": False},
+]
+_LNS_ADD_MOCK = dict(_AT_MOCK, addToken=dict(_AT_MOCK["addToken"],
+    added=_LNS_ADDED,
+    info=dict(_AT_MOCK["addToken"]["info"], lns_name="pepe", lns_verified=True, forwarded_from="oldpepe")))
+SCENARIOS["assets-add-token-lns"] = (
+    'root.openWallet("home"); Qt.callLater(function() { root.setWalletNet("0.4"); '
+    'root.againAfter(300, function() { root.tokAddOpen = true; root.tokAddReset(); '
+    'tokAddField.text = "oldpepe"; root.tokAddCheck("oldpepe") }) })'
+)
+MOCKS["assets-add-token-lns"] = _LNS_ADD_MOCK
+HEIGHTS["assets-add-token-lns"] = 1800
+
+_LNS_SWAP_MOCK = dict(_ADDED_SWAP_MOCK, addToken={"added": _LNS_ADDED})
+SCENARIOS["swap-lns-verified"] = _SWAP_GO % (_ADDED_PICK % (_ADDED_A, _ADDED_B) + "root.swapGetQuote(0)")
+MOCKS["swap-lns-verified"] = _LNS_SWAP_MOCK
+HEIGHTS["swap-lns-verified"] = 1700
+
+_LNS_TRANSFER_REQ = {
+    "id": "r1", "kind": "transfer", "app": "vesting_ui", "reason": "send named token",
+    "created": 0, "expires": 4102444800000, "asset": _ADDED_A, "asset_kind": "token",
+    "amount": "420", "destination": "Public/7wx3U7qMRWopjKXH67t9WpuNiNyB12pXUhB6CNA1LznR",
+    "destination_kind": "account", "token_name": "Pepe", "token_lns": "lns:pepe",
+    "token_program": "FWX7CEBW3fkYDYgrJUVvuhDgEP1XEk7QmnVkAjAbaK2Y",
+    "program_label": _PROFILE_LABEL, "warnings": [],
+    "account_hint": "Public/CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk",
+    "choices": [{"account": "Public/CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk", "label": "Names wallet, main public account", "granted": True}],
+    "publisher": {"status": "verified", "publisher": "vesting", "module": "vesting_ui", "version": "0.10.5"},
+}
+SCENARIOS["approve-token-lns"] = (
+    'root.openWallet("home"); Qt.callLater(function() { root.setWalletNet("0.4"); '
+    'root.againAfter(300, function() { root.appRequests = [%s]; '
+    'root.appChosen = ["Public/CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk"]; root.appChosenFor = "r1" }) })'
+    % json.dumps(_LNS_TRANSFER_REQ)
+)
+MOCKS["approve-token-lns"] = dict(_TOK_MOCK, addToken={"added": _LNS_ADDED})
+HEIGHTS["approve-token-lns"] = 1500
 
 def main():
     qml, out_dir = sys.argv[1], sys.argv[2]
