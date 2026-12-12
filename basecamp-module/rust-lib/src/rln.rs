@@ -680,9 +680,12 @@ mod tests {
         r.membership = Some(json!({"state": "failed", "membership_hash": "old"}));
         r.ours = refused("no_provider: dial failed");
         assert!(!r.wants_ours(now), "not at once");
-        assert!(r.wants_ours(now + RETRY_TRANSIENT), "a transient refusal is asked again");
+        // The refusal is noted just after `now`: a second later than its wait, so the test never
+        // races the clock (it failed by microseconds in the 0.21.21 build).
+        let later = now + RETRY_TRANSIENT + Duration::from_secs(1);
+        assert!(r.wants_ours(later), "a transient refusal is asked again");
         r.ours = refused("credential already used");
-        assert!(!r.wants_ours(now + RETRY_TRANSIENT), "a used credential isn't");
+        assert!(!r.wants_ours(later), "a used credential isn't");
         assert!(r.holds_sends(), "no usable pass: sends wait");
         r.membership = Some(json!({"state": "active"}));
         assert!(!r.holds_sends());

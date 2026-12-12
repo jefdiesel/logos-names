@@ -2695,6 +2695,7 @@ mod tests {
         let alice2_ek = *alice2.mlkem_ek().unwrap();
 
         let m = Messenger::new();
+        m.want_transport(); // as when Messages is opened (0.21.18)
         for _ in 0..4 {
             let _ = m.status(&dir, Some("bob"), None, false, false).unwrap();
         }
