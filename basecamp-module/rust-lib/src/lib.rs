@@ -2718,6 +2718,19 @@ fn pending_public(entries: &[Value], default: Option<&str>, followed: &[(String,
     out
 }
 
+fn pool_log_entry(kind: &str, a: &str, b: &str, accounts: &str) -> Value {
+    let mut entry = json!({ "kind": "pool", "chain": "lez", "action": kind.trim(), "a": a.trim(), "b": b.trim() });
+    if let Ok((account_a, account_b, _)) = swap::pool_options(accounts) {
+        if !account_a.is_empty() {
+            entry["from"] = Value::from(account_a);
+        }
+        if !account_b.is_empty() {
+            entry["to"] = Value::from(account_b);
+        }
+    }
+    entry
+}
+
 fn log_started(out: &str, mut entry: Value) {
     let started: Value = serde_json::from_str(out).unwrap_or(Value::Null);
     if started["success"] != true {
@@ -10379,7 +10392,7 @@ impl NamesModule for Names {
                 Ok(args)
             })
         })());
-        self.log_started(&out, json!({ "kind": "pool", "chain": "lez", "action": kind.trim(), "a": a.trim(), "b": b.trim() }));
+        self.log_started(&out, pool_log_entry(&kind, &a, &b, &accounts));
         out
     }
 
@@ -21004,7 +21017,15 @@ mod tests {
         ];
         let pending = pending_public(&entries, Some("Public/DEF"), &[("Public/BR".to_owned(), [1; 32]), ("Private/P".to_owned(), [2; 32])]);
         assert_eq!(pending.into_iter().collect::<Vec<_>>(), vec!["Public/BR".to_owned(), a.clone(), "Public/DEF".to_owned()]);
-        assert_eq!(entry_public_accounts(&json!({ "from": a, "to": b, "received": { "Public/R": "1" } })), vec![a, b, "Public/R".to_owned()]);
+        assert_eq!(entry_public_accounts(&json!({ "from": a, "to": b, "received": { "Public/R": "1" } })), vec![a.clone(), b.clone(), "Public/R".to_owned()]);
+        // A pool job carries the paying accounts from its options so `read_soon` refreshes them right away.
+        let pool_both = pool_log_entry("add", "DA", "DB", &format!("{a},{b},max_a=1,max_b=2,min_lp=3"));
+        assert_eq!(entry_public_accounts(&pool_both), vec![a.clone(), b.clone()]);
+        let pool_one = pool_log_entry("remove", "DA", "DB", &format!("{a},,lp=5,min_a=1,min_b=1"));
+        assert_eq!(entry_public_accounts(&pool_one), vec![a]);
+        assert!(pool_one.get("to").is_none());
+        let pool_none = pool_log_entry("create", "DA", "DB", ",");
+        assert!(entry_public_accounts(&pool_none).is_empty());
     }
 
     /// A module with a fake CLI whose wallet has a public and a private

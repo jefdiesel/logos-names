@@ -5053,6 +5053,25 @@ check("poolAgreedText: add and remove carry the plan; bad or missing values ask 
   ], [true, true, true, true]);
 }
 
+// Pools round — Bug 5 guard: assetRows shows both blocks when the read reports the same token on two accounts (no merge bug).
+{
+  const L = await import("./qml/logic.mjs");
+  const MAIN = "27KREuzK1cUiEhKH1Y4sH9295dBRJJ3jE8UrcxJ6dE7F";
+  const ADDED = "21dsAddedAcct1111111111111111111111111111111";
+  const DTKNB = "DTKNB11111111111111111111111111111111111111";
+  const known = [{ symbol: "TKNB", name: "Token B", definition: DTKNB, decimals: 0 }];
+  const blocks = [
+    { account: "Public/" + MAIN, found: true, assets: [], canonical: [{ definition: DTKNB, symbol: "TKNB", amount: "9950", base: "9950", ata: "ATA9950" }] },
+    { account: "Public/" + ADDED, found: true, assets: [], canonical: [{ definition: DTKNB, symbol: "TKNB", amount: "9950", base: "9950" }] },
+  ];
+  const added = [{ account: "Public/" + ADDED, definition: DTKNB, state: "ready", symbol: "TKNB" }];
+  const tknbRows = L.assetRows(blocks, known, [], MAIN, null, added).filter((r) => r.definition === DTKNB);
+  check("assetRows (bug 5 guard): two blocks both holding 9,950 (main ATA + added account) stay two rows", [
+    tknbRows.length,
+    tknbRows.map((r) => r.amount),
+  ], [2, ["9,950", "9,950"]]);
+}
+
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
 // 0.21.20 (deal-room spike S6): a Send that was sent and not seen in a block yet is a wait, never
 // "didn't go through"; an older tool's words count too; a revert is still a failure.
