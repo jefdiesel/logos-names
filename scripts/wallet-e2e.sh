@@ -7,7 +7,7 @@
 #      then configure them as deploy/deploy.sh does: lez_nft first (it reserves the LNS
 #      collection for the registry), then the registry (deposit mode, bound for good to that
 #      NFT program: every top-level name gets a tied 1-of-1 NFT). Register a name publicly
-#      (commit, the 15-minute wait, reveal) and check its tied NFT is minted in the LNS
+#      (commit, the 5-minute public wait, reveal) and check its tied NFT is minted in the LNS
 #      collection with the deed metadata, as deploy/rehearse.sh does. A locked
 #      name (`apps`: four characters) is refused to anyone but the admin; the admin registers
 #      it and transfers it to R, the launch-day path for the locked list.
@@ -27,7 +27,8 @@
 #      `lezreg app verify` finds that package verified and a copy with another root a mismatch.
 #
 # Steps 3 and 4 run while the registration waits out its commitment, from another wallet, so
-# the 15 minutes the registry program enforces (MIN_COMMIT_AGE_MS) are not added on top.
+# the 5 minutes the registry program enforces for a public commit (PUBLIC_MIN_COMMIT_AGE_MS)
+# are not added on top.
 #
 # Private flows are not run here: each one proves on this machine for several minutes
 # (see docs/wallet/TOKENS.md section 9 for the private token run).
@@ -264,7 +265,7 @@ assert s.get("nft_program") == sys.argv[2], s.get("nft_program")
 print("registry bound to lez_nft", s["nft_program"])
 PY
 
-say "register $NAME publicly to R (commit now, reveal after 15 minutes, in the background)"
+say "register $NAME publicly to R (commit now, reveal after 5 minutes, in the background)"
 NR register "$NAME" --owner "Public/$R" --wait > "$WORK/register.log" 2>&1 &
 REG_PID=$!
 
@@ -334,7 +335,7 @@ echo "refused to R: $(grep -o 'is locked[^:]*' "$WORK/locked-refused.log" | head
 N register "$LOCKED" --owner "Public/$F" --wait > "$WORK/locked.log" 2>&1 &
 LOCKED_PID=$!
 
-say "wait for the registration (the commitment must be 15 minutes old)"
+say "wait for the registration (the commitment must be 5 minutes old)"
 R0=50000000
 if ! wait "$REG_PID"; then REG_PID=; cat "$WORK/register.log"; fail "register"; fi
 REG_PID=
@@ -433,7 +434,7 @@ for kind in ("public_transfer", "private_transfer"):
     about, most = int(fee[kind]["about"]), int(fee[kind]["at_most"])
     assert 0 < about <= most, (kind, fee)
 # The first public account made in a wallet with no default became the default.
-assert new["label"] == "Shop" and new["default"] is True and len(new["public_key"]) == 64, new
+assert new["label"] == "Shop" and new["default"] is True and len(new["public_key"]) in (64, 66), new  # v0.4.1: a key-type byte, then the key
 by = {row["account"]: row for row in accounts}
 assert by[f"Public/{S}"]["label"] == "Shop 2", by[f"Public/{S}"]
 assert by[f"Public/{F}"]["default"] is True and by[f"Public/{S}"]["default"] is False, accounts

@@ -8,7 +8,7 @@
 # token CLI from this commit, then runs scripts/wallet-e2e.sh: deploy lez_nft and the registry,
 # configure lez_nft (it reserves the LNS collection for the registry) and then the registry
 # (bound to that NFT program, as deploy/deploy.sh does), register a name
-# (commit, the program's 15-minute wait, reveal), `names pay` and a transfer with balances
+# (commit, the program's 5-minute public wait, reveal), `names pay` and a transfer with balances
 # checked, `names token` create/mint/send/list and a refused overspend, and a testimonial
 # posted and listed. Private (proven) flows are left out: each takes minutes of proving.
 #
