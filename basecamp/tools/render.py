@@ -2102,6 +2102,10 @@ HEIGHTS["approve-wrap"] = 1700
 SCENARIOS["swap-wrap-quoted"] = _SWAP_GO % ('var row = root.swapFromNow.filter(function(r) { return r.definition === "LEZ" })[0]; if (row) root.swapPickFrom(row); root.swapTo = "%s"; swapAmountField.text = "5"; root.swapGetQuote(0)' % _WLEZ_DEF)
 MOCKS["swap-wrap-quoted"] = _WLEZ_MOCK
 HEIGHTS["swap-wrap-quoted"] = 1700
+# Names 0.23.2: paying with LEZ lists the pool's tokens; picking one says wrap first.
+SCENARIOS["swap-lez-pool"] = _SWAP_GO % ('var row = root.swapFromNow.filter(function(r) { return r.definition === "LEZ" })[0]; if (row) root.swapPickFrom(row); var t = root.swapToNow.filter(function(t) { return t.viaWrap })[0]; if (t) root.swapTo = t.definition; else console.log("swap-lez-pool: no pool token")')
+MOCKS["swap-lez-pool"] = _WLEZ_MOCK
+HEIGHTS["swap-lez-pool"] = 1700
 
 SCENARIOS["assets-lookalike"] = 'root.openWallet("home"); Qt.callLater(function() { root.setWalletNet("0.4"); root.againAfter(400, function() { root.swapOpen = true }) })'
 MOCKS["assets-lookalike"] = _LOOKALIKE_MOCK
