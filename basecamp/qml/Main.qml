@@ -15806,6 +15806,8 @@ Item {
                                     Flow {
                                         Layout.fillWidth: true
                                         spacing: 14
+                                        // 0.23.8 (Jef: "no buttins for send in the tokens"): Send here too, not only on the opened row.
+                                        Link { visible: tokRow.sendRow !== null && !tokRow.modelData.watched && !tokRow.modelData.viewOnly && root.sendState(tokRow.sendRow).enabled; text: "Send"; font.pixelSize: root.px(14); onPressed: { root.assetGear = ""; if (tokRow.modelData.lez) root.sendFrom(tokRow.sendRow); else root.openSend(tokRow.sendRow, "") } }
                                         Link { visible: tokRow.modelData.copyable && !tokRow.modelData.lez; text: "Copy receive address"; font.pixelSize: root.px(14); onPressed: root.copy(tokRow.modelData.ata || tokRow.modelData.account, "Receive address for " + tokRow.modelData.symbol) }
                                         Link { visible: tokRow.modelData.canonical; text: "Copy token address"; color: root.dim; font.pixelSize: root.px(14); onPressed: root.copy(tokRow.modelData.definition, "Token address") }
                                         Link { visible: tokRow.modelData.watched; text: "Stop watching"; color: root.dim; font.pixelSize: root.px(14); onPressed: root.bridgeNetWatch(tokRow.modelData.account, false) }

@@ -4940,7 +4940,8 @@ check("poolAgreedText: add and remove carry the plan; bad or missing values ask 
     qml.includes("return r.priv ? found : Logic.tokenSendRow(found, assetRowsNow, r.definition, myPublic, r.symbol)"),
     qml.includes("readonly property var sendFromRows: {"),
     qml.includes("model: root.sendFromRows"),
-  ], [true, true, true]);
+    qml.includes('root.sendState(tokRow.sendRow).enabled; text: "Send"'),
+  ], [true, true, true, true]);
 }
 
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");

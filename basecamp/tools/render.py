@@ -2183,6 +2183,24 @@ SCENARIOS["assets-gear"] = (
 MOCKS["assets-gear"] = _LNS_ADD_MOCK
 HEIGHTS["assets-gear"] = 1500
 
+# Names 0.23.8 (Jef 2026-12-12, "theres no buttins for send in the tokens"): tokens waiting at the
+# main account's receive address get Send, in the gear menu and on the opened row.
+_RECV_MAIN = dict(_TOK_READ["accounts"][0])
+_RECV_MAIN["canonical"] = list(_RECV_MAIN.get("canonical") or []) + [{"program": "FWX7CEBW3fkYDYgrJUVvuhDgEP1XEk7QmnVkAjAbaK2Y", "older": False,
+    "definition": "F21hegrubm5UKSFQ8MienJXEqMrHL4J46GZUy9MBXEnk", "name": "Names", "symbol": "NAMES", "decimals": 0, "amount": "69410000000", "base": "69410000000",
+    "ata": "9rkoj4EshYV5d5nkXoF5mkyCPBudCxvjhsU7gxyhLrUe"}]
+_RECV_READ = dict(_TOK_READ, accounts=[_RECV_MAIN] + list(_TOK_READ["accounts"][1:]))
+_RECV_MOCK = dict(_LNS_ADD_MOCK, bridgeNet=dict(NET04, read=_RECV_READ))
+_RECV_PICK = 'var a = root.assetRowsNow.filter(function(r) { return r.ata !== "" && r.definition === "F21hegrubm5UKSFQ8MienJXEqMrHL4J46GZUy9MBXEnk" })[0]; '
+SCENARIOS["assets-received-gear"] = ('root.openWallet("home"); Qt.callLater(function() { root.setWalletNet("0.4"); root.againAfter(300, function() { ' + _RECV_PICK +
+    'if (a) root.assetGear = a.key; else console.log("assets-received-gear: no received row") }) })')
+MOCKS["assets-received-gear"] = _RECV_MOCK
+HEIGHTS["assets-received-gear"] = 1500
+SCENARIOS["assets-received-open"] = ('root.openWallet("home"); Qt.callLater(function() { root.setWalletNet("0.4"); root.againAfter(300, function() { ' + _RECV_PICK +
+    'if (a) root.assetOpen = a.key; else console.log("assets-received-open: no received row") }) })')
+MOCKS["assets-received-open"] = _RECV_MOCK
+HEIGHTS["assets-received-open"] = 1500
+
 # Names 0.23.7 (Jef 2026-12-12, "WTF is LP token", "details on a subpage"): a pool share is under
 # "Your pools", not a token row; Details opens its page.
 _LP_READ = dict(_TOK_READ, accounts=[
