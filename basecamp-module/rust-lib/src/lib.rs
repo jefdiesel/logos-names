@@ -24984,8 +24984,11 @@ mod tests {
             assert_eq!(parsed(&claim)["value"]["code"], "pending", "{claim}");
         }
         // The reads end on their own threads: within the reads' own budgets, the calls answer with
-        // what they read (or why they couldn't), never busy for good.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        // what they read (or why they couldn't), never busy for good. Since 0.21.18 the accounts
+        // are read one at a time a few seconds apart, so with an 8 s endpoint this takes longer
+        // than a minute; each call still answers within a second (poll_once checks that).
+        let read_from = std::time::Instant::now();
+        let deadline = read_from + std::time::Duration::from_secs(240);
         let ended = loop {
             std::thread::sleep(std::time::Duration::from_millis(500));
             let answers = poll_once(&mut names, &calls);
@@ -25002,6 +25005,7 @@ mod tests {
             }
             assert!(std::time::Instant::now() < deadline, "the reads never ended: {answers:?}");
         };
+        eprintln!("the reads ended after {:?}", read_from.elapsed());
         assert_eq!(ended["faucet_info"]["value"]["amount"], "10000000", "{}", ended["faucet_info"]);
         // A read that ran out of time says so, in words; it isn't shown as a value.
         assert!(ended["settings"]["error"].as_str().unwrap_or_default().contains("didn't answer"), "{}", ended["settings"]);
