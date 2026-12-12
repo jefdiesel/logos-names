@@ -1119,7 +1119,9 @@ Item {
     function assetSendRow(r) {
         if (r.lez)
             return assetLezRow(r)
-        if (!r.canonical || r.older || r.ata)
+        // Received tokens send from the main account's receive address (the names tool moves them
+        // first); another account's aren't offered yet.
+        if (!r.canonical || r.older || (r.ata && String(r.account).replace(/^Public\//, "") !== String(myPublic).replace(/^Public\//, "")))
             return null
         var all = walletGroups.reduce(function(rows, g) { return rows.concat(g.rows) }, [])
         return all.filter(function(x) { return x.kind === "token" && x.definition === r.definition && x.fromPrivate === r.priv })[0] || null

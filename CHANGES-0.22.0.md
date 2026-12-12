@@ -44,7 +44,7 @@ Tested live on the official LEZ v0.4.1 testnet with the 0.22.0 CLI:
 - **Tokens sent to you show on Assets.** A token sent to one of your accounts waits at that account's receive address for the token (its ATA, from Logos's ATA program in the profile's `programs.ata`). Until now Assets never read it.
   - Assets now reads each account's ATA for each profile token and lists a balance there as the token marked "received". This includes accounts never funded with LEZ.
   - The main account's received tokens can be swapped: the names tool moves them to the token's own account first.
-  - Send from a received row isn't offered yet.
+  - The main account's received tokens can be sent too (the names tool tops up from the ATA). Another account's received tokens can't be sent or swapped yet.
 
 ## Fixed
 - **Wrong options in an error.** When no public account is the default, the error now names the command's own option (`--claimant`, `--payer`, `--account`) and `names module account-use Public/<id>`. It used to suggest options that `token claim` does not have.
