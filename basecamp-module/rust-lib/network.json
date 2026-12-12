@@ -48,6 +48,12 @@
       "name": "Collateral",
       "definitionId": "FRWmosWX4dgKNio1cK4LD1s2D6GU1qMfyMkFRMMtgvhg",
       "decimals": 18
+    },
+    {
+      "symbol": "NAMES",
+      "name": "Names",
+      "definitionId": "F21hegrubm5UKSFQ8MienJXEqMrHL4J46GZUy9MBXEnk",
+      "decimals": 0
     }
   ],
   "wrapped_native": {

@@ -31,6 +31,10 @@ pub const SWAP_DEADLINE_MS: u64 = 10 * 60 * 1_000;
 /// on bare builds without r0vm.
 pub const UNCHECKED_SWAP_CYCLES: u64 = 600_000;
 
+/// Gas assumed for a pool creation when this computer can't try it first (it opens seven
+/// accounts and runs the token and oracle programs: about twice a swap).
+pub const UNCHECKED_POOL_CYCLES: u64 = 1_400_000;
+
 /// Network programs required for AMM quotes and swaps.
 #[derive(Debug, Clone, Default)]
 pub struct SwapEnv {
@@ -128,6 +132,161 @@ pub enum SwapAction {
         #[arg(long)]
         json: bool,
     },
+    /// Names 0.23.3: create a pool for two tokens on Logos's AMM (`NewDefinition`), depositing
+    /// both amounts from this wallet's token accounts; a fresh account of this wallet receives
+    /// the pool's LP tokens (less the 1000 locked forever). The ratio of the two amounts is the
+    /// starting price. Refused when the pool exists already. Anyone may create a pool.
+    Pool {
+        /// First token's definition account ID.
+        #[arg(long, value_parser = parse_account)]
+        a: AccountId,
+        /// Second token's definition account ID.
+        #[arg(long, value_parser = parse_account)]
+        b: AccountId,
+        /// Deposit of the first token, in base units.
+        #[arg(long, value_parser = parse_amount)]
+        amount_a: u128,
+        /// Deposit of the second token, in base units.
+        #[arg(long, value_parser = parse_amount)]
+        amount_b: u128,
+        /// The wallet's public account holding the first token (defaults to its token account).
+        #[arg(long, value_parser = parse_account)]
+        account_a: Option<AccountId>,
+        /// The wallet's public account holding the second token (defaults to its token account).
+        #[arg(long, value_parser = parse_account)]
+        account_b: Option<AccountId>,
+        /// Check everything and print the plan; send nothing and make no account.
+        #[arg(long)]
+        dry_run: bool,
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Names 0.23.3: add to an existing pool at its current ratio (`AddLiquidity`). Give the
+    /// amount of one token (or both, as maxima); the other is worked out from the pool's
+    /// reserves. The LP tokens go to this wallet's LP account for the pool (made when missing).
+    Add {
+        /// First token's definition account ID.
+        #[arg(long, value_parser = parse_account)]
+        a: AccountId,
+        /// Second token's definition account ID.
+        #[arg(long, value_parser = parse_account)]
+        b: AccountId,
+        /// Most of the first token to add, in base units.
+        #[arg(long, value_parser = parse_amount)]
+        amount_a: Option<u128>,
+        /// Most of the second token to add, in base units.
+        #[arg(long, value_parser = parse_amount)]
+        amount_b: Option<u128>,
+        /// The wallet's public account holding the first token (defaults to its token account).
+        #[arg(long, value_parser = parse_account)]
+        account_a: Option<AccountId>,
+        /// The wallet's public account holding the second token (defaults to its token account).
+        #[arg(long, value_parser = parse_account)]
+        account_b: Option<AccountId>,
+        /// Check everything and print the plan; send nothing and make no account.
+        #[arg(long)]
+        dry_run: bool,
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Names 0.23.3: take liquidity back out of a pool (`RemoveLiquidity`): burns LP tokens from
+    /// this wallet's LP account for the pool and pays both tokens to its token accounts.
+    Remove {
+        /// First token's definition account ID.
+        #[arg(long, value_parser = parse_account)]
+        a: AccountId,
+        /// Second token's definition account ID.
+        #[arg(long, value_parser = parse_account)]
+        b: AccountId,
+        /// LP tokens to burn, in base units (default: all this wallet holds of the pool).
+        #[arg(long, value_parser = parse_amount)]
+        lp_amount: Option<u128>,
+        /// Check everything and print the plan; send nothing and make no account.
+        #[arg(long)]
+        dry_run: bool,
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Names 0.23.3: which pairs of these tokens have a pool, with reserves and this wallet's
+    /// LP share. Read only.
+    Pools {
+        /// A token definition; repeat for each (every pair among them is checked).
+        #[arg(long = "token", value_parser = parse_account)]
+        tokens: Vec<AccountId>,
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+/// Borsh bytes of `amm_core::Message::NewDefinition` (create a pool).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn new_pool_message(
+    config: AccountId,
+    a: AccountId,
+    b: AccountId,
+    holding_a: AccountId,
+    holding_b: AccountId,
+    holding_lp: AccountId,
+    amount_a: u128,
+    amount_b: u128,
+    deadline: u64,
+) -> Vec<u8> {
+    borsh::to_vec(&amm_core::Message::NewDefinition {
+        config,
+        definition_token_a_id: a,
+        definition_token_b_id: b,
+        user_holding_a: holding_a,
+        user_holding_b: holding_b,
+        user_holding_lp: holding_lp,
+        token_a_amount: amount_a,
+        token_b_amount: amount_b,
+        deadline,
+    })
+    .expect("NewDefinition serializes")
+}
+
+/// Declared actors for `NewDefinition`, every account the pool creation reaches: root
+/// `config@amm`, the new `pool@amm`, both vaults, both protocol-fee holdings, the LP definition
+/// and its permanent lock (token program, PDAs of the AMM), the three signing holdings (both
+/// deposits and the fresh LP holding), the pool's `current_tick@twap_oracle`, and the clock (the
+/// deadline). Testnet runbook step 6, plus the fee holdings `new_definition::execute` opens.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn new_pool_mentions(
+    amm_program: AccountId,
+    config_id: AccountId,
+    token_program: AccountId,
+    twap_oracle_program: AccountId,
+    a: AccountId,
+    b: AccountId,
+    holding_a: AccountId,
+    holding_b: AccountId,
+    holding_lp: AccountId,
+) -> Vec<AccountMention> {
+    let pool_id = amm_core::compute_pool_pda(amm_program, config_id, a, b);
+    let pda = |seed| AccountIdentity::PublicPda { program: amm_program, seed };
+    let clock = clock_core::clock_actor();
+    vec![
+        AccountIdentity::PublicNoSign(config_id).select_program_actor_state(amm_program),
+        pda(amm_core::compute_pool_pda_seed(config_id, a, b)).select_program_actor_state(amm_program),
+        pda(amm_core::compute_vault_pda_seed(pool_id, a)).select_program_actor_state(token_program),
+        pda(amm_core::compute_vault_pda_seed(pool_id, b)).select_program_actor_state(token_program),
+        pda(amm_core::compute_protocol_fee_pda_seed(config_id, a)).select_program_actor_state(token_program),
+        pda(amm_core::compute_protocol_fee_pda_seed(config_id, b)).select_program_actor_state(token_program),
+        pda(amm_core::compute_liquidity_token_pda_seed(pool_id)).select_program_actor_state(token_program),
+        pda(amm_core::compute_lp_lock_holding_pda_seed(pool_id)).select_program_actor_state(token_program),
+        AccountIdentity::Public(holding_a).select_program_actor_state(token_program),
+        AccountIdentity::Public(holding_b).select_program_actor_state(token_program),
+        AccountIdentity::Public(holding_lp).select_program_actor_state(token_program),
+        // The vault and fee holdings are opened by asking each token's definition (RequestHolding).
+        AccountIdentity::PublicNoSign(a).select_program_actor_state(token_program),
+        AccountIdentity::PublicNoSign(b).select_program_actor_state(token_program),
+        pda(twap_oracle_core::compute_current_tick_account_pda_seed(pool_id)).select_program_actor_state(twap_oracle_program),
+        AccountIdentity::PublicNoSign(clock.account_id).select_program_actor_state(clock.program_account_id),
+    ]
 }
 
 /// Pure quote result computed from an AMM pool's reserves and fee parameters using `amm_core`.
@@ -470,6 +629,19 @@ impl Client {
                 self.swap_quote(amm_program, amm_config, from, to, amount, json, &env.amounts)
                     .await
             }
+            Some(SwapAction::Pool { a, b, amount_a, amount_b, account_a, account_b, dry_run, json }) => {
+                self.pool_create(amm_program, amm_config, env.ata_program, a, b, amount_a, amount_b, account_a, account_b, args.payer, dry_run, json, &env.amounts)
+                    .await
+            }
+            Some(SwapAction::Add { a, b, amount_a, amount_b, account_a, account_b, dry_run, json }) => {
+                self.pool_add(amm_program, amm_config, env.ata_program, a, b, amount_a, amount_b, account_a, account_b, args.payer, dry_run, json, &env.amounts)
+                    .await
+            }
+            Some(SwapAction::Remove { a, b, lp_amount, dry_run, json }) => {
+                self.pool_remove(amm_program, amm_config, a, b, lp_amount, args.payer, dry_run, json, &env.amounts)
+                    .await
+            }
+            Some(SwapAction::Pools { tokens, json }) => self.pools_list(amm_program, amm_config, tokens, json, &env.amounts).await,
             None => {
                 let from = args.from.ok_or_else(|| {
                     anyhow!(
@@ -980,6 +1152,664 @@ impl Client {
     }
 }
 
+/// The least LP supply a new pool may start with (`amm_core::MINIMUM_LIQUIDITY` is locked
+/// forever out of it), as the guest checks: `isqrt(a * b) > MINIMUM_LIQUIDITY`.
+pub(crate) fn pool_start_checks(amount_a: u128, amount_b: u128) -> Result<u128> {
+    if amount_a == 0 || amount_b == 0 {
+        bail!("both deposits must be more than 0");
+    }
+    let supply = amm_core::isqrt_product(amount_a, amount_b);
+    if supply <= amm_core::MINIMUM_LIQUIDITY {
+        bail!(
+            "the deposits are too small for a pool: their product's square root must be over {} (the LP tokens locked forever)",
+            amm_core::MINIMUM_LIQUIDITY
+        );
+    }
+    Ok(supply)
+}
+
+/// The label of this wallet's LP account for a pool.
+pub(crate) fn lp_label(pool_id: AccountId) -> String {
+    format!("lp:{}", pool_id.to_string().chars().take(8).collect::<String>())
+}
+
+/// What an add deposits at the pool's ratio, as the guest computes it (`add::execute`): from the
+/// two maxima (`None` = worked out from the other at the pool's ratio, rounded up), the amounts
+/// moved and the LP tokens minted. Reserves and supply are the pool's, in its own A/B order.
+pub(crate) fn add_amounts(
+    reserve_a: u128,
+    reserve_b: u128,
+    supply: u128,
+    max_a: Option<u128>,
+    max_b: Option<u128>,
+) -> Result<(u128, u128, u128, u128, u128)> {
+    if reserve_a == 0 || reserve_b == 0 {
+        bail!("the pool is empty, so it has no price to add at");
+    }
+    let (max_a, max_b) = match (max_a, max_b) {
+        (Some(a), Some(b)) => (a, b),
+        (Some(a), None) => (a, amm_core::mul_div_ceil(reserve_b, a, reserve_a)),
+        (None, Some(b)) => (amm_core::mul_div_ceil(reserve_a, b, reserve_b), b),
+        (None, None) => bail!("give an amount of one of the two tokens"),
+    };
+    if max_a == 0 || max_b == 0 {
+        bail!("the amounts must be more than 0");
+    }
+    let amount_a = max_a.min(amm_core::mul_div_floor(reserve_a, max_b, reserve_b));
+    let amount_b = max_b.min(amm_core::mul_div_floor(reserve_b, max_a, reserve_a));
+    if amount_a == 0 || amount_b == 0 {
+        bail!("the deposit rounds to zero at this pool's price: add more");
+    }
+    let liquidity = amm_core::mul_div_floor(supply, amount_a, reserve_a)
+        .min(amm_core::mul_div_floor(supply, amount_b, reserve_b));
+    if liquidity == 0 {
+        bail!("the deposit is too small to mint any LP tokens: add more");
+    }
+    Ok((max_a, max_b, amount_a, amount_b, liquidity))
+}
+
+/// The pool's own (A, B) order for a pair given either way round, with a flag for "swapped".
+fn pool_order(pool: &amm_core::PoolDefinition, a: AccountId) -> bool {
+    pool.definition_token_a_id != a
+}
+
+/// Declared actors for `AddLiquidity` / `RemoveLiquidity` (rooted at `pool@amm`, like a swap):
+/// the pool, its config, both vaults and the LP definition (PDAs of the AMM under the token
+/// program), the two token holdings and the LP holding, and the clock (the deadline). `adding`:
+/// both token holdings sign (they pay); otherwise the LP holding signs (it burns).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn liquidity_mentions(
+    amm_program: AccountId,
+    pool_id: AccountId,
+    pool: &amm_core::PoolDefinition,
+    holding_a: AccountId,
+    holding_b: AccountId,
+    holding_lp: AccountId,
+    adding: bool,
+) -> Vec<AccountMention> {
+    let token = pool.token_program_id;
+    let pda = |seed| AccountIdentity::PublicPda { program: amm_program, seed };
+    let clock = clock_core::clock_actor();
+    let user = |id: AccountId, signs: bool| if signs { AccountIdentity::Public(id) } else { AccountIdentity::PublicNoSign(id) };
+    vec![
+        pda(amm_core::compute_pool_pda_seed(pool.config_id, pool.definition_token_a_id, pool.definition_token_b_id))
+            .select_program_actor_state(amm_program),
+        AccountIdentity::PublicNoSign(pool.config_id).select_program_actor_state(amm_program),
+        pda(amm_core::compute_vault_pda_seed(pool_id, pool.definition_token_a_id)).select_program_actor_state(token),
+        pda(amm_core::compute_vault_pda_seed(pool_id, pool.definition_token_b_id)).select_program_actor_state(token),
+        pda(amm_core::compute_liquidity_token_pda_seed(pool_id)).select_program_actor_state(token),
+        user(holding_a, adding).select_program_actor_state(token),
+        user(holding_b, adding).select_program_actor_state(token),
+        user(holding_lp, !adding).select_program_actor_state(token),
+        // A liquidity change records the pool's price tick, like a swap.
+        pda(twap_oracle_core::compute_current_tick_account_pda_seed(pool_id)).select_program_actor_state(pool.twap_oracle_program_id),
+        AccountIdentity::PublicNoSign(clock.account_id).select_program_actor_state(clock.program_account_id),
+    ]
+}
+
+/// Borsh bytes of `AddLiquidity`.
+pub(crate) fn add_message(holding_a: AccountId, holding_b: AccountId, holding_lp: AccountId, min_lp: u128, max_a: u128, max_b: u128, deadline: u64) -> Vec<u8> {
+    borsh::to_vec(&amm_core::Message::AddLiquidity {
+        user_holding_a: holding_a,
+        user_holding_b: holding_b,
+        user_holding_lp: holding_lp,
+        min_amount_liquidity: min_lp,
+        max_amount_to_add_token_a: max_a,
+        max_amount_to_add_token_b: max_b,
+        deadline,
+    })
+    .expect("AddLiquidity serializes")
+}
+
+/// Borsh bytes of `RemoveLiquidity`.
+pub(crate) fn remove_message(holding_a: AccountId, holding_b: AccountId, holding_lp: AccountId, lp: u128, min_a: u128, min_b: u128, deadline: u64) -> Vec<u8> {
+    borsh::to_vec(&amm_core::Message::RemoveLiquidity {
+        user_holding_a: holding_a,
+        user_holding_b: holding_b,
+        user_holding_lp: holding_lp,
+        remove_liquidity_amount: lp,
+        min_amount_to_remove_token_a: min_a,
+        min_amount_to_remove_token_b: min_b,
+        deadline,
+    })
+    .expect("RemoveLiquidity serializes")
+}
+
+/// 1% below `amount`, at least 1: the least an add or a removal accepts after the price moved.
+fn one_percent_less(amount: u128) -> u128 {
+    amount.saturating_sub(amount / 100).max(1)
+}
+
+/// Where a pool deposit comes from: the wallet account paying it (None: the token account the
+/// tool makes on send) and how much first moves there from the receive address (ATA).
+#[derive(Debug, Clone, Copy)]
+struct Deposit {
+    holding: Option<AccountId>,
+    from_ata: u128,
+}
+
+impl Client {
+    /// This wallet's accounts labelled as its LP account for `pool_id`.
+    fn lp_accounts(&self, pool_id: AccountId) -> Vec<AccountId> {
+        let want = lp_label(pool_id);
+        crate::load_defaults()
+            .labels
+            .iter()
+            .filter(|(_, label)| **label == want)
+            .filter_map(|(key, _)| key.strip_prefix("Public/").and_then(|id| crate::parse_account(id).ok()))
+            .filter(|id| self.wallet.get_account_initial_key(*id).is_some())
+            .collect()
+    }
+
+    /// A new public account of this wallet, labelled as its LP account for `pool_id`.
+    fn new_lp_account(&mut self, pool_id: AccountId) -> Result<AccountId> {
+        let id = crate::new_account_saved(&mut self.wallet, false)?;
+        let mut defaults = crate::load_defaults();
+        defaults.labels.insert(format!("Public/{id}"), lp_label(pool_id));
+        crate::save_defaults(&defaults)?;
+        Ok(id)
+    }
+
+    /// The LP account for a pool: one already holding its LP token (with its balance), else an
+    /// unused one left by an earlier try (balance None), else None (make one).
+    async fn find_lp_account(&self, token_program: AccountId, pool_id: AccountId, lp_definition: AccountId) -> Result<Option<(AccountId, Option<u128>)>> {
+        let mut spare = None;
+        for id in self.lp_accounts(pool_id) {
+            match self.official_holding_state(token_program, id).await? {
+                Some(h) if h.definition_id == lp_definition => return Ok(Some((id, Some(h.balance)))),
+                Some(_) => {}
+                None => spare = spare.or(Some(id)),
+            }
+        }
+        Ok(spare.map(|id| (id, None)))
+    }
+
+    /// Plans a deposit of `amount` of `definition`: from `given` (it must hold it all), else
+    /// from the token account this wallet keeps for it, topped up from the receive address.
+    #[allow(clippy::too_many_arguments)]
+    async fn plan_deposit(
+        &self,
+        ata_program: Option<AccountId>,
+        token_program: AccountId,
+        definition: AccountId,
+        given: Option<AccountId>,
+        amount: u128,
+        name: &str,
+        amounts: &crate::amounts::Amounts,
+    ) -> Result<Deposit> {
+        let held_in = |state: Option<official_token_core::TokenHolding>, id: AccountId| -> Result<u128> {
+            match state {
+                Some(h) if h.definition_id == definition => Ok(h.balance),
+                Some(h) => bail!("Public/{id} holds another token ({})", h.definition_id),
+                None => Ok(0),
+            }
+        };
+        if let Some(id) = given {
+            if self.wallet.get_account_initial_key(id).is_none() {
+                bail!("Public/{id} isn't an account of this wallet");
+            }
+            let held = held_in(self.official_holding_state(token_program, id).await?, id)?;
+            if held < amount {
+                bail!(
+                    "Public/{id} holds {}; this takes {} (nothing was sent)",
+                    amounts.show(definition, held, name),
+                    amounts.show(definition, amount, name)
+                );
+            }
+            return Ok(Deposit { holding: Some(id), from_ata: 0 });
+        }
+        let ta = self.find_token_account(definition);
+        let held = match ta {
+            Some(id) => held_in(self.official_holding_state(token_program, id).await?, id)?,
+            None => 0,
+        };
+        if held >= amount {
+            return Ok(Deposit { holding: ta, from_ata: 0 });
+        }
+        let short = amount - held;
+        let at_ata = match ata_program {
+            Some(ata) => {
+                let (ata_id, _) = derive_ata(ata, token_program, self.default_public_account()?, definition);
+                match self.official_holding_state(token_program, ata_id).await? {
+                    Some(h) if h.definition_id == definition => h.balance,
+                    _ => 0,
+                }
+            }
+            None => 0,
+        };
+        if at_ata < short {
+            bail!(
+                "this wallet holds {} of {name}; this takes {} (nothing was sent)",
+                amounts.show(definition, held.saturating_add(at_ata), name),
+                amounts.show(definition, amount, name)
+            );
+        }
+        Ok(Deposit { holding: ta, from_ata: short })
+    }
+
+    /// Carries out a planned deposit's top-up from the receive address; returns the paying account.
+    async fn make_deposit(&mut self, ata_program: Option<AccountId>, token_program: AccountId, definition: AccountId, deposit: Deposit, fee_payer: AccountId) -> Result<AccountId> {
+        if deposit.from_ata == 0 {
+            return deposit.holding.ok_or_else(|| anyhow!("no token account to pay from"));
+        }
+        let ata = ata_program.ok_or_else(|| anyhow!("no ATA program configured: use a network profile with programs.ata"))?;
+        let (ta, _) = self.ensure_token_account(token_program, definition, fee_payer).await?;
+        println!("moving {} from the receive address to Public/{ta} first", deposit.from_ata);
+        let owner = self.default_public_account()?;
+        self.move_ata_to_token_account(ata, token_program, owner, definition, ta, deposit.from_ata, fee_payer).await?;
+        Ok(ta)
+    }
+
+    /// The program images a pool call runs (empty when this computer can't try it first).
+    async fn pool_programs(&self, amm_program: AccountId, token_program: AccountId, oracle_program: Option<AccountId>) -> Result<Vec<(AccountId, lee::program::Program)>> {
+        if !crate::prover::can_run() {
+            return Ok(Vec::new());
+        }
+        let clock = clock_core::clock_actor();
+        let mut programs = vec![
+            (amm_program, self.program_at(amm_program, "NAMES_AMM_PROGRAM_ELF", "lez-amm", "the AMM program").await?),
+            (token_program, self.program_at(token_program, "NAMES_TOKEN_PROGRAM_ELF", "names-token", "the token program").await?),
+        ];
+        if let Some(oracle) = oracle_program {
+            programs.push((oracle, self.program_at(oracle, "NAMES_TWAP_ORACLE_PROGRAM_ELF", "lez-twap-oracle", "the TWAP oracle program").await?));
+        }
+        programs.push((clock.program_account_id, self.program_at(clock.program_account_id, "LOGOS_NAMES_CLOCK_ELF", "lez-clock", "the network clock").await?));
+        Ok(programs)
+    }
+
+    fn checked_payer(&self, payer: Option<AccountId>) -> Result<AccountId> {
+        let fee_payer = match payer {
+            Some(p) => p,
+            None => self.default_public_account()?,
+        };
+        if self.wallet.get_account_initial_key(fee_payer).is_none() {
+            bail!("Public/{fee_payer} isn't a public account of this wallet");
+        }
+        Ok(fee_payer)
+    }
+
+    /// `names swap pool`: see [`SwapAction::Pool`].
+    #[allow(clippy::too_many_arguments)]
+    async fn pool_create(
+        &mut self,
+        amm_program: AccountId,
+        amm_config: AccountId,
+        ata_program: Option<AccountId>,
+        a: AccountId,
+        b: AccountId,
+        amount_a: u128,
+        amount_b: u128,
+        account_a: Option<AccountId>,
+        account_b: Option<AccountId>,
+        payer: Option<AccountId>,
+        dry_run: bool,
+        json: bool,
+        amounts: &crate::amounts::Amounts,
+    ) -> Result<()> {
+        if a == b {
+            bail!("a pool needs two different tokens");
+        }
+        let supply = pool_start_checks(amount_a, amount_b)?;
+        let config = self.read_amm_config(amm_program, amm_config).await?;
+        let token_program = config.token_program_id;
+        let pool_id = amm_core::compute_pool_pda(amm_program, amm_config, a, b);
+        let name_a = self.token_label_for(token_program, a, amounts).await;
+        let name_b = self.token_label_for(token_program, b, amounts).await;
+        if !self.actor_state_of(pool_id, amm_program).await?.is_empty() {
+            bail!("a {name_a}/{name_b} pool exists already: add to it instead (names swap add)");
+        }
+        let fee_payer = self.checked_payer(payer)?;
+        let dep_a = self.plan_deposit(ata_program, token_program, a, account_a, amount_a, &name_a, amounts).await?;
+        let dep_b = self.plan_deposit(ata_program, token_program, b, account_b, amount_b, &name_b, amounts).await?;
+        let lp_yours = supply - amm_core::MINIMUM_LIQUIDITY;
+        let show_a = amounts.show(a, amount_a, &name_a);
+        let show_b = amounts.show(b, amount_b, &name_b);
+        // An unused LP account left by an earlier try is reused (the pool doesn't exist yet).
+        let spare = self.lp_accounts(pool_id).into_iter().next();
+        if dry_run {
+            if json {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "dry_run": true,
+                        "pool": pool_id.to_string(),
+                        "a": a.to_string(),
+                        "b": b.to_string(),
+                        "name_a": name_a,
+                        "name_b": name_b,
+                        "amount_a": amount_a.to_string(),
+                        "amount_b": amount_b.to_string(),
+                        "shown_a": show_a,
+                        "shown_b": show_b,
+                        "account_a": dep_a.holding.map(|id| format!("Public/{id}")),
+                        "account_b": dep_b.holding.map(|id| format!("Public/{id}")),
+                        "from_receive_a": dep_a.from_ata.to_string(),
+                        "from_receive_b": dep_b.from_ata.to_string(),
+                        "lp_supply": supply.to_string(),
+                        "lp_yours": lp_yours.to_string(),
+                        "lp_locked": amm_core::MINIMUM_LIQUIDITY.to_string(),
+                        "swap_fee_bps": config.swap_fee_bps.to_string(),
+                        "fee_payer": format!("Public/{fee_payer}"),
+                    })
+                );
+            } else {
+                println!("dry run: create the {name_a}/{name_b} pool {pool_id} with {show_a} and {show_b}");
+                println!("  you get {lp_yours} LP tokens ({} locked forever)", amm_core::MINIMUM_LIQUIDITY);
+                println!("  swap fee {}; fees paid from Public/{fee_payer}", format_bps_pct(u32::try_from(config.swap_fee_bps).unwrap_or(u32::MAX)));
+            }
+            return Ok(());
+        }
+        let holding_a = self.make_deposit(ata_program, token_program, a, dep_a, fee_payer).await?;
+        let holding_b = self.make_deposit(ata_program, token_program, b, dep_b, fee_payer).await?;
+        // The LP definition is made in this same transaction, so its first holder is a fresh
+        // account of this wallet that signs (runbook: never an ATA).
+        let holding_lp = match spare {
+            Some(id) => id,
+            None => self.new_lp_account(pool_id)?,
+        };
+        println!("creating the {name_a}/{name_b} pool {pool_id} with {show_a} and {show_b}; LP tokens go to Public/{holding_lp}");
+        let deadline = self.now().await.saturating_add(SWAP_DEADLINE_MS);
+        let mentions = new_pool_mentions(amm_program, amm_config, token_program, config.twap_oracle_program_id, a, b, holding_a, holding_b, holding_lp);
+        let message = new_pool_message(amm_config, a, b, holding_a, holding_b, holding_lp, amount_a, amount_b, deadline);
+        let programs = self.pool_programs(amm_program, token_program, Some(config.twap_oracle_program_id)).await?;
+        let (hash, block) = self
+            .submit_public_program_call(mentions, message, programs, fee_payer, UNCHECKED_POOL_CYCLES)
+            .await?;
+        if json {
+            println!(
+                "{}",
+                serde_json::json!({
+                    "tx": hash.to_string(),
+                    "block": block,
+                    "pool": pool_id.to_string(),
+                    "a": a.to_string(),
+                    "b": b.to_string(),
+                    "amount_a": amount_a.to_string(),
+                    "amount_b": amount_b.to_string(),
+                    "lp_account": format!("Public/{holding_lp}"),
+                    "lp_yours": lp_yours.to_string(),
+                })
+            );
+        } else {
+            println!("pool {pool_id} created in block {block}; {lp_yours} LP tokens in Public/{holding_lp}");
+        }
+        Ok(())
+    }
+
+    /// `names swap add`: see [`SwapAction::Add`].
+    #[allow(clippy::too_many_arguments)]
+    async fn pool_add(
+        &mut self,
+        amm_program: AccountId,
+        amm_config: AccountId,
+        ata_program: Option<AccountId>,
+        a: AccountId,
+        b: AccountId,
+        amount_a: Option<u128>,
+        amount_b: Option<u128>,
+        account_a: Option<AccountId>,
+        account_b: Option<AccountId>,
+        payer: Option<AccountId>,
+        dry_run: bool,
+        json: bool,
+        amounts: &crate::amounts::Amounts,
+    ) -> Result<()> {
+        let config = self.read_amm_config(amm_program, amm_config).await?;
+        let token_program = config.token_program_id;
+        let (pool_id, pool) = self.read_amm_pool(amm_program, amm_config, token_program, a, b, amounts).await?;
+        // Everything below is in the pool's own A/B order.
+        let swapped = pool_order(&pool, a);
+        let (pa, pb) = (pool.definition_token_a_id, pool.definition_token_b_id);
+        let (max_a, max_b, acc_a, acc_b) = if swapped { (amount_b, amount_a, account_b, account_a) } else { (amount_a, amount_b, account_a, account_b) };
+        let (max_a, max_b, put_a, put_b, liquidity) = add_amounts(pool.reserve_a, pool.reserve_b, pool.liquidity_pool_supply, max_a, max_b)?;
+        let min_lp = one_percent_less(liquidity);
+        let name_a = self.token_label_for(token_program, pa, amounts).await;
+        let name_b = self.token_label_for(token_program, pb, amounts).await;
+        let fee_payer = self.checked_payer(payer)?;
+        let dep_a = self.plan_deposit(ata_program, token_program, pa, acc_a, max_a, &name_a, amounts).await?;
+        let dep_b = self.plan_deposit(ata_program, token_program, pb, acc_b, max_b, &name_b, amounts).await?;
+        let lp = self.find_lp_account(token_program, pool_id, pool.liquidity_pool_id).await?;
+        let show_a = amounts.show(pa, put_a, &name_a);
+        let show_b = amounts.show(pb, put_b, &name_b);
+        let share_after = format_bps_pct(u32::try_from(amm_core::mul_div_floor(10_000, liquidity, pool.liquidity_pool_supply + liquidity)).unwrap_or(10_000));
+        if dry_run {
+            if json {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "dry_run": true,
+                        "pool": pool_id.to_string(),
+                        "a": pa.to_string(),
+                        "b": pb.to_string(),
+                        "name_a": name_a,
+                        "name_b": name_b,
+                        "amount_a": put_a.to_string(),
+                        "amount_b": put_b.to_string(),
+                        "max_a": max_a.to_string(),
+                        "max_b": max_b.to_string(),
+                        "shown_a": show_a,
+                        "shown_b": show_b,
+                        "lp_minted": liquidity.to_string(),
+                        "lp_min": min_lp.to_string(),
+                        "share_of_new": share_after,
+                        "lp_account": lp.map(|(id, _)| format!("Public/{id}")),
+                        "fee_payer": format!("Public/{fee_payer}"),
+                    })
+                );
+            } else {
+                println!("dry run: add {show_a} and {show_b} to the {name_a}/{name_b} pool {pool_id}");
+                println!("  you get about {liquidity} LP tokens ({share_after} of the pool's LP tokens)");
+            }
+            return Ok(());
+        }
+        let holding_a = self.make_deposit(ata_program, token_program, pa, dep_a, fee_payer).await?;
+        let holding_b = self.make_deposit(ata_program, token_program, pb, dep_b, fee_payer).await?;
+        let holding_lp = match lp {
+            Some((id, Some(_))) => id,
+            Some((id, None)) => {
+                self.initialize_official_holding(token_program, id, pool.liquidity_pool_id, fee_payer).await?;
+                id
+            }
+            None => {
+                let id = self.new_lp_account(pool_id)?;
+                println!("opening LP account Public/{id} for the pool");
+                self.initialize_official_holding(token_program, id, pool.liquidity_pool_id, fee_payer).await?;
+                id
+            }
+        };
+        println!("adding {show_a} and {show_b} to the {name_a}/{name_b} pool {pool_id}");
+        let deadline = self.now().await.saturating_add(SWAP_DEADLINE_MS);
+        let mentions = liquidity_mentions(amm_program, pool_id, &pool, holding_a, holding_b, holding_lp, true);
+        let message = add_message(holding_a, holding_b, holding_lp, min_lp, max_a, max_b, deadline);
+        let programs = self.pool_programs(amm_program, token_program, Some(pool.twap_oracle_program_id)).await?;
+        let (hash, block) = self
+            .submit_public_program_call(mentions, message, programs, fee_payer, UNCHECKED_POOL_CYCLES)
+            .await?;
+        if json {
+            println!(
+                "{}",
+                serde_json::json!({
+                    "tx": hash.to_string(),
+                    "block": block,
+                    "pool": pool_id.to_string(),
+                    "amount_a": put_a.to_string(),
+                    "amount_b": put_b.to_string(),
+                    "lp_account": format!("Public/{holding_lp}"),
+                    "lp_minted": liquidity.to_string(),
+                })
+            );
+        } else {
+            println!("added in block {block}; about {liquidity} LP tokens in Public/{holding_lp}");
+        }
+        Ok(())
+    }
+
+    /// `names swap remove`: see [`SwapAction::Remove`].
+    #[allow(clippy::too_many_arguments)]
+    async fn pool_remove(
+        &mut self,
+        amm_program: AccountId,
+        amm_config: AccountId,
+        a: AccountId,
+        b: AccountId,
+        lp_amount: Option<u128>,
+        payer: Option<AccountId>,
+        dry_run: bool,
+        json: bool,
+        amounts: &crate::amounts::Amounts,
+    ) -> Result<()> {
+        let config = self.read_amm_config(amm_program, amm_config).await?;
+        let token_program = config.token_program_id;
+        let (pool_id, pool) = self.read_amm_pool(amm_program, amm_config, token_program, a, b, amounts).await?;
+        let (pa, pb) = (pool.definition_token_a_id, pool.definition_token_b_id);
+        let name_a = self.token_label_for(token_program, pa, amounts).await;
+        let name_b = self.token_label_for(token_program, pb, amounts).await;
+        let (holding_lp, held) = match self.find_lp_account(token_program, pool_id, pool.liquidity_pool_id).await? {
+            Some((id, Some(held))) if held > 0 => (id, held),
+            _ => bail!("this wallet holds no LP tokens of the {name_a}/{name_b} pool"),
+        };
+        let lp = lp_amount.unwrap_or(held);
+        if lp == 0 || lp > held {
+            bail!("this wallet holds {held} LP tokens of the {name_a}/{name_b} pool; asked to remove {lp}");
+        }
+        let unlocked = pool.liquidity_pool_supply.saturating_sub(amm_core::MINIMUM_LIQUIDITY);
+        if lp > unlocked {
+            bail!("only {unlocked} LP tokens can leave the pool ({} stay locked forever)", amm_core::MINIMUM_LIQUIDITY);
+        }
+        let out_a = amm_core::mul_div_floor(pool.reserve_a, lp, pool.liquidity_pool_supply);
+        let out_b = amm_core::mul_div_floor(pool.reserve_b, lp, pool.liquidity_pool_supply);
+        if out_a == 0 || out_b == 0 {
+            bail!("that many LP tokens give back nothing of one token: remove more");
+        }
+        let (min_a, min_b) = (one_percent_less(out_a), one_percent_less(out_b));
+        let show_a = amounts.show(pa, out_a, &name_a);
+        let show_b = amounts.show(pb, out_b, &name_b);
+        let fee_payer = self.checked_payer(payer)?;
+        if dry_run {
+            if json {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "dry_run": true,
+                        "pool": pool_id.to_string(),
+                        "a": pa.to_string(),
+                        "b": pb.to_string(),
+                        "name_a": name_a,
+                        "name_b": name_b,
+                        "lp": lp.to_string(),
+                        "lp_held": held.to_string(),
+                        "amount_a": out_a.to_string(),
+                        "amount_b": out_b.to_string(),
+                        "shown_a": show_a,
+                        "shown_b": show_b,
+                        "lp_account": format!("Public/{holding_lp}"),
+                    })
+                );
+            } else {
+                println!("dry run: burn {lp} of your {held} LP tokens for about {show_a} and {show_b}");
+            }
+            return Ok(());
+        }
+        let (holding_a, _) = self.ensure_token_account(token_program, pa, fee_payer).await?;
+        let (holding_b, _) = self.ensure_token_account(token_program, pb, fee_payer).await?;
+        println!("removing {lp} LP tokens from the {name_a}/{name_b} pool {pool_id}");
+        let deadline = self.now().await.saturating_add(SWAP_DEADLINE_MS);
+        let mentions = liquidity_mentions(amm_program, pool_id, &pool, holding_a, holding_b, holding_lp, false);
+        let message = remove_message(holding_a, holding_b, holding_lp, lp, min_a, min_b, deadline);
+        let programs = self.pool_programs(amm_program, token_program, Some(pool.twap_oracle_program_id)).await?;
+        let (hash, block) = self
+            .submit_public_program_call(mentions, message, programs, fee_payer, UNCHECKED_POOL_CYCLES)
+            .await?;
+        if json {
+            println!(
+                "{}",
+                serde_json::json!({
+                    "tx": hash.to_string(),
+                    "block": block,
+                    "pool": pool_id.to_string(),
+                    "lp": lp.to_string(),
+                    "amount_a": out_a.to_string(),
+                    "amount_b": out_b.to_string(),
+                })
+            );
+        } else {
+            println!("removed in block {block}: about {show_a} and {show_b} back");
+        }
+        Ok(())
+    }
+
+    /// `names swap pools`: see [`SwapAction::Pools`].
+    async fn pools_list(&self, amm_program: AccountId, amm_config: AccountId, tokens: Vec<AccountId>, json: bool, amounts: &crate::amounts::Amounts) -> Result<()> {
+        let mut tokens = tokens;
+        tokens.dedup();
+        if tokens.len() > 24 {
+            bail!("at most 24 tokens at a time");
+        }
+        let config = self.read_amm_config(amm_program, amm_config).await?;
+        let token_program = config.token_program_id;
+        let mut found = Vec::new();
+        for (i, a) in tokens.iter().enumerate() {
+            for b in tokens.iter().skip(i + 1) {
+                if a == b {
+                    continue;
+                }
+                let pool_id = amm_core::compute_pool_pda(amm_program, amm_config, *a, *b);
+                let state = self.actor_state_of(pool_id, amm_program).await?;
+                if state.is_empty() {
+                    continue;
+                }
+                let Ok(amm_core::AmmState::Pool(pool)) = borsh::from_slice::<amm_core::AmmState>(&state) else {
+                    continue;
+                };
+                if pool.config_id != amm_config {
+                    continue;
+                }
+                let mine = match self.find_lp_account(token_program, pool_id, pool.liquidity_pool_id).await? {
+                    Some((id, Some(held))) => Some((id, held)),
+                    _ => None,
+                };
+                found.push((pool_id, pool, mine));
+            }
+        }
+        if json {
+            let rows: Vec<serde_json::Value> = found
+                .iter()
+                .map(|(pool_id, pool, mine)| {
+                    serde_json::json!({
+                        "pool": pool_id.to_string(),
+                        "a": pool.definition_token_a_id.to_string(),
+                        "b": pool.definition_token_b_id.to_string(),
+                        "reserve_a": pool.reserve_a.to_string(),
+                        "reserve_b": pool.reserve_b.to_string(),
+                        "lp_definition": pool.liquidity_pool_id.to_string(),
+                        "lp_supply": pool.liquidity_pool_supply.to_string(),
+                        "swap_fee_bps": pool.swap_fee_bps.to_string(),
+                        "lp_account": mine.map(|(id, _)| format!("Public/{id}")),
+                        "lp_held": mine.map(|(_, held)| held.to_string()),
+                    })
+                })
+                .collect();
+            println!("{}", serde_json::json!({ "pools": rows }));
+            return Ok(());
+        }
+        if found.is_empty() {
+            println!("no pools among these tokens");
+        }
+        for (pool_id, pool, mine) in &found {
+            let (a, b) = (pool.definition_token_a_id, pool.definition_token_b_id);
+            let name_a = self.token_label_for(token_program, a, amounts).await;
+            let name_b = self.token_label_for(token_program, b, amounts).await;
+            println!(
+                "{name_a}/{name_b}  {pool_id}  reserves {} / {}{}",
+                amounts.show(a, pool.reserve_a, &name_a),
+                amounts.show(b, pool.reserve_b, &name_b),
+                mine.map(|(_, held)| format!("  yours: {held} of {} LP", pool.liquidity_pool_supply)).unwrap_or_default()
+            );
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -988,6 +1818,53 @@ mod tests {
 
     fn id(byte: u8) -> AccountId {
         AccountId::new([byte; 32])
+    }
+
+    // Names 0.23.3: pool creation.
+    #[test]
+    fn pool_start_needs_two_deposits_over_the_lock() {
+        assert!(pool_start_checks(0, 5_000).is_err());
+        assert!(pool_start_checks(1_000, 1_000).is_err(), "isqrt(1000*1000) = 1000 is not over the lock");
+        assert_eq!(pool_start_checks(10_000, 10_000).unwrap(), 10_000);
+        assert_eq!(pool_start_checks(10_000, 10_000_000_000_000_000_000_000).unwrap(), amm_core::isqrt_product(10_000, 10_000_000_000_000_000_000_000));
+    }
+
+    #[test]
+    fn new_pool_message_round_trips_and_mentions_every_account() {
+        let (amm, config, token, oracle) = (id(1), id(2), id(3), id(4));
+        let (a, b, ha, hb, hlp) = (id(5), id(6), id(7), id(8), id(9));
+        let bytes = new_pool_message(config, a, b, ha, hb, hlp, 10_000, 20_000, 77);
+        match borsh::from_slice::<amm_core::Message>(&bytes).unwrap() {
+            amm_core::Message::NewDefinition { config: c, definition_token_a_id, definition_token_b_id, user_holding_a, user_holding_b, user_holding_lp, token_a_amount, token_b_amount, deadline } => {
+                assert_eq!((c, definition_token_a_id, definition_token_b_id), (config, a, b));
+                assert_eq!((user_holding_a, user_holding_b, user_holding_lp), (ha, hb, hlp));
+                assert_eq!((token_a_amount, token_b_amount, deadline), (10_000, 20_000, 77));
+            }
+            other => panic!("not NewDefinition: {other:?}"),
+        }
+        let mentions = new_pool_mentions(amm, config, token, oracle, a, b, ha, hb, hlp);
+        assert_eq!(mentions.len(), 15);
+        let pool = amm_core::compute_pool_pda(amm, config, a, b);
+        let ids: Vec<AccountId> = mentions.iter().map(|m| m.identity.account_id()).collect();
+        assert_eq!(ids[0], config, "rooted at config@amm");
+        assert_eq!(ids[1], pool);
+        for want in [
+            amm_core::compute_vault_pda(amm, pool, a),
+            amm_core::compute_vault_pda(amm, pool, b),
+            amm_core::compute_protocol_fee_pda(amm, config, a),
+            amm_core::compute_protocol_fee_pda(amm, config, b),
+            amm_core::compute_liquidity_token_pda(amm, pool),
+            amm_core::compute_lp_lock_holding_pda(amm, pool),
+            ha,
+            hb,
+            hlp,
+            a,
+            b,
+        ] {
+            assert!(ids.contains(&want), "missing {want}");
+        }
+        let signers: Vec<AccountId> = mentions.iter().filter(|m| m.authorizes && m.identity.public_account_id().is_some() && !matches!(m.identity, AccountIdentity::PublicPda { .. })).map(|m| m.identity.account_id()).collect();
+        assert_eq!(signers, vec![ha, hb, hlp], "the two deposits and the fresh LP holding sign");
     }
 
     fn fixture_pool(

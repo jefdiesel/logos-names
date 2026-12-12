@@ -7327,3 +7327,144 @@ export function tokenAmountShownWithLns(known, definition, base, name, lns) {
     var tag = typeof lns === "string" ? clean(lns).trim() : ""
     return tag !== "" ? shown + " (" + tag + ")" : shown
 }
+
+// ── Pools (Names 0.23.3, Jef: "there should be pools to wLez FOR ALL TOKENS"): Logos's AMM
+// through the module's cli_pools, cli_pool_check and cli_pool ──
+
+/// A pool's pair as one key, whichever order the two tokens come in (pool ids are order-free).
+export function poolKey(a, b) {
+    var x = String(a || ""), y = String(b || "")
+    return x < y ? x + "|" + y : y + "|" + x
+}
+
+/// cli_pools' value as a set of pair keys; null while it hasn't been read (nothing is hidden then).
+export function poolPairs(pools) {
+    if (!pools || !Array.isArray(pools.pools))
+        return null
+    var set = {}
+    pools.pools.forEach(function(p) {
+        if (p && p.a && p.b)
+            set[poolKey(p.a, p.b)] = true
+    })
+    return set
+}
+
+/// The Get list, kept to tokens a pool trades for the pay token (LEZ trades as wLEZ). The 1:1
+/// steps stay: LEZ → wLEZ (wrap) and wLEZ → LEZ (unwrap). `pairs` null: the list as it is.
+export function swapToWithPools(list, payDefinition, pairs, wrappedNative) {
+    var all = Array.isArray(list) ? list : []
+    if (!pairs)
+        return all
+    var wn = wrappedNativeToken(wrappedNative)
+    var pay = String(payDefinition || "")
+    var via = pay === NATIVE_LEZ && wn ? wn.definition : pay
+    return all.filter(function(t) {
+        if (!t)
+            return false
+        if (t.native === true || t.definition === NATIVE_LEZ)
+            return true
+        if (pay === NATIVE_LEZ && wn && t.definition === wn.definition)
+            return true
+        return !!pairs[poolKey(via, t.definition)]
+    })
+}
+
+/// The tokens a pool can be made with: every swappable token but LEZ itself (it pools as wLEZ).
+export function poolTokens(known) {
+    return (Array.isArray(known) ? known : []).filter(function(t) { return t && t.definition && t.definition !== NATIVE_LEZ && t.native !== true })
+}
+
+/// The public account paying a pool deposit of `definition`: the one holding most of it (not the
+/// receive address: "" lets the names tool use the token's own account, topped up from there).
+export function poolAccountFor(fromRows, definition) {
+    var best = null
+    ;(Array.isArray(fromRows) ? fromRows : []).forEach(function(r) {
+        if (!r || String(r.definition) !== String(definition) || r.ata)
+            return
+        if (best === null || Number(r.amount) > Number(best.amount))
+            best = r
+    })
+    return best ? String(best.account) : ""
+}
+
+/// One pool as its list row reads: "TKNA / wLEZ · 10,000 TKNA and 10,000 wLEZ · yours 99.99%".
+export function poolRowText(pool, known) {
+    if (!pool)
+        return ""
+    var sym = function(def) {
+        var k = (Array.isArray(known) ? known : []).filter(function(t) { return t && String(t.definition) === String(def) })[0]
+        return k ? clean(String(k.symbol)) : "token " + idShort(String(def))
+    }
+    var mine = ""
+    if (pool.lp_held && /^[0-9]+$/.test(String(pool.lp_held)) && /^[1-9][0-9]*$/.test(String(pool.lp_supply))) {
+        var share = Number(pool.lp_held) / Number(pool.lp_supply) * 100
+        mine = " · yours " + (share >= 99.995 ? "100" : share.toFixed(share < 1 ? 3 : 2)) + "%"
+    }
+    return sym(pool.a) + " / " + sym(pool.b) + " · "
+        + tokenAmountShown(known, pool.a, pool.reserve_a, sym(pool.a)) + " and "
+        + tokenAmountShown(known, pool.b, pool.reserve_b, sym(pool.b)) + mine
+}
+
+/// The starting price a new pool's two deposits set, from the whole amounts typed: "1 TKNA = 2 wLEZ".
+export function poolStartPrice(amountA, amountB, symbolA, symbolB) {
+    var a = Number(String(amountA || "").replace(/,/g, "")), b = Number(String(amountB || "").replace(/,/g, ""))
+    if (!(a > 0) || !(b > 0))
+        return ""
+    var p = b / a
+    var shown = p >= 1000 ? Math.round(p).toLocaleString("en-US") : String(Number(p.toPrecision(6)))
+    return "1 " + clean(String(symbolA)) + " = " + shown + " " + clean(String(symbolB))
+}
+
+/// What a pool check (the names tool's dry run) says will happen, as label/value lines.
+export function poolPlanLines(plan, kind, symbolA, symbolB, amountA, amountB) {
+    if (!plan)
+        return []
+    var lines = [{ label: "Pool", value: clean(String(plan.name_a || symbolA)) + " / " + clean(String(plan.name_b || symbolB)) }]
+    if (kind === "remove") {
+        lines.push({ label: "You burn", value: grouped(String(plan.lp)) + " of your " + grouped(String(plan.lp_held)) + " LP tokens" })
+        lines.push({ label: "You get back", value: "about " + String(plan.shown_a) + " and " + String(plan.shown_b) })
+        return lines
+    }
+    lines.push({ label: "You put in", value: String(plan.shown_a) + " and " + String(plan.shown_b) })
+    if (kind === "create") {
+        var price = poolStartPrice(amountA, amountB, plan.name_a || symbolA, plan.name_b || symbolB)
+        if (price !== "")
+            lines.push({ label: "Starting price", value: price })
+        lines.push({ label: "You get", value: grouped(String(plan.lp_yours)) + " LP tokens: the whole pool, less " + grouped(String(plan.lp_locked || "1000")) + " locked in it forever" })
+        if (/^[0-9]+$/.test(String(plan.swap_fee_bps || "")))
+            lines.push({ label: "Swap fee", value: (Number(plan.swap_fee_bps) / 100) + "% of every trade, kept by the pool for its LP holders" })
+    } else {
+        lines.push({ label: "You get", value: "about " + grouped(String(plan.lp_minted)) + " LP tokens (" + String(plan.share_of_new || "") + " of the pool)" })
+    }
+    var moved = []
+    if (/^[1-9][0-9]*$/.test(String(plan.from_receive_a || "")))
+        moved.push(String(plan.name_a || symbolA))
+    if (/^[1-9][0-9]*$/.test(String(plan.from_receive_b || "")))
+        moved.push(String(plan.name_b || symbolB))
+    if (moved.length > 0)
+        lines.push({ label: "First", value: "moves " + moved.join(" and ") + " from your receive address to its own account (one more network fee)" })
+    return lines
+}
+
+/// The pool action's button and the job's label.
+export function poolActionLabel(kind) {
+    return kind === "create" ? "Create the pool" : kind === "add" ? "Add to the pool" : "Take it out"
+}
+
+/// A pool job's label: "Creating the TKNA / wLEZ pool".
+export function poolJobLabel(kind, symbolA, symbolB) {
+    var pair = clean(String(symbolA)) + " / " + clean(String(symbolB))
+    return kind === "create" ? "Creating the " + pair + " pool" : kind === "add" ? "Adding to the " + pair + " pool" : "Taking your share out of the " + pair + " pool"
+}
+
+/// A pool refusal in plain words (the names tool's own sentences, without the error plumbing).
+export function poolProblemMessage(message) {
+    var m = String(message || "").trim()
+    m = m.replace(/^Error:\s*/i, "").replace(/^refused:\s*/i, "")
+    var guest = m.match(/Guest panicked:\s*(.*)$/)
+    if (guest)
+        m = "The network refused it: " + guest[1]
+    if (/pool exists already/.test(m))
+        return m.replace(/:\s*add to it instead.*$/, "").trim() + ". Use Add in the list above."
+    return m === "" ? "That didn't work. Try again." : m
+}

@@ -191,9 +191,9 @@ Item {
     property bool configKnown: false   // the names module has answered once
     // The names module this app needs: the same release (metadata.json asks for it
     // at install, but an older module can still be the one Basecamp loaded).
-    readonly property string neededModule: "0.23.2"
+    readonly property string neededModule: "0.23.3"
     // This app's own version, as in basecamp/metadata.json (a module test keeps them equal).
-    readonly property string appVersion: "0.23.2"
+    readonly property string appVersion: "0.23.3"
     property string buildCommit: ""   // the module's build commit (get_config build_commit), "" for a dev build
     property var moduleFeatures: []    // get_config features: what this build of the names module can do
     property real machineMemory: 0     // get_config memory_bytes: this computer's memory (0: unknown)
@@ -1334,7 +1334,7 @@ Item {
     readonly property bool swapHere: moduleFeatures.indexOf("swap") >= 0 && (swapKnownTokens.length >= 2 || Logic.wrappedNativeActive(wrappedNative)) && walletTab === "assets"
     readonly property var swapFromNow: Logic.swapFromRows(assetRowsNow, swapKnownTokens, myPublic, addedTokens, wrappedNative)
     property bool swapFromAta: false      // paid from the main account's receive address (its ATA)
-    readonly property var swapToNow: Logic.swapToTokens(swapKnownTokens, swapFromDef, addedTokens, wrappedNative)
+    readonly property var swapToNow: Logic.swapToWithPools(Logic.swapToTokens(swapKnownTokens, swapFromDef, addedTokens, wrappedNative), swapFromDef, poolPairsNow, wrappedNative)
     readonly property var swapFromToken: swapFromDef === Logic.NATIVE_LEZ
         ? { symbol: "LEZ", name: "Native LEZ", definition: Logic.NATIVE_LEZ, decimals: 0, native: true, lookalikeWarning: "" }
         : (swapKnownTokens.filter(function(t) { return t && t.definition === swapFromDef })[0] || null)
@@ -1480,6 +1480,187 @@ Item {
             } else {
                 swapProblem = sentence(Logic.jobProblem(value, "The swap didn't go through")) + " Anything not swapped is still in your accounts; check Assets."
             }
+            loadBridgeNet(true)
+        }, function() { job.asking = false })
+    }
+
+    // ── Pools (Names 0.23.3, Jef: "there should be pools to wLez FOR ALL TOKENS"): create a
+    // pool, add to one, take your share out, through the module's cli_pools / cli_pool_check /
+    // cli_pool (Logos's AMM; the names tool's swap pool|add|remove|pools). ──
+    property var pools: null              // cli_pools' value {pools: [...]}, null until read
+    property double poolsAt: 0
+    property bool poolsReading: false
+    readonly property var poolPairsNow: Logic.poolPairs(pools)
+    readonly property var poolTokensNow: Logic.poolTokens(swapKnownTokens)
+    property bool poolOpen: false
+    property string poolKind: "create"    // "create" | "add" | "remove"
+    property string poolA: ""             // the two tokens' definitions
+    property string poolB: ""
+    property string poolAmountA: ""       // whole tokens (remove: LP tokens, "" = all)
+    property string poolAmountB: ""
+    property var poolPlan: null           // cli_pool_check's value for exactly the fields above
+    property string poolPlanAccounts: ""  // the paying accounts it was checked with
+    property bool poolChecking: false
+    property string poolProblem: ""
+    property var poolJob: null            // {id, label, started}
+    readonly property string poolPick: poolA === "" ? "a" : (poolB === "" ? "b" : "")
+    // Swap → Get lists only tokens a pool trades for the pay token; these have none yet.
+    readonly property int swapToHidden: Logic.swapToTokens(swapKnownTokens, swapFromDef, addedTokens, wrappedNative).length - swapToNow.length
+
+    function poolSymbol(definition) {
+        var t = swapKnownTokens.filter(function(k) { return k && String(k.definition) === String(definition) })[0]
+        return t ? String(t.symbol) : (definition ? "token " + Logic.idShort(String(definition)) : "")
+    }
+
+    function loadPools(force, tries) {
+        if (!swapHere)
+            return
+        if (!tries) {
+            if (poolsReading || (force !== true && Date.now() - poolsAt < 30000))
+                return
+        }
+        var defs = poolTokensNow.map(function(t) { return String(t.definition) })
+        if (defs.length < 2) {
+            pools = { pools: [] }
+            return
+        }
+        poolsReading = true
+        poolsAt = Date.now()
+        askLater("cli_pools", [defs.join(" ")], function(value, reply) {
+            if (reply && reply.updating === true && (tries || 0) < 30) {
+                againAfter(2000, function() { loadPools(true, (tries || 0) + 1) })
+                return
+            }
+            poolsReading = false
+            if (value && Array.isArray(value.pools))
+                pools = value
+        }, function(message) {
+            if (message === moduleBusy && (tries || 0) < 45) {
+                againAfter(2000, function() { loadPools(true, (tries || 0) + 1) })
+                return
+            }
+            poolsReading = false
+            poolsAt = 0
+            console.log("names_ui: cli_pools:", message)
+        }, 90000)
+    }
+
+    /// Opens the Pools form: `kind` for the `a`/`b` pool ("" = pick); the other side is wLEZ
+    /// unless given, and a new pool suggests 10,000 of each (Jef, 2026-12-12).
+    function poolStart(kind, a, b) {
+        var wn = wrappedNative ? String(wrappedNative.definition || "") : ""
+        poolKind = kind
+        poolA = a ? String(a) : ""
+        poolB = b ? String(b) : (poolA !== wn ? wn : "")
+        if (poolA !== "" && poolA === poolB)
+            poolB = ""
+        if (poolA === "" && poolB !== "" && b === undefined)
+            poolB = wn
+        poolAmountA = kind === "create" ? "10000" : ""
+        poolAmountB = kind === "create" ? "10000" : ""
+        poolAmountAField.text = poolAmountA
+        poolAmountBField.text = poolAmountB
+        poolLpField.text = ""
+        poolPlan = null
+        poolProblem = ""
+        poolOpen = true
+        loadPools(false)
+    }
+
+    function poolEdited() {
+        poolPlan = null
+        poolProblem = ""
+    }
+
+    function poolPickToken(definition) {
+        var d = String(definition)
+        if (poolPick === "b" || (poolA !== "" && poolA !== d && poolB === ""))
+            poolB = d
+        else if (poolB === d)
+            poolB = ""
+        else
+            poolA = d
+        poolEdited()
+    }
+
+    function poolCheck(tries) {
+        if (poolA === "" || poolB === "" || poolJob !== null)
+            return
+        var asked = { kind: poolKind, a: poolA, b: poolB, amountA: poolAmountA.trim(), amountB: poolAmountB.trim() }
+        var accounts = poolKind === "remove" ? "" : Logic.poolAccountFor(swapFromNow, poolA) + "," + Logic.poolAccountFor(swapFromNow, poolB)
+        var same = function() {
+            return asked.kind === poolKind && asked.a === poolA && asked.b === poolB && asked.amountA === poolAmountA.trim() && asked.amountB === poolAmountB.trim()
+        }
+        poolChecking = true
+        poolProblem = ""
+        askLater("cli_pool_check", [asked.kind, asked.a, asked.b, asked.amountA, asked.amountB, accounts], function(value, reply) {
+            if (!same())
+                return
+            if (reply && reply.updating === true && (tries || 0) < 30) {
+                againAfter(2000, function() { poolCheck((tries || 0) + 1) })
+                return
+            }
+            poolChecking = false
+            if (reply && reply.stale === true) {
+                poolPlan = null
+                poolProblem = sentence(Logic.poolProblemMessage(reply.warning || "Couldn't check just now. Try again."))
+                return
+            }
+            poolPlanAccounts = accounts
+            poolPlan = value
+        }, function(message) {
+            if (!same())
+                return
+            if (message === moduleBusy && (tries || 0) < 45) {
+                againAfter(2000, function() { poolCheck((tries || 0) + 1) })
+                return
+            }
+            poolChecking = false
+            poolPlan = null
+            poolProblem = sentence(Logic.poolProblemMessage(message))
+        }, 90000)
+    }
+
+    function poolSend() {
+        if (poolPlan === null || poolJob !== null)
+            return
+        var job = {
+            id: "",
+            label: Logic.poolJobLabel(poolKind, poolSymbol(poolA), poolSymbol(poolB)),
+            started: Date.now()
+        }
+        poolJob = job
+        poolProblem = ""
+        askLater("cli_pool", [poolKind, poolA, poolB, poolAmountA.trim(), poolAmountB.trim(), poolPlanAccounts], function(value) {
+            job.id = value.id
+            job.started = value.started || Date.now()
+            clockTick = Date.now()
+        }, function(message) {
+            poolJob = null
+            poolProblem = sentence(Logic.poolProblemMessage(message))
+        })
+    }
+
+    function poolCheckJob() {
+        var job = poolJob
+        if (job === null || job.id === "" || job.asking)
+            return
+        job.asking = true
+        askLater("job", [job.id], function(value) {
+            job.asking = false
+            if (poolJob !== job || value.state === "running")
+                return
+            poolJob = null
+            if (value.state === "done") {
+                say(job.label + ": done" + (value.block !== null && value.block !== undefined ? ", in block " + value.block : "") + ".", false)
+                poolPlan = null
+                poolAmountAField.text = ""
+                poolAmountBField.text = ""
+                poolLpField.text = ""
+            } else {
+                poolProblem = sentence(Logic.jobProblem(value, "The pool step didn't go through")) + " Anything not sent is still in your accounts; check Assets."
+            }
+            loadPools(true)
             loadBridgeNet(true)
         }, function() { job.asking = false })
     }
@@ -8899,7 +9080,7 @@ Item {
         interval: 5000
         repeat: true
         running: root.tokenJob !== null || root.swapJob !== null
-        onTriggered: { root.clockTick = Date.now(); root.tokenCheckJob(); root.swapCheckJob() }
+        onTriggered: { root.clockTick = Date.now(); root.tokenCheckJob(); root.swapCheckJob(); root.poolCheckJob() }
     }
     // While the module reads the wallet's tokens, ask again until the read ends.
     Timer {
@@ -15579,7 +15760,7 @@ Item {
                             Layout.topMargin: 6
                             spacing: 10
                             Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: root.line }
-                            Link { visible: root.swapHere && !root.swapOpen; text: "Swap tokens"; font.pixelSize: root.px(16); onPressed: { root.swapOpen = true; root.swapEdited(); root.loadAddedTokens() } }
+                            Link { visible: root.swapHere && !root.swapOpen; text: "Swap tokens"; font.pixelSize: root.px(16); onPressed: { root.swapOpen = true; root.swapEdited(); root.loadAddedTokens(); root.loadPools(false) } }
                             ColumnLayout {
                                 id: swapPanel
                                 visible: root.swapHere && root.swapOpen
@@ -15660,6 +15841,14 @@ Item {
                                     }
                                 }
                                 StatusLine { visible: root.swapFrom !== "" && root.swapLookalikeLine !== ""; kind: "caution"; text: root.swapLookalikeLine }
+                                // 0.23.3: tokens without a pool for the pay token aren't offered; make one.
+                                RowLayout {
+                                    visible: root.swapFrom !== "" && root.swapToHidden > 0
+                                    Layout.fillWidth: true
+                                    spacing: 14
+                                    Hint { Layout.fillWidth: true; font.pixelSize: root.px(14); text: root.swapToHidden === 1 ? "1 more token has no pool with this one yet." : root.swapToHidden + " more tokens have no pool with this one yet." }
+                                    Link { text: "Create a pool"; font.pixelSize: root.px(15); onPressed: root.poolStart("create", root.swapFromDef === Logic.NATIVE_LEZ ? "" : root.swapFromDef, "") }
+                                }
                                 // 0.23.2: a pool token while paying with LEZ: the pool takes wLEZ, so wrap first.
                                 Hint { visible: root.swapToViaWrap; color: root.ink; font.pixelSize: root.px(15); text: "LEZ trades in the pool as " + (root.wrappedNative ? root.wrappedNative.symbol || "wLEZ" : "wLEZ") + ". Wrap your LEZ first (1:1), then pay with " + (root.wrappedNative ? root.wrappedNative.symbol || "wLEZ" : "wLEZ") + " to get " + ((root.swapToNow.filter(function(t) { return t.definition === root.swapTo })[0] || { symbol: "this token" }).symbol) + "." }
                                 Action { visible: root.swapToViaWrap; label: "Wrap LEZ first"; strong: true; enabledNow: root.swapJob === null; onPressed: { root.swapTo = String(root.wrappedNative.definition); root.swapEdited() } }
@@ -15729,6 +15918,151 @@ Item {
                                 }
                                 StatusLine { visible: root.swapJob !== null; kind: "working"; text: root.swapJob !== null ? root.swapJob.label + ": sending it publicly, one block at a time (about 60 seconds a step), " + Math.max(0, Math.floor((Math.max(root.clockTick, Date.now()) - root.swapJob.started) / 1000)) + "s so far." : "" }
                                 StatusLine { visible: root.swapProblem !== ""; kind: "problem"; text: root.swapProblem }
+                            }
+                            // ── Pools (Names 0.23.3) ──
+                            Link { visible: root.swapHere && !root.poolOpen; text: "Pools"; font.pixelSize: root.px(16); onPressed: root.poolStart("create", "", "") }
+                            ColumnLayout {
+                                id: poolPanel
+                                visible: root.swapHere && root.poolOpen
+                                Layout.fillWidth: true
+                                spacing: 10
+                                Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: root.line }
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Part { Layout.topMargin: 0; Layout.fillWidth: true; text: "Pools" }
+                                    Link { text: "Close"; color: root.dim; font.pixelSize: root.px(14); onPressed: { root.poolOpen = false; root.poolEdited() } }
+                                }
+                                Hint { font.pixelSize: root.px(15); text: "A pool lets anyone swap between its two tokens. You put in both; the ratio you put in sets the starting price. You get LP tokens for your share of the pool and its fees, and can take your share out any time. Every token pairs with " + (root.wrappedNative ? root.wrappedNative.symbol : "wLEZ") + "." }
+                                StatusLine { visible: root.pools === null && root.poolsReading; kind: "working"; text: "Reading the pools on the network…" }
+                                Hint { visible: root.pools !== null && root.pools.pools.length === 0; color: root.ink; font.pixelSize: root.px(15); text: "No pools yet among your tokens." }
+                                Repeater {
+                                    model: root.pools !== null ? root.pools.pools : []
+                                    RowLayout {
+                                        id: poolRow
+                                        required property var modelData
+                                        readonly property bool mine: !!modelData.lp_held && String(modelData.lp_held) !== "0"
+                                        Layout.fillWidth: true
+                                        spacing: 14
+                                        Text { Layout.fillWidth: true; text: Logic.poolRowText(poolRow.modelData, root.swapKnownTokens); textFormat: Text.PlainText; wrapMode: Text.Wrap; color: root.ink; font.family: root.sans; font.pixelSize: root.px(15) }
+                                        Link { text: "Add"; font.pixelSize: root.px(15); onPressed: { if (root.poolJob === null) root.poolStart("add", poolRow.modelData.a, poolRow.modelData.b) } }
+                                        Link { visible: poolRow.mine; text: "Remove"; font.pixelSize: root.px(15); onPressed: { if (root.poolJob === null) root.poolStart("remove", poolRow.modelData.a, poolRow.modelData.b) } }
+                                    }
+                                }
+                                Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: root.line }
+                                Flow {
+                                    Layout.fillWidth: true
+                                    spacing: 8
+                                    Repeater {
+                                        model: [{ k: "create", t: "Create a pool" }, { k: "add", t: "Add" }, { k: "remove", t: "Remove" }]
+                                        Rectangle {
+                                            id: poolKindChip
+                                            required property var modelData
+                                            readonly property bool picked: root.poolKind === modelData.k
+                                            implicitWidth: poolKindText.implicitWidth + root.px(24)
+                                            implicitHeight: poolKindText.implicitHeight + root.px(14)
+                                            radius: 6
+                                            color: picked ? root.raised : "transparent"
+                                            border.width: 1
+                                            border.color: picked ? root.brass : root.line
+                                            Text { id: poolKindText; anchors.centerIn: parent; text: poolKindChip.modelData.t; textFormat: Text.PlainText; color: root.ink; font.family: root.sans; font.pixelSize: root.px(15) }
+                                            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; enabled: root.poolJob === null; onClicked: root.poolStart(poolKindChip.modelData.k, root.poolA, root.poolB) }
+                                        }
+                                    }
+                                }
+                                Hint { color: root.ink; font.pixelSize: root.px(15); text: root.poolA !== "" && root.poolB !== "" ? ("Pool: " + root.poolSymbol(root.poolA) + " / " + root.poolSymbol(root.poolB) + " (tap a token to change)") : (root.poolPick === "a" ? "Choose the first token" : "Choose the second token") }
+                                Flow {
+                                    Layout.fillWidth: true
+                                    spacing: 8
+                                    Repeater {
+                                        model: root.poolTokensNow
+                                        Rectangle {
+                                            id: poolTokChip
+                                            required property var modelData
+                                            readonly property bool picked: root.poolA === modelData.definition || root.poolB === modelData.definition
+                                            implicitWidth: poolTokText.implicitWidth + root.px(24)
+                                            implicitHeight: poolTokText.implicitHeight + root.px(14)
+                                            radius: 6
+                                            color: picked ? root.raised : "transparent"
+                                            border.width: 1
+                                            border.color: picked ? root.brass : (modelData.lookalikeWarning ? root.waitTone : root.line)
+                                            Text { id: poolTokText; anchors.centerIn: parent; text: poolTokChip.modelData.symbol + (poolTokChip.modelData.lookalikeWarning ? " !" : ""); textFormat: Text.PlainText; color: root.ink; font.family: root.sans; font.pixelSize: root.px(15) }
+                                            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; enabled: root.poolJob === null; onClicked: root.poolPickToken(poolTokChip.modelData.definition) }
+                                        }
+                                    }
+                                }
+                                Hint { visible: root.poolKind === "add" && root.poolA !== "" && root.poolB !== ""; font.pixelSize: root.px(14); text: "Give an amount of one token; the other is worked out at the pool's current price." }
+                                RowLayout {
+                                    visible: root.poolKind !== "remove" && root.poolA !== "" && root.poolB !== ""
+                                    Layout.fillWidth: true
+                                    spacing: 10
+                                    Field {
+                                        id: poolAmountAField
+                                        Layout.fillWidth: true
+                                        size: 15
+                                        wholeTokens: true
+                                        hint: "Amount of " + root.poolSymbol(root.poolA)
+                                        enabled: root.poolJob === null
+                                        onTextChanged: { if (text !== root.poolAmountA) { root.poolAmountA = text; root.poolEdited() } }
+                                        onAccepted: root.poolCheck(0)
+                                    }
+                                    Field {
+                                        id: poolAmountBField
+                                        Layout.fillWidth: true
+                                        size: 15
+                                        wholeTokens: true
+                                        hint: "Amount of " + root.poolSymbol(root.poolB)
+                                        enabled: root.poolJob === null
+                                        onTextChanged: { if (text !== root.poolAmountB) { root.poolAmountB = text; root.poolEdited() } }
+                                        onAccepted: root.poolCheck(0)
+                                    }
+                                }
+                                Hint { visible: root.poolKind === "create" && root.poolA !== "" && root.poolB !== "" && Logic.poolStartPrice(root.poolAmountA, root.poolAmountB, root.poolSymbol(root.poolA), root.poolSymbol(root.poolB)) !== ""; font.pixelSize: root.px(14); text: "Starting price: " + Logic.poolStartPrice(root.poolAmountA, root.poolAmountB, root.poolSymbol(root.poolA), root.poolSymbol(root.poolB)) }
+                                Field {
+                                    id: poolLpField
+                                    visible: root.poolKind === "remove" && root.poolA !== "" && root.poolB !== ""
+                                    Layout.fillWidth: true
+                                    size: 15
+                                    numbersOnly: true
+                                    longNumbers: true
+                                    hint: "LP tokens to take out (empty: all of yours)"
+                                    enabled: root.poolJob === null
+                                    onTextChanged: { if (text !== root.poolAmountA) { root.poolAmountA = text; root.poolEdited() } }
+                                    onAccepted: root.poolCheck(0)
+                                }
+                                Action {
+                                    visible: root.poolA !== "" && root.poolB !== "" && root.poolPlan === null
+                                    label: root.poolChecking ? "Checking…" : "Check"
+                                    strong: true
+                                    enabledNow: !root.poolChecking && root.poolJob === null
+                                    onPressed: root.poolCheck(0)
+                                }
+                                StatusLine { visible: root.poolChecking; kind: "working"; text: "Checking the pool and your accounts on the network…" }
+                                ColumnLayout {
+                                    visible: root.poolPlan !== null
+                                    Layout.fillWidth: true
+                                    spacing: 4
+                                    Part { Layout.topMargin: 0; text: "checked before you sign" }
+                                    Repeater {
+                                        model: Logic.poolPlanLines(root.poolPlan, root.poolKind, root.poolSymbol(root.poolA), root.poolSymbol(root.poolB), root.poolAmountA, root.poolAmountB)
+                                        RowLayout {
+                                            id: poolLine
+                                            required property var modelData
+                                            Layout.fillWidth: true
+                                            spacing: 10
+                                            Text { Layout.preferredWidth: root.px(15) * 8; text: poolLine.modelData.label; textFormat: Text.PlainText; color: root.dim; font.family: root.sans; font.pixelSize: root.px(15) }
+                                            Text { Layout.fillWidth: true; text: poolLine.modelData.value; textFormat: Text.PlainText; wrapMode: Text.Wrap; color: root.ink; font.family: root.sans; font.pixelSize: root.px(15) }
+                                        }
+                                    }
+                                    Hint { font.pixelSize: root.px(14); text: "Network fees are paid from your main account. It stops, sending nothing, if the pool's price moves more than 1% first; it expires 10 minutes after you press." }
+                                    Action {
+                                        label: root.poolJob !== null ? "Working…" : Logic.poolActionLabel(root.poolKind)
+                                        strong: true
+                                        enabledNow: root.poolJob === null
+                                        onPressed: root.poolSend()
+                                    }
+                                }
+                                StatusLine { visible: root.poolJob !== null; kind: "working"; text: root.poolJob !== null ? root.poolJob.label + ": sending it publicly, one block at a time (about a minute or more)." : "" }
+                                StatusLine { visible: root.poolProblem !== ""; kind: "problem"; text: root.poolProblem }
                             }
                         }
                         // ── Add a token (Names 0.21.2). Added tokens are rows of the list above, each with

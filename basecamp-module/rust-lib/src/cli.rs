@@ -1781,6 +1781,15 @@ pub fn run_fee(setup: &Setup) -> Result<Value, String> {
 }
 
 /// Runs `names swap quote --json` (`crate::swap::quote_args`): the names tool's quote as it gave it.
+/// How long a pool list or a pool dry run may take: it reads every pair's pool, and the
+/// accounts a deposit comes from.
+const POOL_PATIENCE: Duration = Duration::from_secs(90);
+
+/// Names 0.23.3: `names swap pools --json`, or a pool action's dry run (`--dry-run --json`).
+pub fn run_pools(setup: &Setup, args: Vec<String>) -> Result<Value, String> {
+    answer(&run_text(setup, args, POOL_PATIENCE)?, "swap pools")
+}
+
 pub fn run_swap_quote(setup: &Setup, args: Vec<String>) -> Result<Value, String> {
     answer(&run_text(setup, args, QUICK_PATIENCE)?, "swap quote")
 }

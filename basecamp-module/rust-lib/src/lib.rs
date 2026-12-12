@@ -1279,6 +1279,24 @@ pub trait NamesModule: Send + 'static {
     /// the price moved below it.
     fn cli_swap(&mut self, from: String, to: String, amount: String, input: String, output: String, min_out: String) -> String;
 
+    /// Names 0.23.3, Swap (Names app only): which pairs among `tokens` (definitions, space- or
+    /// comma-separated, at most 24) have a pool on Logos's AMM, with reserves and this wallet's
+    /// LP share: `{pools:[{pool, a, b, reserve_a, reserve_b, lp_definition, lp_supply,
+    /// swap_fee_bps, lp_account, lp_held}]}`. A read served on its own thread, kept 30 seconds:
+    /// the first call may answer busy, so ask again.
+    fn cli_pools(&mut self, tokens: String) -> String;
+
+    /// Names 0.23.3: what creating (`kind` "create"), adding to ("add") or taking out of
+    /// ("remove") the `a`/`b` pool would do, sending nothing (the names tool's dry run).
+    /// `amount_a`/`amount_b` in whole tokens when decimals are known, base units when unknown
+    /// ("add": either may be "", worked out at the pool's ratio; "remove": `amount_a` is LP
+    /// tokens, "" = all). `accounts` = "<paying account for a>,<for b>", either "" for the
+    /// token's own account (topped up from the receive address). A read: may answer busy.
+    fn cli_pool_check(&mut self, kind: String, a: String, b: String, amount_a: String, amount_b: String, accounts: String) -> String;
+
+    /// Names 0.23.3: the pool action `cli_pool_check` showed, sent, as a wallet job (`job_status`).
+    fn cli_pool(&mut self, kind: String, a: String, b: String, amount_a: String, amount_b: String, accounts: String) -> String;
+
     // ── The Logos Blockchain (LP-0022): Basecamp's own node. Names app only. ──
     //
     // Asked of `blockchain_module` over Logos Core; the node holds the keys and
@@ -2339,7 +2357,7 @@ const WALLET_SDK_VERSION: &str = "1.1";
 /// `get_config` reports it so the Names app can refuse a module from another
 /// release (the app's own metadata asks for at least this at install, but an
 /// older module can still be the one loaded).
-const MODULE_VERSION: &str = "0.23.2";
+const MODULE_VERSION: &str = "0.23.3";
 
 /// Whether a commit's failed send may still have reached the chain (no answer in time, submitted
 /// but not seen final): its kept commitment then stays for the next ask to look for. A refusal,
@@ -10014,6 +10032,71 @@ impl NamesModule for Names {
         out
     }
 
+    fn cli_pools(&mut self, tokens: String) -> String {
+        if let Err(refused) = only_the_names_app() {
+            return reply(Err(refused));
+        }
+        let asked = (|| {
+            if !self.swap_here() {
+                return Err("Swap works on the network's own chain, in its home zone.".to_owned());
+            }
+            self.pool_tool_ready()?;
+            Ok((swap::pools_args(&tokens)?, self.cli_setup()?))
+        })();
+        let (args, setup) = match asked {
+            Ok(asked) => asked,
+            Err(why) => return busy_or_reply(Err(why)),
+        };
+        if args.is_empty() {
+            return reply(Ok(json!({ "pools": [] })));
+        }
+        let key = self.served_key("cli_pools", &format!("{}|{}", setup.wallet.display(), args.join(" ")));
+        let snap = self.served.read(&key, std::time::Duration::from_secs(30), served::Lane::Cli, move || cli::run_pools(&setup, args));
+        served::reply_of(&snap, "The pool list", |_| Value::Null)
+    }
+
+    fn cli_pool_check(&mut self, kind: String, a: String, b: String, amount_a: String, amount_b: String, accounts: String) -> String {
+        if let Err(refused) = only_the_names_app() {
+            return reply(Err(refused));
+        }
+        let asked = (|| {
+            if !self.swap_here() {
+                return Err("Swap works on the network's own chain, in its home zone.".to_owned());
+            }
+            let args = self.pool_command(&kind, &a, &b, &amount_a, &amount_b, &accounts, true)?;
+            self.pool_tool_ready()?;
+            Ok((args, self.cli_setup()?))
+        })();
+        let (args, setup) = match asked {
+            Ok(asked) => asked,
+            Err(why) => return busy_or_reply(Err(why)),
+        };
+        let key = self.served_key("cli_pool_check", &format!("{}|{}", setup.wallet.display(), args.join(" ")));
+        let snap = self.served.read(&key, std::time::Duration::from_secs(10), served::Lane::Cli, move || cli::run_pools(&setup, args));
+        served::reply_of(&snap, "The pool check", |_| Value::Null)
+    }
+
+    fn cli_pool(&mut self, kind: String, a: String, b: String, amount_a: String, amount_b: String, accounts: String) -> String {
+        if let Err(refused) = only_the_names_app() {
+            return reply(Err(refused));
+        }
+        let out = reply((|| {
+            if !self.swap_here() {
+                return Err("Swap works on the network's own chain, in its home zone.".to_owned());
+            }
+            let args = self.pool_command(&kind, &a, &b, &amount_a, &amount_b, &accounts, false)?;
+            self.pool_tool_ready()?;
+            self.served.forget("cli_pools@");
+            self.served.forget("cli_pool_check@");
+            self.wallet_job("pool", |setup| {
+                cli::default_public(setup)?;
+                Ok(args)
+            })
+        })());
+        self.log_started(&out, json!({ "kind": "pool", "chain": "lez", "action": kind.trim(), "a": a.trim(), "b": b.trim() }));
+        out
+    }
+
     fn cli_fee(&mut self) -> String {
         if let Err(refused) = only_the_names_app() {
             return reply(Err(refused));
@@ -14572,6 +14655,42 @@ impl Names {
         let from = swap::resolve_with_wrapped(tokens, wrapped, &added, from, &cached)?;
         let to = swap::resolve_with_wrapped(tokens, wrapped, &added, to, &cached)?;
         Ok((from, to))
+    }
+
+    /// Pools need the names tool's `swap pool|add|remove|pools` (0.23.3): an older tool is
+    /// refused with a plain sentence (busy while its version is still being asked).
+    fn pool_tool_ready(&self) -> Result<(), String> {
+        let setup = self.cli_setup()?;
+        let line = self.cli_line(&setup.program)?;
+        match parse_cli_semver(&line) {
+            Some((version, _)) if version >= (0, 23, 3) => Ok(()),
+            _ => Err(format!("Pools need the names tool 0.23.3 or newer; {} is {}. Update the Names module, then open Swap again.", setup.program.display(), line.trim())),
+        }
+    }
+
+    /// The names tool's arguments for a pool action (see `cli_pool_check`), with every account
+    /// checked to be this wallet's.
+    #[allow(clippy::too_many_arguments)]
+    fn pool_command(&mut self, kind: &str, a: &str, b: &str, amount_a: &str, amount_b: &str, accounts: &str, dry_run: bool) -> Result<Vec<String>, String> {
+        let command = swap::pool_kind(kind)?;
+        let (a, b) = self.swap_pair(a, b)?;
+        let amount = |text: &str, decimals: Option<u8>| -> Result<u128, String> {
+            if text.trim().is_empty() { Ok(0) } else { swap::base_units_opt(text, decimals) }
+        };
+        // Remove: `amount_a` counts LP tokens (base units).
+        let base_a = amount(amount_a, if command == "remove" { Some(0) } else { a.decimals })?;
+        let base_b = if command == "remove" { 0 } else { amount(amount_b, b.decimals)? };
+        let (account_a, account_b) = swap::pool_accounts(accounts)?;
+        for account in [&account_a, &account_b] {
+            if account.is_empty() {
+                continue;
+            }
+            let (_, id) = provider::account_ref(account)?;
+            if !self.held()?.public.contains(&id) {
+                return Err(format!("{} isn't an account of this wallet.", provider::account_written(false, &id)));
+            }
+        }
+        swap::pool_args(kind, &a, &b, base_a, base_b, &account_a, &account_b, dry_run)
     }
 
     fn token_read(&self) -> Result<(AccountId, Value), String> {
@@ -25063,6 +25182,9 @@ mod tests {
             ("propose_call", true, true, Box::new(move |n: &mut Names| n.propose_call(p3.clone(), "[]".into(), "00".into(), "x".into()))),
             ("cli_swap_quote", false, true, Box::new(|n: &mut Names| n.cli_swap_quote("x".into(), "y".into(), "1".into()))),
             ("cli_swap", false, true, Box::new(|n: &mut Names| n.cli_swap("x".into(), "y".into(), "1".into(), "x".into(), "".into(), "1".into()))),
+            ("cli_pools", false, true, Box::new(|n: &mut Names| n.cli_pools("x y".into()))),
+            ("cli_pool_check", false, true, Box::new(|n: &mut Names| n.cli_pool_check("create".into(), "x".into(), "y".into(), "1".into(), "1".into(), "".into()))),
+            ("cli_pool", false, true, Box::new(|n: &mut Names| n.cli_pool("create".into(), "x".into(), "y".into(), "1".into(), "1".into(), "".into()))),
             ("propose_call_with", true, true, Box::new(move |n: &mut Names| n.propose_call_with(p5.clone(), "[]".into(), "00".into(), "x".into(), "{}".into()))),
             ("declare_programs", true, true, Box::new(move |n: &mut Names| n.declare_programs(json!([p4.clone()]).to_string(), "x".into()))),
             ("propose_inscription", true, true, Box::new(|n: &mut Names| n.propose_inscription("hello".into()))),

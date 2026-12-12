@@ -177,6 +177,10 @@ BRIDGE = r"""
             // Swap (0.22), when a scenario gives `swap`: {quote, quoteError}.
             if (method === "cli_swap_quote" && mock.swap) return mock.swap.quoteError ? JSON.stringify({ success: false, value: null, error: mock.swap.quoteError }) : ok(mock.swap.quote)
             if (method === "cli_swap" && mock.swap) return ok({ id: "-wallet-swap1", started: Date.now() - 75000 })
+            // Pools (0.23.3), when a scenario gives `pools`: {list, check}.
+            if (method === "cli_pools" && mock.pools) return ok(mock.pools.list)
+            if (method === "cli_pool_check" && mock.pools) return ok(mock.pools.check)
+            if (method === "cli_pool" && mock.pools) return ok({ id: "-wallet-pool1", started: Date.now() - 30000 })
             if (method === "tokens_added" && mock.addToken) return ok(mock.addToken.added || [])
             if (method === "token_info" && mock.addToken) return mock.addToken.info ? ok(mock.addToken.info) : JSON.stringify({ success: false, value: null, error: "That address isn't a token: it's an account with no token data." })
             if (method === "token_slots" && mock.addToken) return ok(mock.addToken.slots || { read: null, updating: true, error: null, fee: null, fund: null })
@@ -2106,6 +2110,22 @@ HEIGHTS["swap-wrap-quoted"] = 1700
 SCENARIOS["swap-lez-pool"] = _SWAP_GO % ('var row = root.swapFromNow.filter(function(r) { return r.definition === "LEZ" })[0]; if (row) root.swapPickFrom(row); var t = root.swapToNow.filter(function(t) { return t.viaWrap })[0]; if (t) root.swapTo = t.definition; else console.log("swap-lez-pool: no pool token")')
 MOCKS["swap-lez-pool"] = _WLEZ_MOCK
 HEIGHTS["swap-lez-pool"] = 1700
+
+# Names 0.23.3: Pools (list, create form with a checked plan, and Get filtered to pooled tokens).
+_POOLS_LIST = {"pools": [{"pool": "DojCyZHDXzVPEu2YoxgERQEAoTf3wxtuvyy29hNC4vc8", "a": _TK, "b": _WLEZ_DEF,
+    "reserve_a": "10000000000000000000000", "reserve_b": "10000", "lp_definition": "9C6WfCyjSakmecsbpEiKinjL2dkhJU68qq98KuEFkpay",
+    "lp_supply": "10000000000000", "swap_fee_bps": "30", "lp_account": "Public/HA7sUvetZu6Ttqe113Y2K9wXAKk4AT7MpDTFPwUWWqbP", "lp_held": "9999999999000"}]}
+_POOL_CHECK = {"dry_run": True, "pool": "DojCyZHDXzVPEu2YoxgERQEAoTf3wxtuvyy29hNC4vc8", "a": _TKB, "b": _WLEZ_DEF, "name_a": "TKNB", "name_b": "wLEZ",
+    "amount_a": "10000000000000000000000", "amount_b": "10000", "shown_a": "10,000 TKNB", "shown_b": "10,000 wLEZ",
+    "account_a": "Public/CvZx4rWpfZ4hFsoUxsDNzH7ZN9R4xX8hgzdyegMoGMeQ", "account_b": None, "from_receive_a": "0", "from_receive_b": "0",
+    "lp_supply": "10000000000000", "lp_yours": "9999999999000", "lp_locked": "1000", "swap_fee_bps": "30", "fee_payer": "Public/CvZx4rWpfZ4hFsoUxsDNzH7ZN9R4xX8hgzdyegMoGMeQ"}
+_POOLS_MOCK = dict(_WLEZ_MOCK, pools={"list": _POOLS_LIST, "check": _POOL_CHECK})
+SCENARIOS["pools-create"] = _SWAP_GO % 'root.poolStart("create", "%s", ""); root.poolCheck(0)' % _TKB
+MOCKS["pools-create"] = _POOLS_MOCK
+HEIGHTS["pools-create"] = 2100
+SCENARIOS["swap-get-pooled"] = _SWAP_GO % 'root.loadPools(true); var row = root.swapFromNow.filter(function(r) { return r.definition === "%s" })[0]; if (row) root.swapPickFrom(row); else console.log("swap-get-pooled: no TKNA row")' % _TK
+MOCKS["swap-get-pooled"] = _POOLS_MOCK
+HEIGHTS["swap-get-pooled"] = 1700
 
 SCENARIOS["assets-lookalike"] = 'root.openWallet("home"); Qt.callLater(function() { root.setWalletNet("0.4"); root.againAfter(400, function() { root.swapOpen = true }) })'
 MOCKS["assets-lookalike"] = _LOOKALIKE_MOCK

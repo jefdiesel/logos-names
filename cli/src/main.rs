@@ -3042,7 +3042,19 @@ impl Client {
             quietly(|| simulate_public_transaction(&tx, &simulation, &catalog, budget))
         })
         .await?;
-        result.map_err(|error| anyhow!("refused: {error}"))?;
+        result.map_err(|error| {
+            // The rule broken, not only "violated execution rules" (Names 0.23.3).
+            let mut text = format!("refused: {error}");
+            let mut cause = std::error::Error::source(&error);
+            while let Some(inner) = cause {
+                text.push_str(&format!(": {inner}"));
+                cause = inner.source();
+            }
+            if std::env::var_os("LOGOS_NAMES_DEBUG").is_some() {
+                text.push_str(&format!(" [{error:?}]"));
+            }
+            anyhow!(text)
+        })?;
         Ok(cycles)
     }
 

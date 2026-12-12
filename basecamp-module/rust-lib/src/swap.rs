@@ -447,6 +447,108 @@ fn pair(from: &SwapToken, to: &SwapToken) -> Result<(String, String), String> {
     Ok((registry::account_text(&from_id), registry::account_text(&to_id)))
 }
 
+/// Names 0.23.3: a pool action's kind, as the app says it.
+pub fn pool_kind(kind: &str) -> Result<&'static str, String> {
+    match kind.trim() {
+        "create" => Ok("pool"),
+        "add" => Ok("add"),
+        "remove" => Ok("remove"),
+        _ => Err("choose create, add or remove".to_owned()),
+    }
+}
+
+/// Splits the app's "account_a,account_b" (either side may be empty: the token's own account,
+/// topped up from the receive address) into checked `Public/<id>` texts.
+pub fn pool_accounts(accounts: &str) -> Result<(String, String), String> {
+    let (a, b) = accounts.split_once(',').unwrap_or((accounts, ""));
+    let one = |text: &str| -> Result<String, String> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Ok(String::new());
+        }
+        if text.starts_with("Private/") {
+            return Err("pools take tokens from public accounts".to_owned());
+        }
+        let id = registry::parse_account(text.strip_prefix("Public/").unwrap_or(text)).map_err(|_| "an account is written Public/<id>".to_owned())?;
+        Ok(registry::account_text(&id))
+    };
+    Ok((one(a)?, one(b)?))
+}
+
+/// `names swap pool|add|remove --json [--dry-run]` for the `a`/`b` pool. `base_a`/`base_b`:
+/// the deposits (create: both; add: one or both, 0 = worked out at the pool's ratio); for
+/// remove, `base_a` is the LP tokens to burn (0 = all).
+#[allow(clippy::too_many_arguments)]
+pub fn pool_args(kind: &str, a: &SwapToken, b: &SwapToken, base_a: u128, base_b: u128, account_a: &str, account_b: &str, dry_run: bool) -> Result<Vec<String>, String> {
+    let command = pool_kind(kind)?;
+    let (a_id, b_id) = pair(a, b)?;
+    let mut args = vec!["swap".to_owned(), command.to_owned(), format!("--a={a_id}"), format!("--b={b_id}")];
+    match command {
+        "pool" => {
+            if base_a == 0 || base_b == 0 {
+                return Err("a new pool needs an amount of both tokens".to_owned());
+            }
+            args.extend([format!("--amount-a={base_a}"), format!("--amount-b={base_b}")]);
+        }
+        "add" => {
+            if base_a == 0 && base_b == 0 {
+                return Err("give an amount of one of the two tokens".to_owned());
+            }
+            if base_a > 0 {
+                args.push(format!("--amount-a={base_a}"));
+            }
+            if base_b > 0 {
+                args.push(format!("--amount-b={base_b}"));
+            }
+        }
+        _ => {
+            if base_a > 0 {
+                args.push(format!("--lp-amount={base_a}"));
+            }
+        }
+    }
+    if command != "remove" {
+        if !account_a.is_empty() {
+            args.push(format!("--account-a={account_a}"));
+        }
+        if !account_b.is_empty() {
+            args.push(format!("--account-b={account_b}"));
+        }
+        if !account_a.is_empty() && account_a == account_b {
+            return Err("the two tokens come from two different accounts: an account holds only one token".to_owned());
+        }
+    }
+    if dry_run {
+        args.push("--dry-run".to_owned());
+    }
+    args.push("--json".to_owned());
+    Ok(args)
+}
+
+/// `names swap pools --json` over the space- or comma-separated token `definitions` (at most 24).
+pub fn pools_args(definitions: &str) -> Result<Vec<String>, String> {
+    let mut args = vec!["swap".to_owned(), "pools".to_owned()];
+    let mut seen = Vec::new();
+    for text in definitions.split(|c: char| c == ',' || c.is_whitespace()).filter(|t| !t.is_empty()) {
+        let id = registry::parse_account(text).map_err(|_| "a token has no valid ID".to_owned())?;
+        let id = registry::account_text(&id);
+        if !seen.contains(&id) {
+            seen.push(id);
+        }
+    }
+    if seen.len() < 2 {
+        return Ok(Vec::new());
+    }
+    if seen.len() > 24 {
+        return Err("at most 24 tokens at a time".to_owned());
+    }
+    for id in seen {
+        args.push(format!("--token={id}"));
+    }
+    args.push("--json".to_owned());
+    Ok(args)
+}
+
 /// Plain message when no AMM pool exists for `from` and `to`.
 pub fn no_pool_message(from: &SwapToken, to: &SwapToken) -> String {
     format!("There's no pool for {} and {} yet.", token_label(from), token_label(to))

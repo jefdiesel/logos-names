@@ -2630,8 +2630,8 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
 
   // Version 0.21.2 in Main.qml and metadata.json.
   check("Main.qml version: app 0.21.7, module 0.21.7", [
-    qml.includes('readonly property string neededModule: "0.23.2"'),
-    qml.includes('readonly property string appVersion: "0.23.2"'),
+    qml.includes('readonly property string neededModule: "0.23.3"'),
+    qml.includes('readonly property string appVersion: "0.23.3"'),
   ], [true, true]);
 }
 
@@ -2673,7 +2673,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   const logicSrc = readFileSync(new URL("./qml/logic.mjs", import.meta.url), "utf8");
   const meta = JSON.parse(readFileSync(new URL("./metadata.json", import.meta.url), "utf8"));
-  check("metadata.json version 0.23.2 (module 0.23.2)", [meta.version, meta.dependencies[0].version], ["0.23.2", ">=0.23.2"]);
+  check("metadata.json version 0.23.3 (module 0.23.3)", [meta.version, meta.dependencies[0].version], ["0.23.3", ">=0.23.3"]);
   check("Main.qml stops calling it payment address (lezpay:...)", [
     qml.includes("payment address (lezpay:"),
     qml.includes("Your payment address"),
@@ -2737,8 +2737,8 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes("chunkProgressTimer"),
     qml.includes('import "vesting.mjs"'),
     qml.includes('id: vestFlick'),
-    qml.includes('readonly property string neededModule: "0.23.2"'),
-    qml.includes('readonly property string appVersion: "0.23.2"'),
+    qml.includes('readonly property string neededModule: "0.23.3"'),
+    qml.includes('readonly property string appVersion: "0.23.3"'),
     !qml.includes("!value.cli && cliPath === \"\" && !toolAutoTried"),
   ], [true, true, true, true, false, false, false, false, false, false, true, true, true]);
 }
@@ -2838,7 +2838,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     modMeta.version,
     Array.isArray(modMeta.dependencies) && modMeta.dependencies.length === 0,
     (appMeta.dependencies || []).some(d => d.name === "delivery_module"),
-  ], ["0.23.2", true, true]);
+  ], ["0.23.3", true, true]);
 
   check("Main.qml removes chat_module completely", [
     qml.includes("chat_module"),
@@ -3566,12 +3566,12 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   // module too (Activity hashes and arrivals, profile saves logged, Messages presence).
   // 0.21.8 and 0.21.9 were app-only; 0.21.10 changes the module too (rollback not an arrival).
   // 0.22.0: Logos's token program (FWX7CE) with DtFUN7 legacy, swap and faucet; module and app both change.
-  check("0.23.2: app, module and Rust lib 0.23.2", [
+  check("0.23.3: app, module and Rust lib 0.23.3", [
     appMeta.version,
     appMeta.dependencies[0].version,
     modMeta.version,
-    libRs.includes('const MODULE_VERSION: &str = "0.23.2";'),
-  ], ["0.23.2", ">=0.23.2", "0.23.2", true]);
+    libRs.includes('const MODULE_VERSION: &str = "0.23.3";'),
+  ], ["0.23.3", ">=0.23.3", "0.23.3", true]);
 }
 
 // Names 0.21 (call_reaches_tokens): a public call that reaches token accounts shows what its trial
@@ -4457,6 +4457,37 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     { account: "Public/MAIN", definition: "LEZ", symbol: "LEZ", amount: "9" },
     { account: "Public/MAIN", definition: "DWLEZ", symbol: "wLEZ", amount: "7" },
   ];
+  // Names 0.23.3: pools.
+  const poolW = { program: "P", definition: "DWLEZ", symbol: "wLEZ" }
+  const pairs = L.poolPairs({ pools: [{ a: "DWLEZ", b: "DA" }] })
+  check("poolKey is order-free; poolPairs is null until read", [L.poolKey("b", "a") === L.poolKey("a", "b"), L.poolPairs(null), !!pairs[L.poolKey("DA", "DWLEZ")]], [true, null, true])
+  check("swapToWithPools: Get keeps pool tokens and the 1:1 steps, hides tokens with no pool", [
+    L.swapToWithPools([{ definition: "DWLEZ" }, { definition: "DA" }, { definition: "DB" }], "LEZ", pairs, poolW).map(t => t.definition),
+    L.swapToWithPools([{ definition: "LEZ", native: true }, { definition: "DA" }, { definition: "DB" }], "DWLEZ", pairs, poolW).map(t => t.definition),
+    L.swapToWithPools([{ definition: "DWLEZ" }, { definition: "DB" }], "DA", pairs, poolW).map(t => t.definition),
+    L.swapToWithPools([{ definition: "DB" }], "DA", null, poolW).map(t => t.definition)],
+    [["DWLEZ", "DA"], ["LEZ", "DA"], ["DWLEZ"], ["DB"]])
+  check("poolAccountFor: the account holding most, never the receive address", [
+    L.poolAccountFor([{ account: "Public/X", definition: "DA", amount: "5", ata: "" }, { account: "Public/Y", definition: "DA", amount: "9", ata: "" }, { account: "Public/M", definition: "DA", amount: "99", ata: "Public/ATA" }], "DA"),
+    L.poolAccountFor([], "DA")], ["Public/Y", ""])
+  check("poolStartPrice and poolRowText", [L.poolStartPrice("10,000", "20000", "TKNA", "wLEZ"), L.poolStartPrice("", "1", "a", "b"),
+    L.poolRowText({ a: "DA", b: "DWLEZ", reserve_a: "10000000000000000000000", reserve_b: "10000", lp_supply: "10000000000000", lp_held: "4999999999500" },
+      [{ definition: "DA", symbol: "TKNA", decimals: 18 }, { definition: "DWLEZ", symbol: "wLEZ", decimals: 0 }])],
+    ["1 TKNA = 2 wLEZ", "", "TKNA / wLEZ · 10,000 TKNA and 10,000 wLEZ · yours 50.00%"])
+  check("poolPlanLines: create shows deposits, price, LP and fee; remove shows what comes back", [
+    L.poolPlanLines({ name_a: "TKNA", name_b: "wLEZ", shown_a: "10,000 TKNA", shown_b: "10,000 wLEZ", lp_yours: "9000", lp_locked: "1000", swap_fee_bps: "30", from_receive_a: "0", from_receive_b: "5" }, "create", "TKNA", "wLEZ", "10000", "10000").map(l => l.label),
+    L.poolPlanLines({ name_a: "TKNA", name_b: "wLEZ", lp: "500", lp_held: "9000", shown_a: "1 TKNA", shown_b: "1 wLEZ" }, "remove", "TKNA", "wLEZ", "", "").map(l => l.value)],
+    [["Pool", "You put in", "Starting price", "You get", "Swap fee", "First"], ["TKNA / wLEZ", "500 of your 9,000 LP tokens", "about 1 TKNA and 1 wLEZ"]])
+  check("poolProblemMessage: the tool's sentence without the plumbing", [
+    L.poolProblemMessage("Error: refused: Failed to execute program: Guest panicked: recipient has no token holding"),
+    L.poolProblemMessage("a TKNA/wLEZ pool exists already: add to it instead (names swap add)")],
+    ["The network refused it: recipient has no token holding", "a TKNA/wLEZ pool exists already. Use Add in the list above."])
+  {
+    const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8")
+    check("Main.qml: Pools panel wired (list, check, send, job poll, Get filtered by pools)", [
+      qml.includes('askLater("cli_pools"'), qml.includes('askLater("cli_pool_check"'), qml.includes('askLater("cli_pool",'),
+      qml.includes("root.poolCheckJob()"), qml.includes("Logic.swapToWithPools(")], [true, true, true, true, true])
+  }
   check("swapFlipRow: the main account's holding of the Get token, else another, else null", [
     L.swapFlipRow(flipRows, "DWLEZ", "Public/MAIN").amount, L.swapFlipRow(flipRows.slice(0, 2), "DWLEZ", "MAIN").amount,
     L.swapFlipRow(flipRows, "DA", "Public/MAIN"), L.swapFlipRow(flipRows, "", "Public/MAIN")], ["7", "5", null, null]);
