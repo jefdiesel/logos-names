@@ -21,7 +21,6 @@ import "logic.mjs" as Logic
 import "claimdelay.mjs" as ClaimDelay
 import "relayline.mjs" as RelayLine
 import "nft.mjs" as Nft
-import "vesting.mjs" as Vesting
 import "tidy.mjs" as Tidy
 import "qr.mjs" as Qr
 
@@ -7332,7 +7331,7 @@ Item {
         { key: "theme", label: "Theme", hint: "light, dark or auto", choices: [["", "Auto"], ["light", "Light"], ["dark", "Dark"]] },
         { key: "color", label: "Colour", hint: "#rrggbb", swatches: ["#96d678", "#f0c562", "#7fa8ff", "#ff9c8c", "#c3a6ff"] },
         { key: "font", label: "Font", hint: "serif, mono or rounded", choices: [["", "Sans"], ["serif", "Serif"], ["mono", "Mono"], ["rounded", "Rounded"]] },
-        { key: "cid", label: "File (CID)", hint: "A file on LEZ (from ChunkTech, z…) or in Logos Storage" }
+        { key: "cid", label: "File (CID)", hint: "A file on LEZ (z…) or in Logos Storage" }
     ]
 
     /// The Profile fields that differ from the name's entries: the new value,
@@ -8524,11 +8523,9 @@ Item {
                            subname_create: "Creating " + job.name, subname_revoke: "Revoking " + job.name,
                            subname_sale: "Updating subname sales for " + job.name, subname_buy: "Buying " + job.name,
                            set_discover: "Updating site listing for " + job.name,
-                           store_file: "Storing file on LEZ",
-                           store_folder: "Storing folder on LEZ",
-                           point_name: "Pointing " + job.name + " at file",
-                           point_name_register: "Registering " + job.name + " (step 1 of 2)",
-                           point_name_set: "Pointing " + job.name + " at file" }
+                           set_text: "Updating " + job.name,
+                           set_text_register: "Registering " + job.name + " (step 1 of 2)",
+                           set_text_write: "Updating " + job.name }
             boardJob = { id: job.id, label: labels[job.kind] || "A change to " + job.name, started: job.started || Date.now(),
                          kind: job.kind, name: job.name, after: function() { loadCliMine() } }
         }, function() {})
@@ -9873,323 +9870,6 @@ Item {
     }
     // ── end Collectibles
 
-    // ── Vesting ─────────────────────────────────────────────────────────
-    // Schedules made in Vest that pay this wallet's public accounts, read from the optional
-    // `vesting` module (Vest's own; lidl/vesting.lidl). Names only shows them: claiming happens
-    // in Vest. One call to the module at a time (it answers one at a time). Read once when Names is
-    // on LEZ 0.4 with its accounts known (for the menu's count), every 5 minutes while Names is in
-    // front, and every 60 s while the page is open and in front. While Vest's scan of the chain is
-    // behind, the open page asks `discover` for more blocks, one round at a time, 2 s apart.
-    property var vestAnswer: null          // incoming's last answer: {to_block, tip, schedules}
-    property string vestKind: ""           // the last incoming reply's kind (Vesting.reply), "" before any
-    property string vestError: ""
-    property bool vestAsking: false        // a call to the module on its way
-    property string vestInFlightKey: ""    // net|accounts of an in-flight incoming call
-    property bool vestAgain: false         // a read asked for while a call was on its way
-    property bool vestScanning: false      // a discover round on its way, or the next one due
-    property bool vestScanHold: false      // no more rounds until the next 60 s beat (done, or stuck)
-    property string vestScanProblem: ""
-    property string vestScanKind: ""       // "", "problem", "waiting", "note"
-    property var vestSeen: []              // unvested schedules already seen on the page (memory only)
-    property bool vestFinishedOpen: false
-    property int vestNameTries: 0
-    property bool vestNamesWaiting: false  // a 4 s retry timer for creator names is scheduled
-    property string vestNamesKey: ""       // sorted unresolved creator IDs for vestNameTries
-    property string vestOpenLine: ""
-    property bool vestInstalling: false
-    property string vestInstallLine: ""
-    property real vestReadAt: 0            // ms
-    readonly property bool vestOnView: section === "vesting" && namesNet === "0.4" && Qt.application.state === Qt.ApplicationActive
-    readonly property var vestAccounts: Vesting.accountIds(Logic.publicAccounts(cliBalance, cliAccounts))
-    readonly property string vestAccountsKey: vestAccounts.join(",")
-    readonly property bool vestReads: configKnown && namesNet === "0.4" && vestAccounts.length > 0
-    readonly property var vestSchedules: vestAnswer !== null && Array.isArray(vestAnswer.schedules) ? vestAnswer.schedules : []
-    readonly property var vestGroups: Vesting.groups(vestSchedules)
-    readonly property int vestCount: vestReads ? Vesting.badgeCount(vestSchedules, vestSeen) : 0
-    readonly property string vestState: Vesting.pageState({ net: namesNet, installed: null, kind: vestKind, answered: vestAnswer !== null, accounts: vestAccounts.length, accountsKnown: cliAccounts !== null || (cliBalance !== undefined && cliBalance !== null), count: vestSchedules.length })
-    readonly property string vestScanNow: Vesting.scanLine(vestAnswer)
-    onVestReadsChanged: if (vestReads) vestRead()
-    onVestAccountsKeyChanged: {
-        vestAnswer = null
-        vestKind = ""
-        vestScanProblem = ""
-        vestScanKind = ""
-        if (vestReads) vestRead()
-    }
-    onVestOnViewChanged: if (vestOnView) { vestScanHold = false; vestSeeAll(); vestReadNames(); vestRead() }
-
-    /// A local date and time for a schedule's next unlock (`ms`, a real).
-    function vestDate(ms) {
-        return Qt.formatDateTime(new Date(ms), "d MMM yyyy, hh:mm")
-    }
-    /// One call of the vesting module; every argument is text. `done` gets Vesting.reply's
-    /// {kind, value, error} exactly once, a busy one when no answer came in time.
-    function vestCall(method, args, done, patience) {
-        if (!(bridgeReady && logos.callModuleAsync)) {
-            done({ kind: "missing", value: null, error: "This screen needs to run inside Basecamp." })
-            return
-        }
-        var over = false
-        var wait = patience || 30000
-        function settle(r) {
-            if (over) return
-            over = true
-            done(r)
-        }
-        againAfter(wait + 5000, function() { settle({ kind: "busy", value: null, error: "" }) })
-        logos.callModuleAsync("vesting", method, args, function(raw) { settle(Vesting.reply(raw)) }, wait)
-    }
-    /// Reads the schedules that pay the wallet's public accounts (`incoming`). An answer read for
-    /// another network or other accounts than now is dropped.
-    function vestRead() {
-        if (!vestReads)
-            return
-        var key = namesNet + "|" + vestAccountsKey
-        if (vestAsking) {
-            if (vestInFlightKey === key)
-                return
-            vestAgain = true
-            return
-        }
-        vestAsking = true
-        vestInFlightKey = key
-        vestAgain = false
-        vestCall("incoming", [JSON.stringify(vestAccounts)], function(r) {
-            vestAsking = false
-            vestInFlightKey = ""
-            // Asked for while this one was on its way (other accounts, discover): again.
-            if (vestAgain || key !== namesNet + "|" + vestAccountsKey) {
-                vestAgain = false
-                Qt.callLater(vestRead)
-                return
-            }
-            vestReadAt = Date.now()
-            vestKind = r.kind
-            vestError = r.error
-            if (r.kind !== "ok")
-                return
-            vestAnswer = r.value
-            if (!Vesting.behind(r.value)) {
-                vestScanProblem = ""
-                vestScanKind = ""
-            }
-            if (vestOnView) {
-                vestSeeAll()
-                vestReadNames()
-                if (Vesting.behind(r.value) && !vestScanHold && !vestScanning) {
-                    vestScanning = true
-                    againAfter(2000, vestDiscover)
-                }
-            }
-        }, 20000)
-    }
-    /// One `discover` round ("" for the module's default block count), then the list again. Stops
-    /// when the page leaves view, when the scan says it is done or didn't move, or on a refusal.
-    function vestDiscover() {
-        if (!vestOnView || vestAsking || vestScanHold) {
-            vestScanning = false
-            return
-        }
-        var key = namesNet + "|" + vestAccountsKey
-        var before = vestAnswer !== null ? Number(vestAnswer.to_block) : -1
-        vestAsking = true
-        vestInFlightKey = ""
-        vestScanProblem = ""
-        vestScanKind = ""
-        vestCall("discover", [""], function(r) {
-            vestAsking = false
-            vestInFlightKey = ""
-            vestScanning = false
-            if (key !== namesNet + "|" + vestAccountsKey) {
-                vestRead()
-                return
-            }
-            if (r.kind !== "ok") {
-                vestScanHold = true
-                if (r.kind === "missing") {
-                    vestKind = "missing"
-                    vestError = r.error
-                } else if (r.kind === "busy") {
-                    vestScanKind = "waiting"
-                    vestScanProblem = "Vest hasn't finished reading more of the chain yet. Names asks again every minute."
-                } else if (r.kind === "nomethod") {
-                    vestScanKind = "note"
-                    vestScanProblem = "This Vest can't scan more of the chain from Names yet. Update Vest from the app catalog."
-                } else {
-                    vestScanKind = "problem"
-                    var scanWhy = sentence(r.error)
-                    vestScanProblem = scanWhy === "" ? "Vest couldn't read more of the chain."
-                        : /^Basecamp |^Close the Names tab/.test(r.error) ? scanWhy
-                        : "Vest couldn't read more of the chain: " + scanWhy
-                }
-                if (vestAgain) vestRead()
-                return
-            }
-            vestScanProblem = ""
-            vestScanKind = ""
-            var v = r.value
-            if (v.done === true || !(Number(v.to_block) > before))
-                vestScanHold = true
-            if (vestAnswer !== null)
-                vestAnswer = Object.assign({}, vestAnswer, { to_block: v.to_block, tip: v.tip })
-            vestRead()
-        }, 120000)
-    }
-    function vestScanAgain() {
-        vestScanHold = false
-        vestScanProblem = ""
-        vestScanKind = ""
-        vestScanning = true
-        vestDiscover()
-    }
-    /// The page is in view: the unvested schedules listed are no longer new for the menu's count.
-    function vestSeeAll() {
-        var next = Vesting.seenWith(vestSeen, vestSchedules)
-        if (next.length !== vestSeen.length)
-            vestSeen = next
-    }
-    /// The creators' LNS names (`reverse`, kept in accountNames), asked again a few times while
-    /// the module is busy; until then the short address is shown.
-    function vestReadNames() {
-        if (!vestOnView)
-            return
-        var ids = []
-        vestSchedules.forEach(function(s) {
-            var id = String(s.creator || "")
-            if (/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(id) && !Object.prototype.hasOwnProperty.call(accountNames, id) && ids.indexOf(id) < 0)
-                ids.push(id)
-        })
-        if (ids.length === 0) {
-            vestNamesKey = ""
-            return
-        }
-        var key = ids.slice().sort().join(",")
-        if (key !== vestNamesKey) {
-            vestNamesKey = key
-            vestNameTries = 0
-        } else if (vestNamesWaiting) {
-            return
-        }
-        if (vestNameTries >= 8)
-            return
-        vestNameTries++
-        readAccountNames(ids)
-        if (!vestNamesWaiting) {
-            vestNamesWaiting = true
-            againAfter(4000, function() {
-                root.vestNamesWaiting = false
-                root.vestReadNames()
-            })
-        }
-    }
-    function openVesting() {
-        vestScanHold = false
-        vestScanProblem = ""
-        vestScanKind = ""
-        vestInstallLine = ""
-        vestNameTries = 0
-        go("vesting")
-        vestRead()
-    }
-    /// "Try again" after a refusal or no answer: the list read now.
-    function vestTryAgain() {
-        vestKind = vestAnswer !== null ? "ok" : ""
-        vestError = ""
-        vestScanProblem = ""
-        vestScanKind = ""
-        vestRead()
-    }
-    /// Hands off installing or updating Vest to App Manager via `apps.install`.
-    function vestInstallApp() {
-        if (vestInstalling)
-            return
-        if (!(bridgeReady && logos.request)) {
-            vestInstallLine = "Open App Manager in Basecamp to install Vest."
-            return
-        }
-        vestInstalling = true
-        vestInstallLine = ""
-        logos.request("apps.install", { name: "vesting_ui" }, function(res) {
-            vestInstalling = false
-            var answer = Logic.intentAnswer(res)
-            if (answer === "ok")
-                vestInstallLine = "Opened App Manager for Vest. Install or update it there, then open Vest once."
-            else if (answer === "cancelled")
-                vestInstallLine = "Install cancelled."
-            else if (answer === "not_declared")
-                vestInstallLine = "Basecamp hasn't read Names' apps.install permission yet (it does at its next start). Open App Manager in Basecamp to install Vest."
-            else
-                vestInstallLine = "Open App Manager in Basecamp to install Vest."
-        })
-    }
-    /// Opens Vest (basecamp.apps.launch, as Names opens other apps), where claims are made.
-    function vestOpenApp() {
-        if (!(bridgeReady && logos.request)) {
-            vestOpenLine = "This screen needs to run inside Basecamp."
-            return
-        }
-        vestOpenLine = "Opening Vest…"
-        logos.request("basecamp.apps.launch", { app: "vesting_ui" }, function() {})
-        againAfter(4000, function() { if (root.vestOpenLine === "Opening Vest…") root.vestOpenLine = "" })
-    }
-    Timer {
-        interval: 60000
-        repeat: true
-        running: root.vestOnView
-        onTriggered: { root.vestScanHold = false; root.vestScanProblem = ""; root.vestScanKind = ""; root.vestRead() }
-    }
-    // The menu's count, while Names is in front with the page closed: incoming answers from what
-    // Vest has already found, so this asks nothing of the chain.
-    Timer {
-        interval: 300000
-        repeat: true
-        running: root.vestReads && !root.vestOnView && Qt.application.state === Qt.ApplicationActive
-        onTriggered: root.vestRead()
-    }
-
-    /// One schedule on the Vesting page: its total, what it says now, who it is from (their LNS
-    /// name, else the short address with Show and Copy), and Open in Vest.
-    component VestRow: Rectangle {
-        id: vestRow
-        property var schedule: ({})
-        readonly property var lines: Vesting.rowLines(schedule, root.vestDate)
-        readonly property string creator: String(schedule.creator || "")
-        readonly property string creatorName: root.accountNames[creator] || ""
-        readonly property string beneficiary: String(schedule.beneficiary || "")
-        Layout.fillWidth: true
-        implicitHeight: vestRowColumn.implicitHeight + 36
-        radius: 10
-        color: root.card
-        border.width: 1
-        border.color: root.line
-        ColumnLayout {
-            id: vestRowColumn
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.top: parent.top
-            anchors.margins: 18
-            spacing: 8
-            Text {
-                Layout.fillWidth: true
-                textFormat: Text.PlainText
-                text: vestRow.lines.amount
-                color: root.ink
-                font.family: root.sans
-                font.pixelSize: root.px(22)
-                font.weight: Font.DemiBold
-                wrapMode: Text.WrapAtWordBoundaryOrAnywhere
-            }
-            Hint { color: Vesting.groupOf(vestRow.schedule) === "claimable" ? root.ink : root.dim; text: vestRow.lines.line }
-            Fact { label: "From"; value: vestRow.creatorName !== "" ? vestRow.creatorName : root.shorten(vestRow.creator); full: vestRow.creator; code: vestRow.creatorName === ""; showable: true }
-            Fact { visible: root.vestAccounts.length > 1 && vestRow.beneficiary !== ""; label: "To"; value: Logic.namedAccount(vestRow.beneficiary, root.shownAccountNames) || root.shorten(vestRow.beneficiary); full: vestRow.beneficiary; code: Logic.namedAccount(vestRow.beneficiary, root.shownAccountNames) === ""; showable: true }
-            Action {
-                Layout.topMargin: 4
-                label: "Open in Vest"
-                onPressed: root.vestOpenApp()
-            }
-        }
-    }
-    // ── end Vesting
 
     // ── Apps asking the wallet (Wallet Provider SDK) ────────────────────
     //
@@ -10600,19 +10280,11 @@ Item {
                 say("Signed for " + root.appShown(request.app) + ". Its relay sends it and pays the fee.", false)
             else if (approve && request.kind === "programs")
                 say(root.appShown(request.app) + " may now ask you to sign calls to these programs; you approve each call.", false)
-            else if (approve && request.kind === "store_file") {
-                var piecesNote = Logic.clean(request.time_note || "") || Logic.chunkSheetPiecesNote(request.pieces || 1)
-                say("Storing " + Logic.clean(request.filename || "file") + " on LEZ for " + root.appShown(request.app) + " (" + piecesNote + ")…", "waiting")
-                chunkActiveRequest = { id: request.id, kind: "store_file", app: root.appShown(request.app) }
-                chunkProgressTimer.restart()
-            } else if (approve && request.kind === "store_folder") {
-                say("Storing the folder " + Logic.clean(request.folder_name || request.filename || "") + " on LEZ for " + root.appShown(request.app) + " (" + (Logic.clean(request.time_note || "") || Logic.chunkSheetPiecesNote(request.pieces || 1)) + ")…", "waiting")
-                chunkActiveRequest = { id: request.id, kind: "store_folder", app: root.appShown(request.app) }
-                chunkProgressTimer.restart()
-            } else if (approve && request.kind === "point_name") {
-                say((request.action === "register_and_set" ? "Registering " : "Pointing ") + Logic.clean(request.display || request.name || "name") + " for " + root.appShown(request.app) + "…", "waiting")
-                chunkActiveRequest = { id: request.id, kind: "point_name", app: root.appShown(request.app) }
-                chunkProgressTimer.restart()
+            else if (approve && request.kind === "calls") {
+                var nCalls = Number(request.count || 0)
+                say("Sending " + nCalls + (nCalls === 1 ? " transaction" : " transactions") + " for " + root.appShown(request.app) + "…", "waiting")
+            } else if (approve && request.kind === "set_text") {
+                say((request.action === "register_and_set" ? "Registering and updating " : "Updating ") + Logic.clean(request.display || request.name || "name") + " for " + root.appShown(request.app) + "…", "waiting")
             } else if (approve)
                 say(root.appShown(request.app) + " can now see the accounts you chose.", false)
             else if (Logic.privateCallNeedsProver(request))
@@ -10705,38 +10377,6 @@ Item {
             }, function() {}, 15000)
         }
     }
-    property var chunkActiveRequest: null   // {id, kind, app}: running store_file / point_name request followed for progress
-    Timer {
-        id: chunkProgressTimer
-        interval: 2000
-        repeat: true
-        running: root.chunkActiveRequest !== null
-        onTriggered: {
-            var active = root.chunkActiveRequest
-            if (active === null)
-                return
-            root.askLater("request_outcome", [active.id], function(outcome) {
-                if (root.chunkActiveRequest === null || root.chunkActiveRequest.id !== active.id)
-                    return
-                if (!outcome)
-                    return
-                var line = Logic.chunkProgressLine(outcome, Date.now())
-                if (outcome.state === "running") {
-                    if (line !== "")
-                        root.say(line, "waiting")
-                } else if (outcome.state === "done") {
-                    root.chunkActiveRequest = null
-                    root.say(line !== "" ? line : "Done for " + active.app + ".", false)
-                    root.refreshAppBalances()
-                } else if (outcome.state === "failed") {
-                    root.chunkActiveRequest = null
-                    root.say(Logic.bridgeText(outcome.problem || outcome.error || "It didn't finish.", 240), true)
-                } else {
-                    root.chunkActiveRequest = null
-                }
-            }, function() {}, 15000)
-        }
-    }
     Timer {
         id: followTimer
         property var follow: null
@@ -10772,14 +10412,14 @@ Item {
             return root.appShown(request.app) + " asks you to sign a call another account pays for"
         if (request.kind === "programs")
             return root.appShown(request.app) + " names the programs it will ask you to sign for"
-        if (request.kind === "store_file")
-            return root.appShown(request.app) + " asks to store " + Logic.clean(request.filename || "a file") + " on LEZ"
-        if (request.kind === "store_folder")
-            return root.appShown(request.app) + " asks to store the folder " + Logic.clean(request.folder_name || request.filename || "") + " on LEZ"
-        if (request.kind === "point_name")
+        if (request.kind === "calls") {
+            var batchCount = Number(request.count || 0)
+            return root.appShown(request.app) + " asks you to sign " + batchCount + (batchCount === 1 ? " program call" : " program calls")
+        }
+        if (request.kind === "set_text")
             return request.action === "register_and_set"
-                ? root.appShown(request.app) + " asks to register " + Logic.clean(request.display || request.name || "a name") + " and point it at a file"
-                : root.appShown(request.app) + " asks to point " + Logic.clean(request.display || request.name || "a name") + " at a file"
+                ? root.appShown(request.app) + " asks to register " + Logic.clean(request.display || request.name || "a name") + " and update its record"
+                : root.appShown(request.app) + " asks to update a record on " + Logic.clean(request.display || request.name || "a name")
         return root.appShown(request.app) + " asks you to sign a program call"
     }
 
@@ -12314,54 +11954,6 @@ Item {
             Hint { visible: sheetBody.kind === "token_source"; textFormat: Text.PlainText; color: root.ink; text: "The names and decimals are the app's words. Approving only lists these tokens with your holdings; it moves nothing." }
         }
 
-        // ChunkTech: store a local file permanently on LEZ via lez-chunk.
-        ColumnLayout {
-            visible: sheetBody.kind === "store_file"
-            Layout.fillWidth: true
-            spacing: 6
-            Fact { label: "File"; value: sheetBody.kind === "store_file" ? Logic.clean(sheetBody.request.filename || "") : "" }
-            Fact { label: "Size"; value: sheetBody.kind === "store_file" ? Logic.formatBytes(sheetBody.request.size) + " · " + (Logic.clean(sheetBody.request.time_note || "") || Logic.chunkSheetPiecesNote(sheetBody.request.pieces || 0)) : "" }
-            Fact { label: "Type"; value: sheetBody.kind === "store_file" ? Logic.clean(sheetBody.request.mime || "") : "" }
-            Fact { visible: sheetBody.kind === "store_file" && Logic.chunkCompressNote(sheetBody.request) !== ""; label: "Stored as"; value: sheetBody.kind === "store_file" ? Logic.chunkCompressNote(sheetBody.request) : "" }
-            Fact { label: "Estimated fee"; value: sheetBody.kind === "store_file" ? Logic.clean(sheetBody.request.fee_note || "") : "" }
-            Hint { visible: sheetBody.kind === "store_file"; textFormat: Text.PlainText; color: root.ink; text: "Stores the file permanently in public LEZ transactions (up to 15 pieces sent together, then a manifest) and returns its CID. Anyone with the CID can read it." }
-        }
-
-        // ChunkTech: store a local folder (its files, then a links list per folder) on LEZ.
-        ColumnLayout {
-            visible: sheetBody.kind === "store_folder"
-            Layout.fillWidth: true
-            spacing: 6
-            Fact { label: "Folder"; value: sheetBody.kind === "store_folder" ? Logic.clean(sheetBody.request.folder_name || sheetBody.request.filename || "") : "" }
-            Fact { label: "Files"; value: sheetBody.kind === "store_folder" ? Logic.chunkFolderFiles(sheetBody.request) : "" }
-            Fact { label: "Size"; value: sheetBody.kind === "store_folder" ? Logic.formatBytes(sheetBody.request.size) + " · " + (Logic.clean(sheetBody.request.time_note || "") || Logic.chunkSheetPiecesNote(sheetBody.request.pieces || 0)) : "" }
-            Fact { visible: sheetBody.kind === "store_folder" && Logic.chunkCompressNote(sheetBody.request) !== ""; label: "Stored as"; value: sheetBody.kind === "store_folder" ? Logic.chunkCompressNote(sheetBody.request) : "" }
-            Fact { label: "Estimated fee"; value: sheetBody.kind === "store_folder" ? Logic.clean(sheetBody.request.fee_note || "") : "" }
-            Hint { visible: sheetBody.kind === "store_folder"; textFormat: Text.PlainText; color: root.ink; text: "Stores every file permanently in public LEZ transactions, one after another, then a links list for each folder, and returns the top folder's CID. Anyone with the CID can read every file in it." }
-        }
-
-        // ChunkTech: point an LNS name's `cid` text record (registering it for 1 year first if free).
-        ColumnLayout {
-            visible: sheetBody.kind === "point_name"
-            Layout.fillWidth: true
-            spacing: 6
-            Fact { label: "Name"; value: sheetBody.kind === "point_name" ? Logic.clean(sheetBody.request.display || sheetBody.request.name || "") : "" }
-            Fact { visible: sheetBody.kind === "point_name" && String(sheetBody.request.cid || sheetBody.request.address || "") !== ""; label: "File CID"; code: true; value: sheetBody.kind === "point_name" ? root.shorten(sheetBody.request.cid || sheetBody.request.address || "") : ""; full: sheetBody.kind === "point_name" ? String(sheetBody.request.cid || sheetBody.request.address || "") : "" }
-            Fact { visible: sheetBody.kind === "point_name" && String(sheetBody.request.cid || sheetBody.request.address || "") === ""; label: "File CID"; value: "Will be set once the upload finishes" }
-            Repeater {
-                model: sheetBody.kind === "point_name" ? Logic.chunkPointSteps(sheetBody.request) : []
-                ColumnLayout {
-                    required property var modelData
-                    Layout.fillWidth: true
-                    spacing: 2
-                    Hint { textFormat: Text.PlainText; color: root.ink; font.weight: Font.DemiBold; text: modelData.step + ". " + modelData.title }
-                    Hint { visible: modelData.detail !== ""; textFormat: Text.PlainText; text: modelData.detail }
-                    Hint { visible: modelData.feeNote !== ""; textFormat: Text.PlainText; text: modelData.feeNote }
-                }
-            }
-            Fact { label: "Estimated total"; value: sheetBody.kind === "point_name" ? Logic.clean(sheetBody.request.fee_note || "") : "" }
-        }
-
         // The account to use.
         Part { text: sheetBody.kind === "connect" ? "Accounts it may see" : sheetBody.kind === "call" || sheetBody.kind === "calls" || sheetBody.kind === "relayed_call" ? "Sign with" : sheetBody.kind === "private_call" || sheetBody.kind === "secret" ? "Account" : sheetBody.kind === "token_source" || sheetBody.kind === "programs" ? "Confirm" : "Pay from" }
         AccountChoices { request: sheetBody.request; kind: sheetBody.kind }
@@ -12408,7 +12000,7 @@ Item {
             Layout.topMargin: 8
             spacing: 10
             Action {
-                label: sheetBody.request !== null && sheetBody.request.checking === true ? "Waiting for the check…" : sheetBody.kind === "connect" ? "Share" : sheetBody.kind === "call" ? "Approve and sign" : sheetBody.kind === "calls" ? "Approve and send all" : sheetBody.kind === "set_text" ? (sheetBody.request && sheetBody.request.action === "register_and_set" ? "Register and update" : "Approve and update") : sheetBody.kind === "private_call" ? "Approve, prove and send" : sheetBody.kind === "secret" ? "Allow" : sheetBody.kind === "token_source" ? "Show these tokens" : sheetBody.kind === "relayed_call" ? "Approve" : sheetBody.kind === "programs" ? "Allow these programs" : sheetBody.kind === "store_file" || sheetBody.kind === "store_folder" ? "Approve and store" : sheetBody.kind === "point_name" ? (sheetBody.request && sheetBody.request.action === "register_and_set" ? "Register and point" : "Approve and point") : "Approve and send"
+                label: sheetBody.request !== null && sheetBody.request.checking === true ? "Waiting for the check…" : sheetBody.kind === "connect" ? "Share" : sheetBody.kind === "call" ? "Approve and sign" : sheetBody.kind === "calls" ? "Approve and send all" : sheetBody.kind === "set_text" ? (sheetBody.request && sheetBody.request.action === "register_and_set" ? "Register and update" : "Approve and update") : sheetBody.kind === "private_call" ? "Approve, prove and send" : sheetBody.kind === "secret" ? "Allow" : sheetBody.kind === "token_source" ? "Show these tokens" : sheetBody.kind === "relayed_call" ? "Approve" : sheetBody.kind === "programs" ? "Allow these programs" : "Approve and send"
                 strong: true
                 enabledNow: root.appCanApprove()
                 onPressed: root.answerAppRequest(true)
@@ -12420,7 +12012,7 @@ Item {
             }
         }
         WhyLine { visible: !root.appSheetCompact && text !== "" && !root.appBusy; text: root.appApproveWhy() }
-        StatusLine { visible: !root.appSheetCompact && root.appBusy; kind: sheetBody.kind === "call" ? "waiting" : "working"; text: sheetBody.kind === "call" ? "Trying it, then signing and sending it. It waits for its block, usually one to three minutes…" : sheetBody.kind === "calls" ? "Starting batch of transactions…" : sheetBody.kind === "store_file" ? "Starting file upload on LEZ…" : sheetBody.kind === "store_folder" ? "Starting folder upload on LEZ…" : sheetBody.kind === "point_name" ? "Starting name update…" : "Answering it…" }
+        StatusLine { visible: !root.appSheetCompact && root.appBusy; kind: sheetBody.kind === "call" ? "waiting" : "working"; text: sheetBody.kind === "call" ? "Trying it, then signing and sending it. It waits for its block, usually one to three minutes…" : sheetBody.kind === "calls" ? "Starting batch of transactions…" : sheetBody.kind === "set_text" ? "Starting name update…" : "Answering it…" }
         StatusLine { visible: !root.appSheetCompact && root.appError !== ""; kind: root.appErrorKind; text: root.appError }
     }
 
@@ -13487,7 +13079,6 @@ Item {
                 Link { text: "Wallet"; font.pixelSize: root.px(15); color: root.section === "wallet" && root.walletView !== "names" ? root.brass : root.ink; onPressed: root.openWallet("home") }
                 Link { text: "Activity"; font.pixelSize: root.px(15); color: root.section === "activity" ? root.brass : root.ink; onPressed: { root.go("activity"); root.loadActivity() } }
                 Link { visible: root.namesNet === "0.4"; text: root.nftAppRequests.length > 0 ? "Collectibles (" + root.nftAppRequests.length + ")" : "Collectibles"; font.pixelSize: root.px(15); color: root.section === "collectibles" ? root.brass : root.ink; onPressed: root.openCollectibles() }
-                Link { text: Vesting.badgeText(root.vestCount) !== "" ? "Vesting (" + Vesting.badgeText(root.vestCount) + ")" : "Vesting"; font.pixelSize: root.px(15); color: root.section === "vesting" ? root.brass : root.ink; onPressed: root.openVesting() }
                 Link { text: "Names"; font.pixelSize: root.px(15); color: root.section === "wallet" && root.walletView === "names" ? root.brass : root.ink; onPressed: { root.openWallet("names"); root.loadCliMine() } }
                 Link { text: root.msgStatus && root.msgStatus.unread_total > 0 ? "Messages (" + root.msgStatus.unread_total + ")" : "Messages"; font.pixelSize: root.px(15); color: root.section === "messages" ? root.brass : root.ink; onPressed: { root.go("messages"); root.msgLoad() } }
                 Link { text: "Profile"; font.pixelSize: root.px(15); color: root.section === "profile" ? root.brass : root.ink; onPressed: { root.say("", false); root.openProfile() } }
@@ -13576,7 +13167,6 @@ Item {
                 Tab { Layout.fillWidth: true; alignLeft: true; label: "Wallet"; current: root.section === "wallet" && root.walletView !== "names"; onPressed: root.openWallet("home") }
                 Tab { Layout.fillWidth: true; alignLeft: true; label: "Activity"; current: root.section === "activity"; onPressed: { root.go("activity"); root.loadActivity() } }
                 Tab { visible: root.namesNet === "0.4"; Layout.fillWidth: true; alignLeft: true; label: root.nftAppRequests.length > 0 ? "Collectibles · " + root.nftAppRequests.length + " waiting" : "Collectibles"; current: root.section === "collectibles"; onPressed: root.openCollectibles() }
-                Tab { Layout.fillWidth: true; alignLeft: true; label: "Vesting"; badge: Vesting.badgeText(root.vestCount); current: root.section === "vesting"; onPressed: root.openVesting() }
                 Tab { Layout.fillWidth: true; alignLeft: true; label: "Names"; current: root.section === "wallet" && root.walletView === "names"; onPressed: { root.openWallet("names"); root.loadCliMine() } }
                 Tab { Layout.fillWidth: true; alignLeft: true; label: "Messages"; badge: root.msgStatus && root.msgStatus.unread_total > 0 ? String(root.msgStatus.unread_total) : ""; current: root.section === "messages"; onPressed: { root.go("messages"); root.msgLoad() } }
                 Tab { Layout.fillWidth: true; alignLeft: true; label: "Profile"; current: root.section === "profile"; onPressed: { root.say("", false); root.openProfile() } }
@@ -14531,101 +14121,6 @@ Item {
         }
         // ── end Collectibles page
 
-        // ── Vesting page: schedules made in Vest that pay you (Claimable now, Unvested, Finished)
-        Flickable {
-            id: vestFlick
-            visible: root.section === "vesting" && !root.needsWelcome
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            contentWidth: width
-            contentHeight: vestPage.implicitHeight + 72
-            clip: true
-            ColumnLayout {
-                id: vestPage
-                readonly property int sidePad: vestFlick.width < 520 ? 16 : 32
-                x: sidePad
-                y: vestFlick.width < 520 ? 20 : 32
-                width: Math.max(0, Math.min(vestFlick.width - sidePad * 2, root.pageWidth))
-                spacing: 10
-                PageHeader { title: "Vesting"; net: root.namesNet; onBack: root.openWallet("home") }
-                Hint { text: "Schedules made in Vest that pay your accounts. They show here by themselves; claiming happens in Vest." }
-                StatusLine {
-                    visible: ["network", "missing", "idle", "older", "noaccounts", "empty"].indexOf(root.vestState) >= 0
-                    kind: ""
-                    text: Vesting.stateText(root.vestState)
-                }
-                StatusLine { visible: root.vestState === "looking"; kind: "working"; text: Vesting.stateText("looking") }
-                StatusLine {
-                    visible: root.vestState === "problem"
-                    kind: "problem"
-                    text: root.vestError.trim() === "" ? "Vest couldn't list your schedules." : /^Basecamp |^Close the Names tab/.test(root.vestError) ? root.sentence(root.vestError) : "Vest answered: " + root.sentence(root.vestError)
-                    actionLabel: root.vestAsking ? "Checking…" : "Try again"
-                    actionEnabled: !root.vestAsking
-                    onAct: root.vestTryAgain()
-                }
-                StatusLine {
-                    visible: root.vestKind === "busy" && ["busy", "list", "empty"].indexOf(root.vestState) >= 0
-                    kind: "waiting"
-                    text: Vesting.stateText("busy")
-                    actionLabel: root.vestAsking ? "Checking…" : "Try again"
-                    actionEnabled: !root.vestAsking
-                    onAct: root.vestTryAgain()
-                }
-                StatusLine {
-                    visible: (root.vestState === "list" || root.vestState === "empty") && root.vestScanNow !== "" && !root.vestScanHold && root.vestScanProblem === ""
-                    kind: "working"
-                    text: root.vestScanNow
-                }
-                StatusLine {
-                    visible: (root.vestState === "list" || root.vestState === "empty") && root.vestScanProblem !== ""
-                    kind: root.vestScanKind === "note" ? "" : root.vestScanKind || "problem"
-                    text: root.vestScanProblem
-                    actionLabel: root.vestScanKind === "note" ? "" : root.vestAsking ? "Checking…" : "Try again"
-                    actionEnabled: !root.vestAsking
-                    onAct: root.vestScanAgain()
-                }
-
-                ListHead { visible: root.vestState === "list" && root.vestGroups.claimable.length > 0; Layout.topMargin: 12; label: "Claimable now"; count: String(root.vestGroups.claimable.length) }
-                Repeater {
-                    model: root.vestState === "list" ? root.vestGroups.claimable : []
-                    VestRow { required property var modelData; schedule: modelData }
-                }
-                ListHead { visible: root.vestState === "list" && root.vestGroups.unvested.length > 0; Layout.topMargin: 12; label: "Unvested"; count: String(root.vestGroups.unvested.length) }
-                Repeater {
-                    model: root.vestState === "list" ? root.vestGroups.unvested : []
-                    VestRow { required property var modelData; schedule: modelData }
-                }
-                ListHead { visible: root.vestState === "list" && root.vestGroups.finished.length > 0; Layout.topMargin: 12; label: "Finished"; count: String(root.vestGroups.finished.length) }
-                Link {
-                    visible: root.vestState === "list" && root.vestGroups.finished.length > 0
-                    text: root.vestFinishedOpen ? "Hide finished" : root.vestGroups.finished.length === 1 ? "Show the finished schedule" : "Show the " + root.vestGroups.finished.length + " finished schedules"
-                    font.pixelSize: root.px(15)
-                    onPressed: root.vestFinishedOpen = !root.vestFinishedOpen
-                }
-                Repeater {
-                    model: root.vestState === "list" && root.vestFinishedOpen ? root.vestGroups.finished : []
-                    VestRow { required property var modelData; schedule: modelData }
-                }
-                RowLayout {
-                    visible: root.vestState === "missing" || root.vestState === "idle" || root.vestState === "older" || root.vestState === "empty"
-                    Layout.topMargin: 6
-                    spacing: 10
-                    Action {
-                        visible: root.vestState === "missing" || root.vestState === "older"
-                        label: root.vestInstalling ? "Working…" : (root.vestState === "older" ? "Update Vest" : "Install Vest")
-                        enabledNow: !root.vestInstalling
-                        onPressed: root.vestInstallApp()
-                    }
-                    Action {
-                        label: "Open Vest"
-                        onPressed: root.vestOpenApp()
-                    }
-                }
-                StatusLine { visible: root.vestInstallLine !== ""; kind: ""; text: root.vestInstallLine }
-                StatusLine { visible: root.vestOpenLine !== ""; kind: root.vestOpenLine === "Opening Vest…" ? "working" : "problem"; text: root.vestOpenLine }
-            }
-        }
-        // ── end Vesting page
 
         // Activity: everything the Wallet sent or saw arrive.
         Flickable {

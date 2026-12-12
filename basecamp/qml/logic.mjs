@@ -966,13 +966,13 @@ export function activityLine(entry, now, account, labelOf, asItWas, finalityHour
                 + (e.from && e.from !== e.to ? ", fee paid by " + whoShown(e.from) : e.from ? ", signed by " + whoShown(e.from) : "")
                 + (e.tx ? " · " + idShort(clean(e.tx)) : "")
         sign = ""; break
-    case "store_file":
-        title = "Stored " + clean(e.filename || "a file") + " on LEZ"
-        sub = (e.pieces ? String(e.pieces) + (Number(e.pieces) === 1 ? " piece" : " pieces") : "on LEZ") + (e.app ? " · for " + (typeof labelOf === "function" ? labelOf(e.app) : clean(e.app)) : "")
+    case "app_calls":
+        title = (e.state === "failed" ? "Batch stopped for " : "Program batch for ") + (e.app ? (typeof labelOf === "function" ? labelOf(e.app) : clean(e.app)) : "an app")
+        sub = (e.count ? String(e.count) + (Number(e.count) === 1 ? " transaction" : " transactions") : "on LEZ") + (e.from ? " · paid by " + whoShown(e.from) : "")
         sign = ""; break
-    case "point_name":
-        title = "Pointed " + clean(e.name || "a name") + " at a file"
-        sub = (e.action === "register_and_set" ? "registered and set chunk record" : "set chunk record") + (e.app ? " · for " + (typeof labelOf === "function" ? labelOf(e.app) : clean(e.app)) : "")
+    case "set_text":
+        title = "Updated " + clean(e.name || "a name")
+        sub = (e.action === "register_and_set" ? "registered and set " : "set ") + clean(e.key || "record") + (e.app ? " · for " + (typeof labelOf === "function" ? labelOf(e.app) : clean(e.app)) : "")
         sign = ""; break
     case "resign": title = "Signed again for " + (e.app ? (typeof labelOf === "function" ? labelOf(e.app) : clean(e.app)) : "an app"); sub = "on LEZ 0.4, without asking: only the payer's nonce had moved (payer nonce " + clean(e.payer_nonce) + ", re-sign " + clean(e.resigns) + " of 3)"; sign = ""; break
     // Which of your accounts, shortened (0.21.8: with three public accounts, "your public account" didn't say).
@@ -2873,14 +2873,14 @@ export function bridgeBehind(config) {
 }
 
 /// The app to show again once the person has answered `request` (Approve or Reject): the app
-/// that asked, except this app, the host, or known core modules (`lez_bridge`, `names`,
-/// `vesting`). `others`: how many other requests still wait, from a read made after the answer
+/// that asked, except this app, the host, or known core modules (`lez_bridge`, `names`).
+/// `others`: how many other requests still wait, from a read made after the answer
 /// (othersWaiting); not 0, or not known (-1), and the person stays here, where the next sheet is.
 export function returnApp(request, others) {
     if (!request || others !== 0)
         return ""
     var app = String(request.app || "")
-    if (app === "" || app === "names_ui" || app === "host" || app === "lez_bridge" || app === "names" || app === "vesting")
+    if (app === "" || app === "names_ui" || app === "host" || app === "lez_bridge" || app === "names")
         return ""
     return app
 }
@@ -5690,150 +5690,6 @@ export function receiveAddressInfo(walletAddress, cliAccounts, cliStatus) {
     return { shortAddress: shortAddress, paymentAddress: paymentAddress, publicKey: publicKey }
 }
 
-// ── ChunkTech (`store_file` and `point_name`, Names 0.19.10) ──────────────
-
-/// Human-readable byte size (`"512 B"`, `"142 KiB"`, `"1.2 MiB"`).
-export function formatBytes(bytes) {
-    var n = Number(bytes)
-    if (!isFinite(n) || n < 0)
-        return "0 B"
-    if (n < 1024)
-        return Math.round(n) + " B"
-    if (n < 1024 * 1024)
-        return (n / 1024 < 10 ? (n / 1024).toFixed(1) : Math.round(n / 1024)) + " KiB"
-    return (n / (1024 * 1024)).toFixed(n < 10 * 1024 * 1024 ? 2 : 1) + " MiB"
-}
-
-/// Formats seconds as `m:ss` (e.g. `40` -> `"0:40"`, `125` -> `"2:05"`).
-export function formatDuration(seconds) {
-    var s = Math.max(0, Math.floor(Number(seconds) || 0))
-    var mins = Math.floor(s / 60)
-    var rem = s % 60
-    return mins + ":" + (rem < 10 ? "0" + rem : String(rem))
-}
-
-/// Sheet summary for piece count and rough duration (60 s per piece, rounded up):
-/// `"N pieces, about M min"` (or `"1 piece, about 1 min"`).
-export function chunkSheetPiecesNote(pieces) {
-    var n = Math.max(0, Math.floor(Number(pieces) || 0))
-    var mins = Math.max(1, Math.ceil((n * 60) / 60))
-    return n + (n === 1 ? " piece" : " pieces") + ", about " + mins + " min"
-}
-
-/// What compression does to a `store_file` / `store_folder` request, as the module wrote it
-/// (`"compressed: 100.0 KiB → 2.5 KiB"`); `""` when nothing is compressed.
-export function chunkCompressNote(request) {
-    if (!request || typeof request !== "object" || request.compressed !== true)
-        return ""
-    return clean(request.compress_note || "")
-}
-
-/// A `store_folder` request's file count: `"3 files"`, `"5 files in 2 folders"`.
-export function chunkFolderFiles(request) {
-    if (!request || typeof request !== "object")
-        return ""
-    var files = Math.max(0, Math.floor(Number(request.file_count) || 0))
-    var folders = Math.max(0, Math.floor(Number(request.folder_count) || 0))
-    var line = files + (files === 1 ? " file" : " files")
-    if (folders > 1)
-        line += " in " + folders + " folders"
-    return line
-}
-
-/// Estimated remaining seconds: remaining pieces × average seconds per finished piece
-/// (60 s per remaining piece before the first finishes).
-export function chunkEstimateRemaining(inBlock, total, elapsedSec) {
-    var rem = Math.max(0, Math.floor(Number(total) || 0) - Math.floor(Number(inBlock) || 0))
-    if (rem === 0)
-        return 0
-    var done = Math.max(0, Math.floor(Number(inBlock) || 0))
-    if (done === 0)
-        return rem * 60
-    var elapsed = Math.max(0, Math.floor(Number(elapsedSec) || 0))
-    return Math.round((rem * elapsed) / done)
-}
-
-/// Cleaned numbered steps for a `point_name` approval sheet (`[{ step, title, detail, feeNote }]`).
-export function chunkPointSteps(request) {
-    if (!request || !Array.isArray(request.steps))
-        return []
-    return request.steps.map(function(s, i) {
-        var stepNum = s && s.step !== undefined ? Number(s.step) : i + 1
-        return {
-            step: stepNum,
-            title: clean(s && s.title ? s.title : "Step " + stepNum),
-            detail: clean(s && s.detail ? s.detail : ""),
-            feeNote: clean(s && s.fee_note ? s.fee_note : "")
-        }
-    })
-}
-
-/// How the module's line for an upload starts while it is paused for a Send (0.21.16).
-export const CHUNK_PAUSED_FOR_SEND = "Paused for your Send"
-
-/// Plain progress line for a running or finished `store_file` / `point_name` request outcome.
-/// Counts pieces in flight and in blocks with live elapsed time and remaining estimate.
-export function chunkProgressLine(outcome, nowMs) {
-    if (!outcome || typeof outcome !== "object")
-        return ""
-    var progress = clean(outcome.progress || "")
-    if (outcome.kind === "store_file") {
-        // Paused between batches so a Send from the same account goes first (0.21.16): the
-        // module's line says so, with the counts.
-        if (outcome.state !== "done" && progress.indexOf(CHUNK_PAUSED_FOR_SEND) === 0)
-            return progress
-        var total = Math.max(0, Math.floor(Number(outcome.total || outcome.pieces || 0)))
-        var sent = Math.max(0, Math.floor(Number(outcome.sent || 0)))
-        var inBlock = Math.max(0, Math.floor(Number(outcome.in_block !== undefined ? outcome.in_block : (outcome.piece || 0))))
-        var phase = String(outcome.phase || "")
-        var started = Number(outcome.started || outcome.decided || 0)
-        var finished = Number(outcome.finished || 0)
-        var clock = nowMs !== undefined ? Number(nowMs) : Date.now()
-        var elapsedSec = started > 0
-            ? Math.max(0, Math.floor(((outcome.state === "done" && finished > 0 ? finished : clock) - started) / 1000))
-            : 0
-        var soFar = formatDuration(elapsedSec)
-        if (outcome.state === "done") {
-            if (progress.indexOf("Stored in ") === 0)
-                return progress
-            if (total > 0)
-                return "Stored in " + total + (total === 1 ? " piece" : " pieces") + " · " + soFar
-            return progress !== "" ? progress : "Stored."
-        }
-        if (phase === "manifest") {
-            if (total > 0)
-                return total + " of " + total + " sent · " + total + " in a block · writing manifest · " + soFar + " so far"
-            return "Writing manifest · " + soFar + " so far"
-        }
-        if (total > 0) {
-            var leftSec = chunkEstimateRemaining(inBlock, total, elapsedSec)
-            if (sent > 0) {
-                if (inBlock < total && leftSec > 0)
-                    return sent + " of " + total + " sent · " + inBlock + " in a block · " + soFar + " so far · about " + formatDuration(leftSec) + " left"
-                return sent + " of " + total + " sent · " + inBlock + " in a block · " + soFar + " so far"
-            }
-            if (started > 0 || inBlock > 0) {
-                var current = Math.min(inBlock + 1, total)
-                if (leftSec > 0)
-                    return "Piece " + current + " of " + total + " · " + soFar + " so far · about " + formatDuration(leftSec) + " left"
-                return "Piece " + current + " of " + total + " · " + soFar + " so far"
-            }
-        }
-        if (progress !== "")
-            return progress
-        return "Storing file on LEZ…"
-    }
-    if (progress !== "")
-        return progress
-    if (outcome.kind === "point_name") {
-        var name = clean(outcome.name || "name")
-        if (outcome.state === "done")
-            return "Done: lns://" + name + " shows your file in the LNS Browser"
-        return "Pointing " + name + ".lez at your file…"
-    }
-    return ""
-}
-
 // ── Names Messages v1 ────────────────────────────────────────────────────
 
 /// Delivery network state for the Messages header. Never says "unknown": maps any
@@ -6727,7 +6583,7 @@ export function networkSwitchLine(from, to) {
         ? "LEZ 0.3 is retired: nothing new happens there, and the public testnet now runs LEZ 0.4.1. "
         : ""
     return lead + "Switching shows " + name + "'s wallet, names and balances instead of " + networkChoiceName(from) + "'s"
-        + (to === "lez-0.3" ? "; Collectibles, Vesting and the bridge from Logos aren't there. " : ". ")
+        + (to === "lez-0.3" ? "; Collectibles and the bridge from Logos aren't there. " : ". ")
         + "Nothing is moved or sent, and you can switch back here at any time."
 }
 

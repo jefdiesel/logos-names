@@ -62,6 +62,10 @@ pub const CALL: &str = "call";
 pub use crate::provider_batch::CALLS;
 /// Generic LNS text record update (optionally registering a free name first).
 pub const SET_TEXT: &str = "set_text";
+/// Plain answer returned when an older ChunkTech app invokes the removed `store_file`,
+/// `store_folder`, or `point_name` methods on Names 0.23+.
+pub const REMOVED_CHUNK_KIND_MSG: &str =
+    "ChunkTech needs updating: this Names version signs ChunkTech uploads through the ChunkTech app.";
 /// A testimonial inscribed on the Logos Blockchain (LP-0022, provider_inscribe.rs).
 pub const INSCRIBE: &str = "inscribe";
 /// A private call, a secret grant and a token source (provider_private.rs).
@@ -1379,11 +1383,6 @@ impl Store {
                         request["kind"].as_str(),
                         Some(CONNECT | TRANSFER | CALL | CALLS | SET_TEXT | INSCRIBE | PRIVATE_CALL | SECRET | TOKEN_SOURCE)
                             | Some(crate::provider_public::RELAYED_CALL | crate::provider_public::PROGRAMS)
-                            | Some(
-                                crate::provider_chunk::STORE_FILE
-                                    | crate::provider_chunk::STORE_FOLDER
-                                    | crate::provider_chunk::POINT_NAME,
-                            )
                     )
                     && ok_text(&request["state"], 16)
                     && request["created"].is_u64()
@@ -1711,105 +1710,6 @@ pub fn app_view(request: &Value) -> Value {
         Some(crate::provider_public::PROGRAMS) => view["programs"] = request["programs"].clone(),
         Some(SECRET) => view["scope"] = request["scope"].clone(),
         Some(TOKEN_SOURCE) => view["token_program"] = request["token_program"].clone(),
-        Some(crate::provider_chunk::STORE_FILE) => {
-            for key in [
-                "filename",
-                "size",
-                "pieces",
-                "estimated_minutes",
-                "time_note",
-                "mime",
-                "fee_estimate",
-                "fee_note",
-                "fee_at_most",
-                "piece",
-                "sent",
-                "in_block",
-                "total",
-                "phase",
-                "started",
-                "finished",
-                "progress",
-                "cid",
-                "hash",
-                "address",
-                "manifest",
-                "fee_spent",
-                "stored_size",
-                "compressed",
-                "compress_note",
-            ] {
-                view[key] = request[key].clone();
-            }
-            zone_view(&mut view, request);
-        }
-        Some(crate::provider_chunk::STORE_FOLDER) => {
-            for key in [
-                "folder_name",
-                "filename",
-                "file_count",
-                "folder_count",
-                "size",
-                "pieces",
-                "estimated_minutes",
-                "time_note",
-                "fee_estimate",
-                "fee_note",
-                "fee_at_most",
-                "stored_size",
-                "compressed",
-                "compress_note",
-                "has_index",
-                "skipped_symlinks",
-                "files_done",
-                "folders_done",
-                "current_file",
-                "current_kind",
-                "piece",
-                "sent",
-                "in_block",
-                "total",
-                "phase",
-                "started",
-                "finished",
-                "progress",
-                "cid",
-                "hash",
-                "address",
-                "manifest",
-                "root_sha256",
-                "fee_spent",
-            ] {
-                view[key] = request[key].clone();
-            }
-            zone_view(&mut view, request);
-        }
-        Some(crate::provider_chunk::POINT_NAME) => {
-            for key in [
-                "name",
-                "display",
-                "cid",
-                "address",
-                "clear_old_chunk",
-                "store_request",
-                "action",
-                "term",
-                "registry_price",
-                "registry_mode",
-                "fee_estimate",
-                "fee_note",
-                "steps",
-                "step",
-                "steps_total",
-                "phase",
-                "started",
-                "finished",
-                "progress",
-            ] {
-                view[key] = request[key].clone();
-            }
-            zone_view(&mut view, request);
-        }
         _ => {}
     }
     view

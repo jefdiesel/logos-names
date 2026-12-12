@@ -19,8 +19,7 @@
     }
   ],
   "optional_dependencies": [
-    "lez_bridge",
-    "vesting"
+    "lez_bridge"
   ],
   "dependency_overrides": {
     "delivery_module": {
@@ -28,9 +27,6 @@
     },
     "lez_bridge": {
       "file": "lidl/lez_bridge.lidl"
-    },
-    "vesting": {
-      "file": "lidl/vesting.lidl"
     }
   },
   "provides": [

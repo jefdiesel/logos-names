@@ -49,8 +49,7 @@ const TAIL_BYTES: u64 = 4096;
 const TAIL_LINES: usize = 20;
 /// How much of a job's output is read for its fee lines.
 const FEE_LOG_BYTES: u64 = 256 * 1024;
-/// How much of an upload's log is read for its start line (`Jobs::takes_turns`): a store_folder
-/// log has a few lines of its own before the names tool's.
+/// How much of a batch job's log is read for its start line (`Jobs::takes_turns`).
 const TURNS_HEAD_BYTES: u64 = 16 * 1024;
 /// How long reading the wallet's accounts may take (it catches up with the chain first).
 const ACCOUNTS_PATIENCE: Duration = Duration::from_secs(150);
@@ -2148,8 +2147,6 @@ pub fn job_problem(kind: &str, log: &str) -> String {
         "make_public" => "Making it public didn't finish",
         "post" => "Posting didn't go through",
         "like" | "hide" => "It didn't go through",
-        "store_file" => "Storing the file didn't finish",
-        "store_folder" => "Storing the folder didn't finish",
         "calls" => "The batch of calls didn't finish",
         _ => "It didn't go through",
     };
@@ -3238,45 +3235,21 @@ pub struct Jobs {
     pub dir: PathBuf,
 }
 
-/// How an upload job (`CHUNK_JOB`, its `kind`) that ended while no one watched it went, from
-/// the end of its log (0.21.16: one that finished while Names was closed stayed "unknown", so
-/// its request ran on forever and a registration queued behind it never started). A file's
-/// names tool keeps going when Basecamp quits and says it ended with a JSON `done` line, last;
-/// a folder's upload runs on a thread of the module, so it stopped with it.
-pub fn upload_ended_unwatched(kind: &str, log_end: &str) -> (&'static str, &'static str) {
-    let done = log_end.lines().rev().map(str::trim).filter(|line| line.starts_with('{')).take(3).any(|line| serde_json::from_str::<Value>(line).is_ok_and(|v| v["event"] == "done"));
-    if kind == "store_file" && done {
-        ("done", "the names module restarted while this ran; its log says it went through")
-    } else {
-        ("failed", UPLOAD_STOPPED)
-    }
-}
-
-/// Why an upload that stopped without finishing failed: its pieces in blocks are kept, and
-/// storing the same file again carries on from them (0.21.16).
-pub const UPLOAD_STOPPED: &str = "the upload stopped before it finished; store the same file again and it carries on from the pieces already in blocks";
-
-/// How long a job may say nothing new before it is taken as stuck and stopped (0.21.16). The
-/// steps that wait say so as they wait: a reveal waiting out the commitment's age prints every
-/// 30 s at most, and a run waiting for its account's turn (or an upload paused for one) every
-/// minute. The longest silent step is an upload batch waiting for its block, 4 minutes before
-/// the names tool tries again; a Send waits 2 minutes for its block. A minute more, 5 in all.
+/// How long a job may say nothing new before it is taken as stuck and stopped (0.21.16).
 pub const STALL_LIMIT: Duration = Duration::from_secs(5 * 60);
 
-/// The error a stalled upload ends with.
+/// The error a stalled job ends with.
 pub fn stalled_words(limit: Duration) -> String {
     format!(
-        "it made no progress for {} minutes, so Names Wallet stopped it and nothing more is sent from it. Store the same file again: it carries on from the pieces already in blocks",
+        "it made no progress for {} minutes, so Names Wallet stopped it and nothing more is sent from it",
         limit.as_secs() / 60
     )
 }
 
-/// A running job's note while the names tool waits for an upload from the same account to
-/// pause between its batches (0.21.16).
-pub const WAITING_FOR_UPLOAD: &str = "Waiting for the upload to pause (up to a minute)…";
+/// A running job's note while the names tool waits for a batch from the same account to pause.
+pub const WAITING_FOR_UPLOAD: &str = "Waiting for the current batch to pause (up to a minute)…";
 
-/// Whether a running job's log says it waits for an upload's next gap: the names tool's
-/// "waiting for the upload from …" with no "the account is free" after it.
+/// Whether a running job's log says it waits for an account turn.
 pub fn waiting_for_upload(log: &str) -> bool {
     let waiting = log.rfind("waiting for the upload from ");
     let got = log.rfind("the account is free; sending now");
@@ -3287,14 +3260,11 @@ pub fn waiting_for_upload(log: &str) -> bool {
     }
 }
 
-/// Job name for concurrent `lez-chunk` file uploads (cannot collide with any LNS name).
-pub const CHUNK_JOB: &str = "-chunk";
-
 /// Job name for a generic `calls` batch (cannot collide with any LNS name).
 pub const BATCH_JOB: &str = crate::provider_batch::BATCH_JOB;
 
 fn is_turn_job(name: Option<&str>) -> bool {
-    matches!(name, Some(CHUNK_JOB | BATCH_JOB))
+    name == Some(BATCH_JOB)
 }
 
 /// What a new job may run beside ([`Jobs::prepare_beside`]).
@@ -3302,10 +3272,7 @@ fn is_turn_job(name: Option<&str>) -> bool {
 enum Beside<'a> {
     /// Nothing but an install.
     Nothing,
-    /// A `point_name` job beside an upload, or an upload beside one.
-    ChunkParallel,
-    /// Uploads paid by an account other than this bare id, or (`true`) by this account when
-    /// its upload takes turns.
+    /// Turn-taking batches paid by another account, or (`true`) by this account when it takes turns.
     UploadsNotFrom(&'a str, bool),
 }
 
@@ -3335,17 +3302,9 @@ impl Jobs {
         self.prepare_with(name, false)
     }
 
-    /// Like [`Self::prepare`], but allows a `store_file` upload (`CHUNK_JOB`, which never
-    /// writes wallet storage) to run concurrently with a `point_name` registration/update.
-    pub fn prepare_chunk_concurrent(&self, name: &str) -> Result<String, String> {
-        self.prepare_with(name, true)
-    }
-
     /// Like [`Self::prepare`] for a job that sends only public transactions from `payer`
-    /// (`Public/<id>` or a bare id): it may start beside a ChunkTech upload paid by ANOTHER
-    /// account (0.21.16). The upload never writes wallet storage, and each account's nonces are
-    /// its own, so the two cannot clash. An upload from the same account, or from an account
-    /// its job did not record, still refuses (its pieces hold that account's next nonces).
+    /// (`Public/<id>` or a bare id): it may start beside a turn-taking batch paid by ANOTHER
+    /// account, or from the same account when the batch takes turns.
     pub fn prepare_paid_by(&self, name: &str, payer: &str) -> Result<String, String> {
         let payer = bare_payer(payer);
         if let Some(upload) = self.running().into_iter().find(|job| is_turn_job(job["name"].as_str()) && job["account"].as_str().map(bare_payer) == Some(payer)) {
@@ -3383,17 +3342,13 @@ impl Jobs {
             .find(|id| !self.takes_turns(id))
     }
 
-    fn prepare_with(&self, name: &str, allow_chunk_parallel: bool) -> Result<String, String> {
-        self.prepare_beside(name, if allow_chunk_parallel { Beside::ChunkParallel } else { Beside::Nothing })
+    fn prepare_with(&self, name: &str, _allow_parallel: bool) -> Result<String, String> {
+        self.prepare_beside(name, Beside::Nothing)
     }
 
     fn prepare_beside(&self, name: &str, beside: Beside<'_>) -> Result<String, String> {
-        let allow_chunk_parallel = matches!(beside, Beside::ChunkParallel);
-        // An upload stuck with nothing said for long gives up its hold first (0.21.16). Only an
-        // upload: it keeps what landed and carries on when tried again. A Send or a commit
-        // stopped while its transaction is on the way could land after it was said to fail.
         for job in self.running() {
-            if job["name"] == CHUNK_JOB {
+            if is_turn_job(job["name"].as_str()) {
                 if let Some(id) = job["id"].as_str() {
                     self.stop_if_stalled(id, STALL_LIMIT);
                 }
@@ -3404,23 +3359,15 @@ impl Jobs {
             return Err(match name {
                 INSTALL_JOB => format!("the names program is still being installed (job {running}); wait for it to finish"),
                 WALLET_JOB => format!("your wallet is still busy with something else (job {running}); wait for it to finish"),
-                CHUNK_JOB => format!("a file upload is already running (job {running}); wait for it to finish"),
                 BATCH_JOB => format!("a batch of calls is already running (job {running}); wait for it to finish"),
                 _ => format!("a change to {name}{} is still being saved (job {running}); wait for it to finish", registry::NAME_SUFFIX),
             });
         }
-        // Every other job runs the CLI on the one wallet, and each saves the wallet when it
-        // ends from the copy it read at the start: two at once would undo one another's
-        // changes (a new account, a spent private note). So one wallet job at a time (A-1).
-        // Exception: `store_file` (`CHUNK_JOB`) never writes wallet storage, so it may run
-        // alongside a `point_name` registration/set-text job when `allow_chunk_parallel` is true.
         if name != INSTALL_JOB {
             if let Some(job) = self.running().into_iter().find(|job| {
                 if job["name"] == INSTALL_JOB {
                     return false;
                 }
-                // A public send from another account than a turn-taking batch/upload, or from the
-                // same account when the batch/upload takes turns (`prepare_paid_by`).
                 if let Beside::UploadsNotFrom(payer, same_if_turns) = beside {
                     if is_turn_job(job["name"].as_str()) && job["account"].as_str().is_some_and(|paid| bare_payer(paid) != payer) {
                         return false;
@@ -3429,16 +3376,6 @@ impl Jobs {
                         if job["id"].as_str().is_some_and(|id| self.takes_turns(id)) {
                             return false;
                         }
-                    }
-                }
-                if allow_chunk_parallel {
-                    if name == CHUNK_JOB
-                        && matches!(job["kind"].as_str(), Some("point_name_register" | "point_name_set"))
-                    {
-                        return false;
-                    }
-                    if name != CHUNK_JOB && job["name"] == CHUNK_JOB {
-                        return false;
                     }
                 }
                 true
@@ -3488,18 +3425,6 @@ impl Jobs {
             libc::kill(-pid, libc::SIGTERM);
         }
         true
-    }
-
-    /// Where an upload of the file at `path` (`size` bytes, changed at `modified`, seconds) paid
-    /// by `account` keeps its progress: the same for every try, so storing the same file again
-    /// after one stopped carries on from the pieces already in blocks (0.21.16). A file changed
-    /// since gets a fresh one (the names tool refuses progress kept for other bytes). Removed
-    /// once it is stored.
-    pub fn upload_state(&self, path: &str, size: u64, modified: u64, account: &str) -> PathBuf {
-        use sha2::{Digest, Sha256};
-        let digest = Sha256::digest(format!("{path}\n{size}\n{modified}\n{}", bare_payer(account)).as_bytes());
-        let key: String = digest.iter().take(10).map(|byte| format!("{byte:02x}")).collect();
-        self.dir.join(format!("upload-{key}.state"))
     }
 
     /// A job's file for the CLI to read, such as a page's body.
@@ -3665,7 +3590,7 @@ impl Jobs {
         }
         let jobs = Jobs { dir: self.dir.clone() };
         let job = id.to_owned();
-        let patience = if name == CHUNK_JOB { UPLOAD_PATIENCE } else { JOB_PATIENCE };
+        let patience = if name == BATCH_JOB { UPLOAD_PATIENCE } else { JOB_PATIENCE };
         std::thread::spawn(move || {
             let outcome = wait(&mut child, patience);
             record["finished"] = Value::from(now_ms());
@@ -3819,11 +3744,7 @@ impl Jobs {
                     // it ended is read from what it printed, or is unknown, never "failed".
                     None => {
                         let log = self.whole_log(id);
-                        let (state, why) = if record["name"] == CHUNK_JOB {
-                            upload_ended_unwatched(record["kind"].as_str().unwrap_or_default(), &log)
-                        } else {
-                            ended_unwatched(&log)
-                        };
+                        let (state, why) = ended_unwatched(&log);
                         record["state"] = Value::from(state);
                         record["error"] = Value::from(why);
                     }
@@ -3944,15 +3865,15 @@ mod tests {
         items.iter().map(|item| (*item).to_owned()).collect()
     }
 
-    /// 0.21.16 (Jef: the wallet was busy for 17 minutes): a job that says nothing for longer than
-    /// any step waits silently is stopped, and ends failed with why; one still talking is not.
+    /// 0.21.16: a job that says nothing for longer than any step waits silently is stopped,
+    /// and ends failed with why; one still talking is not.
     #[test]
     fn a_job_that_says_nothing_for_long_is_stopped_with_why() {
         let dir = scratch_dir("stalled");
         let setup = setup(&dir, "sleep 30");
         let jobs = Jobs { dir: dir.join("jobs") };
-        let id = jobs.prepare_chunk_concurrent(CHUNK_JOB).unwrap();
-        jobs.start(&setup, &id, CHUNK_JOB, "store_file", strings(&["chunk", "put"]), None).unwrap();
+        let id = jobs.prepare(BATCH_JOB).unwrap();
+        jobs.start(&setup, &id, BATCH_JOB, "calls", strings(&["calls"]), None).unwrap();
         std::thread::sleep(Duration::from_millis(300));
         assert!(!jobs.stop_if_stalled(&id, Duration::from_secs(60)), "it spoke a moment ago");
         assert!(jobs.stop_if_stalled(&id, Duration::ZERO));
@@ -3963,65 +3884,19 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// 0.21.16: an upload that ended while Names was closed is read from its JSON lines: done
-    /// with its `done` line, else stopped (it was "unknown", and its request ran on for good).
     #[test]
-    fn an_upload_that_ended_unwatched_is_read_from_its_json_lines() {
-        let start = "{\"event\":\"start\",\"turns\":true,\"total\":2}\n{\"event\":\"piece\",\"piece\":1}\n";
-        assert_eq!(upload_ended_unwatched("store_file", &format!("{start}{{\"event\":\"done\",\"cid\":\"z\"}}\n")).0, "done");
-        assert_eq!(upload_ended_unwatched("store_file", start), ("failed", UPLOAD_STOPPED));
-        // A folder's upload ran on the module's own thread: it stopped with it, whatever it said.
-        assert_eq!(upload_ended_unwatched("store_folder", &format!("{start}{{\"event\":\"done\",\"cid\":\"z\"}}\n")).0, "failed");
-        assert_eq!(ended_unwatched("submitted ab\n").0, "unknown", "anything else as before");
-    }
-
-    /// 0.21.16 (quit Basecamp mid-upload, open it again): the upload's names tool kept going and
-    /// ended while no module watched it. The reopened module reads how it ended from its log, so
-    /// its request ends and a registration queued behind it starts; it said "running" for good.
-    #[test]
-    fn an_upload_left_by_a_closed_module_ends_by_its_log() {
-        let dir = scratch_dir("reopened");
+    fn takes_turns_reads_start_line_from_log_head() {
+        let dir = scratch_dir("turns-head");
         let jobs = Jobs { dir: dir.join("jobs") };
         private_dir(&jobs.dir).unwrap();
-        // A process that has ended: a short-lived child's pid, reaped.
-        let mut child = Command::new("/bin/sh").args(["-c", "exit 0"]).spawn().unwrap();
-        let pid = child.id();
-        child.wait().unwrap();
-        for (id, log, want) in [
-            ("-chunk-1", "{\"event\":\"start\",\"turns\":true,\"total\":1}\n{\"event\":\"done\",\"cid\":\"z1\",\"total\":1}\n", "done"),
-            ("-chunk-2", "{\"event\":\"start\",\"turns\":true,\"total\":3}\n{\"event\":\"piece\",\"piece\":1}\n", "failed"),
-        ] {
-            jobs.write(id, &json!({ "id": id, "name": CHUNK_JOB, "kind": "store_file", "account": "Public/x", "started": 1, "pid": pid, "state": "running", "exit": null, "finished": null }));
-            std::fs::write(jobs.path(id, "log"), log).unwrap();
-            let state = jobs.state(id).unwrap();
-            assert_eq!(state["state"], want, "{state}");
-        }
-        assert!(jobs.running().is_empty(), "nothing holds the account any more");
-        // A long upload: its log outgrows the tail kept for reading (FEE_LOG_BYTES), and its start
-        // line is still found at its head; its end is read from its tail.
         let start = "{\"event\":\"start\",\"turns\":true,\"total\":900}\n";
-        let piece = "{\"event\":\"piece\",\"piece\":1,\"tx\":\"aa50da8ea12e745e78e08048b3d5402623dff288621b6f7c8b3ee100d6a2745d\"}\n";
-        let long = format!("{start}{}", piece.repeat(usize::try_from(FEE_LOG_BYTES).unwrap() / piece.len() + 10));
-        jobs.write("-chunk-3", &json!({ "id": "-chunk-3", "name": CHUNK_JOB, "kind": "store_file", "account": "Public/x", "started": 1, "pid": std::process::id(), "state": "running", "exit": null, "finished": null }));
-        std::fs::write(jobs.path("-chunk-3", "log"), &long).unwrap();
-        assert!(!jobs.whole_log("-chunk-3").contains("\"start\""), "the tail lost the start line");
-        assert!(jobs.takes_turns("-chunk-3"), "read from the head");
-        jobs.write("-chunk-4", &json!({ "id": "-chunk-4", "name": CHUNK_JOB, "kind": "store_file", "account": "Public/x", "started": 1, "pid": pid, "state": "running", "exit": null, "finished": null }));
-        std::fs::write(jobs.path("-chunk-4", "log"), format!("{long}{{\"event\":\"done\",\"cid\":\"z1\"}}\n")).unwrap();
-        assert_eq!(jobs.state("-chunk-4").unwrap()["state"], "done");
+        let item = "{\"event\":\"item_done\",\"index\":1,\"tx\":\"aa50da8ea12e745e78e08048b3d5402623dff288621b6f7c8b3ee100d6a2745d\"}\n";
+        let long = format!("{start}{}", item.repeat(usize::try_from(FEE_LOG_BYTES).unwrap() / item.len() + 10));
+        jobs.write("-batch-1", &json!({ "id": "-batch-1", "name": BATCH_JOB, "kind": "calls", "account": "Public/x", "started": 1, "pid": std::process::id(), "state": "running", "exit": null, "finished": null }));
+        std::fs::write(jobs.path("-batch-1", "log"), &long).unwrap();
+        assert!(!jobs.whole_log("-batch-1").contains("\"start\""), "the tail lost the start line");
+        assert!(jobs.takes_turns("-batch-1"), "read from the head");
         let _ = std::fs::remove_dir_all(dir);
-    }
-
-    /// 0.21.16: the same file from the same account keeps its progress in one place across
-    /// tries, so storing it again after a stop carries on.
-    #[test]
-    fn an_upload_keeps_its_progress_in_one_place_across_tries() {
-        let jobs = Jobs { dir: PathBuf::from("/tmp/jobs") };
-        let a = jobs.upload_state("/f/pic.png", 10, 7, "Public/CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk");
-        assert_eq!(a, jobs.upload_state("/f/pic.png", 10, 7, "CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk"));
-        assert_ne!(a, jobs.upload_state("/f/pic.png", 11, 7, "CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk"));
-        assert_ne!(a, jobs.upload_state("/f/pic.png", 10, 8, "CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk"), "changed since: a fresh one");
-        assert!(a.file_name().unwrap().to_str().unwrap().ends_with(".state"), "never read as a job");
     }
 
     #[test]
