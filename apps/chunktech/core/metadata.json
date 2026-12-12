@@ -12,7 +12,7 @@
   "codegen": {
     "rust": {
       "crate": "rust-lib",
-      "trait": "ChunkTechCoreModule"
+      "trait": "ChunktechCoreModule"
     }
   },
   "nix": {

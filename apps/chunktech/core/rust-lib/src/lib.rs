@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-pub trait ChunkTechCoreModule: Send + 'static {
+pub trait ChunktechCoreModule: Send + 'static {
     fn version(&mut self) -> String;
     fn prepare_file(&mut self, path: String, mime: String, program_id: String) -> String;
     fn prepare_folder(&mut self, path: String, program_id: String) -> String;
@@ -53,7 +53,7 @@ fn default_data_dir() -> PathBuf {
     std::env::temp_dir().join("chunktech")
 }
 
-impl ChunkTechCoreModule for ChunkTechPlugin {
+impl ChunktechCoreModule for ChunkTechPlugin {
     fn version(&mut self) -> String {
         self.module().version()
     }

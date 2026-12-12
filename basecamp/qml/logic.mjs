@@ -2216,19 +2216,38 @@ export function amountHolds(amount) {
 /// 0, and so does the main account (`main`) when nothing else is listed. `known`: the profile's
 /// tokens ({symbol, name, definition, decimals}), so a token of the network's token program reads
 /// in whole units ("1.5 TKNA"). LEZ first (public, then private), then the rest by symbol.
-export function assetRows(blocks, known, keep, main, wrappedNative) {
+///
+/// `added` (Names 0.23.1, Jef: "dont say you added. move all the other shit to a settings gear icon
+/// per coin"): the tokens added with Add a token ({definition, name, account, state}). Each is a
+/// row of its own in this list, at 0 too, and its account's own LEZ (what pays that account's
+/// network fees) isn't a second "LEZ" row: it rides on the token row as `fee`, shown in the gear.
+/// Such rows carry `added: true` and `addedState` ("ready" | "setting_up").
+export function assetRows(blocks, known, keep, main, wrappedNative, added) {
     var byDef = {}
     ;(Array.isArray(known) ? known : []).forEach(function(k) { if (k && k.definition && !byDef[k.definition]) byDef[String(k.definition)] = k })
     var wn = wrappedNativeToken(wrappedNative)
     var bare = function(a) { return String(a || "").replace(/^(Public|Private)\//, "") }
     var kept = (Array.isArray(keep) ? keep : []).map(bare)
     var mainId = bare(main)
+    var addedList = (Array.isArray(added) ? added : []).filter(function(t) { return t && t.definition && t.account })
+    var holdOf = {}
+    addedList.forEach(function(t) { var h = bare(t.account); if (h !== "" && h !== mainId && !holdOf[h]) holdOf[h] = t })
+    var addedName = function(t) {
+        var def = String(t.definition), k = byDef[def] || null
+        if (k && k.symbol) return String(k.symbol)
+        if (wn && wn.definition === def) return wn.symbol
+        var n = typeof t.name === "string" ? clean(t.name).trim() : ""
+        return n !== "" ? n : "token " + idShort(def)
+    }
+    var covered = {}
     var rows = [], mainRow = null
     ;(Array.isArray(blocks) ? blocks : []).forEach(function(b) {
         if (!b) return
         var id = bare(b.account)
+        var hold = holdOf[id] || null
+        var fee = ""
         var base = { account: String(b.account || ""), priv: b.isPrivate === true, short: keyShown(id), copyable: b.copyable !== false && b.isPrivate !== true,
-                     watched: b.watched === true, viewOnly: b.viewOnly === true, lookalikeWarning: "", block: b }
+                     watched: b.watched === true, viewOnly: b.viewOnly === true, lookalikeWarning: "", block: b, added: false, addedState: "", fee: "" }
         var row = function(extra) { var r = {}; for (var k in base) r[k] = base[k]; for (var e in extra) r[e] = extra[e]; return r }
         var assets = Array.isArray(b.assets) ? b.assets : []
         var lezAsset = assets.filter(function(a) { return a && a.symbol === "LEZ" && !a.definition })[0] || null
@@ -2236,6 +2255,7 @@ export function assetRows(blocks, known, keep, main, wrappedNative) {
         var mine = []
         assets.forEach(function(a) {
             if (!a || !amountHolds(a.amount)) return
+            if (a === lezAsset && hold !== null) { fee = String(a.amount); return }
             if (a === lezAsset) { mine.push(lezRow(String(a.amount))); return }
             mine.push(row({ key: base.account + "|b|" + String(a.definition || a.symbol) + "|" + String(a.bridge || ""), symbol: String(a.symbol || "Token"), name: String(a.name || ""),
                             amount: String(a.amount), lez: false, bridged: true, canonical: false, definition: String(a.definition || ""), older: false, asset: a }))
@@ -2258,11 +2278,32 @@ export function assetRows(blocks, known, keep, main, wrappedNative) {
                             amount: amount, lez: false, bridged: false, canonical: true, definition: def, older: c.older === true, ata: ata,
                             wrappedNative: isWrapped, lookalikeWarning: lookalike, asset: c }))
         })
+        if (hold !== null) {
+            var hdef = String(hold.definition)
+            var hasRow = mine.some(function(r) { return r.canonical && r.definition === hdef && !r.ata })
+            if (!hasRow)
+                mine.push(row({ key: base.account + "|t|" + hdef + "|added", symbol: addedName(hold), name: "", amount: "0",
+                                lez: false, bridged: false, canonical: true, definition: hdef, older: hold.older === true, ata: "",
+                                wrappedNative: !!wn && wn.definition === hdef, lookalikeWarning: "", asset: null }))
+            mine.forEach(function(r) {
+                if (r.canonical && r.definition === hdef) { r.added = true; r.addedState = hold.state === "setting_up" ? "setting_up" : "ready"; r.fee = fee }
+            })
+            covered[hdef + "|" + id] = true
+        }
         if (mine.length === 0 && (base.watched || kept.indexOf(id) >= 0))
             mine.push(lezRow(lezAsset ? String(lezAsset.amount) : "0"))
         if (mainId !== "" && id === mainId)
             mainRow = lezRow(lezAsset ? String(lezAsset.amount) : "0")
         rows = rows.concat(mine)
+    })
+    // An added token whose account isn't read yet (being set up): its row, at 0.
+    addedList.forEach(function(t) {
+        var id = bare(t.account), def = String(t.definition)
+        if (id === "" || id === mainId || covered[def + "|" + id] || holdOf[id] !== t) return
+        rows.push({ key: "Public/" + id + "|t|" + def + "|added", symbol: addedName(t), name: t.state === "setting_up" ? "Being set up" : "", amount: "0",
+                    account: "Public/" + id, priv: false, short: keyShown(id), copyable: t.state !== "setting_up", watched: false, viewOnly: false,
+                    lookalikeWarning: "", block: null, lez: false, bridged: false, canonical: true, definition: def, older: t.older === true, ata: "",
+                    wrappedNative: !!wn && wn.definition === def, asset: null, added: true, addedState: t.state === "setting_up" ? "setting_up" : "ready", fee: "" })
     })
     if (rows.length === 0 && mainRow !== null)
         rows.push(mainRow)
