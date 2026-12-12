@@ -2019,6 +2019,7 @@ _SWAP_PICK = 'if (root.swapFromNow.length > 0) root.swapPickFrom(root.swapFromNo
 for _name, _js, _mock in [
     ("swap-open", _SWAP_GO % "", _SWAP_MOCK),
     ("swap-received", _SWAP_GO % "", _RECV_MOCK),
+    ("send-whole-token", _SWAP_GO % 'root.openSend({ kind: "token", definition: "%s", title: "TKNA" }, "Public/CvZx4rWpfZ4hFsoUxsDNzH7ZN9R4xX8hgzdyegMoGMeQ"); sendAmount.text = "1.5"; root.sendReviewing = true' % _TK, _SWAP_MOCK),
     ("swap-quoted", _SWAP_GO % (_SWAP_PICK + "root.swapGetQuote(0)"), _SWAP_MOCK),
     ("swap-impact", _SWAP_GO % (_SWAP_PICK + "root.swapGetQuote(0)"), dict(_SWAP_MOCK, swap={"quote": dict(_SWAP_QUOTE, impact_shown="7.40%", impact_high=True)})),
     ("swap-noquote", _SWAP_GO % (_SWAP_PICK + "root.swapGetQuote(0)"), dict(_SWAP_MOCK, swap={"quoteError": "pool 9xQ… has zero liquidity"})),

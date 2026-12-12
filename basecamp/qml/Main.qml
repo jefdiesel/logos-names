@@ -16563,7 +16563,7 @@ Item {
                             full: root.sendNameAccount !== null && root.sendNameAccount.state === "ok" ? "Public/" + root.sendNameAccount.account : ""
                         }
                         Fact { visible: root.zonesMany && root.sendKind !== "chain"; label: "Zone"; value: root.zoneName }
-                        Fact { label: "Amount"; value: root.grouped(root.sendDigits()) + (root.sendKind === "chain" ? "" : " " + root.sendTitle) }
+                        Fact { label: "Amount"; value: root.sendKnown !== null ? Logic.wholeAmountText(sendAmount.text) + " " + root.sendKnown.symbol : root.grouped(root.sendDigits()) + (root.sendKind === "chain" ? "" : " " + root.sendTitle) }
                         Fact {
                             label: "From"
                             value: root.sendKind === "chain" ? "Your node's key " + Logic.keyShown(root.chainFrom)
