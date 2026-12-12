@@ -15536,7 +15536,7 @@ Item {
                                             onPressed: root.openMove(tokRow.modelData.account, tokRow.modelData.asset)
                                         }
                                     }
-                                    Hint { visible: tokRow.modelData.lez && tokRow.modelData.block !== null && Number(tokRow.modelData.block.other) > 0; font.pixelSize: root.px(14); text: "This account also holds " + tokRow.modelData.block.other + (Number(tokRow.modelData.block.other) === 1 ? " other token" : " other tokens") + " that the bridge didn't make. Not shown." }
+                                    Hint { visible: tokRow.modelData.lez && tokRow.modelData.block !== null && Number(tokRow.modelData.block.other) > 0; font.pixelSize: root.px(14); text: "This account also holds " + (tokRow.modelData.block ? tokRow.modelData.block.other : 0) + (Number(tokRow.modelData.block ? tokRow.modelData.block.other : 0) === 1 ? " other token" : " other tokens") + " that the bridge didn't make. Not shown." }
                                     // Test LEZ from the network's faucet, for this account.
                                     Action {
                                         readonly property var st: root.faucetState[tokRow.modelData.account] || null
