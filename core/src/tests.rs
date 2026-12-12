@@ -39,6 +39,11 @@ fn length_of(id: &NameId) -> LengthProof {
 const PROGRAM: AccountId = AccountId::new([7; 32]);
 const NFT_PROGRAM: AccountId = AccountId::new([9; 32]);
 const OLD_PROGRAM: AccountId = AccountId::new([8; 32]);
+/// Token pay: the ATA program, the fungible token program, the Names token and another token.
+const ATA_PROGRAM: AccountId = AccountId::new([0xA7; 32]);
+const TOKEN_PROGRAM: AccountId = AccountId::new([0x70; 32]);
+const NAMES_DEF: AccountId = AccountId::new([0x4E; 32]);
+const OTHER_DEF: AccountId = AccountId::new([0x4F; 32]);
 const ALICE: AccountId = AccountId::new([1; 32]);
 const BOB: AccountId = AccountId::new([2; 32]);
 const CAROL: AccountId = AccountId::new([3; 32]);
@@ -134,6 +139,9 @@ fn input(accounts: Vec<AccountMeta>, instruction: &Instruction) -> PlanInput {
     if let Some(s) = signer {
         grants.insert(Actor::new(s.account_id, PROGRAM));
         grants.insert(Actor::native_balance(s.account_id));
+        // The signer's ATA actor: on the engine every declared actor on the signer's account
+        // is granted to the root, so a token payment can borrow it.
+        grants.insert(Actor::new(s.account_id, ATA_PROGRAM));
     }
     PlanInput {
         receive: ReceiveInput {
@@ -389,6 +397,22 @@ struct Chain {
     nft_tokens: BTreeMap<AccountId, MockNftRecord>,
     nft_deeds: BTreeMap<AccountId, MockPrivateDeed>,
     transfers: Vec<(AccountId, AccountId, u128)>,
+    /// Mock fungible-token holdings (`TOKEN_PROGRAM`), by holding address.
+    holdings: BTreeMap<AccountId, MockHolding>,
+    /// Token definitions that exist.
+    definitions: BTreeSet<AccountId>,
+    /// Token moves `(from holding, to holding, amount)`, in order.
+    token_moves: Vec<(AccountId, AccountId, u128)>,
+    /// Every actor the last transaction reached (root, effects, chained calls, holdings): what
+    /// the engine needs declared.
+    touched: BTreeSet<Actor>,
+}
+
+/// Mock token holding: which token, how much.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct MockHolding {
+    definition: AccountId,
+    balance: u128,
 }
 
 impl Chain {
@@ -426,6 +450,7 @@ impl Chain {
         let root_actor = plan_in.receive.receiver;
         let response = instruct(&plan_in.receive, instruction);
         let mut next = self.clone();
+        next.touched = BTreeSet::from([root_actor]);
         if let Some(after) = response.post_state {
             next.actors.insert(root_actor.account_id, after.into_inner());
         }
@@ -475,6 +500,7 @@ impl Chain {
             .collect();
         while let Some((from, msg)) = stack.pop() {
             let to = msg.to;
+            self.touched.insert(to);
             if to.program_account_id == PROGRAM {
                 let before = self.actors.get(&to.account_id).cloned().unwrap_or_default();
                 let decoded: Message =
@@ -499,6 +525,8 @@ impl Chain {
                 );
             } else if to.program_account_id == NFT_PROGRAM {
                 self.handle_mock_nft(from, to, &msg.message);
+            } else if to.program_account_id == ATA_PROGRAM {
+                self.handle_mock_ata(to, &msg);
             } else if to.program_account_id == native_token::NATIVE_TOKEN_PROGRAM_ID {
                 let native_msg: native_token::Message =
                     borsh::from_slice(&msg.message).expect("native token message decodes");
@@ -511,6 +539,69 @@ impl Chain {
                 }
             } else {
                 panic!("unexpected target program {:?}", to.program_account_id);
+            }
+        }
+    }
+
+    /// Mock of Logos's ATA program in front of the fungible token program, with the token
+    /// program's checks: `Create` makes the owner's holding (a no-op if it exists, needs the
+    /// definition otherwise); `Transfer` needs the owner's ATA actor granted, debits the owner's
+    /// holding and credits only an existing holding of the same token.
+    fn handle_mock_ata(&mut self, to: Actor, msg: &SyncMessage) {
+        let decoded: AtaMessage = borsh::from_slice(&msg.message).expect("ATA message decodes");
+        match decoded {
+            AtaMessage::Create {
+                token_program_id,
+                owner,
+                definition,
+            } => {
+                assert_eq!(token_program_id, TOKEN_PROGRAM, "mock: unknown token program");
+                let holding =
+                    ata_holding_address(&ATA_PROGRAM, &token_program_id, &owner, &definition);
+                self.touched.insert(Actor::new(holding, TOKEN_PROGRAM));
+                match self.holdings.get(&holding) {
+                    Some(held) => assert_eq!(
+                        held.definition, definition,
+                        "account already holds another token state"
+                    ),
+                    None => {
+                        self.touched.insert(Actor::new(definition, TOKEN_PROGRAM));
+                        assert!(self.definitions.contains(&definition), "no such token definition");
+                        self.holdings.insert(
+                            holding,
+                            MockHolding {
+                                definition,
+                                balance: 0,
+                            },
+                        );
+                    }
+                }
+            }
+            AtaMessage::Transfer {
+                token_program_id,
+                definition,
+                to: recipient,
+                amount,
+            } => {
+                assert!(msg.grants.contains(&to), "ATA owner must authorize spending");
+                assert_eq!(token_program_id, TOKEN_PROGRAM, "mock: unknown token program");
+                let sender =
+                    ata_holding_address(&ATA_PROGRAM, &token_program_id, &to.account_id, &definition);
+                self.touched.insert(Actor::new(sender, TOKEN_PROGRAM));
+                self.touched.insert(Actor::new(recipient, TOKEN_PROGRAM));
+                let held = self
+                    .holdings
+                    .get_mut(&sender)
+                    .expect("the payer has no holding of this token");
+                held.balance = held.balance.checked_sub(amount).expect("insufficient balance");
+                let token = held.definition;
+                let credit = self
+                    .holdings
+                    .get_mut(&recipient)
+                    .expect("recipient has no token holding; initialize it first");
+                assert!(credit.definition == token, "recipient holds another token");
+                credit.balance += amount;
+                self.token_moves.push((sender, recipient, amount));
             }
         }
     }
@@ -4878,4 +4969,735 @@ fn native_payment_paths_are_byte_for_byte_the_live_registry() {
         assert_eq!(what, want_what);
         assert_eq!(hash, want_hash, "{what} changed");
     }
+}
+
+// ── Token pay (the Names token, through the ATA program) ─────────────────
+
+/// The registry's token route in these tests: the Names token, fees to BOB (the treasury).
+fn route() -> TokenRoute {
+    TokenRoute {
+        ata_program: ATA_PROGRAM,
+        token_program: TOKEN_PROGRAM,
+        definition: NAMES_DEF,
+        treasury: BOB,
+    }
+}
+
+fn holding_of(owner: AccountId) -> AccountId {
+    route().holding(&owner)
+}
+
+fn reg_actor(account: AccountId) -> Actor {
+    Actor::new(account, PROGRAM)
+}
+
+fn token_actor(account: AccountId) -> Actor {
+    Actor::new(account, TOKEN_PROGRAM)
+}
+
+const NAMES_FUNDS: u128 = 100_000_000_000;
+
+impl Chain {
+    /// Fee mode with the default prices (admin CAROL, treasury BOB), then token pay switched on
+    /// with the Names route; ALICE, CAROL and DAVE hold Names, BOB (the treasury) holds a
+    /// Names holding.
+    fn with_token_pay() -> Self {
+        let mut chain = Self::default();
+        chain.configure(PROGRAM, CAROL, PRICES);
+        chain.definitions.extend([NAMES_DEF, OTHER_DEF]);
+        chain.set_token_pay(CAROL, route(), true);
+        for owner in [ALICE, CAROL, DAVE] {
+            chain.fund(owner, NAMES_FUNDS);
+        }
+        chain.fund(BOB, 0);
+        chain
+    }
+
+    fn set_token_pay(&mut self, signer: AccountId, route: TokenRoute, enabled: bool) {
+        self.run(
+            vec![
+                meta(settings_address(&PROGRAM), false),
+                meta(names_pay_address(&PROGRAM), false),
+                meta(signer, true),
+            ],
+            Instruction::SetTokenPay { route, enabled },
+        );
+    }
+
+    fn fund(&mut self, owner: AccountId, amount: u128) {
+        self.holdings.insert(
+            holding_of(owner),
+            MockHolding {
+                definition: NAMES_DEF,
+                balance: amount,
+            },
+        );
+    }
+
+    fn names(&self, owner: AccountId) -> u128 {
+        self.holdings.get(&holding_of(owner)).map_or(0, |held| held.balance)
+    }
+
+    fn names_pay(&self) -> Option<NamesPay> {
+        let data = self.data(&names_pay_address(&PROGRAM));
+        (!data.is_empty()).then(|| borsh::from_slice(data).expect("NamesPay decodes"))
+    }
+
+    /// A commitment old enough to reveal at `now`, as `Chain::run` makes for `Register`.
+    fn ready_commitment(&mut self, slot_id: &NameId, holder: AccountId, now: u64) {
+        let held = self.actors.entry(committed_slot(slot_id, holder)).or_default();
+        if held.is_empty() {
+            *held = to_bytes(&Commitment {
+                version: VERSION,
+                made: now - MIN_COMMIT_AGE_MS,
+                public: false,
+            });
+        }
+    }
+
+    fn register_in_names(
+        &mut self,
+        base_id: &NameId,
+        price_tier: u8,
+        payer: AccountId,
+        term: u8,
+        fee: u128,
+        now: u64,
+    ) {
+        self.ready_commitment(&slot_of(base_id, price_tier), payer, now);
+        self.run(
+            vec![meta(payer, true)],
+            register_in_names(*base_id, price_tier, term, fee, now, route()),
+        );
+    }
+}
+
+fn register_in_names(
+    id: NameId,
+    price_tier: u8,
+    term: u8,
+    fee: u128,
+    now: u64,
+    route: TokenRoute,
+) -> Instruction {
+    Instruction::RegisterWithToken {
+        id,
+        sealed: b"profile".to_vec(),
+        term,
+        fee,
+        now,
+        secret: SECRET,
+        length: length_of(&id),
+        price_tier,
+        route,
+    }
+}
+
+fn year_price() -> u128 {
+    PRICES[usize::from(DEFAULT_TIER)][usize::from(TERM_1Y)]
+}
+
+#[test]
+fn the_admin_switches_token_pay_on_with_the_lez_price_table_as_the_starting_token_prices() {
+    let chain = Chain::with_token_pay();
+    assert_eq!(chain.settings().expect("configured").mode, MODE_TOKEN);
+    assert_eq!(
+        chain.names_pay(),
+        Some(NamesPay {
+            version: VERSION,
+            enabled: true,
+            route: route(),
+            prices: DEFAULT_PRICES,
+            premium_start: DEFAULT_PREMIUM_START,
+        })
+    );
+    assert_eq!(DEFAULT_TOKEN_PRICES, DEFAULT_PRICES);
+    assert_eq!(DEFAULT_TOKEN_PREMIUM_START, DEFAULT_PREMIUM_START);
+}
+
+#[test]
+fn token_prices_and_premium_are_admin_settings_that_survive_switching_off_and_on() {
+    let mut chain = Chain::with_token_pay();
+    let mut prices = DEFAULT_PRICES;
+    prices[2][1] = 7;
+    let both = vec![
+        meta(settings_address(&PROGRAM), false),
+        meta(names_pay_address(&PROGRAM), false),
+        meta(CAROL, true),
+    ];
+    chain.run(both.clone(), Instruction::SetTokenPrices { prices });
+    chain.run(both, Instruction::SetTokenPremium { premium_start: 64 });
+    chain.set_token_pay(CAROL, route(), false);
+    assert_eq!(chain.settings().expect("configured").mode, MODE_FEE);
+    let off = chain.names_pay().expect("kept");
+    assert!(!off.enabled);
+    assert_eq!((off.prices, off.premium_start), (prices, 64));
+    let moved = TokenRoute {
+        treasury: DAVE,
+        ..route()
+    };
+    chain.set_token_pay(CAROL, moved, true);
+    let on = chain.names_pay().expect("kept");
+    assert_eq!((on.enabled, on.route, on.prices, on.premium_start), (true, moved, prices, 64));
+    assert_eq!(chain.settings().expect("configured").mode, MODE_TOKEN);
+}
+
+#[test]
+#[should_panic(expected = "signer is not the registry's admin")]
+fn only_the_admin_switches_token_pay() {
+    let mut chain = Chain::with_token_pay();
+    chain.set_token_pay(ALICE, route(), false);
+}
+
+#[test]
+#[should_panic(expected = "signer is not the registry's admin")]
+fn only_the_admin_sets_token_prices() {
+    let mut chain = Chain::with_token_pay();
+    chain.run(
+        vec![meta(ALICE, true)],
+        Instruction::SetTokenPrices { prices: [[0; TERMS]; PRICE_TIERS] },
+    );
+}
+
+#[test]
+#[should_panic(expected = "signer is not the registry's admin")]
+fn only_the_admin_sets_the_token_premium() {
+    let mut chain = Chain::with_token_pay();
+    chain.run(vec![meta(ALICE, true)], Instruction::SetTokenPremium { premium_start: 0 });
+}
+
+#[test]
+#[should_panic(expected = "token payment is not set up: SetTokenPay first")]
+fn token_prices_need_token_pay_set_up_first() {
+    let mut chain = Chain::default();
+    chain.configure(PROGRAM, CAROL, PRICES);
+    chain.run(vec![meta(CAROL, true)], Instruction::SetTokenPrices { prices: PRICES });
+}
+
+#[test]
+#[should_panic(expected = "the registry takes deposits: token pay needs fee mode")]
+fn token_pay_is_refused_in_deposit_mode() {
+    let mut chain = Chain::default();
+    chain.configure_deposits(CAROL);
+    chain.set_token_pay(CAROL, route(), true);
+}
+
+#[test]
+#[should_panic(expected = "a token route account cannot be the zero account")]
+fn a_route_with_a_zero_account_is_refused() {
+    let mut chain = Chain::default();
+    chain.configure(PROGRAM, CAROL, PRICES);
+    chain.set_token_pay(
+        CAROL,
+        TokenRoute {
+            treasury: AccountId::new([0; 32]),
+            ..route()
+        },
+        true,
+    );
+}
+
+#[test]
+fn configure_keeps_token_pay_on_and_cannot_switch_to_deposits_while_it_is() {
+    let mut chain = Chain::with_token_pay();
+    let configure = |mode| Instruction::Configure {
+        admin: CAROL,
+        treasury: BOB,
+        prices: PRICES,
+        mode,
+        deposits: [0, 0],
+        claims_root: [0; 32],
+        claims_until: 0,
+        claims_program: PROGRAM,
+        premium_start: 5,
+        nft_program: NFT_PROGRAM,
+    };
+    let accounts = vec![meta(settings_address(&PROGRAM), false), meta(CAROL, true)];
+    chain.run(accounts.clone(), configure(MODE_FEE));
+    let settings = chain.settings().expect("configured");
+    assert_eq!((settings.mode, settings.premium_start), (MODE_TOKEN, 5));
+    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        chain.clone().run(accounts.clone(), configure(MODE_DEPOSIT));
+    }));
+    assert!(refused.is_err(), "deposit mode is refused while token pay is on");
+}
+
+#[test]
+fn registering_in_names_pays_the_token_price_of_every_tier_and_term_to_the_treasury() {
+    let mut chain = Chain::with_token_pay();
+    for price_tier in 0..PRICE_TIERS as u8 {
+        for term in 0..TERMS as u8 {
+            let id = [0x60 + price_tier * 4 + term; 32];
+            let price = PRICES[usize::from(price_tier)][usize::from(term)];
+            let (payer0, treasury0) = (chain.names(ALICE), chain.names(BOB));
+            chain.token_moves.clear();
+            chain.register_in_names(&id, price_tier, ALICE, term, price, NOW);
+            assert_eq!(chain.token_moves, vec![(holding_of(ALICE), holding_of(BOB), price)]);
+            assert_eq!(chain.names(ALICE), payer0 - price);
+            assert_eq!(chain.names(BOB), treasury0 + price);
+            let record = chain.record_slot(&slot_of(&id, price_tier)).expect("registered");
+            assert_eq!(record.owner, owner_tag(&slot_of(&id, price_tier), &ALICE));
+            let expires = if term == TERM_PERMANENT {
+                u64::MAX
+            } else {
+                NOW + TERM_LENGTHS_MS[usize::from(term)]
+            };
+            assert_eq!(record.expires, expires);
+            chain.assert_nft_lockstep(&slot_of(&id, price_tier));
+        }
+    }
+    assert!(chain.transfers.is_empty(), "no LEZ moved");
+}
+
+#[test]
+fn the_token_price_table_is_the_one_charged() {
+    let mut chain = Chain::with_token_pay();
+    let mut prices = PRICES;
+    prices[usize::from(DEFAULT_TIER)][usize::from(TERM_1Y)] = 42;
+    chain.run(
+        vec![meta(CAROL, true)],
+        Instruction::SetTokenPrices { prices },
+    );
+    chain.register_in_names(&JEF, DEFAULT_TIER, ALICE, TERM_1Y, 42, NOW);
+    assert_eq!(chain.names(BOB), 42);
+}
+
+#[test]
+#[should_panic(expected = "the fee is not the price of this term")]
+fn underpaying_in_names_is_refused() {
+    let mut chain = Chain::with_token_pay();
+    chain.register_in_names(&JEF, DEFAULT_TIER, ALICE, TERM_1Y, year_price() - 1, NOW);
+}
+
+#[test]
+#[should_panic(expected = "insufficient balance")]
+fn a_payer_without_enough_names_is_refused() {
+    let mut chain = Chain::with_token_pay();
+    chain.fund(ALICE, year_price() - 1);
+    chain.register_in_names(&JEF, DEFAULT_TIER, ALICE, TERM_1Y, year_price(), NOW);
+}
+
+#[test]
+#[should_panic(expected = "the token route is not the registry's")]
+fn paying_in_another_token_is_refused() {
+    let mut chain = Chain::with_token_pay();
+    chain.holdings.insert(
+        TokenRoute { definition: OTHER_DEF, ..route() }.holding(&ALICE),
+        MockHolding { definition: OTHER_DEF, balance: NAMES_FUNDS },
+    );
+    chain.ready_commitment(&slot(&JEF), ALICE, NOW);
+    chain.run(
+        vec![meta(ALICE, true)],
+        register_in_names(
+            JEF,
+            DEFAULT_TIER,
+            TERM_1Y,
+            year_price(),
+            NOW,
+            TokenRoute { definition: OTHER_DEF, ..route() },
+        ),
+    );
+}
+
+fn panic_message(panic: &Box<dyn std::any::Any + Send>) -> String {
+    panic
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| panic.downcast_ref::<&str>().map(ToString::to_string))
+        .expect("a panic message")
+}
+
+#[test]
+fn every_other_route_is_refused_too() {
+    let wrong = [
+        TokenRoute { treasury: DAVE, ..route() },
+        TokenRoute { ata_program: AccountId::new([0xA8; 32]), ..route() },
+        TokenRoute { token_program: AccountId::new([0x71; 32]), ..route() },
+    ];
+    for bad in wrong {
+        let mut chain = Chain::with_token_pay();
+        chain.ready_commitment(&slot(&JEF), ALICE, NOW);
+        let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            chain.run(
+                vec![meta(ALICE, true)],
+                register_in_names(JEF, DEFAULT_TIER, TERM_1Y, year_price(), NOW, bad),
+            );
+        }))
+        .expect_err("a wrong route is refused");
+        let message = panic_message(&refused);
+        assert!(message.contains("the token route is not the registry's"), "{bad:?}: {message}");
+    }
+}
+
+#[test]
+#[should_panic(expected = "this registry takes Names tokens: use RegisterWithToken or RenewWithToken")]
+fn lez_registration_is_refused_while_token_pay_is_on() {
+    let mut chain = Chain::with_token_pay();
+    chain.run(
+        paying(on_registration(&JEF, ALICE), BOB),
+        register_at(JEF, Vec::new(), TERM_1Y, year_price(), NOW),
+    );
+}
+
+#[test]
+#[should_panic(expected = "this registry takes Names tokens: use RegisterWithToken or RenewWithToken")]
+fn free_lez_registration_by_the_treasury_is_refused_too_while_token_pay_is_on() {
+    let mut chain = Chain::with_token_pay();
+    chain.run(on_registration(&JEF, BOB), register(JEF, Vec::new()));
+}
+
+#[test]
+#[should_panic(expected = "this registry takes Names tokens: use RegisterWithToken or RenewWithToken")]
+fn lez_renewal_is_refused_while_token_pay_is_on() {
+    let mut chain = Chain::with_token_pay();
+    chain.register_in_names(&JEF, DEFAULT_TIER, ALICE, TERM_1Y, year_price(), NOW);
+    chain.run(
+        paying(on_renewal(&JEF, ALICE), BOB),
+        Instruction::Renew { id: slot(&JEF), term: TERM_1Y, fee: year_price(), treasury: None, now: NOW },
+    );
+}
+
+#[test]
+#[should_panic(expected = "this registry takes Names tokens: use BuyWithToken")]
+fn lez_buy_is_refused_while_token_pay_is_on() {
+    let mut chain = Chain::with_token_pay();
+    chain.register_in_names(&JEF, DEFAULT_TIER, ALICE, TERM_1Y, year_price(), NOW);
+    chain.run(
+        vec![meta(ALICE, true)],
+        Instruction::List { id: slot(&JEF), price: 10_000_000, pay_to: DAVE, expires_at: None, now: NOW, display_name: None },
+    );
+    chain.run(
+        vec![native(CAROL)],
+        Instruction::Buy { id: slot(&JEF), price: 10_000_000, pay_to: DAVE, treasury: BOB, expected_nonce: 1, now: NOW + 1 },
+    );
+}
+
+#[test]
+fn token_instructions_are_refused_while_token_pay_is_off() {
+    let mut never = Chain::default();
+    never.configure(PROGRAM, CAROL, PRICES);
+    never.definitions.insert(NAMES_DEF);
+    never.fund(ALICE, NAMES_FUNDS);
+    never.fund(BOB, 0);
+    let mut switched_off = Chain::with_token_pay();
+    switched_off.set_token_pay(CAROL, route(), false);
+    for chain in [never, switched_off] {
+        let mut chain = chain;
+        chain.ready_commitment(&slot(&JEF), ALICE, NOW);
+        let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            chain.run(
+                vec![meta(ALICE, true)],
+                register_in_names(JEF, DEFAULT_TIER, TERM_1Y, year_price(), NOW, route()),
+            );
+        }))
+        .expect_err("refused");
+        let message = panic_message(&refused);
+        assert!(message.contains("token payment is off"), "{message}");
+        // The LEZ path is today's again.
+        chain.run(
+            paying(on_registration(&JEF, ALICE), BOB),
+            register_at(JEF, Vec::new(), TERM_1Y, year_price(), NOW),
+        );
+        assert_eq!(chain.transfers, vec![(ALICE, BOB, year_price())]);
+        assert!(chain.token_moves.is_empty());
+    }
+}
+
+#[test]
+fn renewing_in_names_pays_the_token_price_and_extends_the_name() {
+    let mut chain = Chain::with_token_pay();
+    chain.register_in_names(&JEF, DEFAULT_TIER, ALICE, TERM_1Y, year_price(), NOW);
+    let five = PRICES[usize::from(DEFAULT_TIER)][usize::from(TERM_5Y)];
+    let before = chain.names(BOB);
+    chain.token_moves.clear();
+    // Anyone may renew (as with LEZ): CAROL pays for ALICE's name.
+    chain.run(
+        vec![meta(CAROL, true)],
+        Instruction::RenewWithToken { id: slot(&JEF), term: TERM_5Y, fee: five, now: NOW + 1, route: route() },
+    );
+    assert_eq!(chain.token_moves, vec![(holding_of(CAROL), holding_of(BOB), five)]);
+    assert_eq!(chain.names(BOB), before + five);
+    let record = chain.record(&JEF).expect("held");
+    assert_eq!(record.expires, NOW + YEAR + TERM_LENGTHS_MS[usize::from(TERM_5Y)]);
+    assert_eq!(record.owner, owner_tag(&slot(&JEF), &ALICE));
+    chain.assert_nft_lockstep(&slot(&JEF));
+}
+
+#[test]
+fn the_treasury_registers_free_in_names_and_cannot_pay_itself() {
+    let mut chain = Chain::with_token_pay();
+    chain.register_in_names(&JEF, DEFAULT_TIER, BOB, TERM_1Y, 0, NOW);
+    assert!(chain.token_moves.is_empty());
+    assert!(chain.record(&JEF).is_some());
+    let mut paying_itself = Chain::with_token_pay();
+    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        paying_itself.register_in_names(&ADA, DEFAULT_TIER, BOB, TERM_1Y, year_price(), NOW);
+    }));
+    assert!(refused.is_err(), "the treasury pays no fee");
+}
+
+#[test]
+#[should_panic(expected = "only the registry's admin may register it")]
+fn locked_names_stay_locked_in_names() {
+    let mut chain = Chain::with_token_pay();
+    let price = PRICES[usize::from(DEFAULT_TIER)][usize::from(TERM_1Y)];
+    chain.register_in_names(&LOCKED_NAME, DEFAULT_TIER, ALICE, TERM_1Y, price, NOW);
+}
+
+#[test]
+fn the_admin_places_a_locked_name_in_names() {
+    let mut chain = Chain::with_token_pay();
+    chain.register_in_names(&LOCKED_NAME, DEFAULT_TIER, CAROL, TERM_1Y, year_price(), NOW);
+    assert_eq!(chain.names(BOB), year_price());
+}
+
+#[test]
+fn re_registering_a_lapsed_name_in_names_pays_the_token_premium() {
+    let mut chain = Chain::with_token_pay();
+    let start = 64_000_000;
+    chain.run(vec![meta(CAROL, true)], Instruction::SetTokenPremium { premium_start: start });
+    let month = PRICES[usize::from(DEFAULT_TIER)][usize::from(TERM_30D)];
+    chain.register_in_names(&JEF, DEFAULT_TIER, ALICE, TERM_30D, month, NOW);
+    let grace_end = NOW + MONTH + GRACE_MS;
+    let at = grace_end + DAY_MS + DAY_MS / 2;
+    let premium = rerelease_premium(start, at - grace_end);
+    assert!(premium > 0 && premium < start / 2);
+    let owed = year_price() + premium;
+    let mut short = chain.clone();
+    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        short.register_in_names(&JEF, DEFAULT_TIER, DAVE, TERM_1Y, owed - 1, at);
+    }));
+    assert!(refused.is_err(), "the premium is owed");
+    let before = chain.names(BOB);
+    let old_token = chain.record(&JEF).expect("lapsed").nft_token_id;
+    chain.register_in_names(&JEF, DEFAULT_TIER, DAVE, TERM_1Y, owed, at);
+    assert_eq!(chain.names(BOB), before + owed);
+    assert_eq!(chain.record(&JEF).expect("again").owner, owner_tag(&slot(&JEF), &DAVE));
+    assert!(chain.nft(&old_token).is_none(), "the old NFT is burned");
+    chain.assert_nft_lockstep(&slot(&JEF));
+    // Past the 21 days: base price only.
+    let mut late = chain.clone();
+    late.register_in_names(&ADA, DEFAULT_TIER, ALICE, TERM_30D, month, NOW);
+    let after = NOW + MONTH + GRACE_MS + PREMIUM_DURATION_MS;
+    late.register_in_names(&ADA, DEFAULT_TIER, DAVE, TERM_1Y, year_price(), after);
+}
+
+fn listed_in_names(pay_to: AccountId, price: u128) -> Chain {
+    let mut chain = Chain::with_token_pay();
+    chain.register_in_names(&JEF, DEFAULT_TIER, ALICE, TERM_1Y, year_price(), NOW);
+    chain.run(
+        vec![meta(ALICE, true)],
+        Instruction::List {
+            id: slot(&JEF),
+            price,
+            pay_to,
+            expires_at: None,
+            now: NOW,
+            display_name: Some("jef".into()),
+        },
+    );
+    chain.token_moves.clear();
+    chain
+}
+
+fn buy_in_names(price: u128, pay_to: AccountId) -> Instruction {
+    Instruction::BuyWithToken {
+        id: slot(&JEF),
+        price,
+        pay_to,
+        expected_nonce: 1,
+        now: NOW + 1,
+        route: route(),
+    }
+}
+
+#[test]
+fn buying_in_names_pays_the_seller_and_the_2_5_percent_cut_to_the_treasury() {
+    let price = 3_000_017;
+    let mut chain = listed_in_names(DAVE, price);
+    let (seller, cut) = sale_split(price);
+    assert_eq!((seller, cut), (price - price.div_ceil(40), price.div_ceil(40)));
+    let (dave0, bob0) = (chain.names(DAVE), chain.names(BOB));
+    chain.run(vec![meta(CAROL, true)], buy_in_names(price, DAVE));
+    assert_eq!(
+        chain.token_moves,
+        vec![
+            (holding_of(CAROL), holding_of(DAVE), seller),
+            (holding_of(CAROL), holding_of(BOB), cut),
+        ]
+    );
+    assert_eq!(chain.names(DAVE), dave0 + seller);
+    assert_eq!(chain.names(BOB), bob0 + cut);
+    let bought = chain.record(&JEF).expect("bought");
+    assert_eq!(bought.owner, owner_tag(&slot(&JEF), &CAROL));
+    assert!(bought.listing.is_none());
+    assert_eq!(chain.market_bucket(bucket_of(&slot(&JEF))), None);
+    chain.assert_nft_lockstep(&slot(&JEF));
+    assert!(chain.transfers.is_empty(), "no LEZ moved");
+}
+
+#[test]
+fn buying_in_names_from_the_treasury_is_one_payment_of_the_full_price() {
+    let mut chain = listed_in_names(BOB, 10_000_000);
+    chain.run(vec![meta(CAROL, true)], buy_in_names(10_000_000, BOB));
+    assert_eq!(chain.token_moves, vec![(holding_of(CAROL), holding_of(BOB), 10_000_000)]);
+}
+
+#[test]
+fn buying_in_names_creates_the_sellers_holding_when_it_has_none() {
+    let mut chain = listed_in_names(DAVE, 10_000_000);
+    chain.holdings.remove(&holding_of(DAVE));
+    chain.run(vec![meta(CAROL, true)], buy_in_names(10_000_000, DAVE));
+    assert_eq!(chain.names(DAVE), 9_750_000);
+    assert!(chain.touched.contains(&token_actor(NAMES_DEF)), "creating a holding reads the definition");
+}
+
+#[test]
+#[should_panic(expected = "sale price does not match listing")]
+fn buying_in_names_below_the_listing_is_refused() {
+    let mut chain = listed_in_names(DAVE, 10_000_000);
+    chain.run(vec![meta(CAROL, true)], buy_in_names(9_999_999, DAVE));
+}
+
+#[test]
+fn buying_a_subname_in_names_pays_the_parents_payout() {
+    let mut chain = Chain::with_token_pay();
+    chain.register_in_names(&JEF, DEFAULT_TIER, ALICE, TERM_1Y, year_price(), NOW);
+    let parent = slot(&JEF);
+    chain.run(
+        vec![meta(ALICE, true)],
+        Instruction::SetSubnameSale { id: parent, sale: Some(SubnameSale { price: 500_000, payout: DAVE }) },
+    );
+    chain.commit_subname(&parent, &BLOG_SUB, CAROL, NOW + 3, true);
+    let now = NOW + 3 + PUBLIC_MIN_COMMIT_AGE_MS;
+    let buy = |price| Instruction::BuySubnameWithToken {
+        parent_id: parent,
+        sub_id: BLOG_SUB,
+        sealed: b"bought".to_vec(),
+        price,
+        payout: Some(DAVE),
+        now,
+        secret: SECRET,
+        route: route(),
+    };
+    let mut cheap = chain.clone();
+    assert!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            cheap.run_exactly(vec![meta(CAROL, true)], buy(499_999));
+        }))
+        .is_err(),
+        "the sale price is the parent's"
+    );
+    chain.token_moves.clear();
+    let dave0 = chain.names(DAVE);
+    chain.run_exactly(vec![meta(CAROL, true)], buy(500_000));
+    assert_eq!(chain.token_moves, vec![(holding_of(CAROL), holding_of(DAVE), 500_000)]);
+    assert_eq!(chain.names(DAVE), dave0 + 500_000);
+    assert_eq!(
+        chain.subname(&parent, &BLOG_SUB).expect("bought").owner,
+        owner_tag(&BLOG_SUB, &CAROL)
+    );
+    assert!(chain.transfers.is_empty(), "no LEZ moved");
+}
+
+/// What a token instruction makes the engine reach, minus the NFT program's actors (as for
+/// the LEZ instructions: the token PDA, plus the NFT config on a mint).
+fn reached(chain: &Chain) -> BTreeSet<Actor> {
+    chain
+        .touched
+        .iter()
+        .copied()
+        .filter(|actor| actor.program_account_id != NFT_PROGRAM)
+        .collect()
+}
+
+#[test]
+fn token_instructions_reach_exactly_the_documented_accounts() {
+    let s = slot(&JEF);
+    let mut chain = Chain::with_token_pay();
+    assert_eq!(
+        reached(&chain),
+        BTreeSet::from([
+            reg_actor(CAROL),
+            reg_actor(settings_address(&PROGRAM)),
+            reg_actor(names_pay_address(&PROGRAM)),
+        ]),
+        "SetTokenPay"
+    );
+    chain.register_in_names(&JEF, DEFAULT_TIER, ALICE, TERM_1Y, year_price(), NOW);
+    let payment = |payer: AccountId, to: &[AccountId]| {
+        let mut actors = BTreeSet::from([
+            reg_actor(names_pay_address(&PROGRAM)),
+            Actor::new(payer, ATA_PROGRAM),
+            token_actor(holding_of(payer)),
+        ]);
+        actors.extend(to.iter().map(|owner| token_actor(holding_of(*owner))));
+        actors
+    };
+    let mut want = BTreeSet::from([
+        reg_actor(ALICE),
+        reg_actor(record_address(&PROGRAM, &s)),
+        reg_actor(page_address(&PROGRAM, &s)),
+        reg_actor(settings_address(&PROGRAM)),
+        reg_actor(committed(&JEF, ALICE)),
+    ]);
+    want.extend(payment(ALICE, &[BOB]));
+    assert_eq!(reached(&chain), want, "RegisterWithToken");
+
+    chain.run(
+        vec![meta(DAVE, true)],
+        Instruction::RenewWithToken { id: s, term: TERM_1Y, fee: year_price(), now: NOW, route: route() },
+    );
+    let mut want = BTreeSet::from([
+        reg_actor(DAVE),
+        reg_actor(record_address(&PROGRAM, &s)),
+        reg_actor(settings_address(&PROGRAM)),
+    ]);
+    want.extend(payment(DAVE, &[BOB]));
+    assert_eq!(reached(&chain), want, "RenewWithToken");
+
+    chain.run(
+        vec![meta(ALICE, true)],
+        Instruction::List { id: s, price: 10_000_000, pay_to: DAVE, expires_at: None, now: NOW, display_name: Some("jef".into()) },
+    );
+    chain.run(vec![meta(CAROL, true)], buy_in_names(10_000_000, DAVE));
+    let mut want = BTreeSet::from([
+        reg_actor(CAROL),
+        reg_actor(record_address(&PROGRAM, &s)),
+        reg_actor(page_address(&PROGRAM, &s)),
+        reg_actor(settings_address(&PROGRAM)),
+        reg_actor(market_bucket_address(&PROGRAM, bucket_of(&s))),
+    ]);
+    want.extend(payment(CAROL, &[DAVE, BOB]));
+    assert_eq!(reached(&chain), want, "BuyWithToken");
+
+    chain.run(
+        vec![meta(CAROL, true)],
+        Instruction::SetSubnameSale { id: s, sale: Some(SubnameSale { price: 500_000, payout: DAVE }) },
+    );
+    chain.commit_subname(&s, &BLOG_SUB, ALICE, NOW + 3, true);
+    let promised = subname_commitment(&s, &BLOG_SUB, &owner_tag(&BLOG_SUB, &ALICE), &SECRET);
+    chain.run_exactly(
+        vec![meta(ALICE, true)],
+        Instruction::BuySubnameWithToken {
+            parent_id: s,
+            sub_id: BLOG_SUB,
+            sealed: Vec::new(),
+            price: 500_000,
+            payout: Some(DAVE),
+            now: NOW + 3 + PUBLIC_MIN_COMMIT_AGE_MS,
+            secret: SECRET,
+            route: route(),
+        },
+    );
+    let mut want = BTreeSet::from([
+        reg_actor(ALICE),
+        reg_actor(commitment_address(&PROGRAM, &promised)),
+        reg_actor(record_address(&PROGRAM, &s)),
+        reg_actor(subname_record_address(&PROGRAM, &s, &BLOG_SUB)),
+        reg_actor(subname_page_address(&PROGRAM, &s, &BLOG_SUB)),
+        reg_actor(settings_address(&PROGRAM)),
+    ]);
+    want.extend(payment(ALICE, &[DAVE]));
+    assert_eq!(reached(&chain), want, "BuySubnameWithToken");
 }

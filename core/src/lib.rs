@@ -38,6 +38,7 @@
 
 pub mod discovery;
 pub mod market;
+pub mod names_pay;
 pub mod nft;
 pub mod shortlist;
 #[cfg(test)]
@@ -52,6 +53,10 @@ pub use market::{
     DEFAULT_PREMIUM_START, Listing, MARKET_BUCKETS, MAX_BUCKET_ENTRIES, MIN_SALE_PRICE,
     MarketBucket, MarketEntry, PREMIUM_DAYS, PREMIUM_DURATION_MS, SALE_FEE_BPS, SALE_FEE_DIVISOR,
     bucket_of, market_bucket_address, market_bucket_seed, rerelease_premium, sale_split,
+};
+pub use names_pay::{
+    AtaMessage, DEFAULT_TOKEN_PREMIUM_START, DEFAULT_TOKEN_PRICES, NamesPay, TokenRoute, ata_holding_address,
+    ata_seed, names_pay_address, names_pay_seed,
 };
 pub use nft::{
     DEFAULT_DEED_CONTENT, LinkedAuthority, NFT_MESSAGE_TAG_AUTHORITY_SYNC, NftAuthorityOp,
@@ -116,6 +121,11 @@ pub const MODE_FEE: u8 = 0;
 /// The registry takes a deposit, held in the name's deposit account until the
 /// name is released; names never lapse.
 pub const MODE_DEPOSIT: u8 = 1;
+/// The registry charges fees in a fungible token (the Names token) only, as [`MODE_FEE`] does
+/// in LEZ: the native-LEZ `Register`, `Renew` and `Buy` are refused and the `*WithToken`
+/// instructions pay through the ATA program (route and token prices in [`NamesPay`]). Set and
+/// cleared by [`Instruction::SetTokenPay`]; `Configure` keeps it while it is on.
+pub const MODE_TOKEN: u8 = 2;
 
 /// Timestamp validity window for private commits/reveals, claims, and standard
 /// time-bounded instructions (`[now, now + TIME_WINDOW_MS)` = 10 minutes).
@@ -484,6 +494,61 @@ pub enum Instruction {
     UnshieldDeed { id: NameId },
     /// `0x1a`: Refresh `PrivateDeed.expires` after renewing a shielded top-level name.
     RefreshShieldedDeed { id: NameId },
+    /// `0x1b`: Set the token route and switch token pay on (`enabled`: the registry takes the
+    /// token only; `settings.mode` becomes [`MODE_TOKEN`]) or off (back to [`MODE_FEE`]).
+    /// Admin only; refused in deposit mode. The first call creates [`NamesPay`] with
+    /// [`DEFAULT_TOKEN_PRICES`] and [`DEFAULT_TOKEN_PREMIUM_START`]; later calls keep its prices.
+    SetTokenPay { route: TokenRoute, enabled: bool },
+    /// `0x1c`: Replace the token price table `[price_tier][term]` (token base units). Admin only.
+    SetTokenPrices {
+        prices: [[u128; TERMS]; PRICE_TIERS],
+    },
+    /// `0x1d`: Set the day-0 token re-release premium (`0` disables). Admin only.
+    SetTokenPremium { premium_start: u128 },
+    /// `0x1e`: [`Instruction::Register`] paid in the token: same commitment, lock, length-tier,
+    /// term and re-release premium rules, prices from [`NamesPay`]; `fee` goes from the
+    /// signer's ATA holding to `route.treasury`'s (nothing when `fee == 0`).
+    RegisterWithToken {
+        id: NameId,
+        sealed: Vec<u8>,
+        term: u8,
+        fee: u128,
+        now: u64,
+        secret: [u8; 32],
+        length: LengthProof,
+        price_tier: u8,
+        route: TokenRoute,
+    },
+    /// `0x1f`: [`Instruction::Renew`] paid in the token.
+    RenewWithToken {
+        id: NameId,
+        term: u8,
+        fee: u128,
+        now: u64,
+        route: TokenRoute,
+    },
+    /// `0x20`: [`Instruction::Buy`] paid in the token: `price - fee` to `pay_to`'s holding and
+    /// the 2.5% `fee` to `route.treasury`'s (all of `price` when `pay_to == route.treasury`).
+    BuyWithToken {
+        id: NameId,
+        price: u128,
+        pay_to: AccountId,
+        expected_nonce: u64,
+        now: u64,
+        route: TokenRoute,
+    },
+    /// `0x21`: [`Instruction::BuySubname`] paid in the token: the parent's `sale.price` to the
+    /// parent's `payout` holding (the route is checked only when `price > 0`).
+    BuySubnameWithToken {
+        parent_id: NameId,
+        sub_id: NameId,
+        sealed: Vec<u8>,
+        price: u128,
+        payout: Option<AccountId>,
+        now: u64,
+        secret: [u8; 32],
+        route: TokenRoute,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
@@ -742,6 +807,82 @@ pub enum Effect {
         signer: OwnerTag,
         require_permanent: bool,
     },
+    /// On settings: admin check, `mode` to [`MODE_TOKEN`] or [`MODE_FEE`], then
+    /// `WriteTokenPay` to [`NamesPay`].
+    SetTokenPay {
+        signer: AccountId,
+        route: TokenRoute,
+        enabled: bool,
+    },
+    /// On [`NamesPay`]: write the route and the switch's mirror (created with default prices).
+    WriteTokenPay { route: TokenRoute, enabled: bool },
+    /// On settings: admin check, then `WriteTokenPrices` to [`NamesPay`].
+    SetTokenPrices {
+        signer: AccountId,
+        prices: [[u128; TERMS]; PRICE_TIERS],
+    },
+    /// On [`NamesPay`]: replace the token price table.
+    WriteTokenPrices {
+        prices: [[u128; TERMS]; PRICE_TIERS],
+    },
+    /// On settings: admin check, then `WriteTokenPremium` to [`NamesPay`].
+    SetTokenPremium {
+        signer: AccountId,
+        premium_start: u128,
+    },
+    /// On [`NamesPay`]: set the token re-release premium.
+    WriteTokenPremium { premium_start: u128 },
+    /// On the record: [`Effect::Register`] with the price checked by `RequireTokenPrice`.
+    RegisterWithToken {
+        id: NameId,
+        owner: OwnerTag,
+        now: u64,
+        expires: u64,
+        sealed: Vec<u8>,
+        price_tier: u8,
+        generation: [u8; 32],
+        token_id: [u8; 32],
+        fee: u128,
+        route: TokenRoute,
+        term: u8,
+        shortlist_tier: u8,
+    },
+    /// On the record: [`Effect::Renew`] with the price checked by `RequireTokenPrice`.
+    RenewWithToken {
+        id: NameId,
+        payer: OwnerTag,
+        route: TokenRoute,
+        term: u8,
+        fee: u128,
+        now: u64,
+    },
+    /// On settings: token pay on, lock rule, treasury exemption; forwards `RequireTokenFee`.
+    RequireTokenPrice {
+        id: NameId,
+        payer: OwnerTag,
+        route: TokenRoute,
+        term: u8,
+        fee: u128,
+        shortlist_tier: u8,
+        price_tier: u8,
+        premium_elapsed: Option<u64>,
+    },
+    /// On [`NamesPay`]: route check, then `fee` against the token price (+ premium).
+    RequireTokenFee {
+        id: NameId,
+        payer: OwnerTag,
+        route: TokenRoute,
+        term: u8,
+        fee: u128,
+        price_tier: u8,
+        premium_elapsed: Option<u64>,
+        exempt: bool,
+    },
+    /// On settings: token pay on; forwards `RequireTokenRoute` (for `BuyWithToken` and paid
+    /// `BuySubnameWithToken`).
+    RequireTokenPay { route: TokenRoute },
+    /// On [`NamesPay`]: `route` is the registry's.
+    RequireTokenRoute { route: TokenRoute },
 }
 
 // ── Events ──────────────────────────────────────────────────────────────
@@ -2266,6 +2407,239 @@ pub fn instruct(input: &ReceiveInput, instruction: Instruction) -> Response {
                     Effect::WritePage { sealed: Vec::new() },
                 ))
         }
+        Instruction::SetTokenPay { route, enabled } => {
+            names_pay::check_route_accounts(program, &route);
+            response.send(effect(
+                settings_address(program),
+                program,
+                Effect::SetTokenPay {
+                    signer: *signer,
+                    route,
+                    enabled,
+                },
+            ))
+        }
+        Instruction::SetTokenPrices { prices } => response.send(effect(
+            settings_address(program),
+            program,
+            Effect::SetTokenPrices {
+                signer: *signer,
+                prices,
+            },
+        )),
+        Instruction::SetTokenPremium { premium_start } => response.send(effect(
+            settings_address(program),
+            program,
+            Effect::SetTokenPremium {
+                signer: *signer,
+                premium_start,
+            },
+        )),
+        Instruction::RegisterWithToken {
+            id,
+            sealed,
+            term,
+            fee,
+            now,
+            secret,
+            length,
+            price_tier,
+            route,
+        } => {
+            assert!(
+                sealed.len() <= MAX_SEALED_RECORD_LEN,
+                "sealed profile exceeds {MAX_SEALED_RECORD_LEN} bytes"
+            );
+            check_term(term);
+            let expires = if term == TERM_PERMANENT {
+                u64::MAX
+            } else {
+                after(now, term_length(term))
+            };
+            let shortlist_tier = length_tier(&id, &length);
+            let slot_id = tiered_id(&id, price_tier);
+            let owner = owner_tag(&slot_id, signer);
+            let promised = commitment(&slot_id, &owner, &secret);
+            let generation = register_generation(&slot_id, &owner, now, &secret);
+            let token_id = nft_token_id(&slot_id, &generation);
+            let response = bounded_window(response, now)
+                .send(effect(
+                    commitment_address(program, &promised),
+                    program,
+                    Effect::Reveal { now },
+                ))
+                .event(event(
+                    Registered::SELECTOR_NAME,
+                    &Registered {
+                        id: slot_id,
+                        expires,
+                    },
+                ))
+                .send(effect(
+                    record_address(program, &slot_id),
+                    program,
+                    Effect::RegisterWithToken {
+                        id: slot_id,
+                        owner,
+                        now,
+                        expires,
+                        sealed,
+                        price_tier,
+                        generation,
+                        token_id,
+                        fee,
+                        route,
+                        term,
+                        shortlist_tier,
+                    },
+                ))
+                .send(effect(
+                    page_address(program, &slot_id),
+                    program,
+                    Effect::WritePage { sealed: Vec::new() },
+                ));
+            names_pay::send_payment(response, input, &route, &route.treasury, fee)
+        }
+        Instruction::RenewWithToken {
+            id,
+            term,
+            fee,
+            now,
+            route,
+        } => {
+            check_term(term);
+            let event_expires = if term == TERM_PERMANENT {
+                u64::MAX
+            } else {
+                after(now, term_length(term))
+            };
+            let response = bounded_window(response, now)
+                .event(event(
+                    Renewed::SELECTOR_NAME,
+                    &Renewed {
+                        id,
+                        expires: event_expires,
+                    },
+                ))
+                .send(effect(
+                    record_address(program, &id),
+                    program,
+                    Effect::RenewWithToken {
+                        id,
+                        payer: owner_tag(&id, signer),
+                        route,
+                        term,
+                        fee,
+                        now,
+                    },
+                ));
+            names_pay::send_payment(response, input, &route, &route.treasury, fee)
+        }
+        Instruction::BuyWithToken {
+            id,
+            price,
+            pay_to,
+            expected_nonce,
+            now,
+            route,
+        } => {
+            assert!(
+                price >= MIN_SALE_PRICE,
+                "sale price must be at least {MIN_SALE_PRICE}"
+            );
+            let (seller_amount, fee) = sale_split(price);
+            let buyer = owner_tag(&id, signer);
+            let response = bounded_window(response, now)
+                .event(event(Sold::SELECTOR_NAME, &Sold { id, price, fee }))
+                .send(effect(
+                    settings_address(program),
+                    program,
+                    Effect::RequireTokenPay { route },
+                ))
+                .send(effect(
+                    record_address(program, &id),
+                    program,
+                    Effect::Buy {
+                        id,
+                        buyer,
+                        price,
+                        pay_to,
+                        expected_nonce,
+                        now,
+                    },
+                ))
+                .send(effect(
+                    page_address(program, &id),
+                    program,
+                    Effect::WritePage { sealed: Vec::new() },
+                ));
+            if pay_to == route.treasury {
+                names_pay::send_payment(response, input, &route, &route.treasury, price)
+            } else {
+                let response =
+                    names_pay::send_payment(response, input, &route, &pay_to, seller_amount);
+                names_pay::send_payment(response, input, &route, &route.treasury, fee)
+            }
+        }
+        Instruction::BuySubnameWithToken {
+            parent_id,
+            sub_id,
+            sealed,
+            price,
+            payout,
+            now,
+            secret,
+            route,
+        } => {
+            assert!(
+                sealed.len() <= MAX_SEALED_RECORD_LEN,
+                "sealed profile exceeds {MAX_SEALED_RECORD_LEN} bytes"
+            );
+            let to = if price == 0 {
+                None
+            } else {
+                Some(payout.expect("a subname purchase payment needs the parent's payout account"))
+            };
+            let owner = owner_tag(&sub_id, signer);
+            let promised = subname_commitment(&parent_id, &sub_id, &owner, &secret);
+            let response = bounded_window(response, now)
+                .send(effect(
+                    commitment_address(program, &promised),
+                    program,
+                    Effect::Reveal { now },
+                ))
+                .event(event(
+                    SubnameBought::SELECTOR_NAME,
+                    &SubnameBought { sub_id },
+                ))
+                .send(effect(
+                    record_address(program, &parent_id),
+                    program,
+                    Effect::AuthorizeBuySubname {
+                        parent_id,
+                        sub_id,
+                        owner,
+                        sealed,
+                        price,
+                        payout: to,
+                        now,
+                    },
+                ));
+            match to {
+                Some(to) => names_pay::send_payment(
+                    response.send(effect(
+                        settings_address(program),
+                        program,
+                        Effect::RequireTokenPay { route },
+                    )),
+                    input,
+                    &route,
+                    &to,
+                    price,
+                ),
+                None => response,
+            }
+        }
     }
 }
 
@@ -2333,6 +2707,192 @@ fn load_commitment(pre_data: &[u8]) -> Option<Commitment> {
         .then(|| borsh::from_slice(pre_data).expect("a commitment actor holds a commitment"))
 }
 
+/// What [`Effect::Register`] and [`Effect::RegisterWithToken`] write.
+struct RegisterArgs {
+    id: NameId,
+    owner: OwnerTag,
+    now: u64,
+    expires: u64,
+    sealed: Vec<u8>,
+    price_tier: u8,
+    generation: [u8; 32],
+    token_id: [u8; 32],
+}
+
+/// On the record: register a fresh or past-grace name, then ask settings for the price
+/// (`price_check(premium_elapsed)`), burn a lapsed predecessor's NFT, mint the new one and
+/// drop stale market/site entries.
+fn apply_register(
+    program: &AccountId,
+    pre_data: &[u8],
+    args: RegisterArgs,
+    price_check: impl FnOnce(Option<u64>) -> Effect,
+) -> Response {
+    let RegisterArgs {
+        id,
+        owner,
+        now,
+        expires,
+        sealed,
+        price_tier,
+        generation,
+        token_id,
+    } = args;
+    let (premium_elapsed, old_token_id, remove_market, remove_site, listing_nonce) =
+        if !pre_data.is_empty() {
+            let held: NameRecord =
+                borsh::from_slice(pre_data).expect("a record actor holds a valid record");
+            assert!(held.expires != u64::MAX, "name is already registered");
+            let grace_end = held.expires.saturating_add(GRACE_MS);
+            assert!(grace_end <= now, "name is already registered");
+            let elapsed = now - grace_end;
+            let premium_elapsed = (elapsed < PREMIUM_DURATION_MS).then_some(elapsed);
+            (
+                premium_elapsed,
+                Some(held.nft_token_id),
+                held.listing.is_some_and(|l| l.in_market),
+                held.site_listed,
+                held.listing_nonce,
+            )
+        } else {
+            (None, None, false, None, 0)
+        };
+
+    let mut response = Response::set_state(to_bytes(&NameRecord {
+        version: VERSION,
+        owner,
+        expires,
+        sealed,
+        claimed: false,
+        price_tier,
+        generation,
+        subname_sale: None,
+        nft_token_id: token_id,
+        nft_shielded: false,
+        listing: None,
+        listing_nonce,
+        site_listed: None,
+    }))
+    .send(self::effect(
+        settings_address(program),
+        program,
+        price_check(premium_elapsed),
+    ));
+
+    if let Some(old_token_id) = old_token_id {
+        response = response.send(sync_nft_effect(
+            program,
+            NftAuthorityOp::Burn {
+                token_id: old_token_id,
+            },
+        ));
+    }
+    response = response.send(sync_nft_effect(
+        program,
+        NftAuthorityOp::Mint {
+            token_id,
+            owner,
+            linked: linked_authority(program, &id),
+            content: DEFAULT_DEED_CONTENT.to_vec(),
+            expires,
+        },
+    ));
+    if remove_market {
+        response = response.send(self::effect(
+            market_bucket_address(program, bucket_of(&id)),
+            program,
+            Effect::RemoveListing { id },
+        ));
+    }
+    if let Some(page) = remove_site {
+        response = response.send(self::effect(
+            site_bucket_address(program, bucket_of(&id), page),
+            program,
+            Effect::RemoveSite { id },
+        ));
+    }
+    response
+}
+
+/// On the record: extend a name that is active or in grace, then ask settings for the price
+/// (`price_check(record.price_tier)`), mirror the expiry to the NFT and refresh or drop its
+/// market/site entries.
+fn apply_renew(
+    program: &AccountId,
+    pre_data: &[u8],
+    id: NameId,
+    term: u8,
+    now: u64,
+    price_check: impl FnOnce(u8) -> Effect,
+) -> Response {
+    assert!(!pre_data.is_empty(), "name is not registered");
+    let mut record: NameRecord =
+        borsh::from_slice(pre_data).expect("a record actor holds a valid record");
+    assert!(
+        record.expires != u64::MAX,
+        "a permanent or deposit-held name does not lapse or renew"
+    );
+    assert!(
+        now < after(record.expires, GRACE_MS),
+        "name has lapsed and must be registered again"
+    );
+    let was_in_grace = now >= record.expires;
+    let dead_market_listing = if was_in_grace {
+        record.listing.take().is_some_and(|l| l.in_market)
+    } else {
+        false
+    };
+    let active_market_listing =
+        !was_in_grace && record.listing.is_some_and(|l| l.in_market);
+    record.expires = if term == TERM_PERMANENT {
+        u64::MAX
+    } else {
+        after(record.expires.max(now), term_length(term))
+    };
+    let price_tier = record.price_tier;
+    let new_expires = record.expires;
+    let token_id = record.nft_token_id;
+    let site_page = record.site_listed;
+
+    let mut response = Response::set_state(to_bytes(&record))
+        .send(self::effect(
+            settings_address(program),
+            program,
+            price_check(price_tier),
+        ))
+        .send(sync_nft_effect(
+            program,
+            NftAuthorityOp::SetExpiry {
+                token_id,
+                expires: new_expires,
+            },
+        ));
+    if dead_market_listing {
+        response = response.send(self::effect(
+            market_bucket_address(program, bucket_of(&id)),
+            program,
+            Effect::RemoveListing { id },
+        ));
+    } else if active_market_listing {
+        response = response.send(self::effect(
+            market_bucket_address(program, bucket_of(&id)),
+            program,
+            Effect::RefreshListingExpiry {
+                id,
+                name_expires: new_expires,
+            },
+        ));
+    }
+    if let Some(page) = site_page {
+        response = response.send(self::effect(
+            site_bucket_address(program, bucket_of(&id), page),
+            program,
+            Effect::RefreshSiteExpiry { id, new_expires },
+        ));
+    }
+    response
+}
+
 /// Applies one effect to the actor it targets. Panicking fails the whole transaction.
 #[must_use]
 pub fn apply(program: &AccountId, effect: Effect, pre_data: &[u8]) -> Response {
@@ -2351,92 +2911,31 @@ pub fn apply(program: &AccountId, effect: Effect, pre_data: &[u8]) -> Response {
             term,
             deposit,
             shortlist_tier,
-        } => {
-            let (premium_elapsed, old_token_id, remove_market, remove_site, listing_nonce) =
-                if !pre_data.is_empty() {
-                    let held: NameRecord =
-                        borsh::from_slice(pre_data).expect("a record actor holds a valid record");
-                    assert!(held.expires != u64::MAX, "name is already registered");
-                    let grace_end = held.expires.saturating_add(GRACE_MS);
-                    assert!(grace_end <= now, "name is already registered");
-                    let elapsed = now - grace_end;
-                    let premium_elapsed = (elapsed < PREMIUM_DURATION_MS).then_some(elapsed);
-                    (
-                        premium_elapsed,
-                        Some(held.nft_token_id),
-                        held.listing.is_some_and(|l| l.in_market),
-                        held.site_listed,
-                        held.listing_nonce,
-                    )
-                } else {
-                    (None, None, false, None, 0)
-                };
-
-            let mut response = Response::set_state(to_bytes(&NameRecord {
-                version: VERSION,
+        } => apply_register(
+            program,
+            pre_data,
+            RegisterArgs {
+                id,
                 owner,
+                now,
                 expires,
                 sealed,
-                claimed: false,
                 price_tier,
                 generation,
-                subname_sale: None,
-                nft_token_id: token_id,
-                nft_shielded: false,
-                listing: None,
-                listing_nonce,
-                site_listed: None,
-            }))
-            .send(self::effect(
-                settings_address(program),
-                program,
-                Effect::RequirePrice {
-                    id,
-                    payer: owner,
-                    treasury,
-                    term,
-                    fee,
-                    deposit,
-                    shortlist_tier,
-                    price_tier,
-                    premium_elapsed,
-                },
-            ));
-
-            if let Some(old_token_id) = old_token_id {
-                response = response.send(sync_nft_effect(
-                    program,
-                    NftAuthorityOp::Burn {
-                        token_id: old_token_id,
-                    },
-                ));
-            }
-            response = response.send(sync_nft_effect(
-                program,
-                NftAuthorityOp::Mint {
-                    token_id,
-                    owner,
-                    linked: linked_authority(program, &id),
-                    content: DEFAULT_DEED_CONTENT.to_vec(),
-                    expires,
-                },
-            ));
-            if remove_market {
-                response = response.send(self::effect(
-                    market_bucket_address(program, bucket_of(&id)),
-                    program,
-                    Effect::RemoveListing { id },
-                ));
-            }
-            if let Some(page) = remove_site {
-                response = response.send(self::effect(
-                    site_bucket_address(program, bucket_of(&id), page),
-                    program,
-                    Effect::RemoveSite { id },
-                ));
-            }
-            response
-        }
+                token_id,
+            },
+            |premium_elapsed| Effect::RequirePrice {
+                id,
+                payer: owner,
+                treasury,
+                term,
+                fee,
+                deposit,
+                shortlist_tier,
+                price_tier,
+                premium_elapsed,
+            },
+        ),
         Effect::Renew {
             id,
             payer,
@@ -2444,84 +2943,19 @@ pub fn apply(program: &AccountId, effect: Effect, pre_data: &[u8]) -> Response {
             term,
             fee,
             now,
-        } => {
-            assert!(!pre_data.is_empty(), "name is not registered");
-            let mut record: NameRecord =
-                borsh::from_slice(pre_data).expect("a record actor holds a valid record");
-            assert!(
-                record.expires != u64::MAX,
-                "a permanent or deposit-held name does not lapse or renew"
-            );
-            assert!(
-                now < after(record.expires, GRACE_MS),
-                "name has lapsed and must be registered again"
-            );
-            let was_in_grace = now >= record.expires;
-            let dead_market_listing = if was_in_grace {
-                record.listing.take().is_some_and(|l| l.in_market)
-            } else {
-                false
-            };
-            let active_market_listing =
-                !was_in_grace && record.listing.is_some_and(|l| l.in_market);
-            record.expires = if term == TERM_PERMANENT {
-                u64::MAX
-            } else {
-                after(record.expires.max(now), term_length(term))
-            };
-            let price_tier = record.price_tier;
-            let new_expires = record.expires;
-            let token_id = record.nft_token_id;
-            let site_page = record.site_listed;
-
-            let mut response = Response::set_state(to_bytes(&record))
-                .send(self::effect(
-                    settings_address(program),
-                    program,
-                    Effect::RequirePrice {
-                        id,
-                        payer,
-                        treasury,
-                        term,
-                        fee,
-                        deposit: false,
-                        shortlist_tier: TIER_NORMAL,
-                        price_tier,
-                        premium_elapsed: None,
-                    },
-                ))
-                .send(sync_nft_effect(
-                    program,
-                    NftAuthorityOp::SetExpiry {
-                        token_id,
-                        expires: new_expires,
-                    },
-                ));
-            if dead_market_listing {
-                response = response.send(self::effect(
-                    market_bucket_address(program, bucket_of(&id)),
-                    program,
-                    Effect::RemoveListing { id },
-                ));
-            } else if active_market_listing {
-                response = response.send(self::effect(
-                    market_bucket_address(program, bucket_of(&id)),
-                    program,
-                    Effect::RefreshListingExpiry {
-                        id,
-                        name_expires: new_expires,
-                    },
-                ));
+        } => apply_renew(program, pre_data, id, term, now, |price_tier| {
+            Effect::RequirePrice {
+                id,
+                payer,
+                treasury,
+                term,
+                fee,
+                deposit: false,
+                shortlist_tier: TIER_NORMAL,
+                price_tier,
+                premium_elapsed: None,
             }
-            if let Some(page) = site_page {
-                response = response.send(self::effect(
-                    site_bucket_address(program, bucket_of(&id), page),
-                    program,
-                    Effect::RefreshSiteExpiry { id, new_expires },
-                ));
-            }
-            response
-        }
+        }),
         Effect::RequirePrice {
             id,
             payer,
@@ -2534,6 +2968,12 @@ pub fn apply(program: &AccountId, effect: Effect, pre_data: &[u8]) -> Response {
             premium_elapsed,
         } => {
             let settings = load_settings(pre_data);
+            if let Some(settings) = &settings {
+                assert!(
+                    settings.mode != MODE_TOKEN,
+                    "this registry takes Names tokens: use RegisterWithToken or RenewWithToken"
+                );
+            }
             if shortlist_tier == TIER_LOCKED {
                 assert!(
                     settings
@@ -2608,19 +3048,33 @@ pub fn apply(program: &AccountId, effect: Effect, pre_data: &[u8]) -> Response {
                 nft_program != *program,
                 "nft_program cannot be the registry itself"
             );
-            match load_settings(pre_data) {
+            let mode = match load_settings(pre_data) {
                 Some(settings) => {
                     assert!(signer == settings.admin, "signer is not the registry's admin");
                     assert!(
                         nft_program == settings.nft_program,
                         "nft_program is immutable once configured"
                     );
+                    if settings.mode == MODE_TOKEN {
+                        // Token pay stays on through a Configure (which can only say fee or
+                        // deposit); it is switched off with SetTokenPay.
+                        assert!(
+                            mode != MODE_DEPOSIT,
+                            "token pay is on: switch it off with SetTokenPay before deposit mode"
+                        );
+                        MODE_TOKEN
+                    } else {
+                        mode
+                    }
                 }
-                None => assert!(
-                    by_program,
-                    "the first settings must be signed by the program's own account"
-                ),
-            }
+                None => {
+                    assert!(
+                        by_program,
+                        "the first settings must be signed by the program's own account"
+                    );
+                    mode
+                }
+            };
             Response::set_state(to_bytes(&Settings {
                 version: VERSION,
                 admin,
@@ -2657,6 +3111,10 @@ pub fn apply(program: &AccountId, effect: Effect, pre_data: &[u8]) -> Response {
         }
         Effect::RequireTreasury { treasury } => {
             let settings = load_settings(pre_data).expect("the registry has no settings");
+            assert!(
+                settings.mode != MODE_TOKEN,
+                "this registry takes Names tokens: use BuyWithToken"
+            );
             assert!(
                 treasury == settings.treasury,
                 "the treasury account is not the registry's treasury"
@@ -3364,6 +3822,210 @@ pub fn apply(program: &AccountId, effect: Effect, pre_data: &[u8]) -> Response {
             require_permanent,
         } => {
             load_owned_subname(pre_data, &signer, require_permanent);
+            Response::keep_state()
+        }
+        Effect::SetTokenPay {
+            signer,
+            route,
+            enabled,
+        } => {
+            let mut settings = load_settings(pre_data).expect("the registry has no settings");
+            assert!(signer == settings.admin, "signer is not the registry's admin");
+            assert!(
+                settings.mode != MODE_DEPOSIT,
+                "the registry takes deposits: token pay needs fee mode"
+            );
+            settings.mode = if enabled { MODE_TOKEN } else { MODE_FEE };
+            Response::set_state(to_bytes(&settings)).send(self::effect(
+                names_pay_address(program),
+                program,
+                Effect::WriteTokenPay { route, enabled },
+            ))
+        }
+        Effect::WriteTokenPay { route, enabled } => {
+            let pay = match names_pay::load(pre_data) {
+                Some(held) => NamesPay {
+                    enabled,
+                    route,
+                    ..held
+                },
+                None => NamesPay {
+                    version: VERSION,
+                    enabled,
+                    route,
+                    prices: DEFAULT_TOKEN_PRICES,
+                    premium_start: DEFAULT_TOKEN_PREMIUM_START,
+                },
+            };
+            Response::set_state(to_bytes(&pay))
+        }
+        Effect::SetTokenPrices { signer, prices } => {
+            let settings = load_settings(pre_data).expect("the registry has no settings");
+            assert!(signer == settings.admin, "signer is not the registry's admin");
+            Response::keep_state().send(self::effect(
+                names_pay_address(program),
+                program,
+                Effect::WriteTokenPrices { prices },
+            ))
+        }
+        Effect::WriteTokenPrices { prices } => {
+            let mut pay =
+                names_pay::load(pre_data).expect("token payment is not set up: SetTokenPay first");
+            pay.prices = prices;
+            Response::set_state(to_bytes(&pay))
+        }
+        Effect::SetTokenPremium {
+            signer,
+            premium_start,
+        } => {
+            let settings = load_settings(pre_data).expect("the registry has no settings");
+            assert!(signer == settings.admin, "signer is not the registry's admin");
+            Response::keep_state().send(self::effect(
+                names_pay_address(program),
+                program,
+                Effect::WriteTokenPremium { premium_start },
+            ))
+        }
+        Effect::WriteTokenPremium { premium_start } => {
+            let mut pay =
+                names_pay::load(pre_data).expect("token payment is not set up: SetTokenPay first");
+            pay.premium_start = premium_start;
+            Response::set_state(to_bytes(&pay))
+        }
+        Effect::RegisterWithToken {
+            id,
+            owner,
+            now,
+            expires,
+            sealed,
+            price_tier,
+            generation,
+            token_id,
+            fee,
+            route,
+            term,
+            shortlist_tier,
+        } => apply_register(
+            program,
+            pre_data,
+            RegisterArgs {
+                id,
+                owner,
+                now,
+                expires,
+                sealed,
+                price_tier,
+                generation,
+                token_id,
+            },
+            |premium_elapsed| Effect::RequireTokenPrice {
+                id,
+                payer: owner,
+                route,
+                term,
+                fee,
+                shortlist_tier,
+                price_tier,
+                premium_elapsed,
+            },
+        ),
+        Effect::RenewWithToken {
+            id,
+            payer,
+            route,
+            term,
+            fee,
+            now,
+        } => apply_renew(program, pre_data, id, term, now, |price_tier| {
+            Effect::RequireTokenPrice {
+                id,
+                payer,
+                route,
+                term,
+                fee,
+                shortlist_tier: TIER_NORMAL,
+                price_tier,
+                premium_elapsed: None,
+            }
+        }),
+        Effect::RequireTokenPrice {
+            id,
+            payer,
+            route,
+            term,
+            fee,
+            shortlist_tier,
+            price_tier,
+            premium_elapsed,
+        } => {
+            let settings = load_settings(pre_data).expect("the registry has no settings");
+            assert!(
+                settings.mode == MODE_TOKEN,
+                "token payment is off: use Register or Renew"
+            );
+            if shortlist_tier == TIER_LOCKED {
+                assert!(
+                    payer == owner_tag(&id, &settings.admin),
+                    "this name is locked (one to four characters, or on the reserved list); only the registry's admin may register it"
+                );
+            }
+            Response::keep_state().send(self::effect(
+                names_pay_address(program),
+                program,
+                Effect::RequireTokenFee {
+                    id,
+                    payer,
+                    route,
+                    term,
+                    fee,
+                    price_tier,
+                    premium_elapsed,
+                    exempt: payer == owner_tag(&id, &settings.treasury),
+                },
+            ))
+        }
+        Effect::RequireTokenFee {
+            id,
+            payer,
+            route,
+            term,
+            fee,
+            price_tier,
+            premium_elapsed,
+            exempt,
+        } => {
+            let pay = names_pay::require_route(pre_data, &route);
+            let owed = if exempt || payer == owner_tag(&id, &pay.route.treasury) {
+                0
+            } else {
+                let base = pay.prices[usize::from(price_tier)][usize::from(term)];
+                let premium =
+                    premium_elapsed.map_or(0, |e| rerelease_premium(pay.premium_start, e));
+                base.checked_add(premium).expect("total fee overflow")
+            };
+            if owed == 0 {
+                assert!(fee == 0, "the fee is not the price of this term");
+            } else {
+                // As in fee mode: a fee above the price lets an in-flight transaction land after
+                // the admin lowers a price; underpaying is refused.
+                assert!(fee >= owed, "the fee is not the price of this term");
+            }
+            Response::keep_state()
+        }
+        Effect::RequireTokenPay { route } => {
+            let settings = load_settings(pre_data).expect("the registry has no settings");
+            assert!(
+                settings.mode == MODE_TOKEN,
+                "token payment is off: use Buy or BuySubname"
+            );
+            Response::keep_state().send(self::effect(
+                names_pay_address(program),
+                program,
+                Effect::RequireTokenRoute { route },
+            ))
+        }
+        Effect::RequireTokenRoute { route } => {
+            names_pay::require_route(pre_data, &route);
             Response::keep_state()
         }
     }
