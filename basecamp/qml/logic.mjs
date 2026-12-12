@@ -7539,6 +7539,86 @@ export function poolRowText(pool, known) {
         + few(tokenAmountShown(known, pool.b, pool.reserve_b, sym(pool.b))) + mine
 }
 
+// ── Pool shares (Names 0.23.7, Jef 2026-12-12: "WTF is LP token supposed to mean", then "we need
+// to pull the LP data out too, we need some more details on a subpage"): a pool's LP token isn't a
+// token row in Assets; each share is listed under "Your pools" and opens its own page. ──
+
+function poolsByLp(pools) {
+    var byLp = {}
+    ;(pools && Array.isArray(pools.pools) ? pools.pools : []).forEach(function(p) {
+        if (p && p.lp_definition) byLp[String(p.lp_definition)] = p
+    })
+    return byLp
+}
+
+/// Whether an Assets row holds a pool share: a known pool's LP token, or a token Logos's exchange
+/// named "LP Token" (the name it gives every pool's share; before the pools are read).
+export function isPoolShareRow(row, pools) {
+    if (!row || row.canonical !== true || !row.definition)
+        return false
+    return !!poolsByLp(pools)[String(row.definition)] || String(row.symbol) === "LP Token"
+}
+
+/// Assets rows without the pool shares (also what Swap's lists choose from: a share is taken out in Pools, not swapped).
+export function withoutPoolShares(rows, pools) {
+    return (Array.isArray(rows) ? rows : []).filter(function(r) { return !isPoolShareRow(r, pools) })
+}
+
+/// Each pool share the wallet holds, ready to show: its pool, the share, what it's worth now, the
+/// pool's details for its page, and the three addresses behind it.
+export function poolShares(rows, pools, known) {
+    var byLp = poolsByLp(pools)
+    var sym = function(def) {
+        var k = (Array.isArray(known) ? known : []).filter(function(t) { return t && String(t.definition) === String(def) })[0]
+        return k ? clean(String(k.symbol)) : "token " + idShort(String(def))
+    }
+    var whole = function(def, base) {
+        return Number(String(tokenAmountShown(known, def, base, sym(def))).split(" ")[0].replace(/,/g, ""))
+    }
+    var shown = function(n) {
+        if (!(n > 0)) return "0"
+        return n >= 1000 ? Math.round(n).toLocaleString("en-US") : String(Number(n.toPrecision(4)))
+    }
+    var bare = function(a) { return String(a || "").replace(/^(Public|Private)\//, "") }
+    var out = []
+    ;(Array.isArray(rows) ? rows : []).forEach(function(r) {
+        if (!isPoolShareRow(r, pools))
+            return
+        var p = byLp[String(r.definition)] || null
+        var held = r.asset && r.asset.base !== undefined ? String(r.asset.base) : String(r.amount).replace(/[^0-9]/g, "")
+        var s = { key: String(r.key), account: String(r.account), lpDefinition: String(r.definition), held: held, known: p !== null,
+                  title: "Pool share", line: "Reading which pool it is…", lines: [], addresses: [], a: "", b: "", pool: "" }
+        s.addresses = [{ label: "Your LP account", id: bare(r.account) }, { label: "LP token", id: String(r.definition) }]
+        if (p === null) {
+            out.push(s)
+            return
+        }
+        var supply = Number(p.lp_supply)
+        var f = supply > 0 ? Math.min(Number(held) / supply, 1) : 0
+        var pct = f * 100
+        var ra = whole(p.a, p.reserve_a), rb = whole(p.b, p.reserve_b)
+        var bps = Number(p.swap_fee_bps)
+        s.pool = String(p.pool)
+        s.a = String(p.a)
+        s.b = String(p.b)
+        s.title = sym(p.a) + " / " + sym(p.b) + " pool"
+        s.share = (pct >= 99.995 ? "100" : pct.toFixed(pct < 1 ? 3 : 2)) + "%"
+        s.worth = shown(ra * f) + " " + sym(p.a) + " + " + shown(rb * f) + " " + sym(p.b)
+        s.line = s.share + " of the pool · about " + s.worth
+        s.lines = [
+            { label: "Your share", value: s.share + " of the pool (" + grouped(held) + " of " + grouped(String(p.lp_supply)) + " LP tokens)", mine: true },
+            { label: "Worth now", value: "about " + s.worth + ", what you'd get back if you took it all out", mine: true },
+            { label: "Pool holds", value: shown(ra) + " " + sym(p.a) + " and " + shown(rb) + " " + sym(p.b), mine: false },
+            { label: "Price", value: ra > 0 && rb > 0 ? poolStartPrice(ra, rb, sym(p.a), sym(p.b)) : "none yet", mine: false },
+            { label: "Swap fee", value: (bps >= 0 ? String(bps / 100) + "%" : "unknown") + " of each swap, kept in the pool: it adds to what every share is worth", mine: false },
+            { label: "Locked", value: "1,000 LP tokens stay in the pool forever, so it is never empty", mine: false }
+        ]
+        s.addresses = [{ label: "Pool", id: String(p.pool) }].concat(s.addresses)
+        out.push(s)
+    })
+    return out
+}
+
 /// The starting price a new pool's two deposits set, from the whole amounts typed: "1 TKNA = 2 wLEZ".
 export function poolStartPrice(amountA, amountB, symbolA, symbolB) {
     var a = Number(String(amountA || "").replace(/,/g, "")), b = Number(String(amountB || "").replace(/,/g, ""))

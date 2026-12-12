@@ -2632,8 +2632,8 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
 
   // Version 0.21.2 in Main.qml and metadata.json.
   check("Main.qml version: app 0.21.7, module 0.21.7", [
-    qml.includes('readonly property string neededModule: "0.23.6"'),
-    qml.includes('readonly property string appVersion: "0.23.6"'),
+    qml.includes('readonly property string neededModule: "0.23.7"'),
+    qml.includes('readonly property string appVersion: "0.23.7"'),
   ], [true, true]);
 }
 
@@ -2675,7 +2675,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   const logicSrc = readFileSync(new URL("./qml/logic.mjs", import.meta.url), "utf8");
   const meta = JSON.parse(readFileSync(new URL("./metadata.json", import.meta.url), "utf8"));
-  check("metadata.json version 0.23.6 (module 0.23.6)", [meta.version, meta.dependencies[0].version], ["0.23.6", ">=0.23.6"]);
+  check("metadata.json version 0.23.7 (module 0.23.7)", [meta.version, meta.dependencies[0].version], ["0.23.7", ">=0.23.7"]);
   check("Main.qml stops calling it payment address (lezpay:...)", [
     qml.includes("payment address (lezpay:"),
     qml.includes("Your payment address"),
@@ -2739,8 +2739,8 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes("chunkProgressTimer"),
     qml.includes('import "vesting.mjs"'),
     qml.includes('id: vestFlick'),
-    qml.includes('readonly property string neededModule: "0.23.6"'),
-    qml.includes('readonly property string appVersion: "0.23.6"'),
+    qml.includes('readonly property string neededModule: "0.23.7"'),
+    qml.includes('readonly property string appVersion: "0.23.7"'),
     !qml.includes("!value.cli && cliPath === \"\" && !toolAutoTried"),
   ], [true, true, true, true, false, false, false, false, false, false, true, true, true]);
 }
@@ -2840,7 +2840,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     modMeta.version,
     Array.isArray(modMeta.dependencies) && modMeta.dependencies.length === 0,
     (appMeta.dependencies || []).some(d => d.name === "delivery_module"),
-  ], ["0.23.6", true, true]);
+  ], ["0.23.7", true, true]);
 
   check("Main.qml removes chat_module completely", [
     qml.includes("chat_module"),
@@ -3571,12 +3571,13 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   // 0.21.21: 0.21.18-0.21.20 and an independent security review's fixes, released together.
   // 0.22.0: Logos's token program (FWX7CE) with DtFUN7 legacy, swap and faucet; module and app both change.
   // 0.23.6: 0.23.5 with 0.21.18-0.21.21 merged in.
-  check("0.23.6: app, module and Rust lib 0.23.6", [
+  // 0.23.7: pool shares out of the token list, "Your pools" and a page for each.
+  check("0.23.7: app, module and Rust lib 0.23.7", [
     appMeta.version,
     appMeta.dependencies[0].version,
     modMeta.version,
-    libRs.includes('const MODULE_VERSION: &str = "0.23.6";'),
-  ], ["0.23.6", ">=0.23.6", "0.23.6", true]);
+    libRs.includes('const MODULE_VERSION: &str = "0.23.7";'),
+  ], ["0.23.7", ">=0.23.7", "0.23.7", true]);
 }
 
 // Names 0.21 (call_reaches_tokens): a public call that reaches token accounts shows what its trial
@@ -3669,7 +3670,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   check("R6-3: the 0.4 Assets card draws the canonical rows and the private accounts, no faucet for a private one", [
     // 0.21.17: the private accounts drawn are the folded view of them (privateNetShown).
     // 0.22: token-led rows (assetRows) over the same blocks; an older program's token says so in its name line.
-    qml.includes("model: root.walletTab === \"assets\" ? root.assetRowsNow : []"),
+    qml.includes("model: root.walletTab === \"assets\" && root.poolDetail === \"\" ? root.assetRowsShown : []"),
     qml.includes("bridgeNetView.shown.concat(privateNetView.shown)"),
     L.assetRows([{ account: main, found: true, assets: [], canonical: [{ definition: vt, symbol: "OLD", name: "Token x", amount: "5", base: "5", older: true }] }], [], [], "")[0].name.endsWith("older token program"),
     qml.includes("!tokRow.modelData.viewOnly && !tokRow.modelData.priv"),
@@ -4256,7 +4257,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   check("amountHolds", ["0", "0.0", "", "1", "Not read yet", "0,000"].map(L.amountHolds), [false, false, false, true, true, false]);
   const q22 = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   check("Main.qml: Assets is token-led (one row per token, lock with a Private tip, copy box, profile tokens)", [
-    q22.includes("model: root.walletTab === \"assets\" ? root.assetRowsNow : []"),
+    q22.includes("model: root.walletTab === \"assets\" && root.poolDetail === \"\" ? root.assetRowsShown : []"),
     q22.includes("Logic.assetRows(assetBlocks, knownTokens, receiveKeepAccounts, myPublic, wrappedNative, addedTokens)"),
     q22.includes("LockMark { visible: tokRow.modelData.priv }"),
     q22.includes('text: "Private"'),
@@ -4416,8 +4417,8 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
 
   const qmlSwap = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   check("Main.qml: Swap merges profile + added tokens, formats unknown decimals, and handles missing pools", [
-    qmlSwap.includes("Logic.swapTokens(knownTokens, addedTokens, assetRowsNow, wrappedNative)"),
-    qmlSwap.includes("Logic.swapFromRows(assetRowsNow, swapKnownTokens, myPublic, addedTokens, wrappedNative)"),
+    qmlSwap.includes("Logic.swapTokens(knownTokens, addedTokens, assetRowsShown, wrappedNative)"),
+    qmlSwap.includes("Logic.swapFromRows(assetRowsShown, swapKnownTokens, myPublic, addedTokens, wrappedNative)"),
     qmlSwap.includes("Logic.swapToTokens(swapKnownTokens, swapFromDef, addedTokens, wrappedNative)"),
     qmlSwap.includes("Logic.swapFromLabelWithLns(swapFromRow.modelData, root.tokenLnsMap)"),
     qmlSwap.includes("Logic.swapDecimalsNote(swapFromToken, swapToToken)"),
@@ -4800,6 +4801,37 @@ check("poolAgreedText: add and remove carry the plan; bad or missing values ask 
   L.poolAgreedText({ agreed: { max_a: "1,2", max_b: "4", min_lp: "1" } }, "add"),
   L.poolAgreedText({ agreed: { lp: "5", min_a: "1" } }, "remove")],
   [",max_a=100,max_b=400,min_lp=190", ",lp=50,min_a=9,min_b=30", "", null, null, null, null]); }
+
+// 0.23.7 (Jef 2026-12-12, "WTF is LP token", "pull the LP data out too ... details on a subpage"):
+// pool shares leave the token list and get "Your pools" plus a page of their own.
+{ const L = await import("./qml/logic.mjs");
+  const known = [{ definition: "NAMESDEF", symbol: "NAMES", decimals: 0 }, { definition: "WLEZDEF", symbol: "wLEZ", decimals: 0 }]
+  const pools = { pools: [{ pool: "POOL1", a: "NAMESDEF", b: "WLEZDEF", reserve_a: "10000000", reserve_b: "10000000", lp_definition: "LPDEF", lp_supply: "10000000", swap_fee_bps: "30" }] }
+  const rows = [{ key: "k1", canonical: true, definition: "LPDEF", symbol: "LP Token", amount: "9,999,000", account: "Public/LPACCT", asset: { base: "9999000" } },
+                { key: "k2", canonical: true, definition: "NAMESDEF", symbol: "NAMES", amount: "69,410,000,000" },
+                { key: "k3", lez: true, symbol: "LEZ", amount: "5" }]
+  const share = L.poolShares(rows, pools, known)[0]
+  check("pool shares: out of the token list (known pool, or the exchange's \"LP Token\" before pools are read)", [
+    L.withoutPoolShares(rows, pools).map(r => r.key), L.withoutPoolShares(rows, null).map(r => r.key),
+    L.isPoolShareRow({ canonical: true, definition: "X", symbol: "LP Token" }, null), L.isPoolShareRow({ canonical: true, definition: "NAMESDEF", symbol: "NAMES" }, pools)],
+    [["k2", "k3"], ["k2", "k3"], true, false])
+  check("pool shares: named by their pool, the share and what it's worth", [share.title, share.line, share.share, share.addresses.map(a => a.label)],
+    ["NAMES / wLEZ pool", "99.99% of the pool · about 9,999,000 NAMES + 9,999,000 wLEZ", "99.99%", ["Pool", "Your LP account", "LP token"]])
+  check("pool share page: share, worth, holdings, price, fee, locked", share.lines.map(l => l.label + ": " + l.value), [
+    "Your share: 99.99% of the pool (9,999,000 of 10,000,000 LP tokens)",
+    "Worth now: about 9,999,000 NAMES + 9,999,000 wLEZ, what you'd get back if you took it all out",
+    "Pool holds: 10,000,000 NAMES and 10,000,000 wLEZ", "Price: 1 NAMES = 1 wLEZ",
+    "Swap fee: 0.3% of each swap, kept in the pool: it adds to what every share is worth",
+    "Locked: 1,000 LP tokens stay in the pool forever, so it is never empty"])
+  check("pool shares: before the pools are read, a share says so", [L.poolShares(rows, null, known).map(s => [s.title, s.line, s.known])],
+    [[["Pool share", "Reading which pool it is…", false]]])
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8")
+  check("Main.qml: Assets and Swap use the rows without pool shares; Your pools opens a page", [
+    qml.includes("model: root.walletTab === \"assets\" && root.poolDetail === \"\" ? root.assetRowsShown : []"),
+    qml.includes("Logic.swapTokens(knownTokens, addedTokens, assetRowsShown, wrappedNative)"),
+    qml.includes("Logic.swapFromRows(assetRowsShown, swapKnownTokens"),
+    qml.includes('text: "Your pools"'), qml.includes('text: "‹ Back to Assets"'), qml.includes('root.poolStart("remove", s.a, s.b)')],
+    [true, true, true, true, true, true]) }
 
 // Names 0.21.18: the wallet's accounts are not read every 6 s while none has funds.
 {

@@ -192,9 +192,9 @@ Item {
     property bool configKnown: false   // the names module has answered once
     // The names module this app needs: the same release (metadata.json asks for it
     // at install, but an older module can still be the one Basecamp loaded).
-    readonly property string neededModule: "0.23.6"
+    readonly property string neededModule: "0.23.7"
     // This app's own version, as in basecamp/metadata.json (a module test keeps them equal).
-    readonly property string appVersion: "0.23.6"
+    readonly property string appVersion: "0.23.7"
     property string buildCommit: ""   // the module's build commit (get_config build_commit), "" for a dev build
     property var moduleFeatures: []    // get_config features: what this build of the names module can do
     property real machineMemory: 0     // get_config memory_bytes: this computer's memory (0: unknown)
@@ -1113,6 +1113,8 @@ Item {
     })
     readonly property int assetOlderCount: bridgeNetView.shown.reduce(function(n, b) { return n + Tidy.tokensFolded(b.assets, bridgeCurrent).folded.length }, 0)
     readonly property var assetRowsNow: Logic.assetRows(assetBlocks, knownTokens, receiveKeepAccounts, myPublic, wrappedNative, addedTokens)
+    // Assets and Swap without pool shares (0.23.7): those are under "Your pools", each with its own page.
+    readonly property var assetRowsShown: Logic.withoutPoolShares(assetRowsNow, pools)
     property string assetOpen: ""          // the Assets row opened (its key), "" for none
     property string assetGear: ""          // the Assets row whose gear (settings) is open (its key), "" for none
     property var knownTokens: []           // the profile's tokens: symbol, name, definition, decimals (get_config)
@@ -1335,9 +1337,9 @@ Item {
     property bool swapQuoting: false
     property string swapProblem: ""
     property var swapJob: null            // {id, label, started}
-    readonly property var swapKnownTokens: Logic.swapTokens(knownTokens, addedTokens, assetRowsNow, wrappedNative)
+    readonly property var swapKnownTokens: Logic.swapTokens(knownTokens, addedTokens, assetRowsShown, wrappedNative)
     readonly property bool swapHere: moduleFeatures.indexOf("swap") >= 0 && (swapKnownTokens.length >= 2 || Logic.wrappedNativeActive(wrappedNative)) && walletTab === "assets"
-    readonly property var swapFromNow: Logic.swapFromRows(assetRowsNow, swapKnownTokens, myPublic, addedTokens, wrappedNative)
+    readonly property var swapFromNow: Logic.swapFromRows(assetRowsShown, swapKnownTokens, myPublic, addedTokens, wrappedNative)
     property bool swapFromAta: false      // paid from the main account's receive address (its ATA)
     readonly property var swapToNow: Logic.swapToWithPools(Logic.swapToTokens(swapKnownTokens, swapFromDef, addedTokens, wrappedNative), swapFromDef, poolPairsNow, wrappedNative)
     readonly property var swapFromToken: swapFromDef === Logic.NATIVE_LEZ
@@ -1497,6 +1499,9 @@ Item {
     property bool poolsReading: false
     readonly property var poolPairsNow: Logic.poolPairs(pools)
     readonly property var poolTokensNow: Logic.poolTokens(swapKnownTokens)
+    readonly property var poolSharesNow: Logic.poolShares(assetRowsNow, pools, swapKnownTokens)
+    property string poolDetail: ""         // the pool share whose page is open (its Assets row key), "" = none
+    readonly property var poolDetailNow: poolSharesNow.filter(function(s) { return s.key === poolDetail })[0] || null
     property bool poolOpen: false
     property string poolKind: "create"    // "create" | "add" | "remove"
     property string poolA: ""             // the two tokens' definitions
@@ -1573,6 +1578,12 @@ Item {
         poolProblem = ""
         poolOpen = true
         loadPools(false)
+    }
+
+    // A pool share in Assets (0.23.7): read the pools once, so "Your pools" can name it.
+    onAssetRowsNowChanged: {
+        if (pools === null && !poolsReading && Logic.withoutPoolShares(assetRowsNow, null).length !== assetRowsNow.length)
+            loadPools(false)
     }
 
     function poolEdited() {
@@ -15636,7 +15647,7 @@ Item {
                         // per token an account holds, the lock for a private one, the address behind a copy box; a
                         // row opens to Send, Receive and History. Rows of 0 aren't listed (0.21.17).
                         Repeater {
-                            model: root.walletTab === "assets" ? root.assetRowsNow : []
+                            model: root.walletTab === "assets" && root.poolDetail === "" ? root.assetRowsShown : []
                             ColumnLayout {
                                 id: tokRow
                                 required property var modelData
@@ -15852,10 +15863,90 @@ Item {
                                 }
                             }
                         }
-                        OlderLine { allowed: root.walletTab === "assets"; count: root.assetOlderCount; size: 14 }
+                        // ── Your pools (Names 0.23.7, Jef 2026-12-12: "pull the LP data out too, we need some more
+                        // details on a subpage"): a pool share isn't a token row; it's listed here and opens its own page. ──
+                        ColumnLayout {
+                            visible: root.walletTab === "assets" && root.poolDetail === "" && root.poolSharesNow.length > 0
+                            Layout.fillWidth: true
+                            Layout.topMargin: 6
+                            spacing: 10
+                            Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: root.line }
+                            Part { Layout.topMargin: 0; Layout.fillWidth: true; text: "Your pools" }
+                            Repeater {
+                                model: root.walletTab === "assets" ? root.poolSharesNow : []
+                                RowLayout {
+                                    id: shareRow
+                                    required property var modelData
+                                    Layout.fillWidth: true
+                                    spacing: 14
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 2
+                                        Text { Layout.fillWidth: true; text: shareRow.modelData.title; textFormat: Text.PlainText; elide: Text.ElideRight; color: root.ink; font.family: root.sans; font.pixelSize: root.px(17); font.weight: Font.DemiBold }
+                                        Text { Layout.fillWidth: true; text: root.walletHidden && shareRow.modelData.known ? "••••••" : shareRow.modelData.line; textFormat: Text.PlainText; wrapMode: Text.Wrap; color: root.dim; font.family: root.sans; font.pixelSize: root.px(14) }
+                                    }
+                                    Link { text: "Details"; font.pixelSize: root.px(15); onPressed: { root.poolDetail = shareRow.modelData.key; root.loadPools(true) } }
+                                }
+                            }
+                        }
+                        // A pool share's page: the share, what it's worth, the pool, its addresses, Add and Take out.
+                        ColumnLayout {
+                            id: poolDetailPage
+                            readonly property var share: root.poolDetailNow
+                            visible: root.walletTab === "assets" && root.poolDetail !== ""
+                            Layout.fillWidth: true
+                            spacing: 12
+                            Link { text: "‹ Back to Assets"; color: root.dim; font.pixelSize: root.px(15); onPressed: root.poolDetail = "" }
+                            Part { Layout.topMargin: 0; Layout.fillWidth: true; text: poolDetailPage.share !== null ? poolDetailPage.share.title : "Pool share" }
+                            StatusLine { visible: poolDetailPage.share !== null && !poolDetailPage.share.known; kind: "working"; text: "Reading the pool on the network…" }
+                            Hint { visible: poolDetailPage.share === null; color: root.ink; font.pixelSize: root.px(15); text: "This share isn't in your wallet any more (taken out, or sent on)." }
+                            Repeater {
+                                model: poolDetailPage.share !== null ? poolDetailPage.share.lines : []
+                                RowLayout {
+                                    id: poolDetailLine
+                                    required property var modelData
+                                    Layout.fillWidth: true
+                                    spacing: 10
+                                    Text { Layout.preferredWidth: root.px(15) * 7; Layout.alignment: Qt.AlignTop; text: poolDetailLine.modelData.label; textFormat: Text.PlainText; color: root.dim; font.family: root.sans; font.pixelSize: root.px(15) }
+                                    Text { Layout.fillWidth: true; text: root.walletHidden && poolDetailLine.modelData.mine ? "••••••" : poolDetailLine.modelData.value; textFormat: Text.PlainText; wrapMode: Text.Wrap; color: root.ink; font.family: root.sans; font.pixelSize: root.px(15); font.weight: poolDetailLine.modelData.mine ? Font.DemiBold : Font.Normal }
+                                }
+                            }
+                            Rectangle { visible: poolDetailPage.share !== null; Layout.fillWidth: true; implicitHeight: 1; color: root.line }
+                            Repeater {
+                                model: poolDetailPage.share !== null ? poolDetailPage.share.addresses : []
+                                RowLayout {
+                                    id: poolDetailAddress
+                                    required property var modelData
+                                    Layout.fillWidth: true
+                                    spacing: 10
+                                    Text { Layout.preferredWidth: root.px(15) * 7; text: poolDetailAddress.modelData.label; textFormat: Text.PlainText; color: root.dim; font.family: root.sans; font.pixelSize: root.px(15) }
+                                    Text { Layout.fillWidth: true; text: Logic.keyShown(poolDetailAddress.modelData.id); textFormat: Text.PlainText; elide: Text.ElideRight; color: root.ink; font.family: root.mono; font.pixelSize: root.px(14) }
+                                    Link { text: "Copy"; font.pixelSize: root.px(15); onPressed: root.copy(poolDetailAddress.modelData.id, poolDetailAddress.modelData.label + " address") }
+                                }
+                            }
+                            Flow {
+                                visible: poolDetailPage.share !== null && poolDetailPage.share.known
+                                Layout.fillWidth: true
+                                Layout.topMargin: 4
+                                spacing: 10
+                                Action {
+                                    label: "Add to this pool"
+                                    strong: true
+                                    enabledNow: root.poolJob === null && root.swapHere
+                                    onPressed: { var s = poolDetailPage.share; root.poolDetail = ""; root.poolStart("add", s.a, s.b) }
+                                }
+                                Action {
+                                    label: "Take your share out"
+                                    enabledNow: root.poolJob === null && root.swapHere
+                                    onPressed: { var s = poolDetailPage.share; root.poolDetail = ""; root.poolStart("remove", s.a, s.b) }
+                                }
+                            }
+                            Hint { visible: root.poolJob !== null; font.pixelSize: root.px(14); text: "A pool step is still running; Add and Take out wait for it." }
+                        }
+                        OlderLine { allowed: root.walletTab === "assets" && root.poolDetail === ""; count: root.assetOlderCount; size: 14 }
                         // ── Swap (Names 0.22) ──
                         ColumnLayout {
-                            visible: root.swapHere
+                            visible: root.swapHere && root.poolDetail === ""
                             Layout.fillWidth: true
                             Layout.topMargin: 6
                             spacing: 10
