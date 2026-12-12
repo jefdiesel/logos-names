@@ -155,10 +155,24 @@ transfer() { # from to amount [--to-key]: --to names an account this wallet hold
   [ "${4:-}" = --to-key ] && to=(--to-initial-key "$R_PK")
   N wallet auth-transfer send --from "Public/$1" "${to[@]}" --amount "$3" | grep -vE '^(Stored|Transaction data)' | cut -c1-200
 }
+# How many segments the program loader splits a guest into. LEZ v0.4.1 segments only the
+# risc0 ProgramBinary's user ELF (the kernel is the protocol's), so the count comes from its
+# length: b"R0BF", version u32, header length u32 + header, user ELF length u32 + user ELF.
+segments_of() {
+  python3 - "$1" "$SEGMENT" <<'PY'
+import struct, sys
+b = open(sys.argv[1], "rb").read()
+assert b[:4] == b"R0BF" and struct.unpack_from("<I", b, 4)[0] == 1, "not a risc0 ProgramBinary"
+at = 12 + struct.unpack_from("<I", b, 8)[0]
+user = struct.unpack_from("<I", b, at)[0]
+assert len(b) >= at + 4 + user, "the program binary is cut short"
+print(-(-user // int(sys.argv[2])))
+PY
+}
 deploy_program() { # elf -> header id (the program's account ID)
   local elf=$1 size count header segs=() i
   size=$(wc -c < "$elf" | tr -d ' ')
-  count=$(( (size + SEGMENT - 1) / SEGMENT ))
+  count=$(segments_of "$elf") || fail "$elf is not a program binary"
   header=$(new_public "$MAIN")
   for i in $(seq 1 "$count"); do segs+=("Public/$(new_public "$MAIN")"); done
   echo "deploying $(basename "$elf") ($size bytes, $count segments) at $header" >&2
