@@ -46,6 +46,8 @@ Tested live on the official LEZ v0.4.1 testnet with the 0.22.0 CLI:
   - The main account's received tokens can be swapped: the names tool moves them to the token's own account first.
   - The main account's received tokens can be sent too (the names tool tops up from the ATA). Another account's received tokens can't be sent or swapped yet.
 
+- **Send in whole tokens.** For a token the profile lists, Send takes a whole amount such as "1.5". The module turns it into base units and refuses too many decimal places. History shows the send as "1.5 TKNA".
+
 ## Fixed
 - **Wrong options in an error.** When no public account is the default, the error now names the command's own option (`--claimant`, `--payer`, `--account`) and `names module account-use Public/<id>`. It used to suggest options that `token claim` does not have.
 - **Swap help.** It said `<decimal>`; amounts are base units, and the help now says so.

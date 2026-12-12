@@ -72,6 +72,30 @@ export function amountProblem(text, max) {
     return amountRead(text, max).problem
 }
 
+/// Why `text` isn't a whole-token amount of a token with `decimals` places ("1.5", "1,000"), or ""
+/// (Names 0.22, the profile's tokens). Only the text is checked; the module turns it into base
+/// units (no big numbers here).
+export function wholeAmountProblem(text, decimals) {
+    var t = wholeAmountText(text)
+    if (t === "")
+        return "Type an amount."
+    var m = /^([0-9]*)(?:[.]([0-9]*))?$/.exec(t)
+    if (!m || (m[1] === "" && (m[2] || "") === ""))
+        return "An amount is written in digits, like 1.5."
+    if ((m[2] || "").length > (Number(decimals) || 0))
+        return "This token has " + (Number(decimals) || 0) + " decimal places at most."
+    if (!/[1-9]/.test(t))
+        return "The amount must be more than 0."
+    if ((m[1] || "").replace(/^0+/, "").length > 39 - (Number(decimals) || 0))
+        return "That amount is too large."
+    return ""
+}
+
+/// A whole-token amount as typed, without spaces, commas or underscores.
+export function wholeAmountText(text) {
+    return String(text === null || text === undefined ? "" : text).replace(/[\s,_]/g, "")
+}
+
 /// `text` as the amount it is, written plainly, or "" when it isn't one (amountRead).
 export function amountDigits(text, max) {
     return amountRead(text, max).digits
@@ -958,7 +982,11 @@ export function activityLine(entry, now, account, labelOf, asItWas, finalityHour
         if (e.claimed !== false && e.left && typeof e.left === "object" && Object.keys(e.left).length > 0)
             sub += " · some still wait"
         break
-    case "token_send": title = "Sent a token"; sub = "to " + whoShown(e.to); break
+    case "token_send": title = "Sent a token"; sub = "to " + whoShown(e.to)
+        // A profile token in whole units and its symbol (Names 0.22): "1.5 TKNA".
+        if (/^[0-9]+$/.test(String(e.amount || "")) && e.token && (Array.isArray(known) ? known : []).some(function(t) { return t && t.definition === String(e.token).replace(/^.*:/, "") }))
+            amount = tokenAmountShown(known, String(e.token).replace(/^.*:/, ""), String(e.amount), "")
+        break
     case "swap": title = "Swapped " + clean(String(e.amount || "tokens")); sub = "on LEZ" + (e.least ? ", for at least " + clean(String(e.least)) : ""); sign = ""; amount = ""; break
     case "transfer": title = "Gave " + (e.name || "a name") + " away"; sub = "to " + whoShown(e.to); sign = ""; break
     case "transfer_via_nft": title = "Transferred " + (e.name || "a name") + " via NFT"; sub = "to " + whoShown(e.to); sign = ""; break

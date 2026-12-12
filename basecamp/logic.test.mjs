@@ -4350,6 +4350,9 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     check("swapFromRows: another account's receive address isn't payable yet", L.swapFromRows(rows, known, "Public/MAIN"), []);
     check("swapFromRows: the main account's receive address is", L.swapFromRows(rows, known, "Public/NEW1").map((r) => r.ata), ["Public/ATA1"]);
   }
+  check("wholeAmountProblem", [L.wholeAmountProblem("1.5", 18), L.wholeAmountProblem("1,000", 2), L.wholeAmountProblem("0", 2), L.wholeAmountProblem("1.234", 2), L.wholeAmountProblem("", 2), L.wholeAmountProblem("1e3", 2), L.wholeAmountProblem(".", 2)],
+    ["", "", "The amount must be more than 0.", "This token has 2 decimal places at most.", "Type an amount.", "An amount is written in digits, like 1.5.", "An amount is written in digits, like 1.5."]);
+  check("activityLine token_send in whole units for a profile token", L.activityLine({ kind: "token_send", chain: "lez", to: "Public/X", amount: "1500000000000000000", token: "DA", state: "in_block", at: 1000 }, 2000, "", undefined, false, 12, known).amount, "1.5 TKNA");
   check("swapQuoteLines null", L.swapQuoteLines(null), []);
 }
 

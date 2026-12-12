@@ -4728,6 +4728,9 @@ Item {
     property string walletView: "home"   // home, send, receive, stake, add or bridge
     property string sendKind: "lez"      // what Send sends: lez, token or chain
     property string sendDefinition: ""   // the token Send sends, when sendKind is token
+    /// The profile's entry for the token Send sends (Names 0.22): its amount is typed in whole
+    /// tokens, which the module turns into base units. null for any other token.
+    readonly property var sendKnown: sendKind === "token" ? (knownTokens.filter(function(t) { return t && t.definition === sendDefinition })[0] || null) : null
     property string sendTitle: "LEZ"
     property bool sendFromPrivate: true  // LEZ and tokens: from the private account, else the public one
     property bool sendReviewing: false   // the summary is up, waiting for Confirm
@@ -8744,7 +8747,7 @@ Item {
             return ""
         if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(definition))
             return "The token is its ID: letters and digits. Pick one you hold above, or paste it."
-        var amount = Logic.amountProblem(sendAmount.text)
+        var amount = sendKnown !== null ? Logic.wholeAmountProblem(sendAmount.text, sendKnown.decimals) : Logic.amountProblem(sendAmount.text)
         return amount !== "" ? amount : Logic.tokenToProblem(sendTo.text)
     }
 
@@ -8762,11 +8765,12 @@ Item {
         if (problem !== "" || tokenJob !== null)
             return
         var definition = sendDefinition
-        var amount = sendDigits()
+        // A profile token goes as the whole amount typed ("1.5"); the module makes it base units.
+        var amount = sendKnown !== null ? Logic.wholeAmountText(sendAmount.text) : sendDigits()
         var to = sendToResolved()
         // The CLI checks the balance before it proves anything, and says so.
         tokenProblem = ""
-        var label = "Sending " + grouped(amount) + " " + Logic.tokenShown(tokenNameOf(definition)) + " to " + to
+        var label = "Sending " + (sendKnown !== null ? amount + " " + sendKnown.symbol : grouped(amount) + " " + Logic.tokenShown(tokenNameOf(definition))) + " to " + to
         var toPublic = namesNet === "0.4" && !/^Public\//.test(to) && !/^Private\//.test(to)
         startTokenJob("cli_token_send", [definition, amount, to, tokenFromPrivate, toPublic], label, Logic.tokenSendProves(tokenFromPrivate, to) && !toPublic, function() {
             sendAmount.text = ""
@@ -11286,6 +11290,8 @@ Item {
         property bool numbersOnly: false
         /// Up to 39 digits rather than 15, for token amounts (128 bits).
         property bool longNumbers: false
+        /// Whole tokens with a fraction ("1.5"), for a token the profile lists (Names 0.22).
+        property bool wholeTokens: false
         property bool code: false
         /// Shown as dots while typed (a recovery phrase).
         property bool secret: false
@@ -11312,7 +11318,7 @@ Item {
             font.pixelSize: field.code ? field.size - 1 : field.size
             clip: true
             selectByMouse: true
-            validator: field.numbersOnly ? (field.longNumbers ? longDigits : digits) : null
+            validator: field.numbersOnly ? (field.wholeTokens ? wholeDigits : field.longNumbers ? longDigits : digits) : null
             echoMode: field.secret ? TextInput.Password : TextInput.Normal
             onAccepted: field.accepted()
             onEditingFinished: field.edited()
@@ -11321,6 +11327,7 @@ Item {
         }
         RegularExpressionValidator { id: digits; regularExpression: /[0-9]{0,15}/ }
         RegularExpressionValidator { id: longDigits; regularExpression: /[0-9]{0,39}/ }
+        RegularExpressionValidator { id: wholeDigits; regularExpression: /[0-9]{0,39}([.][0-9]{0,38})?/ }
         Text {
             textFormat: Text.PlainText
             anchors.fill: input
@@ -16513,7 +16520,8 @@ Item {
                         size: 19
                         numbersOnly: true
                         longNumbers: true
-                        hint: "1000"
+                        wholeTokens: root.sendKnown !== null
+                        hint: root.sendKnown !== null ? "1.5" : "1000"
                         onTextChanged: root.sendReviewing = false
                     }
                     Hint {

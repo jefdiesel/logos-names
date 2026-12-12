@@ -9602,6 +9602,8 @@ impl NamesModule for Names {
             return reply(Err(refused));
         }
         let mut log_definition = definition.trim().to_owned();
+        // A token the profile lists is typed in whole tokens ("1.5"): base units here (Names 0.22).
+        let mut amount = amount;
         let out = reply((|| {
             if self.net == Net::Lez04 && token_send_is_private(&to, from_private, to_public) {
                 return Err(PRIVATE_OFF_04.to_owned());
@@ -9638,6 +9640,11 @@ impl NamesModule for Names {
                     found.unwrap_or(current)
                 }
             };
+            if Some(program) == self.call_token_program() {
+                if let Ok(known) = swap::known(profile::tokens(), def_part) {
+                    amount = swap::base_units(&amount, known.decimals)?.to_string();
+                }
+            }
             let command = cli::token_send_args(&program, def_part, &amount, &to, from_private, to_public)?;
             self.wallet_job("token_send", |setup| {
                 // The account it comes from must exist before anything runs.
@@ -22809,6 +22816,14 @@ mod tests {
         let bare_send = parsed(&names.cli_token_send(def.clone(), "2".into(), format!("Public/{OTHER}"), false, false));
         let ended = job_end(&mut names, bare_send["value"]["id"].as_str().unwrap());
         assert!(ended["log_tail"].as_str().unwrap().contains(&format!("[--token-program={legacy}]\n[token]\n[send]")), "{ended}");
+        // Names 0.22: a token the profile lists is typed in whole tokens; the tool gets base units.
+        let tkna = profile::tokens().iter().find(|t| t.symbol == "TKNA").expect("the profile lists TKNA");
+        let current = profile::token();
+        let whole = parsed(&names.cli_token_send(format!("{current}/{}", tkna.definition), "1.5".into(), format!("Public/{OTHER}"), false, false));
+        let ended = job_end(&mut names, whole["value"]["id"].as_str().unwrap_or_else(|| panic!("{whole}")));
+        assert!(ended["log_tail"].as_str().unwrap().contains("[1500000000000000000]"), "{ended}");
+        let too_fine = parsed(&names.cli_token_send(format!("{current}/{}", tkna.definition), "0.0000000000000000001".into(), format!("Public/{OTHER}"), false, false));
+        assert!(too_fine["error"].as_str().unwrap_or_default().contains("decimal places"), "{too_fine}");
         let _ = std::fs::remove_dir_all(dir);
     }
 
