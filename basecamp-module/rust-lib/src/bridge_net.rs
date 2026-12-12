@@ -1319,14 +1319,22 @@ pub fn read_with_atas(url: &str, programs: &[AccountId], accounts: &[AccountId],
 
     // An account's receive addresses (its ATA for each token wanted, Names 0.22): read even for an
     // account the chain hasn't seen, since tokens can be sent to one that was never funded.
-    let ata_rows = |account: &AccountId, known_names: &BTreeMap<String, serde_json::Map<String, Value>>| -> Vec<Value> {
+    let ata_rows = |account: &AccountId, known_names: &BTreeMap<String, serde_json::Map<String, Value>>, kept: Option<&Value>| -> Vec<Value> {
         let mut out = Vec::new();
         if let (Some(atas), Some(current)) = (atas, canonical_programs.first()) {
             let program_text = registry::account_text(current);
             for wanted in &atas.definitions {
                 let ata = registry::ata(&atas.program, current, account, wanted);
                 std::thread::sleep(ACCOUNT_PAUSE);
-                let Ok(found) = call(url, "getAccount", json!([registry::account_text(&ata)]), deadline) else { continue };
+                let found = match call(url, "getAccount", json!([registry::account_text(&ata)]), deadline) {
+                    Ok(found) => found,
+                    Err(_) => {
+                        if let Some(prev) = kept_ata_row(kept, &program_text, &registry::account_text(wanted)) {
+                            out.push(prev);
+                        }
+                        continue;
+                    }
+                };
                 if found.is_null() {
                     continue;
                 }
@@ -1386,7 +1394,7 @@ pub fn read_with_atas(url: &str, programs: &[AccountId], accounts: &[AccountId],
         };
         picked_ok = true;
         if read.is_null() {
-            let row = json!({ "account": format!("Public/{text}"), "found": false, "native": "0", "tokens": tokens.iter().map(|t| held_row(t, 0)).collect::<Vec<_>>(), "other_tokens": 0, "canonical": ata_rows(account, &canonical_names) });
+            let row = json!({ "account": format!("Public/{text}"), "found": false, "native": "0", "tokens": tokens.iter().map(|t| held_row(t, 0)).collect::<Vec<_>>(), "other_tokens": 0, "canonical": ata_rows(account, &canonical_names, kept_rows.get(&written)) });
             kept_rows.insert(written.clone(), row.clone());
             rows.push(row);
             continue;
@@ -1441,7 +1449,7 @@ pub fn read_with_atas(url: &str, programs: &[AccountId], accounts: &[AccountId],
             }
         }
         // Tokens sent to this account: they wait in its ATA for each token (Names 0.22).
-        canonical_rows.extend(ata_rows(account, &canonical_names));
+        canonical_rows.extend(ata_rows(account, &canonical_names, kept_rows.get(&written)));
         let row = json!({ "account": format!("Public/{text}"), "found": true, "native": native.to_string(), "tokens": token_rows, "other_tokens": other, "canonical": canonical_rows });
         kept_rows.insert(written.clone(), row.clone());
         rows.push(row);
@@ -1492,6 +1500,16 @@ pub fn read_with_atas(url: &str, programs: &[AccountId], accounts: &[AccountId],
         "reset_at": reset_at,
         "accounts": rows,
     }))
+}
+
+/// Reuses a previously read receive-address (ATA) row for `definition` under `program` when a
+/// fresh `getAccount` on the ATA fails, so a single read error doesn't drop a held balance for 5–10 min.
+fn kept_ata_row(kept: Option<&Value>, program: &str, definition: &str) -> Option<Value> {
+    kept?["canonical"].as_array()?.iter().find(|row| {
+        row["program"].as_str() == Some(program)
+            && row["definition"].as_str() == Some(definition)
+            && row["ata"].as_str().is_some_and(|ata| !ata.is_empty())
+    }).cloned()
 }
 
 fn held_row(token: &Value, amount: u128) -> Value {
@@ -2390,5 +2408,65 @@ mod tests {
         });
         assert_eq!(definition_name_of(&url, &program, &def), Ok(Some("VESTTEST".to_owned())));
         assert_eq!(definition_name_of(&url, &program, &[0x66; 32]), Ok(None));
+    }
+
+    #[test]
+    fn a_failed_ata_read_reuses_the_kept_ata_entry() {
+        let kept = json!({
+            "canonical": [
+                { "program": "P1", "definition": "D1", "amount": "10" },
+                { "program": "P1", "definition": "D1", "amount": "9950", "ata": "Public/ATA1" },
+            ]
+        });
+        assert_eq!(kept_ata_row(Some(&kept), "P1", "D1").unwrap()["amount"], "9950");
+        assert_eq!(kept_ata_row(Some(&kept), "P1", "D1").unwrap()["ata"], "Public/ATA1");
+        assert!(kept_ata_row(Some(&kept), "P1", "D2").is_none());
+        assert!(kept_ata_row(Some(&kept), "P2", "D1").is_none());
+        assert!(kept_ata_row(None, "P1", "D1").is_none());
+
+        let token_program: AccountId = [0x11; 32];
+        let ata_program: AccountId = [0x22; 32];
+        let owner: AccountId = [0x33; 32];
+        let def: AccountId = [0x44; 32];
+        let ata_id = registry::ata(&ata_program, &token_program, &owner, &def);
+        let prog_text = registry::account_text(&token_program);
+        let ata_text = registry::account_text(&ata_id);
+        let ata_cmp = ata_text.clone();
+        let mut holding = Vec::with_capacity(49);
+        holding.push(1u8);
+        holding.extend_from_slice(&def);
+        holding.extend_from_slice(&9950u128.to_le_bytes());
+
+        let fail_ata = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let fail_flag = fail_ata.clone();
+        let url = registry::stub_rpc(move |request| {
+            match request["method"].as_str().unwrap_or_default() {
+                "getChannelId" => registry::rpc_ok(json!(CHANNEL)),
+                "getLastBlockId" => registry::rpc_ok(json!(15_220)),
+                "getAccount" if request["params"][0] == ata_cmp => {
+                    if fail_flag.load(std::sync::atomic::Ordering::SeqCst) {
+                        (200, json!({ "jsonrpc": "2.0", "id": 1, "error": { "code": -32000, "message": "temporary error" } }).to_string())
+                    } else {
+                        registry::rpc_ok(json!({ "data": { "actor_states": { prog_text.clone(): holding.clone() } } }))
+                    }
+                }
+                "getAccount" => registry::rpc_ok(Value::Null),
+                _ => (403, json!({ "jsonrpc": "2.0", "id": 1, "error": { "code": -32601, "message": "method not served here" } }).to_string()),
+            }
+        });
+        let dir = scratch("failed-ata");
+        let atas = Atas { program: ata_program, definitions: vec![def] };
+        let first = read_with_atas(&url, &[], &[owner], &[token_program], Some(&atas), &dir, 1_000, None).unwrap();
+        let canon1 = first["accounts"][0]["canonical"].as_array().unwrap();
+        assert_eq!(canon1.len(), 1);
+        assert_eq!(canon1[0]["amount"], "9950");
+
+        fail_ata.store(true, std::sync::atomic::Ordering::SeqCst);
+        let second = read_with_atas(&url, &[], &[owner], &[token_program], Some(&atas), &dir, 1_010, None).unwrap();
+        let canon2 = second["accounts"][0]["canonical"].as_array().unwrap();
+        assert_eq!(canon2.len(), 1, "a failed ATA read must keep the previous ATA holding");
+        assert_eq!(canon2[0]["amount"], "9950");
+        assert_eq!(canon2[0]["ata"], format!("Public/{ata_text}"));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

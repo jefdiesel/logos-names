@@ -5072,6 +5072,81 @@ check("poolAgreedText: add and remove carry the plan; bad or missing values ask 
   ], [2, ["9,950", "9,950"]]);
 }
 
+// Pools round — Bug 5b: unread own accounts never show false 0, empty states, or "Updated".
+{
+  const L = await import("./qml/logic.mjs");
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  const MAIN = "27KREuzK1cUiEhKH1Y4sH9295dBRJJ3jE8UrcxJ6dE7F";
+  const ADDN = "HeQzqXzpAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAARrQ7";
+  const WACC = "4mHXwlezAcct11111111111111111111111111111111";
+  const WATCH = "9wAtchedAcct11111111111111111111111111111111";
+  const DNAMES = "F21hegrubm5UKSFQ8MienJXEqMrHL4J46GZUy9MBXEnk";
+  const DWLEZ = "DWLEZ111111111111111111111111111111111111111";
+
+  const oneUnread = L.bridgeNetRows({ accounts: [{ account: "Public/" + MAIN, found: false, unread: true, canonical: [] }] });
+  check("bridgeNetRows: carries unread and kept", [oneUnread[0].unread, oneUnread[0].kept], [true, false]);
+
+  const threePlusWatched = [
+    { account: "Public/" + MAIN, unread: true, watched: false, viewOnly: false },
+    { account: "Public/" + ADDN, unread: true, watched: false, viewOnly: false },
+    { account: "Public/" + WACC, unread: false, watched: false, viewOnly: false },
+    { account: "Public/" + WATCH, unread: true, watched: true, viewOnly: false },
+  ];
+  check("assetsReading: counts only own blocks (3 own, 2 unread; watched ignored)",
+    L.assetsReading(threePlusWatched),
+    { unread: 2, of: 3 });
+
+  const known = [
+    { symbol: "NAMES", name: "Names", definition: DNAMES, decimals: 0 },
+    { symbol: "wLEZ", name: "Wrapped LEZ", definition: DWLEZ, decimals: 0 },
+  ];
+  const added = [{ account: "Public/" + ADDN, definition: DNAMES, state: "ready", symbol: "NAMES" }];
+  const blocksUnread = [
+    { account: "Public/" + MAIN, found: false, unread: true, watched: false, viewOnly: false, assets: [], canonical: [] },
+    { account: "Public/" + ADDN, found: true, unread: false, watched: false, viewOnly: false, assets: [{ symbol: "LEZ", name: "Native", amount: "1,000" }], canonical: [] },
+    { account: "Public/" + WACC, found: true, unread: false, watched: false, viewOnly: false, assets: [], canonical: [{ definition: DWLEZ, symbol: "wLEZ", amount: "500", base: "500" }] },
+  ];
+  const rowsUnread = L.assetRows(blocksUnread, known, [], MAIN, null, added);
+  const namesChecking = rowsUnread.find((r) => r.definition === DNAMES);
+  const wlezRead = rowsUnread.find((r) => r.definition === DWLEZ);
+  check("assetRows (bug 5b): added 0 row is Checking… while any own account is unread", [
+    namesChecking.checking,
+    L.assetAmountShown(namesChecking),
+    wlezRead.checking,
+    L.assetAmountShown(wlezRead),
+  ], [true, "Checking…", false, "500"]);
+
+  const blocksRead = [
+    { account: "Public/" + MAIN, found: true, unread: false, watched: false, viewOnly: false, assets: [], canonical: [{ definition: DNAMES, symbol: "NAMES", amount: "69410000000", base: "69410000000", ata: "Public/ATA1" }] },
+    blocksUnread[1],
+    blocksUnread[2],
+  ];
+  const namesAfter = L.assetRows(blocksRead, known, [], MAIN, null, added).filter((r) => r.definition === DNAMES);
+  check("assetRows (bug 5b): once main is read with ATA NAMES, one received row and no 0 row", [
+    namesAfter.length,
+    namesAfter[0].name.includes("received"),
+    namesAfter[0].amount,
+    namesAfter[0].checking,
+  ], [1, true, "69,410,000,000", false]);
+
+  const clock = (t) => "18:29";
+  const hdrPartial = L.bridgeNetStatus({ read: { read_at: 1000, height: 15220, accounts: [] }, error: null }, clock, "", { unread: 2, of: 3 });
+  const hdrDone = L.bridgeNetStatus({ read: { read_at: 1000, height: 15220, accounts: [] }, error: null }, clock, "", { unread: 0, of: 3 });
+  check("bridgeNetStatus (bug 5b): Reading your accounts: 1 of 3 while unread, Updated once all read", [
+    hdrPartial.line,
+    hdrDone.line,
+  ], [
+    "Reading your accounts: 1 of 3 so far · block 15,220",
+    "Updated 18:29 · block 15,220",
+  ]);
+  check("Main.qml: bug 5b bindings (assetsReading, assetAmountShown, empty states gated on unread)", [
+    qml.includes("Logic.assetsReading(bridgeNetBlocks)"),
+    qml.includes("Logic.assetAmountShown(tokRow.modelData)"),
+    qml.includes("root.assetsReadingNow.unread === 0"),
+    qml.includes("assetsReadingNow.unread > 0"),
+  ], [true, true, true, true]);
+}
+
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
 // 0.21.20 (deal-room spike S6): a Send that was sent and not seen in a block yet is a wait, never
 // "didn't go through"; an older tool's words count too; a revert is still a failure.

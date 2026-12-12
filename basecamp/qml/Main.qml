@@ -1089,11 +1089,12 @@ Item {
     readonly property var bridgeNetAccounts: Logic.publicAccounts(cliBalance, cliAccounts)
     // A newly read account list is asked about at once (the module answers from memory).
     onBridgeNetAccountsChanged: if (walletNet === "0.4") loadBridgeNet()
-    readonly property var bridgeNetStatusNow: Logic.bridgeNetStatus(bridgeNet, clockShown, networkChoice === "custom" ? networkShownName : "")
     // On LEZ 0.4 the rows know which accounts are the 0.4 wallet's own: a LEZ 0.3 one is view only.
     /// When the bridge network's balances shown were read (seconds; 0 before the first read).
     readonly property double bridgeNetReadAt: bridgeNet && bridgeNet.read ? Number(bridgeNet.read.read_at || 0) : 0
     readonly property var bridgeNetBlocks: Logic.bridgeNetRows(bridgeNet ? bridgeNet.read : null, namesNet === "0.4" ? Logic.publicAccounts(cliBalance, cliAccounts) : null, bridgeTokenTable)
+    readonly property var assetsReadingNow: Logic.assetsReading(bridgeNetBlocks)
+    readonly property var bridgeNetStatusNow: Logic.bridgeNetStatus(bridgeNet, clockShown, networkChoice === "custom" ? networkShownName : "", assetsReadingNow)
     property bool bridgeNetShowEmpty: false   // the wallet's accounts with nothing there, shown one by one
     readonly property var bridgeNetView: Logic.bridgeNetShown(bridgeNetBlocks, bridgeNetShowEmpty, receiveKeepAccounts, myPublic)
     // The wallet's private accounts on the Assets card (0.21.1): what this wallet knows of them
@@ -15731,12 +15732,12 @@ Item {
                                             }
                                         }
                                         Text {
-                                            text: root.walletHidden ? "••••••" : tokRow.modelData.amount
+                                            text: root.walletHidden ? "••••••" : Logic.assetAmountShown(tokRow.modelData)
                                             textFormat: Text.PlainText
-                                            color: root.ink
+                                            color: tokRow.modelData.checking ? root.dim : root.ink
                                             font.family: root.sans
-                                            font.pixelSize: root.px(18)
-                                            font.weight: Font.DemiBold
+                                            font.pixelSize: tokRow.modelData.checking ? root.px(14) : root.px(18)
+                                            font.weight: tokRow.modelData.checking ? Font.Normal : Font.DemiBold
                                             horizontalAlignment: Text.AlignRight
                                         }
                                         // The address, short, with a copy box (none for a private account: it has no public ID).
@@ -15907,7 +15908,8 @@ Item {
                             Link { text: "‹ Back to Assets"; color: root.dim; font.pixelSize: root.px(15); onPressed: root.poolDetail = "" }
                             Part { Layout.topMargin: 0; Layout.fillWidth: true; text: poolDetailPage.share !== null ? poolDetailPage.share.title : "Pool share" }
                             StatusLine { visible: poolDetailPage.share !== null && !poolDetailPage.share.known; kind: "working"; text: "Reading the pool on the network…" }
-                            Hint { visible: poolDetailPage.share === null; color: root.ink; font.pixelSize: root.px(15); text: "This share isn't in your wallet any more (taken out, or sent on)." }
+                            StatusLine { visible: poolDetailPage.share === null && root.assetsReadingNow.unread > 0; kind: "working"; text: "Reading your accounts…" }
+                            Hint { visible: poolDetailPage.share === null && root.assetsReadingNow.unread === 0; color: root.ink; font.pixelSize: root.px(15); text: "This share isn't in your wallet any more (taken out, or sent on)." }
                             Repeater {
                                 model: poolDetailPage.share !== null ? poolDetailPage.share.lines : []
                                 RowLayout {
@@ -15971,7 +15973,8 @@ Item {
                                     Link { text: "Close"; color: root.dim; font.pixelSize: root.px(14); onPressed: { root.swapOpen = false; root.swapEdited() } }
                                 }
                                 Hint { font.pixelSize: root.px(15); text: "Trade tokens at Logos's exchange pool (the network's tokens and any you added with Add a token). Swaps run on public accounts." }
-                                Hint { visible: root.swapFromNow.length === 0; font.pixelSize: root.px(15); text: "None of your public accounts holds a token you can swap yet. Get some first (Add a token, then the faucet or a transfer)." }
+                                Hint { visible: root.swapFromNow.length === 0 && root.assetsReadingNow.unread > 0; font.pixelSize: root.px(15); text: "Reading your accounts…" }
+                                Hint { visible: root.swapFromNow.length === 0 && root.assetsReadingNow.unread === 0; font.pixelSize: root.px(15); text: "None of your public accounts holds a token you can swap yet. Get some first (Add a token, then the faucet or a transfer)." }
                                 Hint { visible: root.swapFromNow.length > 0; color: root.ink; font.pixelSize: root.px(15); text: "Pay with" }
                                 Repeater {
                                     model: root.swapFromNow
@@ -16133,7 +16136,7 @@ Item {
                                 }
                                 Hint { font.pixelSize: root.px(15); text: "A pool lets anyone swap between its two tokens. You put in both; the ratio you put in sets the starting price. You get the pool's token, named after the pair (NAMES and wLEZ make NAMESWLEZ), for your share of the pool and its fees, and can take your share out any time. Every token pairs with " + (root.wrappedNative ? root.wrappedNative.symbol : "wLEZ") + "." }
                                 StatusLine { visible: root.pools === null && root.poolsReading; kind: "working"; text: "Reading the pools on the network…" }
-                                Hint { visible: root.pools !== null && root.pools.pools.length === 0; color: root.ink; font.pixelSize: root.px(15); text: "No pools yet among your tokens." }
+                                Hint { visible: root.pools !== null && root.pools.pools.length === 0 && root.assetsReadingNow.unread === 0; color: root.ink; font.pixelSize: root.px(15); text: "No pools yet among your tokens." }
                                 Repeater {
                                     model: root.pools !== null ? root.pools.pools : []
                                     RowLayout {
@@ -18525,7 +18528,7 @@ Item {
                         RowLayout {
                             visible: root.sbSources.length === 0 && root.sbPrivateSources.length === 0 && !root.sbPrivateView.reading
                             spacing: 14
-                            StatusLine { Layout.fillWidth: false; kind: root.bridgeNet === null ? "working" : ""; text: root.bridgeNet === null ? "Reading your accounts on the LEZ testnet…" : root.sbElsewhere !== "" ? root.sbElsewhere : "None of your public accounts holds bridged tokens that can go back to Ethereum yet" + (root.sbChosen !== null ? " on the bridge chosen in Settings → Bridge." : " (bridge v4 or v5).") }
+                            StatusLine { Layout.fillWidth: false; kind: root.bridgeNet === null || root.assetsReadingNow.unread > 0 ? "working" : ""; text: root.bridgeNet === null || root.assetsReadingNow.unread > 0 ? "Reading your accounts on the LEZ testnet…" : root.sbElsewhere !== "" ? root.sbElsewhere : "None of your public accounts holds bridged tokens that can go back to Ethereum yet" + (root.sbChosen !== null ? " on the bridge chosen in Settings → Bridge." : " (bridge v4 or v5).") }
                             Action { visible: root.bridgeNet !== null; label: "Receive from Ethereum"; onPressed: root.openEthReceive() }
                         }
                     }

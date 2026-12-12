@@ -1802,11 +1802,29 @@ export function decimalShown(digits, decimals) {
     return grouped(whole) + (part ? "." + part : "")
 }
 
+/// How many of the wallet's own (not watched, not view-only) blocks haven't been read yet:
+/// `{unread: n, of: m}`.
+export function assetsReading(blocks) {
+    var list = (Array.isArray(blocks) ? blocks : []).filter(function(b) {
+        return b && b.watched !== true && b.viewOnly !== true && b.isPrivate !== true
+    })
+    var unread = list.filter(function(b) { return b.unread === true }).length
+    return { unread: unread, of: list.length }
+}
+
+/// The amount text shown for an Assets row: "Checking…" while an unread own account may still
+/// hold it, else the row's amount.
+export function assetAmountShown(row) {
+    if (!row)
+        return ""
+    return row.checking === true ? "Checking…" : String(row.amount === undefined || row.amount === null ? "" : row.amount)
+}
+
 /// The status lines of a `bridge_net_balances` answer: `{line, tone, reset}`. `clock` turns
 /// seconds into a time of day. `tone` is "plain", "warn" or "bad"; `reset` is "" or the
 /// sentence telling the network was reset. `name`: a custom network's name (Settings, Network),
-/// else the bridge test network.
-export function bridgeNetStatus(value, clock, name) {
+/// else the bridge test network. `reading`: optional `assetsReading(blocks)`.
+export function bridgeNetStatus(value, clock, name, reading) {
     var v = value || {}, read = v.read || null, error = String(v.error || "")
     var out = { line: "", tone: "plain", reset: "" }
     if (read && read.reset_at)
@@ -1819,6 +1837,13 @@ export function bridgeNetStatus(value, clock, name) {
     if (error) {
         out.line = "Can't reach the LEZ testnet now. Showing what it said at " + clock(read.read_at) + "."
         out.tone = "warn"
+        return out
+    }
+    var prog = reading && typeof reading === "object"
+        ? { unread: Number(reading.unread) || 0, of: Number(reading.of) || 0 }
+        : assetsReading(Array.isArray(read.accounts) ? read.accounts : [])
+    if (prog.unread > 0 && prog.of > 0) {
+        out.line = "Reading your accounts: " + Math.max(0, prog.of - prog.unread) + " of " + prog.of + " so far · block " + grouped(read.height)
         return out
     }
     out.line = "Updated " + clock(read.read_at) + " · block " + grouped(read.height)
@@ -1854,8 +1879,9 @@ export function bridgeNetShown(rows, showEmpty, keep, main) {
     var bare = function(a) { return String(a || "").replace(/^Public\//, "") }
     var kept = (Array.isArray(keep) ? keep : []).map(bare)
     var mainId = bare(main)
-    // An account the network hasn't seen can still have tokens waiting at its receive address (0.22).
-    var shows = function(r) { return ((r.found || (Array.isArray(r.canonical) && r.canonical.length > 0)) && blockHolds(r)) || r.watched || kept.indexOf(bare(r.account)) >= 0 || (mainId !== "" && bare(r.account) === mainId) }
+    // An account the network hasn't seen can still have tokens waiting at its receive address (0.22),
+    // and an unread account isn't known to be empty yet (so assetRows sees it is still being read).
+    var shows = function(r) { return r.unread === true || ((r.found || (Array.isArray(r.canonical) && r.canonical.length > 0)) && blockHolds(r)) || r.watched || kept.indexOf(bare(r.account)) >= 0 || (mainId !== "" && bare(r.account) === mainId) }
     var empty = list.filter(function(r) { return !shows(r) })
     return { shown: showEmpty ? list : list.filter(shows), empty: empty.length }
 }
@@ -2064,7 +2090,7 @@ export function bridgeNetRows(read, own, tokens) {
         var written = "Public/" + String(a.account || "").replace(/^Public\//, "")
         var viewOnly = mine !== null && !a.watched && mine.indexOf(written) < 0
         var title = viewOnly ? "LEZ 0.3 account " + id + ", view only: your LEZ 0.4 wallet can't sign for it" : (a.watched ? "Watched account " : "Public account ") + id
-        return { account: a.account, title: title, found: !!a.found, watched: !!a.watched, viewOnly: viewOnly, copyable: !viewOnly, other: Number(a.other_tokens) || 0, assets: assets,
+        return { account: a.account, title: title, found: !!a.found, watched: !!a.watched, viewOnly: viewOnly, copyable: !viewOnly, unread: a.unread === true, kept: a.kept === true, other: Number(a.other_tokens) || 0, assets: assets,
                  canonical: canonicalAssets(a.found ? a.canonical : (a.canonical || []).filter(function(c) { return c && c.ata })) }
     })
     if (mine === null)
@@ -2343,13 +2369,14 @@ export function amountHolds(amount) {
 /// row of its own in this list, at 0 too, and its account's own LEZ (what pays that account's
 /// network fees) isn't a second "LEZ" row: it rides on the token row as `fee`, shown in the gear.
 /// Such rows carry `added: true` and `addedState` ("ready" | "setting_up").
-export function assetRows(blocks, known, keep, main, wrappedNative, added) {
+export function assetRows(blocks, known, keep, main, wrappedNative, added, anyUnread) {
     var byDef = {}
     ;(Array.isArray(known) ? known : []).forEach(function(k) { if (k && k.definition && !byDef[k.definition]) byDef[String(k.definition)] = k })
     var wn = wrappedNativeToken(wrappedNative)
     var bare = function(a) { return String(a || "").replace(/^(Public|Private)\//, "") }
     var kept = (Array.isArray(keep) ? keep : []).map(bare)
     var mainId = bare(main)
+    var reading = assetsReading(blocks).unread > 0 || anyUnread === true
     var addedList = (Array.isArray(added) ? added : []).filter(function(t) { return t && t.definition && t.account })
     var holdOf = {}
     addedList.forEach(function(t) { var h = bare(t.account); if (h !== "" && h !== mainId && !holdOf[h]) holdOf[h] = t })
@@ -2368,7 +2395,7 @@ export function assetRows(blocks, known, keep, main, wrappedNative, added) {
         var hold = holdOf[id] || null
         var fee = ""
         var base = { account: String(b.account || ""), priv: b.isPrivate === true, short: keyShown(id), copyable: b.copyable !== false && b.isPrivate !== true,
-                     watched: b.watched === true, viewOnly: b.viewOnly === true, lookalikeWarning: "", block: b, added: false, addedState: "", fee: "" }
+                     watched: b.watched === true, viewOnly: b.viewOnly === true, lookalikeWarning: "", block: b, added: false, addedState: "", fee: "", checking: false }
         var row = function(extra) { var r = {}; for (var k in base) r[k] = base[k]; for (var e in extra) r[e] = extra[e]; return r }
         var assets = Array.isArray(b.assets) ? b.assets : []
         var lezAsset = assets.filter(function(a) { return a && a.symbol === "LEZ" && !a.definition })[0] || null
@@ -2405,7 +2432,7 @@ export function assetRows(blocks, known, keep, main, wrappedNative, added) {
             if (!hasRow)
                 mine.push(row({ key: base.account + "|t|" + hdef + "|added", symbol: addedName(hold), name: "", amount: "0",
                                 lez: false, bridged: false, canonical: true, definition: hdef, older: hold.older === true, ata: "",
-                                wrappedNative: !!wn && wn.definition === hdef, lookalikeWarning: "", asset: null }))
+                                wrappedNative: !!wn && wn.definition === hdef, lookalikeWarning: "", asset: null, checking: reading }))
             mine.forEach(function(r) {
                 if (r.canonical && r.definition === hdef) { r.added = true; r.addedState = hold.state === "setting_up" ? "setting_up" : "ready"; r.fee = fee }
             })
@@ -2413,8 +2440,11 @@ export function assetRows(blocks, known, keep, main, wrappedNative, added) {
         }
         if (mine.length === 0 && (base.watched || kept.indexOf(id) >= 0))
             mine.push(lezRow(lezAsset ? String(lezAsset.amount) : "0"))
-        if (mainId !== "" && id === mainId)
+        if (mainId !== "" && id === mainId) {
             mainRow = lezRow(lezAsset ? String(lezAsset.amount) : "0")
+            if (b.unread === true && !amountHolds(mainRow.amount))
+                mainRow.checking = true
+        }
         rows = rows.concat(mine)
     })
     // An added token whose account isn't read yet (being set up): its row, at 0.
@@ -2424,7 +2454,7 @@ export function assetRows(blocks, known, keep, main, wrappedNative, added) {
         rows.push({ key: "Public/" + id + "|t|" + def + "|added", symbol: addedName(t), name: t.state === "setting_up" ? "Being set up" : "", amount: "0",
                     account: "Public/" + id, priv: false, short: keyShown(id), copyable: t.state !== "setting_up", watched: false, viewOnly: false,
                     lookalikeWarning: "", block: null, lez: false, bridged: false, canonical: true, definition: def, older: t.older === true, ata: "",
-                    wrappedNative: !!wn && wn.definition === def, asset: null, added: true, addedState: t.state === "setting_up" ? "setting_up" : "ready", fee: "" })
+                    wrappedNative: !!wn && wn.definition === def, asset: null, added: true, addedState: t.state === "setting_up" ? "setting_up" : "ready", fee: "", checking: reading })
     })
     // One token, one row (Jef 2026-12-12, "why two"): a token account made by Add a token that
     // still holds 0 isn't listed while the same token is held elsewhere in this wallet (its
