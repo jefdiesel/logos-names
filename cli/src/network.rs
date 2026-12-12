@@ -84,6 +84,25 @@ pub struct Network {
     /// registry (`symbol`, `name`, `definitionId`, `decimals`). The token program stores no
     /// decimals, so amounts of an unlisted token are shown in base units only.
     pub tokens: Vec<KnownToken>,
+    /// Optional wrapped native LEZ token (`wrapped_native`: `{program, definition, symbol}`).
+    /// `None` when absent or when `program` or `definition` is empty.
+    pub wrapped_native: Option<WrappedNative>,
+}
+
+/// Optional wrapped native LEZ configuration in a network profile.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WrappedNative {
+    pub program: String,
+    pub definition: String,
+    pub symbol: String,
+}
+
+fn wrapped_native(value: &Value) -> Option<WrappedNative> {
+    let text = |key: &str| value[key].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+    let program = text("program")?;
+    let definition = text("definition")?;
+    let symbol = text("symbol").unwrap_or_else(|| "wLEZ".to_owned());
+    Some(WrappedNative { program, definition, symbol })
 }
 
 /// A token from a profile's `tokens` list.
@@ -187,6 +206,7 @@ impl Network {
             lez_chunk: id_list(&programs["lez_chunk"]),
             retired_registries: programs["retired_registries"].as_array().into_iter().flatten().filter_map(text_of).collect(),
             tokens: known_tokens(&json["tokens"]),
+            wrapped_native: wrapped_native(&json["wrapped_native"]),
         })
     }
 
@@ -457,6 +477,34 @@ mod tests {
         assert_eq!(network.pin_for("http://127.0.0.1:4000"), None, "another sequencer: the wallet asks it");
         network.zone_from_env = true;
         assert_eq!(network.pin_for("http://127.0.0.1:4000"), Some(A));
+    }
+
+    #[test]
+    fn wrapped_native_is_active_only_when_both_ids_are_set() {
+        let testnet = Network::built_in("lez-testnet").unwrap();
+        assert_eq!(testnet.wrapped_native, None, "empty ids leave wrapped_native inactive");
+        assert_eq!(Network::built_in("local").unwrap().wrapped_native, None);
+        let active = Network::parse(
+            r#"{"name":"x","rpc":"http://127.0.0.1:1","programs":{},"wrapped_native":{"program":"P1","definition":"D1","symbol":"wLEZ"}}"#,
+            "x",
+        )
+        .unwrap();
+        assert_eq!(
+            active.wrapped_native,
+            Some(WrappedNative { program: "P1".into(), definition: "D1".into(), symbol: "wLEZ".into() })
+        );
+        let default_sym = Network::parse(
+            r#"{"name":"x","rpc":"http://127.0.0.1:1","programs":{},"wrapped_native":{"program":"P1","definition":"D1"}}"#,
+            "x",
+        )
+        .unwrap();
+        assert_eq!(default_sym.wrapped_native.unwrap().symbol, "wLEZ");
+        let half = Network::parse(
+            r#"{"name":"x","rpc":"http://127.0.0.1:1","programs":{},"wrapped_native":{"program":"P1","definition":"","symbol":"wLEZ"}}"#,
+            "x",
+        )
+        .unwrap();
+        assert_eq!(half.wrapped_native, None);
     }
 
     #[test]

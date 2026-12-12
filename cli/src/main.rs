@@ -397,6 +397,11 @@ struct Cli {
     #[arg(long, env = "NAMES_AMM_CONFIG", global = true, value_parser = parse_account)]
     amm_config: Option<AccountId>,
 
+    /// Account ID of the wLEZ wrapper program `names wrap` and `names unwrap` use. Defaults to
+    /// the network profile's `wrapped_native.program`.
+    #[arg(long, env = "NAMES_WLEZ_PROGRAM", global = true, value_parser = parse_account)]
+    wlez_program: Option<AccountId>,
+
     /// The LEZ zone this command runs on, instead of the one in use: `home`, a zone's
     /// name, or its channel (`names zone list` shows them). Not together with `--rpc`.
     #[arg(long, env = "LOGOS_NAMES_ZONE", global = true)]
@@ -914,6 +919,10 @@ enum Command {
     /// Swap fungible tokens on Logos's AMM (`names swap quote ...` or
     /// `names swap --from <def> --to <def> --amount <base units>`).
     Swap(swap::SwapArgs),
+    /// Wrap native LEZ into wLEZ (1:1 in base units).
+    Wrap(wrap::WrapArgs),
+    /// Unwrap wLEZ back into native LEZ (1:1 in base units).
+    Unwrap(wrap::UnwrapArgs),
     /// NFTs of the reference NFT program: list, make an account ready for a collection,
     /// send, burn, print, receive. Needs `--nft-program` (or NAMES_NFT_PROGRAM).
     #[command(subcommand)]
@@ -1076,6 +1085,7 @@ mod app_secret;
 #[allow(dead_code)] // the module's own parts
 mod text;
 mod swap;
+mod wrap;
 mod turn;
 mod tokens;
 mod nft;
@@ -2754,6 +2764,7 @@ impl Client {
     /// Dry-runs a public change with the same `simulate` and `fees::public` calculation that
     /// `transact` + `check_payer` use, without signing or sending anything. Returns JSON:
     /// `{about, at_most, cycles, limit, spent, simulated, payer?, balance?, covered?, revert?}`.
+    #[allow(dead_code)]
     pub(crate) async fn estimate_public(
         &self,
         mentions: Vec<AccountMention>,
@@ -2761,6 +2772,19 @@ impl Client {
         programs: Vec<(AccountId, Program)>,
         spent: u128,
         fallback_cycles: u64,
+    ) -> Result<serde_json::Value> {
+        self.estimate_public_with_payer(mentions, message, programs, spent, fallback_cycles, None)
+            .await
+    }
+
+    pub(crate) async fn estimate_public_with_payer(
+        &self,
+        mentions: Vec<AccountMention>,
+        message: Vec<u8>,
+        programs: Vec<(AccountId, Program)>,
+        spent: u128,
+        fallback_cycles: u64,
+        explicit_payer: Option<AccountId>,
     ) -> Result<serde_json::Value> {
         let (cycles, limit, simulated) = if prover::can_run() {
             match self.simulate(&mentions, &message, programs).await {
@@ -2779,10 +2803,12 @@ impl Client {
         };
         let quote = self.wallet.client().get_fee_state().await?;
         let estimate = fees::public(&quote, cycles, limit, message.len());
-        let payer = mentions
-            .iter()
-            .find(|mention| mention.authorizes)
-            .and_then(|mention| mention.identity.public_account_id());
+        let payer = explicit_payer.or_else(|| {
+            mentions
+                .iter()
+                .find(|mention| mention.authorizes)
+                .and_then(|mention| mention.identity.public_account_id())
+        });
         let balance = match payer {
             Some(id) => self.wallet.get_account_balance(id).await.ok(),
             None => None,
@@ -4941,6 +4967,8 @@ fn runs_off_home(command: &Command) -> bool {
         | Command::Bridge { .. }
         | Command::Token(_)
         | Command::Swap(_)
+        | Command::Wrap(_)
+        | Command::Unwrap(_)
         | Command::Chunk(_)
         | Command::Module(_)
         | Command::Zone(_)
@@ -5206,6 +5234,8 @@ async fn run() -> Result<()> {
                         action: Some(swap::SwapAction::Quote { .. }),
                         ..
                     })
+                    | Command::Wrap(wrap::WrapArgs { dry_run: true, .. })
+                    | Command::Unwrap(wrap::UnwrapArgs { dry_run: true, .. })
                     | Command::Nft(nft::NftCommand::Info { .. })
                     | Command::Module(
                         module::Request::AccountNew { .. }
@@ -5250,6 +5280,27 @@ async fn run() -> Result<()> {
         ata_program: token_env.ata_program,
         amounts: token_env.amounts.clone(),
     };
+    let wrap_env = wrap::WrapEnv {
+        wlez_program: cli.wlez_program.or_else(|| {
+            if on_home {
+                net.wrapped_native.as_ref().and_then(|w| parse_account(w.program.trim()).ok())
+            } else {
+                None
+            }
+        }),
+        wlez_definition: if on_home && cli.wlez_program.is_none() {
+            net.wrapped_native.as_ref().and_then(|w| parse_account(w.definition.trim()).ok())
+        } else {
+            None
+        },
+        wlez_symbol: if on_home {
+            net.wrapped_native.as_ref().map_or_else(|| "wLEZ".to_owned(), |w| w.symbol.clone())
+        } else {
+            "wLEZ".to_owned()
+        },
+        token_program: cli.token_program.or(official_token),
+        ata_program: token_env.ata_program,
+    };
     match cli.command {
         Command::Setup { shield } => setup(&mut client, shield).await,
         Command::Chain(command) => {
@@ -5266,6 +5317,8 @@ async fn run() -> Result<()> {
             client.token(&tokens, &token_env, command).await
         }
         Command::Swap(args) => client.swap(&swap_env, args).await,
+        Command::Wrap(args) => client.wrap(&wrap_env, args).await,
+        Command::Unwrap(args) => client.unwrap(&wrap_env, args).await,
         Command::Module(module::Request::Token(request)) => {
             let tokens = tokens::Tokens::select_for_network(cli.token_program, &cli.token_codec, official_token, &legacy_tokens)?;
             client.module_token(&tokens, request).await

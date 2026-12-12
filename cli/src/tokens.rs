@@ -2470,6 +2470,28 @@ impl Client {
         fee_payer: AccountId,
         fallback_cycles: u64,
     ) -> Result<(HashType, u64)> {
+        self.submit_public_program_call_with_spent(
+            mentions,
+            message,
+            programs,
+            fee_payer,
+            0,
+            fallback_cycles,
+        )
+        .await
+    }
+
+    /// Like [`Self::submit_public_program_call`], with `spent` native LEZ moving out of `fee_payer`
+    /// in addition to the transaction fee (e.g. `names wrap`).
+    pub(crate) async fn submit_public_program_call_with_spent(
+        &mut self,
+        mentions: Vec<AccountMention>,
+        message: Vec<u8>,
+        programs: Vec<(AccountId, Program)>,
+        fee_payer: AccountId,
+        spent: u128,
+        fallback_cycles: u64,
+    ) -> Result<(HashType, u64)> {
         if self.is_private(fee_payer) || self.wallet.get_account_initial_key(fee_payer).is_none() {
             bail!("the fee payer Public/{fee_payer} must be a public account of this wallet");
         }
@@ -2485,7 +2507,7 @@ impl Client {
             (fallback_cycles, crate::unchecked_limit(fallback_cycles))
         };
         let max_fee = self
-            .check_payer(&paying, message.len(), 0, limit, cycles)
+            .check_payer(&paying, message.len(), spent, limit, cycles)
             .await?;
         if std::env::var_os("LOGOS_NAMES_DRY_RUN").is_some() {
             bail!("LOGOS_NAMES_DRY_RUN is set, so nothing was sent");
@@ -2509,7 +2531,7 @@ impl Client {
         println!("applied in block {block}");
         let line = match block_fee {
             Some(paid) => Some(format!("fee paid: {paid}")),
-            None => crate::fees::paid_line_of(before, self.held_by(&paying).await, 0),
+            None => crate::fees::paid_line_of(before, self.held_by(&paying).await, spent),
         };
         if let Some(line) = line {
             println!("{line}");

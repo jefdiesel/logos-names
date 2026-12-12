@@ -3855,6 +3855,14 @@ impl Names {
         } else {
             json!([])
         };
+        config["wrapped_native"] = if zones.current() == 0 && on_profile_chain {
+            match profile::wrapped_native() {
+                Some(w) => json!({ "program": w.program, "definition": w.definition, "symbol": w.symbol }),
+                None => Value::Null,
+            }
+        } else {
+            Value::Null
+        };
         config["cli"] = json!(cli::find_program(self.cli.as_deref()).map(|path| path.to_string_lossy().into_owned()));
         config["cli_wallet"] = json!(self.resolve_wallet(self.cli_wallet.as_deref()).map(|dir| dir.to_string_lossy().into_owned()));
         config["module_version"] = json!(MODULE_VERSION);
@@ -8535,10 +8543,15 @@ impl NamesModule for Names {
             // 0.21.1 R6-3, Names 0.22): current first, then legacy, from the same reply as LEZ.
             let canonical_current = self.call_token_program().filter(|_| url == self.sequencer);
             let canonical = provider::reachable_token_programs(canonical_current.as_ref());
-            // And where tokens sent to each account arrive: its ATA for each profile token (0.22).
-            let atas = canonical_current.as_ref().and_then(|_| registry::parse_account(profile::ata().trim()).ok()).map(|program| bridge_net::Atas {
-                program,
-                definitions: profile::tokens().iter().filter_map(|t| registry::parse_account(t.definition.trim()).ok()).collect(),
+            // And where tokens sent to each account arrive: its ATA for each profile token (and wrapped_native).
+            let atas = canonical_current.as_ref().and_then(|_| registry::parse_account(profile::ata().trim()).ok()).map(|program| {
+                let mut definitions: Vec<AccountId> = profile::tokens().iter().filter_map(|t| registry::parse_account(t.definition.trim()).ok()).collect();
+                if let Some(w_def) = profile::wrapped_native().and_then(|w| registry::parse_account(w.definition.trim()).ok()) {
+                    if !definitions.contains(&w_def) {
+                        definitions.push(w_def);
+                    }
+                }
+                bridge_net::Atas { program, definitions }
             }).filter(|atas| !atas.definitions.is_empty());
             let key = format!(
                 "{BRIDGE_NET_KEY}{url}:{}:{}:{}",
@@ -9768,6 +9781,18 @@ impl NamesModule for Names {
         if let Err(refused) = only_the_names_app() {
             return reply(Err(refused));
         }
+        // Step 9: LEZ <-> wrapped_native is always exact 1:1 with no pool, no fee except gas, no min-out.
+        if let Some(wrapped) = profile::wrapped_native() {
+            if let Some(mode) = swap::detect_wrap_mode(&from, &to, Some(wrapped)) {
+                return reply((|| {
+                    if !self.swap_here() {
+                        return Err("Swap works on the network's own chain, in its home zone.".to_owned());
+                    }
+                    let base = swap::base_units(&amount, 0)?;
+                    Ok(swap::wrap_quote_view(mode, wrapped, base))
+                })());
+            }
+        }
         let asked = (|| {
             if !self.swap_here() {
                 return Err("Swap works on the network's own chain, in its home zone.".to_owned());
@@ -9793,6 +9818,129 @@ impl NamesModule for Names {
     fn cli_swap(&mut self, from: String, to: String, amount: String, input: String, output: String, min_out: String) -> String {
         if let Err(refused) = only_the_names_app() {
             return reply(Err(refused));
+        }
+        // Step 9: LEZ <-> wrapped_native goes through the standard approval sheet (1:1 wrap/unwrap;
+        // creates the per-token holding account on first wrap in the same approval).
+        if let Some(wrapped) = profile::wrapped_native() {
+            if let Some(mode) = swap::detect_wrap_mode(&from, &to, Some(wrapped)) {
+                return reply((|| {
+                    if !self.swap_here() {
+                        return Err("Swap works on the network's own chain, in its home zone.".to_owned());
+                    }
+                    let base = swap::base_units(&amount, 0)?;
+                    let wlez_program = registry::parse_account(wrapped.program.trim())?;
+                    let wlez_def = registry::parse_account(wrapped.definition.trim())?;
+                    let pdas = swap::wlez_pdas(&wlez_program);
+                    if wlez_def != pdas.definition {
+                        return Err("the network profile's wrapped_native.definition does not match the wLEZ program".to_owned());
+                    }
+                    let token_program = self
+                        .call_token_program()
+                        .ok_or("Swap works on the network's own chain, in its home zone.")?;
+                    let held = self.held()?;
+                    let now = provider::now_ms();
+                    match mode {
+                        swap::WrapMode::Wrap => {
+                            let (priv_in, from_id) = provider::account_ref(&input)?;
+                            if priv_in || !held.public.contains(&from_id) {
+                                return Err(format!("{} isn't a public account of this wallet.", provider::account_written(priv_in, &from_id)));
+                            }
+                            let def_text = registry::account_text(&pdas.definition);
+                            let (to_id, initialize_holding) = if !output.trim().is_empty() {
+                                let (priv_out, out_id) = provider::account_ref(&output)?;
+                                if priv_out || !held.public.contains(&out_id) {
+                                    return Err(format!("{} isn't a public account of this wallet.", provider::account_written(priv_out, &out_id)));
+                                }
+                                let deadline = registry::Deadline::after(TOKEN_READ_WAIT);
+                                let found = bridge_net::get_account(&self.sequencer, &out_id, deadline)
+                                    .map_err(|why| format!("Couldn't read the network just now ({}). Try again.", why.trim_end_matches('.')))?;
+                                match bridge_net::slot_of(&found, &token_program) {
+                                    bridge_net::Slot::Holds(other, _) if other == pdas.definition => (out_id, false),
+                                    bridge_net::Slot::Holds(_, _) => {
+                                        return Err(format!("{} already holds another token; choose another account.", provider::account_written(false, &out_id)));
+                                    }
+                                    bridge_net::Slot::Definition => {
+                                        return Err(format!("{} is a token's own address.", provider::account_written(false, &out_id)));
+                                    }
+                                    bridge_net::Slot::Unreadable => {
+                                        return Err(format!("{} holds unreadable token data.", provider::account_written(false, &out_id)));
+                                    }
+                                    bridge_net::Slot::Free | bridge_net::Slot::Unseen => (out_id, true),
+                                }
+                            } else {
+                                let setup = self.cli_setup()?;
+                                self.no_job_running()?;
+                                let label = format!("token:{}", &def_text[..def_text.len().min(8)]);
+                                let made = cli::run_account_new(&setup, "public", &label)?;
+                                self.forget_balances();
+                                let made_text = made["account"].as_str().ok_or("the new wLEZ account wasn't given back")?;
+                                let (_, out_id) = provider::account_ref(made_text)?;
+                                (out_id, true)
+                            };
+                            let request = provider::own_wrap_request(
+                                NAMES_APP,
+                                &wlez_program,
+                                &token_program,
+                                &wrapped.symbol,
+                                &from_id,
+                                &to_id,
+                                base,
+                                initialize_holding,
+                                now,
+                            )?;
+                            let request_id = self.queue_own(request, now)?;
+                            Ok(json!({
+                                "request": request_id,
+                                "mode": "wrap",
+                                "account": provider::account_written(false, &to_id),
+                                "initialize_holding": initialize_holding,
+                            }))
+                        }
+                        swap::WrapMode::Unwrap => {
+                            let setup = self.cli_setup()?;
+                            let main_pub = cli::default_public(&setup)?;
+                            let fee_payer = registry::parse_account(&main_pub)?;
+                            let to_id = if output.trim().is_empty() {
+                                fee_payer
+                            } else {
+                                let (priv_out, out_id) = provider::account_ref(&output)?;
+                                if priv_out || !held.public.contains(&out_id) {
+                                    return Err(format!("{} isn't a public account of this wallet.", provider::account_written(priv_out, &out_id)));
+                                }
+                                out_id
+                            };
+                            let from_ata = input.trim().is_empty();
+                            let from_holding = if from_ata {
+                                fee_payer
+                            } else {
+                                let (priv_in, in_id) = provider::account_ref(&input)?;
+                                if priv_in || !held.public.contains(&in_id) {
+                                    return Err(format!("{} isn't a public account of this wallet.", provider::account_written(priv_in, &in_id)));
+                                }
+                                in_id
+                            };
+                            let request = provider::own_unwrap_request(
+                                NAMES_APP,
+                                &wlez_program,
+                                &token_program,
+                                &wrapped.symbol,
+                                &from_holding,
+                                &to_id,
+                                &fee_payer,
+                                base,
+                                from_ata,
+                                now,
+                            )?;
+                            let request_id = self.queue_own(request, now)?;
+                            Ok(json!({
+                                "request": request_id,
+                                "mode": "unwrap",
+                                "account": provider::account_written(false, &to_id),
+                            }))
+                        }
+                    }
+                })());
+            }
         }
         let mut shown = Value::Null;
         let out = reply((|| {
@@ -10436,7 +10584,8 @@ impl NamesModule for Names {
             if !(checked["token_setup"].is_string() && token == Some(program)) {
                 self.call_root_allowed(&program)?;
             }
-            let label = program_registry::label(&registry::account_text(&program));
+            let label = program_registry::label(&registry::account_text(&program))
+                .or_else(|| provider::profile_wrapped_native_label(&program, profile::wrapped_native()));
             let mut request = provider::call_request_with(&app, &program_id, &accounts_json, &instruction_hex, &summary, label.as_ref(), self.program.as_ref(), token.as_ref(), now)?;
             if self.is_listed_nft_program(&program) {
                 if let Some(warnings) = request["warnings"].as_array_mut() {
@@ -12894,6 +13043,24 @@ impl Names {
                 outcome["job"] = job["id"].clone();
                 None
             }
+            provider::CALL if request["app"] == NAMES_APP && request["own"] == provider::OWN_UNWRAP && request["from_ata"] == true => {
+                let amount = request["wrap_amount"].as_str().unwrap_or_default().to_owned();
+                let to_text = request["to_account"].as_str().unwrap_or_default();
+                let (_, to_id) = provider::account_ref(to_text)?;
+                let to_bare = registry::account_text(&to_id);
+                let sym = request["wrap_symbol"].as_str().unwrap_or("wLEZ").to_owned();
+                let job = self.wallet_job("unwrap", |setup| {
+                    cli::default_public(setup)?;
+                    Ok(vec!["unwrap".into(), format!("--amount={amount}"), format!("--to={to_bare}"), "--json".into()])
+                })?;
+                self.log_started(
+                    &reply(Ok(job.clone())),
+                    json!({ "kind": "swap", "chain": "lez", "from": chosen[0], "to": to_text, "amount": format!("{amount} {sym}"), "least": format!("{amount} LEZ") }),
+                );
+                outcome["state"] = json!("running");
+                outcome["job"] = job["id"].clone();
+                None
+            }
             provider::CALL => {
                 // A call that reaches token accounts is sent only as its trial run showed it, with
                 // the account it was tried with (Names 0.21); nothing is sent otherwise, and the
@@ -13153,6 +13320,46 @@ impl Names {
         if message.is_empty() {
             return Err("this request has nothing to send".to_owned());
         }
+        // Step 9: Names' own 1:1 wLEZ Wrap / Unwrap approval sheet builds the exact wLEZ actors
+        // (matching wlez_core::wrap_actors / unwrap_actors) rooted at (settings_pda, wlez_program).
+        if request["app"] == NAMES_APP && request["own"] == provider::OWN_WRAP {
+            let token_program = registry::parse_account(request["token_program"].as_str().unwrap_or_default())?;
+            let (_, to_holding) = provider::account_ref(request["to_account"].as_str().unwrap_or_default())?;
+            let amount: u128 = request["wrap_amount"].as_str().and_then(|s| s.parse().ok()).filter(|&v| v > 0).ok_or("invalid wrap amount")?;
+            let initialize_holding = request["initialize_holding"] == true;
+            if message != swap::wlez_wrap_message(&signer, &to_holding, amount) {
+                return Err("this wrap instruction isn't the one the prompt showed; nothing was sent".to_owned());
+            }
+            let pdas = swap::wlez_pdas(&program);
+            let mentions = vec![
+                Mention { account: pdas.settings, program, seed: Some(swap::wlez_settings_seed()), pda_program: None, signs: false },
+                Mention { account: signer, program: registry::NATIVE_TOKEN, seed: None, pda_program: None, signs: true },
+                Mention { account: pdas.vault, program: registry::NATIVE_TOKEN, seed: Some(swap::wlez_vault_seed()), pda_program: Some(program), signs: false },
+                Mention { account: pdas.definition, program: token_program, seed: Some(swap::wlez_definition_seed()), pda_program: Some(program), signs: false },
+                Mention { account: to_holding, program: token_program, seed: None, pda_program: None, signs: initialize_holding },
+            ];
+            return Ok((program, Change { message, mentions, signer, needs: amount, extra: Value::Null }, false));
+        }
+        if request["app"] == NAMES_APP && request["own"] == provider::OWN_UNWRAP && request["from_ata"] != true {
+            let token_program = registry::parse_account(request["token_program"].as_str().unwrap_or_default())?;
+            let (_, to) = provider::account_ref(request["to_account"].as_str().unwrap_or_default())?;
+            let (_, fee_payer) = provider::account_ref(request["fee_payer"].as_str().unwrap_or_default())?;
+            let amount: u128 = request["wrap_amount"].as_str().and_then(|s| s.parse().ok()).filter(|&v| v > 0).ok_or("invalid unwrap amount")?;
+            if message != swap::wlez_unwrap_message(&signer, &to, amount) {
+                return Err("this unwrap instruction isn't the one the prompt showed; nothing was sent".to_owned());
+            }
+            let pdas = swap::wlez_pdas(&program);
+            let mentions = vec![
+                Mention { account: pdas.settings, program, seed: Some(swap::wlez_settings_seed()), pda_program: None, signs: false },
+                Mention { account: signer, program: token_program, seed: None, pda_program: None, signs: true },
+                Mention { account: pdas.burn_holding, program: token_program, seed: Some(swap::wlez_burn_holding_seed()), pda_program: Some(program), signs: false },
+                Mention { account: pdas.definition, program: token_program, seed: Some(swap::wlez_definition_seed()), pda_program: Some(program), signs: false },
+                Mention { account: pdas.vault, program: registry::NATIVE_TOKEN, seed: Some(swap::wlez_vault_seed()), pda_program: Some(program), signs: false },
+                Mention { account: to, program: registry::NATIVE_TOKEN, seed: None, pda_program: None, signs: false },
+            ];
+            let extra = json!({ "fee_payer": registry::account_text(&fee_payer) });
+            return Ok((program, Change { message, mentions, signer, needs: 0, extra }, false));
+        }
         let mut mentions = vec![Mention { account: signer, program, seed: None, pda_program: None, signs: true }];
         let mut reads_clock = false;
         for reached in provider::stored_reached(request)? {
@@ -13239,6 +13446,9 @@ impl Names {
     fn call_trial_as(&self, request: &Value, signer: &str) -> Option<served::Snap> {
         let setup = self.cli_setup().ok()?;
         if request["zone_in_use"] == false || setup.wallet_ready().is_err() {
+            return None;
+        }
+        if request["app"] == NAMES_APP && request["own"] == provider::OWN_UNWRAP && request["from_ata"] == true {
             return None;
         }
         let (program, change, _reads_clock) = Self::build_public_call_change(request, signer).ok()?;
@@ -14179,14 +14389,17 @@ impl Names {
     fn swap_here(&self) -> bool {
         self.zones.current() == 0
             && self.sequencer.trim().trim_end_matches('/') == profile::sequencer().trim().trim_end_matches('/')
-            && ((!profile::amm().is_empty() && !profile::amm_config().is_empty()) || !profile::tokens().is_empty())
+            && ((!profile::amm().is_empty() && !profile::amm_config().is_empty())
+                || !profile::tokens().is_empty()
+                || profile::wrapped_native().is_some())
     }
 
-    /// Resolves a Swap pair from the network profile's tokens plus the tokens added with "Add a
-    /// token" (`tokens-added.json`), reusing Assets' cached on-chain definition names when needed
-    /// (no new network read).
+    /// Resolves a Swap pair from the network profile's tokens (plus optional `wrapped_native`) and
+    /// the tokens added with "Add a token" (`tokens-added.json`), reusing Assets' cached on-chain
+    /// definition names when needed (no new network read).
     fn swap_pair(&mut self, from: &str, to: &str) -> Result<(swap::SwapToken, swap::SwapToken), String> {
         let tokens = profile::tokens();
+        let wrapped = profile::wrapped_native();
         let added = self.tokens_added_now();
         let dir = config_dir();
         let program = self.call_token_program();
@@ -14194,8 +14407,8 @@ impl Names {
             let (dir, program) = (dir.as_deref()?, program.as_ref()?);
             bridge_net::cached_canonical_name(dir, program, definition)
         };
-        let from = swap::resolve(tokens, &added, from, &cached)?;
-        let to = swap::resolve(tokens, &added, to, &cached)?;
+        let from = swap::resolve_with_wrapped(tokens, wrapped, &added, from, &cached)?;
+        let to = swap::resolve_with_wrapped(tokens, wrapped, &added, to, &cached)?;
         Ok((from, to))
     }
 

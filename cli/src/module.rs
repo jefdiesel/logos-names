@@ -189,6 +189,10 @@ struct Change {
     /// approval sheet showed); `send` runs the call again first and sends nothing past them.
     #[serde(default)]
     token_limits: Vec<TokenLimit>,
+    /// Optional explicit public fee payer (e.g. `unwrap`, where the holding account signs for wLEZ
+    /// and the main public account pays the transaction fee).
+    #[serde(default)]
+    fee_payer: Option<String>,
 }
 
 /// One holding a call may take tokens from, and how many at most (base units, decimal text).
@@ -202,6 +206,16 @@ impl Change {
     /// The token program the change names, if any.
     fn token_program(&self) -> Result<Option<AccountId>> {
         self.token_program.as_deref().map(|text| parse_account(text.trim()).map_err(|error| anyhow!(error))).transpose()
+    }
+
+    /// Optional explicit public fee payer for this change.
+    fn fee_payer(&self) -> Result<Option<AccountId>> {
+        self.fee_payer
+            .as_deref()
+            .map(|text| text.trim().strip_prefix("Public/").unwrap_or(text.trim()))
+            .filter(|text| !text.is_empty())
+            .map(|text| parse_account(text).map_err(|error| anyhow!(error)))
+            .transpose()
     }
 
     /// The token limits, read: `(account, most)`.
@@ -588,6 +602,11 @@ impl Client {
                 .map_err(|error| anyhow!("the wallet couldn't run this call again to check what it moves ({error:#}); nothing was sent"))?;
             crate::public_effects::check_token_limits(&found, &limits)?;
         }
+        if let Some(payer) = change.fee_payer()? {
+            self.submit_public_program_call_with_spent(mentions, message, programs, payer, spent, cycles)
+                .await?;
+            return Ok(());
+        }
         self.transact(mentions, message, programs, spent, cycles).await
     }
 
@@ -616,7 +635,8 @@ impl Client {
         }
         let cycles = cycles + if nft { crate::NFT_CYCLES } else { 0 };
         let token = change.token_program()?;
-        let mut estimate = self.estimate_public(mentions.clone(), message.clone(), programs.clone(), spent, cycles).await?;
+        let fee_payer = change.fee_payer()?;
+        let mut estimate = self.estimate_public_with_payer(mentions.clone(), message.clone(), programs.clone(), spent, cycles, fee_payer).await?;
         // Names 0.21: what a call that reaches token accounts moves, for the approval sheet. Only
         // when the call was tried and didn't fail; without a trial the sheet can't be approved.
         if let Some(token) = token {

@@ -52,6 +52,19 @@ export function profileProblems(profile, file) {
   else for (const value of chunk) if (!BASE58_ID.test(value)) where(`programs.lez_chunk "${value}" is not a base58 account id`);
   if (Array.isArray(chunk) && new Set(chunk).size !== chunk.length) where("programs.lez_chunk lists an id twice");
   for (const value of programs.retired_registries ?? []) if (!BASE58_ID.test(value)) where(`retired registry "${value}" is not a base58 account id`);
+  if (profile.wrapped_native !== undefined && profile.wrapped_native !== null) {
+    const wn = profile.wrapped_native;
+    if (typeof wn !== "object" || Array.isArray(wn)) where("wrapped_native must be an object");
+    else {
+      for (const key of ["program", "definition"]) {
+        const value = wn[key] ?? "";
+        if (value !== "" && !BASE58_ID.test(value)) where(`wrapped_native.${key} "${value}" is not a base58 account id`);
+      }
+      if ((wn.program ?? "") !== "" && (wn.definition ?? "") === "") where("wrapped_native.definition is required when wrapped_native.program is set");
+      if ((wn.definition ?? "") !== "" && (wn.program ?? "") === "") where("wrapped_native.program is required when wrapped_native.definition is set");
+      if (wn.symbol !== undefined && typeof wn.symbol !== "string") where("wrapped_native.symbol must be a string");
+    }
+  }
   if (profile.web?.rpc !== undefined && !/^https?:\/\/\S+$/.test(profile.web.rpc)) where("web.rpc is not an http(s) URL");
   return problems;
 }

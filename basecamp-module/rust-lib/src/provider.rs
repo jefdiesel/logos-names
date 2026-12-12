@@ -470,6 +470,18 @@ pub fn token_of(request: &Value) -> Option<AccountId> {
 /// follow. The name is the token maker's own text, so it is cleaned, and the
 /// definition's ID is always shown with it.
 pub fn add_token(request: &mut Value, name: Option<&str>, program: &AccountId, label: Option<&Value>) {
+    add_token_with_profile(request, name, program, label, crate::profile::tokens(), crate::profile::wrapped_native());
+}
+
+/// Like [`add_token`], checking look-alike names against `profile_tokens` and `wrapped_native`.
+pub fn add_token_with_profile(
+    request: &mut Value,
+    name: Option<&str>,
+    program: &AccountId,
+    label: Option<&Value>,
+    profile_tokens: &[crate::profile::KnownToken],
+    wrapped: Option<&crate::profile::WrappedNative>,
+) {
     // The network's own token program, named by its profile (`profile_token_label`), is kept as is.
     let label = match label {
         Some(label) if label["profile"] == true => label.clone(),
@@ -479,10 +491,36 @@ pub fn add_token(request: &mut Value, name: Option<&str>, program: &AccountId, l
     if name.is_none_or(|name| name.trim().is_empty()) {
         warnings.push("The token's definition gives it no name; check its ID.".to_owned());
     }
+    if let Some(def) = request["asset"].as_str() {
+        if let Some(warn) = crate::swap::lookalike_warning(def, name, profile_tokens, wrapped) {
+            warnings.push(warn);
+        }
+    }
     request["token_name"] = name.map_or(Value::Null, |name| json!(clean_text(name, 64)));
     request["token_program"] = json!(registry::account_text(program));
     request["program_label"] = label;
     request["warnings"] = json!(warnings);
+}
+
+/// The label of the network's wrapped native token program (e.g. wLEZ), named by its network
+/// profile when the Program Registry has nothing to say (Names 0.23 Step 9).
+pub fn profile_wrapped_native_label(program: &AccountId, wrapped: Option<&crate::profile::WrappedNative>) -> Option<Value> {
+    let w = wrapped?;
+    let expected = registry::parse_account(w.program.trim()).ok()?;
+    if expected != *program {
+        return None;
+    }
+    let sym = clean_text(w.symbol.trim(), 24);
+    let sym = if sym.is_empty() { "wLEZ".to_owned() } else { sym };
+    Some(json!({
+        "registry": false,
+        "profile": true,
+        "text": format!("{sym} wrapper"),
+        "kind": "wrapped_native",
+        "verified": null,
+        "stale": null,
+        "upgradeable": null,
+    }))
 }
 
 /// The label of the network's own token program, named by its network profile when the Program
@@ -878,7 +916,10 @@ pub fn call_request_with_limit(
     let instruction = checked_instruction_limit(instruction_hex, max_instruction)?;
     let prefer = preferred_signer(listed)?;
 
-    let label = label_fields(label);
+    let label = match label {
+        Some(label) if label["profile"] == true => label.clone(),
+        other => label_fields(other),
+    };
     let program_text = registry::account_text(&program);
     let named = label["text"].as_str().map_or_else(|| short(&program_text), str::to_owned);
     let reaches_tokens = accounts.iter().any(|reached| reached.token.is_some());
@@ -1008,7 +1049,10 @@ fn holding_setup_request(app: &str, token: &AccountId, listed: &[Value], instruc
     if named != Some(definition) {
         return Err(format!("setting up a token holding reaches only the token's definition: give the accounts as [\"{definition_text}\"]"));
     }
-    let label = label_fields(label);
+    let label = match label {
+        Some(label) if label["profile"] == true => label.clone(),
+        other => label_fields(other),
+    };
     let warnings = label_warnings(&label, "token program");
     let effects = vec![
         format!("Sets up an empty holding of token {} on the account you choose, so that account can receive it. Nothing moves; only the fee is paid.", short(&definition_text)),
@@ -1042,6 +1086,10 @@ fn holding_setup_request(app: &str, token: &AccountId, listed: &[Value], instruc
 pub const OWN_TOKEN_SETUP: &str = "token_setup";
 /// `own` on the Names app's request to fund a new account for a token.
 pub const OWN_TOKEN_FUND: &str = "token_fund";
+/// `own` on the Names app's request to wrap native LEZ into wLEZ (1:1).
+pub const OWN_WRAP: &str = "wrap";
+/// `own` on the Names app's request to unwrap wLEZ back into native LEZ (1:1).
+pub const OWN_UNWRAP: &str = "unwrap";
 
 /// The Names app's own request to set up `account` (`Public/<id>`) to receive the token
 /// `definition` of the network's token program `token` (`InitializeHolding`, checked exactly as an
@@ -1059,15 +1107,20 @@ pub fn own_token_setup_request(app: &str, token: &AccountId, definition: &Accoun
     let listed = [json!(registry::account_text(definition))];
     let request = holding_setup_request(app, token, &listed, &registry::hex(&message), "", None, now)?;
     let mut request = request.as_object().cloned().ok_or("a set-up request")?;
-    let shown = token_label(Some(name).filter(|name| !name.trim().is_empty()), &registry::account_text(definition));
+    let def_text = registry::account_text(definition);
+    let shown = token_label(Some(name).filter(|name| !name.trim().is_empty()), &def_text);
     let at = short(&registry::account_text(&id));
+    let mut warnings = Vec::new();
+    if let Some(warn) = crate::swap::lookalike_warning(&def_text, Some(name), crate::profile::tokens(), crate::profile::wrapped_native()) {
+        warnings.push(warn);
+    }
     request.insert("own".into(), json!(OWN_TOKEN_SETUP));
     request.insert("account".into(), json!(account_written(false, &id)));
     request.insert("token_name".into(), json!(shown));
     request.insert("title".into(), json!(format!("Set up to receive {shown}")));
     // The network's own token program, named by the profile: no Program Registry warning.
     request.insert("program_label".into(), json!({ "registry": false, "text": "the network's token program", "kind": null, "verified": null, "stale": null, "upgradeable": null }));
-    request.insert("warnings".into(), json!([]));
+    request.insert("warnings".into(), json!(warnings));
     request.insert(
         "effects".into(),
         json!([
@@ -1093,13 +1146,170 @@ pub fn own_token_fund_request(app: &str, from: &str, key: &str, new_account: &st
     }
     let request = transfer_request(app, ASSET, &amount.to_string(), key, now)?;
     let mut request = request.as_object().cloned().ok_or("a transfer request")?;
-    let shown = token_label(Some(name).filter(|name| !name.trim().is_empty()), &registry::account_text(definition));
+    let def_text = registry::account_text(definition);
+    let shown = token_label(Some(name).filter(|name| !name.trim().is_empty()), &def_text);
     request.insert("own".into(), json!(OWN_TOKEN_FUND));
     request.insert("account".into(), json!(from.trim()));
     request.insert("for_account".into(), json!(new_account));
-    request.insert("for_token".into(), json!(registry::account_text(definition)));
+    request.insert("for_token".into(), json!(def_text));
     request.insert("for_token_name".into(), json!(shown));
     request.insert("title".into(), json!(format!("Send {} LEZ to your new account for {shown}", grouped(amount))));
+    if let Some(warn) = crate::swap::lookalike_warning(&def_text, Some(name), crate::profile::tokens(), crate::profile::wrapped_native()) {
+        request.insert("warnings".into(), json!([warn]));
+    }
+    Ok(Value::Object(request))
+}
+
+/// The Names app's own request to wrap `amount` native LEZ from `from` into `amount` `symbol`
+/// (e.g. wLEZ) at `to_holding`, in a single transaction (initializing `to_holding` on first wrap
+/// in the same approval when `initialize_holding` is true).
+#[allow(clippy::too_many_arguments)]
+pub fn own_wrap_request(
+    app: &str,
+    wlez_program: &AccountId,
+    token_program: &AccountId,
+    symbol: &str,
+    from: &AccountId,
+    to_holding: &AccountId,
+    amount: u128,
+    initialize_holding: bool,
+    now: u64,
+) -> Result<Value, String> {
+    if amount == 0 {
+        return Err("the amount must be more than 0".to_owned());
+    }
+    let pdas = crate::swap::wlez_pdas(wlez_program);
+    if *from == pdas.vault {
+        return Err("cannot wrap from the wLEZ vault".to_owned());
+    }
+    if *to_holding == pdas.burn_holding || *to_holding == pdas.definition {
+        return Err("cannot wrap into a reserved wLEZ account".to_owned());
+    }
+    let sym = clean_text(symbol.trim(), 24);
+    let sym = if sym.is_empty() { "wLEZ".to_owned() } else { sym };
+    let program_text = registry::account_text(wlez_program);
+    let def_text = registry::account_text(&pdas.definition);
+    let from_text = registry::account_text(from);
+    let to_text = registry::account_text(to_holding);
+    let amt = grouped(amount);
+    let message = crate::swap::wlez_wrap_message(from, to_holding, amount);
+    let wrapped = crate::profile::WrappedNative {
+        program: program_text.clone(),
+        definition: def_text.clone(),
+        symbol: sym.clone(),
+    };
+    let label = profile_wrapped_native_label(wlez_program, Some(&wrapped)).expect("matches program");
+    let mint_line = if initialize_holding {
+        format!(
+            "Creates your {sym} account Public/{} and mints {amt} {sym} into it in this same approval.",
+            short(&to_text)
+        )
+    } else {
+        format!("{amt} {sym} is minted into your {sym} account Public/{}.", short(&to_text))
+    };
+    let mut request = base(app, CALL, now)?;
+    request.insert("own".into(), json!(OWN_WRAP));
+    request.insert("account".into(), json!(account_written(false, from)));
+    request.insert("to_account".into(), json!(account_written(false, to_holding)));
+    request.insert("initialize_holding".into(), json!(initialize_holding));
+    request.insert("wrap_amount".into(), json!(amount.to_string()));
+    request.insert("wrap_symbol".into(), json!(sym));
+    request.insert("wrap_definition".into(), json!(def_text));
+    request.insert("title".into(), json!(format!("Wrap {amt} LEZ into {amt} {sym}")));
+    request.insert("program".into(), json!(program_text));
+    request.insert("program_label".into(), label);
+    request.insert("accounts".into(), json!([]));
+    request.insert("instruction".into(), json!(registry::hex(&message)));
+    request.insert("instruction_len".into(), json!(message.len()));
+    request.insert("app_summary".into(), json!(""));
+    request.insert("token_program".into(), json!(registry::account_text(token_program)));
+    request.insert("reaches_tokens".into(), json!(true));
+    request.insert("warnings".into(), json!([]));
+    request.insert(
+        "effects".into(),
+        json!([
+            format!("{amt} LEZ leaves Public/{} into the {sym} vault.", short(&from_text)),
+            mint_line,
+            "Exact 1:1 — no pool, no fee except the network fee.",
+        ]),
+    );
+    request.insert("gas".into(), Value::Null);
+    Ok(Value::Object(request))
+}
+
+/// The Names app's own request to unwrap `amount` `symbol` (e.g. wLEZ) from `from_holding` back
+/// into `amount` native LEZ at `to`, with `fee_payer` paying gas. When `from_ata` is true, the
+/// names tool moves the tokens from the main account's receive address (ATA) first.
+#[allow(clippy::too_many_arguments)]
+pub fn own_unwrap_request(
+    app: &str,
+    wlez_program: &AccountId,
+    token_program: &AccountId,
+    symbol: &str,
+    from_holding: &AccountId,
+    to: &AccountId,
+    fee_payer: &AccountId,
+    amount: u128,
+    from_ata: bool,
+    now: u64,
+) -> Result<Value, String> {
+    if amount == 0 {
+        return Err("the amount must be more than 0".to_owned());
+    }
+    let pdas = crate::swap::wlez_pdas(wlez_program);
+    if !from_ata && (*from_holding == pdas.burn_holding || *from_holding == pdas.definition) {
+        return Err("cannot unwrap from a reserved wLEZ account".to_owned());
+    }
+    if *to == pdas.vault {
+        return Err("cannot unwrap native LEZ into the wLEZ vault".to_owned());
+    }
+    let sym = clean_text(symbol.trim(), 24);
+    let sym = if sym.is_empty() { "wLEZ".to_owned() } else { sym };
+    let program_text = registry::account_text(wlez_program);
+    let def_text = registry::account_text(&pdas.definition);
+    let from_text = registry::account_text(from_holding);
+    let to_text = registry::account_text(to);
+    let amt = grouped(amount);
+    let message = crate::swap::wlez_unwrap_message(from_holding, to, amount);
+    let wrapped = crate::profile::WrappedNative {
+        program: program_text.clone(),
+        definition: def_text.clone(),
+        symbol: sym.clone(),
+    };
+    let label = profile_wrapped_native_label(wlez_program, Some(&wrapped)).expect("matches program");
+    let burn_line = if from_ata {
+        format!("Moves {amt} {sym} from your receive address into your {sym} account, then burns {amt} {sym}.")
+    } else {
+        format!("{amt} {sym} is burned from Public/{}.", short(&from_text))
+    };
+    let mut request = base(app, CALL, now)?;
+    request.insert("own".into(), json!(OWN_UNWRAP));
+    request.insert("account".into(), json!(account_written(false, if from_ata { fee_payer } else { from_holding })));
+    request.insert("to_account".into(), json!(account_written(false, to)));
+    request.insert("fee_payer".into(), json!(account_written(false, fee_payer)));
+    request.insert("from_ata".into(), json!(from_ata));
+    request.insert("wrap_amount".into(), json!(amount.to_string()));
+    request.insert("wrap_symbol".into(), json!(sym));
+    request.insert("wrap_definition".into(), json!(def_text));
+    request.insert("title".into(), json!(format!("Unwrap {amt} {sym} into {amt} LEZ")));
+    request.insert("program".into(), json!(program_text));
+    request.insert("program_label".into(), label);
+    request.insert("accounts".into(), json!([]));
+    request.insert("instruction".into(), json!(registry::hex(&message)));
+    request.insert("instruction_len".into(), json!(message.len()));
+    request.insert("app_summary".into(), json!(""));
+    request.insert("token_program".into(), json!(registry::account_text(token_program)));
+    request.insert("reaches_tokens".into(), json!(!from_ata));
+    request.insert("warnings".into(), json!([]));
+    request.insert(
+        "effects".into(),
+        json!([
+            burn_line,
+            format!("{amt} LEZ arrives in Public/{} from the {sym} vault.", short(&to_text)),
+            "Exact 1:1 — no pool, no fee except the network fee.",
+        ]),
+    );
+    request.insert("gas".into(), Value::Null);
     Ok(Value::Object(request))
 }
 
@@ -1319,6 +1529,7 @@ pub fn token_trial(request: &Value, signer: &str, trial: Option<&Value>, error: 
         lines.push("It reads the network clock, so the amounts are as of the trial run; the block may move a little more or less.".to_owned());
     }
     // The maker's name is only text: the token's ID is said once, too.
+    let mut lookalike_warnings: Vec<String> = Vec::new();
     for (label, definition) in &named_tokens {
         if !label.starts_with("token ") {
             lines.push(if older {
@@ -1326,6 +1537,12 @@ pub fn token_trial(request: &Value, signer: &str, trial: Option<&Value>, error: 
             } else {
                 format!("{label} is token {} of the network's token program.", short(definition))
             });
+            if let Some(warn) = crate::swap::lookalike_warning(definition, Some(label), crate::profile::tokens(), crate::profile::wrapped_native()) {
+                lines.push(warn.clone());
+                if !lookalike_warnings.contains(&warn) {
+                    lookalike_warnings.push(warn);
+                }
+            }
         }
     }
     json!({
@@ -1336,6 +1553,7 @@ pub fn token_trial(request: &Value, signer: &str, trial: Option<&Value>, error: 
         "why": null,
         "limits": [{ "account": signer_id, "most": taken.to_string() }],
         "moves": moves,
+        "lookalike_warnings": lookalike_warnings,
     })
 }
 
@@ -2603,5 +2821,66 @@ mod tests {
         );
         assert_eq!(parse_reveal_ready_at("committed\nreveal-ready-at 1792000123456\ndone\n"), Some(1792000123456));
         assert_eq!(parse_reveal_ready_at("no timestamp here"), None);
+    }
+
+    #[test]
+    fn own_wrap_and_unwrap_sheets_and_lookalike_warnings() {
+        let wlez = [0x11; 32];
+        let token_prog = [0x33; 32];
+        let alice = [0x44; 32];
+        let bob = [0x55; 32];
+        let pdas = crate::swap::wlez_pdas(&wlez);
+
+        let wrap = own_wrap_request("names_ui", &wlez, &token_prog, "wLEZ", &alice, &bob, 5, true, 100).unwrap();
+        assert_eq!(wrap["own"], OWN_WRAP);
+        assert_eq!(wrap["title"], "Wrap 5 LEZ into 5 wLEZ");
+        assert_eq!(wrap["program_label"]["text"], "wLEZ wrapper");
+        assert_eq!(wrap["program_label"]["profile"], true);
+        assert_eq!(wrap["program_label"]["kind"], "wrapped_native");
+        assert_eq!(wrap["reaches_tokens"], true);
+        assert_eq!(wrap["initialize_holding"], true);
+        assert_eq!(wrap["instruction_len"], 81);
+        assert!(wrap["effects"].as_array().unwrap().iter().any(|l| l.as_str().unwrap().contains("5 LEZ leaves")));
+        assert!(wrap["effects"].as_array().unwrap().iter().any(|l| l.as_str().unwrap().contains("Creates your wLEZ account") && l.as_str().unwrap().contains("mints 5 wLEZ")));
+
+        let unwrap = own_unwrap_request("names_ui", &wlez, &token_prog, "wLEZ", &bob, &alice, &alice, 5, false, 100).unwrap();
+        assert_eq!(unwrap["own"], OWN_UNWRAP);
+        assert_eq!(unwrap["title"], "Unwrap 5 wLEZ into 5 LEZ");
+        assert_eq!(unwrap["program_label"]["text"], "wLEZ wrapper");
+        assert_eq!(unwrap["reaches_tokens"], true);
+        assert_eq!(unwrap["fee_payer"], account_written(false, &alice));
+        assert!(unwrap["effects"].as_array().unwrap().iter().any(|l| l.as_str().unwrap().contains("5 wLEZ is burned")));
+        assert!(unwrap["effects"].as_array().unwrap().iter().any(|l| l.as_str().unwrap().contains("5 LEZ arrives")));
+
+        // Look-alike token transfer gets the exact warning.
+        let fake_def = registry::account_text(&[0x99; 32]);
+        let wrapped = crate::profile::WrappedNative {
+            program: registry::account_text(&wlez),
+            definition: registry::account_text(&pdas.definition),
+            symbol: "wLEZ".into(),
+        };
+        let mut req = transfer_request("app", &fake_def, "5", "jef", 100).unwrap();
+        add_token_with_profile(&mut req, Some("wlez"), &token_prog, None, crate::profile::tokens(), Some(&wrapped));
+        assert!(
+            req["warnings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|w| w.as_str() == Some("Not the wLEZ in this network's list. Check its address.")),
+            "{:?}",
+            req["warnings"]
+        );
+        // Real wLEZ definition does NOT get the look-alike warning.
+        let mut real_req = transfer_request("app", &wrapped.definition, "5", "jef", 100).unwrap();
+        add_token_with_profile(&mut real_req, Some("wLEZ"), &token_prog, None, crate::profile::tokens(), Some(&wrapped));
+        assert!(
+            !real_req["warnings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|w| w.as_str().unwrap_or("").contains("Not the wLEZ")),
+            "{:?}",
+            real_req["warnings"]
+        );
     }
 }

@@ -655,6 +655,7 @@ Item {
             moduleClearedMain = config.cleared_main_name ? String(config.cleared_main_name) : ""
             tokenProgram = config.token_program ? config.token_program : ""
             knownTokens = Array.isArray(config.tokens) ? config.tokens : []
+            wrappedNative = config.wrapped_native && typeof config.wrapped_native === "object" ? config.wrapped_native : null
             bridgeKey = config.bridge_key ? config.bridge_key : ""
             bridgeNode = config.bridge_node && config.bridge_node !== defaultBridgeNode ? config.bridge_node : ""
             loadWallet(false)
@@ -1106,9 +1107,10 @@ Item {
         return copy
     })
     readonly property int assetOlderCount: bridgeNetView.shown.reduce(function(n, b) { return n + Tidy.tokensFolded(b.assets, bridgeCurrent).folded.length }, 0)
-    readonly property var assetRowsNow: Logic.assetRows(assetBlocks, knownTokens, receiveKeepAccounts, myPublic)
+    readonly property var assetRowsNow: Logic.assetRows(assetBlocks, knownTokens, receiveKeepAccounts, myPublic, wrappedNative)
     property string assetOpen: ""          // the Assets row opened (its key), "" for none
     property var knownTokens: []           // the profile's tokens: symbol, name, definition, decimals (get_config)
+    property var wrappedNative: null       // optional profile wrapped_native: {program, definition, symbol} (get_config)
     /// The Wallet row of a token row's account (its LEZ), for Send and History; null if none.
     function assetLezRow(r) {
         var all = walletGroups.reduce(function(rows, g) { return rows.concat(g.rows) }, [])
@@ -1312,28 +1314,35 @@ Item {
     property var addedTokens: []           // tokens_added: [{definition, name, account, state, request}]
     property double addedTokensAt: 0
     // Added tokens not yet held (set up, or still 0): those held are rows of the Assets list (0.22).
-    readonly property var addedTokenView: Logic.addedTokenRows(addedTokens, bridgeNetBlocks).filter(function(t) { return t.state === "setting_up" || !Logic.amountHolds(t.amount) })
-    // ── Swap (Names 0.22, extended 0.23): Logos's AMM, through cli_swap_quote and cli_swap. Offers
-    // the profile's tokens plus tokens added with "Add a token", each once. Every amount is the
-    // module's text; a quote is cleared by any edit, so Swap sends exactly what it showed.
+    readonly property var addedTokenView: Logic.addedTokenRows(addedTokens, bridgeNetBlocks, knownTokens, wrappedNative).filter(function(t) { return t.state === "setting_up" || !Logic.amountHolds(t.amount) })
+    // ── Swap (Names 0.22, extended 0.23): Logos's AMM + 1:1 LEZ <-> wrapped_native, through
+    // cli_swap_quote and cli_swap. Offers the profile's tokens plus tokens added with "Add a
+    // token", each once, plus native LEZ only when wrapped_native is configured.
     property bool swapOpen: false
     property string swapFrom: ""          // the paying account, "Public/<id>"
-    property string swapFromDef: ""       // its token's definition
-    property string swapTo: ""            // the bought token's definition
+    property string swapFromDef: ""       // its token's definition (or "LEZ")
+    property string swapTo: ""            // the bought token's definition (or "LEZ")
     property string swapAmount: ""        // whole tokens when decimals are known, else base units
     property var swapQuote: null          // cli_swap_quote's value, for exactly the fields above
     property bool swapQuoting: false
     property string swapProblem: ""
     property var swapJob: null            // {id, label, started}
-    readonly property var swapKnownTokens: Logic.swapTokens(knownTokens, addedTokens, assetRowsNow)
-    readonly property bool swapHere: moduleFeatures.indexOf("swap") >= 0 && swapKnownTokens.length >= 2 && walletTab === "assets"
-    readonly property var swapFromNow: Logic.swapFromRows(assetRowsNow, swapKnownTokens, myPublic)
+    readonly property var swapKnownTokens: Logic.swapTokens(knownTokens, addedTokens, assetRowsNow, wrappedNative)
+    readonly property bool swapHere: moduleFeatures.indexOf("swap") >= 0 && (swapKnownTokens.length >= 2 || Logic.wrappedNativeActive(wrappedNative)) && walletTab === "assets"
+    readonly property var swapFromNow: Logic.swapFromRows(assetRowsNow, swapKnownTokens, myPublic, addedTokens, wrappedNative)
     property bool swapFromAta: false      // paid from the main account's receive address (its ATA)
-    readonly property var swapToNow: Logic.swapToTokens(swapKnownTokens, swapFromDef)
-    readonly property var swapFromToken: swapKnownTokens.filter(function(t) { return t && t.definition === swapFromDef })[0] || null
-    readonly property var swapToToken: swapKnownTokens.filter(function(t) { return t && t.definition === swapTo })[0] || null
+    readonly property var swapToNow: Logic.swapToTokens(swapKnownTokens, swapFromDef, addedTokens, wrappedNative)
+    readonly property var swapFromToken: swapFromDef === Logic.NATIVE_LEZ
+        ? { symbol: "LEZ", name: "Native LEZ", definition: Logic.NATIVE_LEZ, decimals: 0, native: true, lookalikeWarning: "" }
+        : (swapKnownTokens.filter(function(t) { return t && t.definition === swapFromDef })[0] || null)
+    readonly property var swapToToken: swapTo === Logic.NATIVE_LEZ
+        ? { symbol: "LEZ", name: "Native LEZ", definition: Logic.NATIVE_LEZ, decimals: 0, native: true, lookalikeWarning: "" }
+        : (swapKnownTokens.filter(function(t) { return t && t.definition === swapTo })[0] || null)
+    readonly property string swapWrapModeNow: Logic.swapWrapMode(swapFromDef, swapTo, wrappedNative)
+    readonly property string swapLookalikeLine: (swapFromToken && swapFromToken.lookalikeWarning ? swapFromToken.lookalikeWarning : "")
+        || (swapToToken && swapToToken.lookalikeWarning ? swapToToken.lookalikeWarning : "")
     readonly property string swapDecimalsLine: Logic.swapDecimalsNote(swapFromToken, swapToToken)
-    readonly property string swapOutput: Logic.swapOutputAccount(assetRowsNow, swapTo, swapFrom, receiveTokens)
+    readonly property string swapOutput: Logic.swapOutputAccount(assetRowsNow, swapTo, swapFrom, receiveTokens, myPublic)
 
     function swapEdited() {
         swapQuote = null
@@ -1344,8 +1353,10 @@ Item {
         swapFrom = row.account
         swapFromAta = row.ata !== ""
         swapFromDef = row.definition
-        if (swapTo === row.definition)
+        if (swapTo === row.definition || (row.definition === Logic.NATIVE_LEZ && (!wrappedNative || swapTo !== wrappedNative.definition)))
             swapTo = ""
+        if (row.definition === Logic.NATIVE_LEZ && Logic.wrappedNativeActive(wrappedNative))
+            swapTo = String(wrappedNative.definition)
         swapEdited()
     }
 
@@ -1402,11 +1413,27 @@ Item {
         var q = swapQuote
         var fromTok = swapFromToken
         var toTok = swapToToken
-        var job = { id: "", label: "Swapping " + q.pay_shown + " for at least " + q.min_shown, started: Date.now() }
+        var job = {
+            id: "",
+            label: (q.mode === "wrap" || q.mode === "unwrap")
+                ? String(q.headline || ("Swapping " + q.pay_shown + " into " + q.get_shown))
+                : ("Swapping " + q.pay_shown + " for at least " + q.min_shown),
+            started: Date.now()
+        }
         swapJob = job
         swapProblem = ""
         // From the receive address: the names tool moves the tokens to the token's own account first.
         askLater("cli_swap", [q.from, q.to, swapAmount, swapFromAta ? "" : swapFrom, swapOutput, q.min_out], function(value) {
+            if (value && value.request) {
+                // 1:1 Wrap / Unwrap opens the standard approval sheet.
+                swapJob = null
+                swapAmount = ""
+                swapAmountField.text = ""
+                swapEdited()
+                swapOpen = false
+                loadAppRequests()
+                return
+            }
             job.id = value.id
             job.started = value.started || Date.now()
             clockTick = Date.now()
@@ -10182,6 +10209,22 @@ Item {
         return request !== null && request.kind === "transfer" && request.asset_kind === "token"
     }
 
+    /// Defense-in-depth look-alike warning for an approval sheet's token, when not already listed
+    /// in `request.warnings`.
+    function appTokenLookalike(request) {
+        if (!request || typeof request !== "object")
+            return ""
+        var def = appIsToken(request) ? request.asset
+            : (request.token_setup ? request.token_setup : (request.for_token || ""))
+        var name = appIsToken(request) ? request.token_name
+            : (request.token_setup ? request.token_name : (request.for_token_name || ""))
+        var warn = Logic.tokenLookalikeWarning(def, name, knownTokens, wrappedNative)
+        if (warn === "")
+            return ""
+        var existing = Array.isArray(request.warnings) ? request.warnings : []
+        return existing.indexOf(warn) >= 0 ? "" : warn
+    }
+
     /// What a transfer request sends, in words: "1,000 LEZ" or "1,000 Demo".
     function appSends(request) {
         return appIsToken(request) ? Logic.tokenAmountShown(knownTokens, request.asset, request.amount, Logic.tokenShown(request.token_name)) : grouped(request.amount) + " " + request.asset
@@ -10268,7 +10311,14 @@ Item {
                 loadAppGrants()
                 return
             }
-            if (approve && appIsOwn(request) && request.kind === "transfer")
+            if (approve && appIsOwn(request) && (request.own === "wrap" || request.own === "unwrap")) {
+                var verb = request.own === "wrap" ? "Wrapped" : "Unwrapped"
+                say(value && (value.state === "sent" || value.state === "running")
+                    ? String(request.title || verb) + ": sent, waiting for its block (about 60 seconds)…"
+                    : String(request.title || verb) + ": done.",
+                    value && (value.state === "sent" || value.state === "running") ? "waiting" : false)
+                loadBridgeNet(true)
+            } else if (approve && appIsOwn(request) && request.kind === "transfer")
                 say("Sending " + grouped(request.amount) + " LEZ to your new account for " + Logic.clean(String(request.for_token_name || "the token")) + ". One block, about 60 seconds; then it is set up.", "waiting")
             else if (approve && appIsOwn(request) && request.kind === "call")
                 say(value && value.state === "sent" ? "Sent; waiting for its block (about 60 seconds)…" : "Set up: " + accountShort(request.account) + " can now receive " + Logic.clean(String(request.token_name || "the token")) + ".", value && value.state === "sent" ? "waiting" : false)
@@ -10500,6 +10550,8 @@ Item {
     function programStatus(label) {
         if (label && label.registry === false && label.text === "the network's token program")
             return "The network's own token program, named by its network profile"
+        if (label && label.profile === true && label.kind === "wrapped_native")
+            return "The network's wrapped native token program, named by its network profile"
         if (label && label.profile === true)
             return "An older token program of this network, named by its network profile"
         if (!label || !label.registry)
@@ -11443,7 +11495,9 @@ Item {
         }
         Hint {
             font.pixelSize: root.px(15)
-            text: sheetBody.request === null ? "" : (root.appIsOwn(sheetBody.request) ? "Asked here, in Names Wallet (Add a token). " : "Asked by the app " + root.appWho(sheetBody.request.app) + ", as Basecamp names it. ")
+            text: sheetBody.request === null ? "" : (root.appIsOwn(sheetBody.request)
+                ? ((sheetBody.request.own === "wrap" || sheetBody.request.own === "unwrap") ? "Asked here, in Names Wallet (Swap). " : "Asked here, in Names Wallet (Add a token). ")
+                : "Asked by the app " + root.appWho(sheetBody.request.app) + ", as Basecamp names it. ")
                 + root.appExpiresIn(sheetBody.request) + (root.appRequests.length > 1 ? " " + (root.appRequests.length - 1) + " more waiting." : "")
         }
         // Who publishes the app, checked against its LNS name by the Program Registry.
@@ -11523,6 +11577,12 @@ Item {
                     text: "!  " + modelData
                 }
             }
+            StatusLine {
+                readonly property string lookalikeWarn: root.appIsToken(sheetBody.request) ? root.appTokenLookalike(sheetBody.request) : ""
+                visible: lookalikeWarn !== ""
+                kind: "caution"
+                text: lookalikeWarn
+            }
         }
 
         // A payment: asset, amount, destination.
@@ -11553,6 +11613,21 @@ Item {
                     var estimate = Logic.sendFeeLine(root.feeQuote, fromPrivate || (sheetBody.request.destination_kind === "name" && root.namesNet !== "0.4"))
                     return estimate !== "" ? estimate : "Reading the chain's fees…"
                 }
+            }
+            Repeater {
+                model: sheetBody.kind === "transfer" && !root.appIsToken(sheetBody.request) ? (sheetBody.request.warnings || []) : []
+                Hint {
+                    required property string modelData
+                    textFormat: Text.PlainText
+                    color: root.ink
+                    text: "!  " + modelData
+                }
+            }
+            StatusLine {
+                readonly property string fundLookalike: sheetBody.kind === "transfer" && !root.appIsToken(sheetBody.request) ? root.appTokenLookalike(sheetBody.request) : ""
+                visible: fundLookalike !== ""
+                kind: "caution"
+                text: fundLookalike
             }
         }
 
@@ -11606,6 +11681,12 @@ Item {
                     color: root.ink
                     text: "!  " + modelData
                 }
+            }
+            StatusLine {
+                readonly property string callLookalike: sheetBody.kind === "call" ? root.appTokenLookalike(sheetBody.request) : ""
+                visible: callLookalike !== ""
+                kind: "caution"
+                text: callLookalike
             }
             // Names 0.21: a call that reaches token accounts says what it moves, from the wallet's
             // trial run with the account offered first; Approve waits for it (Logic.tokenTrialProblem).
@@ -15316,6 +15397,17 @@ Item {
                                                 font.pixelSize: root.px(13)
                                                 elide: Text.ElideRight
                                             }
+                                            Text {
+                                                Layout.fillWidth: true
+                                                visible: !!tokRow.modelData.lookalikeWarning
+                                                text: "!  " + String(tokRow.modelData.lookalikeWarning || "")
+                                                textFormat: Text.PlainText
+                                                wrapMode: Text.Wrap
+                                                color: root.waitTone
+                                                font.family: root.sans
+                                                font.pixelSize: root.px(13)
+                                                font.weight: Font.DemiBold
+                                            }
                                         }
                                         Text {
                                             text: root.walletHidden ? "••••••" : tokRow.modelData.amount
@@ -15450,18 +15542,26 @@ Item {
                                         required property var modelData
                                         readonly property bool picked: root.swapFrom === modelData.account && root.swapFromAta === (modelData.ata !== "")
                                         Layout.fillWidth: true
-                                        implicitHeight: swapFromText.implicitHeight + root.px(16)
+                                        implicitHeight: swapFromBody.implicitHeight + root.px(16)
                                         radius: 6
                                         color: picked ? root.raised : "transparent"
                                         border.width: 1
                                         border.color: picked ? root.brass : root.line
                                         RowLayout {
-                                            anchors.fill: parent
+                                            id: swapFromBody
+                                            anchors.left: parent.left
+                                            anchors.right: parent.right
+                                            anchors.verticalCenter: parent.verticalCenter
                                             anchors.leftMargin: 12
                                             anchors.rightMargin: 12
                                             spacing: 10
                                             Rectangle { Layout.preferredWidth: 16; Layout.preferredHeight: 16; radius: 8; color: swapFromRow.picked ? root.brass : "transparent"; border.width: 2; border.color: swapFromRow.picked ? root.brass : root.dim }
-                                            Text { id: swapFromText; Layout.fillWidth: true; text: Logic.swapFromLabel(swapFromRow.modelData); textFormat: Text.PlainText; wrapMode: Text.Wrap; color: root.ink; font.family: root.sans; font.pixelSize: root.px(15) }
+                                            ColumnLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 2
+                                                Text { id: swapFromText; Layout.fillWidth: true; text: Logic.swapFromLabel(swapFromRow.modelData); textFormat: Text.PlainText; wrapMode: Text.Wrap; color: root.ink; font.family: root.sans; font.pixelSize: root.px(15) }
+                                                Text { visible: !!swapFromRow.modelData.lookalikeWarning; Layout.fillWidth: true; text: "!  " + String(swapFromRow.modelData.lookalikeWarning || ""); textFormat: Text.PlainText; wrapMode: Text.Wrap; color: root.waitTone; font.family: root.sans; font.pixelSize: root.px(13); font.weight: Font.DemiBold }
+                                            }
                                         }
                                         MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; enabled: root.swapJob === null; onClicked: root.swapPickFrom(swapFromRow.modelData) }
                                     }
@@ -15482,12 +15582,13 @@ Item {
                                             radius: 6
                                             color: picked ? root.raised : "transparent"
                                             border.width: 1
-                                            border.color: picked ? root.brass : root.line
-                                            Text { id: swapToText; anchors.centerIn: parent; text: swapToChip.modelData.symbol; textFormat: Text.PlainText; color: root.ink; font.family: root.sans; font.pixelSize: root.px(15); font.weight: swapToChip.picked ? Font.DemiBold : Font.Normal }
+                                            border.color: picked ? root.brass : (modelData.lookalikeWarning ? root.waitTone : root.line)
+                                            Text { id: swapToText; anchors.centerIn: parent; text: swapToChip.modelData.symbol + (swapToChip.modelData.lookalikeWarning ? " !" : ""); textFormat: Text.PlainText; color: root.ink; font.family: root.sans; font.pixelSize: root.px(15); font.weight: swapToChip.picked ? Font.DemiBold : Font.Normal }
                                             MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; enabled: root.swapJob === null; onClicked: { root.swapTo = swapToChip.modelData.definition; root.swapEdited() } }
                                         }
                                     }
                                 }
+                                StatusLine { visible: root.swapFrom !== "" && root.swapLookalikeLine !== ""; kind: "caution"; text: root.swapLookalikeLine }
                                 Hint { visible: root.swapFrom !== "" && root.swapTo !== "" && root.swapDecimalsLine !== ""; font.pixelSize: root.px(14); text: root.swapDecimalsLine }
                                 RowLayout {
                                     visible: root.swapFrom !== "" && root.swapTo !== ""
@@ -15502,13 +15603,24 @@ Item {
                                         onTextChanged: { if (text !== root.swapAmount) { root.swapAmount = text; root.swapEdited() } }
                                         onAccepted: root.swapGetQuote(0)
                                     }
-                                    Action { label: root.swapQuoting ? "Getting a quote…" : "Get a quote"; enabledNow: !root.swapQuoting && root.swapJob === null && root.swapAmount.trim() !== ""; onPressed: root.swapGetQuote(0) }
+                                    Action { label: root.swapQuoting ? "Getting a quote…" : (root.swapWrapModeNow !== "" ? "Review 1:1" : "Get a quote"); enabledNow: !root.swapQuoting && root.swapJob === null && root.swapAmount.trim() !== ""; onPressed: root.swapGetQuote(0) }
                                 }
                                 StatusLine { visible: root.swapQuoting; kind: "working"; text: "Reading the pool on the network…" }
                                 ColumnLayout {
                                     visible: root.swapQuote !== null
                                     Layout.fillWidth: true
                                     spacing: 4
+                                    Text {
+                                        visible: root.swapQuote !== null && !!root.swapQuote.headline
+                                        Layout.fillWidth: true
+                                        text: root.swapQuote !== null && root.swapQuote.headline ? String(root.swapQuote.headline) : ""
+                                        textFormat: Text.PlainText
+                                        wrapMode: Text.Wrap
+                                        color: root.ink
+                                        font.family: root.sans
+                                        font.pixelSize: root.px(17)
+                                        font.weight: Font.DemiBold
+                                    }
                                     Repeater {
                                         model: Logic.swapQuoteLines(root.swapQuote)
                                         RowLayout {
@@ -15523,11 +15635,19 @@ Item {
                                     StatusLine { visible: root.swapQuote !== null && root.swapQuote.impact_high === true; kind: "caution"; text: "This swap moves the pool's price a lot: you get noticeably less per token than the pool's current price." }
                                     Hint {
                                         font.pixelSize: root.px(14)
-                                        text: (root.swapOutput !== "" ? "Into " + root.accountShort(root.swapOutput) + ". " : "Into a new account of its own, set up during the swap. ")
-                                            + "Network fees are paid from your main account. The swap stops, sending nothing, if the price moves below the least amount; it expires 10 minutes after you press Swap."
+                                        text: root.swapQuote !== null && root.swapQuote.mode === "wrap"
+                                            ? ((root.swapOutput !== "" ? "Into " + root.accountShort(root.swapOutput) + ". " : "Into a new wLEZ account of its own, created in the same approval. ")
+                                                + "Exact 1:1 — no pool, no fee except the network fee.")
+                                            : root.swapQuote !== null && root.swapQuote.mode === "unwrap"
+                                            ? ("Into " + (root.swapOutput !== "" ? root.accountShort(root.swapOutput) : "your main public account") + ". Exact 1:1 — no pool, no fee except the network fee.")
+                                            : ((root.swapOutput !== "" ? "Into " + root.accountShort(root.swapOutput) + ". " : "Into a new account of its own, set up during the swap. ")
+                                                + "Network fees are paid from your main account. The swap stops, sending nothing, if the price moves below the least amount; it expires 10 minutes after you press Swap.")
                                     }
                                     Action {
-                                        label: root.swapJob !== null ? "Swapping…" : "Swap"
+                                        label: root.swapJob !== null ? "Working…"
+                                            : root.swapQuote !== null && root.swapQuote.mode === "wrap" ? "Wrap"
+                                            : root.swapQuote !== null && root.swapQuote.mode === "unwrap" ? "Unwrap"
+                                            : "Swap"
                                         enabledNow: root.swapJob === null
                                         onPressed: root.swapSend()
                                     }
@@ -15558,6 +15678,7 @@ Item {
                                         Text { text: root.walletHidden ? "••••••" : root.grouped(addedRow.modelData.amount); textFormat: Text.PlainText; color: root.ink; font.family: root.sans; font.pixelSize: root.px(18); font.weight: Font.DemiBold }
                                     }
                                     Text { Layout.fillWidth: true; text: addedRow.modelData.receive; textFormat: Text.PlainText; wrapMode: Text.Wrap; color: root.dim; font.family: root.sans; font.pixelSize: root.px(13) }
+                                    Text { visible: !!addedRow.modelData.lookalikeWarning; Layout.fillWidth: true; text: "!  " + String(addedRow.modelData.lookalikeWarning || ""); textFormat: Text.PlainText; wrapMode: Text.Wrap; color: root.waitTone; font.family: root.sans; font.pixelSize: root.px(13); font.weight: Font.DemiBold }
                                     Text { visible: !!addedRow.modelData.older; Layout.fillWidth: true; text: "older token program"; textFormat: Text.PlainText; wrapMode: Text.WordWrap; color: root.dim; font.family: root.sans; font.pixelSize: root.px(13) }
                                     Flow {
                                         Layout.fillWidth: true
@@ -15592,6 +15713,12 @@ Item {
                                     Layout.fillWidth: true
                                     spacing: 8
                                     Text { Layout.fillWidth: true; text: Logic.addTokenSummary(root.tokAddInfo); textFormat: Text.PlainText; wrapMode: Text.Wrap; color: root.ink; font.family: root.sans; font.pixelSize: root.px(17); font.weight: Font.DemiBold }
+                                    StatusLine {
+                                        readonly property string tokAddLookalike: root.tokAddInfo !== null ? Logic.tokenLookalikeWarning(root.tokAddInfo.definition, root.tokAddInfo.name, root.knownTokens, root.wrappedNative) : ""
+                                        visible: tokAddLookalike !== ""
+                                        kind: "caution"
+                                        text: tokAddLookalike
+                                    }
                                     // The technical detail, in Logos' own words.
                                     Text { Layout.fillWidth: true; text: root.tokAddInfo !== null ? "definition account " + root.tokAddInfo.definition : ""; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere; color: root.faint; font.family: root.mono; font.pixelSize: root.px(12) }
                                     Hint {

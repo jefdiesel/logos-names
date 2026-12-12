@@ -2085,11 +2085,73 @@ export function addTokenFunders(rows, fund) {
         })
 }
 
+/// Sentinel token identifier for native LEZ in Swap pairs (only paired with wrapped_native).
+export const NATIVE_LEZ = "LEZ"
+
+/// Whether the network profile configures an active wrapped native token (both program and
+/// definition addresses are non-empty).
+export function wrappedNativeActive(wrappedNative) {
+    return !!wrappedNative && typeof wrappedNative === "object"
+        && String(wrappedNative.program || "").trim() !== ""
+        && String(wrappedNative.definition || "").trim() !== ""
+}
+
+/// The profile's wrapped native token entry ({symbol, name, definition, program, decimals: 0,
+/// profile: true, wrappedNative: true, lookalikeWarning: ""}), or null when not configured.
+export function wrappedNativeToken(wrappedNative) {
+    if (!wrappedNativeActive(wrappedNative))
+        return null
+    var sym = clean(String(wrappedNative.symbol || "").trim()) || "wLEZ"
+    return {
+        symbol: sym,
+        name: "Wrapped LEZ",
+        definition: String(wrappedNative.definition).trim(),
+        program: String(wrappedNative.program).trim(),
+        decimals: 0,
+        profile: true,
+        wrappedNative: true,
+        lookalikeWarning: ""
+    }
+}
+
+/// Step 9 look-alike check: returns "Not the <sym> in this network's list. Check its address."
+/// when an added/on-chain token's name matches (case-insensitively) a profile token's symbol or
+/// name, or the profile's wrapped_native symbol, while having a DIFFERENT definition address.
+/// Returns "" when the definition matches that profile entry or there is no collision.
+export function tokenLookalikeWarning(definition, name, known, wrappedNative) {
+    var def = String(definition || "").trim()
+    var raw = clean(String(name === null || name === undefined ? "" : name)).trim()
+    var lower = raw.toLowerCase()
+    if (def === "" || lower === "")
+        return ""
+    var wn = wrappedNativeToken(wrappedNative)
+    if (wn && wn.definition === def)
+        return ""
+    var list = Array.isArray(known) ? known : []
+    for (var i = 0; i < list.length; i++) {
+        var k = list[i]
+        if (k && String(k.definition || "").trim() === def)
+            return ""
+    }
+    if (wn && lower === wn.symbol.toLowerCase())
+        return "Not the " + wn.symbol + " in this network's list. Check its address."
+    for (var j = 0; j < list.length; j++) {
+        var t = list[j]
+        if (!t || !t.definition)
+            continue
+        var sym = clean(String(t.symbol || "").trim())
+        var nm = clean(String(t.name || "").trim())
+        if ((sym !== "" && lower === sym.toLowerCase()) || (nm !== "" && lower === nm.toLowerCase()))
+            return "Not the " + (sym !== "" ? sym : nm) + " in this network's list. Check its address."
+    }
+    return ""
+}
+
 /// The added tokens on the LEZ 0.4 Assets card (`tokens_added`), each with the account that
 /// receives it, its balance there from the card's read (0 until it holds some), whether its
 /// set-up is still on its way, and whether it belongs to an older token program (Names 0.22):
-/// [{definition, name, account, state, amount, receive, program, older}].
-export function addedTokenRows(added, blocks) {
+/// [{definition, name, account, state, amount, receive, program, older, lookalikeWarning}].
+export function addedTokenRows(added, blocks, known, wrappedNative) {
     var rows = Array.isArray(blocks) ? blocks : []
     return (Array.isArray(added) ? added : []).filter(function(t) { return t && t.definition && t.account }).map(function(t) {
         var block = rows.filter(function(b) { return b && b.account === t.account })[0]
@@ -2098,9 +2160,11 @@ export function addedTokenRows(added, blocks) {
             return c && !c.ata && c.definition === t.definition && (program === "" || !c.program || c.program === program)
         })[0] : null
         var name = typeof t.name === "string" && clean(t.name).trim() !== "" ? clean(t.name).trim() : "token " + idShort(String(t.definition))
+        var lookalike = t.older === true ? "" : tokenLookalikeWarning(t.definition, typeof t.name === "string" ? t.name : "", known, wrappedNative)
         return { definition: String(t.definition), name: name, account: String(t.account), state: t.state === "setting_up" ? "setting_up" : "ready",
                  amount: held ? String(held.amount) : "0", shown: !!held,
                  program: program, older: t.older === true,
+                 lookalikeWarning: lookalike,
                  receive: t.state === "setting_up" ? "Being set up to receive it: waiting for your approval or its block." : "Receives " + name + " at " + keyShown(String(t.account)) + "." }
     })
 }
@@ -2152,9 +2216,10 @@ export function amountHolds(amount) {
 /// 0, and so does the main account (`main`) when nothing else is listed. `known`: the profile's
 /// tokens ({symbol, name, definition, decimals}), so a token of the network's token program reads
 /// in whole units ("1.5 TKNA"). LEZ first (public, then private), then the rest by symbol.
-export function assetRows(blocks, known, keep, main) {
+export function assetRows(blocks, known, keep, main, wrappedNative) {
     var byDef = {}
     ;(Array.isArray(known) ? known : []).forEach(function(k) { if (k && k.definition && !byDef[k.definition]) byDef[String(k.definition)] = k })
+    var wn = wrappedNativeToken(wrappedNative)
     var bare = function(a) { return String(a || "").replace(/^(Public|Private)\//, "") }
     var kept = (Array.isArray(keep) ? keep : []).map(bare)
     var mainId = bare(main)
@@ -2163,7 +2228,7 @@ export function assetRows(blocks, known, keep, main) {
         if (!b) return
         var id = bare(b.account)
         var base = { account: String(b.account || ""), priv: b.isPrivate === true, short: keyShown(id), copyable: b.copyable !== false && b.isPrivate !== true,
-                     watched: b.watched === true, viewOnly: b.viewOnly === true, block: b }
+                     watched: b.watched === true, viewOnly: b.viewOnly === true, lookalikeWarning: "", block: b }
         var row = function(extra) { var r = {}; for (var k in base) r[k] = base[k]; for (var e in extra) r[e] = extra[e]; return r }
         var assets = Array.isArray(b.assets) ? b.assets : []
         var lezAsset = assets.filter(function(a) { return a && a.symbol === "LEZ" && !a.definition })[0] || null
@@ -2177,16 +2242,21 @@ export function assetRows(blocks, known, keep, main) {
         })
         ;(Array.isArray(b.canonical) ? b.canonical : []).forEach(function(c) {
             if (!c) return
-            var k = byDef[String(c.definition)] || null
+            var def = String(c.definition)
+            var k = byDef[def] || null
+            var isWrapped = !k && !c.older && !!wn && wn.definition === def
             var digits = c.base !== undefined ? String(c.base) : String(c.amount || "")
-            var amount = k ? decimalShown(digits, k.decimals) : String(c.amount)
+            var amount = k ? decimalShown(digits, k.decimals) : isWrapped ? grouped(digits) : String(c.amount)
             if (!amountHolds(amount)) return
-            var name = k && k.name ? String(k.name) : String(c.name || "")
+            var name = k && k.name ? String(k.name) : isWrapped ? wn.name : String(c.name || "")
+            var symbol = k ? String(k.symbol) : isWrapped ? wn.symbol : String(c.symbol)
+            var lookalike = (k || isWrapped || c.older) ? "" : tokenLookalikeWarning(def, c.symbol, known, wrappedNative)
             // Tokens sent to this account wait at its receive address for the token (its ATA, 0.22).
             var ata = typeof c.ata === "string" ? c.ata : ""
-            mine.push(row({ key: base.account + "|t|" + String(c.definition) + "|" + String(c.program || "") + (ata !== "" ? "|ata" : ""), symbol: k ? String(k.symbol) : String(c.symbol),
+            mine.push(row({ key: base.account + "|t|" + def + "|" + String(c.program || "") + (ata !== "" ? "|ata" : ""), symbol: symbol,
                             name: name + (c.older ? " · older token program" : "") + (ata !== "" ? " · received" : ""),
-                            amount: amount, lez: false, bridged: false, canonical: true, definition: String(c.definition), older: c.older === true, ata: ata, asset: c }))
+                            amount: amount, lez: false, bridged: false, canonical: true, definition: def, older: c.older === true, ata: ata,
+                            wrappedNative: isWrapped, lookalikeWarning: lookalike, asset: c }))
         })
         if (mine.length === 0 && (base.watched || kept.indexOf(id) >= 0))
             mine.push(lezRow(lezAsset ? String(lezAsset.amount) : "0"))
@@ -6211,7 +6281,9 @@ export function callFeeEstimate(quote, instructionLen, reqFee) {
 export function callFeeShortfall(request, chosen, feeQuote, walletNet, bridgeNet, cliBalance, cliAccounts) {
     if (!request || request.kind !== "call")
         return null
-    var acct = Array.isArray(chosen) && chosen.length > 0 ? String(chosen[0] || "") : ""
+    var acct = (typeof request.fee_payer === "string" && request.fee_payer.trim() !== "")
+        ? String(request.fee_payer).trim()
+        : (Array.isArray(chosen) && chosen.length > 0 ? String(chosen[0] || "") : "")
     if (acct === "")
         return null
     // The chosen account's own dry run when there is one (0.21.14).
@@ -6757,11 +6829,13 @@ function swapTokenLabel(token) {
     return token.definition ? "token " + idShort(String(token.definition)) : "that token"
 }
 
-/// The tokens Swap offers: the network profile's tokens (`known`) plus the tokens added with "Add
-/// a token" (`added`: `tokens_added`, current token program only), each once. Symbol, name and
-/// decimals come from the profile when listed; otherwise the on-chain definition name (from
-/// `added`, or from Assets' `rows` when `added` had none), with `decimals: null` when unknown.
-export function swapTokens(known, added, rows) {
+/// The tokens Swap offers: the network profile's tokens (`known`), plus the profile's optional
+/// `wrapped_native` token when configured (decimals 0), plus the tokens added with "Add a token"
+/// (`added`: `tokens_added`, current token program only), each once. Symbol, name and decimals
+/// come from the profile when listed; otherwise the on-chain definition name (from `added`, or
+/// from Assets' `rows` when `added` had none), with `decimals: null` when unknown and a
+/// `lookalikeWarning` whenever the on-chain name collides with a profile token or wrapped_native.
+export function swapTokens(known, added, rows, wrappedNative) {
     var out = []
     var seen = {}
     var rowNames = {}
@@ -6788,9 +6862,16 @@ export function swapTokens(known, added, rows) {
             name: name !== "" ? name : label,
             definition: def,
             decimals: swapDecimalsOf(t.decimals),
-            profile: t.profile !== false
+            profile: t.profile !== false,
+            wrappedNative: t.wrappedNative === true,
+            lookalikeWarning: typeof t.lookalikeWarning === "string" ? t.lookalikeWarning : ""
         })
     })
+    var wn = wrappedNativeToken(wrappedNative)
+    if (wn && !seen[wn.definition]) {
+        seen[wn.definition] = true
+        out.push(wn)
+    }
     ;(Array.isArray(added) ? added : []).forEach(function(t) {
         if (!t || !t.definition || t.older === true)
             return
@@ -6803,6 +6884,7 @@ export function swapTokens(known, added, rows) {
             raw = clean(t.symbol).trim()
         if (raw === "" && rowNames[def])
             raw = rowNames[def]
+        var lookalike = tokenLookalikeWarning(def, raw, known, wrappedNative)
         if (raw.length > 24)
             raw = raw.substr(0, 23) + "…"
         var label = raw !== "" ? raw : "token " + idShort(def)
@@ -6811,42 +6893,133 @@ export function swapTokens(known, added, rows) {
             name: label,
             definition: def,
             decimals: swapDecimalsOf(t.decimals),
-            profile: false
+            profile: false,
+            wrappedNative: false,
+            lookalikeWarning: lookalike
         })
     })
     return out
 }
 
-/// The public accounts holding a swappable token (profile or added), to pay a swap from:
-/// [{account, definition, symbol, amount, short, ata, decimals}] from the Assets rows. Tokens
-/// received at the main account's receive address (`ata`) count too: the names tool moves them to
-/// the token's own account first. Another account's receive address can't be swapped from yet.
-export function swapFromRows(rows, known, main, added) {
-    var list = swapTokens(known, added, rows)
-    var byDef = {}
-    list.forEach(function(t) { byDef[t.definition] = t })
-    var mainId = String(main || "").replace(/^Public\//, "")
-    return (Array.isArray(rows) ? rows : []).filter(function(r) {
-        return swapUsable(r) && !!byDef[String(r.definition)] && amountHolds(r.amount)
-            && (!r.ata || String(r.account).replace(/^Public\//, "") === mainId)
-    }).map(function(r) {
-        var t = byDef[String(r.definition)]
-        return {
-            account: String(r.account),
-            definition: String(r.definition),
-            symbol: t ? t.symbol : String(r.symbol),
-            amount: String(r.amount),
-            short: String(r.short || ""),
-            ata: r.ata ? String(r.ata) : "",
-            decimals: t ? t.decimals : null
-        }
-    })
+/// Whether `(fromDef, toDef)` is the 1:1 native LEZ <-> profile `wrapped_native` pair:
+/// "wrap" (LEZ -> wLEZ), "unwrap" (wLEZ -> LEZ), or "" (AMM / not wrapped_native).
+/// Matches ONLY the profile's exact `wrapped_native.definition`, never a look-alike.
+export function swapWrapMode(fromDef, toDef, wrappedNative) {
+    var wn = wrappedNativeToken(wrappedNative)
+    if (!wn)
+        return ""
+    var from = String(fromDef || "").trim()
+    var to = String(toDef || "").trim()
+    if (from === NATIVE_LEZ && to === wn.definition)
+        return "wrap"
+    if (from === wn.definition && to === NATIVE_LEZ)
+        return "unwrap"
+    return ""
 }
 
-/// The tokens a swap can buy: the profile's plus added tokens (each once), less the one paid.
-export function swapToTokens(known, fromDefinition, added) {
+/// Pure 1:1 quote object for Wrap / Unwrap (matching the module's `wrap_quote_view`), or null
+/// when not a wrap/unwrap pair or `amountText` isn't a valid positive whole amount.
+export function swapWrapQuote(fromDef, toDef, amountText, wrappedNative) {
+    var mode = swapWrapMode(fromDef, toDef, wrappedNative)
+    if (mode === "")
+        return null
+    var wn = wrappedNativeToken(wrappedNative)
+    var read = amountRead(amountText)
+    if (read.problem !== "")
+        return null
+    var amt = grouped(read.digits)
+    var wrap = mode === "wrap"
+    return {
+        from: wrap ? NATIVE_LEZ : wn.definition,
+        to: wrap ? wn.definition : NATIVE_LEZ,
+        amount: read.digits,
+        amount_out: read.digits,
+        min_out: read.digits,
+        mode: mode,
+        headline: wrap ? ("Wrap " + amt + " LEZ into " + amt + " " + wn.symbol) : ("Unwrap " + amt + " " + wn.symbol + " into " + amt + " LEZ"),
+        pay_shown: amt + " " + (wrap ? "LEZ" : wn.symbol),
+        get_shown: amt + " " + (wrap ? wn.symbol : "LEZ"),
+        min_shown: amt + " " + (wrap ? wn.symbol : "LEZ"),
+        fee_shown: "None (network fee only)",
+        impact_shown: "0.00%",
+        impact_high: false,
+        slippage_shown: "",
+        from_decimals: 0,
+        to_decimals: 0
+    }
+}
+
+/// The public accounts holding a swappable asset, to pay a swap from:
+/// [{account, definition, symbol, amount, short, ata, decimals, native, lookalikeWarning}]
+/// from the Assets rows. Native LEZ accounts appear ONLY when the profile has an active
+/// `wrapped_native` entry. Tokens received at the main account's receive address (`ata`) count too.
+export function swapFromRows(rows, known, main, added, wrappedNative) {
+    var list = swapTokens(known, added, rows, wrappedNative)
+    var byDef = {}
+    list.forEach(function(t) { byDef[t.definition] = t })
+    var wnActive = wrappedNativeActive(wrappedNative)
+    var mainId = String(main || "").replace(/^Public\//, "")
+    var out = []
+    ;(Array.isArray(rows) ? rows : []).forEach(function(r) {
+        if (!r || !amountHolds(r.amount))
+            return
+        if (wnActive && r.lez === true && r.priv !== true && r.viewOnly !== true && r.watched !== true) {
+            out.push({
+                account: String(r.account),
+                definition: NATIVE_LEZ,
+                symbol: "LEZ",
+                amount: String(r.amount),
+                short: String(r.short || ""),
+                ata: "",
+                decimals: 0,
+                native: true,
+                lookalikeWarning: ""
+            })
+            return
+        }
+        if (swapUsable(r) && !!byDef[String(r.definition)]
+            && (!r.ata || String(r.account).replace(/^Public\//, "") === mainId)) {
+            var t = byDef[String(r.definition)]
+            out.push({
+                account: String(r.account),
+                definition: String(r.definition),
+                symbol: t ? t.symbol : String(r.symbol),
+                amount: String(r.amount),
+                short: String(r.short || ""),
+                ata: r.ata ? String(r.ata) : "",
+                decimals: t ? t.decimals : null,
+                native: false,
+                lookalikeWarning: t && t.lookalikeWarning ? t.lookalikeWarning : ""
+            })
+        }
+    })
+    return out
+}
+
+/// The tokens a swap can buy:
+/// - When paying with LEZ: ONLY the profile's `wrapped_native` token (if configured).
+/// - When paying with the profile's `wrapped_native` token: LEZ (for 1:1 Unwrap) plus all other
+///   swappable tokens (for AMM swaps).
+/// - For any other token (including a look-alike named wLEZ): all other swappable tokens, NEVER LEZ.
+export function swapToTokens(known, fromDefinition, added, wrappedNative) {
     var from = String(fromDefinition || "").trim()
-    return swapTokens(known, added).filter(function(t) { return t.definition !== from })
+    var wn = wrappedNativeToken(wrappedNative)
+    if (from === NATIVE_LEZ)
+        return wn ? [wn] : []
+    var rest = swapTokens(known, added, null, wrappedNative).filter(function(t) { return t.definition !== from })
+    if (wn && from === wn.definition) {
+        return [{
+            symbol: "LEZ",
+            name: "Native LEZ",
+            definition: NATIVE_LEZ,
+            decimals: 0,
+            native: true,
+            profile: true,
+            wrappedNative: false,
+            lookalikeWarning: ""
+        }].concat(rest)
+    }
+    return rest
 }
 
 /// How a "Pay with" row reads in the Swap panel: whole tokens when decimals are known, or
@@ -6880,6 +7053,8 @@ export function swapProblemMessage(message, fromToken, toToken) {
 /// Placeholder for the Swap amount input: whole tokens when decimals are known, base units when
 /// decimals aren't known.
 export function swapAmountHint(fromToken) {
+    if (fromToken && fromToken.native === true)
+        return "Amount to wrap, in LEZ (like 5)"
     if (fromToken && (fromToken.decimals === null || fromToken.decimals === undefined))
         return "Amount to pay, in base units (like 1000)"
     if (fromToken && fromToken.decimals === 0)
@@ -6921,12 +7096,13 @@ export function swapAmountProblem(text, fromToken) {
     return wholeAmountProblem(text, fromToken ? fromToken.decimals : 18)
 }
 
-/// The account that receives the bought token: one of this wallet's public accounts already set up
-/// for it (not the paying one), else "" (the names tool makes one during the swap). An account set
-/// up but empty isn't an Assets row (rows at 0 are left out), so the tokens added with "Add a
-/// token" (`ready`: [{definition, account, older}]) are looked at too.
-export function swapOutputAccount(rows, toDefinition, inputAccount, ready) {
+/// The account that receives the bought token: for Unwrap (to LEZ), the main public account
+/// (`main`); otherwise one of this wallet's public accounts already set up for it (not the paying
+/// one), else "" (created on first wrap / during the swap).
+export function swapOutputAccount(rows, toDefinition, inputAccount, ready, main) {
     var to = String(toDefinition || "")
+    if (to === NATIVE_LEZ)
+        return String(main || "")
     var input = String(inputAccount || "")
     var found = (Array.isArray(rows) ? rows : []).filter(function(r) {
         return swapUsable(r) && !r.ata && String(r.definition) === to && String(r.account) !== input
@@ -6940,9 +7116,18 @@ export function swapOutputAccount(rows, toDefinition, inputAccount, ready) {
 }
 
 /// The quote as the Swap screen says it: [{label, value}].
+/// For 1:1 Wrap / Unwrap: no pool fee, no slippage, no minimum-out.
 export function swapQuoteLines(quote) {
     if (!quote || quote.pool_exists === false)
         return []
+    if (quote.mode === "wrap" || quote.mode === "unwrap") {
+        return [
+            { label: "You pay", value: String(quote.pay_shown) },
+            { label: "You get", value: String(quote.get_shown) },
+            { label: "Rate", value: "1:1 (exact)" },
+            { label: "Fee", value: String(quote.fee_shown || "None (network fee only)") }
+        ]
+    }
     return [
         { label: "You pay", value: String(quote.pay_shown) },
         { label: "You get about", value: String(quote.get_shown) },

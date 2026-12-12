@@ -7,9 +7,191 @@
 //! amounts pass 2^53.
 
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
-use crate::profile::KnownToken;
-use crate::registry;
+use crate::profile::{KnownToken, WrappedNative};
+use crate::registry::{self, AccountId};
+
+/// Sentinel identifier for native LEZ in Swap pairs (only paired with the profile's
+/// `wrapped_native` token for 1:1 wrap/unwrap).
+pub const NATIVE_LEZ: &str = "LEZ";
+
+/// Direction of a 1:1 LEZ <-> wrapped_native operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WrapMode {
+    Wrap,
+    Unwrap,
+}
+
+/// Deterministic wLEZ PDAs derived from the wLEZ program ID (matching `wlez_core::Pdas::derive`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WlezPdas {
+    pub settings: AccountId,
+    pub vault: AccountId,
+    pub definition: AccountId,
+    pub burn_holding: AccountId,
+}
+
+fn sha256_domain(domain: &[u8]) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(domain);
+    hasher.finalize().into()
+}
+
+pub fn wlez_settings_seed() -> [u8; 32] {
+    sha256_domain(b"/wlez/v1/settings")
+}
+
+pub fn wlez_vault_seed() -> [u8; 32] {
+    sha256_domain(b"/wlez/v1/vault")
+}
+
+pub fn wlez_definition_seed() -> [u8; 32] {
+    sha256_domain(b"/wlez/v1/definition")
+}
+
+pub fn wlez_burn_holding_seed() -> [u8; 32] {
+    sha256_domain(b"/wlez/v1/burn_holding")
+}
+
+/// Derives all four wLEZ PDAs for `program` (matching `wlez_core::Pdas::derive`).
+pub fn wlez_pdas(program: &AccountId) -> WlezPdas {
+    WlezPdas {
+        settings: registry::pda(program, &wlez_settings_seed()),
+        vault: registry::pda(program, &wlez_vault_seed()),
+        definition: registry::pda(program, &wlez_definition_seed()),
+        burn_holding: registry::pda(program, &wlez_burn_holding_seed()),
+    }
+}
+
+/// Borsh encoding of `wlez_core::Instruction::Wrap { from, to_holding, amount }` (variant 1, 81 bytes).
+pub fn wlez_wrap_message(from: &AccountId, to_holding: &AccountId, amount: u128) -> Vec<u8> {
+    let mut out = Vec::with_capacity(81);
+    out.push(1);
+    out.extend_from_slice(from);
+    out.extend_from_slice(to_holding);
+    out.extend_from_slice(&amount.to_le_bytes());
+    out
+}
+
+/// Borsh encoding of `wlez_core::Instruction::Unwrap { from_holding, to, amount }` (variant 2, 81 bytes).
+pub fn wlez_unwrap_message(from_holding: &AccountId, to: &AccountId, amount: u128) -> Vec<u8> {
+    let mut out = Vec::with_capacity(81);
+    out.push(2);
+    out.extend_from_slice(from_holding);
+    out.extend_from_slice(to);
+    out.extend_from_slice(&amount.to_le_bytes());
+    out
+}
+
+fn canonical_account_text(text: &str) -> Option<String> {
+    registry::parse_account(text.trim()).ok().map(|id| registry::account_text(&id))
+}
+
+/// Whether `(from, to)` is a 1:1 LEZ <-> `wrapped_native` pair. Matches ONLY the profile's exact
+/// `wrapped_native.definition` address — never a look-alike token of the same name.
+pub fn detect_wrap_mode(from: &str, to: &str, wrapped: Option<&WrappedNative>) -> Option<WrapMode> {
+    let w = wrapped?;
+    let want_def = canonical_account_text(&w.definition)?;
+    let from_t = from.trim();
+    let to_t = to.trim();
+    if from_t.eq_ignore_ascii_case(NATIVE_LEZ) && canonical_account_text(to_t).as_deref() == Some(want_def.as_str()) {
+        return Some(WrapMode::Wrap);
+    }
+    if to_t.eq_ignore_ascii_case(NATIVE_LEZ) && canonical_account_text(from_t).as_deref() == Some(want_def.as_str()) {
+        return Some(WrapMode::Unwrap);
+    }
+    None
+}
+
+/// Exact 1:1 quote view for Wrap (LEZ -> wLEZ) or Unwrap (wLEZ -> LEZ): no pool, no pool fee,
+/// no slippage, no minimum-out.
+pub fn wrap_quote_view(mode: WrapMode, wrapped: &WrappedNative, base: u128) -> Value {
+    let sym = crate::text::clean_text(&wrapped.symbol, 24);
+    let sym = if sym.is_empty() { "wLEZ".to_owned() } else { sym };
+    let amt = grouped_digits(&base.to_string());
+    let (from, to, pay_shown, get_shown, headline, mode_str) = match mode {
+        WrapMode::Wrap => (
+            NATIVE_LEZ.to_owned(),
+            wrapped.definition.clone(),
+            format!("{amt} LEZ"),
+            format!("{amt} {sym}"),
+            format!("Wrap {amt} LEZ into {amt} {sym}"),
+            "wrap",
+        ),
+        WrapMode::Unwrap => (
+            wrapped.definition.clone(),
+            NATIVE_LEZ.to_owned(),
+            format!("{amt} {sym}"),
+            format!("{amt} LEZ"),
+            format!("Unwrap {amt} {sym} into {amt} LEZ"),
+            "unwrap",
+        ),
+    };
+    json!({
+        "from": from,
+        "to": to,
+        "amount": base.to_string(),
+        "amount_out": base.to_string(),
+        "min_out": base.to_string(),
+        "mode": mode_str,
+        "headline": headline,
+        "pay_shown": pay_shown,
+        "get_shown": get_shown,
+        "min_shown": get_shown,
+        "fee_shown": "None (network fee only)",
+        "impact_shown": "0.00%",
+        "impact_high": false,
+        "slippage_shown": "",
+        "from_decimals": 0,
+        "to_decimals": 0,
+    })
+}
+
+/// Step 9 look-alike check: returns `"Not the <sym> in this network's list. Check its address."`
+/// when `name` matches (case-insensitively) a profile token's symbol or name, or the profile's
+/// `wrapped_native` symbol, while `definition` is a DIFFERENT address. Returns `None` when
+/// `definition` IS that profile/wrapped_native token or when there is no name collision.
+pub fn lookalike_warning(
+    definition: &str,
+    name: Option<&str>,
+    profile_tokens: &[KnownToken],
+    wrapped: Option<&WrappedNative>,
+) -> Option<String> {
+    let raw = name.map(|s| crate::text::clean_remote(s.trim(), 64)).unwrap_or_default();
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return None;
+    }
+    let def_norm = canonical_account_text(definition).unwrap_or_else(|| definition.trim().to_owned());
+    if def_norm.is_empty() {
+        return None;
+    }
+    // Never flag a token whose definition address actually matches the profile or wrapped_native.
+    if let Some(w) = wrapped {
+        if canonical_account_text(&w.definition).as_deref() == Some(def_norm.as_str()) {
+            return None;
+        }
+    }
+    if profile_tokens.iter().any(|t| canonical_account_text(&t.definition).as_deref() == Some(def_norm.as_str())) {
+        return None;
+    }
+    if let Some(w) = wrapped {
+        if !w.definition.trim().is_empty() && !w.symbol.trim().is_empty() && lower == w.symbol.trim().to_ascii_lowercase() {
+            let sym = crate::text::clean_text(w.symbol.trim(), 24);
+            return Some(format!("Not the {sym} in this network's list. Check its address."));
+        }
+    }
+    for t in profile_tokens {
+        let sym_l = t.symbol.trim().to_ascii_lowercase();
+        let name_l = t.name.trim().to_ascii_lowercase();
+        if (!sym_l.is_empty() && lower == sym_l) || (!name_l.is_empty() && lower == name_l) {
+            let sym = crate::text::clean_text(t.symbol.trim(), 24);
+            return Some(format!("Not the {sym} in this network's list. Check its address."));
+        }
+    }
+    None
+}
 
 /// The slippage a quote's "at least" allows (1%), as the names tool's default.
 pub const SLIPPAGE_BPS: u128 = 100;
@@ -58,6 +240,18 @@ pub fn resolve(
     definition: &str,
     cached_name: impl FnOnce(&registry::AccountId) -> Option<String>,
 ) -> Result<SwapToken, String> {
+    resolve_with_wrapped(profile, None, added, definition, cached_name)
+}
+
+/// Like [`resolve`], also recognizing the profile's `wrapped_native` token (by exact definition
+/// address, 0 decimals) so AMM swaps involving wLEZ work without duplicating it in `tokens`.
+pub fn resolve_with_wrapped(
+    profile: &[KnownToken],
+    wrapped: Option<&WrappedNative>,
+    added: &[Value],
+    definition: &str,
+    cached_name: impl FnOnce(&registry::AccountId) -> Option<String>,
+) -> Result<SwapToken, String> {
     let id = registry::parse_account(definition.trim()).map_err(|_| "choose a token from the list".to_owned())?;
     let text = registry::account_text(&id);
     if let Some(token) = profile
@@ -70,6 +264,18 @@ pub fn resolve(
             definition: text,
             decimals: Some(token.decimals),
         });
+    }
+    if let Some(w) = wrapped {
+        if canonical_account_text(&w.definition).as_deref() == Some(text.as_str()) {
+            let sym = crate::text::clean_text(&w.symbol, 24);
+            let sym = if sym.is_empty() { "wLEZ".to_owned() } else { sym };
+            return Ok(SwapToken {
+                symbol: sym,
+                name: "Wrapped LEZ".to_owned(),
+                definition: text,
+                decimals: Some(0),
+            });
+        }
     }
     if let Some(entry) = added.iter().find(|entry| {
         entry["older"] != true
@@ -420,5 +626,101 @@ mod tests {
             "There's no pool for Acorn and TKNA yet."
         );
         assert_eq!(quote_error("pool 9xQ has zero liquidity".into(), &c, &sa), "pool 9xQ has zero liquidity");
+    }
+
+    #[test]
+    fn wlez_pdas_and_instructions_match_reference_vectors() {
+        let program = [0x11; 32];
+        let alice = [0x44; 32];
+        let bob = [0x55; 32];
+        let pdas = wlez_pdas(&program);
+        assert_eq!(registry::hex(&pdas.settings), "b7627f2e0b5a09eb2274c7754dfe55c76d6949f8373cb348adb1fbaeb41a9f4f");
+        assert_eq!(registry::hex(&pdas.vault), "b128c05337c79f3f08c22a95767c5df84ac113711fa5c08bfd5545e10435f49b");
+        assert_eq!(registry::hex(&pdas.definition), "e817fa671800265c4f16143012ac1d4acd4a6be0ca68b00d1897cf2a5a6bc906");
+        assert_eq!(registry::hex(&pdas.burn_holding), "8ab5178f34ddfd75473eb6d70ea9feca42f4012c76b6e682ca87680bc1d7fed0");
+
+        let wrap = wlez_wrap_message(&alice, &bob, 5);
+        assert_eq!(wrap.len(), 81);
+        assert_eq!(
+            registry::hex(&wrap),
+            "014444444444444444444444444444444444444444444444444444444444444444555555555555555555555555555555555555555555555555555555555555555505000000000000000000000000000000"
+        );
+        let unwrap = wlez_unwrap_message(&alice, &bob, 5);
+        assert_eq!(unwrap.len(), 81);
+        assert_eq!(
+            registry::hex(&unwrap),
+            "024444444444444444444444444444444444444444444444444444444444444444555555555555555555555555555555555555555555555555555555555555555505000000000000000000000000000000"
+        );
+    }
+
+    #[test]
+    fn wrap_mode_and_1_to_1_quote_only_use_profile_wrapped_native() {
+        let program = registry::account_text(&[0x11; 32]);
+        let def = registry::account_text(&wlez_pdas(&[0x11; 32]).definition);
+        let fake_def = registry::account_text(&[0x99; 32]);
+        let wrapped = WrappedNative { program, definition: def.clone(), symbol: "wLEZ".into() };
+
+        assert_eq!(detect_wrap_mode("LEZ", &def, None), None);
+        assert_eq!(detect_wrap_mode("LEZ", &def, Some(&wrapped)), Some(WrapMode::Wrap));
+        assert_eq!(detect_wrap_mode(&def, "LEZ", Some(&wrapped)), Some(WrapMode::Unwrap));
+        // Look-alike definition never matches Wrap or Unwrap.
+        assert_eq!(detect_wrap_mode("LEZ", &fake_def, Some(&wrapped)), None);
+        assert_eq!(detect_wrap_mode(&fake_def, "LEZ", Some(&wrapped)), None);
+
+        let wq = wrap_quote_view(WrapMode::Wrap, &wrapped, 5);
+        assert_eq!(wq["headline"], "Wrap 5 LEZ into 5 wLEZ");
+        assert_eq!(wq["pay_shown"], "5 LEZ");
+        assert_eq!(wq["get_shown"], "5 wLEZ");
+        assert_eq!(wq["amount"], "5");
+        assert_eq!(wq["amount_out"], "5");
+        assert_eq!(wq["mode"], "wrap");
+
+        let uq = wrap_quote_view(WrapMode::Unwrap, &wrapped, 5);
+        assert_eq!(uq["headline"], "Unwrap 5 wLEZ into 5 LEZ");
+        assert_eq!(uq["pay_shown"], "5 wLEZ");
+        assert_eq!(uq["get_shown"], "5 LEZ");
+        assert_eq!(uq["mode"], "unwrap");
+    }
+
+    #[test]
+    fn lookalike_warning_flags_name_collisions_with_different_definitions() {
+        let tkna = KnownToken {
+            symbol: "TKNA".into(),
+            name: "Token A".into(),
+            definition: registry::account_text(&[1; 32]),
+            decimals: 18,
+        };
+        let w_def = registry::account_text(&[2; 32]);
+        let wrapped = WrappedNative {
+            program: registry::account_text(&[0x11; 32]),
+            definition: w_def.clone(),
+            symbol: "wLEZ".into(),
+        };
+        let fake = registry::account_text(&[9; 32]);
+
+        // Real profile / wrapped_native definitions are never flagged.
+        assert_eq!(lookalike_warning(&tkna.definition, Some("TKNA"), &[tkna.clone()], Some(&wrapped)), None);
+        assert_eq!(lookalike_warning(&w_def, Some("wLEZ"), &[tkna.clone()], Some(&wrapped)), None);
+
+        // Case-insensitive collisions with different definitions are flagged.
+        assert_eq!(
+            lookalike_warning(&fake, Some("wlez"), &[tkna.clone()], Some(&wrapped)).as_deref(),
+            Some("Not the wLEZ in this network's list. Check its address.")
+        );
+        assert_eq!(
+            lookalike_warning(&fake, Some("WLEZ"), &[tkna.clone()], Some(&wrapped)).as_deref(),
+            Some("Not the wLEZ in this network's list. Check its address.")
+        );
+        assert_eq!(
+            lookalike_warning(&fake, Some("tkna"), &[tkna.clone()], Some(&wrapped)).as_deref(),
+            Some("Not the TKNA in this network's list. Check its address.")
+        );
+        assert_eq!(
+            lookalike_warning(&fake, Some("token a"), &[tkna.clone()], Some(&wrapped)).as_deref(),
+            Some("Not the TKNA in this network's list. Check its address.")
+        );
+
+        // Unrelated name is clean.
+        assert_eq!(lookalike_warning(&fake, Some("Acorn"), &[tkna], Some(&wrapped)), None);
     }
 }

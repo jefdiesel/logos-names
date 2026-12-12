@@ -127,7 +127,7 @@ BRIDGE = r"""
             }
             // The names network: set_names_network moves it, get_config says it.
             if (method === "set_names_network") { root.mockNet = String(args[0]); method = "get_config"; var wrapNet = true }
-            if (method === "get_config") return (function(c) { return wrapNet ? ok(c) : JSON.stringify(c) })({ features: ["reveal_name", "request_access_with", "file_sha256", "grant_add_account", "app_note", "test_lez_faucet"].concat((%(mock)s).noSettings ? [] : ["app_settings"]).concat((%(mock)s).addToken ? ["add_token"] : []).concat((%(mock)s).swap ? ["swap"] : []), bridge_programs: ["JECKBkvoc2e3dC18Wm6zZJEC2BGMwUwLsdZiQzYTnUx7", "4eaeK3yiqATXhpCEYEFMMtjUn1bS7HLxPwfrH31mXCvr", "BKXe3q5JcKeiSrKv9FUBjZw3AowbvYgyHZ3SYPgDxJBf", "CuV1ctZ2qJG4wQcXP4TBudVGKzNmdoYT3DpP1veHnDMA"], names_network: { id: root.mockNet || (%(mock)s).names_network || "lez-0.3" }, network_choice: (%(mock)s).network_choice || null, custom_network: (%(mock)s).custom_network || null, custom_network_last: (%(mock)s).custom_network_last || null, lez04_chain: "2da7f7dfb6e51a28c942ea80391aa518253ec515e98d28cb4d83cc9e16ff5374", network_reset_at: (%(mock)s).network_reset_at || 0, zone: (%(mock)s).zone || { id: "home", name: "Home", channel: "%(home_channel)s", home: true }, names_sequencer: "http://127.0.0.1:3040", registry: %(registry)s, sequencer: (%(mock)s).zone ? "http://127.0.0.1:3041" : "http://127.0.0.1:3040", wallet_config: "/Users/you/wallet/wallet_config.json", wallet_storage: "/Users/you/wallet/storage.json", cli: "/Users/you/.local/bin/names", cli_wallet: "/Users/you/.lee/wallet", bridge_key: "%(bridge_key)s", bridge_node: null, module_version: root.neededModule, tokens: (%(mock)s).tokens || [] })
+            if (method === "get_config") return (function(c) { return wrapNet ? ok(c) : JSON.stringify(c) })({ features: ["reveal_name", "request_access_with", "file_sha256", "grant_add_account", "app_note", "test_lez_faucet"].concat((%(mock)s).noSettings ? [] : ["app_settings"]).concat((%(mock)s).addToken ? ["add_token"] : []).concat((%(mock)s).swap ? ["swap"] : []), bridge_programs: ["JECKBkvoc2e3dC18Wm6zZJEC2BGMwUwLsdZiQzYTnUx7", "4eaeK3yiqATXhpCEYEFMMtjUn1bS7HLxPwfrH31mXCvr", "BKXe3q5JcKeiSrKv9FUBjZw3AowbvYgyHZ3SYPgDxJBf", "CuV1ctZ2qJG4wQcXP4TBudVGKzNmdoYT3DpP1veHnDMA"], names_network: { id: root.mockNet || (%(mock)s).names_network || "lez-0.3" }, network_choice: (%(mock)s).network_choice || null, custom_network: (%(mock)s).custom_network || null, custom_network_last: (%(mock)s).custom_network_last || null, lez04_chain: "2da7f7dfb6e51a28c942ea80391aa518253ec515e98d28cb4d83cc9e16ff5374", network_reset_at: (%(mock)s).network_reset_at || 0, zone: (%(mock)s).zone || { id: "home", name: "Home", channel: "%(home_channel)s", home: true }, names_sequencer: "http://127.0.0.1:3040", registry: %(registry)s, sequencer: (%(mock)s).zone ? "http://127.0.0.1:3041" : "http://127.0.0.1:3040", wallet_config: "/Users/you/wallet/wallet_config.json", wallet_storage: "/Users/you/wallet/storage.json", cli: "/Users/you/.local/bin/names", cli_wallet: "/Users/you/.lee/wallet", bridge_key: "%(bridge_key)s", bridge_node: null, module_version: root.neededModule, tokens: (%(mock)s).tokens || [], wrapped_native: (%(mock)s).wrapped_native || null })
             if (method === "normalize") return String(args[0]).toLowerCase().replace(/\.lez$/, "")
             if (method === "mine") return ok({ names: names.filter(function(entry) { return !(%(mock)s).noNames && entry.owner === "%(alice)s" }).map(function(entry) {
                 return { name: entry.name, display: entry.name + ".lez", owner: entry.owner, expires: null, never: true, lapsed: false } }).concat((%(mock)s).extraMine || []), pending: ((%(mock)s).pending || []).map(function(p) {
@@ -2019,6 +2019,93 @@ for _name, _js in [
     SCENARIOS[_name] = _js
     MOCKS[_name] = _TOK_MOCK
     HEIGHTS[_name] = 1500
+
+# Names 0.23 Step 9: 1:1 LEZ <-> wLEZ wrap approval sheet, 1:1 Swap quote, and look-alike warning.
+_WLEZ_PROG = "WLEZprog11111111111111111111111111111111111"
+_WLEZ_DEF = "WLEZdef111111111111111111111111111111111111"
+_WLEZ_FAKE = "FAKEwlez99999999999999999999999999999999999"
+_WLEZ_CFG = {"program": _WLEZ_PROG, "definition": _WLEZ_DEF, "symbol": "wLEZ"}
+_WLEZ_LABEL = {"registry": False, "profile": True, "text": "wLEZ wrapper", "kind": "wrapped_native", "verified": None, "stale": None, "upgradeable": None}
+_WRAP_REQ = {
+    "id": "r-wrap1",
+    "kind": "call",
+    "app": "names_ui",
+    "own": "wrap",
+    "title": "Wrap 5 LEZ into 5 wLEZ",
+    "created": 0,
+    "expires": 4102444800000,
+    "account": "Public/CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk",
+    "to_account": "Public/7wx3U7qMRWopjKXH67t9WpuNiNyB12pXUhB6CNA1LznR",
+    "initialize_holding": True,
+    "wrap_amount": "5",
+    "wrap_symbol": "wLEZ",
+    "program": _WLEZ_PROG,
+    "program_label": _WLEZ_LABEL,
+    "token_program": "FWX7CEBW3fkYDYgrJUVvuhDgEP1XEk7QmnVkAjAbaK2Y",
+    "reaches_tokens": True,
+    "instruction_len": 81,
+    "app_summary": "",
+    "warnings": [],
+    "effects": [
+        "5 LEZ leaves Public/CCVd76…pKnk into the wLEZ vault.",
+        "Creates your wLEZ account Public/7wx3U7…LznR and mints 5 wLEZ into it in this same approval.",
+        "Exact 1:1 — no pool, no fee except the network fee.",
+    ],
+    "fee": {"about": "1800", "at_most": "3600", "spent": "5", "payer": "Public/CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk", "balance": "23786858", "covered": True},
+    "token_trial": {
+        "state": "ready",
+        "ok": True,
+        "signer": "Public/CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk",
+        "lines": [
+            "The wLEZ supply changes: 0 → 5.",
+            "Public/7wx3U7…LznR receives 5 wLEZ (a new holding).",
+            "wLEZ is token WLEZde…1111 of the network's token program.",
+        ],
+        "why": None,
+        "limits": [{"account": "CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk", "most": "0"}],
+    },
+    "choices": [{"account": "Public/CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk", "account_kind": "public", "pays": True, "label": "the account you picked", "granted": True}],
+    "publisher": None,
+    "checking": False,
+}
+_WRAP_QUOTE = {
+    "from": "LEZ",
+    "to": _WLEZ_DEF,
+    "amount": "5",
+    "amount_out": "5",
+    "min_out": "5",
+    "mode": "wrap",
+    "headline": "Wrap 5 LEZ into 5 wLEZ",
+    "pay_shown": "5 LEZ",
+    "get_shown": "5 wLEZ",
+    "min_shown": "5 wLEZ",
+    "fee_shown": "None (network fee only)",
+    "impact_shown": "0.00%",
+    "impact_high": False,
+    "slippage_shown": "",
+    "from_decimals": 0,
+    "to_decimals": 0,
+}
+_WLEZ_MOCK = dict(_SWAP_MOCK, wrapped_native=_WLEZ_CFG, swap={"quote": _WRAP_QUOTE})
+_LOOKALIKE_READ = dict(_TOK_READ, accounts=[
+    _TOK_READ["accounts"][0],
+    {"account": "Public/7wx3U7qMRWopjKXH67t9WpuNiNyB12pXUhB6CNA1LznR", "found": True, "native": "0", "tokens": net04_held("0", "0"), "other_tokens": 0,
+     "canonical": [{"program": "FWX7CEBW3fkYDYgrJUVvuhDgEP1XEk7QmnVkAjAbaK2Y", "older": False, "definition": _WLEZ_FAKE, "name": "wLEZ", "decimals": 0, "amount": "500"}]},
+])
+_LOOKALIKE_MOCK = dict(_WLEZ_MOCK, bridgeNet=dict(NET04, read=_LOOKALIKE_READ),
+                       addToken={"added": [{"definition": _WLEZ_FAKE, "name": "wLEZ", "account": "Public/7wx3U7qMRWopjKXH67t9WpuNiNyB12pXUhB6CNA1LznR", "state": "ready", "older": False}]})
+
+SCENARIOS["approve-wrap"] = 'root.openWallet("home"); Qt.callLater(function() { root.setWalletNet("0.4"); root.againAfter(300, function() { root.appRequests = [%s]; root.appChosen = ["Public/CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk"]; root.appChosenFor = "r-wrap1" }) })' % json.dumps(_WRAP_REQ)
+MOCKS["approve-wrap"] = _WLEZ_MOCK
+HEIGHTS["approve-wrap"] = 1700
+
+SCENARIOS["swap-wrap-quoted"] = _SWAP_GO % ('var row = root.swapFromNow.filter(function(r) { return r.definition === "LEZ" })[0]; if (row) root.swapPickFrom(row); root.swapTo = "%s"; swapAmountField.text = "5"; root.swapGetQuote(0)' % _WLEZ_DEF)
+MOCKS["swap-wrap-quoted"] = _WLEZ_MOCK
+HEIGHTS["swap-wrap-quoted"] = 1700
+
+SCENARIOS["assets-lookalike"] = 'root.openWallet("home"); Qt.callLater(function() { root.setWalletNet("0.4"); root.againAfter(400, function() { root.swapOpen = true }) })'
+MOCKS["assets-lookalike"] = _LOOKALIKE_MOCK
+HEIGHTS["assets-lookalike"] = 1700
 
 def main():
     qml, out_dir = sys.argv[1], sys.argv[2]

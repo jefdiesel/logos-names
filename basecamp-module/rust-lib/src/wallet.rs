@@ -161,11 +161,15 @@ fn mention_json(mention: &Mention) -> Value {
 }
 
 fn change_json(change: &Change) -> Value {
-    json!({
+    let mut out = json!({
         "message": registry::hex(&change.message),
         "spent": change.needs.to_string(),
         "mentions": change.mentions.iter().map(mention_json).collect::<Vec<_>>(),
-    })
+    });
+    if let Some(payer) = change.extra["fee_payer"].as_str().filter(|p| !p.trim().is_empty()) {
+        out["fee_payer"] = json!(payer);
+    }
+    out
 }
 
 /// The transaction's hash, from the line the CLI prints when it submits one.

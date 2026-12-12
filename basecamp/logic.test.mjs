@@ -4232,7 +4232,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   const q22 = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   check("Main.qml: Assets is token-led (one row per token, lock with a Private tip, copy box, profile tokens)", [
     q22.includes("model: root.walletTab === \"assets\" ? root.assetRowsNow : []"),
-    q22.includes("Logic.assetRows(assetBlocks, knownTokens, receiveKeepAccounts, myPublic)"),
+    q22.includes("Logic.assetRows(assetBlocks, knownTokens, receiveKeepAccounts, myPublic, wrappedNative)"),
     q22.includes("LockMark { visible: tokRow.modelData.priv }"),
     q22.includes('text: "Private"'),
     q22.includes('kind: "copy"'),
@@ -4391,14 +4391,208 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
 
   const qmlSwap = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   check("Main.qml: Swap merges profile + added tokens, formats unknown decimals, and handles missing pools", [
-    qmlSwap.includes("Logic.swapTokens(knownTokens, addedTokens, assetRowsNow)"),
-    qmlSwap.includes("Logic.swapFromRows(assetRowsNow, swapKnownTokens, myPublic)"),
-    qmlSwap.includes("Logic.swapToTokens(swapKnownTokens, swapFromDef)"),
+    qmlSwap.includes("Logic.swapTokens(knownTokens, addedTokens, assetRowsNow, wrappedNative)"),
+    qmlSwap.includes("Logic.swapFromRows(assetRowsNow, swapKnownTokens, myPublic, addedTokens, wrappedNative)"),
+    qmlSwap.includes("Logic.swapToTokens(swapKnownTokens, swapFromDef, addedTokens, wrappedNative)"),
     qmlSwap.includes("Logic.swapFromLabel(swapFromRow.modelData)"),
     qmlSwap.includes("Logic.swapDecimalsNote(swapFromToken, swapToToken)"),
     qmlSwap.includes("Logic.swapAmountHint(root.swapFromToken)"),
     qmlSwap.includes("Logic.swapProblemMessage("),
   ], [true, true, true, true, true, true, true]);
+}
+
+// 0.23 Step 9: Swap LEZ <-> wLEZ (1:1 wrap/unwrap) + look-alike token name warnings.
+{
+  const L = await import("./qml/logic.mjs");
+  const known = [
+    { symbol: "TKNA", name: "Token A", definition: "DA", decimals: 18 },
+    { symbol: "TKNB", name: "Token B", definition: "DB", decimals: 18 },
+  ];
+  const wrapped = { program: "WLEZprog11111111111111111111111111111111111", definition: "DWLEZ", symbol: "wLEZ" };
+  const emptyWrapped = { program: "", definition: "", symbol: "wLEZ" };
+  const added = [
+    { definition: "DFAKEWLEZ", name: "wLEZ", account: "Public/F1", state: "ready", older: false },
+    { definition: "DFAKETKNA", name: "token a", account: "Public/F2", state: "ready", older: false },
+    { definition: "DJEF", name: "Acorn", account: "Public/J1", state: "ready", older: false },
+  ];
+  const rows = [
+    { account: "Public/MAIN", definition: "", symbol: "LEZ", amount: "25", lez: true, canonical: false, priv: false, short: "MAIN" },
+    { account: "Public/W1", definition: "DWLEZ", symbol: "wLEZ", amount: "10", lez: false, canonical: true, priv: false, short: "W1" },
+    { account: "Public/F1", definition: "DFAKEWLEZ", symbol: "wLEZ", amount: "99", lez: false, canonical: true, priv: false, short: "F1" },
+    { account: "Public/A1", definition: "DA", symbol: "TKNA", amount: "1.5", lez: false, canonical: true, priv: false, short: "A1" },
+  ];
+
+  // Pair shown ONLY when profile has an active wrapped_native entry.
+  check("wrappedNativeActive: requires both program and definition", [
+    L.wrappedNativeActive(null),
+    L.wrappedNativeActive(emptyWrapped),
+    L.wrappedNativeActive({ program: "P", definition: "", symbol: "wLEZ" }),
+    L.wrappedNativeActive(wrapped),
+  ], [false, false, false, true]);
+
+  check("swapFromRows without wrapped_native: native LEZ is NOT offered",
+    L.swapFromRows(rows, known, "Public/MAIN", added, null).some((r) => r.definition === L.NATIVE_LEZ),
+    false);
+  check("swapFromRows with empty wrapped_native: native LEZ is NOT offered",
+    L.swapFromRows(rows, known, "Public/MAIN", added, emptyWrapped).some((r) => r.definition === L.NATIVE_LEZ),
+    false);
+  const fromWith = L.swapFromRows(rows, known, "Public/MAIN", added, wrapped);
+  check("swapFromRows with wrapped_native: native LEZ IS offered and look-alike carries warning",
+    fromWith.map((r) => [r.definition, r.symbol, r.lookalikeWarning]),
+    [
+      ["LEZ", "LEZ", ""],
+      ["DWLEZ", "wLEZ", ""],
+      ["DFAKEWLEZ", "wLEZ", "Not the wLEZ in this network's list. Check its address."],
+      ["DA", "TKNA", ""],
+    ]);
+
+  // LEZ appears in "Get" ONLY when paying with the profile's real wrapped_native definition;
+  // when paying with LEZ, ONLY wrapped_native is offered.
+  check("swapToTokens from LEZ: ONLY profile wrapped_native",
+    L.swapToTokens(known, L.NATIVE_LEZ, added, wrapped).map((t) => [t.definition, t.symbol]),
+    [["DWLEZ", "wLEZ"]]);
+  check("swapToTokens from LEZ without wrapped_native: empty",
+    L.swapToTokens(known, L.NATIVE_LEZ, added, null),
+    []);
+  check("swapToTokens from real wLEZ: includes LEZ (for unwrap) plus AMM tokens",
+    L.swapToTokens(known, "DWLEZ", added, wrapped).map((t) => t.definition),
+    ["LEZ", "DA", "DB", "DFAKEWLEZ", "DFAKETKNA", "DJEF"]);
+  check("swapToTokens from TKNA: NEVER includes LEZ",
+    L.swapToTokens(known, "DA", added, wrapped).some((t) => t.definition === L.NATIVE_LEZ),
+    false);
+  check("swapToTokens from look-alike wLEZ: NEVER includes LEZ",
+    L.swapToTokens(known, "DFAKEWLEZ", added, wrapped).some((t) => t.definition === L.NATIVE_LEZ),
+    false);
+
+  // Wrap / Unwrap mode and exact 1:1 quote wording.
+  check("swapWrapMode: only profile wrapped_native <-> LEZ, never a look-alike", [
+    L.swapWrapMode("LEZ", "DWLEZ", wrapped),
+    L.swapWrapMode("DWLEZ", "LEZ", wrapped),
+    L.swapWrapMode("LEZ", "DFAKEWLEZ", wrapped),
+    L.swapWrapMode("DFAKEWLEZ", "LEZ", wrapped),
+    L.swapWrapMode("LEZ", "DWLEZ", emptyWrapped),
+  ], ["wrap", "unwrap", "", "", ""]);
+
+  const wrapQ = L.swapWrapQuote("LEZ", "DWLEZ", "5", wrapped);
+  check("swapWrapQuote (wrap): exact 1:1 with plain wording and no pool/slippage/min-out", [
+    wrapQ.headline,
+    wrapQ.pay_shown,
+    wrapQ.get_shown,
+    wrapQ.amount,
+    wrapQ.amount_out,
+    L.swapQuoteLines(wrapQ),
+  ], [
+    "Wrap 5 LEZ into 5 wLEZ",
+    "5 LEZ",
+    "5 wLEZ",
+    "5",
+    "5",
+    [
+      { label: "You pay", value: "5 LEZ" },
+      { label: "You get", value: "5 wLEZ" },
+      { label: "Rate", value: "1:1 (exact)" },
+      { label: "Fee", value: "None (network fee only)" },
+    ],
+  ]);
+
+  const unwrapQ = L.swapWrapQuote("DWLEZ", "LEZ", "5", wrapped);
+  check("swapWrapQuote (unwrap): exact 1:1 with plain wording", [
+    unwrapQ.headline,
+    unwrapQ.pay_shown,
+    unwrapQ.get_shown,
+    L.swapQuoteLines(unwrapQ).map((l) => l.label),
+  ], [
+    "Unwrap 5 wLEZ into 5 LEZ",
+    "5 wLEZ",
+    "5 LEZ",
+    ["You pay", "You get", "Rate", "Fee"],
+  ]);
+
+  // Look-alike warnings across Assets, added tokens, Swap, and helper.
+  check("tokenLookalikeWarning: case-insensitive match on wrapped_native, profile symbol, and profile name; never on real definitions", [
+    L.tokenLookalikeWarning("DWLEZ", "wLEZ", known, wrapped),
+    L.tokenLookalikeWarning("DA", "TKNA", known, wrapped),
+    L.tokenLookalikeWarning("DFAKEWLEZ", "wLEZ", known, wrapped),
+    L.tokenLookalikeWarning("DFAKEWLEZ", "Wlez", known, wrapped),
+    L.tokenLookalikeWarning("DFAKETKNA", "tkna", known, wrapped),
+    L.tokenLookalikeWarning("DFAKETKNA", "Token A", known, wrapped),
+    L.tokenLookalikeWarning("DJEF", "Acorn", known, wrapped),
+  ], [
+    "",
+    "",
+    "Not the wLEZ in this network's list. Check its address.",
+    "Not the wLEZ in this network's list. Check its address.",
+    "Not the TKNA in this network's list. Check its address.",
+    "Not the TKNA in this network's list. Check its address.",
+    "",
+  ]);
+
+  const blocks = [
+    {
+      account: "Public/MAIN",
+      found: true,
+      assets: [{ symbol: "LEZ", name: "Native", amount: "25" }],
+      canonical: [],
+    },
+    {
+      account: "Public/F1",
+      found: true,
+      assets: [{ symbol: "LEZ", name: "Native", amount: "0" }],
+      canonical: [{ definition: "DFAKEWLEZ", symbol: "wLEZ", name: "Token DFAKE", amount: "99", base: "99", older: false }],
+    },
+    {
+      account: "Public/W1",
+      found: true,
+      assets: [{ symbol: "LEZ", name: "Native", amount: "0" }],
+      canonical: [{ definition: "DWLEZ", symbol: "wLEZ", name: "Token DWLEZ", amount: "10", base: "10", older: false }],
+    },
+  ];
+  const aRows = L.assetRows(blocks, known, [], "Public/MAIN", wrapped);
+  const fakeAsset = aRows.find((r) => r.definition === "DFAKEWLEZ");
+  const realAsset = aRows.find((r) => r.definition === "DWLEZ");
+  check("assetRows: fake wLEZ gets look-alike warning and is not wrappedNative; real wLEZ gets no warning", [
+    fakeAsset.lookalikeWarning,
+    fakeAsset.wrappedNative,
+    realAsset.lookalikeWarning,
+    realAsset.wrappedNative,
+  ], [
+    "Not the wLEZ in this network's list. Check its address.",
+    false,
+    "",
+    true,
+  ]);
+  const addedView = L.addedTokenRows(added, blocks, known, wrapped);
+  check("addedTokenRows: carries look-alike warnings for fake wLEZ and fake Token A, clean for Acorn",
+    addedView.map((r) => [r.definition, r.lookalikeWarning]),
+    [
+      ["DFAKEWLEZ", "Not the wLEZ in this network's list. Check its address."],
+      ["DFAKETKNA", "Not the TKNA in this network's list. Check its address."],
+      ["DJEF", ""],
+    ]);
+
+  // callFeeShortfall respects fee_payer (Unwrap pays gas from main account, not 0-LEZ holding).
+  const unwrapReq = {
+    kind: "call",
+    own: "unwrap",
+    fee_payer: "Public/MAIN",
+    instruction_len: 81,
+    fee: { about: "1000", at_most: "2000", spent: "0", payer: "Public/MAIN", balance: "25000", covered: true },
+  };
+  check("callFeeShortfall: respects explicit fee_payer for Unwrap",
+    L.callFeeShortfall(unwrapReq, ["Public/W1"], null, "0.4", null, null, null),
+    null);
+
+  const qml9 = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  check("Main.qml Step 9: wrappedNative config, wrap approval sheet, look-alike warnings everywhere", [
+    qml9.includes("wrappedNative = config.wrapped_native"),
+    qml9.includes('label.kind === "wrapped_native"'),
+    qml9.includes("Asked here, in Names Wallet (Swap). "),
+    qml9.includes("Logic.tokenLookalikeWarning("),
+    qml9.includes("tokRow.modelData.lookalikeWarning"),
+    qml9.includes("swapFromRow.modelData.lookalikeWarning"),
+    qml9.includes("root.swapLookalikeLine"),
+    qml9.includes("root.appTokenLookalike("),
+  ], [true, true, true, true, true, true, true, true]);
 }
 
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");

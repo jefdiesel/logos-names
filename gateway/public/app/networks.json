@@ -13,7 +13,15 @@
         "registry": "7UDc3BkLYFtZnzrztiui4zZidXAcGYg1LVGbk3xqTB3U",
         "nft": "7vU4ESwYdZC7TjBV6gmyP9TfLZHYm9qRLce5JcfRx3po",
         "board": "",
-        "token": "DtFUN7joKQBivAnKkRhDzrsr54UggtV9bDyhngCS8BzD",
+        "token": "FWX7CEBW3fkYDYgrJUVvuhDgEP1XEk7QmnVkAjAbaK2Y",
+        "legacy_tokens": [
+          "DtFUN7joKQBivAnKkRhDzrsr54UggtV9bDyhngCS8BzD"
+        ],
+        "ata": "CvZx4rWpfZ4hFsoUxsDNzH7ZN9R4xX8hgzdyegMoGMeQ",
+        "amm": "G5nxpNTPv63KEjGG91FoE68g3oukpvAMp69AMhrbCYBK",
+        "amm_config": "6JjeoMb4F6kcNZtNv5TjNaf5aBgYG889w2jpMWE7Bjxr",
+        "faucet": "5xNv1AqdHaU7JyFSazAajNmT11RRXAuY6Ea4MieZetDx",
+        "twap_oracle": "8fLumb9URzazXdU4ytRzCcgzyZD9pecB36QgxwLyMqd9",
         "lez_chunk": [
           "Gh1qTEPBjXcSTrWFuyG5vH3WqtKYesMCHoALGCjKCRVb",
           "G6P3usoP91WiTi8ZnvtMLfPgayK5z8wCtoXqC4uJmCHE"
@@ -25,6 +33,31 @@
           "E6oXebf6sicLtYBpEMijFdB8mqbXg3HRsWfYoJBgjvdj",
           "2PXg3SSmh5hvECTz4xcfV2d5YvxwyF6yVhpnjTokzCkX"
         ]
+      },
+      "tokens": [
+        {
+          "symbol": "TKNA",
+          "name": "Token A",
+          "definitionId": "HmECYnR1VwgxM61FcoFPvx2JCF9MDx9jmYKapVx1VGb",
+          "decimals": 18
+        },
+        {
+          "symbol": "TKNB",
+          "name": "Token B",
+          "definitionId": "88Zf33VCtg8PGFwgEbdWWtLUcPeb5K5tSz7voB5HmRs9",
+          "decimals": 18
+        },
+        {
+          "symbol": "COLLATERAL",
+          "name": "Collateral",
+          "definitionId": "FRWmosWX4dgKNio1cK4LD1s2D6GU1qMfyMkFRMMtgvhg",
+          "decimals": 18
+        }
+      ],
+      "wrapped_native": {
+        "program": "",
+        "definition": "",
+        "symbol": "wLEZ"
       },
       "web": {
         "rpc": "https://lez.buggers.online/lez",

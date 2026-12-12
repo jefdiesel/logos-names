@@ -51,6 +51,25 @@ pub struct Profile {
     pub amm: String,
     /// Logos's AMM config account (`programs.amm_config`), "" when none (Names 0.23).
     pub amm_config: String,
+    /// Optional wrapped native LEZ configuration (`wrapped_native`: `{program, definition, symbol}`).
+    /// `None` when absent or when `program` or `definition` is empty.
+    pub wrapped_native: Option<WrappedNative>,
+}
+
+/// Optional wrapped native LEZ token configuration in a network profile (Names 0.23 Step 9).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WrappedNative {
+    pub program: String,
+    pub definition: String,
+    pub symbol: String,
+}
+
+fn wrapped_native_of(value: &Value) -> Option<WrappedNative> {
+    let text = |key: &str| value[key].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+    let program = text("program")?;
+    let definition = text("definition")?;
+    let symbol = text("symbol").unwrap_or_else(|| "wLEZ".to_owned());
+    Some(WrappedNative { program, definition, symbol })
 }
 
 /// A token the profile lists (`tokens`): its symbol, name, definition account and decimals.
@@ -101,6 +120,7 @@ impl Profile {
             ata: text_of(&json["programs"]["ata"]),
             amm: text_of(&json["programs"]["amm"]),
             amm_config: text_of(&json["programs"]["amm_config"]),
+            wrapped_native: wrapped_native_of(&json["wrapped_native"]),
             retired_registries: json["programs"]["retired_registries"].as_array().into_iter().flatten().map(text_of).filter(|id| !id.is_empty()).collect(),
         })
     }
@@ -210,6 +230,11 @@ pub fn amm_config() -> &'static str {
     &profile().amm_config
 }
 
+/// Optional wrapped native LEZ configuration (`None` when absent or empty).
+pub fn wrapped_native() -> Option<&'static WrappedNative> {
+    profile().wrapped_native.as_ref()
+}
+
 /// Registries a saved configuration may still name whose names use an older derivation
 /// and can't be read by this version. They are ignored, and refused as destinations.
 pub fn retired() -> impl Iterator<Item = &'static str> {
@@ -268,5 +293,15 @@ mod tests {
             {"symbol":"E","definitionId":"D4"}]}"#).unwrap();
         let shown: Vec<(&str, &str, u8)> = p.tokens.iter().map(|t| (t.symbol.as_str(), t.definition.as_str(), t.decimals)).collect();
         assert_eq!(shown, [("A", "D1", 6), ("E", "D4", 0)], "first wins; symbol needed; decimals at most 38, else 0");
+    }
+
+    #[test]
+    fn wrapped_native_is_active_only_when_both_ids_are_set() {
+        assert_eq!(built_in().wrapped_native, None, "empty ids leave wrapped_native inactive");
+        assert_eq!(Profile::parse(r#"{"name":"x","rpc":"http://127.0.0.1:1"}"#).unwrap().wrapped_native, None);
+        let p = Profile::parse(r#"{"name":"x","rpc":"http://127.0.0.1:1","wrapped_native":{"program":"P1","definition":"D1","symbol":"wLEZ"}}"#).unwrap();
+        assert_eq!(p.wrapped_native, Some(WrappedNative { program: "P1".into(), definition: "D1".into(), symbol: "wLEZ".into() }));
+        let half = Profile::parse(r#"{"name":"x","rpc":"http://127.0.0.1:1","wrapped_native":{"program":"P1","definition":""}}"#).unwrap();
+        assert_eq!(half.wrapped_native, None);
     }
 }
