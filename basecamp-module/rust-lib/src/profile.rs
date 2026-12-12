@@ -44,6 +44,9 @@ pub struct Profile {
     /// Logos's AMM registry shape). Token decimals are not on chain, so this is where Assets,
     /// the sheets and the CLI learn that 1500000000000000000 TKNA is 1.5 (Names 0.22).
     pub tokens: Vec<KnownToken>,
+    /// Logos's associated token account program (`programs.ata`), "" when none: each account's
+    /// receive address for a token is a PDA of it (Names 0.22).
+    pub ata: String,
 }
 
 /// A token the profile lists (`tokens`): its symbol, name, definition account and decimals.
@@ -91,6 +94,7 @@ impl Profile {
             token: text_of(&json["programs"]["token"]),
             legacy_tokens: id_list(&json["programs"]["legacy_tokens"]),
             tokens: known_tokens(&json["tokens"]),
+            ata: text_of(&json["programs"]["ata"]),
             retired_registries: json["programs"]["retired_registries"].as_array().into_iter().flatten().map(text_of).filter(|id| !id.is_empty()).collect(),
         })
     }
@@ -183,6 +187,11 @@ pub fn legacy_tokens() -> &'static [String] {
 /// The tokens the profile knows by name (symbol, name, decimals), for its own chain only.
 pub fn tokens() -> &'static [KnownToken] {
     &profile().tokens
+}
+
+/// Logos's associated token account program ("" when the profile names none).
+pub fn ata() -> &'static str {
+    &profile().ata
 }
 
 /// Registries a saved configuration may still name whose names use an older derivation

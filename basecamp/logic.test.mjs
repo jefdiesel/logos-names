@@ -4339,6 +4339,17 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     ["1 TKNA", "2 TKNB", "1.98 TKNB (1% price move allowed)", "0.003 TKNA", "0.12%"]);
   check("activityLine swap", (({ title, sub, sign }) => ({ title, sub, sign }))(L.activityLine({ kind: "swap", chain: "lez", from: "Public/A1", amount: "1 TKNA", least: "1.98 TKNB", state: "in_block", at: 1000 }, 2000)),
     { title: "Swapped 1 TKNA", sub: "on LEZ 0.3, for at least 1.98 TKNB", sign: "" });
+  {
+    // Tokens sent to a never-funded account wait at its receive address: the account shows, as a "received" row.
+    const read = { accounts: [{ account: "Public/NEW1", found: false, native: "0", tokens: [], other_tokens: 0,
+      canonical: [{ program: "P", older: false, definition: "DA", name: "Token A", decimals: 0, amount: "2000000000000000000", ata: "Public/ATA1" }] }], tokens: [] };
+    const blocks = L.bridgeNetRows(read, ["Public/NEW1"]);
+    const shown = L.bridgeNetShown(blocks, false, [], "Public/MAIN").shown;
+    const rows = L.assetRows(shown, known, [], "Public/MAIN");
+    check("received tokens at a never-funded account's receive address", rows.map((r) => [r.symbol, r.amount, r.ata, r.name]), [["TKNA", "2", "Public/ATA1", "Token DA · received"]]);
+    check("swapFromRows: another account's receive address isn't payable yet", L.swapFromRows(rows, known, "Public/MAIN"), []);
+    check("swapFromRows: the main account's receive address is", L.swapFromRows(rows, known, "Public/NEW1").map((r) => r.ata), ["Public/ATA1"]);
+  }
   check("swapQuoteLines null", L.swapQuoteLines(null), []);
 }
 

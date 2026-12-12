@@ -288,6 +288,13 @@ pub fn pda(program: &AccountId, seed: &[u8; 32]) -> AccountId {
     sha256(&[&prefix, program, seed])
 }
 
+/// The associated token account (ATA) of `owner` for `definition` under `token_program`: the
+/// receive address Logos's ATA program `ata_program` derives (`ata_core::compute_ata_seed`, the
+/// SHA-256 of the three IDs, then `get_associated_token_account_id`, a public PDA).
+pub fn ata(ata_program: &AccountId, token_program: &AccountId, owner: &AccountId, definition: &AccountId) -> AccountId {
+    pda(ata_program, &sha256(&[token_program, owner, definition]))
+}
+
 /// Logos's reference NFT program on our own rc3 LEZ 0.4 (header account
 /// `CjrUpegdA1RjqDN43T8P19kAkwnD1quAkNkER8k3dw9G`, image `4fbb2872…df58`): listed built in for
 /// that chain by the NFT wallet. (On that chain registry v7 minted optional deeds on it; the
@@ -2519,6 +2526,20 @@ impl Registry {
 
 #[cfg(test)]
 mod tests {
+    /// Names 0.22: the receive address the live test's `names token send` created on the official
+    /// testnet for Public/DtJq2u… and TKNB was 5xz7Y1…: the module derives the same one.
+    #[test]
+    fn the_ata_matches_logos_ata_program() {
+        let id = |text: &str| super::parse_account(text).unwrap();
+        let ata = super::ata(
+            &id("CvZx4rWpfZ4hFsoUxsDNzH7ZN9R4xX8hgzdyegMoGMeQ"),
+            &id("FWX7CEBW3fkYDYgrJUVvuhDgEP1XEk7QmnVkAjAbaK2Y"),
+            &id("DtJq2uooz8KCtV5FeKH1hJ8vj9RdDdYSz5kuDy9Zn4Kk"),
+            &id("88Zf33VCtg8PGFwgEbdWWtLUcPeb5K5tSz7voB5HmRs9"),
+        );
+        assert!(super::account_text(&ata).starts_with("5xz7Y1"), "{}", super::account_text(&ata));
+    }
+
     use super::*;
 
     const PROGRAM: AccountId = [7; 32];

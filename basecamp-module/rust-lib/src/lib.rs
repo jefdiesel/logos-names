@@ -1269,7 +1269,8 @@ pub trait NamesModule: Send + 'static {
     fn cli_swap_quote(&mut self, from: String, to: String, amount: String) -> String;
 
     /// Names 0.22: the swap a quote showed, as a wallet job (`job_status`): `amount` whole tokens
-    /// of `from` paid from public account `input` (the account its Assets row shows) into `output`
+    /// of `from` paid from public account `input` (the account its Assets row shows; "" for the
+    /// main account's receive address, which the tool moves from first) into `output`
     /// (another public account of this wallet, or "" for the one the tool keeps for the token),
     /// signing exactly `min_out` (base units, from the quote). Stops before sending anything when
     /// the price moved below it.
@@ -8544,6 +8545,11 @@ impl NamesModule for Names {
             // 0.21.1 R6-3, Names 0.22): current first, then legacy, from the same reply as LEZ.
             let canonical_current = self.call_token_program().filter(|_| url == self.sequencer);
             let canonical = provider::reachable_token_programs(canonical_current.as_ref());
+            // And where tokens sent to each account arrive: its ATA for each profile token (0.22).
+            let atas = canonical_current.as_ref().and_then(|_| registry::parse_account(profile::ata().trim()).ok()).map(|program| bridge_net::Atas {
+                program,
+                definitions: profile::tokens().iter().filter_map(|t| registry::parse_account(t.definition.trim()).ok()).collect(),
+            }).filter(|atas| !atas.definitions.is_empty());
             let key = format!(
                 "{BRIDGE_NET_KEY}{url}:{}:{}:{}",
                 programs.iter().map(registry::account_text).collect::<Vec<_>>().join("+"),
@@ -8553,7 +8559,7 @@ impl NamesModule for Names {
             let (fetch_url, fetch_dir) = (url.clone(), dir.clone());
             let marked = watched_now.clone();
             let read = self.read_in_background(key, bridge_net::EVERY, move || {
-                let mut read = bridge_net::read_with(&fetch_url, &programs, &accounts, &canonical, &fetch_dir, now())?;
+                let mut read = bridge_net::read_with_atas(&fetch_url, &programs, &accounts, &canonical, atas.as_ref(), &fetch_dir, now())?;
                 for row in read["accounts"].as_array_mut().into_iter().flatten() {
                     if row["account"].as_str().is_some_and(|account| marked.iter().any(|m| m == account)) {
                         row["watched"] = Value::Bool(true);
@@ -9802,9 +9808,12 @@ impl NamesModule for Names {
             let base = swap::base_units(&amount, from.decimals)?;
             let min = min_out.trim().parse::<u128>().map_err(|_| "get a quote first".to_owned())?;
             let command = swap::swap_args(&from, &to, base, &input, &output, min)?;
-            let (_, input_id) = provider::account_ref(&input)?;
-            if !self.held()?.public.contains(&input_id) {
-                return Err(format!("{} isn't an account of this wallet.", provider::account_written(false, &input_id)));
+            // "" pays from the main account's receive address (the names tool moves it first).
+            if !input.trim().is_empty() {
+                let (_, input_id) = provider::account_ref(&input)?;
+                if !self.held()?.public.contains(&input_id) {
+                    return Err(format!("{} isn't an account of this wallet.", provider::account_written(false, &input_id)));
+                }
             }
             if !output.trim().is_empty() {
                 let (_, output_id) = provider::account_ref(&output)?;

@@ -1119,7 +1119,7 @@ Item {
     function assetSendRow(r) {
         if (r.lez)
             return assetLezRow(r)
-        if (!r.canonical || r.older)
+        if (!r.canonical || r.older || r.ata)
             return null
         var all = walletGroups.reduce(function(rows, g) { return rows.concat(g.rows) }, [])
         return all.filter(function(x) { return x.kind === "token" && x.definition === r.definition && x.fromPrivate === r.priv })[0] || null
@@ -1324,7 +1324,8 @@ Item {
     property string swapProblem: ""
     property var swapJob: null            // {id, label, started}
     readonly property bool swapHere: moduleFeatures.indexOf("swap") >= 0 && knownTokens.length >= 2 && walletTab === "assets"
-    readonly property var swapFromNow: Logic.swapFromRows(assetRowsNow, knownTokens)
+    readonly property var swapFromNow: Logic.swapFromRows(assetRowsNow, knownTokens, myPublic)
+    property bool swapFromAta: false      // paid from the main account's receive address (its ATA)
     readonly property var swapToNow: Logic.swapToTokens(knownTokens, swapFromDef)
     readonly property string swapOutput: Logic.swapOutputAccount(assetRowsNow, swapTo, swapFrom, receiveTokens)
 
@@ -1335,6 +1336,7 @@ Item {
 
     function swapPickFrom(row) {
         swapFrom = row.account
+        swapFromAta = row.ata !== ""
         swapFromDef = row.definition
         if (swapTo === row.definition)
             swapTo = ""
@@ -1382,7 +1384,8 @@ Item {
         var job = { id: "", label: "Swapping " + q.pay_shown + " for at least " + q.min_shown, started: Date.now() }
         swapJob = job
         swapProblem = ""
-        askLater("cli_swap", [q.from, q.to, swapAmount, swapFrom, swapOutput, q.min_out], function(value) {
+        // From the receive address: the names tool moves the tokens to the token's own account first.
+        askLater("cli_swap", [q.from, q.to, swapAmount, swapFromAta ? "" : swapFrom, swapOutput, q.min_out], function(value) {
             job.id = value.id
             job.started = value.started || Date.now()
             clockTick = Date.now()
@@ -15806,7 +15809,7 @@ Item {
                                     Rectangle {
                                         id: swapFromRow
                                         required property var modelData
-                                        readonly property bool picked: root.swapFrom === modelData.account
+                                        readonly property bool picked: root.swapFrom === modelData.account && root.swapFromAta === (modelData.ata !== "")
                                         Layout.fillWidth: true
                                         implicitHeight: swapFromText.implicitHeight + root.px(16)
                                         radius: 6
@@ -15819,7 +15822,7 @@ Item {
                                             anchors.rightMargin: 12
                                             spacing: 10
                                             Rectangle { Layout.preferredWidth: 16; Layout.preferredHeight: 16; radius: 8; color: swapFromRow.picked ? root.brass : "transparent"; border.width: 2; border.color: swapFromRow.picked ? root.brass : root.dim }
-                                            Text { id: swapFromText; Layout.fillWidth: true; text: swapFromRow.modelData.amount + " " + swapFromRow.modelData.symbol + " · " + swapFromRow.modelData.short; textFormat: Text.PlainText; wrapMode: Text.Wrap; color: root.ink; font.family: root.sans; font.pixelSize: root.px(15) }
+                                            Text { id: swapFromText; Layout.fillWidth: true; text: swapFromRow.modelData.amount + " " + swapFromRow.modelData.symbol + " · " + swapFromRow.modelData.short + (swapFromRow.modelData.ata !== "" ? " · received" : ""); textFormat: Text.PlainText; wrapMode: Text.Wrap; color: root.ink; font.family: root.sans; font.pixelSize: root.px(15) }
                                         }
                                         MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; enabled: root.swapJob === null; onClicked: root.swapPickFrom(swapFromRow.modelData) }
                                     }

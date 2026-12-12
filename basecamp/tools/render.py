@@ -2009,10 +2009,16 @@ _SWAP_QUOTE = {"from": _TK, "to": _TKB, "amount": "1000000000000000000", "amount
                "impact_shown": "0.30%", "impact_high": False, "slippage_shown": "1%"}
 _SWAP_MOCK = dict(_TOK_MOCK, swap={"quote": _SWAP_QUOTE},
                   tokens=_TOK_MOCK["tokens"] + [{"symbol": "TKNB", "name": "Token B", "definition": _TKB, "decimals": 18}])
+# Names 0.22: 5 TKNB sent to the main account wait at its receive address (its ATA).
+_RECV_READ = dict(_TOK_READ, accounts=[dict(_TOK_READ["accounts"][0], canonical=_TOK_READ["accounts"][0]["canonical"] + [
+    {"program": "FWX7CEBW3fkYDYgrJUVvuhDgEP1XEk7QmnVkAjAbaK2Y", "older": False, "definition": _TKB, "name": "TKNB", "decimals": 0, "amount": "5000000000000000000",
+     "ata": "Public/5xz7Y1aTAaTAaTAaTAaTAaTAaTAaTAaTAaTAaTAaTA"}])] + _TOK_READ["accounts"][1:])
+_RECV_MOCK = dict(_SWAP_MOCK, bridgeNet=dict(NET04, read=_RECV_READ))
 _SWAP_GO = 'root.openWallet("home"); Qt.callLater(function() { root.setWalletNet("0.4"); root.againAfter(400, function() { root.swapOpen = true; %s }) })'
 _SWAP_PICK = 'if (root.swapFromNow.length > 0) root.swapPickFrom(root.swapFromNow[0]); root.swapTo = "%s"; swapAmountField.text = "1"; ' % _TKB
 for _name, _js, _mock in [
     ("swap-open", _SWAP_GO % "", _SWAP_MOCK),
+    ("swap-received", _SWAP_GO % "", _RECV_MOCK),
     ("swap-quoted", _SWAP_GO % (_SWAP_PICK + "root.swapGetQuote(0)"), _SWAP_MOCK),
     ("swap-impact", _SWAP_GO % (_SWAP_PICK + "root.swapGetQuote(0)"), dict(_SWAP_MOCK, swap={"quote": dict(_SWAP_QUOTE, impact_shown="7.40%", impact_high=True)})),
     ("swap-noquote", _SWAP_GO % (_SWAP_PICK + "root.swapGetQuote(0)"), dict(_SWAP_MOCK, swap={"quoteError": "pool 9xQ… has zero liquidity"})),

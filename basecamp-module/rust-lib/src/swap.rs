@@ -81,7 +81,8 @@ pub fn quote_args(from: &KnownToken, to: &KnownToken, base: u128) -> Result<Vec<
 }
 
 /// `names swap --json` from the account holding `from` (`input`) into `output`, signing exactly the
-/// `min` the person saw.
+/// `min` the person saw. An empty `input` pays from the tokens received at the main account's
+/// receive address (its ATA): the names tool moves them to the token's own account first.
 pub fn swap_args(from: &KnownToken, to: &KnownToken, base: u128, input: &str, output: &str, min: u128) -> Result<Vec<String>, String> {
     let (from_id, to_id) = pair(from, to)?;
     let account = |text: &str, what: &str| -> Result<String, String> {
@@ -92,8 +93,11 @@ pub fn swap_args(from: &KnownToken, to: &KnownToken, base: u128, input: &str, ou
         let id = registry::parse_account(text.strip_prefix("Public/").unwrap_or(text)).map_err(|_| format!("the {what} account is written Public/<id>"))?;
         Ok(registry::account_text(&id))
     };
-    let input = account(input, "paying")?;
-    let mut args = vec!["swap".into(), format!("--from={from_id}"), format!("--to={to_id}"), format!("--amount={base}"), format!("--input-account={input}")];
+    let input = if input.trim().is_empty() { String::new() } else { account(input, "paying")? };
+    let mut args = vec!["swap".into(), format!("--from={from_id}"), format!("--to={to_id}"), format!("--amount={base}")];
+    if !input.is_empty() {
+        args.push(format!("--input-account={input}"));
+    }
     if !output.trim().is_empty() {
         let output = account(output, "receiving")?;
         if output == input {
@@ -186,6 +190,8 @@ mod tests {
         assert!(swap_args(&a, &b, 5, &input, &input, 4).is_err());
         assert!(swap_args(&a, &b, 5, "Private/abc", "", 4).unwrap_err().contains("public"));
         assert!(swap_args(&a, &b, 5, &input, "", 0).is_err());
+        let from_ata = swap_args(&a, &b, 5, "", &output, 4).unwrap();
+        assert!(from_ata.iter().all(|arg| !arg.starts_with("--input-account=")), "the receive address: no input account");
     }
 
     #[test]

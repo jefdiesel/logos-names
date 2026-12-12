@@ -1705,7 +1705,8 @@ export function bridgeNetShown(rows, showEmpty, keep, main) {
     var bare = function(a) { return String(a || "").replace(/^Public\//, "") }
     var kept = (Array.isArray(keep) ? keep : []).map(bare)
     var mainId = bare(main)
-    var shows = function(r) { return (r.found && blockHolds(r)) || r.watched || kept.indexOf(bare(r.account)) >= 0 || (mainId !== "" && bare(r.account) === mainId) }
+    // An account the network hasn't seen can still have tokens waiting at its receive address (0.22).
+    var shows = function(r) { return ((r.found || (Array.isArray(r.canonical) && r.canonical.length > 0)) && blockHolds(r)) || r.watched || kept.indexOf(bare(r.account)) >= 0 || (mainId !== "" && bare(r.account) === mainId) }
     var empty = list.filter(function(r) { return !shows(r) })
     return { shown: showEmpty ? list : list.filter(shows), empty: empty.length }
 }
@@ -1915,7 +1916,7 @@ export function bridgeNetRows(read, own, tokens) {
         var viewOnly = mine !== null && !a.watched && mine.indexOf(written) < 0
         var title = viewOnly ? "LEZ 0.3 account " + id + ", view only: your LEZ 0.4 wallet can't sign for it" : (a.watched ? "Watched account " : "Public account ") + id
         return { account: a.account, title: title, found: !!a.found, watched: !!a.watched, viewOnly: viewOnly, copyable: !viewOnly, other: Number(a.other_tokens) || 0, assets: assets,
-                 canonical: a.found ? canonicalAssets(a.canonical) : [] }
+                 canonical: canonicalAssets(a.found ? a.canonical : (a.canonical || []).filter(function(c) { return c && c.ata })) }
     })
     if (mine === null)
         return rows
@@ -1937,7 +1938,8 @@ export function canonicalAssets(list) {
         var name = typeof t.name === "string" ? t.name.trim() : ""
         var digits = String(t.amount === null || t.amount === undefined ? "0" : t.amount)
         return { symbol: name !== "" ? name : "Token " + keyShown(definition), name: "Token " + keyShown(definition), amount: grouped(digits), base: digits,
-                 definition: definition, program: t.program ? String(t.program) : "", older: t.older === true, canonical: true }
+                 definition: definition, program: t.program ? String(t.program) : "", older: t.older === true, canonical: true,
+                 ata: typeof t.ata === "string" ? t.ata : "" }
     })
 }
 
@@ -2065,7 +2067,7 @@ export function addedTokenRows(added, blocks) {
         var block = rows.filter(function(b) { return b && b.account === t.account })[0]
         var program = t.program ? String(t.program) : ""
         var held = block && Array.isArray(block.canonical) ? block.canonical.filter(function(c) {
-            return c && c.definition === t.definition && (program === "" || !c.program || c.program === program)
+            return c && !c.ata && c.definition === t.definition && (program === "" || !c.program || c.program === program)
         })[0] : null
         var name = typeof t.name === "string" && clean(t.name).trim() !== "" ? clean(t.name).trim() : "token " + idShort(String(t.definition))
         return { definition: String(t.definition), name: name, account: String(t.account), state: t.state === "setting_up" ? "setting_up" : "ready",
@@ -2152,8 +2154,11 @@ export function assetRows(blocks, known, keep, main) {
             var amount = k ? decimalShown(digits, k.decimals) : String(c.amount)
             if (!amountHolds(amount)) return
             var name = k && k.name ? String(k.name) : String(c.name || "")
-            mine.push(row({ key: base.account + "|t|" + String(c.definition) + "|" + String(c.program || ""), symbol: k ? String(k.symbol) : String(c.symbol), name: name + (c.older ? " · older token program" : ""),
-                            amount: amount, lez: false, bridged: false, canonical: true, definition: String(c.definition), older: c.older === true, asset: c }))
+            // Tokens sent to this account wait at its receive address for the token (its ATA, 0.22).
+            var ata = typeof c.ata === "string" ? c.ata : ""
+            mine.push(row({ key: base.account + "|t|" + String(c.definition) + "|" + String(c.program || "") + (ata !== "" ? "|ata" : ""), symbol: k ? String(k.symbol) : String(c.symbol),
+                            name: name + (c.older ? " · older token program" : "") + (ata !== "" ? " · received" : ""),
+                            amount: amount, lez: false, bridged: false, canonical: true, definition: String(c.definition), older: c.older === true, ata: ata, asset: c }))
         })
         if (mine.length === 0 && (base.watched || kept.indexOf(id) >= 0))
             mine.push(lezRow(lezAsset ? String(lezAsset.amount) : "0"))
@@ -6850,12 +6855,16 @@ function swapKnows(known, definition) {
 }
 
 /// The public accounts holding a profile token, to pay a swap from: [{account, definition, symbol,
-/// amount, short}] from the Assets rows.
-export function swapFromRows(rows, known) {
+/// amount, short, ata}] from the Assets rows. Tokens received at the main account's receive
+/// address (`ata`) count too: the names tool moves them to the token's own account first. Another
+/// account's receive address can't be swapped from yet.
+export function swapFromRows(rows, known, main) {
+    var mainId = String(main || "").replace(/^Public\//, "")
     return (Array.isArray(rows) ? rows : []).filter(function(r) {
         return swapUsable(r) && swapKnows(known, r.definition) && amountHolds(r.amount)
+            && (!r.ata || String(r.account).replace(/^Public\//, "") === mainId)
     }).map(function(r) {
-        return { account: String(r.account), definition: String(r.definition), symbol: String(r.symbol), amount: String(r.amount), short: String(r.short || "") }
+        return { account: String(r.account), definition: String(r.definition), symbol: String(r.symbol), amount: String(r.amount), short: String(r.short || ""), ata: r.ata ? String(r.ata) : "" }
     })
 }
 
@@ -6872,7 +6881,7 @@ export function swapOutputAccount(rows, toDefinition, inputAccount, ready) {
     var to = String(toDefinition || "")
     var input = String(inputAccount || "")
     var found = (Array.isArray(rows) ? rows : []).filter(function(r) {
-        return swapUsable(r) && String(r.definition) === to && String(r.account) !== input
+        return swapUsable(r) && !r.ata && String(r.definition) === to && String(r.account) !== input
     })[0]
     if (found)
         return String(found.account)

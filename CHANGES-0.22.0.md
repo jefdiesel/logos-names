@@ -41,6 +41,11 @@ Tested live on the official LEZ v0.4.1 testnet with the 0.22.0 CLI:
   - The module runs `cli_swap_quote` and `cli_swap` (feature `swap`). All amount maths is in Rust.
 - **`names swap` options.** `--input-account` and `--output-account` choose the accounts (the Names app passes the ones Assets shows). `--min-out` signs exactly the minimum the person agreed to, and stops before sending anything if a fresh quote is lower.
 
+- **Tokens sent to you show on Assets.** A token sent to one of your accounts waits at that account's receive address for the token (its ATA, from Logos's ATA program in the profile's `programs.ata`). Until now Assets never read it.
+  - Assets now reads each account's ATA for each profile token and lists a balance there as the token marked "received". This includes accounts never funded with LEZ.
+  - The main account's received tokens can be swapped: the names tool moves them to the token's own account first.
+  - Send from a received row isn't offered yet.
+
 ## Fixed
 - **Wrong options in an error.** When no public account is the default, the error now names the command's own option (`--claimant`, `--payer`, `--account`) and `names module account-use Public/<id>`. It used to suggest options that `token claim` does not have.
 - **Swap help.** It said `<decimal>`; amounts are base units, and the help now says so.

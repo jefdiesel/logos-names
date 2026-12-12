@@ -1074,6 +1074,19 @@ pub fn read(url: &str, programs: &[AccountId], accounts: &[AccountId], dir: &Pat
 /// holding is left out, never failing the read; a definition's name is read once a chain per
 /// program (within `NAMES_PER_READ`), and one not read yet shows with none.
 pub fn read_with(url: &str, programs: &[AccountId], accounts: &[AccountId], canonical: &[AccountId], dir: &Path, now: u64) -> Result<Value, String> {
+    read_with_atas(url, programs, accounts, canonical, None, dir, now)
+}
+
+/// Where tokens sent to an account arrive (Names 0.22): Logos's ATA program and the token
+/// definitions to look for, under the current canonical token program (`canonical[0]`).
+pub struct Atas {
+    pub program: AccountId,
+    pub definitions: Vec<AccountId>,
+}
+
+/// [`read_with`], and each account's receive addresses (`atas`): an ATA holding one of the
+/// definitions shows as one more `canonical` row of the account, with `ata: "Public/<id>"`.
+pub fn read_with_atas(url: &str, programs: &[AccountId], accounts: &[AccountId], canonical: &[AccountId], atas: Option<&Atas>, dir: &Path, now: u64) -> Result<Value, String> {
     let deadline = Deadline::after(READ_BUDGET);
     let channel = call(url, "getChannelId", json!([]), deadline)?;
     let channel = channel.as_str().and_then(crate::zones::channel).ok_or("the bridge test network didn't say which chain it is")?;
@@ -1271,6 +1284,38 @@ pub fn read_with(url: &str, programs: &[AccountId], accounts: &[AccountId], cano
         }
     }
 
+    // An account's receive addresses (its ATA for each token wanted, Names 0.22): read even for an
+    // account the chain hasn't seen, since tokens can be sent to one that was never funded.
+    let ata_rows = |account: &AccountId, known_names: &BTreeMap<String, serde_json::Map<String, Value>>| -> Vec<Value> {
+        let mut out = Vec::new();
+        if let (Some(atas), Some(current)) = (atas, canonical_programs.first()) {
+            let program_text = registry::account_text(current);
+            for wanted in &atas.definitions {
+                let ata = registry::ata(&atas.program, current, account, wanted);
+                std::thread::sleep(ACCOUNT_PAUSE);
+                let Ok(found) = call(url, "getAccount", json!([registry::account_text(&ata)]), deadline) else { continue };
+                if found.is_null() {
+                    continue;
+                }
+                let Some((definition, amount)) = state_under(&found, current).ok().and_then(|bytes| decode_canonical_holding(&bytes)) else { continue };
+                if definition != *wanted || amount == 0 {
+                    continue;
+                }
+                let definition = registry::account_text(&definition);
+                let name = known_names.get(&program_text).and_then(|names| names.get(&definition)).cloned().unwrap_or(Value::Null);
+                out.push(json!({
+                    "program": program_text,
+                    "older": false,
+                    "definition": definition,
+                    "name": name,
+                    "decimals": 0,
+                    "amount": amount.to_string(),
+                    "ata": format!("Public/{}", registry::account_text(&ata)),
+                }));
+            }
+        }
+        out
+    };
     let mut rows = Vec::new();
     for (at, account) in accounts.iter().enumerate() {
         if at > 0 {
@@ -1279,7 +1324,7 @@ pub fn read_with(url: &str, programs: &[AccountId], accounts: &[AccountId], cano
         let text = registry::account_text(account);
         let read = call(url, "getAccount", json!([text]), deadline)?;
         if read.is_null() {
-            rows.push(json!({ "account": format!("Public/{text}"), "found": false, "native": "0", "tokens": tokens.iter().map(|t| held_row(t, 0)).collect::<Vec<_>>(), "other_tokens": 0, "canonical": [] }));
+            rows.push(json!({ "account": format!("Public/{text}"), "found": false, "native": "0", "tokens": tokens.iter().map(|t| held_row(t, 0)).collect::<Vec<_>>(), "other_tokens": 0, "canonical": ata_rows(account, &canonical_names) }));
             continue;
         }
         let native = native_of(&read).map_err(|why| format!("the bridge test network sent an account this version can't read ({why})"))?;
@@ -1331,6 +1376,8 @@ pub fn read_with(url: &str, programs: &[AccountId], accounts: &[AccountId], cano
                 }));
             }
         }
+        // Tokens sent to this account: they wait in its ATA for each token (Names 0.22).
+        canonical_rows.extend(ata_rows(account, &canonical_names));
         rows.push(json!({ "account": format!("Public/{text}"), "found": true, "native": native.to_string(), "tokens": token_rows, "other_tokens": other, "canonical": canonical_rows }));
     }
 
@@ -1652,6 +1699,39 @@ mod tests {
         assert_eq!(slot_of(&odd, &canonical), Slot::Unreadable);
         assert_eq!(programs_on(&plain), Vec::<String>::new());
         assert_eq!(programs_on(&holder_reply), vec![CANONICAL.to_owned()], "the key state is left out");
+    }
+
+    /// Names 0.22: tokens sent to an account wait in its ATA for the token; a read with the
+    /// profile's ATA program lists them as one more canonical row of the account, marked `ata`.
+    #[test]
+    fn tokens_sent_to_an_account_show_from_its_receive_address() {
+        const ATA_PROGRAM: [u8; 32] = [7; 32];
+        static RECEIVE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        let receive = RECEIVE.get_or_init(|| registry::account_text(&registry::ata(&ATA_PROGRAM, &id(CANONICAL), &id(UNSEEN), &id(VESTTEST)))).clone();
+        let url = registry::stub_rpc(|request| {
+            let account = request["params"][0].as_str().unwrap_or_default().to_owned();
+            let file = match request["method"].as_str().unwrap_or_default() {
+                "getChannelId" => return registry::rpc_ok(json!(CHANNEL)),
+                "getLastBlockId" => return registry::rpc_ok(json!(9_900)),
+                // The ATA holds what the holder fixture holds (VESTTEST 39577068).
+                "getAccount" if Some(&account) == RECEIVE.get() => "canonical-holder.json",
+                "getAccount" if account == VESTTEST => "canonical-def-vesttest.json",
+                "getAccount" => "unseen.json",
+                _ => return (403, json!({ "jsonrpc": "2.0", "id": 1, "error": { "code": -32601, "message": "method not served here" } }).to_string()),
+            };
+            (200, fixture(file).to_string())
+        });
+        let dir = scratch("canonical-ata");
+        let atas = Atas { program: ATA_PROGRAM, definitions: vec![id(VESTTEST)] };
+        let read = read_with_atas(&url, &[], &[id(UNSEEN)], &[id(CANONICAL)], Some(&atas), &dir, 1_000).expect("reads");
+        let row = &read["accounts"][0];
+        assert_eq!(row["canonical"].as_array().map(Vec::len), Some(1), "{row}");
+        assert_eq!(row["canonical"][0]["amount"], "39577068");
+        assert_eq!(row["canonical"][0]["definition"], VESTTEST);
+        assert_eq!(row["canonical"][0]["ata"], format!("Public/{receive}"));
+        // Without the ATA program: nothing more is read.
+        let plain = read_with(&url, &[], &[id(UNSEEN)], &[id(CANONICAL)], &scratch("canonical-ata-off"), 1_000).unwrap();
+        assert_eq!(plain["accounts"][0]["canonical"], json!([]));
     }
 
     /// Names 0.21.1, R6-3: on the profile's own chain (no bridge there) a read gives each
