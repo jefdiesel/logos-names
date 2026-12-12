@@ -303,7 +303,7 @@ pub(crate) fn holding_reply(input: &ReceiveInput, reply: &StateReply) -> Respons
         Ok(TokenState::Definition { .. }) => {
             panic!("the payer's token actor is a token definition, not a holding")
         }
-        Err(_) => panic!("the payer's token actor holds no token state"),
+        Err(_) => panic!("the payer's token actor's state did not decode"),
     };
     Response::keep_state().send(effect(
         names_pay_address(program),

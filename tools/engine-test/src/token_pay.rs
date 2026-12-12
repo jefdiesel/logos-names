@@ -18,11 +18,11 @@ use lee_core::account::{Account, AccountId, Actor, Nonce};
 use lez_nft_core as nft;
 use names_core::{
     GRACE_MS, Instruction, MIN_COMMIT_AGE_MS, MODE_FEE, MODE_TOKEN, Message, NamesPay, NameId,
-    PRICE_TIER_8_PLUS, PUBLIC_MIN_COMMIT_AGE_MS, SubnameRecord, SubnameSale, TERM_1Y, TERM_30D,
-    TERM_5Y, TERM_LENGTHS_MS, TokenRoute, TokenSource, commitment_address, commitment_seed,
-    market_bucket_address, market_bucket_seed, bucket_of, names_pay_address, names_pay_seed,
-    owner_tag, record_address, rerelease_premium, sale_split, settings_address, settings_seed,
-    subname_commitment, subname_page_address, subname_record_address, subname_seeds,
+    PRICE_TIER_8_PLUS, PUBLIC_MIN_COMMIT_AGE_MS, Paid, SubnameRecord, SubnameSale, TERM_1Y,
+    TERM_30D, TERM_5Y, TERM_LENGTHS_MS, TokenRoute, TokenSource, commitment_address,
+    commitment_seed, market_bucket_address, market_bucket_seed, bucket_of, names_pay_address,
+    names_pay_seed, owner_tag, record_address, rerelease_premium, sale_split, settings_address,
+    settings_seed, subname_commitment, subname_page_address, subname_record_address, subname_seeds,
 };
 
 use super::{
@@ -794,7 +794,7 @@ fn private_payers(
     let register = |reg: &Registration, now: u64, source| {
         Instruction::PayFrom {
             source,
-            instruction: Box::new(Instruction::RegisterWithToken {
+            instruction: Paid(Box::new(Instruction::RegisterWithToken {
                 id: reg.base,
                 sealed: b"private".to_vec(),
                 term: TERM_1Y,
@@ -804,7 +804,7 @@ fn private_payers(
                 length: reg.length.clone(),
                 price_tier: PRICE_TIER_8_PLUS,
                 route,
-            }),
+            })),
         }
     };
     println!("\n-- token pay: private payers (PayFrom) --");
@@ -897,7 +897,7 @@ fn private_payers(
         issuer,
         Instruction::PayFrom {
             source: TokenSource::Own,
-            instruction: Box::new(Instruction::BuyWithToken { id: slot, price, pay_to: alice.id, expected_nonce: nonce, now: at, route }),
+            instruction: Paid(Box::new(Instruction::BuyWithToken { id: slot, price, pay_to: alice.id, expected_nonce: nonce, now: at, route })),
         },
         buying,
         at,

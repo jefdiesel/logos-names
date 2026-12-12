@@ -558,8 +558,66 @@ pub enum Instruction {
     /// privacy-preserving transaction.
     PayFrom {
         source: TokenSource,
-        instruction: Box<Instruction>,
+        instruction: Paid,
     },
+}
+
+/// The inner `*WithToken` instruction carried by [`Instruction::PayFrom`].
+///
+/// Serializes identically to the boxed [`Instruction`], and at decode refuses any variant tag
+/// outside `0x1e..=0x21` (`RegisterWithToken`, `RenewWithToken`, `BuyWithToken`,
+/// `BuySubnameWithToken`), so nested `PayFrom` chains fail immediately instead of recursing.
+#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize)]
+pub struct Paid(pub Box<Instruction>);
+
+impl BorshDeserialize for Paid {
+    fn deserialize_reader<R: borsh::io::Read>(reader: &mut R) -> borsh::io::Result<Self> {
+        let instruction = match u8::deserialize_reader(reader)? {
+            0x1e => Instruction::RegisterWithToken {
+                id: BorshDeserialize::deserialize_reader(reader)?,
+                sealed: BorshDeserialize::deserialize_reader(reader)?,
+                term: BorshDeserialize::deserialize_reader(reader)?,
+                fee: BorshDeserialize::deserialize_reader(reader)?,
+                now: BorshDeserialize::deserialize_reader(reader)?,
+                secret: BorshDeserialize::deserialize_reader(reader)?,
+                length: BorshDeserialize::deserialize_reader(reader)?,
+                price_tier: BorshDeserialize::deserialize_reader(reader)?,
+                route: BorshDeserialize::deserialize_reader(reader)?,
+            },
+            0x1f => Instruction::RenewWithToken {
+                id: BorshDeserialize::deserialize_reader(reader)?,
+                term: BorshDeserialize::deserialize_reader(reader)?,
+                fee: BorshDeserialize::deserialize_reader(reader)?,
+                now: BorshDeserialize::deserialize_reader(reader)?,
+                route: BorshDeserialize::deserialize_reader(reader)?,
+            },
+            0x20 => Instruction::BuyWithToken {
+                id: BorshDeserialize::deserialize_reader(reader)?,
+                price: BorshDeserialize::deserialize_reader(reader)?,
+                pay_to: BorshDeserialize::deserialize_reader(reader)?,
+                expected_nonce: BorshDeserialize::deserialize_reader(reader)?,
+                now: BorshDeserialize::deserialize_reader(reader)?,
+                route: BorshDeserialize::deserialize_reader(reader)?,
+            },
+            0x21 => Instruction::BuySubnameWithToken {
+                parent_id: BorshDeserialize::deserialize_reader(reader)?,
+                sub_id: BorshDeserialize::deserialize_reader(reader)?,
+                sealed: BorshDeserialize::deserialize_reader(reader)?,
+                price: BorshDeserialize::deserialize_reader(reader)?,
+                payout: BorshDeserialize::deserialize_reader(reader)?,
+                now: BorshDeserialize::deserialize_reader(reader)?,
+                secret: BorshDeserialize::deserialize_reader(reader)?,
+                route: BorshDeserialize::deserialize_reader(reader)?,
+            },
+            tag => {
+                return Err(borsh::io::Error::new(
+                    borsh::io::ErrorKind::InvalidData,
+                    format!("PayFrom inner instruction tag {tag:#04x} is not a *WithToken variant"),
+                ));
+            }
+        };
+        Ok(Self(Box::new(instruction)))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
@@ -2491,7 +2549,7 @@ fn instruct_paid_from(
         )),
         Instruction::PayFrom {
             source,
-            instruction,
+            instruction: Paid(instruction),
         } => {
             assert!(
                 matches!(

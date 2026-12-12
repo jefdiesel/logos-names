@@ -5903,6 +5903,7 @@ fn off_chains() -> [Chain; 2] {
 fn every_token_payment_is_refused_while_token_pay_is_off() {
     let s = slot(&JEF);
     let attempts = [
+        (vec![meta(ALICE, true)], register_in_names(ADA, DEFAULT_TIER, TERM_1Y, year_price(), NOW, route())),
         (vec![meta(DAVE, true)], Instruction::RenewWithToken { id: s, term: TERM_1Y, fee: year_price(), now: NOW, route: route() }),
         (vec![meta(CAROL, true)], Instruction::BuyWithToken { id: s, price: 10_000_000, pay_to: DAVE, expected_nonce: 1, now: NOW + 1, route: route() }),
         (
@@ -5919,15 +5920,23 @@ fn every_token_payment_is_refused_while_token_pay_is_off() {
             },
         ),
     ];
-    for chain in off_chains() {
+    for mut chain in off_chains() {
+        chain.ready_commitment(&slot(&ADA), ALICE, NOW);
         for (accounts, instruction) in attempts.clone() {
-            let mut attempt = chain.clone();
-            let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                attempt.run_exactly(accounts, instruction.clone());
-            }))
-            .expect_err("refused while off");
-            let message = panic_message(&refused);
-            assert!(message.contains("token payment is off"), "{instruction:?}: {message}");
+            let variants = [
+                instruction.clone(),
+                paid_from(TokenSource::Own, instruction.clone()),
+                paid_from(TokenSource::Ata { payer: CAROL }, instruction),
+            ];
+            for variant in variants {
+                let mut attempt = chain.clone();
+                let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    attempt.run_exactly(accounts.clone(), variant.clone());
+                }))
+                .expect_err("refused while off");
+                let message = panic_message(&refused);
+                assert!(message.contains("token payment is off"), "{variant:?}: {message}");
+            }
         }
     }
 }
@@ -6060,7 +6069,7 @@ fn own_holding(chain: &mut Chain, owner: AccountId, definition: AccountId, amoun
 }
 
 fn paid_from(source: TokenSource, instruction: Instruction) -> Instruction {
-    Instruction::PayFrom { source, instruction: Box::new(instruction) }
+    Instruction::PayFrom { source, instruction: Paid(Box::new(instruction)) }
 }
 
 impl Chain {
@@ -6337,4 +6346,121 @@ fn pay_from_encodings_match_the_specification() {
         hex(to_bytes(&TokenState::Holding { definition_id: AccountId::new([0x4e; 32]), balance: 9 })),
         format!("01{}09000000000000000000000000000000", "4e".repeat(32))
     );
+}
+
+#[test]
+fn holding_reply_refuses_a_definition_an_empty_actor_or_invalid_state() {
+    let reply_for = |state: Vec<u8>| ReceiveInput {
+        receiver: reg_actor(ALICE),
+        from: Some(token_actor(ALICE)),
+        grants: BTreeSet::new(),
+        pre_state: Default::default(),
+        message: to_bytes(&StateReply { state: state.into() }).into(),
+    };
+    let definition = to_bytes(&TokenState::Definition {
+        name: "Names".into(),
+        total_supply: 1_000_000,
+        authority: None,
+    });
+    for (state, expected) in [
+        (definition, "is a token definition, not a holding"),
+        (Vec::new(), "the payer holds no token"),
+        (vec![0xff; 8], "the payer's token actor's state did not decode"),
+    ] {
+        let panic = std::panic::catch_unwind(|| receive(&reply_for(state)).sync_messages.len())
+            .expect_err("refused");
+        let message = panic_message(&panic);
+        assert!(message.contains(expected), "got: {message}");
+    }
+}
+
+#[test]
+fn paying_from_another_accounts_ata_without_its_grant_is_refused_and_registers_nothing() {
+    let mut chain = Chain::with_token_pay();
+    let dave0 = chain.names(DAVE);
+    chain.token_moves.clear();
+    chain.ready_commitment(&slot(&JEF), ALICE, NOW);
+    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        chain.run_exactly(
+            vec![meta(ALICE, true)],
+            paid_from(
+                TokenSource::Ata { payer: DAVE },
+                register_in_names(JEF, DEFAULT_TIER, TERM_1Y, year_price(), NOW, route()),
+            ),
+        );
+    }))
+    .expect_err("refused without DAVE's ATA grant");
+    let message = panic_message(&refused);
+    assert!(message.contains("ATA owner must authorize spending"), "{message}");
+    assert!(chain.record(&JEF).is_none(), "the name must not be registered");
+    assert_eq!(chain.names(DAVE), dave0, "DAVE's balance must not change");
+    assert!(chain.token_moves.is_empty(), "no tokens moved");
+}
+
+#[test]
+fn pay_from_refuses_nesting_and_non_token_instructions_at_decode() {
+    let s = slot(&JEF);
+    let valid_inner = [
+        register_in_names(JEF, DEFAULT_TIER, TERM_1Y, year_price(), NOW, route()),
+        Instruction::RenewWithToken { id: s, term: TERM_1Y, fee: year_price(), now: NOW, route: route() },
+        Instruction::BuyWithToken { id: s, price: 10_000_000, pay_to: DAVE, expected_nonce: 1, now: NOW, route: route() },
+        Instruction::BuySubnameWithToken {
+            parent_id: s,
+            sub_id: BLOG_SUB,
+            sealed: vec![0xaa, 0xbb],
+            price: 500_000,
+            payout: Some(DAVE),
+            now: NOW,
+            secret: SECRET,
+            route: route(),
+        },
+    ];
+    for source in [TokenSource::Own, TokenSource::Ata { payer: DAVE }] {
+        for inner in valid_inner.clone() {
+            let msg = Message::Instruction(paid_from(source, inner));
+            let decoded: Message = borsh::from_slice(&to_bytes(&msg)).expect("valid PayFrom decodes");
+            assert_eq!(decoded, msg);
+        }
+    }
+
+    let renew = Instruction::RenewWithToken { id: [0x11; 32], term: 1, fee: 7, now: NOW, route: route() };
+    let nested = to_bytes(&Message::Instruction(paid_from(
+        TokenSource::Own,
+        paid_from(TokenSource::Own, renew),
+    )));
+    assert_eq!(&nested[..6], &[0x00, 0x22, 0x00, 0x22, 0x00, 0x1f]);
+    let err = borsh::from_slice::<Message>(&nested).expect_err("nested PayFrom must fail to decode");
+    assert_eq!(err.kind(), borsh::io::ErrorKind::InvalidData);
+    assert_eq!(
+        borsh::from_slice::<Instruction>(&nested[1..])
+            .expect_err("nested PayFrom instruction must fail to decode")
+            .kind(),
+        borsh::io::ErrorKind::InvalidData
+    );
+
+    let mut deep = Vec::with_capacity(1 + 2 * 100_000);
+    deep.push(0x00);
+    for _ in 0..100_000 {
+        deep.extend_from_slice(&[0x22, 0x00]);
+    }
+    let err = borsh::from_slice::<Message>(&deep)
+        .expect_err("100,000x 22 00 must fail to decode without crashing");
+    assert_eq!(err.kind(), borsh::io::ErrorKind::InvalidData);
+    assert!(borsh::from_slice::<Message>(&deep[1..]).is_err());
+    assert_eq!(
+        borsh::from_slice::<Instruction>(&deep[1..])
+            .expect_err("100,000x 22 00 instruction must fail to decode")
+            .kind(),
+        borsh::io::ErrorKind::InvalidData
+    );
+
+    for source in [TokenSource::Own, TokenSource::Ata { payer: DAVE }] {
+        let non_token = to_bytes(&Message::Instruction(paid_from(
+            source,
+            Instruction::SetPrimary { name: "jef".into() },
+        )));
+        let err = borsh::from_slice::<Message>(&non_token)
+            .expect_err("wrapped SetPrimary must fail to decode");
+        assert_eq!(err.kind(), borsh::io::ErrorKind::InvalidData);
+    }
 }
