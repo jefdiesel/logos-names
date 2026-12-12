@@ -7431,9 +7431,13 @@ export function poolRowText(pool, known) {
         var share = Number(pool.lp_held) / Number(pool.lp_supply) * 100
         mine = " · yours " + (share >= 99.995 ? "100" : share.toFixed(share < 1 ? 3 : 2)) + "%"
     }
+    // At most 4 decimals in the list (Jef 2026-12-12: "496.537382485198630026 TKNB").
+    var few = function(text) {
+        return String(text).replace(/\.([0-9]+)/, function(m, f) { var t = f.slice(0, 4).replace(/0+$/, ""); return t === "" ? "" : "." + t })
+    }
     return sym(pool.a) + " / " + sym(pool.b) + " · "
-        + tokenAmountShown(known, pool.a, pool.reserve_a, sym(pool.a)) + " and "
-        + tokenAmountShown(known, pool.b, pool.reserve_b, sym(pool.b)) + mine
+        + few(tokenAmountShown(known, pool.a, pool.reserve_a, sym(pool.a))) + " and "
+        + few(tokenAmountShown(known, pool.b, pool.reserve_b, sym(pool.b))) + mine
 }
 
 /// The starting price a new pool's two deposits set, from the whole amounts typed: "1 TKNA = 2 wLEZ".

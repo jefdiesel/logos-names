@@ -2630,8 +2630,8 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
 
   // Version 0.21.2 in Main.qml and metadata.json.
   check("Main.qml version: app 0.21.7, module 0.21.7", [
-    qml.includes('readonly property string neededModule: "0.23.4"'),
-    qml.includes('readonly property string appVersion: "0.23.4"'),
+    qml.includes('readonly property string neededModule: "0.23.5"'),
+    qml.includes('readonly property string appVersion: "0.23.5"'),
   ], [true, true]);
 }
 
@@ -2673,7 +2673,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   const logicSrc = readFileSync(new URL("./qml/logic.mjs", import.meta.url), "utf8");
   const meta = JSON.parse(readFileSync(new URL("./metadata.json", import.meta.url), "utf8"));
-  check("metadata.json version 0.23.4 (module 0.23.4)", [meta.version, meta.dependencies[0].version], ["0.23.4", ">=0.23.4"]);
+  check("metadata.json version 0.23.5 (module 0.23.5)", [meta.version, meta.dependencies[0].version], ["0.23.5", ">=0.23.5"]);
   check("Main.qml stops calling it payment address (lezpay:...)", [
     qml.includes("payment address (lezpay:"),
     qml.includes("Your payment address"),
@@ -2737,8 +2737,8 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes("chunkProgressTimer"),
     qml.includes('import "vesting.mjs"'),
     qml.includes('id: vestFlick'),
-    qml.includes('readonly property string neededModule: "0.23.4"'),
-    qml.includes('readonly property string appVersion: "0.23.4"'),
+    qml.includes('readonly property string neededModule: "0.23.5"'),
+    qml.includes('readonly property string appVersion: "0.23.5"'),
     !qml.includes("!value.cli && cliPath === \"\" && !toolAutoTried"),
   ], [true, true, true, true, false, false, false, false, false, false, true, true, true]);
 }
@@ -2838,7 +2838,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     modMeta.version,
     Array.isArray(modMeta.dependencies) && modMeta.dependencies.length === 0,
     (appMeta.dependencies || []).some(d => d.name === "delivery_module"),
-  ], ["0.23.4", true, true]);
+  ], ["0.23.5", true, true]);
 
   check("Main.qml removes chat_module completely", [
     qml.includes("chat_module"),
@@ -3566,12 +3566,12 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   // module too (Activity hashes and arrivals, profile saves logged, Messages presence).
   // 0.21.8 and 0.21.9 were app-only; 0.21.10 changes the module too (rollback not an arrival).
   // 0.22.0: Logos's token program (FWX7CE) with DtFUN7 legacy, swap and faucet; module and app both change.
-  check("0.23.4: app, module and Rust lib 0.23.4", [
+  check("0.23.5: app, module and Rust lib 0.23.5", [
     appMeta.version,
     appMeta.dependencies[0].version,
     modMeta.version,
-    libRs.includes('const MODULE_VERSION: &str = "0.23.4";'),
-  ], ["0.23.4", ">=0.23.4", "0.23.4", true]);
+    libRs.includes('const MODULE_VERSION: &str = "0.23.5";'),
+  ], ["0.23.5", ">=0.23.5", "0.23.5", true]);
 }
 
 // Names 0.21 (call_reaches_tokens): a public call that reaches token accounts shows what its trial
@@ -4764,7 +4764,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   ], [true, true, true, true, true, true, true]);
 }
 
-// 0.23.4: a pool send carries the checked plan's agreed values (never recomputed at send time).
+// 0.23.5: a pool send carries the checked plan's agreed values (never recomputed at send time).
 { const L = await import("./qml/logic.mjs");
 check("poolAgreedText: add and remove carry the plan; bad or missing values ask for a new check", [
   L.poolAgreedText({ agreed: { max_a: "100", max_b: "400", min_lp: "190" } }, "add"),
@@ -4786,6 +4786,11 @@ check("poolAgreedText: add and remove carry the plan; bad or missing values ask 
   const empty = L.assetRows([blocks[1]], known, [], A, null, added).filter(r => r.definition === D);
   check("assetRows: one NAMES row while the receive address holds it; the empty added account shows when nothing else does",
     [rows.length, rows[0] && rows[0].amount, empty.length], [1, "69,420,000,000", 1]); }
+
+{ const L = await import("./qml/logic.mjs");
+  const known = [{ symbol: "TKNA", definition: "DA", decimals: 18 }, { symbol: "TKNB", definition: "DB", decimals: 18 }];
+  check("poolRowText: at most 4 decimals", [L.poolRowText({ a: "DA", b: "DB", reserve_a: "503497600000000000000", reserve_b: "496537382485198630026" }, known)],
+    ["TKNA / TKNB · 503.4976 TKNA and 496.5373 TKNB"]); }
 
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
 process.exit(failures ? 1 : 0);
