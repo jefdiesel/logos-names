@@ -2528,7 +2528,7 @@ impl Client {
         let (block, block_fee) = self
             .finish_landed(hash)
             .await
-            .context("the transaction was not applied")?;
+            .unapplied("the transaction")?;
         println!("applied in block {block}");
         let line = match block_fee {
             Some(paid) => Some(format!("fee paid: {paid}")),

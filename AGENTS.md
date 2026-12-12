@@ -236,8 +236,14 @@ last two need `../lez-nft` on the same LEZ tag), rebuild the `lez-tx.js` bundle,
   holder (`resolve_name_holder`, public or private; a private holder runs on `names_setup` with
   `provider::apply_private_set_text_fee`). `provider::app_view` hides `account` of a `set_text`
   request until it runs. ChunkTech's `submitSetText` connects first.
-- Not carried: the review's store_file/store_folder SHA-256 binding and `chunk put --max-fee` from
-  the module (`provider_chunk.rs` is gone; ChunkTech's bytes are in the approved `calls`).
+- `provider_chunk.rs` is gone (store_file/store_folder/point_name left Names with the decouple).
+  The review's SHA-256 binding is moot there: chunktech_core reads the file into `calls_json` at
+  prepare time, so the person approves the bytes themselves. Not carried: a fee ceiling. The
+  `calls` batch shows `fee_at_most` but nothing enforces it at send time (the names tool's own
+  `chunk put --max-fee` and the chunk reader's hash check are kept in `cli/src/chunk.rs`).
+- A pool's Activity line names no account, so a pool change from accounts other than the main
+  one is read again on the slow plan (5-10 min); the main account is read as `default` while it
+  is sending (20-40 s).
 - `bridge_net::read_with_atas(…, atas, dir, now, split)`: the 0.21.18 split read (one account per
   read) also reads the receive addresses (ATAs) of that account only; kept rows keep theirs.
 
