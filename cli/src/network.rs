@@ -482,7 +482,8 @@ mod tests {
     #[test]
     fn wrapped_native_is_active_only_when_both_ids_are_set() {
         let testnet = Network::built_in("lez-testnet").unwrap();
-        assert_eq!(testnet.wrapped_native, None, "empty ids leave wrapped_native inactive");
+        // The testnet profile names the live wLEZ (2026-12-12).
+        assert_eq!(testnet.wrapped_native.as_ref().map(|w| w.definition.as_str()), Some("Bd8TwAkxWSjVS28vHhcDUQa4S4WjhAiuzHF95ES3L8PN"));
         assert_eq!(Network::built_in("local").unwrap().wrapped_native, None);
         let active = Network::parse(
             r#"{"name":"x","rpc":"http://127.0.0.1:1","programs":{},"wrapped_native":{"program":"P1","definition":"D1","symbol":"wLEZ"}}"#,
