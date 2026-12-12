@@ -15907,7 +15907,7 @@ Item {
                                     required property var modelData
                                     Layout.fillWidth: true
                                     spacing: 10
-                                    Text { Layout.preferredWidth: root.px(15) * 7; Layout.alignment: Qt.AlignTop; text: poolDetailLine.modelData.label; textFormat: Text.PlainText; color: root.dim; font.family: root.sans; font.pixelSize: root.px(15) }
+                                    Text { Layout.preferredWidth: root.px(15) * 8.5; Layout.alignment: Qt.AlignTop; text: poolDetailLine.modelData.label; textFormat: Text.PlainText; color: root.dim; font.family: root.sans; font.pixelSize: root.px(15) }
                                     Text { Layout.fillWidth: true; text: root.walletHidden && poolDetailLine.modelData.mine ? "••••••" : poolDetailLine.modelData.value; textFormat: Text.PlainText; wrapMode: Text.Wrap; color: root.ink; font.family: root.sans; font.pixelSize: root.px(15); font.weight: poolDetailLine.modelData.mine ? Font.DemiBold : Font.Normal }
                                 }
                             }
@@ -15919,7 +15919,7 @@ Item {
                                     required property var modelData
                                     Layout.fillWidth: true
                                     spacing: 10
-                                    Text { Layout.preferredWidth: root.px(15) * 7; text: poolDetailAddress.modelData.label; textFormat: Text.PlainText; color: root.dim; font.family: root.sans; font.pixelSize: root.px(15) }
+                                    Text { Layout.preferredWidth: root.px(15) * 8.5; text: poolDetailAddress.modelData.label; textFormat: Text.PlainText; color: root.dim; font.family: root.sans; font.pixelSize: root.px(15) }
                                     Text { Layout.fillWidth: true; text: Logic.keyShown(poolDetailAddress.modelData.id); textFormat: Text.PlainText; elide: Text.ElideRight; color: root.ink; font.family: root.mono; font.pixelSize: root.px(14) }
                                     Link { text: "Copy"; font.pixelSize: root.px(15); onPressed: root.copy(poolDetailAddress.modelData.id, poolDetailAddress.modelData.label + " address") }
                                 }
