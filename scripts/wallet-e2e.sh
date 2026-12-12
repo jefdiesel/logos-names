@@ -112,6 +112,12 @@ import json, sys
 config = json.load(open(sys.argv[1]))
 assert "block_create_timeout" in config, "no block_create_timeout in the sequencer config"
 config["block_create_timeout"] = sys.argv[3]
+# The sequencer keeps its turn only with blocks faster than the channel's posting_timeout
+# (genesis channel params, in 1 s slots; 25 in local.json): raise it to match.
+block_s = int(sys.argv[3].rstrip("s"))
+params = config["genesis"]["channel_params"]
+params["posting_timeout"] = max(params["posting_timeout"], block_s + 20)
+assert params["posting_timeout"] < params["posting_timeframe"], params
 json.dump(config, open(sys.argv[2], "w"), indent=2)
 PY
 "$SEQ_BIN" setup "$WORK/seq" --config "$WORK/sequencer-config.json" \
