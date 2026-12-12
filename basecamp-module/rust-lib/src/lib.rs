@@ -27881,7 +27881,6 @@ mod tests {
             let store = names.store();
             let req = store.get_mut(&req_id).unwrap();
             req["state"] = json!("running");
-            req["decided"] = json!(provider::now_ms());
             req["account"] = json!(format!("Public/{PUBLIC}"));
             // An approved request carries its decision time; without it the store prunes it once settled.
             req["decided"] = json!(provider::now_ms());

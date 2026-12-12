@@ -1425,6 +1425,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6e4de3bc4ea267985becf712dc6d9eed8b04c953b3fcfb339ebc87acd9804901"
 
 [[package]]
+name = "chunktech_core"
+version = "0.1.0"
+dependencies = [
+ "borsh",
+ "bs58",
+ "hex",
+ "lez_chunk_core",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "cipher"
 version = "0.4.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6107,6 +6120,7 @@ dependencies = [
  "board_core",
  "borsh",
  "bridge_core",
+ "chunktech_core",
  "clap",
  "clap_mangen",
  "clock_core",
@@ -6141,6 +6155,7 @@ dependencies = [
  "ureq",
  "wallet",
  "wallet_tokens_core",
+ "wlez_core",
 ]
 
 [[package]]
@@ -10727,6 +10742,16 @@ name = "wit-bindgen"
 version = "0.57.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
+
+[[package]]
+name = "wlez_core"
+version = "0.1.0"
+dependencies = [
+ "borsh",
+ "lee_core",
+ "risc0-zkvm",
+ "serde",
+]
 
 [[package]]
 name = "writeable"
