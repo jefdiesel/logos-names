@@ -1023,10 +1023,12 @@ off every native path is byte for byte what it was.
     `ata::Create` through `(signer, ata_program)` as above, and
     `token::Transfer { to: holding(recipient), amount }` (`02` ‖ to ‖ amount) to
     `(signer, token_program)` with the grant the signer lent over it. The `Create` makes the
-    transaction declare the recipient's holding, so the credit lands in the same transaction,
-    where the token program also refuses another token. Payment actors: `(signer,
-    ata_program)`, `(signer, token_program)` (both on the signer's account), the recipients'
-    holdings and, when one does not exist yet, the definition.
+    transaction declare the recipient's holding, and LEZ runs an async message to a declared
+    public actor in the same transaction (the client cannot leave it in the mailbox), so the
+    credit lands in the same transaction, where the token program also refuses another
+    token. Payment actors: `(signer, ata_program)`, `(signer, token_program)` (both on the
+    signer's account), the recipients' holdings and, when one does not exist yet, the
+    definition.
   - `Ata { payer }`: `payer`'s ATA holding pays, `payer` signing as well; the payment actors
     are `payer`'s instead of the signer's. A public payer can pay for a private owner.
   - **Privately**: a private signer sends `PayFrom { Own, … }` as a privacy-preserving

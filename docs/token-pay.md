@@ -17,9 +17,10 @@ vectors in section 10); this page is the rollout and the build.
   table (`DEFAULT_PRICES`) and `DEFAULT_PREMIUM_START`, read as whole Names (0 decimals).
 - Private payers (upgrade 2, `lns-names-pay-2`): `PayFrom { source, instruction }` (instruction
   34) wraps any of the four `*WithToken` instructions. `source = Own` pays from the signer's own
-  token actor, which is how a private account holds Names, so a private account registers,
-  renews and buys in Names inside a privacy-preserving transaction and owns the name by its
-  owner tag, as with private LEZ. The registry reads that holding first (`ReadState`) and
+  token actor, which is how a private account holds Names, so a private account can pay in
+  Names inside a privacy-preserving transaction and own the name by its owner tag, as with
+  private LEZ (private register ran on the engine; renew, buy and subname buy share the same
+  payment code and are covered by unit tests, and a public own-holding buy ran on the engine). The registry reads that holding first (`ReadState`) and
   refuses any other token. `source = Ata { payer }` lets a second signer pay from its ATA
   holding (a public payer for a private owner). SPEC 8.11, "Private payers".
 
@@ -69,7 +70,7 @@ Only the registry guest changes; lez_nft does not. Same recipe as the RUNBOOK (s
   from lez-programs' integration harness): a private account initializes a private Names
   holding, is paid into it, commits privately and registers privately with
   `PayFrom { Own, RegisterWithToken }`; the test checks its id appears nowhere in the
-  transaction. The circuit and every program in it really execute; the receipt is risc0's
+  transaction. A public own holding also registers and buys (two debits after one read). The circuit and every program in it really execute; the receipt is risc0's
   dev-mode fake (`RISC0_DEV_MODE=1`), so the proof's cryptography is the one thing not
   exercised. On a laptop without `r0vm` or Xcode's Metal compiler, run it in-process:
   ```

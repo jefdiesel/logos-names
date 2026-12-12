@@ -865,6 +865,49 @@ fn private_payers(
     run.assert_lockstep(&reg.slot);
     println!("ok   bob paid {year} Names for alice's name (both signed; without bob's signature: refused)");
 
+    // ── Two payments from one own holding: the issuer buys alice's name from its own token
+    // actor, paying alice and the treasury's cut (one read, then two debits).
+    // A listing without a display name stays out of the market buckets.
+    let slot = reg.slot;
+    let price = super::SALE_PRICE;
+    let listing = vec![run.reg(record_address(&registry, &slot))];
+    run.send(
+        "alice lists that name privately, paid to herself",
+        alice,
+        Instruction::List { id: slot, price, pay_to: alice.id, expires_at: None, now: at, display_name: None },
+        listing,
+        at,
+    );
+    let record = run.record(&slot).expect("listed");
+    let nonce = record.listing.expect("a listing").nonce;
+    let mut buying = run.name_actors(&slot);
+    buying.extend([
+        run.reg(settings_address(&registry)),
+        run.reg(names_pay_address(&registry)),
+        run.token_actor(&record.nft_token_id),
+        Actor::new(issuer.id, route.ata_program),
+        Actor::new(issuer.id, token),
+        Actor::new(route.holding(&alice.id), token),
+        Actor::new(route.holding(&treasury), token),
+    ]);
+    let (seller, cut) = sale_split(price);
+    let (alice0, treasury0) = (run.names(&route, alice.id), run.names(&route, treasury));
+    run.needs_exactly(
+        "the issuer buys alice's name from its own holding",
+        issuer,
+        Instruction::PayFrom {
+            source: TokenSource::Own,
+            instruction: Box::new(Instruction::BuyWithToken { id: slot, price, pay_to: alice.id, expected_nonce: nonce, now: at, route }),
+        },
+        buying,
+        at,
+    );
+    assert_eq!(run.names(&route, alice.id), alice0 + seller);
+    assert_eq!(run.names(&route, treasury), treasury0 + cut);
+    assert_eq!(run.record(&slot).expect("bought").owner, owner_tag(&slot, &issuer.id));
+    run.assert_lockstep(&slot);
+    println!("ok   it paid {seller} Names to alice and {cut} to the treasury from one own holding");
+
     // ── A private account: holds Names privately, commits privately, registers privately
     // paying from its private holding. All of it in privacy-preserving transactions.
     let mut paula = PrivateAccount::new(40);
@@ -897,8 +940,9 @@ fn private_payers(
         seen.len()
     );
 
-    // Leaving out the treasury's holding fails: the payment's `Create` must reach it, so the
-    // credit always lands in the same transaction.
+    // Leaving out the treasury's holding fails: the payment's `Create` must reach it. Declared,
+    // the credit always lands in the same transaction: LEZ promotes an async message to a
+    // declared public actor before asking the client (execution_state.rs, `runs_publicly`).
     let again: NameId = [0xC5; 32];
     let reg2 = run.private_registration(paula.id(), again, [15; 32], at);
     run.commit_private(&mut paula, &reg2, &route, t);
