@@ -4949,7 +4949,10 @@ fn native_payment_paths_are_byte_for_byte_the_live_registry() {
         ("renew-free", "e2fb877c67b35c44cd5ac4f71bd7b48bb349624c92c4418dddc8d1d7fe36015c"),
         ("buy-split", "8782c630cd27f15f53620a0b41c91a090d33ffbf4fe976c671738a8ca675b4d6"),
         ("buy-treasury", "b1d9054accd0d81f65b532894915fc3805a7157c1a58e43182e29ad84bbb2ac4"),
-        ("buy-subname-paid", "cd53bcc0b555bd049cd390c85edfa4be93b4e6bd073608c4c5c86c678352fb11"),
+        // Upgrade 2 (lns-names-pay-2) changes this one on purpose: a paid LEZ BuySubname now
+        // asks settings (`Effect::RequireLezPay`) before paying. Live 12c44637 / upgrade 1:
+        // cd53bcc0b555bd049cd390c85edfa4be93b4e6bd073608c4c5c86c678352fb11.
+        ("buy-subname-paid", "29c1e31818007378f28663279c7645e066060de9518bb51b84a4e2ea3ea2ae46"),
         ("buy-subname-free", "dd09ae225d3c7c936e3ed5bc992b69c07719c2084892b9a57013e3eca76c0ced"),
         ("configure", "c5bab68ce9e1d7e8865d03fde8c81177eca0545d2d7ffbf4b4f400555fd872a6"),
         ("set-price", "8766be2380e244e56bae2f8dcf496ef3470c72f2ccc57d5954a93b3bf0c8c736"),
@@ -5904,11 +5907,10 @@ fn a_free_subname_needs_no_token_pay() {
     }
 }
 
-/// KNOWN LIMIT, pinned: a paid LEZ `BuySubname` reads neither settings nor NamesPay (refusing it
-/// would change today's account list while token pay is off), so it still pays the parent's
-/// `sale.price` in LEZ while token pay is on.
+/// Upgrade 2: a paid LEZ `BuySubname` asks settings, so it is refused while token pay is on.
 #[test]
-fn known_limit_a_paid_lez_subname_purchase_still_pays_in_lez_while_token_pay_is_on() {
+#[should_panic(expected = "this registry takes Names tokens: use BuySubnameWithToken")]
+fn a_paid_lez_subname_purchase_is_refused_while_token_pay_is_on() {
     let mut chain = Chain::with_token_pay();
     chain.register_in_names(&JEF, DEFAULT_TIER, ALICE, TERM_1Y, year_price(), NOW);
     let parent = slot(&JEF);
@@ -5930,6 +5932,70 @@ fn known_limit_a_paid_lez_subname_purchase_still_pays_in_lez_while_token_pay_is_
             secret: SECRET,
         },
     );
-    assert_eq!(chain.transfers, vec![(CAROL, DAVE, 500_000)], "paid in LEZ");
+}
+
+#[test]
+fn a_paid_lez_subname_purchase_still_pays_in_lez_while_token_pay_is_off_and_asks_settings() {
+    for mut chain in off_chains() {
+        chain.run_exactly(
+            vec![native(CAROL)],
+            Instruction::BuySubname {
+                parent_id: slot(&JEF),
+                sub_id: BLOG_SUB,
+                sealed: Vec::new(),
+                price: 500_000,
+                payout: Some(DAVE),
+                now: NOW + 3 + PUBLIC_MIN_COMMIT_AGE_MS,
+                secret: SECRET,
+            },
+        );
+        assert!(chain.transfers.ends_with(&[(CAROL, DAVE, 500_000)]), "paid in LEZ");
+        assert!(chain.token_moves.is_empty());
+        let promised = subname_commitment(&slot(&JEF), &BLOG_SUB, &owner_tag(&BLOG_SUB, &CAROL), &SECRET);
+        assert_eq!(
+            chain.touched.iter().copied().filter(|actor| actor.program_account_id == PROGRAM).collect::<BTreeSet<_>>(),
+            BTreeSet::from([
+                reg_actor(CAROL),
+                reg_actor(commitment_address(&PROGRAM, &promised)),
+                reg_actor(record_address(&PROGRAM, &slot(&JEF))),
+                reg_actor(subname_record_address(&PROGRAM, &slot(&JEF), &BLOG_SUB)),
+                reg_actor(subname_page_address(&PROGRAM, &slot(&JEF), &BLOG_SUB)),
+                reg_actor(settings_address(&PROGRAM)),
+            ]),
+            "upgrade 2: settings joins the paid LEZ BuySubname's actors (NamesPay does not)"
+        );
+    }
+}
+
+/// Deposits from the deposit era come back in LEZ on `Release` while token pay is on: the
+/// refund reads neither settings nor NamesPay.
+#[test]
+fn deposit_era_refunds_still_pay_out_in_lez_while_token_pay_is_on() {
+    let mut chain = Chain::default();
+    chain.configure_deposits(CAROL);
+    chain.register_with_deposit(&JEF, ALICE, DEPOSITS[0], NOW);
+    chain.run(
+        vec![meta(settings_address(&PROGRAM), false), meta(CAROL, true)],
+        Instruction::Configure {
+            admin: CAROL,
+            treasury: BOB,
+            prices: PRICES,
+            mode: MODE_FEE,
+            deposits: DEPOSITS,
+            claims_root: [0; 32],
+            claims_until: 0,
+            claims_program: PROGRAM,
+            premium_start: 0,
+            nft_program: NFT_PROGRAM,
+        },
+    );
+    chain.definitions.insert(NAMES_DEF);
+    chain.set_token_pay(CAROL, route(), true);
+    assert_eq!(chain.settings().expect("configured").mode, MODE_TOKEN);
+    chain.transfers.clear();
+    chain.run(on_release(&JEF, ALICE, DEPOSITS[0]), Instruction::Release { id: slot(&JEF), refund: DEPOSITS[0] });
+    assert_eq!(chain.transfers, vec![(deposit_address(&PROGRAM, &slot(&JEF)), ALICE, DEPOSITS[0])]);
     assert!(chain.token_moves.is_empty());
+    assert!(chain.record(&JEF).is_none());
+    assert!(!chain.touched.contains(&reg_actor(names_pay_address(&PROGRAM))));
 }

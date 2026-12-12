@@ -512,7 +512,7 @@ So the bytes of a transaction's message are the tag `00`, then the `Instruction`
 | 12 | `SetSubnameSale` | `id` (parent `slot_id`), `sale: Option<SubnameSale>` | parent record |
 | 13 | `CreateSubname` | `parent_id` (`slot_id`), `sub_id`, `owner: [u8; 32]`, `revocable: bool`, `sealed: Vec<u8>`, `now: u64` | parent record, subname record, subname page |
 | 14 | `RevokeSubname` | `parent_id`, `sub_id`, `now: u64` | parent record, subname record, subname page |
-| 15 | `BuySubname` | `parent_id`, `sub_id`, `sealed: Vec<u8>`, `price: u128`, `payout: Option<AccountId>`, `now: u64`, `secret: [u8; 32]` | parent record, subname record, subname page, commitment, and if `price > 0` signer's and `payout`'s balances |
+| 15 | `BuySubname` | `parent_id`, `sub_id`, `sealed: Vec<u8>`, `price: u128`, `payout: Option<AccountId>`, `now: u64`, `secret: [u8; 32]` | parent record, subname record, subname page, commitment, and if `price > 0` settings (upgrade 2, section 8.11) and the signer's and `payout`'s balances |
 | 16 | `SetSubnameRecord` | `parent_id`, `sub_id`, `sealed: Vec<u8>`, `now: Option<u64>` | subname record, plus parent record when `now` is `Some` (required for revocable) |
 | 17 | `SetSubnamePage` | `parent_id`, `sub_id`, `sealed: Vec<u8>`, `now: Option<u64>` | subname record, subname page, plus parent record when `now` is `Some` |
 | 18 | `TransferSubname` | `parent_id`, `sub_id`, `new_owner: [u8; 32]`, `now: Option<u64>` | subname record, subname page, plus parent record when `now` is `Some` |
@@ -971,8 +971,11 @@ off every native path is byte for byte what it was.
   `SetTokenPay` calls keep the prices; `SetTokenPrices` and `SetTokenPremium` (admin)
   change them. `enabled` mirrors the switch.
 - **While on**, `Register` and `Renew` are refused ("this registry takes Names tokens: use
-  RegisterWithToken or RenewWithToken"), and `Buy` too ("use BuyWithToken"). While off, the
-  `*WithToken` instructions are refused ("token payment is off").
+  RegisterWithToken or RenewWithToken"), `Buy` too ("use BuyWithToken"), and a paid
+  `BuySubname` ("use BuySubnameWithToken"; upgrade 2: it now declares settings, which it asks
+  with `Effect::RequireLezPay` before paying). While off, the `*WithToken` instructions are
+  refused ("token payment is off"). `Release` refunds of deposit-era LEZ deposits read
+  neither settings nor NamesPay and keep paying out in LEZ.
 - **Prices.** `RegisterWithToken` and `RenewWithToken` keep every `Register`/`Renew` rule
   (commitment, locked names, tiers, terms, grace) and owe
   `names_pay.prices[price_tier][term]`, plus `rerelease_premium(names_pay.premium_start, elapsed)`

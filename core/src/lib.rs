@@ -419,6 +419,8 @@ pub enum Instruction {
         now: u64,
     },
     /// `0x0f`: Buy a permanent subname from a parent with subname sales enabled (commit-reveal).
+    /// Paid in LEZ: when `price > 0` it asks settings and is refused while token pay is on
+    /// (use [`Instruction::BuySubnameWithToken`]).
     BuySubname {
         parent_id: NameId,
         sub_id: NameId,
@@ -883,6 +885,8 @@ pub enum Effect {
     RequireTokenPay { route: TokenRoute },
     /// On [`NamesPay`]: `route` is the registry's.
     RequireTokenRoute { route: TokenRoute },
+    /// On settings: a paid LEZ `BuySubname` is refused while token pay is on.
+    RequireLezPay,
 }
 
 // ── Events ──────────────────────────────────────────────────────────────
@@ -2294,13 +2298,20 @@ pub fn instruct(input: &ReceiveInput, instruction: Instruction) -> Response {
                     },
                 ));
             match to {
-                Some(to) => response.send(
-                    SyncMessage::new(
-                        Actor::native_balance(*signer),
-                        &native_token::Message::Transfer { to, amount: price },
-                    )
-                    .with_lent_grant(input),
-                ),
+                // Paid in LEZ only while token pay is off: settings is asked first.
+                Some(to) => response
+                    .send(effect(
+                        settings_address(program),
+                        program,
+                        Effect::RequireLezPay,
+                    ))
+                    .send(
+                        SyncMessage::new(
+                            Actor::native_balance(*signer),
+                            &native_token::Message::Transfer { to, amount: price },
+                        )
+                        .with_lent_grant(input),
+                    ),
                 None => response,
             }
         }
@@ -4026,6 +4037,14 @@ pub fn apply(program: &AccountId, effect: Effect, pre_data: &[u8]) -> Response {
         }
         Effect::RequireTokenRoute { route } => {
             names_pay::require_route(pre_data, &route);
+            Response::keep_state()
+        }
+        Effect::RequireLezPay => {
+            let settings = load_settings(pre_data).expect("the registry has no settings");
+            assert!(
+                settings.mode != MODE_TOKEN,
+                "this registry takes Names tokens: use BuySubnameWithToken"
+            );
             Response::keep_state()
         }
     }

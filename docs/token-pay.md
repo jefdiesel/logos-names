@@ -21,7 +21,9 @@ vectors in section 10); this page is the rollout and the build.
 1. Build the new registry guest reproducibly (below) and upgrade the registry in place. The
    switch is off: nothing changes for anyone.
 2. Clients ship the `*WithToken` instructions and the payment actors (SPEC 8.11).
-3. The admin switches it on:
+3. Clients also declare settings on a paid LEZ `BuySubname` (the live code accepts it).
+4. On switch-on day: upgrade 2 (`lns-names-pay-2`, paid LEZ `BuySubname` refused while on),
+   then the admin switches it on:
    `SetTokenPay { route: { ata_program: CvZx4r…, token_program: FWX7CE…aK2Y, definition: F21heg…XEnk, treasury }, enabled: true }`,
    declaring settings and NamesPay, signed by the admin. Check the three ids against the chain
    first. `SetTokenPrices` / `SetTokenPremium` adjust; `enabled: false` goes back to LEZ.
@@ -65,12 +67,11 @@ Only the registry guest changes; lez_nft does not. Same recipe as the RUNBOOK (s
 
 ## Known limits
 
-- **Open decision:** while token pay is on, a paid LEZ `BuySubname` still pays the parent's
-  `sale.price` in LEZ (pinned by
-  `known_limit_a_paid_lez_subname_purchase_still_pays_in_lez_while_token_pay_is_on`), so a
-  buyer can pick the cheaper currency for the same number. Refusing it means `BuySubname`
-  reads settings, so today's clients (which do not declare settings) break while the switch
-  is off.
+- Paid LEZ `BuySubname` is closed by **upgrade 2** (branch `lns-names-pay-2`): it declares
+  settings and is refused while token pay is on. Today's live code accepts a paid
+  `BuySubname` that also declares settings and the NamesPay PDA (checked on the engine against
+  12c44637), so clients declare settings from now on, and upgrade 2 ships on switch-on day.
+- Deposit-era LEZ deposits still come back in LEZ on `Release` while token pay is on.
 - Listing prices and subname sale prices are plain numbers: the moment the switch is on, every
   open listing is bought in Names at the same number (LEZ `Buy` is refused). Sellers should
   re-list.
