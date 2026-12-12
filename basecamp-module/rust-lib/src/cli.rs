@@ -1198,6 +1198,17 @@ pub fn token_send_args(
     Ok(args)
 }
 
+/// Names 0.23.8 (Jef: "holds 0 Names, less than 222"): a public send on the network's own token
+/// program leaves `--from` out, so the names tool spends from the wallet's token account and tops
+/// it up from the receive address (ATA) first. `--from=public` sends only from the main account's
+/// own holding, which is empty when everything sent to you waits at the receive address.
+pub fn official_public_send(mut args: Vec<String>, from_private: bool, official: bool) -> Vec<String> {
+    if official && !from_private {
+        args.retain(|arg| arg != "--from=public");
+    }
+    args
+}
+
 /// `names token receive`: takes every token credit waiting for this wallet's
 /// private keys, one proven transaction each.
 pub fn token_receive_args(program: &registry::AccountId) -> Vec<String> {
@@ -5063,6 +5074,13 @@ mod tests {
             assert!(token_send_args(&program, definition, amount, to, false, false).is_err(), "{definition} {amount} {to}");
         }
         assert_eq!(token_receive_args(&program), strings(&[&flag, "token", "receive"]));
+        // 0.23.8: on the network's own token program a public send lets the tool pick (token
+        // account, topped up from the receive address); private and other programs are unchanged.
+        let public = token_send_args(&program, TOKEN, "5", "jef", false, false).unwrap();
+        assert_eq!(official_public_send(public.clone(), false, true), strings(&[&flag, "token", "send", "--to=jef", "--", TOKEN, "5"]));
+        assert_eq!(official_public_send(public.clone(), false, false), public);
+        let private = token_send_args(&program, TOKEN, "5", "jef", true, false).unwrap();
+        assert_eq!(official_public_send(private.clone(), true, true), private);
     }
 
     #[test]

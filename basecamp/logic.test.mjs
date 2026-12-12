@@ -2632,7 +2632,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
 
   // Version 0.21.2 in Main.qml and metadata.json.
   check("Main.qml version: app 0.21.7, module 0.21.7", [
-    qml.includes('readonly property string neededModule: "0.23.7"'),
+    qml.includes('readonly property string neededModule: "0.23.8"'),
     qml.includes('readonly property string appVersion: "0.23.8"'),
   ], [true, true]);
 }
@@ -2675,7 +2675,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   const logicSrc = readFileSync(new URL("./qml/logic.mjs", import.meta.url), "utf8");
   const meta = JSON.parse(readFileSync(new URL("./metadata.json", import.meta.url), "utf8"));
-  check("metadata.json version 0.23.8 (module 0.23.7)", [meta.version, meta.dependencies[0].version], ["0.23.8", ">=0.23.7"]);
+  check("metadata.json version 0.23.8 (module 0.23.8)", [meta.version, meta.dependencies[0].version], ["0.23.8", ">=0.23.8"]);
   check("Main.qml stops calling it payment address (lezpay:...)", [
     qml.includes("payment address (lezpay:"),
     qml.includes("Your payment address"),
@@ -2739,7 +2739,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes("chunkProgressTimer"),
     qml.includes('import "vesting.mjs"'),
     qml.includes('id: vestFlick'),
-    qml.includes('readonly property string neededModule: "0.23.7"'),
+    qml.includes('readonly property string neededModule: "0.23.8"'),
     qml.includes('readonly property string appVersion: "0.23.8"'),
     !qml.includes("!value.cli && cliPath === \"\" && !toolAutoTried"),
   ], [true, true, true, true, false, false, false, false, false, false, true, true, true]);
@@ -2840,7 +2840,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     modMeta.version,
     Array.isArray(modMeta.dependencies) && modMeta.dependencies.length === 0,
     (appMeta.dependencies || []).some(d => d.name === "delivery_module"),
-  ], ["0.23.7", true, true]);
+  ], ["0.23.8", true, true]);
 
   check("Main.qml removes chat_module completely", [
     qml.includes("chat_module"),
@@ -3572,12 +3572,12 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   // 0.22.0: Logos's token program (FWX7CE) with DtFUN7 legacy, swap and faucet; module and app both change.
   // 0.23.6: 0.23.5 with 0.21.18-0.21.21 merged in.
   // 0.23.7: pool shares out of the token list, "Your pools" and a page for each.
-  check("0.23.8: app 0.23.8 on module and Rust lib 0.23.7 (an app-only fix)", [
+  check("0.23.8: app, module and Rust lib 0.23.8", [
     appMeta.version,
     appMeta.dependencies[0].version,
     modMeta.version,
-    libRs.includes('const MODULE_VERSION: &str = "0.23.7";'),
-  ], ["0.23.8", ">=0.23.7", "0.23.7", true]);
+    libRs.includes('const MODULE_VERSION: &str = "0.23.8";'),
+  ], ["0.23.8", ">=0.23.8", "0.23.8", true]);
 }
 
 // Names 0.21 (call_reaches_tokens): a public call that reaches token accounts shows what its trial

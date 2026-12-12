@@ -11,7 +11,7 @@
   "dependencies": [
     {
       "name": "names",
-      "version": ">=0.23.7"
+      "version": ">=0.23.8"
     },
     {
       "name": "delivery_module",

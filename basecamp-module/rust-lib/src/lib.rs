@@ -2445,7 +2445,7 @@ const WALLET_SDK_VERSION: &str = "1.1";
 /// `get_config` reports it so the Names app can refuse a module from another
 /// release (the app's own metadata asks for at least this at install, but an
 /// older module can still be the one loaded).
-const MODULE_VERSION: &str = "0.23.7";
+const MODULE_VERSION: &str = "0.23.8";
 
 /// Whether a commit's failed send may still have reached the chain (no answer in time, submitted
 /// but not seen final): its kept commitment then stays for the next ask to look for. A refusal,
@@ -9991,7 +9991,7 @@ impl NamesModule for Names {
                     amount = swap::base_units(&amount, known.decimals)?.to_string();
                 }
             }
-            let command = cli::token_send_args(&program, def_part, &amount, &to, from_private, to_public)?;
+            let command = cli::official_public_send(cli::token_send_args(&program, def_part, &amount, &to, from_private, to_public)?, from_private, self.call_token_program() == Some(program));
             self.wallet_job("token_send", |setup| {
                 // The account it comes from must exist before anything runs.
                 if from_private {
@@ -11848,7 +11848,7 @@ impl NamesModule for Names {
             }
             // The two token programs speak the same messages (docs/wallet/BRIDGE-SDK.md,
             // "Token programs"), so the wallet's own send path moves it.
-            let command = cli::token_send_args(&program, &definition, &amount, &to, from_private, to_public)?;
+            let command = cli::official_public_send(cli::token_send_args(&program, &definition, &amount, &to, from_private, to_public)?, from_private, self.call_token_program() == Some(program));
             self.wallet_job("token_send", |setup| {
                 if from_private {
                     cli::default_private(setup)?;
@@ -13831,7 +13831,7 @@ impl Names {
                 .into_iter()
                 .find(|id| request["token_program"].as_str() == Some(registry::account_text(id).as_str()))
                 .ok_or("the token program has changed since this was asked; reject it, and the app can ask again")?;
-            let command = cli::token_send_args(&program, &registry::account_text(&definition), &amount, &destination, private, false)?;
+            let command = cli::official_public_send(cli::token_send_args(&program, &registry::account_text(&definition), &amount, &destination, private, false)?, private, self.call_token_program() == Some(program));
             return self.wallet_job("token_send", |_| Ok(command));
         }
         match cli::pay_to(&destination)? {
