@@ -7685,6 +7685,32 @@ export function poolJobLabel(kind, symbolA, symbolB) {
     return kind === "create" ? "Creating the " + pair + " pool" : kind === "add" ? "Adding to the " + pair + " pool" : "Taking your share out of the " + pair + " pool"
 }
 
+/// The block a finished job landed in: the module's `block`, else the last "applied in block N"
+/// of its log tail. "" when neither says.
+export function jobBlock(value) {
+    if (!value || typeof value !== "object")
+        return ""
+    if (typeof value.block === "number" && Number.isInteger(value.block) && value.block >= 0)
+        return String(value.block)
+    if (typeof value.block === "string" && /^[0-9]+$/.test(value.block.trim()))
+        return value.block.trim()
+    var lines = String(value.log_tail || "").split(/\r?\n/)
+    for (var i = lines.length - 1; i >= 0; i--) {
+        var m = lines[i].trim().match(/^applied in block ([0-9]+)$/)
+        if (m)
+            return m[1]
+    }
+    return ""
+}
+
+/// "<label>: done, in block 15162 (network fee 3,584,600)." Block and fee only when known.
+export function jobDoneLine(label, value) {
+    var block = jobBlock(value)
+    var paid = value && value.fee && value.fee.paid !== null && value.fee.paid !== undefined ? String(value.fee.paid).trim() : ""
+    var fee = /^[0-9]+$/.test(paid) ? paid : ""
+    return label + ": done" + (block !== "" ? ", in block " + block : "") + (fee !== "" ? " (network fee " + grouped(fee) + ")" : "") + "."
+}
+
 /// A pool refusal in plain words (the names tool's own sentences, without the error plumbing).
 export function poolProblemMessage(message) {
     var m = String(message || "").trim()

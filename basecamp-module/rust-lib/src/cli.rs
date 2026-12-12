@@ -5103,6 +5103,8 @@ mod tests {
         assert_eq!((received["tx"].as_str(), received["block"].as_u64(), received["applied"].as_u64()), (Some("bb"), Some(9), Some(2)));
         assert_eq!(token_outcome("nothing to receive\n")["nothing"], true);
         assert_eq!(token_outcome("Error: refused")["tx"], Value::Null);
+        let pool = token_outcome("fee: about 11209864, at most 37811097\nsubmitted ca7a\napplied in block 15162\nfee paid: 3584600\n{\"tx\":\"ca7a\",\"block\":15162}\n");
+        assert_eq!((pool["tx"].as_str(), pool["block"].as_u64()), (Some("ca7a"), Some(15162)));
     }
 
     #[test]

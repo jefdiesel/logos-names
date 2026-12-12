@@ -1479,7 +1479,7 @@ Item {
                 return
             swapJob = null
             if (value.state === "done") {
-                say(job.label + ": done" + (value.block !== null && value.block !== undefined ? ", in block " + value.block : "") + ".", false)
+                say(Logic.jobDoneLine(job.label, value), false)
                 swapAmount = ""
                 swapAmountField.text = ""
                 swapEdited()
@@ -1686,7 +1686,7 @@ Item {
                 return
             poolJob = null
             if (value.state === "done") {
-                say(job.label + ": done" + (value.block !== null && value.block !== undefined ? ", in block " + value.block : "") + ".", false)
+                say(Logic.jobDoneLine(job.label, value), false)
                 poolPlan = null
                 poolAmountAField.text = ""
                 poolAmountBField.text = ""

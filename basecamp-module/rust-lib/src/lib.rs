@@ -5460,9 +5460,8 @@ impl Names {
                 }
             }
             Some(kind) if kind.starts_with("nft_") && !running => self.nft_job_ended(state, &log),
-            // A swap (Names 0.22) changed what the wallet holds.
-            Some("swap") if !running => self.forget_tokens(),
-            Some("token_send" | "token_receive") if !running => {
+            // A token send/receive, swap or pool step changed what the wallet holds (and may have changed a pool).
+            Some("token_send" | "token_receive" | "swap" | "pool") if !running => {
                 if let Some(fields) = cli::token_outcome(&log).as_object() {
                     for (key, value) in fields {
                         state[key.as_str()] = value.clone();
@@ -5470,6 +5469,7 @@ impl Names {
                 }
                 // What the wallet holds has changed.
                 self.forget_tokens();
+                self.served.forget("cli_pools@");
             }
             _ => {}
         }

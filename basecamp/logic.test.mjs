@@ -4911,6 +4911,27 @@ check("poolAgreedText: add and remove carry the plan; bad or missing values ask 
   check("poolRowText: at most 4 decimals", [L.poolRowText({ a: "DA", b: "DB", reserve_a: "503497600000000000000", reserve_b: "496537382485198630026" }, known)],
     ["TKNA / TKNB · 503.4976 TKNA and 496.5373 TKNB"]); }
 
+// Pools round — Bug 1: done lines carry block (from module or log_tail) and fee (pool and swap).
+{
+  const L = await import("./qml/logic.mjs");
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  check("jobBlock: module block, last log_tail block, error/empty/null", [
+    L.jobBlock({ block: 15162 }),
+    L.jobBlock({ block: null, log_tail: "submitted ab\napplied in block 3\nsubmitted cd\napplied in block 15164\nfee paid: 2204704\n{\"tx\":\"cd\"}" }),
+    L.jobBlock({ log_tail: "Error: refused" }),
+    L.jobBlock(null),
+  ], ["15162", "15164", "", ""]);
+  check("jobDoneLine: block and fee when known, plain done otherwise", [
+    L.jobDoneLine("Creating the TKNB / wLEZ pool", { block: 15162, fee: { paid: "3584600" } }),
+    L.jobDoneLine("Creating the TKNB / wLEZ pool", {}),
+  ], [
+    "Creating the TKNB / wLEZ pool: done, in block 15162 (network fee 3,584,600).",
+    "Creating the TKNB / wLEZ pool: done.",
+  ]);
+  const doneMatches = qml.split("say(Logic.jobDoneLine(job.label, value), false)").length - 1;
+  check("Main.qml: pool and swap both use jobDoneLine", [qml.includes("say(Logic.jobDoneLine(job.label, value), false)"), doneMatches], [true, 2]);
+}
+
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
 // 0.21.20 (deal-room spike S6): a Send that was sent and not seen in a block yet is a wait, never
 // "didn't go through"; an older tool's words count too; a revert is still a failure.
