@@ -6725,36 +6725,200 @@ export function feeForChosen(request, chosen) {
     return request.fee || null
 }
 
-// ── Swap (Names 0.22): Logos's AMM, through the module's cli_swap_quote and cli_swap ──
+// ── Swap (Names 0.22, extended 0.23): Logos's AMM, through the module's cli_swap_quote and cli_swap ──
 //
-// Only tokens the network profile lists (`known`) are offered. Every amount the screen shows comes
-// from the module as text: no amount maths here (QML has no big integers; 18 decimals pass 2^53).
+// Offers the network profile's tokens (`known`) plus any token added with "Add a token" (`added`),
+// each once. Symbol, name and decimals come from the profile when listed, else from the token
+// definition on chain (reusing Assets' read). Decimals are never guessed: `null` means base units.
+// Every amount the screen shows comes from the module as text: no amount maths here (QML has no
+// big integers; 18 decimals pass 2^53).
 
 function swapUsable(r) {
     return r && r.canonical === true && r.older !== true && r.priv !== true && r.watched !== true && r.viewOnly !== true
 }
 
-function swapKnows(known, definition) {
-    return (Array.isArray(known) ? known : []).some(function(t) { return t && String(t.definition) === String(definition) })
+function swapDecimalsOf(value) {
+    if (typeof value !== "number" || !isFinite(value) || Math.floor(value) !== value || value < 0 || value > 38)
+        return null
+    return value
 }
 
-/// The public accounts holding a profile token, to pay a swap from: [{account, definition, symbol,
-/// amount, short, ata}] from the Assets rows. Tokens received at the main account's receive
-/// address (`ata`) count too: the names tool moves them to the token's own account first. Another
-/// account's receive address can't be swapped from yet.
-export function swapFromRows(rows, known, main) {
+function swapTokenLabel(token) {
+    if (!token)
+        return "that token"
+    if (typeof token === "string")
+        return clean(token).trim() || "that token"
+    var sym = typeof token.symbol === "string" ? clean(token.symbol).trim() : ""
+    if (sym !== "")
+        return sym
+    var name = typeof token.name === "string" ? clean(token.name).trim() : ""
+    if (name !== "")
+        return name
+    return token.definition ? "token " + idShort(String(token.definition)) : "that token"
+}
+
+/// The tokens Swap offers: the network profile's tokens (`known`) plus the tokens added with "Add
+/// a token" (`added`: `tokens_added`, current token program only), each once. Symbol, name and
+/// decimals come from the profile when listed; otherwise the on-chain definition name (from
+/// `added`, or from Assets' `rows` when `added` had none), with `decimals: null` when unknown.
+export function swapTokens(known, added, rows) {
+    var out = []
+    var seen = {}
+    var rowNames = {}
+    ;(Array.isArray(rows) ? rows : []).forEach(function(r) {
+        if (!r || !r.canonical || r.older === true || !r.definition)
+            return
+        var def = String(r.definition).trim()
+        var sym = typeof r.symbol === "string" ? clean(r.symbol).trim() : ""
+        if (def !== "" && !rowNames[def] && sym !== "" && sym.indexOf("Token ") !== 0)
+            rowNames[def] = sym
+    })
+    ;(Array.isArray(known) ? known : []).forEach(function(t) {
+        if (!t || !t.definition)
+            return
+        var def = String(t.definition).trim()
+        if (def === "" || seen[def])
+            return
+        seen[def] = true
+        var sym = typeof t.symbol === "string" ? clean(t.symbol).trim() : ""
+        var name = typeof t.name === "string" ? clean(t.name).trim() : ""
+        var label = sym !== "" ? sym : (name !== "" ? name : "token " + idShort(def))
+        out.push({
+            symbol: label,
+            name: name !== "" ? name : label,
+            definition: def,
+            decimals: swapDecimalsOf(t.decimals),
+            profile: t.profile !== false
+        })
+    })
+    ;(Array.isArray(added) ? added : []).forEach(function(t) {
+        if (!t || !t.definition || t.older === true)
+            return
+        var def = String(t.definition).trim()
+        if (def === "" || seen[def])
+            return
+        seen[def] = true
+        var raw = typeof t.name === "string" ? clean(t.name).trim() : ""
+        if (raw === "" && typeof t.symbol === "string")
+            raw = clean(t.symbol).trim()
+        if (raw === "" && rowNames[def])
+            raw = rowNames[def]
+        if (raw.length > 24)
+            raw = raw.substr(0, 23) + "…"
+        var label = raw !== "" ? raw : "token " + idShort(def)
+        out.push({
+            symbol: label,
+            name: label,
+            definition: def,
+            decimals: swapDecimalsOf(t.decimals),
+            profile: false
+        })
+    })
+    return out
+}
+
+/// The public accounts holding a swappable token (profile or added), to pay a swap from:
+/// [{account, definition, symbol, amount, short, ata, decimals}] from the Assets rows. Tokens
+/// received at the main account's receive address (`ata`) count too: the names tool moves them to
+/// the token's own account first. Another account's receive address can't be swapped from yet.
+export function swapFromRows(rows, known, main, added) {
+    var list = swapTokens(known, added, rows)
+    var byDef = {}
+    list.forEach(function(t) { byDef[t.definition] = t })
     var mainId = String(main || "").replace(/^Public\//, "")
     return (Array.isArray(rows) ? rows : []).filter(function(r) {
-        return swapUsable(r) && swapKnows(known, r.definition) && amountHolds(r.amount)
+        return swapUsable(r) && !!byDef[String(r.definition)] && amountHolds(r.amount)
             && (!r.ata || String(r.account).replace(/^Public\//, "") === mainId)
     }).map(function(r) {
-        return { account: String(r.account), definition: String(r.definition), symbol: String(r.symbol), amount: String(r.amount), short: String(r.short || ""), ata: r.ata ? String(r.ata) : "" }
+        var t = byDef[String(r.definition)]
+        return {
+            account: String(r.account),
+            definition: String(r.definition),
+            symbol: t ? t.symbol : String(r.symbol),
+            amount: String(r.amount),
+            short: String(r.short || ""),
+            ata: r.ata ? String(r.ata) : "",
+            decimals: t ? t.decimals : null
+        }
     })
 }
 
-/// The tokens a swap can buy: the profile's, less the one paid.
-export function swapToTokens(known, fromDefinition) {
-    return (Array.isArray(known) ? known : []).filter(function(t) { return t && String(t.definition) !== String(fromDefinition || "") })
+/// The tokens a swap can buy: the profile's plus added tokens (each once), less the one paid.
+export function swapToTokens(known, fromDefinition, added) {
+    var from = String(fromDefinition || "").trim()
+    return swapTokens(known, added).filter(function(t) { return t.definition !== from })
+}
+
+/// How a "Pay with" row reads in the Swap panel: whole tokens when decimals are known, or
+/// explicitly base units when decimals aren't known (never guess decimals).
+export function swapFromLabel(row) {
+    if (!row)
+        return ""
+    var amt = row.decimals === null || row.decimals === undefined
+        ? String(row.amount) + " base units of " + String(row.symbol)
+        : String(row.amount) + " " + String(row.symbol)
+    return amt + " · " + String(row.short || "") + (row.ata !== "" && row.ata ? " · received" : "")
+}
+
+/// Plain message when no AMM pool exists for the chosen pair.
+export function swapNoPoolMessage(fromToken, toToken) {
+    return "There's no pool for " + swapTokenLabel(fromToken) + " and " + swapTokenLabel(toToken) + " yet."
+}
+
+/// Maps a Swap error into plain words: any missing-pool answer becomes
+/// "There's no pool for <A> and <B> yet.".
+export function swapProblemMessage(message, fromToken, toToken) {
+    var text = String(message === null || message === undefined ? "" : message).trim()
+    if (text === "")
+        return ""
+    var lower = text.toLowerCase()
+    if (lower.indexOf("no amm pool exists") >= 0 || lower.indexOf("there's no pool for ") >= 0 || lower.indexOf("no pool for ") >= 0 || lower.indexOf("pool does not exist") >= 0)
+        return swapNoPoolMessage(fromToken, toToken)
+    return text
+}
+
+/// Placeholder for the Swap amount input: whole tokens when decimals are known, base units when
+/// decimals aren't known.
+export function swapAmountHint(fromToken) {
+    if (fromToken && (fromToken.decimals === null || fromToken.decimals === undefined))
+        return "Amount to pay, in base units (like 1000)"
+    if (fromToken && fromToken.decimals === 0)
+        return "Amount to pay, in whole tokens (like 10)"
+    return "Amount to pay, in whole tokens (like 1.5)"
+}
+
+/// Plain note when either token's decimals can't be read (so amounts are in base units rather than
+/// guessing); "" when both tokens have known decimals.
+export function swapDecimalsNote(fromToken, toToken) {
+    var aUnknown = !!fromToken && (fromToken.decimals === null || fromToken.decimals === undefined)
+    var bUnknown = !!toToken && (toToken.decimals === null || toToken.decimals === undefined)
+    if (aUnknown && bUnknown)
+        return "Decimals aren't known for " + swapTokenLabel(fromToken) + " or " + swapTokenLabel(toToken) + ", so amounts are shown in base units."
+    if (aUnknown)
+        return "Decimals aren't known for " + swapTokenLabel(fromToken) + ", so the amount you pay is in base units."
+    if (bUnknown)
+        return "Decimals aren't known for " + swapTokenLabel(toToken) + ", so the amount you get is shown in base units."
+    return ""
+}
+
+/// Validates a typed Swap amount for `fromToken`: whole tokens with `decimals` when known, or
+/// whole-integer base units (refusing decimal points) when decimals are unknown.
+export function swapAmountProblem(text, fromToken) {
+    if (fromToken && (fromToken.decimals === null || fromToken.decimals === undefined)) {
+        var t = wholeAmountText(text)
+        if (t === "")
+            return "Type an amount in base units."
+        if (t.indexOf(".") >= 0)
+            return "Enter a whole number of base units: " + swapTokenLabel(fromToken) + "'s decimals aren't known."
+        if (!/^[0-9]+$/.test(t))
+            return "Enter a whole number of base units, like 1000."
+        if (!/[1-9]/.test(t))
+            return "The amount must be more than 0."
+        if (t.replace(/^0+/, "").length > 39)
+            return "That amount is too large."
+        return ""
+    }
+    return wholeAmountProblem(text, fromToken ? fromToken.decimals : 18)
 }
 
 /// The account that receives the bought token: one of this wallet's public accounts already set up
@@ -6777,7 +6941,7 @@ export function swapOutputAccount(rows, toDefinition, inputAccount, ready) {
 
 /// The quote as the Swap screen says it: [{label, value}].
 export function swapQuoteLines(quote) {
-    if (!quote)
+    if (!quote || quote.pool_exists === false)
         return []
     return [
         { label: "You pay", value: String(quote.pay_shown) },

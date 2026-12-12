@@ -1971,6 +1971,33 @@ for _name, _js, _mock in [
     MOCKS[_name] = _mock
     HEIGHTS[_name] = 1700
 
+# Names 0.23 Step 8: Swap with tokens added via "Add a token" (unknown decimals shown in base
+# units, plus missing-pool plain message). Uses generic fixture tokens, nothing token-specific.
+_ADDED_A = "PEPEdef1111111111111111111111111111111111"
+_ADDED_B = "MINTdef2222222222222222222222222222222222"
+_ADDED_QUOTE = {"from": _ADDED_A, "to": _ADDED_B, "amount": "100", "amount_out": "250", "min_out": "247",
+                "pay_shown": "100 base units of Pepe", "get_shown": "250 base units of Mint",
+                "min_shown": "247 base units of Mint", "fee_shown": "1 base unit of Pepe",
+                "impact_shown": "0.20%", "impact_high": False, "slippage_shown": "1%",
+                "from_decimals": None, "to_decimals": None}
+_ADDED_LIST = [
+    {"definition": _ADDED_A, "name": "Pepe", "account": "Public/7wx3U7qMRWopjKXH67t9WpuNiNyB12pXUhB6CNA1LznR", "state": "ready", "older": False},
+    {"definition": _ADDED_B, "name": "Mint", "account": "Public/9aBcD1234567890123456789012345678901234567", "state": "ready", "older": False},
+]
+_ADDED_SWAP_MOCK = dict(_SWAP_MOCK, addToken={"added": _ADDED_LIST}, swap={"quote": _ADDED_QUOTE})
+_ADDED_PICK = (
+    'var row = root.swapFromNow.filter(function(r) { return r.definition === "%s" })[0]; '
+    'if (row) root.swapPickFrom(row); root.swapTo = "%s"; swapAmountField.text = "100"; '
+)
+for _name, _js, _mock in [
+    ("swap-added-token", _SWAP_GO % (_ADDED_PICK % (_ADDED_A, _ADDED_B) + "root.swapGetQuote(0)"), _ADDED_SWAP_MOCK),
+    ("swap-added-nopool", _SWAP_GO % (_ADDED_PICK % (_ADDED_A, _TK) + "root.swapGetQuote(0)"),
+     dict(_ADDED_SWAP_MOCK, swap={"quoteError": "no AMM pool exists for Pepe / TKNA"})),
+]:
+    SCENARIOS[_name] = _js
+    MOCKS[_name] = _mock
+    HEIGHTS[_name] = 1700
+
 # Names 0.22: an app's token transfer sheet. A profile token shows whole units and its symbol, and
 # its program is named by the profile; another token keeps base units, its own name and the
 # Program Registry warning. Vest's claimer is the account_hint (prefer), ticked first.

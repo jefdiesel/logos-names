@@ -997,6 +997,23 @@ pub fn last_seen(dir: &Path) -> (Option<String>, Option<u64>) {
     (state["channel"].as_str().map(str::to_owned), state["height"].as_u64())
 }
 
+/// The on-chain definition name Assets already read and kept in `dir` for `definition` under
+/// `program`, if any (reuses Assets' cache; makes no network request).
+pub fn cached_canonical_name(dir: &Path, program: &AccountId, definition: &AccountId) -> Option<String> {
+    let state = load_state(dir);
+    let program_text = registry::account_text(program);
+    let def_text = registry::account_text(definition);
+    let raw = state["canonical"]["by_program"][&program_text][&def_text]
+        .as_str()
+        .or_else(|| {
+            (state["canonical"]["program"].as_str() == Some(program_text.as_str()))
+                .then(|| state["canonical"]["names"][&def_text].as_str())
+                .flatten()
+        })?;
+    let cleaned = crate::text::clean_remote(raw, 64);
+    (!cleaned.is_empty()).then_some(cleaned)
+}
+
 /// Starts the state file again on the chain `channel` at `height`, nothing kept and no reset
 /// told: the person chose that chain (Settings, Network), so a read there next is no reset.
 pub fn reseed(dir: &Path, channel: &str, height: u64) {

@@ -376,6 +376,11 @@ pub(crate) fn plan_swap(
     Ok(steps)
 }
 
+/// Plain error when `amm_core::compute_pool_pda` has no initialized pool account on chain.
+pub(crate) fn no_pool_message(from_label: &str, to_label: &str) -> String {
+    format!("There's no pool for {from_label} and {to_label} yet.")
+}
+
 fn format_bps_pct(bps: u32) -> String {
     format!("{}.{:02}%", bps / 100, bps % 100)
 }
@@ -517,12 +522,29 @@ impl Client {
         }
     }
 
+    async fn token_label_for(
+        &self,
+        token_program: AccountId,
+        definition: AccountId,
+        amounts: &crate::amounts::Amounts,
+    ) -> String {
+        if let Some(known) = amounts.known(definition) {
+            return known.symbol.clone();
+        }
+        self.official_token_name(token_program, definition)
+            .await
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| definition.to_string())
+    }
+
     async fn read_amm_pool(
         &self,
         amm_program: AccountId,
         amm_config: AccountId,
+        token_program: AccountId,
         from: AccountId,
         to: AccountId,
+        amounts: &crate::amounts::Amounts,
     ) -> Result<(AccountId, amm_core::PoolDefinition)> {
         if from == to {
             bail!("cannot swap a token with itself");
@@ -530,9 +552,9 @@ impl Client {
         let pool_id = amm_core::compute_pool_pda(amm_program, amm_config, from, to);
         let state = self.actor_state_of(pool_id, amm_program).await?;
         if state.is_empty() {
-            bail!(
-                "no AMM pool exists for {from} / {to} under config {amm_config} (pool {pool_id})"
-            );
+            let from_label = self.token_label_for(token_program, from, amounts).await;
+            let to_label = self.token_label_for(token_program, to, amounts).await;
+            bail!("{}", no_pool_message(&from_label, &to_label));
         }
         match borsh::from_slice::<amm_core::AmmState>(&state)
             .context("AMM pool actor state did not decode")?
@@ -576,7 +598,9 @@ impl Client {
         amounts: &crate::amounts::Amounts,
     ) -> Result<()> {
         let config = self.read_amm_config(amm_program, amm_config).await?;
-        let (pool_id, pool) = self.read_amm_pool(amm_program, amm_config, from, to).await?;
+        let (pool_id, pool) = self
+            .read_amm_pool(amm_program, amm_config, config.token_program_id, from, to, amounts)
+            .await?;
         let quote = compute_quote(pool_id, &pool, from, to, amount_in)?;
         let from_name = self
             .official_token_name(config.token_program_id, from)
@@ -669,7 +693,9 @@ impl Client {
             bail!("the input and output accounts must differ: an account holds only one token");
         }
         let config = self.read_amm_config(amm_program, amm_config).await?;
-        let (pool_id, pool) = self.read_amm_pool(amm_program, amm_config, from, to).await?;
+        let (pool_id, pool) = self
+            .read_amm_pool(amm_program, amm_config, config.token_program_id, from, to, amounts)
+            .await?;
         let token_program = pool.token_program_id;
         if config.token_program_id != token_program {
             bail!(
@@ -1301,5 +1327,6 @@ mod tests {
         assert_eq!(format_ratio(2_000_000, 1_000_000), "2");
         assert_eq!(format_ratio(500_000, 1_000_000), "0.5");
         assert_eq!(format_ratio(0, 1_000_000), "0");
+        assert_eq!(no_pool_message("TokenA", "TokenB"), "There's no pool for TokenA and TokenB yet.");
     }
 }

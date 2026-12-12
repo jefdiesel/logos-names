@@ -1313,21 +1313,26 @@ Item {
     property double addedTokensAt: 0
     // Added tokens not yet held (set up, or still 0): those held are rows of the Assets list (0.22).
     readonly property var addedTokenView: Logic.addedTokenRows(addedTokens, bridgeNetBlocks).filter(function(t) { return t.state === "setting_up" || !Logic.amountHolds(t.amount) })
-    // ── Swap (Names 0.22): Logos's AMM, through cli_swap_quote and cli_swap. Every amount is the
+    // ── Swap (Names 0.22, extended 0.23): Logos's AMM, through cli_swap_quote and cli_swap. Offers
+    // the profile's tokens plus tokens added with "Add a token", each once. Every amount is the
     // module's text; a quote is cleared by any edit, so Swap sends exactly what it showed.
     property bool swapOpen: false
     property string swapFrom: ""          // the paying account, "Public/<id>"
     property string swapFromDef: ""       // its token's definition
     property string swapTo: ""            // the bought token's definition
-    property string swapAmount: ""        // whole tokens, as typed
+    property string swapAmount: ""        // whole tokens when decimals are known, else base units
     property var swapQuote: null          // cli_swap_quote's value, for exactly the fields above
     property bool swapQuoting: false
     property string swapProblem: ""
     property var swapJob: null            // {id, label, started}
-    readonly property bool swapHere: moduleFeatures.indexOf("swap") >= 0 && knownTokens.length >= 2 && walletTab === "assets"
-    readonly property var swapFromNow: Logic.swapFromRows(assetRowsNow, knownTokens, myPublic)
+    readonly property var swapKnownTokens: Logic.swapTokens(knownTokens, addedTokens, assetRowsNow)
+    readonly property bool swapHere: moduleFeatures.indexOf("swap") >= 0 && swapKnownTokens.length >= 2 && walletTab === "assets"
+    readonly property var swapFromNow: Logic.swapFromRows(assetRowsNow, swapKnownTokens, myPublic)
     property bool swapFromAta: false      // paid from the main account's receive address (its ATA)
-    readonly property var swapToNow: Logic.swapToTokens(knownTokens, swapFromDef)
+    readonly property var swapToNow: Logic.swapToTokens(swapKnownTokens, swapFromDef)
+    readonly property var swapFromToken: swapKnownTokens.filter(function(t) { return t && t.definition === swapFromDef })[0] || null
+    readonly property var swapToToken: swapKnownTokens.filter(function(t) { return t && t.definition === swapTo })[0] || null
+    readonly property string swapDecimalsLine: Logic.swapDecimalsNote(swapFromToken, swapToToken)
     readonly property string swapOutput: Logic.swapOutputAccount(assetRowsNow, swapTo, swapFrom, receiveTokens)
 
     function swapEdited() {
@@ -1347,7 +1352,13 @@ Item {
     function swapGetQuote(tries) {
         if (swapFrom === "" || swapTo === "" || swapAmount.trim() === "")
             return
-        var asked = { from: swapFromDef, to: swapTo, amount: swapAmount }
+        var amtProb = Logic.swapAmountProblem(swapAmount, swapFromToken)
+        if (amtProb !== "") {
+            swapQuote = null
+            swapProblem = amtProb
+            return
+        }
+        var asked = { from: swapFromDef, to: swapTo, amount: swapAmount, fromToken: swapFromToken, toToken: swapToToken }
         swapQuoting = true
         swapProblem = ""
         askLater("cli_swap_quote", [asked.from, asked.to, asked.amount], function(value, reply) {
@@ -1361,7 +1372,13 @@ Item {
             swapQuoting = false
             // The last read failed (the module keeps the one before): no quote, say why.
             if (reply && (reply.stale === true || reply.updating === true)) {
-                swapProblem = sentence(reply.warning || "Couldn't read the pool just now. Try again.")
+                swapQuote = null
+                swapProblem = sentence(Logic.swapProblemMessage(reply.warning || "Couldn't read the pool just now. Try again.", asked.fromToken, asked.toToken))
+                return
+            }
+            if (!value || value.pool_exists === false || !value.amount_out) {
+                swapQuote = null
+                swapProblem = Logic.swapNoPoolMessage(asked.fromToken, asked.toToken)
                 return
             }
             swapQuote = value
@@ -1374,7 +1391,8 @@ Item {
                 return
             }
             swapQuoting = false
-            swapProblem = sentence(message)
+            swapQuote = null
+            swapProblem = sentence(Logic.swapProblemMessage(message, asked.fromToken, asked.toToken))
         }, 30000)
     }
 
@@ -1382,6 +1400,8 @@ Item {
         if (swapQuote === null || swapJob !== null)
             return
         var q = swapQuote
+        var fromTok = swapFromToken
+        var toTok = swapToToken
         var job = { id: "", label: "Swapping " + q.pay_shown + " for at least " + q.min_shown, started: Date.now() }
         swapJob = job
         swapProblem = ""
@@ -1392,7 +1412,7 @@ Item {
             clockTick = Date.now()
         }, function(message) {
             swapJob = null
-            swapProblem = sentence(message)
+            swapProblem = sentence(Logic.swapProblemMessage(message, fromTok, toTok))
         })
     }
 
@@ -15409,7 +15429,7 @@ Item {
                             Layout.topMargin: 6
                             spacing: 10
                             Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: root.line }
-                            Link { visible: root.swapHere && !root.swapOpen; text: "Swap tokens"; font.pixelSize: root.px(16); onPressed: { root.swapOpen = true; root.swapEdited() } }
+                            Link { visible: root.swapHere && !root.swapOpen; text: "Swap tokens"; font.pixelSize: root.px(16); onPressed: { root.swapOpen = true; root.swapEdited(); root.loadAddedTokens() } }
                             ColumnLayout {
                                 id: swapPanel
                                 visible: root.swapHere && root.swapOpen
@@ -15420,8 +15440,8 @@ Item {
                                     Part { Layout.topMargin: 0; Layout.fillWidth: true; text: "Swap tokens" }
                                     Link { text: "Close"; color: root.dim; font.pixelSize: root.px(14); onPressed: { root.swapOpen = false; root.swapEdited() } }
                                 }
-                                Hint { font.pixelSize: root.px(15); text: "Trade one of the network's tokens for another at Logos's exchange pool. Swaps run on public accounts." }
-                                Hint { visible: root.swapFromNow.length === 0; font.pixelSize: root.px(15); text: "None of your public accounts holds one of the network's tokens yet. Get some first (Add a token, then the faucet or a transfer)." }
+                                Hint { font.pixelSize: root.px(15); text: "Trade tokens at Logos's exchange pool (the network's tokens and any you added with Add a token). Swaps run on public accounts." }
+                                Hint { visible: root.swapFromNow.length === 0; font.pixelSize: root.px(15); text: "None of your public accounts holds a token you can swap yet. Get some first (Add a token, then the faucet or a transfer)." }
                                 Hint { visible: root.swapFromNow.length > 0; color: root.ink; font.pixelSize: root.px(15); text: "Pay with" }
                                 Repeater {
                                     model: root.swapFromNow
@@ -15441,7 +15461,7 @@ Item {
                                             anchors.rightMargin: 12
                                             spacing: 10
                                             Rectangle { Layout.preferredWidth: 16; Layout.preferredHeight: 16; radius: 8; color: swapFromRow.picked ? root.brass : "transparent"; border.width: 2; border.color: swapFromRow.picked ? root.brass : root.dim }
-                                            Text { id: swapFromText; Layout.fillWidth: true; text: swapFromRow.modelData.amount + " " + swapFromRow.modelData.symbol + " · " + swapFromRow.modelData.short + (swapFromRow.modelData.ata !== "" ? " · received" : ""); textFormat: Text.PlainText; wrapMode: Text.Wrap; color: root.ink; font.family: root.sans; font.pixelSize: root.px(15) }
+                                            Text { id: swapFromText; Layout.fillWidth: true; text: Logic.swapFromLabel(swapFromRow.modelData); textFormat: Text.PlainText; wrapMode: Text.Wrap; color: root.ink; font.family: root.sans; font.pixelSize: root.px(15) }
                                         }
                                         MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; enabled: root.swapJob === null; onClicked: root.swapPickFrom(swapFromRow.modelData) }
                                     }
@@ -15468,6 +15488,7 @@ Item {
                                         }
                                     }
                                 }
+                                Hint { visible: root.swapFrom !== "" && root.swapTo !== "" && root.swapDecimalsLine !== ""; font.pixelSize: root.px(14); text: root.swapDecimalsLine }
                                 RowLayout {
                                     visible: root.swapFrom !== "" && root.swapTo !== ""
                                     Layout.fillWidth: true
@@ -15476,7 +15497,7 @@ Item {
                                         id: swapAmountField
                                         Layout.fillWidth: true
                                         size: 15
-                                        hint: "Amount to pay, in whole tokens (like 1.5)"
+                                        hint: Logic.swapAmountHint(root.swapFromToken)
                                         enabled: root.swapJob === null
                                         onTextChanged: { if (text !== root.swapAmount) { root.swapAmount = text; root.swapEdited() } }
                                         onAccepted: root.swapGetQuote(0)

@@ -4290,6 +4290,115 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     ["", "", "The amount must be more than 0.", "This token has 2 decimal places at most.", "Type an amount.", "An amount is written in digits, like 1.5.", "An amount is written in digits, like 1.5."]);
   check("activityLine token_send in whole units for a profile token", L.activityLine({ kind: "token_send", chain: "lez", to: "Public/X", amount: "1500000000000000000", token: "DA", state: "in_block", at: 1000 }, 2000, "", undefined, false, 12, known).amount, "1.5 TKNA");
   check("swapQuoteLines null", L.swapQuoteLines(null), []);
+  check("swapQuoteLines missing pool", L.swapQuoteLines({ pool_exists: false, pay_shown: "1 TKNA" }), []);
+}
+
+// 0.23 Step 8: Swap offers profile tokens + added tokens, pool-missing message, unknown decimals.
+{
+  const L = await import("./qml/logic.mjs");
+  const known = [
+    { symbol: "TKNA", name: "Token A", definition: "DA", decimals: 18 },
+    { symbol: "TKNB", name: "Token B", definition: "DB", decimals: 18 },
+  ];
+  const added = [
+    // Duplicate of profile token DA: must not be duplicated, profile symbol/decimals must win.
+    { definition: "DA", name: "Token A Added", account: "Public/A1", state: "ready", older: false },
+    // Same added token DC on two accounts: must appear once in the swap token list.
+    { definition: "DC", name: "Acorn", account: "Public/C1", state: "ready", older: false },
+    { definition: "DC", name: "Acorn", account: "Public/C2", state: "ready", older: false },
+    // Added token with null name: falls back to on-chain definition name already read for Assets.
+    { definition: "DD", name: null, account: "Public/D1", state: "ready", older: false },
+    // Older (legacy) token program entry: must be ignored for AMM swaps.
+    { definition: "DOLD", name: "LegacyTok", account: "Public/OLD", state: "ready", older: true },
+  ];
+  const rows = [
+    { account: "Public/A1", definition: "DA", symbol: "TKNA", amount: "1.5", canonical: true, priv: false, short: "A1" },
+    { account: "Public/C1", definition: "DC", symbol: "Acorn", amount: "420", canonical: true, priv: false, short: "C1" },
+    { account: "Public/D1", definition: "DD", symbol: "Mint", amount: "900", canonical: true, priv: false, short: "D1" },
+    { account: "Public/OLD", definition: "DOLD", symbol: "LegacyTok", amount: "50", canonical: true, priv: false, older: true, short: "OLD" },
+  ];
+
+  const merged = L.swapTokens(known, added, rows);
+  check("swapTokens: profile + added each once, no duplicate with profile, no legacy",
+    merged.map((t) => [t.definition, t.symbol, t.decimals]),
+    [["DA", "TKNA", 18], ["DB", "TKNB", 18], ["DC", "Acorn", null], ["DD", "Mint", null]]);
+  check("swapTokens: idempotent when re-passed",
+    L.swapTokens(merged).map((t) => [t.definition, t.symbol, t.decimals]),
+    [["DA", "TKNA", 18], ["DB", "TKNB", 18], ["DC", "Acorn", null], ["DD", "Mint", null]]);
+
+  const fromRows = L.swapFromRows(rows, merged, "Public/A1");
+  check("swapFromRows: includes profile and added tokens held publicly, skips legacy",
+    fromRows.map((r) => [r.account, r.symbol, r.decimals]),
+    [["Public/A1", "TKNA", 18], ["Public/C1", "Acorn", null], ["Public/D1", "Mint", null]]);
+  check("swapFromLabel: known decimals show whole tokens, unknown decimals say base units",
+    fromRows.slice(0, 2).map(L.swapFromLabel),
+    ["1.5 TKNA · A1", "420 base units of Acorn · C1"]);
+
+  check("swapToTokens: added token offered once, no duplicate with profile, excludes paid token",
+    L.swapToTokens(merged, "DC").map((t) => t.symbol),
+    ["TKNA", "TKNB", "Mint"]);
+  check("swapToTokens: passing (known, from, added) directly also deduplicates",
+    L.swapToTokens(known, "DA", added).map((t) => t.definition),
+    ["DB", "DC", "DD"]);
+
+  const tokA = merged[0]; // TKNA (18)
+  const tokB = merged[1]; // TKNB (18)
+  const tokC = merged[2]; // Acorn (null)
+  const tokD = merged[3]; // Mint (null)
+
+  check("swapNoPoolMessage: plain wording",
+    L.swapNoPoolMessage(tokC, tokA),
+    "There's no pool for Acorn and TKNA yet.");
+  check("swapProblemMessage: translates missing-pool errors and keeps others", [
+    L.swapProblemMessage("no AMM pool exists for DC / DA under config CFG (pool P)", tokC, tokA),
+    L.swapProblemMessage("There's no pool for DC and DA yet.", tokC, tokA),
+    L.swapProblemMessage("pool 9xQ… has zero liquidity", tokC, tokA),
+  ], [
+    "There's no pool for Acorn and TKNA yet.",
+    "There's no pool for Acorn and TKNA yet.",
+    "pool 9xQ… has zero liquidity",
+  ]);
+
+  check("unknown decimals: amount hint never pretends whole tokens", [
+    L.swapAmountHint(tokA),
+    L.swapAmountHint(tokC),
+  ], [
+    "Amount to pay, in whole tokens (like 1.5)",
+    "Amount to pay, in base units (like 1000)",
+  ]);
+  check("unknown decimals: note states plainly when decimals aren't known", [
+    L.swapDecimalsNote(tokA, tokB),
+    L.swapDecimalsNote(tokC, tokA),
+    L.swapDecimalsNote(tokA, tokD),
+    L.swapDecimalsNote(tokC, tokD),
+  ], [
+    "",
+    "Decimals aren't known for Acorn, so the amount you pay is in base units.",
+    "Decimals aren't known for Mint, so the amount you get is shown in base units.",
+    "Decimals aren't known for Acorn or Mint, so amounts are shown in base units.",
+  ]);
+  check("unknown decimals: swapAmountProblem accepts integer base units and refuses fractional input", [
+    L.swapAmountProblem("1,500", tokC),
+    L.swapAmountProblem("1.5", tokC),
+    L.swapAmountProblem("0", tokC),
+    L.swapAmountProblem("1.5", tokA),
+  ], [
+    "",
+    "Enter a whole number of base units: Acorn's decimals aren't known.",
+    "The amount must be more than 0.",
+    "",
+  ]);
+
+  const qmlSwap = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  check("Main.qml: Swap merges profile + added tokens, formats unknown decimals, and handles missing pools", [
+    qmlSwap.includes("Logic.swapTokens(knownTokens, addedTokens, assetRowsNow)"),
+    qmlSwap.includes("Logic.swapFromRows(assetRowsNow, swapKnownTokens, myPublic)"),
+    qmlSwap.includes("Logic.swapToTokens(swapKnownTokens, swapFromDef)"),
+    qmlSwap.includes("Logic.swapFromLabel(swapFromRow.modelData)"),
+    qmlSwap.includes("Logic.swapDecimalsNote(swapFromToken, swapToToken)"),
+    qmlSwap.includes("Logic.swapAmountHint(root.swapFromToken)"),
+    qmlSwap.includes("Logic.swapProblemMessage("),
+  ], [true, true, true, true, true, true, true]);
 }
 
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");

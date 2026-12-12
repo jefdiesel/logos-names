@@ -1260,16 +1260,19 @@ pub trait NamesModule: Send + 'static {
     /// `{about, at_most, paid}`, `paid` measured once it applied.
     fn cli_fee(&mut self) -> String;
 
-    /// Names 0.22, the Swap screen (Names app only): a quote from Logos's AMM for `amount` whole
-    /// tokens of `from` into `to`, both definitions of tokens the network profile lists:
+    /// Names 0.22 (extended 0.23), the Swap screen (Names app only): a quote from Logos's AMM for
+    /// `amount` of `from` into `to` (whole tokens when decimals are known, base units when unknown),
+    /// for any token listed by the network profile or added with "Add a token":
     /// `{from, to, amount, amount_out, min_out, pay_shown, get_shown, min_shown, fee_shown,
-    /// impact_shown, impact_high, slippage_shown}`. Base amounts are digit strings to send back to
-    /// `cli_swap`; the *_shown ones are for the screen. A read the module serves on its own thread:
-    /// the first call may answer busy, so ask again.
+    /// impact_shown, impact_high, slippage_shown, from_decimals, to_decimals}`. Base amounts are
+    /// digit strings to send back to `cli_swap`; the *_shown ones are for the screen. Checks that
+    /// the pool exists before quoting and answers plainly when it doesn't. A read the module
+    /// serves on its own thread: the first call may answer busy, so ask again.
     fn cli_swap_quote(&mut self, from: String, to: String, amount: String) -> String;
 
-    /// Names 0.22: the swap a quote showed, as a wallet job (`job_status`): `amount` whole tokens
-    /// of `from` paid from public account `input` (the account its Assets row shows; "" for the
+    /// Names 0.22 (extended 0.23): the swap a quote showed, as a wallet job (`job_status`):
+    /// `amount` of `from` (whole tokens when decimals are known, base units when unknown) paid
+    /// from public account `input` (the account its Assets row shows; "" for the
     /// main account's receive address, which the tool moves from first) into `output`
     /// (another public account of this wallet, or "" for the one the tool keeps for the token),
     /// signing exactly `min_out` (base units, from the quote). Stops before sending anything when
@@ -9769,9 +9772,8 @@ impl NamesModule for Names {
             if !self.swap_here() {
                 return Err("Swap works on the network's own chain, in its home zone.".to_owned());
             }
-            let tokens = profile::tokens();
-            let (from, to) = (swap::known(tokens, &from)?.clone(), swap::known(tokens, &to)?.clone());
-            let base = swap::base_units(&amount, from.decimals)?;
+            let (from, to) = self.swap_pair(&from, &to)?;
+            let base = swap::base_units_opt(&amount, from.decimals)?;
             let args = swap::quote_args(&from, &to, base)?;
             Ok((from, to, base, args, self.cli_setup()?))
         })();
@@ -9782,7 +9784,7 @@ impl NamesModule for Names {
         // The names tool reads the pool: on a thread of its own, kept for 15 seconds.
         let key = self.served_key("cli_swap_quote", &format!("{}|{}", setup.wallet.display(), args.join(" ")));
         let snap = self.served.read(&key, std::time::Duration::from_secs(15), served::Lane::Cli, move || {
-            let answer = cli::run_swap_quote(&setup, args)?;
+            let answer = cli::run_swap_quote(&setup, args).map_err(|err| swap::quote_error(err, &from, &to))?;
             swap::quote_view(&answer, &from, &to, base)
         });
         served::reply_of(&snap, "The quote", |_| Value::Null)
@@ -9797,9 +9799,8 @@ impl NamesModule for Names {
             if !self.swap_here() {
                 return Err("Swap works on the network's own chain, in its home zone.".to_owned());
             }
-            let tokens = profile::tokens();
-            let (from, to) = (swap::known(tokens, &from)?.clone(), swap::known(tokens, &to)?.clone());
-            let base = swap::base_units(&amount, from.decimals)?;
+            let (from, to) = self.swap_pair(&from, &to)?;
+            let base = swap::base_units_opt(&amount, from.decimals)?;
             let min = min_out.trim().parse::<u128>().map_err(|_| "get a quote first".to_owned())?;
             let command = swap::swap_args(&from, &to, base, &input, &output, min)?;
             // "" pays from the main account's receive address (the names tool moves it first).
@@ -9815,7 +9816,7 @@ impl NamesModule for Names {
                     return Err(format!("{} isn't an account of this wallet.", provider::account_written(false, &output_id)));
                 }
             }
-            shown = json!({ "pay": swap::shown(base, &from), "least": swap::shown(min.max(1), &to) });
+            shown = json!({ "pay": swap::shown_token(base, &from), "least": swap::shown_token(min.max(1), &to) });
             self.wallet_job("swap", |setup| {
                 cli::default_public(setup)?;
                 Ok(command)
@@ -14173,9 +14174,29 @@ impl Names {
     /// {holdings, pending}, updating, error}`, with a newer read started in
     /// the background when the last is older than `TOKENS_EVERY`. Kept per
     /// wallet and token program.
-    /// Swap runs on the network's own chain in its home zone, where the profile lists tokens.
+    /// Swap runs on the network's own chain in its home zone, where the profile configures an AMM
+    /// (or lists built-in tokens).
     fn swap_here(&self) -> bool {
-        self.zones.current() == 0 && self.sequencer.trim().trim_end_matches('/') == profile::sequencer().trim().trim_end_matches('/') && !profile::tokens().is_empty()
+        self.zones.current() == 0
+            && self.sequencer.trim().trim_end_matches('/') == profile::sequencer().trim().trim_end_matches('/')
+            && ((!profile::amm().is_empty() && !profile::amm_config().is_empty()) || !profile::tokens().is_empty())
+    }
+
+    /// Resolves a Swap pair from the network profile's tokens plus the tokens added with "Add a
+    /// token" (`tokens-added.json`), reusing Assets' cached on-chain definition names when needed
+    /// (no new network read).
+    fn swap_pair(&mut self, from: &str, to: &str) -> Result<(swap::SwapToken, swap::SwapToken), String> {
+        let tokens = profile::tokens();
+        let added = self.tokens_added_now();
+        let dir = config_dir();
+        let program = self.call_token_program();
+        let cached = |definition: &AccountId| -> Option<String> {
+            let (dir, program) = (dir.as_deref()?, program.as_ref()?);
+            bridge_net::cached_canonical_name(dir, program, definition)
+        };
+        let from = swap::resolve(tokens, &added, from, &cached)?;
+        let to = swap::resolve(tokens, &added, to, &cached)?;
+        Ok((from, to))
     }
 
     fn token_read(&self) -> Result<(AccountId, Value), String> {

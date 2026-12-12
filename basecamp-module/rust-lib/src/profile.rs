@@ -47,6 +47,10 @@ pub struct Profile {
     /// Logos's associated token account program (`programs.ata`), "" when none: each account's
     /// receive address for a token is a PDA of it (Names 0.22).
     pub ata: String,
+    /// Logos's AMM program (`programs.amm`), "" when none (Names 0.23).
+    pub amm: String,
+    /// Logos's AMM config account (`programs.amm_config`), "" when none (Names 0.23).
+    pub amm_config: String,
 }
 
 /// A token the profile lists (`tokens`): its symbol, name, definition account and decimals.
@@ -95,6 +99,8 @@ impl Profile {
             legacy_tokens: id_list(&json["programs"]["legacy_tokens"]),
             tokens: known_tokens(&json["tokens"]),
             ata: text_of(&json["programs"]["ata"]),
+            amm: text_of(&json["programs"]["amm"]),
+            amm_config: text_of(&json["programs"]["amm_config"]),
             retired_registries: json["programs"]["retired_registries"].as_array().into_iter().flatten().map(text_of).filter(|id| !id.is_empty()).collect(),
         })
     }
@@ -194,6 +200,16 @@ pub fn ata() -> &'static str {
     &profile().ata
 }
 
+/// Logos's AMM program ("" when the profile names none).
+pub fn amm() -> &'static str {
+    &profile().amm
+}
+
+/// Logos's AMM config account ("" when the profile names none).
+pub fn amm_config() -> &'static str {
+    &profile().amm_config
+}
+
 /// Registries a saved configuration may still name whose names use an older derivation
 /// and can't be read by this version. They are ignored, and refused as destinations.
 pub fn retired() -> impl Iterator<Item = &'static str> {
@@ -234,6 +250,7 @@ mod tests {
     #[test]
     fn the_profile_names_the_network_s_token_program() {
         assert_eq!(built_in().token, "FWX7CEBW3fkYDYgrJUVvuhDgEP1XEk7QmnVkAjAbaK2Y");
+        assert!(!built_in().amm.is_empty() && !built_in().amm_config.is_empty());
         assert_eq!(Profile::parse(r#"{"name":"x","rpc":"http://127.0.0.1:1"}"#).unwrap().token, "");
         assert_eq!(Profile::parse(r#"{"name":"x","rpc":"http://127.0.0.1:1","programs":{"token":" A "}}"#).unwrap().token, "A");
     }
