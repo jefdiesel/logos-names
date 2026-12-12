@@ -285,6 +285,8 @@ mod tests {
     fn the_profile_lists_known_tokens_with_their_decimals() {
         let tkna = built_in().tokens.into_iter().find(|t| t.symbol == "TKNA").expect("TKNA is listed");
         assert_eq!(tkna.decimals, 18);
+        let names = built_in().tokens.into_iter().find(|t| t.symbol == "NAMES").expect("the Names token is listed");
+        assert_eq!((names.definition.as_str(), names.decimals), ("F21hegrubm5UKSFQ8MienJXEqMrHL4J46GZUy9MBXEnk", 0));
         let p = Profile::parse(r#"{"name":"x","rpc":"http://127.0.0.1:1","tokens":[
             {"symbol":"A","name":"Aye","definitionId":"D1","decimals":6},
             {"symbol":"B","definitionId":"D1","decimals":2},
@@ -297,7 +299,8 @@ mod tests {
 
     #[test]
     fn wrapped_native_is_active_only_when_both_ids_are_set() {
-        assert_eq!(built_in().wrapped_native, None, "empty ids leave wrapped_native inactive");
+        // The built-in testnet profile names the live wLEZ (2026-12-12).
+        assert_eq!(built_in().wrapped_native.map(|w| w.definition), Some("Bd8TwAkxWSjVS28vHhcDUQa4S4WjhAiuzHF95ES3L8PN".to_owned()));
         assert_eq!(Profile::parse(r#"{"name":"x","rpc":"http://127.0.0.1:1"}"#).unwrap().wrapped_native, None);
         let p = Profile::parse(r#"{"name":"x","rpc":"http://127.0.0.1:1","wrapped_native":{"program":"P1","definition":"D1","symbol":"wLEZ"}}"#).unwrap();
         assert_eq!(p.wrapped_native, Some(WrappedNative { program: "P1".into(), definition: "D1".into(), symbol: "wLEZ".into() }));
