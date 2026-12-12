@@ -3052,8 +3052,15 @@ impl Client {
     /// base fees the next block can have. Returns the `max_fee` cap for `limit`.
     async fn check_payer(&self, mentions: &[AccountMention], bytes: usize, spent: u128, limit: u64, cycles: u64) -> Result<u128> {
         let cap = max_fee_for(limit);
-        // The wallet has the first funded signing account pay the fee.
-        let Some(payer) = mentions.iter().find(|mention| mention.authorizes).map(|mention| mention.identity.account_id())
+        // The wallet has the first funded signing account pay the fee: a public account it holds the
+        // key for, as `simulate` picks signers. A program's own account (a PDA, such as wLEZ's
+        // settings) can be marked as authorizing but is never signed for and never pays (0.23.1:
+        // a wrap was refused as "DCwG… holds 0" while the main account held plenty).
+        let Some(payer) = mentions
+            .iter()
+            .filter(|mention| mention.authorizes && mention.identity.public_account_id().is_some())
+            .map(|mention| mention.identity.account_id())
+            .find(|account| self.wallet.get_account_initial_key(*account).is_some())
         else {
             return Ok(cap);
         };

@@ -191,9 +191,9 @@ Item {
     property bool configKnown: false   // the names module has answered once
     // The names module this app needs: the same release (metadata.json asks for it
     // at install, but an older module can still be the one Basecamp loaded).
-    readonly property string neededModule: "0.23.0"
+    readonly property string neededModule: "0.23.1"
     // This app's own version, as in basecamp/metadata.json (a module test keeps them equal).
-    readonly property string appVersion: "0.23.0"
+    readonly property string appVersion: "0.23.1"
     property string buildCommit: ""   // the module's build commit (get_config build_commit), "" for a dev build
     property var moduleFeatures: []    // get_config features: what this build of the names module can do
     property real machineMemory: 0     // get_config memory_bytes: this computer's memory (0: unknown)
@@ -1107,8 +1107,9 @@ Item {
         return copy
     })
     readonly property int assetOlderCount: bridgeNetView.shown.reduce(function(n, b) { return n + Tidy.tokensFolded(b.assets, bridgeCurrent).folded.length }, 0)
-    readonly property var assetRowsNow: Logic.assetRows(assetBlocks, knownTokens, receiveKeepAccounts, myPublic, wrappedNative)
+    readonly property var assetRowsNow: Logic.assetRows(assetBlocks, knownTokens, receiveKeepAccounts, myPublic, wrappedNative, addedTokens)
     property string assetOpen: ""          // the Assets row opened (its key), "" for none
+    property string assetGear: ""          // the Assets row whose gear (settings) is open (its key), "" for none
     property var knownTokens: []           // the profile's tokens: symbol, name, definition, decimals (get_config)
     property var wrappedNative: null       // optional profile wrapped_native: {program, definition, symbol} (get_config)
     /// The Wallet row of a token row's account (its LEZ), for Send and History; null if none.
@@ -11694,7 +11695,7 @@ Item {
             // trial run with the account offered first; Approve waits for it (Logic.tokenTrialProblem).
             Part {
                 visible: sheetBody.kind === "call" && sheetBody.request.reaches_tokens === true
-                text: "What it moves (the wallet's trial run)"
+                text: "What it moves (checked before you sign)"
             }
             Fact {
                 readonly property var trial: sheetBody.kind === "call" ? Logic.tokenTrialFor(sheetBody.request, root.appChosen) : null
@@ -11819,7 +11820,7 @@ Item {
             }
             Part {
                 visible: sheetBody.kind === "calls" && sheetBody.request.reaches_tokens === true
-                text: "What they move (the wallet's trial run)"
+                text: "What they move (checked before you sign)"
             }
             Repeater {
                 model: sheetBody.kind === "calls" ? Logic.tokenTrialLines(sheetBody.request, root.appChosen) : []
@@ -15347,6 +15348,8 @@ Item {
                                 readonly property var lezRow: root.assetLezRow(modelData)
                                 readonly property var sendRow: root.assetSendRow(modelData)
                                 readonly property bool canReceive: root.assetCanReceive(modelData)
+                                readonly property bool hasGear: !modelData.lez || modelData.watched
+                                readonly property bool gearOpen: hasGear && root.assetGear === modelData.key
                                 Layout.fillWidth: true
                                 spacing: 0
                                 Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: root.line }
@@ -15443,6 +15446,45 @@ Item {
                                                 }
                                             }
                                         }
+                                        // The coin's settings (0.23.1): copy addresses, the account's own fee LEZ,
+                                        // remove an added token. One width on every row so the amounts line up.
+                                        Item {
+                                            Layout.preferredWidth: 32
+                                            implicitHeight: 32
+                                            IconButton {
+                                                anchors.centerIn: parent
+                                                visible: tokRow.hasGear
+                                                kind: "gear"
+                                                onPressed: root.assetGear = tokRow.gearOpen ? "" : tokRow.modelData.key
+                                            }
+                                        }
+                                    }
+                                }
+                                // The gear, opened.
+                                ColumnLayout {
+                                    visible: tokRow.gearOpen
+                                    Layout.fillWidth: true
+                                    Layout.leftMargin: 58
+                                    Layout.topMargin: 4
+                                    Layout.bottomMargin: 10
+                                    spacing: 6
+                                    Hint {
+                                        visible: tokRow.modelData.addedState === "setting_up"
+                                        font.pixelSize: root.px(14)
+                                        text: "Being set up to receive " + tokRow.modelData.symbol + ": waiting for your approval or its block."
+                                    }
+                                    Hint {
+                                        visible: Logic.amountHolds(tokRow.modelData.fee || "")
+                                        font.pixelSize: root.px(14)
+                                        text: "This " + tokRow.modelData.symbol + " account also holds " + root.grouped(tokRow.modelData.fee || "0") + " LEZ, which pays its own network fees."
+                                    }
+                                    Flow {
+                                        Layout.fillWidth: true
+                                        spacing: 14
+                                        Link { visible: tokRow.modelData.copyable && !tokRow.modelData.lez; text: "Copy receive address"; font.pixelSize: root.px(14); onPressed: root.copy(tokRow.modelData.ata || tokRow.modelData.account, "Receive address for " + tokRow.modelData.symbol) }
+                                        Link { visible: tokRow.modelData.canonical; text: "Copy token address"; color: root.dim; font.pixelSize: root.px(14); onPressed: root.copy(tokRow.modelData.definition, "Token address") }
+                                        Link { visible: tokRow.modelData.watched; text: "Stop watching"; color: root.dim; font.pixelSize: root.px(14); onPressed: root.bridgeNetWatch(tokRow.modelData.account, false) }
+                                        Link { visible: tokRow.modelData.added === true; text: "Remove from list"; color: root.dim; font.pixelSize: root.px(14); onPressed: { root.assetGear = ""; root.say("Taking it off your list…", "working"); root.forgetAddedToken(tokRow.modelData.definition) } }
                                     }
                                 }
                                 // Opened: what this account can do with this token.
@@ -15493,10 +15535,8 @@ Item {
                                             font.pixelSize: root.px(14)
                                             onPressed: root.openMove(tokRow.modelData.account, tokRow.modelData.asset)
                                         }
-                                        Link { visible: tokRow.modelData.canonical; text: "Copy token address"; color: root.dim; font.pixelSize: root.px(14); onPressed: root.copy(tokRow.modelData.definition, "Token address") }
-                                        Link { visible: tokRow.modelData.watched; text: "Stop watching"; color: root.dim; font.pixelSize: root.px(14); onPressed: root.bridgeNetWatch(tokRow.modelData.account, false) }
                                     }
-                                    Hint { visible: tokRow.modelData.lez && Number(tokRow.modelData.block.other) > 0; font.pixelSize: root.px(14); text: "This account also holds " + tokRow.modelData.block.other + (Number(tokRow.modelData.block.other) === 1 ? " other token" : " other tokens") + " that the bridge didn't make. Not shown." }
+                                    Hint { visible: tokRow.modelData.lez && tokRow.modelData.block !== null && Number(tokRow.modelData.block.other) > 0; font.pixelSize: root.px(14); text: "This account also holds " + tokRow.modelData.block.other + (Number(tokRow.modelData.block.other) === 1 ? " other token" : " other tokens") + " that the bridge didn't make. Not shown." }
                                     // Test LEZ from the network's faucet, for this account.
                                     Action {
                                         readonly property var st: root.faucetState[tokRow.modelData.account] || null
@@ -15612,7 +15652,7 @@ Item {
                                         onTextChanged: { if (text !== root.swapAmount) { root.swapAmount = text; root.swapEdited() } }
                                         onAccepted: root.swapGetQuote(0)
                                     }
-                                    Action { label: root.swapQuoting ? "Getting a quote…" : (root.swapWrapModeNow !== "" ? "Review 1:1" : "Get a quote"); enabledNow: !root.swapQuoting && root.swapJob === null && root.swapAmount.trim() !== ""; onPressed: root.swapGetQuote(0) }
+                                    Action { label: root.swapQuoting ? "Getting a quote…" : (root.swapWrapModeNow !== "" ? "Review 1:1" : "Get a quote"); strong: true; enabledNow:!root.swapQuoting && root.swapJob === null && root.swapAmount.trim() !== ""; onPressed: root.swapGetQuote(0) }
                                 }
                                 StatusLine { visible: root.swapQuoting; kind: "working"; text: "Reading the pool on the network…" }
                                 ColumnLayout {
@@ -15657,6 +15697,7 @@ Item {
                                             : root.swapQuote !== null && root.swapQuote.mode === "wrap" ? "Wrap"
                                             : root.swapQuote !== null && root.swapQuote.mode === "unwrap" ? "Unwrap"
                                             : "Swap"
+                                        strong: true
                                         enabledNow: root.swapJob === null
                                         onPressed: root.swapSend()
                                     }
@@ -15665,41 +15706,15 @@ Item {
                                 StatusLine { visible: root.swapProblem !== ""; kind: "problem"; text: root.swapProblem }
                             }
                         }
-                        // ── Tokens you added, and Add a token (Names 0.21.2) ──
+                        // ── Add a token (Names 0.21.2). Added tokens are rows of the list above, each with
+                        // its gear (0.23.1, Jef: "dont say you added. move all the other shit to a settings
+                        // gear icon per coin"). ──
                         ColumnLayout {
                             visible: root.walletTab === "assets" && root.tokAddHere
                             Layout.fillWidth: true
                             Layout.topMargin: 6
                             spacing: 10
                             Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: root.line }
-                            Part { visible: root.addedTokenView.length > 0; Layout.topMargin: 0; text: "Tokens you added" }
-                            Repeater {
-                                model: root.addedTokenView
-                                ColumnLayout {
-                                    id: addedRow
-                                    required property var modelData
-                                    Layout.fillWidth: true
-                                    spacing: 2
-                                    RowLayout {
-                                        Layout.fillWidth: true
-                                        spacing: 8
-                                        Text { Layout.maximumWidth: parent.width * 0.55; text: addedRow.modelData.name; textFormat: Text.PlainText; elide: Text.ElideRight; color: root.ink; font.family: root.sans; font.pixelSize: root.px(16); font.weight: Font.DemiBold }
-                                        Text { visible: !addedRow.modelData.older && root.tokenLnsFor(addedRow.modelData.definition) !== ""; text: root.tokenLnsFor(addedRow.modelData.definition); textFormat: Text.PlainText; color: root.brass; font.family: root.sans; font.pixelSize: root.px(13); font.weight: Font.DemiBold }
-                                        Item { Layout.fillWidth: true }
-                                        Text { text: root.walletHidden ? "••••••" : root.grouped(addedRow.modelData.amount); textFormat: Text.PlainText; color: root.ink; font.family: root.sans; font.pixelSize: root.px(18); font.weight: Font.DemiBold }
-                                    }
-                                    Text { Layout.fillWidth: true; text: addedRow.modelData.receive; textFormat: Text.PlainText; wrapMode: Text.Wrap; color: root.dim; font.family: root.sans; font.pixelSize: root.px(13) }
-                                    Text { visible: !!addedRow.modelData.lookalikeWarning; Layout.fillWidth: true; text: "!  " + String(addedRow.modelData.lookalikeWarning || ""); textFormat: Text.PlainText; wrapMode: Text.Wrap; color: root.waitTone; font.family: root.sans; font.pixelSize: root.px(13); font.weight: Font.DemiBold }
-                                    Text { visible: !!addedRow.modelData.older; Layout.fillWidth: true; text: "older token program"; textFormat: Text.PlainText; wrapMode: Text.WordWrap; color: root.dim; font.family: root.sans; font.pixelSize: root.px(13) }
-                                    Flow {
-                                        Layout.fillWidth: true
-                                        spacing: 14
-                                        Link { visible: addedRow.modelData.state === "ready"; text: "Copy receive address"; font.pixelSize: root.px(14); onPressed: root.copy(addedRow.modelData.account, "Receive address for " + addedRow.modelData.name) }
-                                        Link { text: "Copy token address"; color: root.dim; font.pixelSize: root.px(14); onPressed: root.copy(addedRow.modelData.definition, "Token address") }
-                                        Link { text: "Remove from list"; color: root.dim; font.pixelSize: root.px(14); onPressed: { root.say("Taking it off your list…", "working"); root.forgetAddedToken(addedRow.modelData.definition) } }
-                                    }
-                                }
-                            }
                             Link { visible: !root.tokAddOpen; text: "Add a token"; font.pixelSize: root.px(16); onPressed: { root.tokAddOpen = true; root.tokAddReset() } }
                             ColumnLayout {
                                 visible: root.tokAddOpen

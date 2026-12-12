@@ -2630,8 +2630,8 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
 
   // Version 0.21.2 in Main.qml and metadata.json.
   check("Main.qml version: app 0.21.7, module 0.21.7", [
-    qml.includes('readonly property string neededModule: "0.23.0"'),
-    qml.includes('readonly property string appVersion: "0.23.0"'),
+    qml.includes('readonly property string neededModule: "0.23.1"'),
+    qml.includes('readonly property string appVersion: "0.23.1"'),
   ], [true, true]);
 }
 
@@ -2673,7 +2673,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   const logicSrc = readFileSync(new URL("./qml/logic.mjs", import.meta.url), "utf8");
   const meta = JSON.parse(readFileSync(new URL("./metadata.json", import.meta.url), "utf8"));
-  check("metadata.json version 0.23.0 (module 0.23.0)", [meta.version, meta.dependencies[0].version], ["0.23.0", ">=0.23.0"]);
+  check("metadata.json version 0.23.1 (module 0.23.1)", [meta.version, meta.dependencies[0].version], ["0.23.1", ">=0.23.1"]);
   check("Main.qml stops calling it payment address (lezpay:...)", [
     qml.includes("payment address (lezpay:"),
     qml.includes("Your payment address"),
@@ -2737,8 +2737,8 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes("chunkProgressTimer"),
     qml.includes('import "vesting.mjs"'),
     qml.includes('id: vestFlick'),
-    qml.includes('readonly property string neededModule: "0.23.0"'),
-    qml.includes('readonly property string appVersion: "0.23.0"'),
+    qml.includes('readonly property string neededModule: "0.23.1"'),
+    qml.includes('readonly property string appVersion: "0.23.1"'),
     !qml.includes("!value.cli && cliPath === \"\" && !toolAutoTried"),
   ], [true, true, true, true, false, false, false, false, false, false, true, true, true]);
 }
@@ -2838,7 +2838,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     modMeta.version,
     Array.isArray(modMeta.dependencies) && modMeta.dependencies.length === 0,
     (appMeta.dependencies || []).some(d => d.name === "delivery_module"),
-  ], ["0.23.0", true, true]);
+  ], ["0.23.1", true, true]);
 
   check("Main.qml removes chat_module completely", [
     qml.includes("chat_module"),
@@ -3566,12 +3566,12 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   // module too (Activity hashes and arrivals, profile saves logged, Messages presence).
   // 0.21.8 and 0.21.9 were app-only; 0.21.10 changes the module too (rollback not an arrival).
   // 0.22.0: Logos's token program (FWX7CE) with DtFUN7 legacy, swap and faucet; module and app both change.
-  check("0.23.0: app, module and Rust lib 0.23.0", [
+  check("0.23.1: app, module and Rust lib 0.23.1", [
     appMeta.version,
     appMeta.dependencies[0].version,
     modMeta.version,
-    libRs.includes('const MODULE_VERSION: &str = "0.23.0";'),
-  ], ["0.23.0", ">=0.23.0", "0.23.0", true]);
+    libRs.includes('const MODULE_VERSION: &str = "0.23.1";'),
+  ], ["0.23.1", ">=0.23.1", "0.23.1", true]);
 }
 
 // Names 0.21 (call_reaches_tokens): a public call that reaches token accounts shows what its trial
@@ -3674,7 +3674,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   check("Main.qml shows the trial lines and why Approve waits", [
     qml.includes("Logic.tokenTrialLines(sheetBody.request, root.appChosen)"),
     qml.includes("Logic.tokenTrialProblem(sheetBody.request, root.appChosen)"),
-    qml.includes("What it moves (the wallet's trial run)"),
+    qml.includes("What it moves (checked before you sign)"),
     qml.includes("Logic.tokenTrialNeedsProver(sheetBody.request, root.appChosen)"),
     /id: tokenProverBox[\s\S]{0,1600}onPressed: root\.installFullTool\(\)/.test(qml),
     qml.includes("then look again"),
@@ -3787,7 +3787,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes("width: Math.min(parent.width - 64"),
     qml.includes("implicitHeight: Math.max(root.px(44), choiceLines.implicitHeight + root.px(16))"),
     qml.includes('visible: tokenWhy !== "" && root.installJob === null'),
-    qml.includes("visible: !!addedRow.modelData.older"),
+    qml.includes("visible: tokRow.modelData.added === true; text: \"Remove from list\""),
   ], [true, true, true, true, true, true, true, true, false, true, false, true, true, true]);
 }
 
@@ -4232,7 +4232,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   const q22 = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   check("Main.qml: Assets is token-led (one row per token, lock with a Private tip, copy box, profile tokens)", [
     q22.includes("model: root.walletTab === \"assets\" ? root.assetRowsNow : []"),
-    q22.includes("Logic.assetRows(assetBlocks, knownTokens, receiveKeepAccounts, myPublic, wrappedNative)"),
+    q22.includes("Logic.assetRows(assetBlocks, knownTokens, receiveKeepAccounts, myPublic, wrappedNative, addedTokens)"),
     q22.includes("LockMark { visible: tokRow.modelData.priv }"),
     q22.includes('text: "Private"'),
     q22.includes('kind: "copy"'),
@@ -4561,6 +4561,34 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     "",
     true,
   ]);
+  // 0.23.1 (Jef: "the 2nd account being named LEZ but being for wLEZ is annoying and confusing";
+  // "dont say you added. move all the other shit to a settings gear icon per coin"): an added
+  // token is a row of the list at 0 too, and its account's own LEZ is the row's `fee`, not a
+  // second "LEZ" row. A token still being set up, with no account block yet, has its row too.
+  {
+    const hold = "HOLDwlez1111111111111111111111111111111111";
+    const fresh = "FRESHtok111111111111111111111111111111111";
+    const withHold = [
+      { account: "Public/MAIN", found: true, assets: [{ symbol: "LEZ", name: "Native", amount: "12,136,883,363" }], canonical: [] },
+      { account: "Public/" + hold, found: true, assets: [{ symbol: "LEZ", name: "Native", amount: "5,764,715" }], canonical: [] },
+    ];
+    const addedTwo = [
+      { definition: "DWLEZ", name: "wLEZ", account: "Public/" + hold, state: "ready" },
+      { definition: "DJEF", name: "JEF", account: "Public/" + fresh, state: "setting_up" },
+    ];
+    const r = L.assetRows(withHold, known, [], "Public/MAIN", wrapped, addedTwo);
+    check("assetRows (0.23.1): no LEZ row for an added token's account; its LEZ is the token row's fee",
+      r.map((x) => [x.symbol, x.amount, x.added, x.fee, x.addedState]),
+      [["LEZ", "12,136,883,363", false, "", ""], ["JEF", "0", true, "", "setting_up"], ["wLEZ", "0", true, "5,764,715", "ready"]]);
+    check("assetRows (0.23.1): without the added list, nothing changes",
+      L.assetRows(withHold, known, [], "Public/MAIN", wrapped).map((x) => [x.symbol, x.account]),
+      [["LEZ", "Public/MAIN"], ["LEZ", "Public/" + hold]]);
+    const held = [withHold[0], { ...withHold[1], canonical: [{ definition: "DWLEZ", symbol: "wLEZ", name: "Token DWLEZ", amount: "69420000", base: "69420000", older: false }] }];
+    check("assetRows (0.23.1): a held added token keeps its one row, marked added, fee on it",
+      L.assetRows(held, known, [], "Public/MAIN", wrapped, addedTwo.slice(0, 1)).map((x) => [x.symbol, x.amount, x.added, x.fee]),
+      [["LEZ", "12,136,883,363", false, ""], ["wLEZ", "69,420,000", true, "5,764,715"]]);
+    check("appLabel (0.23.1): the wallet's own requests say Names Wallet", [L.appLabel("names_ui"), L.appLabel("vesting_ui")], ["Names Wallet", "vesting_ui"]);
+  }
   const addedView = L.addedTokenRows(added, blocks, known, wrapped);
   check("addedTokenRows: carries look-alike warnings for fake wLEZ and fake Token A, clean for Acorn",
     addedView.map((r) => [r.definition, r.lookalikeWarning]),

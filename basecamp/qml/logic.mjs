@@ -492,6 +492,9 @@ export function connectShort(request, hint, preTicked) {
 // The name to show for app `app` (its module name), cleaned and cut to 40 characters.
 export function appLabel(app) {
     var id = clean(String(app || "").replace(/[\r\n\u000B\u000C\u0085\u2028\u2029]+/g, " ")).replace(/\s+/g, " ").trim()
+    // The wallet's own requests say "Names Wallet", not its module id (0.23.1, Jef: "wtf is names_ui").
+    if (id === "names_ui")
+        return "Names Wallet"
     if (id.length > 40)
         id = id.substr(0, 39) + "…"
     return id
