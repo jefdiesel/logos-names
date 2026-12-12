@@ -25,7 +25,7 @@ use names_core::{
     subname_commitment, subname_page_address, subname_record_address, subname_seeds,
 };
 
-use super::{DAY, FUNDS, PRICES, Registration, Run, T0, Who, who};
+use super::{DAY, DEPOSIT, FUNDS, PRICES, Registration, Run, T0, Who, who};
 
 const NAMES_SUPPLY: u128 = 69_420_000_000;
 const PREMIUM_START: u128 = 64_000_000;
@@ -236,6 +236,45 @@ pub fn run() {
         vec![settings],
         t,
     );
+    // The deposit era: the admin switches to deposits, bob registers a name with a deposit,
+    // the admin switches back to fees. The deposit must come back in LEZ while token pay is on.
+    let configure = |mode, deposits| Instruction::Configure {
+        admin: admin_id,
+        treasury,
+        prices: PRICES,
+        mode,
+        deposits,
+        claims_root: [0; 32],
+        claims_until: 0,
+        claims_program: registry,
+        premium_start: PREMIUM_START,
+        nft_program,
+    };
+    run.send("the admin switches to deposits", &mut admin, configure(names_core::MODE_DEPOSIT, [DEPOSIT, 2 * DEPOSIT]), vec![settings], t);
+    let held: NameId = [0xEE; 32];
+    let dep_reg = run.commit(&mut bob, held, [8; 32], t, t + MIN_COMMIT_AGE_MS);
+    let t = t + MIN_COMMIT_AGE_MS;
+    let mut dep_actors = run.registering(&dep_reg, bob_id, treasury, None);
+    dep_actors.push(Actor::native_balance(names_core::deposit_address(&registry, &dep_reg.slot)));
+    run.send(
+        "bob registers a name with a LEZ deposit",
+        &mut bob,
+        Instruction::Register {
+            id: held,
+            sealed: Vec::new(),
+            term: 0,
+            fee: DEPOSIT,
+            treasury: None,
+            now: t,
+            secret: dep_reg.secret,
+            deposit: true,
+            length: dep_reg.length.clone(),
+            price_tier: PRICE_TIER_8_PLUS,
+        },
+        dep_actors,
+        t,
+    );
+    run.send("the admin switches back to fees", &mut admin, configure(MODE_FEE, [0, 0]), vec![settings], t);
     let names_def_id = names_def.id;
     let (issuer_id, other_issuer_id, other_def_id) = (issuer.id, other_issuer.id, other_def.id);
     run.send_signed(
@@ -492,6 +531,54 @@ pub fn run() {
     assert_eq!(sub.owner, owner_tag(&blog, &bob_id));
     println!("ok   500000 Names went to the parent's payout");
 
+    // Upgrade 2: a paid LEZ BuySubname asks settings, so it is refused while token pay is on.
+    let shop: NameId = [0xB2; 32];
+    run.seeds.extend(subname_seeds(&slot, &shop).map(|seed| (registry, seed)));
+    let promise = subname_commitment(&slot, &shop, &owner_tag(&shop, &alice_id), &[9; 32]);
+    run.seeds.push((registry, commitment_seed(&promise)));
+    run.send("alice commits to shop.<name>", &mut alice, Instruction::CommitPublic { commitment: promise, now: t }, vec![run.reg(commitment_address(&registry, &promise))], t);
+    let at = t + PUBLIC_MIN_COMMIT_AGE_MS;
+    run.refuse(
+        "a paid LEZ subname purchase is refused while token pay is on",
+        "this registry takes Names tokens: use BuySubnameWithToken",
+        &mut alice,
+        Message::Instruction(Instruction::BuySubname {
+            parent_id: slot,
+            sub_id: shop,
+            sealed: Vec::new(),
+            price: 500_000,
+            payout: Some(dave_id),
+            now: at,
+            secret: [9; 32],
+        }),
+        vec![
+            run.reg(commitment_address(&registry, &promise)),
+            run.reg(record_address(&registry, &slot)),
+            run.reg(subname_record_address(&registry, &slot, &shop)),
+            run.reg(subname_page_address(&registry, &slot, &shop)),
+            settings,
+            Actor::native_balance(alice_id),
+            Actor::native_balance(dave_id),
+        ],
+        at,
+    );
+
+    // A deposit-era LEZ deposit comes back in LEZ while token pay is on.
+    let deposit_account = names_core::deposit_address(&registry, &dep_reg.slot);
+    let mut releasing = run.name_actors(&dep_reg.slot);
+    releasing.extend([settings, run.token_actor(&dep_reg.token_id), Actor::native_balance(deposit_account), Actor::native_balance(bob_id)]);
+    let (bob0, held0) = (run.balance(bob_id), run.balance(deposit_account));
+    run.send(
+        "bob releases his deposit-era name while token pay is on",
+        &mut bob,
+        Instruction::Release { id: dep_reg.slot, refund: DEPOSIT },
+        releasing,
+        at,
+    );
+    assert_eq!((run.balance(bob_id), run.balance(deposit_account)), (bob0 + DEPOSIT, held0 - DEPOSIT));
+    assert!(run.record(&dep_reg.slot).is_none());
+    println!("ok   the {DEPOSIT} LEZ deposit came back in LEZ");
+
     // ── Lapse and re-release: the token premium on top of the token price.
     let short: NameId = [0xA5; 32];
     let month = PRICES[usize::from(PRICE_TIER_8_PLUS)][usize::from(TERM_30D)];
@@ -548,4 +635,46 @@ pub fn run() {
     assert_eq!(run.balance(treasury), before + year);
     run.assert_lockstep(&third.slot);
     println!("ok   token pay switched off: LEZ fees as before");
+
+    // Off: a paid LEZ BuySubname works, and needs settings declared (upgrade 2).
+    let third_slot = third.slot;
+    run.send(
+        "bob sells subnames of his name for 300000 LEZ, paid to dave",
+        &mut bob,
+        Instruction::SetSubnameSale { id: third_slot, sale: Some(SubnameSale { price: 300_000, payout: dave_id }) },
+        vec![run.reg(record_address(&registry, &third_slot))],
+        t,
+    );
+    let docs: NameId = [0xB4; 32];
+    run.seeds.extend(subname_seeds(&third_slot, &docs).map(|seed| (registry, seed)));
+    let promise = subname_commitment(&third_slot, &docs, &owner_tag(&docs, &carol_id), &[9; 32]);
+    run.seeds.push((registry, commitment_seed(&promise)));
+    run.send("carol commits to docs.<name>", &mut carol, Instruction::CommitPublic { commitment: promise, now: t }, vec![run.reg(commitment_address(&registry, &promise))], t);
+    let at = t + PUBLIC_MIN_COMMIT_AGE_MS;
+    let (carol0, dave0) = (run.balance(carol_id), run.balance(dave_id));
+    run.needs_exactly(
+        "token pay off: carol buys docs.<name> in LEZ",
+        &mut carol,
+        Instruction::BuySubname {
+            parent_id: third_slot,
+            sub_id: docs,
+            sealed: Vec::new(),
+            price: 300_000,
+            payout: Some(dave_id),
+            now: at,
+            secret: [9; 32],
+        },
+        vec![
+            run.reg(commitment_address(&registry, &promise)),
+            run.reg(record_address(&registry, &third_slot)),
+            run.reg(subname_record_address(&registry, &third_slot, &docs)),
+            run.reg(subname_page_address(&registry, &third_slot, &docs)),
+            settings,
+            Actor::native_balance(carol_id),
+            Actor::native_balance(dave_id),
+        ],
+        at,
+    );
+    assert_eq!((run.balance(carol_id), run.balance(dave_id)), (carol0 - 300_000, dave0 + 300_000));
+    println!("ok   300000 LEZ went to the parent's payout");
 }

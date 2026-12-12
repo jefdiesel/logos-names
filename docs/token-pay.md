@@ -71,12 +71,20 @@ Only the registry guest changes; lez_nft does not. Same recipe as the RUNBOOK (s
   settings and is refused while token pay is on. Today's live code accepts a paid
   `BuySubname` that also declares settings and the NamesPay PDA (checked on the engine against
   12c44637), so clients declare settings from now on, and upgrade 2 ships on switch-on day.
+  To repeat the check: `git apply tools/engine-test/live-buysubname-check.patch` in a 12c44637
+  checkout and run the engine test; it prints `CHECK … Ok(())` with and without NamesPay PDA
+  evidence.
 - Deposit-era LEZ deposits still come back in LEZ on `Release` while token pay is on.
-- Listing prices and subname sale prices are plain numbers: the moment the switch is on, every
-  open listing is bought in Names at the same number (LEZ `Buy` is refused). Sellers should
-  re-list.
+- Listing prices and subname sale prices are plain numbers with no currency, and every flip
+  reprices them. Switching on (`SetTokenPay { enabled: true }`): every open listing and subname
+  sale is bought in Names at the same number (LEZ `Buy` and paid LEZ `BuySubname` are refused).
+  Switching off (`SetTokenPay { enabled: false }`): listings and subname sales placed in Names
+  are bought in LEZ at the same number. So announce every flip, on or off, before it happens,
+  and sellers and parent owners re-list (or cancel) around it.
 - Fees go to `route.treasury`, set by `SetTokenPay`, not `settings.treasury`; `Configure`
-  does not move it. Both treasuries register free.
+  does not move it. `route.treasury` gets the treasury's free pass (it registers and renews for
+  nothing, like `settings.treasury`), so it must be the existing guarded treasury account,
+  never a new or shared one.
 - The token premium starts at `DEFAULT_PREMIUM_START` (4,000,000,000 Names), the LEZ number.
 - A free `BuySubnameWithToken` (price 0) reads neither the switch nor the route, as LEZ
   `BuySubname` does.

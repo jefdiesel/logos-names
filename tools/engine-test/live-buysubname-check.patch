@@ -1,0 +1,58 @@
+diff --git a/tools/engine-test/src/main.rs b/tools/engine-test/src/main.rs
+index facfe051..a8b8c847 100644
+--- a/tools/engine-test/src/main.rs
++++ b/tools/engine-test/src/main.rs
+@@ -554,6 +554,53 @@ fn main() {
+     assert!(run.decode::<SubnameRecord>(subname_record_address(&registry, &slot, &blog), registry).is_none());
+     println!("ok   the subname is gone");
+ 
++    // ── CHECK (live 12c44637 code): a paid LEZ BuySubname that also declares settings and the
++    // NamesPay PDA (empty here: it does not exist before token pay), which it does not use.
++    {
++        let names_pay_seed = lee_core::program::PdaSeed::new([
++            117, 238, 128, 5, 4, 28, 40, 141, 238, 59, 11, 52, 230, 229, 46, 236, 199, 39, 68, 51, 178, 193, 119, 6, 88,
++            73, 5, 14, 153, 184, 138, 41,
++        ]);
++        let names_pay = AccountId::for_public_pda(&registry, &names_pay_seed);
++        run.send(
++            "CHECK carol sells subnames for 500000 LEZ, paid to dave",
++            &mut carol,
++            Instruction::SetSubnameSale { id: slot, sale: Some(names_core::SubnameSale { price: 500_000, payout: dave_id }) },
++            vec![run.reg(record_address(&registry, &slot))],
++            t,
++        );
++        for (sub, with_evidence) in [([0xB2u8; 32], false), ([0xB3u8; 32], true)] {
++            run.seeds.extend(subname_seeds(&slot, &sub).map(|seed| (registry, seed)));
++            if with_evidence {
++                run.seeds.push((registry, names_pay_seed));
++            }
++            let promise = names_core::subname_commitment(&slot, &sub, &owner_tag(&sub, &bob_id), &[9; 32]);
++            run.seeds.push((registry, commitment_seed(&promise)));
++            run.send("CHECK bob commits", &mut bob, Instruction::CommitPublic { commitment: promise, now: t }, vec![run.reg(commitment_address(&registry, &promise))], t);
++            let at = t + PUBLIC_MIN_COMMIT_AGE_MS;
++            let actors = vec![
++                run.reg(commitment_address(&registry, &promise)),
++                run.reg(record_address(&registry, &slot)),
++                run.reg(subname_record_address(&registry, &slot, &sub)),
++                run.reg(subname_page_address(&registry, &slot, &sub)),
++                Actor::native_balance(bob_id),
++                Actor::native_balance(dave_id),
++                settings,
++                run.reg(names_pay),
++            ];
++            let (b0, d0) = (run.balance(bob_id), run.balance(dave_id));
++            let buy = Instruction::BuySubname { parent_id: slot, sub_id: sub, sealed: Vec::new(), price: 500_000, payout: Some(dave_id), now: at, secret: [9; 32] };
++            let result = run.try_send(&mut bob, registry, borsh::to_vec(&Message::Instruction(buy)).expect("bytes"), actors, at);
++            println!("CHECK paid LEZ BuySubname + settings + NamesPay (NamesPay PDA evidence: {with_evidence}): {result:?}");
++            result.expect("accepted");
++            assert_eq!((run.balance(bob_id), run.balance(dave_id)), (b0 - 500_000, d0 + 500_000));
++            let bought: SubnameRecord = run.decode(subname_record_address(&registry, &slot, &sub), registry).expect("bought");
++            assert_eq!(bought.owner, owner_tag(&sub, &bob_id));
++            assert!(run.data(names_pay, registry).is_empty(), "NamesPay untouched");
++            println!("ok   CHECK accepted: 500000 LEZ bob -> dave, subname bought, NamesPay untouched");
++        }
++    }
++
+     // ── 7. Lapse: in grace the name is frozen on both paths.
+     let expires = run.record(&slot).expect("held").expires;
+     let in_grace = expires + DAY;
