@@ -2153,7 +2153,7 @@ HEIGHTS["approve-token-lns"] = 1500
 # each with a gear; this opens the first added token's gear.
 SCENARIOS["assets-gear"] = (
     'root.openWallet("home"); Qt.callLater(function() { root.setWalletNet("0.4"); '
-    'root.againAfter(600, function() { var a = root.assetRowsNow.filter(function(r) { return r.added })[0]; '
+    'root.againAfter(300, function() { var a = root.assetRowsNow.filter(function(r) { return r.added })[0]; '
     'if (a) root.assetGear = a.key; else console.log("assets-gear: no added row") }) })'
 )
 MOCKS["assets-gear"] = _LNS_ADD_MOCK
