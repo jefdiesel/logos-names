@@ -7717,14 +7717,15 @@ export function poolStartPrice(amountA, amountB, symbolA, symbolB) {
 export function poolPlanLines(plan, kind, symbolA, symbolB, amountA, amountB) {
     if (!plan)
         return []
+    var neat = function(x) { return String(x).replace(/ \([0-9]+ base units\)$/, "") }
     var lp = lpSymbol(plan.name_a || symbolA, plan.name_b || symbolB)
     var lines = [{ label: "Pool", value: clean(String(plan.name_a || symbolA)) + " / " + clean(String(plan.name_b || symbolB)) }]
     if (kind === "remove") {
         lines.push({ label: "You burn", value: grouped(String(plan.lp)) + " of your " + grouped(String(plan.lp_held)) + " " + lp })
-        lines.push({ label: "You get back", value: "about " + String(plan.shown_a) + " and " + String(plan.shown_b) })
+        lines.push({ label: "You get back", value: "about " + neat(plan.shown_a) + " and " + neat(plan.shown_b) })
         return lines
     }
-    lines.push({ label: "You put in", value: String(plan.shown_a) + " and " + String(plan.shown_b) })
+    lines.push({ label: "You put in", value: neat(plan.shown_a) + " and " + neat(plan.shown_b) })
     if (kind === "create") {
         var price = poolStartPrice(amountA, amountB, plan.name_a || symbolA, plan.name_b || symbolB)
         if (price !== "")
@@ -7743,6 +7744,36 @@ export function poolPlanLines(plan, kind, symbolA, symbolB, amountA, amountB) {
     if (moved.length > 0)
         lines.push({ label: "First", value: "moves " + moved.join(" and ") + " from your receive address to its own account (one more network fee)" })
     return lines
+}
+
+/// The plan's heading: what really was checked.
+export function poolPlanHeading() {
+    return "worked out from the pool now"
+}
+
+/// The lines under the plan: what is and isn't checked, the fee, the limits. `tool` = cli_status().tool.
+export function poolPlanNotes(kind, tool) {
+    var first = tool && tool.bare === true
+        ? "The amounts come from the pool and your balances now. This computer can't try the call before sending: if the network refuses it, its fee is still paid."
+        : tool && tool.bare === false
+            ? "The amounts come from the pool and your balances now. The call itself is tried on this computer when you press, before anything is sent."
+            : "The amounts come from the pool and your balances now. The call itself isn't tried until you press."
+    var fee = "Network fee: paid from your main account; worked out when you press and shown while it runs."
+    var limit = kind === "create"
+        ? "It expires 10 minutes after you press."
+        : "It stops, sending nothing, if the pool's price moves more than 1% first; it expires 10 minutes after you press."
+    return [first, fee, limit]
+}
+
+/// A running pool/swap job's line, with its fee estimate once the tool printed it.
+export function poolWorkingLine(label, fee, logTail) {
+    var base = label + ": sending it publicly, one block at a time (about a minute or more)."
+    if (String(logTail || "").indexOf("can't check the call first") >= 0)
+        return base + " This computer couldn't try the call first; if the network refuses it, its fee is still paid."
+    var about = fee && fee.about !== null && fee.about !== undefined ? String(fee.about).trim() : ""
+    if (/^[0-9]+$/.test(about))
+        return base + " Network fee about " + shortAmount(about) + "."
+    return base
 }
 
 /// The pool action's button and the job's label.

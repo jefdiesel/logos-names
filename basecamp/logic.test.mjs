@@ -5011,6 +5011,48 @@ check("poolAgreedText: add and remove carry the plan; bad or missing values ask 
   ], [true, true, true, true, true]);
 }
 
+// Pools round — Bug 4: accurate pool plan heading, notes, working fee line, stripped base-unit tail, narrow layout.
+{
+  const L = await import("./qml/logic.mjs");
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  check("poolPlanHeading: never claims checked",
+    [/checked/i.test(L.poolPlanHeading()), L.poolPlanHeading()],
+    [false, "worked out from the pool now"]);
+  const bareNotes = L.poolPlanNotes("create", { bare: true });
+  const checkedNotes = L.poolPlanNotes("create", { bare: false });
+  const unknownNotes = L.poolPlanNotes("add", null);
+  check("poolPlanNotes: three states, no 1% on create, 1% on add, Network fee on all", [
+    bareNotes[0].includes("can't try the call"),
+    checkedNotes.some((l) => l.includes("1%")),
+    checkedNotes[0].includes("tried on this computer when you press"),
+    unknownNotes.some((l) => l.includes("1%")),
+    unknownNotes[0].includes("isn't tried until you press"),
+    unknownNotes[0].includes("tried on this computer"),
+    [bareNotes, checkedNotes, unknownNotes].every((ns) => ns.some((l) => l.startsWith("Network fee"))),
+  ], [true, false, true, true, true, false, true]);
+  const wLabel = "Adding to the A / B pool";
+  const wBare = L.poolWorkingLine(wLabel, { about: "11209224" }, "This computer can't check the call first. If the network refuses it, its whole fee reserve is still paid.");
+  check("poolWorkingLine: fee when simulated, no reserve figure when bare, plain sentence before fee", [
+    L.poolWorkingLine(wLabel, { about: "2204704" }, "").endsWith("Network fee about 2.2M."),
+    wBare.includes("couldn't try the call first"),
+    wBare.includes("11.21M"),
+    L.poolWorkingLine(wLabel, null, ""),
+  ], [true, true, false, wLabel + ": sending it publicly, one block at a time (about a minute or more)."]);
+  const planLines = L.poolPlanLines(
+    { name_a: "TKNB", name_b: "wLEZ", shown_a: "50 TKNB (50000000000000000000 base units)", shown_b: "50 base units of wLEZ", lp_yours: "49999999000", lp_locked: "1000", swap_fee_bps: "30" },
+    "create", "TKNB", "wLEZ", "50", "50",
+  );
+  check("poolPlanLines: strips parenthesised base-unit tail when whole tokens are shown",
+    planLines.find((l) => l.label === "You put in").value,
+    "50 TKNB and 50 base units of wLEZ");
+  check("Main.qml: pool plan uses poolPlanHeading, poolPlanNotes, poolWorkingLine, GridLayout; old heading gone", [
+    !qml.includes('text: "checked before you sign" }'),
+    qml.includes("Logic.poolPlanHeading()"),
+    qml.includes("Logic.poolPlanNotes(root.poolKind, root.toolNow)"),
+    qml.includes("Logic.poolWorkingLine(root.poolJob.label, root.poolJob.fee, root.poolJob.logTail)"),
+  ], [true, true, true, true]);
+}
+
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
 // 0.21.20 (deal-room spike S6): a Send that was sent and not seen in a block yet is a wait, never
 // "didn't go through"; an older tool's words count too; a revert is still a failure.

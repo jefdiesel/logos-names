@@ -1660,7 +1660,9 @@ Item {
         var job = {
             id: "",
             label: Logic.poolJobLabel(poolKind, poolSymbol(poolA), poolSymbol(poolB)),
-            started: Date.now()
+            started: Date.now(),
+            fee: null,
+            logTail: ""
         }
         poolJob = job
         poolProblem = ""
@@ -1682,8 +1684,14 @@ Item {
         job.asking = true
         askLater("job", [job.id], function(value) {
             job.asking = false
-            if (poolJob !== job || value.state === "running")
+            if (poolJob !== job)
                 return
+            if (value.state === "running") {
+                job.fee = value.fee || null
+                job.logTail = String(value.log_tail || "")
+                clockTick = Date.now()
+                return
+            }
             poolJob = null
             if (value.state === "done") {
                 say(Logic.jobDoneLine(job.label, value), false)
@@ -16232,19 +16240,24 @@ Item {
                                     visible: root.poolPlan !== null
                                     Layout.fillWidth: true
                                     spacing: 4
-                                    Part { Layout.topMargin: 0; text: "checked before you sign" }
+                                    Part { Layout.topMargin: 0; text: Logic.poolPlanHeading() }
                                     Repeater {
                                         model: Logic.poolPlanLines(root.poolPlan, root.poolKind, root.poolSymbol(root.poolA), root.poolSymbol(root.poolB), root.poolKind === "remove" ? root.poolLp : root.poolAmountA, root.poolAmountB)
-                                        RowLayout {
+                                        GridLayout {
                                             id: poolLine
                                             required property var modelData
                                             Layout.fillWidth: true
-                                            spacing: 10
-                                            Text { Layout.preferredWidth: root.px(15) * 8; text: poolLine.modelData.label; textFormat: Text.PlainText; color: root.dim; font.family: root.sans; font.pixelSize: root.px(15) }
+                                            columns: root.narrowContent ? 1 : 2
+                                            columnSpacing: 10
+                                            rowSpacing: 0
+                                            Text { Layout.preferredWidth: root.narrowContent ? -1 : root.px(15) * 8; Layout.fillWidth: root.narrowContent; text: poolLine.modelData.label; textFormat: Text.PlainText; color: root.dim; font.family: root.sans; font.pixelSize: root.px(15) }
                                             Text { Layout.fillWidth: true; text: poolLine.modelData.value; textFormat: Text.PlainText; wrapMode: Text.Wrap; color: root.ink; font.family: root.sans; font.pixelSize: root.px(15) }
                                         }
                                     }
-                                    Hint { font.pixelSize: root.px(14); text: "Network fees are paid from your main account. It stops, sending nothing, if the pool's price moves more than 1% first; it expires 10 minutes after you press." }
+                                    Repeater {
+                                        model: Logic.poolPlanNotes(root.poolKind, root.toolNow)
+                                        Hint { required property string modelData; font.pixelSize: root.px(14); text: modelData }
+                                    }
                                     Action {
                                         label: root.poolJob !== null ? "Working…" : Logic.poolActionLabel(root.poolKind)
                                         strong: true
@@ -16252,7 +16265,7 @@ Item {
                                         onPressed: root.poolSend()
                                     }
                                 }
-                                StatusLine { visible: root.poolJob !== null; kind: "working"; text: root.poolJob !== null ? root.poolJob.label + ": sending it publicly, one block at a time (about a minute or more)." : "" }
+                                StatusLine { visible: root.poolJob !== null; kind: "working"; text: root.poolJob !== null ? (root.clockTick, Logic.poolWorkingLine(root.poolJob.label, root.poolJob.fee, root.poolJob.logTail)) : "" }
                                 StatusLine { visible: root.poolProblem !== ""; kind: "problem"; text: root.poolProblem }
                             }
                         }
