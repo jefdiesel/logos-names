@@ -43,4 +43,14 @@ This build replaces 0.21.17, which is installed on both Basecamps. 0.21.18, 0.21
 - Two cases that can't land aren't used yet to end the wait: a public change whose nonce was taken, and a private one past its validity window.
 
 ## Checked
-(filled in after the build and the live checks)
+- **Build** (Mac mini, `run-names34`, tree 0cd5df4): JS tests pass; names tool tests 225 passed; module tests 728 passed, 1 failed; render clean.
+  - The one failure is `every_polled_call_answers_within_a_second_while_the_endpoint_takes_eight`. It times out waiting for `cli_accounts`. It fails the same way on names-privacy-0218 alone (36b38f0) and passes on names-rln-0219 (bbc7cd9), so it comes from 0.21.18 round 2's read plan and is not a regression of 0.21.19-0.21.21. It is noted, not counted.
+  - `names-0.21.21.lgx` 75988c386a758867452c28b53097f9f525df3b023e0a2b8da3692c98a3bf8436
+  - `names_ui-0.21.21.lgx` aec430bbb5910c1e38a3c097e899c1f574363f1e3aba07e653fd1edab344dd6d
+  - names tool `names-lez04-02121` e074bf1b…07a2 (d5c691c9…4a4c as packaged in the app).
+- **Live, official LEZ v0.4.1 testnet: syncs from block 0** with the 0.21.21 tool, on test wallets on the Mini's internal disk:
+  - A copy of the kit's vest111 test wallet, still on the old batch of 100, reset to block 0: reached the tip (14167) in about 6 minutes.
+  - The 0.21.17 tool on the same copy stopped at block 13200 ("could not catch up with the chain").
+  - A fresh wallet from `names setup` (batch 20), reset to block 0: reached the tip in about 5 minutes.
+- **Live: a public send** of 1,000 LEZ from the shared test account 4gqT…xwND to 7nKj…6SSW (`names wallet auth-transfer send`, the module Send's path): sent 22:30:45, in block 14167 at 22:31:48, fee 4,432. Nothing said "not applied" at any point. `names receipt 89cdd7c6…ddf3` says "applied … ran in block 14167; fee paid: 4432".
+- **Not checked live:** the private sender plan (it needs a proving build of the tool; checked with unit tests only), and a send that is slower than the wait (the testnet was fast; checked with unit and module tests).
