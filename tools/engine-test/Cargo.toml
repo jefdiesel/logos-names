@@ -4,8 +4,9 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 
-# Runs the registry guest and the lez_nft v3 guest through LEZ's real state machine,
-# with no chain or network. Needs the NFT program checked out next to this repo:
+# Runs the registry guest, the lez_nft v3 guest and Logos's token and ATA guests (token pay)
+# through LEZ's real state machine, with no chain or network. Without r0vm, run it in-process:
+#   RISC0_SKIP_BUILD_KERNELS=1 cargo run --release --locked --features lee/prove Needs the NFT program checked out next to this repo:
 #   <parent>/<this repo>   and   <parent>/lez-nft   (branch v3-lez04)
 [workspace]
 
@@ -17,6 +18,11 @@ lez_nft_methods = { path = "../../../lez-nft/methods" }
 lee_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
 lee = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
 borsh = "1.5.7"
+# Logos's token and ATA programs (lez-programs 1a549ea, "upgrade to LEZ v0.4.1"), for token pay.
+ata_core = { git = "https://github.com/logos-blockchain/lez-programs.git", rev = "1a549ea9ef0044ca08f8b4926b85b28bdaf93010" }
+ata-methods = { git = "https://github.com/logos-blockchain/lez-programs.git", rev = "1a549ea9ef0044ca08f8b4926b85b28bdaf93010" }
+token_core = { git = "https://github.com/logos-blockchain/lez-programs.git", rev = "1a549ea9ef0044ca08f8b4926b85b28bdaf93010" }
+token-methods = { git = "https://github.com/logos-blockchain/lez-programs.git", rev = "1a549ea9ef0044ca08f8b4926b85b28bdaf93010" }
 
 # Same patches LEZ applies, so the guests match what the zone builds.
 [patch.crates-io]

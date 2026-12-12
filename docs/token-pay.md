@@ -49,7 +49,7 @@ Only the registry guest changes; lez_nft does not. Same recipe as the RUNBOOK (s
 ## Tests
 
 - `cargo test --locked -p names_core`: the mock harness has an ATA + token program
-  (`handle_mock_ata`, with the token program's checks); 33 token tests plus the goldens.
+  (`handle_mock_ata`, with the token program's checks); 32 token tests plus the native goldens.
 - `tools/engine-test`: a token phase (`src/token_pay.rs`) runs the registry, lez_nft v3 and
   Logos's real token and ATA guests (lez-programs 1a549ea) on the LEZ v0.4.1 state machine.
   Each token instruction's actor list is checked by leaving each actor out in turn. On a

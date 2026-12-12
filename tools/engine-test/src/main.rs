@@ -8,6 +8,7 @@
 //! burned, new one minted).
 
 mod crosscheck;
+mod token_pay;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -792,6 +793,8 @@ fn main() {
     assert_eq!(run.balance(bob_id), before);
     assert!(run.token(&dep_reg.token_id).is_none());
     println!("ok   the deposit moved in and back atomically, and the NFT was burned");
+
+    token_pay::run();
 
     println!("\nall scenarios passed");
 }

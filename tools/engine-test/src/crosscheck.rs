@@ -98,4 +98,21 @@ pub fn run() {
         }
     );
     println!("ok   cross-check: {count} AuthoritySync ops, the transfer hook, owner tags and PDAs agree byte for byte");
+
+    // Registry -> ATA (token pay): both messages, the holding seed and address.
+    let (ata, token, definition, to) =
+        (AccountId::new([0xA7; 32]), AccountId::new([0x70; 32]), AccountId::new([0x4E; 32]), AccountId::new([0x33; 32]));
+    let ours = borsh::to_vec(&names_core::AtaMessage::Create { token_program_id: token, owner: account, definition }).expect("bytes");
+    let theirs = borsh::to_vec(&ata_core::Message::Create { token_program_id: token, owner: account, definition }).expect("bytes");
+    assert_eq!(ours, theirs, "ATA Create");
+    let ours = borsh::to_vec(&names_core::AtaMessage::Transfer { token_program_id: token, definition, to, amount: 77 }).expect("bytes");
+    let theirs = borsh::to_vec(&ata_core::Message::Transfer { token_program_id: token, definition, to, amount: 77 }).expect("bytes");
+    assert_eq!(ours, theirs, "ATA Transfer");
+    let seed = ata_core::compute_ata_seed(token, account, definition);
+    assert_eq!(names_core::ata_seed(&token, &account, &definition), seed);
+    assert_eq!(
+        names_core::ata_holding_address(&ata, &token, &account, &definition),
+        ata_core::get_associated_token_account_id(&ata, &seed)
+    );
+    println!("ok   cross-check: the ATA Create/Transfer messages and holding addresses agree with ata_core");
 }
