@@ -1,0 +1,47 @@
+{
+  "build": "0.4.1",
+  "versions": {
+    "0.4.0": {
+      "tag": "v0.4.0",
+      "commit": "a255b42",
+      "signs_zone": false,
+      "zone_rpc": null,
+      "prefixes": {
+        "message_public": "/LEE/v0.3/Message/Public/",
+        "message_privacy": "/LEE/v0.3/Message/Privacy/",
+        "keyed_message_public": "/LEE/v0.3/KeyedMessage/Public/",
+        "keyed_message_privacy": "/LEE/v0.3/KeyedMessage/Privacy/",
+        "account_id_public": "/LEE/v0.3/AccountId/Public/",
+        "account_id_schnorr": "/LEE/v0.3/AccountId/Public/Schn/",
+        "key_seed": "/LEE/v0.3/KeySeed/",
+        "keygen_schnorr": "/LEE/v0.3/KeyGen/Schnorr/",
+        "key_commitment_schnorr": "/LEE/v0.3/KeyCommitment/Schnorr/",
+        "pda": "/LEE/v0.2/AccountId/PDA/",
+        "system_program_name": "/LEE/SystemUpgrader/v1/Name",
+        "bridge_deposit_receipt": "/LEZ/v0.3/BridgeDepositReceipt/0",
+        "genesis_deposit": "/LEZ/v0.3/GenesisDeposit"
+      }
+    },
+    "0.4.1": {
+      "tag": "v0.4.1",
+      "commit": "3478211",
+      "signs_zone": true,
+      "zone_rpc": "getZoneId",
+      "prefixes": {
+        "message_public": "/LEE/v0.3/Message/Public/",
+        "message_privacy": "/LEE/v0.3/Message/Privacy/",
+        "keyed_message_public": "/LEE/v0.4/KeyedMessage/Public/",
+        "keyed_message_privacy": "/LEE/v0.4/KeyedMessage/Privacy/",
+        "account_id_public": "/LEE/v0.3/AccountId/Public/",
+        "account_id_schnorr": "/LEE/v0.3/AccountId/Public/Schn/",
+        "key_seed": "/LEE/v0.3/KeySeed/",
+        "keygen_schnorr": "/LEE/v0.3/KeyGen/Schnorr/",
+        "key_commitment_schnorr": "/LEE/v0.3/KeyCommitment/Schnorr/",
+        "pda": "/LEE/v0.2/AccountId/PDA/",
+        "system_program_name": "/LEE/SystemUpgrader/v1/Name",
+        "bridge_deposit_receipt": "/LEZ/v0.3/BridgeDepositReceipt/0",
+        "genesis_deposit": "/LEZ/v0.4/GenesisDeposit"
+      }
+    }
+  }
+}
