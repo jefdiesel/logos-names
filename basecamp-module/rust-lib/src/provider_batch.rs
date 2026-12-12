@@ -334,6 +334,7 @@ impl BatchState {
 }
 
 /// Output of validating a `propose_calls` request before queuing.
+#[derive(Debug)]
 pub struct ValidatedBatch {
     /// Summary request object kept in `provider.json` (no raw instruction hex).
     pub request: Value,
@@ -1188,11 +1189,12 @@ mod tests {
         let a1 = format!("Public/{}", prog(21));
         let a2 = format!("Public/{}", prog(22));
         let conflict = json!([
-            { "program_id": p, "accounts": [{ "account": "signer", "prefer": a1 }], "instruction_hex": "01" },
-            { "program_id": p, "accounts": [{ "account": "signer", "prefer": a2 }], "instruction_hex": "02" },
+            { "program_id": p, "accounts": [{ "account": "signer", "balance": true, "prefer": a1 }], "instruction_hex": "01" },
+            { "program_id": p, "accounts": [{ "account": "signer", "balance": true, "prefer": a2 }], "instruction_hex": "02" },
         ])
         .to_string();
-        assert!(batch_request("demo", &conflict, "conflict", None, None, None, None, 100, |_| None).unwrap_err().contains("at most one signer"));
+        let e = batch_request("demo", &conflict, "conflict", None, None, None, None, 100, |_| None).unwrap_err();
+        assert!(e.contains("at most one signer"), "{e}");
 
         // scrub_instructions clears raw instruction hex while keeping tx/state.
         let good = json!([{ "program_id": p, "accounts": [], "instruction_hex": "deadbeef" }]).to_string();
