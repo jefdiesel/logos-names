@@ -508,7 +508,8 @@ fn pool_accounts_pair(a: &str, b: &str) -> Result<(String, String), String> {
             return Err("pools take tokens from public accounts".to_owned());
         }
         let id = registry::parse_account(text.strip_prefix("Public/").unwrap_or(text)).map_err(|_| "an account is written Public/<id>".to_owned())?;
-        Ok(registry::account_text(&id))
+        // The names tool takes `Public/<id>` (a bare id is refused there).
+        Ok(format!("Public/{}", registry::account_text(&id)))
     };
     Ok((one(a)?, one(b)?))
 }
@@ -778,7 +779,10 @@ mod tests {
             assert!(pool_options(bad).is_err(), "{bad}");
         }
         let id = registry::account_text(&[7; 32]);
-        assert_eq!(pool_options(&format!("Public/{id},")).unwrap().0, id);
+        assert_eq!(pool_options(&format!("Public/{id},")).unwrap().0, format!("Public/{id}"));
+        assert_eq!(pool_options(&format!("{id},")).unwrap().0, format!("Public/{id}"), "a bare id gets its Public/ prefix");
+        let args = pool_args("create", &sa, &sb, 5, 5, &format!("Public/{id}"), "", PoolAgreed::default(), true).unwrap();
+        assert!(args.contains(&format!("--account-a=Public/{id}")), "{args:?}");
     }
 
     #[test]

@@ -4789,7 +4789,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   ], [true, true, true, true, true, true, true]);
 }
 
-// 0.23.4: a pool send carries the checked plan's agreed values (never recomputed at send time).
+// 0.23.5: a pool send carries the checked plan's agreed values (never recomputed at send time).
 { const L = await import("./qml/logic.mjs");
 check("poolAgreedText: add and remove carry the plan; bad or missing values ask for a new check", [
   L.poolAgreedText({ agreed: { max_a: "100", max_b: "400", min_lp: "190" } }, "add"),
@@ -4859,6 +4859,22 @@ check("poolAgreedText: add and remove carry the plan; bad or missing values ask 
     lib.includes("fn lez_account_tick(&mut self, setup: &cli::Setup, read: &Value)"),
   ], [true, true, false, true]);
 }
+
+// 0.23.5 (Jef, "why two"): an added token account at 0 isn't listed while the token is held at the receive address.
+{ const L = await import("./qml/logic.mjs");
+  const A = "27KREuzK1cUiEhKH1Y4sH9295dBRJJ3jE8UrcxJ6dE7F", B = "HeQzqXzpAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAARrQ7", D = "F21hegrubm5UKSFQ8MienJXEqMrHL4J46GZUy9MBXEnk";
+  const known = [{ symbol: "NAMES", name: "Names", definition: D, decimals: 0 }];
+  const blocks = [{ account: "Public/" + A, assets: [], canonical: [{ definition: D, base: "69420000000", ata: "9rkoj4", symbol: "NAMES" }] }, { account: "Public/" + B, assets: [], canonical: [] }];
+  const added = [{ account: "Public/" + B, definition: D, state: "ready", symbol: "NAMES" }];
+  const rows = L.assetRows(blocks, known, [], A, null, added).filter(r => r.definition === D);
+  const empty = L.assetRows([blocks[1]], known, [], A, null, added).filter(r => r.definition === D);
+  check("assetRows: one NAMES row while the receive address holds it; the empty added account shows when nothing else does",
+    [rows.length, rows[0] && rows[0].amount, empty.length], [1, "69,420,000,000", 1]); }
+
+{ const L = await import("./qml/logic.mjs");
+  const known = [{ symbol: "TKNA", definition: "DA", decimals: 18 }, { symbol: "TKNB", definition: "DB", decimals: 18 }];
+  check("poolRowText: at most 4 decimals", [L.poolRowText({ a: "DA", b: "DB", reserve_a: "503497600000000000000", reserve_b: "496537382485198630026" }, known)],
+    ["TKNA / TKNB · 503.4976 TKNA and 496.5373 TKNB"]); }
 
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
 // 0.21.20 (deal-room spike S6): a Send that was sent and not seen in a block yet is a wait, never

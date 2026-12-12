@@ -2375,6 +2375,17 @@ export function assetRows(blocks, known, keep, main, wrappedNative, added) {
                     lookalikeWarning: "", block: null, lez: false, bridged: false, canonical: true, definition: def, older: t.older === true, ata: "",
                     wrappedNative: !!wn && wn.definition === def, asset: null, added: true, addedState: t.state === "setting_up" ? "setting_up" : "ready", fee: "" })
     })
+    // One token, one row (Jef 2026-12-12, "why two"): a token account made by Add a token that
+    // still holds 0 isn't listed while the same token is held elsewhere in this wallet (its
+    // receive address, usually); swaps and pools still use it and top it up from there.
+    var heldDefs = {}
+    rows.forEach(function(r) {
+        if (r.canonical && r.definition && /[1-9]/.test(String(r.amount)))
+            heldDefs[r.definition] = true
+    })
+    rows = rows.filter(function(r) {
+        return !(r.added && r.canonical && heldDefs[r.definition] && !/[1-9]/.test(String(r.amount)) && r.addedState !== "setting_up")
+    })
     if (rows.length === 0 && mainRow !== null)
         rows.push(mainRow)
     var rank = function(r) { return r.lez ? (r.priv ? 1 : 0) : 2 }
@@ -7519,9 +7530,13 @@ export function poolRowText(pool, known) {
         var share = Number(pool.lp_held) / Number(pool.lp_supply) * 100
         mine = " · yours " + (share >= 99.995 ? "100" : share.toFixed(share < 1 ? 3 : 2)) + "%"
     }
+    // At most 4 decimals in the list (Jef 2026-12-12: "496.537382485198630026 TKNB").
+    var few = function(text) {
+        return String(text).replace(/\.([0-9]+)/, function(m, f) { var t = f.slice(0, 4).replace(/0+$/, ""); return t === "" ? "" : "." + t })
+    }
     return sym(pool.a) + " / " + sym(pool.b) + " · "
-        + tokenAmountShown(known, pool.a, pool.reserve_a, sym(pool.a)) + " and "
-        + tokenAmountShown(known, pool.b, pool.reserve_b, sym(pool.b)) + mine
+        + few(tokenAmountShown(known, pool.a, pool.reserve_a, sym(pool.a))) + " and "
+        + few(tokenAmountShown(known, pool.b, pool.reserve_b, sym(pool.b))) + mine
 }
 
 /// The starting price a new pool's two deposits set, from the whole amounts typed: "1 TKNA = 2 wLEZ".
