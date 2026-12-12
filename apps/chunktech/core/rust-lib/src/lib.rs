@@ -19,7 +19,7 @@ pub trait ChunkTechCoreModule: Send + 'static {
 }
 
 #[cfg(not(test))]
-include!("generated/provider_gen.rs");
+include!(concat!(env!("CARGO_MANIFEST_DIR"), "/generated/provider_gen.rs"));
 
 #[cfg(test)]
 pub struct RustModuleContext {
