@@ -140,9 +140,11 @@ fn input(accounts: Vec<AccountMeta>, instruction: &Instruction) -> PlanInput {
     if let Some(s) = signer {
         grants.insert(Actor::new(s.account_id, PROGRAM));
         grants.insert(Actor::native_balance(s.account_id));
-        // The signer's ATA actor: on the engine every declared actor on the signer's account
-        // is granted to the root, so a token payment can borrow it.
+        // The signer's ATA and token actors: on the engine every declared actor on the
+        // signer's account (and every actor of an authorized private account) is granted to the
+        // root, so a token payment can borrow it.
         grants.insert(Actor::new(s.account_id, ATA_PROGRAM));
+        grants.insert(Actor::new(s.account_id, TOKEN_PROGRAM));
     }
     PlanInput {
         receive: ReceiveInput {
@@ -435,8 +437,15 @@ impl Chain {
         self.run_exactly(accounts, instruction);
     }
 
-    fn run_exactly(&mut self, accounts: Vec<AccountMeta>, mut instruction: Instruction) {
-        let plan_in = input(accounts, &instruction);
+    fn run_exactly(&mut self, accounts: Vec<AccountMeta>, instruction: Instruction) {
+        self.run_granted(accounts, instruction, &[]);
+    }
+
+    /// [`Chain::run_exactly`] with the root also holding `extra` grants (a second signer's
+    /// declared actors).
+    fn run_granted(&mut self, accounts: Vec<AccountMeta>, mut instruction: Instruction, extra: &[Actor]) {
+        let mut plan_in = input(accounts, &instruction);
+        plan_in.receive.grants.extend(extra.iter().copied());
         match &mut instruction {
             Instruction::Register {
                 treasury,
@@ -504,16 +513,14 @@ impl Chain {
             self.touched.insert(to);
             if to.program_account_id == PROGRAM {
                 let before = self.actors.get(&to.account_id).cloned().unwrap_or_default();
-                let decoded: Message =
-                    borsh::from_slice(&msg.message).expect("registry message decodes");
-                let receive = ReceiveInput {
+                let input = ReceiveInput {
                     receiver: to,
                     from: Some(from),
                     grants: msg.grants,
                     pre_state: before.into(),
                     message: msg.message,
                 };
-                let response = handle(&receive, decoded);
+                let response = receive(&input);
                 if let Some(after) = response.post_state {
                     self.actors.insert(to.account_id, after.into_inner());
                 }
@@ -528,6 +535,10 @@ impl Chain {
                 self.handle_mock_nft(from, to, &msg.message);
             } else if to.program_account_id == ATA_PROGRAM {
                 self.handle_mock_ata(to, &msg);
+            } else if to.program_account_id == TOKEN_PROGRAM {
+                if let Some(reply) = self.handle_mock_token(from, to, &msg) {
+                    stack.push((to, reply));
+                }
             } else if to.program_account_id == native_token::NATIVE_TOKEN_PROGRAM_ID {
                 let native_msg: native_token::Message =
                     borsh::from_slice(&msg.message).expect("native token message decodes");
@@ -603,6 +614,46 @@ impl Chain {
                 assert!(credit.definition == token, "recipient holds another token");
                 credit.balance += amount;
                 self.token_moves.push((sender, recipient, amount));
+            }
+        }
+    }
+
+    /// Mock of the token program at an account's own token actor (a holding that is not an
+    /// ATA: how a private account holds a token), keyed by the account itself: `ReadState`
+    /// replies to the sender with the actor's state; `Transfer` needs the actor granted, debits
+    /// it and credits only an existing holding of the same token.
+    fn handle_mock_token(&mut self, from: Actor, to: Actor, msg: &SyncMessage) -> Option<SyncMessage> {
+        let decoded: TokenMessage = borsh::from_slice(&msg.message).expect("token message decodes");
+        match decoded {
+            TokenMessage::ReadState => {
+                let state = self.holdings.get(&to.account_id).map_or_else(Vec::new, |held| {
+                    to_bytes(&TokenState::Holding {
+                        definition_id: held.definition,
+                        balance: held.balance,
+                    })
+                });
+                Some(SyncMessage::new(from, &StateReply { state: state.into() }))
+            }
+            TokenMessage::Transfer {
+                to: recipient,
+                amount,
+            } => {
+                assert!(msg.grants.contains(&to), "sender holding must authorize the transfer");
+                self.touched.insert(Actor::new(recipient, TOKEN_PROGRAM));
+                let held = self
+                    .holdings
+                    .get_mut(&to.account_id)
+                    .expect("the payer has no token holding");
+                held.balance = held.balance.checked_sub(amount).expect("insufficient balance");
+                let token = held.definition;
+                let credit = self
+                    .holdings
+                    .get_mut(&recipient)
+                    .expect("recipient has no token holding; initialize it first");
+                assert!(credit.definition == token, "recipient holds another token");
+                credit.balance += amount;
+                self.token_moves.push((to.account_id, recipient, amount));
+                None
             }
         }
     }
@@ -5998,4 +6049,292 @@ fn deposit_era_refunds_still_pay_out_in_lez_while_token_pay_is_on() {
     assert!(chain.token_moves.is_empty());
     assert!(chain.record(&JEF).is_none());
     assert!(!chain.touched.contains(&reg_actor(names_pay_address(&PROGRAM))));
+}
+
+
+// ── Token pay: private payers (`PayFrom`) ───────────────────────────────
+
+/// `owner` holds `amount` of `definition` in its own token actor (as a private account does).
+fn own_holding(chain: &mut Chain, owner: AccountId, definition: AccountId, amount: u128) {
+    chain.holdings.insert(owner, MockHolding { definition, balance: amount });
+}
+
+fn paid_from(source: TokenSource, instruction: Instruction) -> Instruction {
+    Instruction::PayFrom { source, instruction: Box::new(instruction) }
+}
+
+impl Chain {
+    /// `signer` registers `JEF` for a year, paying from `source`, the root also holding `extra`.
+    fn register_paid_from(&mut self, signer: AccountId, source: TokenSource, fee: u128, extra: &[Actor]) {
+        self.ready_commitment(&slot(&JEF), signer, NOW);
+        self.run_granted(
+            vec![meta(signer, true)],
+            paid_from(source, register_in_names(JEF, DEFAULT_TIER, TERM_1Y, fee, NOW, route())),
+            extra,
+        );
+    }
+}
+
+#[test]
+fn a_payer_pays_from_its_own_holding_after_the_registry_reads_it() {
+    let mut chain = Chain::with_token_pay();
+    own_holding(&mut chain, ALICE, NAMES_DEF, NAMES_FUNDS);
+    let atas = chain.names(ALICE);
+    chain.token_moves.clear();
+    chain.register_paid_from(ALICE, TokenSource::Own, year_price(), &[]);
+    assert_eq!(chain.token_moves, vec![(ALICE, holding_of(BOB), year_price())]);
+    assert_eq!(chain.holdings[&ALICE].balance, NAMES_FUNDS - year_price());
+    assert_eq!(chain.names(ALICE), atas, "the ATA holding is not touched");
+    assert_eq!(chain.names(BOB), year_price());
+    let record = chain.record(&JEF).expect("registered");
+    assert_eq!(record.owner, owner_tag(&slot(&JEF), &ALICE), "the signer owns it, as without PayFrom");
+    chain.assert_nft_lockstep(&slot(&JEF));
+    let want = BTreeSet::from([
+        reg_actor(ALICE),
+        reg_actor(record_address(&PROGRAM, &slot(&JEF))),
+        reg_actor(page_address(&PROGRAM, &slot(&JEF))),
+        reg_actor(settings_address(&PROGRAM)),
+        reg_actor(committed(&JEF, ALICE)),
+        reg_actor(names_pay_address(&PROGRAM)),
+        // `Create` of the treasury's holding goes through the signer's ATA actor; the debit
+        // and the read through its own token actor.
+        Actor::new(ALICE, ATA_PROGRAM),
+        token_actor(ALICE),
+        token_actor(holding_of(BOB)),
+    ]);
+    assert_eq!(reached(&chain), want, "PayFrom Own RegisterWithToken");
+    assert!(chain.transfers.is_empty(), "no LEZ moved");
+}
+
+#[test]
+fn an_own_payment_sends_one_read_then_create_and_transfer_per_recipient() {
+    let mut chain = listed_in_names(DAVE, 10_000_000);
+    own_holding(&mut chain, CAROL, NAMES_DEF, NAMES_FUNDS);
+    let planned = instruct(
+        &input(vec![meta(CAROL, true)], &buy_in_names(10_000_000, DAVE)).receive,
+        paid_from(TokenSource::Own, buy_in_names(10_000_000, DAVE)),
+    );
+    let token_calls: Vec<(Actor, Vec<u8>, bool)> = planned
+        .sync_messages
+        .iter()
+        .filter(|msg| msg.to.program_account_id != PROGRAM)
+        .map(|msg| (msg.to, msg.message.to_vec(), msg.grants.contains(&msg.to)))
+        .collect();
+    let create = |owner| {
+        to_bytes(&AtaMessage::Create { token_program_id: TOKEN_PROGRAM, owner, definition: NAMES_DEF })
+    };
+    let transfer = |owner, amount| to_bytes(&TokenMessage::Transfer { to: holding_of(owner), amount });
+    let (seller, cut) = sale_split(10_000_000);
+    assert_eq!(
+        token_calls,
+        vec![
+            (token_actor(CAROL), to_bytes(&TokenMessage::ReadState), false),
+            (Actor::new(CAROL, ATA_PROGRAM), create(DAVE), false),
+            (token_actor(CAROL), transfer(DAVE, seller), true),
+            (Actor::new(CAROL, ATA_PROGRAM), create(BOB), false),
+            (token_actor(CAROL), transfer(BOB, cut), true),
+        ]
+    );
+    chain.run(vec![meta(CAROL, true)], paid_from(TokenSource::Own, buy_in_names(10_000_000, DAVE)));
+    assert_eq!(chain.token_moves, vec![(CAROL, holding_of(DAVE), seller), (CAROL, holding_of(BOB), cut)]);
+    assert_eq!(chain.record(&JEF).expect("bought").owner, owner_tag(&slot(&JEF), &CAROL));
+}
+
+#[test]
+fn the_default_source_is_the_signers_ata_byte_for_byte() {
+    let plain = input(vec![meta(CAROL, true)], &buy_in_names(10_000_000, DAVE)).receive;
+    let without = instruct(&plain, buy_in_names(10_000_000, DAVE));
+    let with = instruct(&plain, paid_from(TokenSource::Ata { payer: CAROL }, buy_in_names(10_000_000, DAVE)));
+    assert_eq!(without.sync_messages, with.sync_messages);
+    assert_eq!(to_bytes(&without.events), to_bytes(&with.events));
+    assert_eq!(without.post_state, with.post_state);
+}
+
+#[test]
+#[should_panic(expected = "the paying holding holds another token: pay from a holding of the registry's token")]
+fn paying_from_an_own_holding_of_another_token_is_refused() {
+    let mut chain = Chain::with_token_pay();
+    own_holding(&mut chain, ALICE, OTHER_DEF, NAMES_FUNDS);
+    chain.fund(BOB, 0);
+    // The treasury's holding would refuse the credit too; the registry refuses first.
+    chain.register_paid_from(ALICE, TokenSource::Own, year_price(), &[]);
+}
+
+#[test]
+#[should_panic(expected = "the payer holds no token")]
+fn paying_from_an_own_holding_that_does_not_exist_is_refused() {
+    let mut chain = Chain::with_token_pay();
+    chain.register_paid_from(ALICE, TokenSource::Own, year_price(), &[]);
+}
+
+#[test]
+#[should_panic(expected = "sender holding must authorize the transfer")]
+fn an_own_payment_needs_the_grant_over_the_payers_token_actor() {
+    let mut chain = Chain::with_token_pay();
+    own_holding(&mut chain, ALICE, NAMES_DEF, NAMES_FUNDS);
+    chain.ready_commitment(&slot(&JEF), ALICE, NOW);
+    let mut plan_in = input(vec![meta(ALICE, true)], &Instruction::SetPrimary { name: String::new() });
+    plan_in.receive.grants.remove(&token_actor(ALICE));
+    let response = instruct(
+        &plan_in.receive,
+        paid_from(TokenSource::Own, register_in_names(JEF, DEFAULT_TIER, TERM_1Y, year_price(), NOW, route())),
+    );
+    chain.dispatch_messages(reg_actor(ALICE), response.sync_messages);
+}
+
+#[test]
+fn a_free_registration_from_an_own_holding_reads_and_moves_nothing() {
+    let mut chain = Chain::with_token_pay();
+    chain.token_moves.clear();
+    // The treasury registers for itself: owed nothing, so no holding is needed.
+    chain.register_paid_from(BOB, TokenSource::Own, 0, &[]);
+    assert!(chain.token_moves.is_empty());
+    assert!(!chain.touched.contains(&token_actor(BOB)));
+    assert_eq!(chain.record(&JEF).expect("registered").owner, owner_tag(&slot(&JEF), &BOB));
+}
+
+#[test]
+fn renewing_buying_and_buying_a_subname_pay_from_an_own_holding_too() {
+    let mut chain = Chain::with_token_pay();
+    chain.register_in_names(&JEF, DEFAULT_TIER, ALICE, TERM_1Y, year_price(), NOW);
+    let s = slot(&JEF);
+    own_holding(&mut chain, DAVE, NAMES_DEF, NAMES_FUNDS);
+    chain.token_moves.clear();
+    chain.run(
+        vec![meta(DAVE, true)],
+        paid_from(
+            TokenSource::Own,
+            Instruction::RenewWithToken { id: s, term: TERM_1Y, fee: year_price(), now: NOW, route: route() },
+        ),
+    );
+    assert_eq!(chain.token_moves, vec![(DAVE, holding_of(BOB), year_price())]);
+
+    chain.run(
+        vec![meta(ALICE, true)],
+        Instruction::SetSubnameSale { id: s, sale: Some(SubnameSale { price: 500_000, payout: CAROL }) },
+    );
+    chain.commit_subname(&s, &BLOG_SUB, DAVE, NOW + 3, true);
+    chain.token_moves.clear();
+    chain.run_exactly(
+        vec![meta(DAVE, true)],
+        paid_from(
+            TokenSource::Own,
+            Instruction::BuySubnameWithToken {
+                parent_id: s,
+                sub_id: BLOG_SUB,
+                sealed: Vec::new(),
+                price: 500_000,
+                payout: Some(CAROL),
+                now: NOW + 3 + PUBLIC_MIN_COMMIT_AGE_MS,
+                secret: SECRET,
+                route: route(),
+            },
+        ),
+    );
+    assert_eq!(chain.token_moves, vec![(DAVE, holding_of(CAROL), 500_000)]);
+    assert_eq!(chain.subname(&s, &BLOG_SUB).expect("bought").owner, owner_tag(&BLOG_SUB, &DAVE));
+}
+
+#[test]
+fn a_payer_signing_too_pays_from_its_ata_for_the_signer_who_owns_the_name() {
+    let mut chain = Chain::with_token_pay();
+    let (alice0, dave0) = (chain.names(ALICE), chain.names(DAVE));
+    chain.token_moves.clear();
+    let dave_pays = TokenSource::Ata { payer: DAVE };
+    // Without DAVE's signature the root holds no grant over DAVE's ATA actor.
+    let mut unsigned = chain.clone();
+    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        unsigned.register_paid_from(ALICE, dave_pays, year_price(), &[]);
+    }));
+    assert!(
+        refused.as_ref().is_err_and(|panic| panic_message(panic).contains("ATA owner must authorize spending")),
+        "{:?}",
+        refused.map_err(|panic| panic_message(&panic))
+    );
+    chain.register_paid_from(ALICE, dave_pays, year_price(), &[Actor::new(DAVE, ATA_PROGRAM)]);
+    assert_eq!(chain.token_moves, vec![(holding_of(DAVE), holding_of(BOB), year_price())]);
+    assert_eq!((chain.names(ALICE), chain.names(DAVE)), (alice0, dave0 - year_price()));
+    assert_eq!(chain.record(&JEF).expect("registered").owner, owner_tag(&slot(&JEF), &ALICE));
+    assert!(chain.touched.contains(&Actor::new(DAVE, ATA_PROGRAM)));
+}
+
+#[test]
+fn pay_from_carries_only_the_four_token_instructions_once() {
+    let chain = Chain::with_token_pay();
+    let refusal = |instruction: Instruction| {
+        let mut attempt = chain.clone();
+        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            attempt.run_exactly(vec![meta(ALICE, true)], paid_from(TokenSource::Own, instruction));
+        }))
+        .expect_err("refused");
+        panic_message(&panic)
+    };
+    let carries = "PayFrom carries RegisterWithToken, RenewWithToken, BuyWithToken or BuySubnameWithToken";
+    assert_eq!(refusal(Instruction::SetPrimary { name: "jef".into() }), carries);
+    assert_eq!(
+        refusal(paid_from(TokenSource::Own, register_in_names(JEF, DEFAULT_TIER, TERM_1Y, 1, NOW, route()))),
+        carries
+    );
+}
+
+#[test]
+fn a_holding_reply_only_ever_checks_the_payers_own_token_actor() {
+    let state = to_bytes(&TokenState::Holding { definition_id: NAMES_DEF, balance: 5 });
+    let reply = to_bytes(&StateReply { state: state.clone().into() });
+    assert_eq!(state.len(), 49);
+    assert_eq!(reply[0], 49, "a reply starts with its state's length");
+    assert!(borsh::from_slice::<Message>(&reply).is_err(), "a holding reply is no registry message");
+    let reply_from = |from: Actor| ReceiveInput {
+        receiver: reg_actor(ALICE),
+        from: Some(from),
+        grants: BTreeSet::new(),
+        pre_state: Default::default(),
+        message: reply.clone().into(),
+    };
+    let checked = receive(&reply_from(token_actor(ALICE)));
+    assert_eq!(
+        checked.sync_messages,
+        vec![effect(
+            names_pay_address(&PROGRAM),
+            &PROGRAM,
+            Effect::RequireTokenHolding { token_program: TOKEN_PROGRAM, definition: NAMES_DEF },
+        )]
+    );
+    assert_eq!(checked.post_state, None, "the reply keeps the signer's actor as it is");
+    for stranger in [token_actor(BOB), reg_actor(ALICE)] {
+        let panic = std::panic::catch_unwind(|| receive(&reply_from(stranger)).sync_messages.len())
+            .expect_err("refused");
+        assert_eq!(panic_message(&panic), "a token holding reply comes from the payer's own token actor");
+    }
+    // NamesPay refuses another token program as well as another token.
+    let mut chain = Chain::with_token_pay();
+    own_holding(&mut chain, ALICE, NAMES_DEF, 1);
+    let names_pay = chain.data(&names_pay_address(&PROGRAM)).to_vec();
+    names_pay::require_holding(&names_pay, &TOKEN_PROGRAM, &NAMES_DEF);
+    let wrong_program = std::panic::catch_unwind(|| {
+        names_pay::require_holding(&names_pay, &ATA_PROGRAM, &NAMES_DEF);
+    })
+    .expect_err("refused");
+    assert_eq!(panic_message(&wrong_program), "the paying holding is not the route's token program's");
+}
+
+#[test]
+fn pay_from_encodings_match_the_specification() {
+    let hex = |bytes: Vec<u8>| -> String { bytes.iter().map(|byte| format!("{byte:02x}")).collect() };
+    let renew = Instruction::RenewWithToken { id: [0x11; 32], term: 1, fee: 7, now: NOW, route: route() };
+    let inner = hex(to_bytes(&renew));
+    assert_eq!(hex(to_bytes(&paid_from(TokenSource::Own, renew.clone()))), format!("2200{inner}"));
+    assert_eq!(
+        hex(to_bytes(&paid_from(TokenSource::Ata { payer: AccountId::new([0x02; 32]) }, renew))),
+        format!("2201{}{inner}", "02".repeat(32))
+    );
+    assert_eq!(
+        hex(to_bytes(&TokenMessage::Transfer { to: AccountId::new([0x03; 32]), amount: 100_000 })),
+        format!("02{}a0860100000000000000000000000000", "03".repeat(32))
+    );
+    assert_eq!(hex(to_bytes(&TokenMessage::ReadState)), "06");
+    assert_eq!(
+        hex(to_bytes(&TokenState::Holding { definition_id: AccountId::new([0x4e; 32]), balance: 9 })),
+        format!("01{}09000000000000000000000000000000", "4e".repeat(32))
+    );
 }

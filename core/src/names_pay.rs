@@ -9,7 +9,7 @@
 //! owner), the token price table and the token re-release premium.
 //!
 //! A payment is two chained calls from the payer's registry actor to the payer's ATA actor
-//! (`(payer, ata_program)`), see [`token_payment`]:
+//! (`(payer, ata_program)`), see [`send_payments`]:
 //!
 //! 1. ATA `Create` of the recipient's holding: a no-op when it exists, otherwise it creates it.
 //!    Either way it is a synchronous call to the recipient's holding, so the transaction must
@@ -21,15 +21,31 @@
 //! taken from the client, so the token is fixed by the address: a holding of another token
 //! has another address. The client names the route in the instruction (the root actor cannot
 //! read other accounts) and the `NamesPay` account checks it against the stored one.
+//!
+//! **Private payers** (`Instruction::PayFrom`, [`TokenSource`]). An ATA holding is a public PDA
+//! of the ATA program derived from its owner, so paying from it shows one stable public
+//! address per owner: every name it pays for is linked to it, as is whatever funded it. A
+//! private account instead holds the token itself, as its own actor under the token program
+//! (`(private_account, token_program)`), and pays from there ([`TokenSource::Own`]). Nothing
+//! derives that actor's address from the token, so the registry checks the token itself: the
+//! payment first sends the token program `ReadState` at that actor, the token program replies
+//! with the holding's state (a `StateReply`, which [`crate::receive`] takes), and
+//! [`holding_reply`] forwards its definition to [`NamesPay`], which refuses any but the
+//! route's. The credit is bound a second time on the recipient side: the `Create` makes the
+//! transaction declare the recipient's holding, so the credit runs in the same transaction,
+//! where the token program refuses a credit of another token ("recipient holds another
+//! token"). In a privacy-preserving transaction all of the payer's side runs inside the proof;
+//! the chain sees the recipient's holding credited by a blinded sender, as with a private LEZ
+//! payment to the treasury.
 
 use borsh::{BorshDeserialize, BorshSerialize};
 use lee_core::{
     account::{AccountId, Actor},
     native_token::NATIVE_TOKEN_PROGRAM_ID,
-    program::{PdaSeed, ReceiveInput, Response, SyncMessage},
+    program::{PdaSeed, ReceiveInput, Response, StateReply, SyncMessage},
 };
 
-use crate::{DEFAULT_PREMIUM_START, DEFAULT_PRICES, PRICE_TIERS, TERMS, sha256};
+use crate::{DEFAULT_PREMIUM_START, DEFAULT_PRICES, Effect, PRICE_TIERS, TERMS, effect, sha256};
 
 const NAMES_PAY_SEED_DOMAIN: &[u8] = b"logos-names/v8/names-pay";
 
@@ -94,6 +110,78 @@ pub enum AtaMessage {
     },
 }
 
+/// Where a token payment comes from: the `source` of `Instruction::PayFrom`. Without
+/// `PayFrom`, a `*WithToken` instruction pays from the signer's own ATA holding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub enum TokenSource {
+    /// `0`: the signer's own token actor, `(signer, route.token_program)`: how a private
+    /// account holds a token (a public account can hold one this way too). The registry reads
+    /// it first and refuses any token but the route's (see the module notes).
+    Own,
+    /// `1`: `payer`'s ATA holding, `payer` signing the transaction as well: someone else pays
+    /// for the signer, who becomes the owner (a public payer paying for a private owner).
+    Ata { payer: AccountId },
+}
+
+/// The wire layout of `token_core::Message` (lez-programs `programs/token/core`), for the two
+/// variants the registry sends. Borsh tags there: `NewDefinition` 0, `InitializeHolding` 1,
+/// `Transfer` 2, `Burn` 3, `Mint` 4, `SetAuthority` 5, `ReadState` 6 (append-only).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TokenMessage {
+    /// Move `amount` from the receiving holding (authorized) to the holding `to`, which must
+    /// already hold the same token.
+    Transfer { to: AccountId, amount: u128 },
+    /// Reply to the sender with this actor's state, as a `StateReply`.
+    ReadState,
+}
+
+const TOKEN_TRANSFER_TAG: u8 = 2;
+const TOKEN_READ_STATE_TAG: u8 = 6;
+
+impl BorshSerialize for TokenMessage {
+    fn serialize<W: borsh::io::Write>(&self, writer: &mut W) -> borsh::io::Result<()> {
+        match self {
+            Self::Transfer { to, amount } => {
+                TOKEN_TRANSFER_TAG.serialize(writer)?;
+                to.serialize(writer)?;
+                amount.serialize(writer)
+            }
+            Self::ReadState => TOKEN_READ_STATE_TAG.serialize(writer),
+        }
+    }
+}
+
+impl BorshDeserialize for TokenMessage {
+    fn deserialize_reader<R: borsh::io::Read>(reader: &mut R) -> borsh::io::Result<Self> {
+        match u8::deserialize_reader(reader)? {
+            TOKEN_TRANSFER_TAG => Ok(Self::Transfer {
+                to: AccountId::deserialize_reader(reader)?,
+                amount: u128::deserialize_reader(reader)?,
+            }),
+            TOKEN_READ_STATE_TAG => Ok(Self::ReadState),
+            tag => Err(borsh::io::Error::new(
+                borsh::io::ErrorKind::InvalidData,
+                format!("not a token message the registry sends: tag {tag}"),
+            )),
+        }
+    }
+}
+
+/// The wire layout of `token_core::TokenState`, a token actor's state: a definition or a
+/// holding.
+#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub enum TokenState {
+    Definition {
+        name: String,
+        total_supply: u128,
+        authority: Option<AccountId>,
+    },
+    Holding {
+        definition_id: AccountId,
+        balance: u128,
+    },
+}
+
 /// The seed behind [`names_pay_address`].
 #[must_use]
 pub fn names_pay_seed() -> PdaSeed {
@@ -128,53 +216,117 @@ pub fn ata_holding_address(
     AccountId::for_public_pda(ata_program, &ata_seed(token_program, owner, definition))
 }
 
-/// The two chained calls that pay `amount` of `route`'s token from the signer's ATA holding
-/// to `recipient`'s: `Create` the recipient's holding (no-op if it exists; it makes the
-/// transaction declare that holding, so the credit lands in this transaction), then
-/// `Transfer` with the grant the signer lent over its ATA actor.
-pub(crate) fn token_payment(
+/// `response` plus the token payments `(recipient, amount)` from `source`, in order; a zero
+/// amount sends nothing. Each payment is two chained calls through the payer's ATA actor
+/// `(payer, ata_program)`:
+///
+/// 1. `Create` the recipient's ATA holding: a no-op if it exists. It makes the transaction
+///    declare that holding, so the credit lands in this transaction, on a holding whose address
+///    fixes the token.
+/// 2. The debit: an ATA `Transfer` with the grant the payer lent over its ATA actor
+///    ([`TokenSource::Ata`], the default), or a token `Transfer` from the signer's own token
+///    actor with the grant over it ([`TokenSource::Own`]), which the registry checks first with
+///    one `ReadState` ([`holding_reply`]).
+pub(crate) fn send_payments(
+    mut response: Response,
     input: &ReceiveInput,
+    source: &TokenSource,
     route: &TokenRoute,
-    recipient: &AccountId,
-    amount: u128,
-) -> [SyncMessage; 2] {
-    let ata = Actor::new(input.receiver.account_id, route.ata_program);
-    [
-        SyncMessage::new(
+    payments: &[(AccountId, u128)],
+) -> Response {
+    let payer = match source {
+        TokenSource::Own => input.receiver.account_id,
+        TokenSource::Ata { payer } => *payer,
+    };
+    let ata = Actor::new(payer, route.ata_program);
+    let own = Actor::new(payer, route.token_program);
+    if *source == TokenSource::Own && payments.iter().any(|(_, amount)| *amount > 0) {
+        response = response.send(SyncMessage::new(own, &TokenMessage::ReadState));
+    }
+    for (recipient, amount) in payments {
+        if *amount == 0 {
+            continue;
+        }
+        let create = SyncMessage::new(
             ata,
             &AtaMessage::Create {
                 token_program_id: route.token_program,
                 owner: *recipient,
                 definition: route.definition,
             },
-        ),
-        SyncMessage::new(
-            ata,
-            &AtaMessage::Transfer {
-                token_program_id: route.token_program,
-                definition: route.definition,
-                to: route.holding(recipient),
-                amount,
-            },
-        )
-        .with_lent_grant(input),
-    ]
+        );
+        let debit = match source {
+            TokenSource::Ata { .. } => SyncMessage::new(
+                ata,
+                &AtaMessage::Transfer {
+                    token_program_id: route.token_program,
+                    definition: route.definition,
+                    to: route.holding(recipient),
+                    amount: *amount,
+                },
+            ),
+            TokenSource::Own => SyncMessage::new(
+                own,
+                &TokenMessage::Transfer {
+                    to: route.holding(recipient),
+                    amount: *amount,
+                },
+            ),
+        }
+        .with_lent_grant(input);
+        response = response.send(create).send(debit);
+    }
+    response
 }
 
-/// `response` plus [`token_payment`] of `amount` to `recipient`; nothing when `amount == 0`.
-pub(crate) fn send_payment(
-    response: Response,
-    input: &ReceiveInput,
-    route: &TokenRoute,
-    recipient: &AccountId,
-    amount: u128,
-) -> Response {
-    if amount == 0 {
-        return response;
-    }
-    token_payment(input, route, recipient, amount)
-        .into_iter()
-        .fold(response, Response::send)
+/// At the signer's registry actor: the token program's [`StateReply`] to the `ReadState` a
+/// [`TokenSource::Own`] payment sends, carrying the signer's own token actor's state. Refuses
+/// anything but a holding, then has [`NamesPay`] check that it is the route's token program's
+/// holding of the route's token (`Effect::RequireTokenHolding`). The reply only ever leads to
+/// that check, so a reply from anywhere else can only fail the transaction.
+pub(crate) fn holding_reply(input: &ReceiveInput, reply: &StateReply) -> Response {
+    let program = &input.receiver.program_account_id;
+    let from = input
+        .from
+        .expect("a token holding reply comes from the payer's token actor");
+    assert!(
+        from.account_id == input.receiver.account_id && from.program_account_id != *program,
+        "a token holding reply comes from the payer's own token actor"
+    );
+    let state: &[u8] = reply.state.as_ref();
+    assert!(
+        !state.is_empty(),
+        "the payer holds no token: initialize a holding of the registry's token first"
+    );
+    let definition = match borsh::from_slice::<TokenState>(state) {
+        Ok(TokenState::Holding { definition_id, .. }) => definition_id,
+        Ok(TokenState::Definition { .. }) => {
+            panic!("the payer's token actor is a token definition, not a holding")
+        }
+        Err(_) => panic!("the payer's token actor holds no token state"),
+    };
+    Response::keep_state().send(effect(
+        names_pay_address(program),
+        program,
+        Effect::RequireTokenHolding {
+            token_program: from.program_account_id,
+            definition,
+        },
+    ))
+}
+
+/// At [`NamesPay`]: the holding a [`TokenSource::Own`] payment debits belongs to the route's
+/// token program and holds the route's token.
+pub(crate) fn require_holding(pre_data: &[u8], token_program: &AccountId, definition: &AccountId) {
+    let pay = load(pre_data).expect("token payment is not set up");
+    assert!(
+        *token_program == pay.route.token_program,
+        "the paying holding is not the route's token program's"
+    );
+    assert!(
+        *definition == pay.route.definition,
+        "the paying holding holds another token: pay from a holding of the registry's token"
+    );
 }
 
 /// Refuses a route that names the zero account (the native token program's id), or the

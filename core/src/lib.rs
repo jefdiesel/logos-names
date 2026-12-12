@@ -55,8 +55,8 @@ pub use market::{
     bucket_of, market_bucket_address, market_bucket_seed, rerelease_premium, sale_split,
 };
 pub use names_pay::{
-    AtaMessage, DEFAULT_TOKEN_PREMIUM_START, DEFAULT_TOKEN_PRICES, NamesPay, TokenRoute, ata_holding_address,
-    ata_seed, names_pay_address, names_pay_seed,
+    AtaMessage, DEFAULT_TOKEN_PREMIUM_START, DEFAULT_TOKEN_PRICES, NamesPay, TokenMessage, TokenRoute,
+    TokenSource, TokenState, ata_holding_address, ata_seed, names_pay_address, names_pay_seed,
 };
 pub use nft::{
     DEFAULT_DEED_CONTENT, LinkedAuthority, NFT_MESSAGE_TAG_AUTHORITY_SYNC, NftAuthorityOp,
@@ -68,7 +68,7 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use lee_core::{
     account::{AccountId, Actor},
     native_token,
-    program::{PdaSeed, ProgramEvent, ReceiveInput, Response, SyncMessage},
+    program::{PdaSeed, ProgramEvent, ReceiveInput, Response, StateReply, SyncMessage},
 };
 
 /// Record layout version written by this program.
@@ -551,6 +551,15 @@ pub enum Instruction {
         secret: [u8; 32],
         route: TokenRoute,
     },
+    /// `0x22`: one of `RegisterWithToken`, `RenewWithToken`, `BuyWithToken` or
+    /// `BuySubnameWithToken`, unchanged, paid from `source` instead of the signer's ATA
+    /// holding. The signer still becomes the owner (or buyer) exactly as without it. With
+    /// [`TokenSource::Own`] a private signer pays from its own private holding inside a
+    /// privacy-preserving transaction.
+    PayFrom {
+        source: TokenSource,
+        instruction: Box<Instruction>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
@@ -887,6 +896,13 @@ pub enum Effect {
     RequireTokenRoute { route: TokenRoute },
     /// On settings: a paid LEZ `BuySubname` is refused while token pay is on.
     RequireLezPay,
+    /// On [`NamesPay`]: the holding a [`TokenSource::Own`] payment debits is `token_program`'s
+    /// holding of `definition`; both must be the route's. Sent from the signer's registry
+    /// actor on the token program's reply to `ReadState`.
+    RequireTokenHolding {
+        token_program: AccountId,
+        definition: AccountId,
+    },
 }
 
 // ── Events ──────────────────────────────────────────────────────────────
@@ -1565,7 +1581,22 @@ fn apply_site_dir_on_record(
 
 // ── Entry points ────────────────────────────────────────────────────────
 
-/// Handles a message to one of this program's actors. The guest's entry point.
+/// The guest's entry point: a [`Message`], or else the token program's `StateReply` to the
+/// `ReadState` a [`TokenSource::Own`] payment sends (a reply never decodes as a `Message`:
+/// its first byte is its state's length, and a holding's is 49).
+#[must_use]
+pub fn receive(input: &ReceiveInput) -> Response {
+    match borsh::from_slice::<Message>(&input.message) {
+        Ok(message) => handle(input, message),
+        Err(_) => {
+            let reply: StateReply =
+                borsh::from_slice(&input.message).expect("message must decode from borsh");
+            names_pay::holding_reply(input, &reply)
+        }
+    }
+}
+
+/// Handles a message to one of this program's actors.
 #[must_use]
 pub fn handle(input: &ReceiveInput, message: Message) -> Response {
     match message {
@@ -1679,6 +1710,18 @@ fn apply_nft_transfer_hook(
 /// Turns an instruction from the signer into the effects it has on other actors.
 #[must_use]
 pub fn instruct(input: &ReceiveInput, instruction: Instruction) -> Response {
+    let signer_ata = TokenSource::Ata {
+        payer: input.receiver.account_id,
+    };
+    instruct_paid_from(input, instruction, &signer_ata)
+}
+
+/// [`instruct`], with token payments made from `source`.
+fn instruct_paid_from(
+    input: &ReceiveInput,
+    instruction: Instruction,
+    source: &TokenSource,
+) -> Response {
     assert!(input.is_authorized(), "the signer's account must sign");
     let program = &input.receiver.program_account_id;
     let signer = &input.receiver.account_id;
@@ -2446,6 +2489,22 @@ pub fn instruct(input: &ReceiveInput, instruction: Instruction) -> Response {
                 premium_start,
             },
         )),
+        Instruction::PayFrom {
+            source,
+            instruction,
+        } => {
+            assert!(
+                matches!(
+                    *instruction,
+                    Instruction::RegisterWithToken { .. }
+                        | Instruction::RenewWithToken { .. }
+                        | Instruction::BuyWithToken { .. }
+                        | Instruction::BuySubnameWithToken { .. }
+                ),
+                "PayFrom carries RegisterWithToken, RenewWithToken, BuyWithToken or BuySubnameWithToken"
+            );
+            instruct_paid_from(input, *instruction, &source)
+        }
         Instruction::RegisterWithToken {
             id,
             sealed,
@@ -2509,7 +2568,7 @@ pub fn instruct(input: &ReceiveInput, instruction: Instruction) -> Response {
                     program,
                     Effect::WritePage { sealed: Vec::new() },
                 ));
-            names_pay::send_payment(response, input, &route, &route.treasury, fee)
+            names_pay::send_payments(response, input, source, &route, &[(route.treasury, fee)])
         }
         Instruction::RenewWithToken {
             id,
@@ -2544,7 +2603,7 @@ pub fn instruct(input: &ReceiveInput, instruction: Instruction) -> Response {
                         now,
                     },
                 ));
-            names_pay::send_payment(response, input, &route, &route.treasury, fee)
+            names_pay::send_payments(response, input, source, &route, &[(route.treasury, fee)])
         }
         Instruction::BuyWithToken {
             id,
@@ -2584,13 +2643,12 @@ pub fn instruct(input: &ReceiveInput, instruction: Instruction) -> Response {
                     program,
                     Effect::WritePage { sealed: Vec::new() },
                 ));
-            if pay_to == route.treasury {
-                names_pay::send_payment(response, input, &route, &route.treasury, price)
+            let payments = if pay_to == route.treasury {
+                vec![(route.treasury, price)]
             } else {
-                let response =
-                    names_pay::send_payment(response, input, &route, &pay_to, seller_amount);
-                names_pay::send_payment(response, input, &route, &route.treasury, fee)
-            }
+                vec![(pay_to, seller_amount), (route.treasury, fee)]
+            };
+            names_pay::send_payments(response, input, source, &route, &payments)
         }
         Instruction::BuySubnameWithToken {
             parent_id,
@@ -2637,16 +2695,16 @@ pub fn instruct(input: &ReceiveInput, instruction: Instruction) -> Response {
                     },
                 ));
             match to {
-                Some(to) => names_pay::send_payment(
+                Some(to) => names_pay::send_payments(
                     response.send(effect(
                         settings_address(program),
                         program,
                         Effect::RequireTokenPay { route },
                     )),
                     input,
+                    source,
                     &route,
-                    &to,
-                    price,
+                    &[(to, price)],
                 ),
                 None => response,
             }
@@ -4045,6 +4103,13 @@ pub fn apply(program: &AccountId, effect: Effect, pre_data: &[u8]) -> Response {
                 settings.mode != MODE_TOKEN,
                 "this registry takes Names tokens: use BuySubnameWithToken"
             );
+            Response::keep_state()
+        }
+        Effect::RequireTokenHolding {
+            token_program,
+            definition,
+        } => {
+            names_pay::require_holding(pre_data, &token_program, &definition);
             Response::keep_state()
         }
     }
