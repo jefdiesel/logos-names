@@ -7543,6 +7543,14 @@ export function poolRowText(pool, known) {
 // to pull the LP data out too, we need some more details on a subpage"): a pool's LP token isn't a
 // token row in Assets; each share is listed under "Your pools" and opens its own page. ──
 
+/// A pool's LP token as the wallet names it (Jef 2026-12-12: "the LP token should be called like
+/// NAMESWLEZ"): its two symbols run together in capitals. On chain Logos's exchange names every
+/// pool's token "LP Token", so the wallet names it after its pair instead.
+export function lpSymbol(symbolA, symbolB) {
+    var a = clean(String(symbolA || "")).replace(/[^A-Za-z0-9]/g, ""), b = clean(String(symbolB || "")).replace(/[^A-Za-z0-9]/g, "")
+    return a !== "" && b !== "" ? (a + b).toUpperCase() : "LP"
+}
+
 function poolsByLp(pools) {
     var byLp = {}
     ;(pools && Array.isArray(pools.pools) ? pools.pools : []).forEach(function(p) {
@@ -7589,7 +7597,8 @@ export function poolShares(rows, pools, known) {
         var held = r.asset && r.asset.base !== undefined ? String(r.asset.base) : String(r.amount).replace(/[^0-9]/g, "")
         var s = { key: String(r.key), account: String(r.account), lpDefinition: String(r.definition), held: held, known: p !== null,
                   title: "Pool share", line: "Reading which pool it is…", lines: [], addresses: [], a: "", b: "", pool: "" }
-        s.addresses = [{ label: "Your LP account", id: bare(r.account) }, { label: "LP token", id: String(r.definition) }]
+        s.addresses = [{ label: "Held at", id: bare(r.account) }, { label: "Pool token", id: String(r.definition) }]
+        s.lp = "LP"
         if (p === null) {
             out.push(s)
             return
@@ -7603,16 +7612,19 @@ export function poolShares(rows, pools, known) {
         s.a = String(p.a)
         s.b = String(p.b)
         s.title = sym(p.a) + " / " + sym(p.b) + " pool"
+        s.lp = lpSymbol(sym(p.a), sym(p.b))
+        s.addresses = [{ label: "Held at", id: bare(r.account) }, { label: s.lp, id: String(r.definition) }]
         s.share = (pct >= 99.995 ? "100" : pct.toFixed(pct < 1 ? 3 : 2)) + "%"
         s.worth = shown(ra * f) + " " + sym(p.a) + " + " + shown(rb * f) + " " + sym(p.b)
-        s.line = s.share + " of the pool · about " + s.worth
+        s.line = grouped(held) + " " + s.lp + " · " + s.share + " of the pool · about " + s.worth
         s.lines = [
-            { label: "Your share", value: s.share + " of the pool (" + grouped(held) + " of " + grouped(String(p.lp_supply)) + " LP tokens)", mine: true },
+            { label: "Your share", value: s.share + " of the pool (" + grouped(held) + " of " + grouped(String(p.lp_supply)) + " " + s.lp + ")", mine: true },
             { label: "Worth now", value: "about " + s.worth + ", what you'd get back if you took it all out", mine: true },
             { label: "Pool holds", value: shown(ra) + " " + sym(p.a) + " and " + shown(rb) + " " + sym(p.b), mine: false },
             { label: "Price", value: ra > 0 && rb > 0 ? poolStartPrice(ra, rb, sym(p.a), sym(p.b)) : "none yet", mine: false },
             { label: "Swap fee", value: (bps >= 0 ? String(bps / 100) + "%" : "unknown") + " of each swap, kept in the pool: it adds to what every share is worth", mine: false },
-            { label: "Locked", value: "1,000 LP tokens stay in the pool forever, so it is never empty", mine: false }
+            { label: "Locked", value: "1,000 " + s.lp + " stay in the pool forever, so it is never empty", mine: false },
+            { label: "Name", value: s.lp + " is the wallet's name for this pool's token (on chain the exchange calls every pool's token \"LP Token\")", mine: false }
         ]
         s.addresses = [{ label: "Pool", id: String(p.pool) }].concat(s.addresses)
         out.push(s)
@@ -7634,9 +7646,10 @@ export function poolStartPrice(amountA, amountB, symbolA, symbolB) {
 export function poolPlanLines(plan, kind, symbolA, symbolB, amountA, amountB) {
     if (!plan)
         return []
+    var lp = lpSymbol(plan.name_a || symbolA, plan.name_b || symbolB)
     var lines = [{ label: "Pool", value: clean(String(plan.name_a || symbolA)) + " / " + clean(String(plan.name_b || symbolB)) }]
     if (kind === "remove") {
-        lines.push({ label: "You burn", value: grouped(String(plan.lp)) + " of your " + grouped(String(plan.lp_held)) + " LP tokens" })
+        lines.push({ label: "You burn", value: grouped(String(plan.lp)) + " of your " + grouped(String(plan.lp_held)) + " " + lp })
         lines.push({ label: "You get back", value: "about " + String(plan.shown_a) + " and " + String(plan.shown_b) })
         return lines
     }
@@ -7645,11 +7658,11 @@ export function poolPlanLines(plan, kind, symbolA, symbolB, amountA, amountB) {
         var price = poolStartPrice(amountA, amountB, plan.name_a || symbolA, plan.name_b || symbolB)
         if (price !== "")
             lines.push({ label: "Starting price", value: price })
-        lines.push({ label: "You get", value: grouped(String(plan.lp_yours)) + " LP tokens: the whole pool, less " + grouped(String(plan.lp_locked || "1000")) + " locked in it forever" })
+        lines.push({ label: "You get", value: grouped(String(plan.lp_yours)) + " " + lp + ": the whole pool, less " + grouped(String(plan.lp_locked || "1000")) + " locked in it forever" })
         if (/^[0-9]+$/.test(String(plan.swap_fee_bps || "")))
             lines.push({ label: "Swap fee", value: (Number(plan.swap_fee_bps) / 100) + "% of every trade, kept by the pool for its LP holders" })
     } else {
-        lines.push({ label: "You get", value: "about " + grouped(String(plan.lp_minted)) + " LP tokens (" + String(plan.share_of_new || "") + " of the pool)" })
+        lines.push({ label: "You get", value: "about " + grouped(String(plan.lp_minted)) + " " + lp + " (" + String(plan.share_of_new || "") + " of the pool)" })
     }
     var moved = []
     if (/^[1-9][0-9]*$/.test(String(plan.from_receive_a || "")))

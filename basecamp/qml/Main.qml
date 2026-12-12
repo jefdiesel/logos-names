@@ -16123,7 +16123,7 @@ Item {
                                     Part { Layout.topMargin: 0; Layout.fillWidth: true; text: "Pools" }
                                     Link { text: "Close"; color: root.dim; font.pixelSize: root.px(14); onPressed: { root.poolOpen = false; root.poolEdited() } }
                                 }
-                                Hint { font.pixelSize: root.px(15); text: "A pool lets anyone swap between its two tokens. You put in both; the ratio you put in sets the starting price. You get LP tokens for your share of the pool and its fees, and can take your share out any time. Every token pairs with " + (root.wrappedNative ? root.wrappedNative.symbol : "wLEZ") + "." }
+                                Hint { font.pixelSize: root.px(15); text: "A pool lets anyone swap between its two tokens. You put in both; the ratio you put in sets the starting price. You get the pool's token, named after the pair (NAMES and wLEZ make NAMESWLEZ), for your share of the pool and its fees, and can take your share out any time. Every token pairs with " + (root.wrappedNative ? root.wrappedNative.symbol : "wLEZ") + "." }
                                 StatusLine { visible: root.pools === null && root.poolsReading; kind: "working"; text: "Reading the pools on the network…" }
                                 Hint { visible: root.pools !== null && root.pools.pools.length === 0; color: root.ink; font.pixelSize: root.px(15); text: "No pools yet among your tokens." }
                                 Repeater {
@@ -16215,7 +16215,7 @@ Item {
                                     size: 15
                                     numbersOnly: true
                                     longNumbers: true
-                                    hint: "LP tokens to take out (empty: all of yours)"
+                                    hint: root.poolA !== "" && root.poolB !== "" ? Logic.lpSymbol(root.poolSymbol(root.poolA), root.poolSymbol(root.poolB)) + " to take out (empty: all of yours)" : "Pool tokens to take out (empty: all of yours)"
                                     enabled: root.poolJob === null
                                     onTextChanged: { if (text !== root.poolLp) { root.poolLp = text; root.poolEdited() } }
                                     onAccepted: root.poolCheck(0)

@@ -4503,7 +4503,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   check("poolPlanLines: create shows deposits, price, LP and fee; remove shows what comes back", [
     L.poolPlanLines({ name_a: "TKNA", name_b: "wLEZ", shown_a: "10,000 TKNA", shown_b: "10,000 wLEZ", lp_yours: "9000", lp_locked: "1000", swap_fee_bps: "30", from_receive_a: "0", from_receive_b: "5" }, "create", "TKNA", "wLEZ", "10000", "10000").map(l => l.label),
     L.poolPlanLines({ name_a: "TKNA", name_b: "wLEZ", lp: "500", lp_held: "9000", shown_a: "1 TKNA", shown_b: "1 wLEZ" }, "remove", "TKNA", "wLEZ", "", "").map(l => l.value)],
-    [["Pool", "You put in", "Starting price", "You get", "Swap fee", "First"], ["TKNA / wLEZ", "500 of your 9,000 LP tokens", "about 1 TKNA and 1 wLEZ"]])
+    [["Pool", "You put in", "Starting price", "You get", "Swap fee", "First"], ["TKNA / wLEZ", "500 of your 9,000 TKNAWLEZ", "about 1 TKNA and 1 wLEZ"]])
   check("poolProblemMessage: the tool's sentence without the plumbing", [
     L.poolProblemMessage("Error: refused: Failed to execute program: Guest panicked: recipient has no token holding"),
     L.poolProblemMessage("a TKNA/wLEZ pool exists already: add to it instead (names swap add)")],
@@ -4816,13 +4816,16 @@ check("poolAgreedText: add and remove carry the plan; bad or missing values ask 
     L.isPoolShareRow({ canonical: true, definition: "X", symbol: "LP Token" }, null), L.isPoolShareRow({ canonical: true, definition: "NAMESDEF", symbol: "NAMES" }, pools)],
     [["k2", "k3"], ["k2", "k3"], true, false])
   check("pool shares: named by their pool, the share and what it's worth", [share.title, share.line, share.share, share.addresses.map(a => a.label)],
-    ["NAMES / wLEZ pool", "99.99% of the pool · about 9,999,000 NAMES + 9,999,000 wLEZ", "99.99%", ["Pool", "Your LP account", "LP token"]])
+    ["NAMES / wLEZ pool", "9,999,000 NAMESWLEZ · 99.99% of the pool · about 9,999,000 NAMES + 9,999,000 wLEZ", "99.99%", ["Pool", "Held at", "NAMESWLEZ"]])
   check("pool share page: share, worth, holdings, price, fee, locked", share.lines.map(l => l.label + ": " + l.value), [
-    "Your share: 99.99% of the pool (9,999,000 of 10,000,000 LP tokens)",
+    "Your share: 99.99% of the pool (9,999,000 of 10,000,000 NAMESWLEZ)",
     "Worth now: about 9,999,000 NAMES + 9,999,000 wLEZ, what you'd get back if you took it all out",
     "Pool holds: 10,000,000 NAMES and 10,000,000 wLEZ", "Price: 1 NAMES = 1 wLEZ",
     "Swap fee: 0.3% of each swap, kept in the pool: it adds to what every share is worth",
-    "Locked: 1,000 LP tokens stay in the pool forever, so it is never empty"])
+    "Locked: 1,000 NAMESWLEZ stay in the pool forever, so it is never empty",
+    "Name: NAMESWLEZ is the wallet's name for this pool's token (on chain the exchange calls every pool's token \"LP Token\")"])
+  check("lpSymbol: the pair's symbols in capitals (Jef: \"called like NAMESWLEZ\")", [L.lpSymbol("NAMES", "wLEZ"), L.lpSymbol("TKNA", "wLEZ"), L.lpSymbol("", "wLEZ"), L.lpSymbol("a-b", "c d")],
+    ["NAMESWLEZ", "TKNAWLEZ", "LP", "ABCD"])
   check("pool shares: before the pools are read, a share says so", [L.poolShares(rows, null, known).map(s => [s.title, s.line, s.known])],
     [[["Pool share", "Reading which pool it is…", false]]])
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8")
