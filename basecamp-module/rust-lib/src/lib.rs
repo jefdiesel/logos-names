@@ -16169,9 +16169,16 @@ const SETUP_MESSAGE_LEN: u64 = 33;
 /// At most this many tokens are kept as added, per wallet and network.
 const MAX_ADDED_TOKENS: usize = 64;
 
+/// Pasted text without the spaces, quotes, backticks and sentence punctuation that come along
+/// when an address is copied out of a message ("…L8PN." or "`…L8PN`"). Base58 and LNS names
+/// never contain any of these.
+fn pasted(text: &str) -> &str {
+    text.trim().trim_matches(|c: char| c.is_whitespace() || matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | '`' | '"' | '\'' | '(' | ')' | '<' | '>' | '[' | ']' | '*'))
+}
+
 /// A token's address as the person pastes it: a bare base58 ID (or `Public/<id>`).
 fn token_address(text: &str) -> Result<AccountId, String> {
-    let text = text.trim();
+    let text = pasted(text);
     if text.is_empty() {
         return Err("Paste the token's address first.".to_owned());
     }
@@ -16187,7 +16194,7 @@ enum TokenInput {
 }
 
 fn parse_token_input(text: &str) -> Result<TokenInput, String> {
-    let text = text.trim();
+    let text = pasted(text);
     if text.is_empty() {
         return Err("Paste the token's address or LNS name first.".to_owned());
     }
@@ -16930,6 +16937,18 @@ pub extern "Rust" fn logos_module_install() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pasted_token_addresses_lose_copied_punctuation() {
+        let id = "Bd8TwAkxWSjVS28vHhcDUQa4S4WjhAiuzHF95ES3L8PN";
+        let want = token_address(id).unwrap();
+        for text in [format!("{id}."), format!("`{id}`."), format!(" **`{id}`** "), format!("\"{id}\","), format!("Public/{id}.")] {
+            assert_eq!(token_address(&text), Ok(want), "{text}");
+            assert_eq!(parse_token_input(&text), Ok(TokenInput::Address(want)), "{text}");
+        }
+        assert_eq!(parse_token_input("@wlez."), Ok(TokenInput::Name("wlez".to_owned())));
+        assert!(token_address("Bd8T.wAkx").is_err());
+    }
+
     /// 0.21.13: a commit's kept secret stays when its send may have reached the chain, and goes
     /// when nothing of it stands.
     #[test]
