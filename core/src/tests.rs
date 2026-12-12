@@ -5811,3 +5811,125 @@ fn token_pay_encodings_match_the_specification() {
         format!("01{}{}{}a0860100000000000000000000000000", "70".repeat(32), "4e".repeat(32), "03".repeat(32))
     );
 }
+
+/// A fee-mode registry (token pay never set up, or set up and switched off) where ALICE holds
+/// `JEF` (paid in LEZ), listed for 10,000,000 to DAVE, with subnames on sale for 500,000 to DAVE,
+/// and CAROL committed to `blog`.
+fn off_chains() -> [Chain; 2] {
+    let setup = |chain: &mut Chain| {
+        chain.run(
+            paying(on_registration(&JEF, ALICE), BOB),
+            register_at(JEF, Vec::new(), TERM_1Y, year_price(), NOW),
+        );
+        chain.run(
+            vec![meta(ALICE, true)],
+            Instruction::List { id: slot(&JEF), price: 10_000_000, pay_to: DAVE, expires_at: None, now: NOW, display_name: None },
+        );
+        chain.run(
+            vec![meta(ALICE, true)],
+            Instruction::SetSubnameSale { id: slot(&JEF), sale: Some(SubnameSale { price: 500_000, payout: DAVE }) },
+        );
+        chain.commit_subname(&slot(&JEF), &BLOG_SUB, CAROL, NOW + 3, true);
+    };
+    let mut never = Chain::default();
+    never.configure(PROGRAM, CAROL, PRICES);
+    never.definitions.insert(NAMES_DEF);
+    for owner in [ALICE, CAROL, DAVE] {
+        never.fund(owner, NAMES_FUNDS);
+    }
+    never.fund(BOB, 0);
+    setup(&mut never);
+    let mut switched_off = Chain::with_token_pay();
+    switched_off.set_token_pay(CAROL, route(), false);
+    setup(&mut switched_off);
+    [never, switched_off]
+}
+
+#[test]
+fn every_token_payment_is_refused_while_token_pay_is_off() {
+    let s = slot(&JEF);
+    let attempts = [
+        (vec![meta(DAVE, true)], Instruction::RenewWithToken { id: s, term: TERM_1Y, fee: year_price(), now: NOW, route: route() }),
+        (vec![meta(CAROL, true)], Instruction::BuyWithToken { id: s, price: 10_000_000, pay_to: DAVE, expected_nonce: 1, now: NOW + 1, route: route() }),
+        (
+            vec![meta(CAROL, true)],
+            Instruction::BuySubnameWithToken {
+                parent_id: s,
+                sub_id: BLOG_SUB,
+                sealed: Vec::new(),
+                price: 500_000,
+                payout: Some(DAVE),
+                now: NOW + 3 + PUBLIC_MIN_COMMIT_AGE_MS,
+                secret: SECRET,
+                route: route(),
+            },
+        ),
+    ];
+    for chain in off_chains() {
+        for (accounts, instruction) in attempts.clone() {
+            let mut attempt = chain.clone();
+            let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                attempt.run_exactly(accounts, instruction.clone());
+            }))
+            .expect_err("refused while off");
+            let message = panic_message(&refused);
+            assert!(message.contains("token payment is off"), "{instruction:?}: {message}");
+        }
+    }
+}
+
+#[test]
+fn a_free_subname_needs_no_token_pay() {
+    // Price 0: no payment, so neither the switch nor the route is read (as LEZ BuySubname).
+    for mut chain in off_chains() {
+        chain.run(
+            vec![meta(ALICE, true)],
+            Instruction::SetSubnameSale { id: slot(&JEF), sale: Some(SubnameSale { price: 0, payout: DAVE }) },
+        );
+        chain.run_exactly(
+            vec![meta(CAROL, true)],
+            Instruction::BuySubnameWithToken {
+                parent_id: slot(&JEF),
+                sub_id: BLOG_SUB,
+                sealed: Vec::new(),
+                price: 0,
+                payout: None,
+                now: NOW + 3 + PUBLIC_MIN_COMMIT_AGE_MS,
+                secret: SECRET,
+                route: route(),
+            },
+        );
+        assert!(chain.token_moves.is_empty());
+        assert!(chain.subname(&slot(&JEF), &BLOG_SUB).is_some());
+    }
+}
+
+/// KNOWN LIMIT, pinned: a paid LEZ `BuySubname` reads neither settings nor NamesPay (refusing it
+/// would change today's account list while token pay is off), so it still pays the parent's
+/// `sale.price` in LEZ while token pay is on.
+#[test]
+fn known_limit_a_paid_lez_subname_purchase_still_pays_in_lez_while_token_pay_is_on() {
+    let mut chain = Chain::with_token_pay();
+    chain.register_in_names(&JEF, DEFAULT_TIER, ALICE, TERM_1Y, year_price(), NOW);
+    let parent = slot(&JEF);
+    chain.run(
+        vec![meta(ALICE, true)],
+        Instruction::SetSubnameSale { id: parent, sale: Some(SubnameSale { price: 500_000, payout: DAVE }) },
+    );
+    chain.commit_subname(&parent, &BLOG_SUB, CAROL, NOW + 3, true);
+    chain.token_moves.clear();
+    chain.run_exactly(
+        vec![native(CAROL)],
+        Instruction::BuySubname {
+            parent_id: parent,
+            sub_id: BLOG_SUB,
+            sealed: Vec::new(),
+            price: 500_000,
+            payout: Some(DAVE),
+            now: NOW + 3 + PUBLIC_MIN_COMMIT_AGE_MS,
+            secret: SECRET,
+        },
+    );
+    assert_eq!(chain.transfers, vec![(CAROL, DAVE, 500_000)], "paid in LEZ");
+    assert!(chain.token_moves.is_empty());
+}

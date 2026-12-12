@@ -58,15 +58,27 @@ Only the registry guest changes; lez_nft does not. Same recipe as the RUNBOOK (s
   RISC0_SKIP_BUILD_KERNELS=1 cargo run --release --locked --manifest-path tools/engine-test/Cargo.toml --features lee/prove
   ```
   (needs `../lez-nft` next to this repo; `RISC0_SKIP_BUILD_KERNELS` skips the Metal kernels,
-  which only proving uses).
+  which only proving uses). risc0-build drops `CARGO_HOME` when it builds the guests, so they
+  use `$HOME/.cargo` whatever `CARGO_HOME` says: on a laptop whose cargo home is on another
+  disk, run it with `HOME` pointing at a folder whose `.cargo` links to that cargo home, or the
+  guest builds fill the internal disk.
 
 ## Known limits
 
-- While token pay is on, a paid LEZ `BuySubname` still pays in LEZ: refusing it would mean
-  declaring settings in today's BuySubname, which would break today's clients while the switch
-  is off. Clients should send `BuySubnameWithToken` once it is on.
-- Listing prices and subname sale prices are plain numbers: once the switch is on they are
-  paid in Names. Sellers should re-list.
+- **Open decision:** while token pay is on, a paid LEZ `BuySubname` still pays the parent's
+  `sale.price` in LEZ (pinned by
+  `known_limit_a_paid_lez_subname_purchase_still_pays_in_lez_while_token_pay_is_on`), so a
+  buyer can pick the cheaper currency for the same number. Refusing it means `BuySubname`
+  reads settings, so today's clients (which do not declare settings) break while the switch
+  is off.
+- Listing prices and subname sale prices are plain numbers: the moment the switch is on, every
+  open listing is bought in Names at the same number (LEZ `Buy` is refused). Sellers should
+  re-list.
+- Fees go to `route.treasury`, set by `SetTokenPay`, not `settings.treasury`; `Configure`
+  does not move it. Both treasuries register free.
+- The token premium starts at `DEFAULT_PREMIUM_START` (4,000,000,000 Names), the LEZ number.
+- A free `BuySubnameWithToken` (price 0) reads neither the switch nor the route, as LEZ
+  `BuySubname` does.
 - Paying creates the recipient's holding when it has none (ATA `Create`); the transaction must
   then also declare the token definition. A recipient holding that is not declared fails the
   whole transaction (nothing is paid, no partial credit).
