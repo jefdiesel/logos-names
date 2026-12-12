@@ -1448,6 +1448,7 @@ Item {
         }
         swapJob = job
         swapProblem = ""
+        notice = ""
         // From the receive address: the names tool moves the tokens to the token's own account first.
         askLater("cli_swap", [q.from, q.to, swapAmount, swapFromAta ? "" : swapFrom, swapOutput, q.min_out], function(value) {
             if (value && value.request) {
@@ -1667,6 +1668,7 @@ Item {
         }
         poolJob = job
         poolProblem = ""
+        notice = ""
         askLater("cli_pool", [poolKind, poolA, poolB, poolFirstAmount(), poolAmountB.trim(), options], function(value) {
             job.id = value.id
             job.started = value.started || Date.now()
@@ -1722,7 +1724,7 @@ Item {
     property string tokAddFrom: ""       // the account a new account is funded from
     property var tokAddFollow: null      // {id, kind: "fund"|"setup", account, name}: a request followed until it ends
     property int tokAddPolls: 0          // reads of the slots asked again since the last Check (at most 40)
-    readonly property var tokAddRowsNow: Logic.addTokenRows(tokAddSlots, cliAccounts, tokAddInfo, addedTokens, myPublic)
+    readonly property var tokAddRowsNow: Logic.addTokenRows(tokAddSlots, cliAccounts, tokAddInfo, addedTokens, myPublic, tokAddSlots && tokAddSlots.fee ? String(tokAddSlots.fee.at_most || "") : "")
     readonly property var tokAddFundersNow: Logic.addTokenFunders(tokAddRowsNow, tokAddSlots ? tokAddSlots.fund : "")
 
     function loadAddedTokens(force) {
@@ -16155,7 +16157,7 @@ Item {
                                     Layout.fillWidth: true
                                     spacing: 8
                                     Repeater {
-                                        model: [{ k: "create", t: "Create a pool" }, { k: "add", t: "Add" }, { k: "remove", t: "Remove" }]
+                                        model: Logic.poolKinds(root.poolSharesNow.length > 0)
                                         Rectangle {
                                             id: poolKindChip
                                             required property var modelData

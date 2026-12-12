@@ -2158,10 +2158,11 @@ export function addTokenSummary(info) {
 /// nickname, what it holds for this token, and what can be done there (`can`): "add" (already
 /// holds it: just add it to the list, no send), "set_up" (free, with LEZ for the fee: one approval)
 /// or "" (with `line` saying why, in one sentence).
-export function addTokenRows(slots, cliAccounts, info, added, main) {
+export function addTokenRows(slots, cliAccounts, info, added, main, feeAtMost) {
     // Names 0.22 (token-led Assets): a token gets an account of its own; the main public account
     // (`main`) stays for LEZ and is never set up for a token here.
     var mainId = String(main || "").replace(/^Public\//, "")
+    var need = /^[1-9][0-9]*$/.test(String(feeAtMost || "")) ? String(feeAtMost) : ""
     var read = slots && slots.read && Array.isArray(slots.read.accounts) ? slots.read.accounts : []
     var name = addTokenName(info || (slots && slots.read ? slots.read.token : null))
     var token = info && info.definition ? String(info.definition) : slots && slots.read && slots.read.token && slots.read.token.definition ? String(slots.read.token.definition) : ""
@@ -2192,6 +2193,8 @@ export function addTokenRows(slots, cliAccounts, info, added, main) {
                 row.line = "Your main account stays for LEZ: " + name + " gets an account of its own."
             } else if (lez === "0") {
                 row.line = "No LEZ here to pay the set-up fee."
+            } else if (need !== "" && !atLeast(lez, need)) {
+                row.line = "Holds " + grouped(lez) + " LEZ; setting it up can hold up to " + grouped(need) + " for the fee. Add LEZ first."
             } else {
                 row.can = "set_up"
                 row.line = "Free: it can be set up to receive " + name + " (one approval, a small network fee)."
@@ -7616,6 +7619,28 @@ export function poolAgreedText(plan, kind) {
     return out
 }
 
+/// A pool share as a percentage string ("99.99", "90.51", "100", "0.001"): "100" only when
+/// `held` equals `supply` as text; otherwise capped at "99.99" so locked LP never reads as 100%.
+export function sharePercent(held, supply) {
+    var h = String(held === null || held === undefined ? "" : held).replace(/^0+(?=\d)/, "")
+    var s = String(supply === null || supply === undefined ? "" : supply).replace(/^0+(?=\d)/, "")
+    if (!/^[0-9]+$/.test(h) || !/^[1-9][0-9]*$/.test(s))
+        return "0.00"
+    if (h === s)
+        return "100"
+    var pct = Math.min(Number(h) / Number(s), 1) * 100
+    var text = pct.toFixed(pct < 1 ? 3 : 2)
+    return Number(text) >= 100 ? "99.99" : text
+}
+
+/// The kind chips offered in Pools: "Remove" only when the wallet holds a pool share.
+export function poolKinds(hasShare) {
+    var all = [{ k: "create", t: "Create a pool" }, { k: "add", t: "Add" }]
+    if (hasShare === true)
+        all.push({ k: "remove", t: "Remove" })
+    return all
+}
+
 /// One pool as its list row reads: "TKNA / wLEZ · 10,000 TKNA and 10,000 wLEZ · yours 99.99%".
 export function poolRowText(pool, known) {
     if (!pool)
@@ -7626,8 +7651,7 @@ export function poolRowText(pool, known) {
     }
     var mine = ""
     if (pool.lp_held && /^[0-9]+$/.test(String(pool.lp_held)) && /^[1-9][0-9]*$/.test(String(pool.lp_supply))) {
-        var share = Number(pool.lp_held) / Number(pool.lp_supply) * 100
-        mine = " · yours " + (share >= 99.995 ? "100" : share.toFixed(share < 1 ? 3 : 2)) + "%"
+        mine = " · yours " + sharePercent(pool.lp_held, pool.lp_supply) + "%"
     }
     // At most 4 decimals in the list (Jef 2026-12-12: "496.537382485198630026 TKNB").
     var few = function(text) {
@@ -7706,7 +7730,6 @@ export function poolShares(rows, pools, known) {
         }
         var supply = Number(p.lp_supply)
         var f = supply > 0 ? Math.min(Number(held) / supply, 1) : 0
-        var pct = f * 100
         var ra = whole(p.a, p.reserve_a), rb = whole(p.b, p.reserve_b)
         var bps = Number(p.swap_fee_bps)
         s.pool = String(p.pool)
@@ -7715,7 +7738,7 @@ export function poolShares(rows, pools, known) {
         s.title = sym(p.a) + " / " + sym(p.b) + " pool"
         s.lp = lpSymbol(sym(p.a), sym(p.b))
         s.addresses = [{ label: "Held at", id: bare(r.account) }, { label: s.lp, id: String(r.definition) }]
-        s.share = (pct >= 99.995 ? "100" : pct.toFixed(pct < 1 ? 3 : 2)) + "%"
+        s.share = sharePercent(held, p.lp_supply) + "%"
         s.worth = shown(ra * f) + " " + sym(p.a) + " + " + shown(rb * f) + " " + sym(p.b)
         s.line = grouped(held) + " " + s.lp + " · " + s.share + " of the pool · about " + s.worth
         s.lines = [

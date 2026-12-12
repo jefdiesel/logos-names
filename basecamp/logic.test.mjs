@@ -5147,6 +5147,54 @@ check("poolAgreedText: add and remove carry the plan; bad or missing values ask 
   ], [true, true, true, true]);
 }
 
+// Pools round — Bug 6: sharePercent cap, clear notice on poolSend/swapSend, addTokenRows feeAtMost, poolKinds.
+{
+  const L = await import("./qml/logic.mjs");
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  check("sharePercent (6a): 100 only when held === supply as text; capped at 99.99 otherwise", [
+    L.sharePercent("49999999000", "50000000000"),
+    L.sharePercent("9537", "10537"),
+    L.sharePercent("5", "5"),
+    L.sharePercent("1", "100000"),
+  ], ["99.99", "90.51", "100", "0.001"]);
+  check("poolRowText (6a): never shows yours 100% while 1,000 LP is locked",
+    L.poolRowText(
+      { a: "DA", b: "DB", reserve_a: "50", reserve_b: "50", lp_held: "49999999000", lp_supply: "50000000000" },
+      [{ symbol: "A", definition: "DA", decimals: 0 }, { symbol: "B", definition: "DB", decimals: 0 }],
+    ).endsWith("· yours 99.99%"),
+    true);
+  check("Main.qml (6b): poolSend and swapSend clear notice before starting", [
+    /swapJob = job\s*\n\s*swapProblem = ""\s*\n\s*notice = ""/.test(qml),
+    /poolJob = job\s*\n\s*poolProblem = ""\s*\n\s*notice = ""/.test(qml),
+  ], [true, true]);
+  const slots = {
+    read: {
+      accounts: [
+        { account: "Public/LOW11111111111111111111111111111111111111", slot: "free", native: "1000000" },
+        { account: "Public/ENOUGH111111111111111111111111111111111111", slot: "free", native: "5000000" },
+      ],
+    },
+  };
+  const info = { definition: "DTOK1111111111111111111111111111111111111111", name: "Demo" };
+  const rowsFee = L.addTokenRows(slots, [], info, [], "", "5000000");
+  check("addTokenRows (6c): rejects free account that cannot cover feeAtMost", [
+    rowsFee[0].can,
+    rowsFee[0].line,
+    rowsFee[1].can,
+    qml.includes("tokAddSlots && tokAddSlots.fee ? String(tokAddSlots.fee.at_most || \"\") : \"\""),
+  ], [
+    "",
+    "Holds 1,000,000 LEZ; setting it up can hold up to 5,000,000 for the fee. Add LEZ first.",
+    "set_up",
+    true,
+  ]);
+  check("poolKinds (6d): Remove chip only when holding a pool share", [
+    L.poolKinds(false).map((x) => x.k),
+    L.poolKinds(true).map((x) => x.k),
+    qml.includes("Logic.poolKinds(root.poolSharesNow.length > 0)"),
+  ], [["create", "add"], ["create", "add", "remove"], true]);
+}
+
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
 // 0.21.20 (deal-room spike S6): a Send that was sent and not seen in a block yet is a wait, never
 // "didn't go through"; an older tool's words count too; a revert is still a failure.
