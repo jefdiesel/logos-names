@@ -274,6 +274,13 @@ last two need `../lez-nft` on the same LEZ tag), rebuild the `lez-tx.js` bundle,
   rows (module `earlier`) open from a link under the rows (`activityEarlierLink`), not a tab.
 - Known limit: the chain gives no "dropped" signal (a null receipt is all), so a change that never
   lands stays "sent"/sending.
+- Multi-step token sends (0.23.8): a send of several steps keeps waiting for its preparing steps
+  (`cli/src/tokens.rs` `PREP_WAIT_S`, 20 min wall clock; checks all step fees before step 1),
+  re-reads the token account and sends the transfer only once the token account covers it, and ends
+  `"send not finished … the transfer was not sent"` otherwise. The module's `send` job field
+  (`cli::send_steps_json`) and `not_sent` History field say when a send stopped before its last
+  step, so History never follows a top-up's hash as the send; sending again is offered only in that
+  case, and `Logic.sendStillWaiting` blocks repeating a send whose transfer is still waiting.
 
 ## Sync batches (0.21.20)
 
