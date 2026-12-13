@@ -5883,8 +5883,9 @@ impl Names {
         ))
     }
 
-    /// The most the reveal's fee can hold while it runs, from the names tool's `prover-status`
-    /// (`unchecked_max_fee.register`, cached in `tool_status` or read locally from the tool).
+    /// What registering holds from the paying account besides its deposit: about the commit's fee
+    /// plus the reveal's reserve at the live fees (using the tool's `unchecked_gas_limit.register`,
+    /// or `REVEAL_UNCHECKED_LIMIT` for an older tool).
     fn reveal_max_fee(&self, setup: &cli::Setup) -> u128 {
         let cached = self
             .tool_status
@@ -5892,7 +5893,11 @@ impl Names {
             .ok()
             .and_then(|seen| seen.get(&setup.program).map(|(_, tool)| tool.clone()));
         let tool = cached.or_else(|| (self.net == Net::Lez04).then(|| cli::prover_status(&setup.program).ok()).flatten());
-        tool.as_ref().map_or(0, |value| parse_fee_u128(&value["unchecked_max_fee"]["register"]))
+        let limit = tool.as_ref().map_or(0, |value| parse_fee_u128(&value["unchecked_gas_limit"]["register"]));
+        // A tool older than 0.23.9 names no limit: a v8 reveal sent unchecked has 945,000.
+        let limit = if limit > 0 { limit } else { REVEAL_UNCHECKED_LIMIT };
+        let key = self.served_key("cli_fee", &format!("{}|{}", setup.wallet.display(), setup.sequencer));
+        registration_hold(limit, &self.served.peek(&key).value.unwrap_or(Value::Null))
     }
 
     /// Records a settled or failed action in the Activity history for the zone in use.
@@ -7214,16 +7219,20 @@ fn parse_fee_u128(value: &Value) -> u128 {
         .unwrap_or(0)
 }
 
-/// Checks before sending a commitment that `balance` holds `deposit` plus the most the reveal's
-/// fee can hold while it runs (`reveal_fee_max`). Refuses in plain words with the exact shortfall
-/// so nothing is sent when the reveal would later fail for funds.
+/// The gas limit a v8 reveal is sent with when the tool can't try it first (no proving tool):
+/// 3 × (165,000 + 150,000 for the name's NFT). Mirrors `cli/src/main.rs` `unchecked_limit`.
+const REVEAL_UNCHECKED_LIMIT: u128 = 945_000;
+
+/// Checks before sending a commitment that `balance` holds `deposit` plus what registering takes
+/// besides the deposit (`reveal_fee_max`, from `registration_hold`). Refuses in plain words with
+/// the exact shortfall so nothing is sent when the reveal would later fail for funds.
 fn check_enough_to_finish(balance: u128, deposit: u128, reveal_fee_max: u128) -> Result<(), String> {
     if reveal_fee_max > 0 {
         let needed = deposit.saturating_add(reveal_fee_max);
         if balance < needed {
             let short = needed - balance;
             return Err(format!(
-                "Not enough to finish: needs {} more (holds {}, needs {} for the registration plus up to {} held for the reveal fee). Add funds and try again; nothing was sent.",
+                "Not enough to finish: needs {} more (holds {}, needs {} for the registration plus about {} for the fees and what is held while the name is made; most of that comes back). Add funds and try again; nothing was sent.",
                 grouped_u128(short),
                 grouped_u128(balance),
                 grouped_u128(deposit),
@@ -7242,6 +7251,19 @@ fn check_enough_to_finish(balance: u128, deposit: u128, reveal_fee_max: u128) ->
         ));
     }
     Ok(())
+}
+
+/// What a registration takes from the paying account besides its deposit: about the commit's
+/// fee, then the reveal's reserve (its gas limit × the next block's base-fee ceiling, and its
+/// bytes), which the names tool checks again before it sends the reveal. `quote`: the last
+/// `cli_fee` answer; before one is read, the chain's floor fees (8, ceiling 9).
+fn registration_hold(limit: u128, quote: &Value) -> u128 {
+    let exec = quote["base_fee_exec"].as_u64().map_or(8, u128::from);
+    let stor = quote["base_fee_stor"].as_u64().map_or(8, u128::from);
+    let exec_ceil = quote["next_base_fee_exec_ceiling"].as_u64().map_or_else(|| exec.saturating_mul(9).div_ceil(8), u128::from);
+    let stor_ceil = quote["next_base_fee_stor_ceiling"].as_u64().map_or_else(|| stor.saturating_mul(9).div_ceil(8), u128::from);
+    let commit = 28_800 * exec + 1_512 * stor;
+    commit.saturating_add(limit.saturating_mul(exec_ceil)).saturating_add(1_512 * stor_ceil)
 }
 
 /// Result of checking on chain whether `setup`'s wallet currently holds a name.
@@ -27011,31 +27033,41 @@ mod tests {
 
     #[test]
     fn enough_to_finish_checked_before_commitment() {
-        // Balance covers the deposit (1,000,000) alone, but not deposit + reveal max fee (4,455,000).
-        let refused = check_enough_to_finish(2_195_104, 1_000_000, 4_455_000).unwrap_err();
-        assert!(refused.contains("Not enough to finish: needs 3,259,896 more"), "{refused}");
+        let quote = json!({ "base_fee_exec": 8, "base_fee_stor": 8, "next_base_fee_exec_ceiling": 9, "next_base_fee_stor_ceiling": 9 });
+        assert_eq!(registration_hold(945_000, &quote), 8_761_104); // + 1,000,000 deposit = the app's 9,761,104
+        assert_eq!(registration_hold(945_000, &Value::Null), 8_761_104); // no quote yet: floor fees
+        assert!(check_enough_to_finish(9_761_104, 1_000_000, 8_761_104).is_ok());
+        assert!(check_enough_to_finish(9_761_103, 1_000_000, 8_761_104).is_err());
+
+        // Balance covers the deposit (1,000,000) alone, but not deposit + hold (8,761,104).
+        let refused = check_enough_to_finish(2_195_104, 1_000_000, 8_761_104).unwrap_err();
+        assert!(refused.contains("Not enough to finish: needs 7,566,000 more"), "{refused}");
         assert!(refused.contains("holds 2,195,104"), "{refused}");
         assert!(refused.contains("1,000,000"), "{refused}");
-        assert!(refused.contains("4,455,000"), "{refused}");
+        assert!(refused.contains("8,761,104"), "{refused}");
+        assert!(refused.contains("most of that comes back"), "{refused}");
         assert!(refused.contains("nothing was sent"), "{refused}");
-
-        // Exact sum is accepted.
-        assert!(check_enough_to_finish(5_455_000, 1_000_000, 4_455_000).is_ok());
 
         // When reveal_fee_max is unknown (0), holding only the exact deposit still refuses.
         let exact_dep = check_enough_to_finish(1_000_000, 1_000_000, 0).unwrap_err();
         assert!(exact_dep.contains("Not enough to finish: needs at least 1 more"), "{exact_dep}");
         assert!(check_enough_to_finish(1_000_001, 1_000_000, 0).is_ok());
 
-        // Cached tool_status provides unchecked_max_fee.register to reveal_max_fee.
+        // Cached tool_status: older tool without unchecked_gas_limit falls back to 945,000;
+        // a tool naming unchecked_gas_limit.register uses that limit instead of unchecked_max_fee.
         let (names, dir) = with_wallet("reveal-max-fee", "exit 0");
         let setup = names.cli_setup().unwrap();
         let modified = std::fs::metadata(&setup.program).and_then(|m| m.modified()).unwrap();
         names.tool_status.lock().unwrap().insert(
             setup.program.clone(),
-            (modified, json!({ "bare": true, "unchecked_max_fee": { "commit": "1200000", "register": "4455000", "change": "1500000" } })),
+            (modified, json!({ "bare": true, "unchecked_max_fee": { "commit": "1200000", "register": "38080000", "change": "1500000" } })),
         );
-        assert_eq!(names.reveal_max_fee(&setup), 4_455_000);
+        assert_eq!(names.reveal_max_fee(&setup), 8_761_104);
+        names.tool_status.lock().unwrap().insert(
+            setup.program.clone(),
+            (modified, json!({ "bare": true, "unchecked_gas_limit": { "register": "630000" }, "unchecked_max_fee": { "register": "38080000" } })),
+        );
+        assert_eq!(names.reveal_max_fee(&setup), 5_926_104);
         let _ = std::fs::remove_dir_all(dir);
     }
 

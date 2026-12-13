@@ -2322,7 +2322,7 @@ check("nameNftOf: a v8 resolve answer's nft, in the card's shape", [
 // 0.18.6 UX Round 2: enough-to-finish precheck (item 7), failedNameLine (item 8), actionFeeNote (item 9),
 // and spend-in-amount-column edge cases (item 1b).
 {
-  const { activityLine, subDigitsOrZero: subDigits, registerShortfall, failedNameLine, actionFeeNote } = await import("./qml/logic.mjs");
+  const { activityLine, subDigitsOrZero: subDigits, registerHold, registerHoldNote, registerShortfall, failedNameLine, actionFeeNote } = await import("./qml/logic.mjs");
   const ACC = "Public/FLBC4VrQ12UDpbG2ArnRgcwrZTz5cabKbT9oY1M7BE2Z";
 
   const split = activityLine({ kind: "split", chain: "logos", from: "ab".repeat(32), amount: "1000000", fee: "2018", state: "in_block", at: 1 }, 2000);
@@ -2332,14 +2332,27 @@ check("nameNftOf: a v8 resolve answer's nft, in the card's shape", [
 
   check("subDigits", [subDigits("5455000", "2195104"), subDigits("100", "100"), subDigits("50", "100"), subDigits("340282366920938463463374607431768211455", "1")],
     ["3259896", "0", "0", "340282366920938463463374607431768211454"]);
-  const short = registerShortfall("2195104", { deposit: "1000000" }, { unchecked_max_fee: { register: "4455000" } }, null);
-  check("registerShortfall refuses when balance < deposit + reveal max fee",
-    [short.enough, short.needed, short.short, short.line.includes("Not enough to finish: needs 3,259,896 more")],
-    [false, "5455000", "3259896", true]);
-  const ok = registerShortfall("5455000", { deposit: "1000000" }, { unchecked_max_fee: { register: "4455000" } }, null);
-  check("registerShortfall allows exact deposit + reveal max fee", [ok.enough, ok.line], [true, ""]);
-  const byQuote = registerShortfall("1500000", { deposit: "1000000" }, null, { public_transfer: { about: "400000", at_most: "1000000" } });
-  check("registerShortfall falls back to feeQuote.public_transfer.at_most", [byQuote.enough, byQuote.short], [false, "500000"]);
+  const regQ = { base_fee_exec: 8, base_fee_stor: 8, next_base_fee_exec_ceiling: 9, next_base_fee_stor_ceiling: 9 };
+  check("registerHold: unchecked, checked, custom limit, and null quote",
+    [registerHold({}, regQ), registerHold({ run: true }, regQ).reveal, registerHold({ unchecked_gas_limit: { register: "630000" } }, regQ).reveal, registerHold({}, null)],
+    [{ reveal: "8518608", commit: "242496", fees: "2349000", limit: "945000" }, "4266108", "5683608", null]);
+  const roundOk = registerShortfall("12897027", { deposit: "1000000" }, { unchecked_max_fee: { register: "38080000" } }, regQ);
+  check("registerShortfall ignores unchecked_max_fee cap and accepts 12.9M at base fee 8",
+    [roundOk.enough, roundOk.needed, roundOk.line],
+    [true, "9761104", ""]);
+  const roundShort = registerShortfall("9000000", { deposit: "1000000" }, {}, regQ);
+  check("registerShortfall explains need, fees, and held-and-given-back without 38M cap",
+    [
+      roundShort.enough,
+      roundShort.short,
+      roundShort.line.includes("needs about 9,761,104 LEZ and holds 9,000,000"),
+      roundShort.line.includes("given back"),
+      roundShort.line.includes("38,080,000"),
+    ],
+    [false, "761104", true, true, false]);
+  check("registerHoldNote explains hold and fee",
+    [registerHoldNote({}, regQ), registerHoldNote({}, null)],
+    ["Registering holds about 8,519,000 LEZ for a few minutes; all but the fee (about 2,349,000) comes back.", ""]);
 
   check("failedNameLine: CLI two-part fee reserve shortfall",
     failedNameLine({ name: "alice", failed: true, state: "NOT registered: Public/X holds 2195104; this takes 1000000, and about 2427426 more is held for the fee while it runs" }),
@@ -5660,6 +5673,14 @@ check("poolAgreedText: add and remove carry the plan; bad or missing values ask 
   check("0.23.9-A (F1): lez-testnet and module network.json pin faucet_rpc",
     [testnetProfile.faucet_rpc, moduleProfile.faucet_rpc],
     ["https://lez.nameswallet.app/official", "https://lez.nameswallet.app/official"]);
+}
+
+// 0.23.9 HL round 1, Group B (F13): Main.qml wires registerHoldNote.
+{
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  check("0.23.9-B (F13): Main.qml wires registerHoldNote",
+    qml.includes("Logic.registerHoldNote(root.toolNow, root.feeQuote)"),
+    true);
 }
 
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");

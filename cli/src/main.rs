@@ -971,7 +971,8 @@ enum Command {
     Man { dir: PathBuf },
     /// What this build can do here, as JSON: `run` (a public call is tried before it is sent),
     /// `prove` (private changes), `bare` (neither: public registry calls go unchecked, with
-    /// their measured caps), and `unchecked_max_fee`, the most such a call can be charged.
+    /// their measured limits), `unchecked_gas_limit` (each call's unchecked gas limit), and
+    /// `unchecked_max_fee` (the wallet's fee ceiling for each).
     #[command(hide = true)]
     ProverStatus,
     /// Post on the LNS board as one of your names, privately: the chain sees the
@@ -2015,7 +2016,7 @@ impl Client {
                 // nothing (register-commits-without-enough-to-finish, 24 Nov: a commit went out,
                 // and after the wait its reveal was refused for 1,232,322 more).
                 let have = self.spendable(owner).await?;
-                let need = registration_need(&self.wallet.client().get_fee_state().await?, fee);
+                let need = registration_need(&self.wallet.client().get_fee_state().await?, fee, prover::can_run());
                 if have < need {
                     let more = need - have;
                     bail!(
@@ -4332,12 +4333,13 @@ fn image_bytes(id: lee_core::program::ProgramId) -> [u8; 32] {
 }
 
 /// What a public registration needs in the paying account before its commit: the deposit
-/// or fee `fee`, plus the most the commit's and the reveal's network fees can hold. The
-/// reveal's cycles are priced a fifth above [`REVEAL_CYCLES`] (one ran 177,257 on 24 Nov).
-fn registration_need(quote: &sequencer_service_rpc::FeeStateQuote, fee: u128) -> u128 {
-    let commit = fees::public(quote, COMMIT_CYCLES, gas_limit_for(COMMIT_CYCLES), 512).at_most;
-    let reveal_cycles = REVEAL_CYCLES.saturating_add(REVEAL_CYCLES / 5);
-    let reveal = fees::public(quote, reveal_cycles, gas_limit_for(reveal_cycles), 512).at_most;
+/// or fee `fee`, the commit's fee, then the reveal's reserve; the reveal runs the name's NFT too;
+/// without the proving tool it is sent at the unchecked limit.
+fn registration_need(quote: &sequencer_service_rpc::FeeStateQuote, fee: u128, can_run: bool) -> u128 {
+    let limit = |cycles: u64| if can_run { gas_limit_for(cycles) } else { unchecked_limit(cycles) };
+    let reveal_cycles = REVEAL_CYCLES + NFT_CYCLES;
+    let commit = fees::public(quote, COMMIT_CYCLES, limit(COMMIT_CYCLES), 512).about;
+    let reveal = fees::public(quote, reveal_cycles, limit(reveal_cycles), 512).at_most;
     fee.saturating_add(commit).saturating_add(reveal)
 }
 
@@ -5433,10 +5435,16 @@ async fn run() -> Result<()> {
     }
     if let Command::ProverStatus = &cli.command {
         let mut status = prover::status();
+        status["unchecked_gas_limit"] = serde_json::json!({
+            "commit": unchecked_limit(COMMIT_CYCLES).to_string(),
+            "register": unchecked_limit(REVEAL_CYCLES + NFT_CYCLES).to_string(),
+            "release": unchecked_limit(RELEASE_CYCLES + NFT_CYCLES).to_string(),
+            "change": unchecked_limit(CHANGE_CYCLES).to_string(),
+        });
         status["unchecked_max_fee"] = serde_json::json!({
             "commit": max_fee_for(unchecked_limit(COMMIT_CYCLES)).to_string(),
-            "register": max_fee_for(unchecked_limit(REVEAL_CYCLES)).to_string(),
-            "release": max_fee_for(unchecked_limit(RELEASE_CYCLES)).to_string(),
+            "register": max_fee_for(unchecked_limit(REVEAL_CYCLES + NFT_CYCLES)).to_string(),
+            "release": max_fee_for(unchecked_limit(RELEASE_CYCLES + NFT_CYCLES)).to_string(),
             "change": max_fee_for(unchecked_limit(CHANGE_CYCLES)).to_string(),
         });
         println!("{status}");
@@ -7630,12 +7638,14 @@ mod registration_need_tests {
     /// the commit now asks for at least that much, and refuses such an account up front.
     #[test]
     fn a_public_registration_needs_the_deposit_and_both_fees_before_its_commit() {
-        let need = registration_need(&quote(8, 8), 1_000_000);
+        let need = registration_need(&quote(8, 8), 1_000_000, true);
         assert!(need > 1_000_000 + 2_427_426, "{need}");
-        assert!(need < 5_000_000, "{need}");
+        assert!(need < 6_000_000, "{need}");
         assert!(2_195_104 < need);
         // An admin's registration has no deposit, but still pays both fees.
-        assert!(registration_need(&quote(8, 8), 0) > 2_427_426);
+        assert!(registration_need(&quote(8, 8), 0, true) > 2_427_426);
+        // No proving tool: 1,000,000 + (23,214 + 1,512) × 8 + (945,000 + 1,512) × 9.
+        assert_eq!(registration_need(&quote(8, 8), 1_000_000, false), 9_716_416);
     }
 }
 

@@ -21595,6 +21595,7 @@ Item {
                         }
                         Hint { textFormat: Text.PlainText; visible: text !== ""; color: root.ink; font.pixelSize: root.px(15); text: Logic.uncheckedLine(root.toolNow, ["commit", "register"]) }
                         Hint { font.pixelSize: root.px(14); text: Logic.actionFeeNote(root.feeQuote, root.toolNow, "register", false) }
+                        Hint { visible: text !== ""; font.pixelSize: root.px(14); text: Logic.registerHoldNote(root.toolNow, root.feeQuote) }
                         Action {
                             readonly property bool followed: root.commitFollow !== null && root.commitFollow.name === root.missing
                             readonly property bool sending: root.registerWaiting !== "" && root.registerWaiting === root.missing

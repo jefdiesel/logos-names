@@ -1510,33 +1510,83 @@ export function subDigitsOrZero(a, b) {
     return out.reverse().join("").replace(/^0+(?=\d)/, "")
 }
 
-/// Checks before committing a public registration whether `balance` holds the deposit plus the
-/// most the reveal's fee can hold while it runs (from `tool.unchecked_max_fee.register` or
-/// `feeQuote.public_transfer.at_most`). Returns `{enough, needed, short, deposit, revealMax, line}`.
+/// The gas limit a v8 reveal is sent with when the tool can't try it first (no proving tool):
+/// 3 × (165,000 + 150,000 for the name's NFT). Mirrors cli/src/main.rs unchecked_limit(REVEAL_CYCLES + NFT_CYCLES).
+export const REVEAL_UNCHECKED_LIMIT = 945000
+/// The same when the tool can try the call first: 1.5 × 315,000.
+export const REVEAL_CHECKED_LIMIT = 472500
+/// The bytes a registry call is billed besides its cycles (512 message + 1,000 envelope).
+export const REGISTRY_CALL_BYTES = 1512
+
+/// What registering holds from the paying account, as digit text: `{reveal, commit, fees, limit}`.
+/// `reveal`: held while the reveal runs = limit × the next block's base-fee ceiling + bytes.
+/// `commit`: about what the commit pays. `fees`: about what both steps pay in the end.
+/// null when the fee quote isn't read yet.
+export function registerHold(tool, feeQuote) {
+    if (!feeQuote)
+        return null
+    var baseE = Number(feeQuote.base_fee_exec)
+    if (!isFinite(baseE) || baseE <= 0)
+        return null
+    var baseS = Number(feeQuote.base_fee_stor)
+    if (!isFinite(baseS) || baseS <= 0)
+        baseS = baseE
+    var ceilE = Number(feeQuote.next_base_fee_exec_ceiling)
+    if (!isFinite(ceilE) || ceilE <= 0)
+        ceilE = baseE + 1
+    var ceilS = Number(feeQuote.next_base_fee_stor_ceiling)
+    if (!isFinite(ceilS) || ceilS <= 0)
+        ceilS = baseS + 1
+    var toolLim = tool && tool.unchecked_gas_limit && tool.unchecked_gas_limit.register !== undefined && tool.unchecked_gas_limit.register !== null
+        ? String(tool.unchecked_gas_limit.register).trim() : ""
+    var limit = /^[0-9]+$/.test(toolLim) && Number(toolLim) > 0
+        ? Number(toolLim)
+        : (tool && tool.run === true ? REVEAL_CHECKED_LIMIT : REVEAL_UNCHECKED_LIMIT)
+    var reveal = limit * ceilE + REGISTRY_CALL_BYTES * ceilS
+    var commit = CALL_CYCLES.commit * baseE + REGISTRY_CALL_BYTES * baseS
+    var fees = Math.ceil(CALL_CYCLES.register * baseE / 1000) * 1000
+    return {
+        reveal: String(Math.ceil(reveal)),
+        commit: String(Math.ceil(commit)),
+        fees: String(Math.ceil(fees)),
+        limit: String(Math.ceil(limit))
+    }
+}
+
+/// "Registering holds about 8,519,000 LEZ for a few minutes; all but the fee (about 2,349,000) comes back." "" when not known.
+export function registerHoldNote(tool, feeQuote) {
+    var hold = registerHold(tool, feeQuote)
+    if (!hold)
+        return ""
+    var roundedReveal = String(Math.ceil(Number(hold.reveal) / 1000) * 1000)
+    return "Registering holds about " + grouped(roundedReveal) + " LEZ for a few minutes; all but the fee (about " + grouped(hold.fees) + ") comes back."
+}
+
+/// Checks before committing a public registration whether `balance` holds the deposit, about the
+/// commit's fee, and what the reveal holds while it runs (`registerHold`). Returns
+/// `{enough, needed, short, deposit, revealMax, line}`.
 export function registerShortfall(balance, deposit, tool, feeQuote) {
     var bal = balance !== undefined && balance !== null ? String(balance).trim() : ""
     var depRaw = deposit && deposit.deposit !== null && deposit.deposit !== undefined ? String(deposit.deposit)
         : (deposit && deposit.fee !== null && deposit.fee !== undefined ? String(deposit.fee) : "0")
     var dep = /^[0-9]+$/.test(depRaw) ? depRaw : "0"
-    var toolMax = tool && tool.unchecked_max_fee && tool.unchecked_max_fee.register !== undefined && tool.unchecked_max_fee.register !== null
-        ? String(tool.unchecked_max_fee.register) : ""
-    var quoteMax = feeQuote && feeQuote.public_transfer && feeQuote.public_transfer.at_most !== undefined && feeQuote.public_transfer.at_most !== null
-        ? String(feeQuote.public_transfer.at_most) : ""
-    var revealMax = /^[0-9]+$/.test(toolMax) && !/^0+$/.test(toolMax) ? toolMax
-        : (/^[0-9]+$/.test(quoteMax) && !/^0+$/.test(quoteMax) ? quoteMax : "0")
-    var needed = addDigits(dep, revealMax)
+    var hold = registerHold(tool, feeQuote)
+    var revealMax = hold ? hold.reveal : "0"
+    var needed = addDigits(addDigits(dep, hold ? hold.commit : "0"), revealMax)
     if (!/^[0-9]+$/.test(bal))
         return { enough: true, needed: needed, short: "0", deposit: dep, revealMax: revealMax, line: "" }
-    if (revealMax !== "0") {
+    if (hold !== null) {
         if (!atLeast(bal, needed)) {
             var short = subDigitsOrZero(needed, bal)
+            var word = deposit && deposit.mode === "fee" ? "registration fee" : "deposit"
+            var back = subDigitsOrZero(subDigitsOrZero(needed, dep), hold.fees)
             return {
                 enough: false,
                 needed: needed,
                 short: short,
                 deposit: dep,
                 revealMax: revealMax,
-                line: "Not enough to finish: needs " + grouped(short) + " more (holds " + grouped(bal) + ", needs " + grouped(dep) + " for the " + (deposit && deposit.mode === "fee" ? "registration fee" : "deposit") + " plus up to " + grouped(revealMax) + " held for the reveal fee). Add funds first."
+                line: "Not enough to register yet: this account needs about " + grouped(needed) + " LEZ and holds " + grouped(bal) + ". Add about " + grouped(short) + " more. (" + grouped(dep) + " " + word + ", about " + grouped(hold.fees) + " in fees, and about " + grouped(back) + " held for a few minutes and given back.)"
             }
         }
         return { enough: true, needed: needed, short: "0", deposit: dep, revealMax: revealMax, line: "" }
@@ -1611,7 +1661,7 @@ export const CALL_CYCLES = { register: 293600, commit: 28800, deed: 153600, tran
 /// Fee estimate line shown before a button that sends (never says "free"): the chain's base
 /// fee now times what the call runs (`CALL_CYCLES`), for a public call; a private one uses the
 /// quote's private estimate. The tool's `unchecked_max_fee` is a safety cap, not a fee, and is
-/// never shown as one (24 Nov: "Fee: at most 38,080,000" for a ~1.6M registration).
+/// never shown as a fee or added to what is needed (24 Nov: "Fee: at most 38,080,000" for a ~1.6M registration).
 export function actionFeeNote(feeQuote, tool, kind, fromPrivate) {
     var k = String(kind || "change")
     if (fromPrivate) {
