@@ -1052,6 +1052,30 @@ pub fn saved_account(wallet: &Path, which: &str) -> Option<String> {
         .map(|account| registry::account_text(&account))
 }
 
+/// The wallet's per-token public accounts saved in `names.json` (`token_accounts`), checked:
+/// `{ "<definition>": "Public/<account>" }`. Empty when none are recorded.
+pub fn token_accounts(wallet: &Path) -> serde_json::Map<String, Value> {
+    let saved: Value = std::fs::read_to_string(wallet.join("names.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or(Value::Null);
+    let mut out = serde_json::Map::new();
+    if let Some(entries) = saved["token_accounts"].as_object() {
+        for (def, account) in entries {
+            if let (Ok(def_id), Some(acct_text)) = (registry::parse_account(def), account.as_str()) {
+                let bare = acct_text.trim().strip_prefix("Public/").unwrap_or(acct_text.trim());
+                if let Ok(acct_id) = registry::parse_account(bare) {
+                    out.insert(
+                        registry::account_text(&def_id),
+                        Value::from(format!("Public/{}", registry::account_text(&acct_id))),
+                    );
+                }
+            }
+        }
+    }
+    out
+}
+
 // ── Paying an account ───────────────────────────────────────────────────
 
 /// Who a payment goes to: a name, a public account written `Public/<account id>`,
@@ -1169,6 +1193,126 @@ pub fn token_to(to: &str) -> Result<String, String> {
     }
 }
 
+/// Which account a `names token send` spends from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenSendFrom {
+    /// The wallet's main private account (`--from=private`).
+    Private,
+    /// The wallet's main public account (`--from=public`), used on non-official / legacy programs.
+    SetupPublic,
+    /// Official token program automatic path (omit `--from`): spends from the wallet's
+    /// per-token account and tops it up from the main account's receive address (ATA).
+    OfficialAuto,
+    /// One specific public account (`--from=Public/<id>`): spends strictly from that account.
+    PublicAccount(registry::AccountId),
+}
+
+/// What `cli_token_send`'s `definition` parameter names: either a plain definition
+/// (`"<def>"` or `"<program>/<def>"`) or a JSON object `{"definition", "program"?, "from"?}`
+/// where `from` is `"auto"` (official token account + ATA top-up) or `"Public/<id>"`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TokenSendTarget {
+    pub program: Option<registry::AccountId>,
+    pub definition: String,
+    pub from_auto: bool,
+    pub from_public: Option<registry::AccountId>,
+}
+
+pub fn parse_token_send_target(input: &str) -> Result<TokenSendTarget, String> {
+    let trimmed = input.trim();
+    if trimmed.starts_with('{') {
+        let asked: Value = serde_json::from_str(trimmed).map_err(|_| "that token send request couldn't be read".to_owned())?;
+        let def_raw = asked["definition"].as_str().ok_or("a token definition is required")?.trim();
+        let (from_def_program, def_part) = crate::provider::transfer_asset_program(def_raw)?;
+        let explicit_program = match asked["program"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(text) => Some(registry::parse_account(text).map_err(|_| {
+                format!("the token program is a program ID (base58); {} is not", crate::provider::clean_text(text, 40))
+            })?),
+            None => from_def_program,
+        };
+        let (from_auto, from_public) = match asked["from"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            None => (false, None),
+            Some(s) if s.eq_ignore_ascii_case("auto") => (true, None),
+            Some(s) => {
+                let (private, id) = crate::provider::account_ref(s)?;
+                if private {
+                    return Err("choose a public account here, or send privately with from_private".to_owned());
+                }
+                (false, Some(id))
+            }
+        };
+        return Ok(TokenSendTarget {
+            program: explicit_program,
+            definition: def_part.trim().to_owned(),
+            from_auto,
+            from_public,
+        });
+    }
+    let (program, def_part) = crate::provider::transfer_asset_program(input)?;
+    Ok(TokenSendTarget {
+        program,
+        definition: def_part.trim().to_owned(),
+        from_auto: false,
+        from_public: None,
+    })
+}
+
+/// Chooses [`TokenSendFrom`] for a token send given the parsed target, whether it is private,
+/// and whether the token program is the network's official one (`call_token_program`).
+pub fn choose_token_send_from(target: &TokenSendTarget, from_private: bool, official: bool) -> Result<TokenSendFrom, String> {
+    if from_private {
+        if target.from_auto || target.from_public.is_some() {
+            return Err("a private token send can't also name a public source account".to_owned());
+        }
+        return Ok(TokenSendFrom::Private);
+    }
+    if let Some(account) = target.from_public {
+        return Ok(TokenSendFrom::PublicAccount(account));
+    }
+    if target.from_auto {
+        if !official {
+            return Err("receive-address top-up is only on the network's own token program".to_owned());
+        }
+        return Ok(TokenSendFrom::OfficialAuto);
+    }
+    if official {
+        Ok(TokenSendFrom::OfficialAuto)
+    } else {
+        Ok(TokenSendFrom::SetupPublic)
+    }
+}
+
+/// `names token send`: `amount` of `definition` to `to`, from an explicit [`TokenSendFrom`].
+pub fn token_send_args_from(
+    program: &registry::AccountId,
+    definition: &str,
+    amount: &str,
+    to: &str,
+    from: TokenSendFrom,
+    to_public: bool,
+) -> Result<Vec<String>, String> {
+    let definition = token_definition(definition)?;
+    let amount = amount_text(amount)?;
+    let to = token_to(to)?;
+    let mut args = vec![
+        token_program_arg(program),
+        "token".to_owned(),
+        "send".to_owned(),
+        format!("--to={to}"),
+    ];
+    match from {
+        TokenSendFrom::Private => args.push("--from=private".to_owned()),
+        TokenSendFrom::SetupPublic => args.push("--from=public".to_owned()),
+        TokenSendFrom::OfficialAuto => {}
+        TokenSendFrom::PublicAccount(id) => args.push(format!("--from=Public/{}", registry::account_text(&id))),
+    }
+    if to_public && !to.contains('/') {
+        args.push("--public".to_owned());
+    }
+    args.extend(["--".to_owned(), registry::account_text(&definition), amount]);
+    Ok(args)
+}
+
 /// `names token send`: `amount` of `definition` to `to`, from the wallet's
 /// main private account (`from_private`) or its main public one. To a name it
 /// goes to the name's private receiving keys unless `to_public` (or the name
@@ -1181,32 +1325,14 @@ pub fn token_send_args(
     from_private: bool,
     to_public: bool,
 ) -> Result<Vec<String>, String> {
-    let definition = token_definition(definition)?;
-    let amount = amount_text(amount)?;
-    let to = token_to(to)?;
-    let mut args = vec![
-        token_program_arg(program),
-        "token".to_owned(),
-        "send".to_owned(),
-        format!("--to={to}"),
-        format!("--from={}", if from_private { "private" } else { "public" }),
-    ];
-    if to_public && !to.contains('/') {
-        args.push("--public".to_owned());
-    }
-    args.extend(["--".to_owned(), registry::account_text(&definition), amount]);
-    Ok(args)
-}
-
-/// Names 0.23.8 (Jef: "holds 0 Names, less than 222"): a public send on the network's own token
-/// program leaves `--from` out, so the names tool spends from the wallet's token account and tops
-/// it up from the receive address (ATA) first. `--from=public` sends only from the main account's
-/// own holding, which is empty when everything sent to you waits at the receive address.
-pub fn official_public_send(mut args: Vec<String>, from_private: bool, official: bool) -> Vec<String> {
-    if official && !from_private {
-        args.retain(|arg| arg != "--from=public");
-    }
-    args
+    token_send_args_from(
+        program,
+        definition,
+        amount,
+        to,
+        if from_private { TokenSendFrom::Private } else { TokenSendFrom::SetupPublic },
+        to_public,
+    )
 }
 
 /// `names token receive`: takes every token credit waiting for this wallet's
@@ -1227,22 +1353,56 @@ fn token_digits(value: &Value) -> Option<String> {
 }
 
 /// `names token list --json` read back: `{holdings: [{account, account_kind,
-/// definition, name, balance}], pending: [{position, definition, name, amount,
-/// to}]}`, each row checked, accounts written `Public/<id>` or `Private/<id>`.
+/// definition, name, balance}], by_definition: [{definition, name, token_account,
+/// token_account_balance, ata, ata_balance, other}], pending: [{position, definition,
+/// name, amount, to}]}`, each row checked, accounts written `Public/<id>` or `Private/<id>`.
 pub fn parse_token_list(output: &str) -> Result<Value, String> {
     let answer: Value = serde_json::from_str(last_line(output)).map_err(|_| "the names CLI's token list did not decode".to_owned())?;
     let rows = |key: &str| answer[key].as_array().map(Vec::as_slice).unwrap_or_default().iter().take(MAX_TOKEN_ROWS).cloned().collect::<Vec<_>>();
     let id = |value: &Value| value.as_str().and_then(|text| registry::parse_account(text).ok()).map(|id| registry::account_text(&id));
-    let holdings: Vec<Value> = rows("holdings")
+    let parse_holding = |row: &Value| -> Option<Value> {
+        let (private, account) = crate::provider::account_ref(row["account"].as_str()?).ok()?;
+        Some(json!({
+            "account": crate::provider::account_written(private, &account),
+            "account_kind": if private { "private" } else { "public" },
+            "definition": id(&row["definition"])?,
+            "name": token_text(&row["name"]),
+            "balance": token_digits(&row["balance"])?,
+        }))
+    };
+    let holdings: Vec<Value> = rows("holdings").iter().filter_map(&parse_holding).collect();
+    let by_definition: Vec<Value> = rows("by_definition")
         .iter()
         .filter_map(|row| {
-            let (private, account) = crate::provider::account_ref(row["account"].as_str()?).ok()?;
+            let definition = id(&row["definition"])?;
+            let token_account = row["token_account"]
+                .as_str()
+                .and_then(|text| crate::provider::account_ref(text).ok())
+                .filter(|(private, _)| !*private)
+                .map(|(_, account)| crate::provider::account_written(false, &account));
+            let token_account_balance = token_digits(&row["token_account_balance"]).unwrap_or_else(|| "0".to_owned());
+            let ata = row["ata"]
+                .as_str()
+                .map(|text| text.trim().strip_prefix("Public/").unwrap_or(text.trim()))
+                .and_then(|text| registry::parse_account(text).ok())
+                .map(|account| format!("Public/{}", registry::account_text(&account)));
+            let ata_balance = token_digits(&row["ata_balance"]).unwrap_or_else(|| "0".to_owned());
+            let other: Vec<Value> = row["other"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default()
+                .iter()
+                .take(MAX_TOKEN_ROWS)
+                .filter_map(&parse_holding)
+                .collect();
             Some(json!({
-                "account": crate::provider::account_written(private, &account),
-                "account_kind": if private { "private" } else { "public" },
-                "definition": id(&row["definition"])?,
+                "definition": definition,
                 "name": token_text(&row["name"]),
-                "balance": token_digits(&row["balance"])?,
+                "token_account": token_account,
+                "token_account_balance": token_account_balance,
+                "ata": ata,
+                "ata_balance": ata_balance,
+                "other": other,
             }))
         })
         .collect();
@@ -1258,7 +1418,7 @@ pub fn parse_token_list(output: &str) -> Result<Value, String> {
             }))
         })
         .collect();
-    Ok(json!({ "holdings": holdings, "pending": pending }))
+    Ok(json!({ "holdings": holdings, "by_definition": by_definition, "pending": pending }))
 }
 
 /// Runs `names token list --json`: what every account of the wallet holds,
@@ -5074,13 +5234,54 @@ mod tests {
             assert!(token_send_args(&program, definition, amount, to, false, false).is_err(), "{definition} {amount} {to}");
         }
         assert_eq!(token_receive_args(&program), strings(&[&flag, "token", "receive"]));
-        // 0.23.8: on the network's own token program a public send lets the tool pick (token
-        // account, topped up from the receive address); private and other programs are unchanged.
-        let public = token_send_args(&program, TOKEN, "5", "jef", false, false).unwrap();
-        assert_eq!(official_public_send(public.clone(), false, true), strings(&[&flag, "token", "send", "--to=jef", "--", TOKEN, "5"]));
-        assert_eq!(official_public_send(public.clone(), false, false), public);
-        let private = token_send_args(&program, TOKEN, "5", "jef", true, false).unwrap();
-        assert_eq!(official_public_send(private.clone(), true, true), private);
+        // 0.23.8: explicit source selection for token sends.
+        // Official auto omits `--from` (spends from token account + tops up from ATA).
+        assert_eq!(
+            token_send_args_from(&program, TOKEN, "222", "jef", TokenSendFrom::OfficialAuto, true).unwrap(),
+            strings(&[&flag, "token", "send", "--to=jef", "--public", "--", TOKEN, "222"])
+        );
+        // Explicit public account passes `--from=Public/<id>`.
+        let explicit = registry::parse_account(HOLDER).unwrap();
+        assert_eq!(
+            token_send_args_from(&program, TOKEN, "300", "jef", TokenSendFrom::PublicAccount(explicit), true).unwrap(),
+            strings(&[&flag, "token", "send", "--to=jef", &format!("--from=Public/{HOLDER}"), "--public", "--", TOKEN, "300"])
+        );
+        // Plain and JSON target parsing + source resolution.
+        let plain = parse_token_send_target(TOKEN).unwrap();
+        assert_eq!(plain, TokenSendTarget { program: None, definition: TOKEN.to_owned(), from_auto: false, from_public: None });
+        assert_eq!(choose_token_send_from(&plain, false, true).unwrap(), TokenSendFrom::OfficialAuto);
+        assert_eq!(choose_token_send_from(&plain, false, false).unwrap(), TokenSendFrom::SetupPublic);
+        assert_eq!(choose_token_send_from(&plain, true, true).unwrap(), TokenSendFrom::Private);
+
+        let with_prog = parse_token_send_target(&format!("{}/{TOKEN}", registry::account_text(&program))).unwrap();
+        assert_eq!(with_prog.program, Some(program));
+        assert_eq!(with_prog.definition, TOKEN);
+
+        let json_auto = parse_token_send_target(&json!({ "definition": TOKEN, "from": "auto" }).to_string()).unwrap();
+        assert_eq!(choose_token_send_from(&json_auto, false, true).unwrap(), TokenSendFrom::OfficialAuto);
+        assert!(choose_token_send_from(&json_auto, false, false).is_err());
+        assert!(choose_token_send_from(&json_auto, true, true).is_err());
+
+        let json_acct = parse_token_send_target(&json!({ "definition": TOKEN, "from": format!("Public/{HOLDER}") }).to_string()).unwrap();
+        assert_eq!(choose_token_send_from(&json_acct, false, true).unwrap(), TokenSendFrom::PublicAccount(explicit));
+        assert_eq!(choose_token_send_from(&json_acct, false, false).unwrap(), TokenSendFrom::PublicAccount(explicit));
+        assert!(choose_token_send_from(&json_acct, true, true).is_err());
+
+        assert!(parse_token_send_target(&json!({ "definition": TOKEN, "from": format!("Private/{HOLDER}") }).to_string()).is_err());
+        assert!(parse_token_send_target("{not json").is_err());
+    }
+
+    #[test]
+    fn token_accounts_are_read_from_names_json_and_checked() {
+        let dir = scratch_dir("token-accounts");
+        let saved = format!(
+            r#"{{"public":"{PUBLIC}","token_accounts":{{"{TOKEN}":"{HOLDER}","not-an-id":"{HOLDER}","{HOLDER}":"not-an-account"}}}}"#
+        );
+        std::fs::write(dir.join("names.json"), saved).unwrap();
+        let map = token_accounts(&dir);
+        assert_eq!(map.len(), 1);
+        assert_eq!(map.get(TOKEN), Some(&json!(format!("Public/{HOLDER}"))));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -5110,6 +5311,48 @@ mod tests {
             ])
         );
         assert_eq!(list["pending"], json!([{ "position": 21, "definition": TOKEN, "name": "Demo", "amount": "200", "to": format!("Private/{HOLDER}") }]));
+        assert_eq!(list["by_definition"], json!([]));
+        // Official `names token list --json` includes `by_definition` (token account, ATA, other).
+        let official_output = json!({
+            "holdings": [
+                { "account": format!("Public/{HOLDER}"), "private": false, "definition": TOKEN, "name": "Names", "balance": "200" },
+                { "account": format!("Public/{PUBLIC}"), "private": false, "definition": TOKEN, "name": "Names", "balance": "0" },
+            ],
+            "by_definition": [
+                {
+                    "definition": TOKEN,
+                    "name": "Names",
+                    "token_account": format!("Public/{HOLDER}"),
+                    "token_account_balance": "200",
+                    "ata": PRIVATE,
+                    "ata_balance": "69409999800",
+                    "other": [
+                        { "account": format!("Public/{PUBLIC}"), "private": false, "definition": TOKEN, "name": "Names", "balance": "0" },
+                    ],
+                },
+            ],
+            "pending": [],
+        })
+        .to_string();
+        let official_list = parse_token_list(&official_output).unwrap();
+        assert_eq!(
+            official_list["by_definition"],
+            json!([{
+                "definition": TOKEN,
+                "name": "Names",
+                "token_account": format!("Public/{HOLDER}"),
+                "token_account_balance": "200",
+                "ata": format!("Public/{PRIVATE}"),
+                "ata_balance": "69409999800",
+                "other": [{
+                    "account": format!("Public/{PUBLIC}"),
+                    "account_kind": "public",
+                    "definition": TOKEN,
+                    "name": "Names",
+                    "balance": "0",
+                }],
+            }])
+        );
         assert!(parse_token_list("Error: no token program given").is_err());
     }
 
@@ -5117,6 +5360,10 @@ mod tests {
     fn a_token_jobs_log_says_what_it_sent() {
         let sent = token_outcome("sending 5 Demo\nproved in 515s\nsubmitted 18322d72\napplied in block 74\n");
         assert_eq!(sent, json!({ "tx": "18322d72", "block": 74, "applied": 1, "nothing": false }));
+        let multi = token_outcome(
+            "plan (3 steps) to send 222 Names\nstep 1/3: move 22 from ATA\nsubmitted aa11\napplied in block 410\nstep 2/3: create recipient ATA\nsubmitted bb22\napplied in block 411\nstep 3/3: transfer 222\nsubmitted cc33\napplied in block 412\n",
+        );
+        assert_eq!(multi, json!({ "tx": "cc33", "block": 412, "applied": 3, "nothing": false }));
         let received = token_outcome("receiving 1\nsubmitted aa\napplied in block 3\nreceiving 2\nsubmitted bb\napplied in block 9\n");
         assert_eq!((received["tx"].as_str(), received["block"].as_u64(), received["applied"].as_u64()), (Some("bb"), Some(9), Some(2)));
         assert_eq!(token_outcome("nothing to receive\n")["nothing"], true);

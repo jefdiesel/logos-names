@@ -1442,13 +1442,17 @@ impl Client {
                 private,
             } => {
                 if tokens.is_official
-                    && from.is_none()
                     && !private
                     && !matches!(to, To::Private(_) | To::Keys { .. })
                 {
-                    if let Some(ata_program) = env.ata_program {
+                    let official_from = match from {
+                        None => Some(None),
+                        Some(Origin::Account(id)) if !self.is_private(id) => Some(Some(id)),
+                        _ => None,
+                    };
+                    if let (Some(ata_program), Some(explicit_from)) = (env.ata_program, official_from) {
                         return self
-                            .official_token_send(tokens, ata_program, definition, amount, &to, &env.amounts)
+                            .official_token_send(tokens, ata_program, definition, amount, &to, explicit_from, &env.amounts)
                             .await
                             .map(drop);
                     }
@@ -2721,10 +2725,12 @@ impl Client {
         Ok(())
     }
 
-    /// Official token `send`: spends from this wallet's token account first (moving shortfall
-    /// from ATA → token account first if needed), creates the recipient's ATA in a prior
-    /// transaction when missing, and transfers to the recipient's ATA (or already-initialized
-    /// holding). Prints every step before sending and stops at the first failure.
+    /// Official token `send`: when `explicit_from` is `None`, spends from this wallet's token
+    /// account first (moving shortfall from ATA → token account first if needed); when
+    /// `explicit_from` is `Some(account)`, spends strictly from that public holding account with
+    /// no ATA top-up. In both cases creates the recipient's ATA in a prior transaction when
+    /// missing, and transfers to the recipient's ATA (or already-initialized holding).
+    #[allow(clippy::too_many_arguments)]
     async fn official_token_send(
         &mut self,
         tokens: &Tokens,
@@ -2732,6 +2738,7 @@ impl Client {
         definition: AccountId,
         amount: u128,
         to: &To,
+        explicit_from: Option<AccountId>,
         amounts: &crate::amounts::Amounts,
     ) -> Result<(HashType, u64)> {
         let token = self.token_definition(tokens, definition).await?;
@@ -2804,36 +2811,69 @@ impl Client {
             }
         };
 
-        let existing_ta = self.find_token_account(definition);
-        if existing_ta == Some(recipient_holding) {
-            bail!("Public/{recipient_holding} would be sending to itself");
-        }
-        let (ta_initialized, ta_balance) = match existing_ta {
-            Some(ta) => match self.official_holding_state(tokens.program, ta).await? {
-                Some(h) if h.definition_id == definition => (true, h.balance),
+        let (existing_ta, own_ata, steps) = if let Some(from_id) = explicit_from {
+            if self.is_private(from_id) || self.wallet.get_account_initial_key(from_id).is_none() {
+                bail!("this wallet does not hold the key of Public/{from_id}");
+            }
+            if from_id == recipient_holding {
+                bail!("Public/{from_id} would be sending to itself");
+            }
+            let held = match self.official_holding_state(tokens.program, from_id).await? {
+                Some(h) if h.definition_id == definition => h.balance,
                 Some(h) => bail!(
-                    "token account Public/{ta} holds another token ({})",
+                    "Public/{from_id} holds another token ({})",
                     h.definition_id
                 ),
+                None => 0,
+            };
+            check_spend(held, amount, &format!("Public/{from_id}"), &token.name)?;
+            let (own_ata, _) = derive_ata(ata_program, tokens.program, owner, definition);
+            let mut steps = Vec::new();
+            if let Some(recipient_owner) = recipient_ata_to_create {
+                steps.push(SendStep::CreateRecipientAta {
+                    owner: recipient_owner,
+                    ata: recipient_holding,
+                    definition,
+                });
+            }
+            steps.push(SendStep::Transfer {
+                to: recipient_holding,
+                amount,
+            });
+            (Some(from_id), own_ata, steps)
+        } else {
+            let existing_ta = self.find_token_account(definition);
+            if existing_ta == Some(recipient_holding) {
+                bail!("Public/{recipient_holding} would be sending to itself");
+            }
+            let (ta_initialized, ta_balance) = match existing_ta {
+                Some(ta) => match self.official_holding_state(tokens.program, ta).await? {
+                    Some(h) if h.definition_id == definition => (true, h.balance),
+                    Some(h) => bail!(
+                        "token account Public/{ta} holds another token ({})",
+                        h.definition_id
+                    ),
+                    None => (false, 0),
+                },
                 None => (false, 0),
-            },
-            None => (false, 0),
-        };
-        let (own_ata, _) = derive_ata(ata_program, tokens.program, owner, definition);
-        let ata_balance = match self.official_holding_state(tokens.program, own_ata).await? {
-            Some(h) if h.definition_id == definition => h.balance,
-            _ => 0,
-        };
+            };
+            let (own_ata, _) = derive_ata(ata_program, tokens.program, owner, definition);
+            let ata_balance = match self.official_holding_state(tokens.program, own_ata).await? {
+                Some(h) if h.definition_id == definition => h.balance,
+                _ => 0,
+            };
 
-        let steps = plan_official_send(
-            definition,
-            amount,
-            ta_initialized,
-            ta_balance,
-            ata_balance,
-            recipient_holding,
-            recipient_ata_to_create,
-        )?;
+            let steps = plan_official_send(
+                definition,
+                amount,
+                ta_initialized,
+                ta_balance,
+                ata_balance,
+                recipient_holding,
+                recipient_ata_to_create,
+            )?;
+            (existing_ta, own_ata, steps)
+        };
 
         if steps.len() > 1 {
             println!(

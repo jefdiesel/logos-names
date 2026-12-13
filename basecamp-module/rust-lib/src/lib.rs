@@ -5463,13 +5463,15 @@ impl Names {
             // A swap (Names 0.22) changed what the wallet holds.
             Some("swap") if !running => self.forget_tokens(),
             Some("token_send" | "token_receive") if !running => {
-                if let Some(fields) = cli::token_outcome(&log).as_object() {
+                let whole = state["id"].as_str().and_then(|id| self.jobs().ok().map(|jobs| jobs.whole_log(id))).unwrap_or_else(|| log.clone());
+                if let Some(fields) = cli::token_outcome(&whole).as_object() {
                     for (key, value) in fields {
                         state[key.as_str()] = value.clone();
                     }
                 }
-                // What the wallet holds has changed.
+                // What the wallet holds has changed: drop both token list and LEZ 0.4 card reads.
                 self.forget_tokens();
+                self.refresh_reads(BRIDGE_NET_KEY);
             }
             _ => {}
         }
@@ -9681,9 +9683,13 @@ impl NamesModule for Names {
             let holdings = read["value"]["holdings"].as_array().map(|rows| {
                 rows.iter().filter(|row| only.as_ref().is_none_or(|only| row["account"] == only.as_str())).cloned().collect::<Vec<_>>()
             });
+            let by_definition = if only.is_none() { read["value"]["by_definition"].clone() } else { Value::Null };
+            let token_accounts = self.cli_setup().ok().map(|setup| cli::token_accounts(&setup.wallet)).unwrap_or_default();
             Ok(json!({
                 "token_program": registry::account_text(&program),
                 "holdings": holdings,
+                "by_definition": by_definition,
+                "token_accounts": token_accounts,
                 "updating": read["updating"],
                 "error": read["error"],
             }))
@@ -9948,6 +9954,7 @@ impl NamesModule for Names {
             return reply(Err(refused));
         }
         let mut log_definition = definition.trim().to_owned();
+        let mut log_from_explicit: Option<String> = None;
         // A token the profile lists is typed in whole tokens ("1.5"): base units here (Names 0.22).
         let mut amount = amount;
         let out = reply((|| {
@@ -9955,9 +9962,10 @@ impl NamesModule for Names {
                 return Err(PRIVATE_OFF_04.to_owned());
             }
             // Checked before the CLI is looked for, so bad input fails the same way every time.
-            let (explicit_program, def_part) = provider::transfer_asset_program(&definition)?;
-            log_definition = def_part.trim().to_owned();
-            let program = match explicit_program {
+            let target = cli::parse_token_send_target(&definition)?;
+            let def_part = target.definition.as_str();
+            log_definition = def_part.to_owned();
+            let program = match target.program {
                 Some(wanted) => {
                     let allowed = self.transfer_token_programs()?;
                     if !allowed.contains(&wanted) {
@@ -9971,7 +9979,7 @@ impl NamesModule for Names {
                 None => {
                     let current = self.token_program_set()?;
                     let allowed = self.transfer_token_programs()?;
-                    let wanted = registry::parse_account(def_part.trim()).ok();
+                    let wanted = registry::parse_account(def_part).ok();
                     let mut found = None;
                     if allowed.len() > 1 {
                         if let Some(definition) = wanted {
@@ -9986,14 +9994,19 @@ impl NamesModule for Names {
                     found.unwrap_or(current)
                 }
             };
-            if Some(program) == self.call_token_program() {
+            let official = self.call_token_program() == Some(program);
+            let from = cli::choose_token_send_from(&target, from_private, official)?;
+            if let cli::TokenSendFrom::PublicAccount(id) = from {
+                log_from_explicit = Some(format!("Public/{}", registry::account_text(&id)));
+            }
+            if official {
                 if let Ok(known) = swap::known(profile::tokens(), def_part) {
                     amount = swap::base_units(&amount, known.decimals)?.to_string();
                 }
             }
-            let command = cli::official_public_send(cli::token_send_args(&program, def_part, &amount, &to, from_private, to_public)?, from_private, self.call_token_program() == Some(program));
+            let command = cli::token_send_args_from(&program, def_part, &amount, &to, from, to_public)?;
             self.wallet_job("token_send", |setup| {
-                // The account it comes from must exist before anything runs.
+                // The account it comes from (and pays fees on official sends) must exist first.
                 if from_private {
                     cli::default_private(setup)?;
                 } else {
@@ -10002,8 +10015,14 @@ impl NamesModule for Names {
                 Ok(command)
             })
         })());
-        let from = self.cli_setup().ok().and_then(|setup| {
-            if from_private { cli::default_private(&setup).ok().map(|id| format!("Private/{id}")) } else { cli::default_public(&setup).ok().map(|id| format!("Public/{id}")) }
+        let from = log_from_explicit.or_else(|| {
+            self.cli_setup().ok().and_then(|setup| {
+                if from_private {
+                    cli::default_private(&setup).ok().map(|id| format!("Private/{id}"))
+                } else {
+                    cli::default_public(&setup).ok().map(|id| format!("Public/{id}"))
+                }
+            })
         });
         self.log_started(&out, json!({ "kind": "token_send", "chain": "lez", "from": from, "to": to.trim(), "amount": cli::amount_text(&amount).ok(), "token": log_definition }));
         out
@@ -11848,7 +11867,14 @@ impl NamesModule for Names {
             }
             // The two token programs speak the same messages (docs/wallet/BRIDGE-SDK.md,
             // "Token programs"), so the wallet's own send path moves it.
-            let command = cli::official_public_send(cli::token_send_args(&program, &definition, &amount, &to, from_private, to_public)?, from_private, self.call_token_program() == Some(program));
+            let from = if from_private {
+                cli::TokenSendFrom::Private
+            } else if self.call_token_program() == Some(program) {
+                cli::TokenSendFrom::OfficialAuto
+            } else {
+                cli::TokenSendFrom::SetupPublic
+            };
+            let command = cli::token_send_args_from(&program, &definition, &amount, &to, from, to_public)?;
             self.wallet_job("token_send", |setup| {
                 if from_private {
                     cli::default_private(setup)?;
@@ -13831,7 +13857,14 @@ impl Names {
                 .into_iter()
                 .find(|id| request["token_program"].as_str() == Some(registry::account_text(id).as_str()))
                 .ok_or("the token program has changed since this was asked; reject it, and the app can ask again")?;
-            let command = cli::official_public_send(cli::token_send_args(&program, &registry::account_text(&definition), &amount, &destination, private, false)?, private, self.call_token_program() == Some(program));
+            let from = if private {
+                cli::TokenSendFrom::Private
+            } else if self.call_token_program() == Some(program) {
+                cli::TokenSendFrom::OfficialAuto
+            } else {
+                cli::TokenSendFrom::SetupPublic
+            };
+            let command = cli::token_send_args_from(&program, &registry::account_text(&definition), &amount, &destination, from, false)?;
             return self.wallet_job("token_send", |_| Ok(command));
         }
         match cli::pay_to(&destination)? {
