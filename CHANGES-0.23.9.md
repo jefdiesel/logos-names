@@ -1,4 +1,4 @@
-# Names 0.23.9 (app, module and CLI): headless round 1 fixes
+# Names 0.23.9 (app, module and CLI): headless rounds 1 and 2 fixes
 
 ## Changed
 - **Test-LEZ faucet uses the profile's endpoint (F1).** `networks/lez-testnet.json` sets `faucet_rpc` to `https://lez.nameswallet.app/official`, read by `profile.rs` and used by `lez04_faucet` on the profile's chain when no custom faucet is configured.
@@ -21,8 +21,12 @@
 - **Narrow Assets rows keep long LEZ amounts away from the title (R2 G-a).** At `narrowContent` (390 px), `tokLine` reduces badge/spacing/font sizes (`30 px` badge, `10 px` gap, `15 px` symbol and amount), hides the unused 32 px gear spacer on LEZ rows (`visible: tokRow.hasGear || !root.narrowContent`), reserves a clipped minimum width for the title column (`56 px`), and caps the amount width to the remaining row width so long LEZ balances like `41,243,531` never run into `"LEZ"`.
 
 ## Known limits
-- The faucet claim through `https://lez.nameswallet.app/official` and the 945,000 gas limit reveal haven't been run live in this build; round 2 verifies both on testnet.
-- The root cause of the 30 s thread stall seen before any send in round 1 (F15) isn't established yet; round 2 captures host stack samples if it recurs.
-- First-pass account spacing in `balance_book.rs` / `bridge_net.rs` (Rust half of E2) and pre-send unseen-name warning at Review (Group I / F8) are left for the coordinator.
+- The official testnet's blocks come about 1-2 minutes apart and irregularly, while a public commit or reveal is valid only 60 s after the time it claims. Register waits for a fresh block before each step, so a step can take a few minutes; a step the chain still refuses is charged its fee and Register works again.
+- After a pool add, the token total can stay a few units too high until the next refresh (the token account isn't re-read at once).
+- Sends that settle inside the tool's wait show their block in the done line, but their History row has no block number.
+- The root cause of the 30 s thread stall seen before a send in round 1 (F15) isn't known; it didn't recur in rounds 2 and 3.
 - The chain gives no "dropped" signal, so a followed send that never lands stops polling after 30 minutes and leaves its amber wait line.
 - **Paused (Jef, 2026-12-13):** JEF-3 (slow private-balance runs wait 10 min) and JEF-4 (faster first pass, 1-3 s gaps, 20 s spread) are out of 0.23.9. Reads keep the 0.23.8 timing.
+
+## Tested
+- Headless rounds 2 and 3 on a Basecamp 0.4.1 test copy, official testnet; round 3 on the signed release files. Register, pay a name, faucet, token send with top-up, swap, pool add, Assets at 1280/700/390 px all work.
