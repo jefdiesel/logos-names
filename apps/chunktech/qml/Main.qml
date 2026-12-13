@@ -28,7 +28,6 @@ Item {
     property string namesNote: ""
     property string installNote: ""
     property bool configChecking: false
-    property bool installAsking: false
     property real clockNow: Date.now()
 
     // ── Step 1: Store a file or folder on LEZ (via chunktech_core + Names `calls`) ───
@@ -110,28 +109,29 @@ Item {
             installNote = "Opening Names Wallet… When it has loaded, press Try again. If nothing opens, it isn't installed."
     }
 
-    // Asks Basecamp to open App Manager on Names Wallet (needs "apps.install" in metadata.json).
-    function installNames() {
-        if (installAsking)
-            return
+    // Asks Basecamp to open App Manager (needs "apps.install" in metadata.json). Names Wallet is listed
+    // there only once the Names package repository is added, so the steps stay on screen.
+    function openAppManager() {
         if (!(bridgeReady && logos.request)) {
-            installNote = "Open App Manager in Basecamp to install Names Wallet, or use the download page."
+            installNote = "Open App Manager in Basecamp. " + Logic.APP_MANAGER_LINE
             return
         }
-        installAsking = true
-        installNote = "Opening App Manager…"
+        installNote = "Opening App Manager… " + Logic.APP_MANAGER_LINE
         logos.request("apps.install", { name: "names_ui" }, function(res) {
-            installAsking = false
             var answer = Logic.intentAnswer(res)
             if (answer !== "ok")
                 console.log("chunktech: apps.install names_ui:", JSON.stringify(res))
-            installNote = Logic.installAnswerLine(answer)
+            var line = Logic.installAnswerLine(answer)
+            if (line !== "")
+                installNote = line
         })
+        appManagerSettle.restart()
     }
+    Timer { id: appManagerSettle; interval: 2500; onTriggered: if (root.installNote.indexOf("Opening App Manager… ") === 0) root.installNote = Logic.APP_MANAGER_LINE }
 
     function openNamesPage() {
         installNote = Qt.openUrlExternally(Logic.NAMES_PAGE)
-            ? "Opened the Names Wallet download page in your browser."
+            ? "Opened the Names Wallet download page in your browser. Install the module file, then the app file, then press Try again."
             : "Couldn't open a browser. The download page is " + Logic.NAMES_PAGE
     }
 
@@ -653,15 +653,14 @@ Item {
                     spacing: 10
                     Action {
                         look: root.look
-                        label: root.installAsking ? "Opening App Manager…" : "Install Names Wallet"
+                        label: "Get Names Wallet"
                         strong: true
-                        enabledNow: !root.installAsking
-                        onPressed: root.installNames()
+                        onPressed: root.openNamesPage()
                     }
                     Action {
                         look: root.look
-                        label: "Open Names Wallet"
-                        onPressed: root.openNamesWallet()
+                        label: "Open App Manager"
+                        onPressed: root.openAppManager()
                     }
                     Action {
                         look: root.look
@@ -670,10 +669,19 @@ Item {
                         onPressed: root.loadConfig()
                     }
                 }
-                Link {
-                    look: root.look
-                    text: "Names Wallet download page"
-                    onPressed: root.openNamesPage()
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 18
+                    Link {
+                        look: root.look
+                        text: root.copiedTag === "repo" ? "Copied" : "Copy repository address"
+                        onPressed: root.copyText(Logic.NAMES_REPO, "repo")
+                    }
+                    Link {
+                        look: root.look
+                        text: "Already installed? Open Names Wallet"
+                        onPressed: root.openNamesWallet()
+                    }
                 }
                 Body {
                     visible: root.installNote !== ""

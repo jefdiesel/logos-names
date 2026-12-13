@@ -33,6 +33,8 @@ import {
   intentAnswer,
   installAnswerLine,
   NAMES_PAGE,
+  NAMES_REPO,
+  APP_MANAGER_LINE,
   walletCapabilities,
   hostOf,
   storeProgressLine,
@@ -191,7 +193,9 @@ check("Names Wallet needed lines", [
   namesNeededLine("missing").startsWith("ChunkTech needs Names Wallet " + NEEDED_MODULE + " or later"),
   namesNeededLine("timeout").includes("If Names Wallet isn't installed, install it."),
   NAMES_PAGE,
-], [true, true, "https://nameswallet.app/basecamp/#download"]);
+  NAMES_REPO,
+  APP_MANAGER_LINE.includes("Manage Repositories"),
+], [true, true, "https://nameswallet.app/basecamp/#download", "https://logos-names.wrapit.workers.dev/basecamp/logos-repo.json", true]);
 check("intentAnswer", [
   intentAnswer({ ok: true }),
   intentAnswer({ ok: false, error: "cancelled" }),
@@ -200,12 +204,13 @@ check("intentAnswer", [
   intentAnswer({ ok: false, error: "weird" }),
   intentAnswer(null),
 ], ["ok", "cancelled", "not_declared", "unavailable", "other", "other"]);
-check("installAnswerLine", [
-  installAnswerLine("ok").startsWith("Opened App Manager"),
-  installAnswerLine("cancelled"),
-  installAnswerLine("unavailable").includes("download page"),
-  installAnswerLine("other").includes("download page"),
-], [true, "Install cancelled.", true, true]);
+check("installAnswerLine keeps the App Manager steps for ok and the 0.4.1 timeout", [
+  installAnswerLine("ok"),
+  installAnswerLine("other"),
+  installAnswerLine("cancelled").includes("Get Names Wallet"),
+  installAnswerLine("unavailable").includes("Get Names Wallet"),
+  installAnswerLine("not_declared").includes("next start"),
+], ["", "", true, true, true]);
 
 check("walletCapabilities ready on 0.4 via capabilities()", walletCapabilities({
   module_version: "0.23.0",
@@ -315,10 +320,10 @@ check("Main.qml required flows and strings (decoupled via chunktech_core + Names
   !mainQml.includes("propose_store_file"),
   !mainQml.includes("propose_store_folder"),
   !mainQml.includes("propose_point_name"),
-  mainQml.includes('"Install Names Wallet"'),
+  mainQml.includes('"Get Names Wallet"'),
   mainQml.includes('"apps.install"'),
   mainQml.includes('name: "names_ui"'),
-  mainQml.includes("Qt.openUrlExternally(Logic.NAMES_PAGE)"),
+  mainQml.includes("Qt.openUrlExternally(Logic.NAMES_PAGE)") && mainQml.includes("root.copyText(Logic.NAMES_REPO"),
   mainQml.includes("enabledNow: !root.namesMissing && !root.storeWaiting"),
   mainQml.includes("enabledNow: !root.namesMissing && !root.pointWaiting"),
 ], [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true]);

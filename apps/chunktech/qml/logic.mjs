@@ -424,8 +424,10 @@ export function replyKind(reply) {
     return { kind: "busy", value: null, error: clean(text || "Names Wallet didn't answer in time.") }
 }
 
-/// Where people get Names Wallet when App Manager can't install it here.
+/// Names Wallet's download page: the signed module and app files, with install steps.
 export const NAMES_PAGE = "https://nameswallet.app/basecamp/#download"
+/// The Names package repository. App Manager lists Names Wallet only after it is added.
+export const NAMES_REPO = "https://logos-names.wrapit.workers.dev/basecamp/logos-repo.json"
 
 /// The notice when Names Wallet can't be reached at start. `kind` is replyKind's: "missing" when
 /// Basecamp says the module isn't there, "timeout" when it never answered (not installed, or
@@ -435,6 +437,9 @@ export function namesNeededLine(kind) {
         return "ChunkTech needs Names Wallet " + NEEDED_MODULE + " or later: it signs every step. Install Names Wallet, then press Try again."
     return "ChunkTech needs Names Wallet to sign every step, and it didn't answer. If Names Wallet isn't installed, install it. If it is, open it once, then press Try again."
 }
+
+/// How to install Names Wallet from App Manager: it isn't in the Logos list until our repository is added.
+export const APP_MANAGER_LINE = "In App Manager, press Manage Repositories and add the Names package repository (Copy repository address, below). Then find Names Wallet, install it, and press Try again here."
 
 /// Basecamp's answer to `apps.install`: "ok", "cancelled", "not_declared", "unavailable" or "other".
 export function intentAnswer(res) {
@@ -446,17 +451,16 @@ export function intentAnswer(res) {
     return "other"
 }
 
-/// The line under the install buttons after `apps.install` answers.
+/// The line after `apps.install` answers, or "" to keep the App Manager steps on screen. Basecamp 0.4.1
+/// opens App Manager but has no handler there, so the request ends in a timeout ("other") even when it worked.
 export function installAnswerLine(answer) {
-    if (answer === "ok")
-        return "Opened App Manager for Names Wallet. Install it there, then press Try again."
     if (answer === "cancelled")
-        return "Install cancelled."
+        return "Cancelled. Press Get Names Wallet to download it instead."
     if (answer === "not_declared")
-        return "Basecamp reads ChunkTech's install permission at its next start. Until then, install Names Wallet from App Manager or the download page, then press Try again."
+        return "Basecamp reads ChunkTech's permission to open App Manager at its next start. Until then, press Get Names Wallet."
     if (answer === "unavailable")
-        return "App Manager isn't available here. Get Names Wallet from the download page, then press Try again."
-    return "App Manager couldn't open Names Wallet here. Get it from the download page, then press Try again."
+        return "App Manager isn't available here. Press Get Names Wallet to download it."
+    return ""
 }
 
 /// Checks Names Wallet's `capabilities()` (and `get_config()`) for generic `calls` and `set_text`

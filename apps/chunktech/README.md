@@ -77,7 +77,7 @@ The built packages are emitted at `$STAGE/core-portable/*.lgx` (`chunktech_core`
      logosctl package install chunktech_core-0.1.0-<platform>.lgx -y
      logosctl package install chunktech-0.4.2-<platform>.lgx -y
      ```
-3. Launch **ChunkTech** from Basecamp's Applications list. Without Names Wallet, ChunkTech shows **Names Wallet needed** with **Install Names Wallet** (opens App Manager), **Open Names Wallet**, **Try again** and a link to the download page; Store and Point stay off until Names Wallet answers. On the first upload or name-point action, ChunkTech asks Names Wallet for account access (`request_access`) and opens `names_ui` for approval.
+3. Launch **ChunkTech** from Basecamp's Applications list. Without Names Wallet, ChunkTech shows **Names Wallet needed** with **Get Names Wallet** (opens the download page with the signed files), **Open App Manager** (with the steps to add the Names package repository, and **Copy repository address**), **Try again** and **Open Names Wallet**; Store and Point stay off until Names Wallet answers. On the first upload or name-point action, ChunkTech asks Names Wallet for account access (`request_access`) and opens `names_ui` for approval.
 
 ## CI workflow
 
