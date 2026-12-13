@@ -7322,6 +7322,19 @@ export function sendNameResolved(name, found, opts) {
     return { name: name, account: account, state: unseen ? "new" : "ok" }
 }
 
+/// Whether Send's Review card can confirm and submit the payment: false while a send is
+/// already running, while a name's account isn't `"ok"` (e.g. `"reading"`, `"new"` unseen on
+/// LEZ, `"none"`, `"unknown"`), or while a public token plan isn't ok.
+export function sendCanConfirm(sendingLine, sendKind, sendNameAccount, usesPublic, tokenPlan) {
+    if (String(sendingLine || "") !== "")
+        return false
+    if (sendKind !== "chain" && sendNameAccount !== null && sendNameAccount !== undefined && sendNameAccount.state !== "ok")
+        return false
+    if (sendKind === "token" && usesPublic && tokenPlan !== null && tokenPlan !== undefined && !tokenPlan.ok)
+        return false
+    return true
+}
+
 /// The "Its account" line on a send sheet for a name (`it`: {name, account, state}).
 export function sendNameAccountLine(it) {
     if (!it)

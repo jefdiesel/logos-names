@@ -5312,6 +5312,7 @@ Item {
             chainFrom = asset.key
         sendTitle = asset.kind === "chain" ? "Logos Blockchain" : asset.kind === "lez" ? "LEZ" : asset.title
         sendReviewing = false
+        sendNameAccount = null
         chainPlan = null
         chainProblem = ""
         tokenProblem = ""
@@ -5479,7 +5480,7 @@ Item {
 
     /// Sends what the summary shows.
     function sendConfirm() {
-        if (sendingLine() !== "")
+        if (!Logic.sendCanConfirm(sendingLine(), sendKind, sendNameAccount, sendUsesPublic(), sendKind === "token" ? sendTokenPlan() : null))
             return
         sendReviewing = false
         if (sendKind === "chain") {
@@ -11305,6 +11306,7 @@ Item {
         property bool enabledNow: true
         property color tint: root.brass
         readonly property bool live: enabledNow && !(changes && root.busy)
+        enabled: live
         readonly property color fill: tint
         signal pressed()
         // Never wider than the space it is given (a long label wraps to two lines instead of
@@ -17222,8 +17224,14 @@ Item {
                             Action {
                                 label: root.sendingLine() !== "" ? "Sending…" : "Send it"
                                 strong: true
-                                enabledNow: root.sendingLine() === "" && (root.sendKind === "chain" || root.sendNameAccount === null || root.sendNameAccount.state === "ok") && (root.sendKind !== "token" || !root.sendUsesPublic() || root.sendTokenPlan() === null || root.sendTokenPlan().ok)
+                                enabledNow: Logic.sendCanConfirm(root.sendingLine(), root.sendKind, root.sendNameAccount, root.sendUsesPublic(), root.sendKind === "token" ? root.sendTokenPlan() : null)
                                 onPressed: root.sendConfirm()
+                            }
+                            Action {
+                                visible: root.sendKind !== "chain" && root.sendNameAccount !== null && root.sendNameAccount.state === "new"
+                                label: "Paste an initial key"
+                                strong: true
+                                onPressed: { root.say("", false); root.sendReviewing = false; sendTo.focusInput() }
                             }
                             Action { label: "Change something"; onPressed: root.sendReviewing = false }
                         }

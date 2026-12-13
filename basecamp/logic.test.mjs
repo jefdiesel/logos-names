@@ -6039,9 +6039,34 @@ check("poolAgreedText: add and remove carry the plan; bad or missing values ask 
       !qml.includes('finally { payStarting = "" }'),
       qml.includes("retrying = true"),
       qml.includes("if (!retrying)\n                payStarting = \"\""),
-      qml.includes('if (sendingLine() !== "")\n            return'),
+      qml.includes("if (!Logic.sendCanConfirm(sendingLine(),"),
     ],
     [true, true, true, true]);
+}
+
+// 0.23.9 R2 I-a: Send it is truly disabled (enabled: live on Action + sendCanConfirm in button and sendConfirm) when a name's account is new on LEZ.
+{
+  const Logic = await import("./qml/logic.mjs");
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  check("0.23.9-I-a: sendCanConfirm blocks 'new'/'reading'/'none'/'unknown' names and allows 'ok'/account/chain",
+    [
+      Logic.sendCanConfirm("", "lez", { name: "names", account: "EfVaSp", state: "new" }, true, null),
+      Logic.sendCanConfirm("", "lez", { name: "names", account: "", state: "reading" }, true, null),
+      Logic.sendCanConfirm("", "lez", { name: "names", account: "", state: "none" }, true, null),
+      Logic.sendCanConfirm("", "lez", { name: "names", account: "", state: "unknown" }, true, null),
+      Logic.sendCanConfirm("", "lez", { name: "jefdiesel", account: "7tMz", state: "ok" }, true, null),
+      Logic.sendCanConfirm("Sending…", "lez", { name: "jefdiesel", account: "7tMz", state: "ok" }, true, null),
+      Logic.sendCanConfirm("", "lez", null, true, null),
+      Logic.sendCanConfirm("", "chain", { name: "names", account: "", state: "new" }, false, null),
+    ],
+    [false, false, false, false, true, false, true, true]);
+  check("0.23.9-I-a: Action binds enabled: live and Review wires sendCanConfirm + Paste an initial key",
+    [
+      qml.includes("readonly property bool live: enabledNow && !(changes && root.busy)\n        enabled: live"),
+      qml.includes("enabledNow: Logic.sendCanConfirm(root.sendingLine(), root.sendKind, root.sendNameAccount,"),
+      qml.includes('label: "Paste an initial key"'),
+    ],
+    [true, true, true]);
 }
 
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
