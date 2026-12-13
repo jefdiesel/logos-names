@@ -109,6 +109,12 @@ for file in sorted(os.listdir(out)):
     data = open(path, "rb").read()
     with tarfile.open(path) as archive:
         manifest = json.load(archive.extractfile("manifest.json"))
+        # Basecamp approves the signer the index advertises, then refuses a download signed by anyone
+        # else ("not signed as you approved it"): the entry must carry manifest.sig verbatim.
+        try:
+            signature = json.load(archive.extractfile("manifest.sig"))
+        except KeyError:
+            sys.exit(f"{file} is not signed: sign it before publishing")
         icon = None
         for member in archive.getmembers():
             if member.name.endswith("icon.png") and member.isfile():
@@ -124,6 +130,7 @@ for file in sorted(os.listdir(out)):
         "sha256": hashlib.sha256(data).hexdigest(),
         "rootHash": manifest.get("hashes", {}).get("root", ""),
         "manifest": manifest,
+        "signature": signature,
     }
     if icon:
         digest = hashlib.sha256(icon).hexdigest()
