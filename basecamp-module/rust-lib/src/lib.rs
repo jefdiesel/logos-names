@@ -7384,7 +7384,8 @@ fn mine_read(setup: &cli::Setup, registry: &Registry, remembered: &[String], rev
     Ok(json!({ "names": names, "found": found, "landed": landed, "reveal_landed": reveal_landed, "held_public": held_public }))
 }
 
-/// `resolve`'s read: the name's record, with its deposit, or null.
+/// `resolve`'s read: the name's record, with its deposit and whether its public account has been
+/// seen on chain (`seen`), or null.
 fn resolve_answer(registry: &Registry, name: &str, derived: &Derived) -> Result<Value, String> {
     let Some(resolved) = registry.resolve(name, derived)? else {
         return Ok(Value::Null);
@@ -7396,6 +7397,14 @@ fn resolve_answer(registry: &Registry, name: &str, derived: &Derived) -> Result<
     let slot = registry::slot_id(name, &derived.id);
     let deposit = if registry::split_subname(name).is_some() { 0 } else { registry.deposit(&slot)? };
     value["deposit"] = Value::from(deposit.to_string());
+    if let Some(account) = resolved.profile.account {
+        if let Ok(seen) = registry::account_seen(&registry.sequencer, &account, registry.deadline) {
+            value["seen"] = Value::Bool(seen);
+        }
+        if let Some(pay_addr) = resolved.payment_address() {
+            value["payment_address"] = Value::from(pay_addr.encode());
+        }
+    }
     Ok(value)
 }
 
@@ -27548,6 +27557,72 @@ mod tests {
         registry::UNSEEN.with(|unseen| unseen.borrow_mut().clear());
         let _ = std::fs::remove_dir_all(dir);
         let _ = addr8;
+    }
+
+    /// 0.23.9 (F8): `resolve` reports `seen` for a name's public account (and `payment_address`
+    /// when verified) so Review can tell a new account before Send it is pressed; an unreadable
+    /// account check omits `seen` rather than failing `resolve`.
+    #[test]
+    fn resolve_reports_whether_a_names_account_is_seen_on_chain() {
+        let mut key = [6u8; 33];
+        key[0] = 0;
+        let acc = pay_address::key_account(&key);
+        let key_hex = pay_address::encode_hex(&key);
+        let expected_addr = pay_address::encode(&acc, &key).unwrap();
+
+        let mut names = fresh();
+        names.program = Some([7; 32]);
+        names.sequencer = registry::stub_rpc(|_| registry::rpc_ok(Value::Null));
+
+        let seen_name = registry::derive("seencheck");
+        let new_name = registry::derive("newcheck");
+        let pay_name = registry::derive("newpaycheck");
+        let no_acct = registry::derive("noacctcheck");
+        let make = |name: &str, account: Option<AccountId>, texts: Vec<(String, String)>| {
+            registry::Resolved::simple(
+                [1; 32],
+                registry::NEVER,
+                registry::Profile { name: name.into(), account, npk: None, vpk: Vec::new(), texts },
+                false,
+            )
+        };
+        registry::RECORDS.with(|records| {
+            let mut records = records.borrow_mut();
+            records.push((seen_name.id, make("seencheck", Some([4; 32]), Vec::new())));
+            records.push((new_name.id, make("newcheck", Some(acc), Vec::new())));
+            records.push((pay_name.id, make("newpaycheck", Some(acc), vec![(pay_address::PAY_TEXT_KEY.into(), key_hex)])));
+            records.push((no_acct.id, make("noacctcheck", None, Vec::new())));
+        });
+        registry::UNSEEN.with(|unseen| unseen.borrow_mut().push(acc));
+
+        let r_seen = parsed(&names.resolve("seencheck".into()));
+        assert_eq!(r_seen["success"], true, "{r_seen}");
+        assert_eq!(r_seen["value"]["seen"], true, "{r_seen}");
+
+        let r_new = parsed(&names.resolve("newcheck".into()));
+        assert_eq!(r_new["success"], true, "{r_new}");
+        assert_eq!(r_new["value"]["seen"], false, "{r_new}");
+        assert_eq!(r_new["value"]["payment_address"], Value::Null, "{r_new}");
+
+        let r_pay = parsed(&names.resolve("newpaycheck".into()));
+        assert_eq!(r_pay["success"], true, "{r_pay}");
+        assert_eq!(r_pay["value"]["seen"], false, "{r_pay}");
+        assert_eq!(r_pay["value"]["payment_address"], expected_addr, "{r_pay}");
+
+        let r_none = parsed(&names.resolve("noacctcheck".into()));
+        assert_eq!(r_none["success"], true, "{r_none}");
+        assert_eq!(r_none["value"]["seen"], Value::Null, "{r_none}");
+
+        // An account-check failure doesn't break `resolve`; `seen` is simply omitted.
+        names.forget_reads("seencheck");
+        registry::ACCOUNTS_UNREADABLE.with(|down| down.set(true));
+        let r_err = parsed(&names.resolve("seencheck".into()));
+        registry::ACCOUNTS_UNREADABLE.with(|down| down.set(false));
+        assert_eq!(r_err["success"], true, "{r_err}");
+        assert_eq!(r_err["value"]["seen"], Value::Null, "{r_err}");
+
+        registry::RECORDS.with(|records| records.borrow_mut().clear());
+        registry::UNSEEN.with(|unseen| unseen.borrow_mut().clear());
     }
 
     #[test]

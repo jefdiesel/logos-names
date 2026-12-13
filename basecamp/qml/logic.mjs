@@ -7260,12 +7260,38 @@ export function sendStillWaiting(activityRows, definition, to, nowSeconds) {
     return null
 }
 
+/// Turns a `resolve` reply (`found`) into Review's `sendNameAccount` object ({name, account, state}).
+/// `opts`: optional {publicLez: bool, ownAccounts: [{account}]}.
+/// State is "none" when the name has no public account; "new" when a public LEZ send targets an
+/// account `resolve` reported unseen (`found.seen === false`) with no verified `payment_address`
+/// and not belonging to this wallet; "ok" otherwise (0.23.9, F8).
+export function sendNameResolved(name, found, opts) {
+    var account = found && found.account ? String(found.account).replace(/^Public\//, "") : ""
+    if (account === "")
+        return { name: name, account: "", state: "none" }
+    var publicLez = !opts || opts.publicLez !== false
+    var hasPayKey = !!(found && found.payment_address)
+    var own = false
+    var accounts = opts && Array.isArray(opts.ownAccounts) ? opts.ownAccounts : []
+    for (var i = 0; i < accounts.length; i++) {
+        var a = accounts[i] && accounts[i].account ? String(accounts[i].account).replace(/^Public\//, "") : ""
+        if (a !== "" && a === account) {
+            own = true
+            break
+        }
+    }
+    var unseen = publicLez && found && found.seen === false && !hasPayKey && !own
+    return { name: name, account: account, state: unseen ? "new" : "ok" }
+}
+
 /// The "Its account" line on a send sheet for a name (`it`: {name, account, state}).
 export function sendNameAccountLine(it) {
     if (!it)
         return ""
     if (it.state === "ok")
         return "Public/" + String(it.account)
+    if (it.state === "new")
+        return "This name's account is new on LEZ: it can't be paid by name yet. Ask for its initial key (66 characters starting 00) and paste that instead."
     if (it.state === "none")
         return "None: " + String(it.name) + " takes no public payments, so this can't be sent."
     if (it.state === "unknown")

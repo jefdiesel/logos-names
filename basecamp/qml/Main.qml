@@ -5535,15 +5535,14 @@ Item {
     }
 
     /// The account a name being paid resolves to, for the review sheet: {name, account, state}
-    /// with state "reading", "ok" or "none" (the name takes no public payments), or null.
+    /// with state "reading", "ok", "new" (unseen on chain), "none" (takes no public payments), or "unknown", or null.
     property var sendNameAccount: null
     function resolveSendName(name, again) {
         sendNameAccount = { name: name, account: "", state: "reading" }
         askLater("resolve", [name], function(found) {
             if (sendNameAccount === null || sendNameAccount.name !== name)
                 return
-            var account = found && found.account ? String(found.account).replace(/^Public\//, "") : ""
-            sendNameAccount = { name: name, account: account, state: account !== "" ? "ok" : "none" }
+            sendNameAccount = Logic.sendNameResolved(name, found, { publicLez: sendKind !== "token" && sendUsesPublic(), ownAccounts: cliAccounts })
         }, function() {
             if (sendNameAccount === null || sendNameAccount.name !== name)
                 return

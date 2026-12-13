@@ -5946,6 +5946,27 @@ check("poolAgreedText: add and remove carry the plan; bad or missing values ask 
       qml.includes("Plus a network fee in LEZ, paid from your main account."),
     ],
     [true, true]);
+  // 0.23.9-I (F8): a name whose public account isn't on chain yet says so at Review and disables Send it.
+  const newRes = Logic.sendNameResolved("names", { account: "EfVaSp", seen: false }, { publicLez: true, ownAccounts: [{ account: "Public/OTHER" }] });
+  const withKeyRes = Logic.sendNameResolved("withpay", { account: "EfVaSp", seen: false, payment_address: "lezpay:EfVaSp+00aa" }, { publicLez: true, ownAccounts: [] });
+  const ownRes = Logic.sendNameResolved("mine", { account: "EfVaSp", seen: false }, { publicLez: true, ownAccounts: [{ account: "Public/EfVaSp" }] });
+  const tokRes = Logic.sendNameResolved("names", { account: "EfVaSp", seen: false }, { publicLez: false, ownAccounts: [] });
+  const seenRes = Logic.sendNameResolved("jefdiesel", { account: "7tMz", seen: true }, { publicLez: true, ownAccounts: [] });
+  const oldModRes = Logic.sendNameResolved("jefdiesel", { account: "7tMz" }, { publicLez: true, ownAccounts: [] });
+  check("0.23.9-I (F8): sendNameResolved flags unseen public LEZ accounts as 'new', passes seen/pay-key/own/token/older-module",
+    [newRes.state, withKeyRes.state, ownRes.state, tokRes.state, seenRes.state, oldModRes.state],
+    ["new", "ok", "ok", "ok", "ok", "ok"]);
+  check("0.23.9-I (F8): sendNameAccountLine explains 'new' state and Main.qml wires sendNameResolved",
+    [
+      Logic.sendNameAccountLine(newRes),
+      qml.includes("Logic.sendNameResolved(name, found,"),
+      qml.includes('root.sendNameAccount.state === "ok"'),
+    ],
+    [
+      "This name's account is new on LEZ: it can't be paid by name yet. Ask for its initial key (66 characters starting 00) and paste that instead.",
+      true,
+      true,
+    ]);
 }
 
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
