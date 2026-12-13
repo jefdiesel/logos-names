@@ -21138,20 +21138,35 @@ mod tests {
         assert!(!dir.join("burst").exists(), "never the read of every public account");
         assert!(names.lez_split);
 
-        // Due now: one account per ask (the gap holds the next one back), its answer kept.
+        // The main account is read first after a start (0.23.9, E1): its read began with that ask,
+        // after the reply, which still showed it unknown.
+        let kept = balance_book::known(&config, &scope);
+        assert_eq!(kept[&format!("Public/{PUBLIC}")].balance, "1500", "{kept:?}");
+        assert_eq!(kept[&format!("Public/{OTHER}")].balance, "5", "{kept:?}");
+
+        // New balances on chain, so each later read shows by its value.
+        registry::BALANCES.with(|held| {
+            let mut held = held.borrow_mut();
+            held.clear();
+            held.push((registry::parse_account(PUBLIC).unwrap(), 1_600));
+            held.push((registry::parse_account(OTHER).unwrap(), 8));
+        });
+        let read_now = |kept: &std::collections::BTreeMap<String, balance_book::Known>| {
+            [(PUBLIC, "1600"), (OTHER, "8")].iter().filter(|(id, value)| kept[&format!("Public/{id}")].balance == *value).count()
+        };
+        // Due now: one account per ask (the gap holds the next one back), its answer kept. Both
+        // count as read once, so the gap is the normal 4 to 10 s, not the short first-read gap.
+        balance_book::past_first_reads(&scope, &[format!("Public/{PUBLIC}"), format!("Public/{OTHER}")]);
         balance_book::all_due_now(&scope);
         let _ = names.cli_balance();
         let _ = names.cli_balance();
         let kept = balance_book::known(&config, &scope);
-        let fresh: Vec<&String> = kept.iter().filter(|(_, known)| known.at > 1).map(|(account, _)| account).collect();
-        assert_eq!(fresh.len(), 1, "one account per ask, then the gap: {kept:?}");
-        let reading = fresh[0].clone();
-        assert_eq!(kept[&reading].balance, if reading.ends_with(PUBLIC) { "1500" } else { "7" });
+        assert_eq!(read_now(&kept), 1, "one account per ask, then the gap: {kept:?}");
         // The next ask after the gap reads the other one, on its own.
         balance_book::no_gap(&scope);
         let _ = names.cli_balance();
         let kept = balance_book::known(&config, &scope);
-        assert_eq!(kept.iter().filter(|(_, known)| known.at > 1).count(), 2, "{kept:?}");
+        assert_eq!(read_now(&kept), 2, "{kept:?}");
         assert!(!dir.join("burst").exists());
 
         // A read begun before a send (the wallet's read generation moved on) is dropped, never kept.

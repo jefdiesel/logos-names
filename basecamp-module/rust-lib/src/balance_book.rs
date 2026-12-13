@@ -267,6 +267,15 @@ pub fn all_due_now_where(pick: impl Fn(&str) -> bool) {
     }
 }
 
+/// Tests: `accounts` of `scope` count as read once since the start, so the gap after their
+/// next read is the normal `MIN_GAP..=MAX_GAP`, not the short first-read gap.
+#[cfg(test)]
+pub fn past_first_reads(scope: &str, accounts: &[String]) {
+    let mut plans = plans();
+    let plan = plans.entry(scope.to_owned()).or_default();
+    plan.read_once.extend(accounts.iter().cloned());
+}
+
 /// Tests: no gap before the next read in `scope`.
 #[cfg(test)]
 pub fn no_gap(scope: &str) {
