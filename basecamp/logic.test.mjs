@@ -3882,7 +3882,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     "Another payment from this account is still waiting for its block, so the chain refused this one. Nothing was sent. Try again in a minute.");
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   check("Main.qml #3: one fee line on both sheets, the row never hidden while reading, the name's account shown, a review starts clean",
-    [(qml.match(/Logic\.sendFeeLine\(/g) || []).length, qml.includes('label: "Its account"'), qml.includes('"Reading the chain\'s fees…" : ""'), /function sendReview\(\) \{[\s\S]{0,300}say\("", false\)\n\s*loadFee\(\)/.test(qml)],
+    [(qml.match(/Logic\.sendFeeLine\(/g) || []).length, qml.includes('label: root.sendKind === "token" ? "Goes to" : "Its account"'), qml.includes('"Reading the chain\'s fees…" : ""'), /function sendReview\(\) \{[\s\S]{0,300}say\("", false\)\n\s*loadFee\(\)/.test(qml)],
     [2, true, true, true]);
 }
 
@@ -5078,7 +5078,7 @@ check("poolAgreedText: add and remove carry the plan; bad or missing values ask 
       "69410000000", "69,410,000,000",
       1, "69,410,000,000", false, true,
       true, false, "Your NAMES token account DCU7w4…hf9z (200)",
-      true, true, "22", "Your NAMES token account DCU7w4…hf9z (200), topped up from your receive address 9rkoj4…LrUe",
+      true, true, "22", "Your NAMES token account DCU7w4…hf9z (200), topped up with 22 from your receive address 9rkoj4…LrUe",
       true, "69409999800",
       false, "short", true,
     ]);
@@ -5550,8 +5550,8 @@ check("poolAgreedText: add and remove carry the plan; bad or missing values ask 
     ],
     [
       lbl + ": step 1 of 2, moving 5 TKNA from your receive address into your token account. Waiting for its block. The transfer goes out once this lands.",
-      lbl + ": step 1 of 2, moving 5 TKNA from your receive address into your token account. Waiting for its block, 3 min so far. The transfer goes out once this lands.",
-      lbl + ": step 2 of 2, the transfer is sent; waiting for its block, 4 min so far. Don't send it again.",
+      lbl + ": step 1 of 2, moving 5 TKNA from your receive address into your token account. Waiting for its block, 3 min in all so far. The transfer goes out once this lands.",
+      lbl + ": step 2 of 2, the transfer is sent; waiting for its block, 4 min in all so far. Don't send it again.",
       lbl + ": sending it publicly, in two or three steps (1–3 minutes).",
       true,
       false,
@@ -5861,6 +5861,43 @@ check("poolAgreedText: add and remove carry the plan; bad or missing values ask 
       qml.includes("visible: root.narrowContent && tokRow.modelData.copyable"),
     ],
     [true, true]);
+}
+
+// 0.23.9 HL round 1, Group H (F19, F21, F22, NEXT #1): Send copy fixes.
+{
+  const Logic = await import("./qml/logic.mjs");
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  const step1 = Logic.tokenSendRunningLine("Sending 30 TKNA to X", 30, "0.4", {
+    steps: 2,
+    step: 1,
+    doing: "moving 30 TKNA (30000000000000000000 base units) from your receive address into your token account",
+  }, true);
+  const step3 = Logic.tokenSendRunningLine("Sending 30 TKNA to X", 30, "0.4", {
+    steps: 3,
+    step: 3,
+    doing: "the transfer",
+  }, true);
+  const stepMin = Logic.tokenSendRunningLine("Sending 30 TKNA to X", 130, "0.4", {
+    steps: 3,
+    step: 3,
+    doing: "the transfer",
+  }, true);
+  check("0.23.9-H (F19, NEXT #1): step line strips base units, says sending the transfer on last step, and min in all so far",
+    [
+      step1.includes("moving 30 TKNA from your receive address"),
+      step1.includes("base units"),
+      step3.endsWith("step 3 of 3, sending the transfer."),
+      step3.includes("goes out once"),
+      stepMin.includes("2 min in all so far"),
+    ],
+    [true, false, true, false, true]);
+  check("0.23.9-H (F22): tokenToNameLine names the token receive address and Main.qml wires it",
+    [
+      Logic.tokenToNameLine({ name: "jefdiesel", account: "3qy6Eppo111111111111111111111111111111ZJXJ4R", state: "ok" }, "TKNA"),
+      qml.includes("Logic.tokenToNameLine(root.sendNameAccount"),
+      qml.includes('label: root.sendKind === "token" ? "Goes to" : "Its account"'),
+    ],
+    ["jefdiesel's TKNA receive address (made for its account 3qy6Ep…XJ4R)", true, true]);
 }
 
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");

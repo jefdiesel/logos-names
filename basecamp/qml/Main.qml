@@ -17120,12 +17120,15 @@ Item {
                                 ? (root.chainPlan.name ? root.chainPlan.name + " · " : "") + Logic.keyShown(root.chainPlan.to)
                                 : Logic.recipientReviewLabel(sendTo.text, { acceptBarePublic: true })
                         }
-                        // A name: the account it pays, read from the name (0.21.6).
+                        // A name: the account it pays, read from the name (0.21.6; F22 for tokens).
                         Fact {
                             visible: root.sendKind !== "chain" && root.sendNameAccount !== null
-                            label: "Its account"
-                            code: root.sendNameAccount !== null && root.sendNameAccount.state === "ok"
-                            value: root.sendNameAccount === null ? "" : Logic.sendNameAccountLine(root.sendNameAccount)
+                            label: root.sendKind === "token" ? "Goes to" : "Its account"
+                            code: root.sendKind !== "token" && root.sendNameAccount !== null && root.sendNameAccount.state === "ok"
+                            value: root.sendNameAccount === null ? ""
+                                : root.sendKind === "token"
+                                    ? Logic.tokenToNameLine(root.sendNameAccount, root.sendKnown !== null ? root.sendKnown.symbol : root.sendTitle)
+                                    : Logic.sendNameAccountLine(root.sendNameAccount)
                             full: root.sendNameAccount !== null && root.sendNameAccount.state === "ok" ? "Public/" + root.sendNameAccount.account : ""
                         }
                         Fact { visible: root.zonesMany && root.sendKind !== "chain"; label: "Zone"; value: root.zoneName }

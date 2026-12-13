@@ -1525,7 +1525,7 @@ pub fn send_steps(log: &str) -> Option<SendSteps> {
 pub fn send_step_words(what: &str) -> String {
     let what = what.trim();
     if let Some(rest) = what.strip_prefix("move ") {
-        let amount = rest.split(" from ATA").next().unwrap_or("").trim();
+        let amount = rest.split(" from ATA").next().unwrap_or("").split(" (").next().unwrap_or("").trim();
         return format!("moving {} from your receive address into your token account", crate::text::clean_remote(amount, 60));
     }
     if what.starts_with("initialize token account") {
@@ -5537,6 +5537,7 @@ mod tests {
 
         // send_step_words for all four descriptions and an unknown one.
         assert_eq!(send_step_words("move 5 TKNA from ATA (Ekxkh9) to token account"), "moving 5 TKNA from your receive address into your token account");
+        assert_eq!(send_step_words("move 1.5 TKNA (1500000000000000000 base units) from ATA (Ekxkh9) to token account"), "moving 1.5 TKNA from your receive address into your token account");
         assert_eq!(send_step_words("initialize token account for TKNA"), "setting up your token account");
         assert_eq!(send_step_words("create recipient ATA (C6U8)"), "setting up the recipient's receive address");
         assert_eq!(send_step_words("transfer 12 TKNA from token account to C6U8"), "the transfer");

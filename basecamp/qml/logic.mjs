@@ -286,13 +286,15 @@ export function publicSendLine(label, seconds, net) {
 export function tokenSendRunningLine(label, seconds, net, send, multi) {
     var s = Math.max(0, Math.floor(Number(seconds) || 0))
     var minutes = Math.floor(s / 60)
-    var sofar = minutes >= 1 ? ", " + minutes + " min so far" : ""
+    var sofar = minutes >= 1 ? ", " + minutes + " min in all so far" : ""
     if (send && Number(send.steps) >= 2) {
         var step = Number(send.step) || 1
         var steps = Number(send.steps)
         if (send.transfer_sent === true)
             return label + ": step " + step + " of " + steps + ", the transfer is sent; waiting for its block" + sofar + ". Don't send it again."
-        var doing = clean(send.doing || "a preparing step")
+        if (step === steps)
+            return label + ": step " + step + " of " + steps + ", sending the transfer" + sofar + "."
+        var doing = clean(send.doing || "a preparing step").replace(/ \([0-9]+ base units\)/g, "")
         return label + ": step " + step + " of " + steps + ", " + doing + ". Waiting for its block" + sofar + ". The transfer goes out once this lands."
     }
     if (multi === true)
@@ -314,7 +316,7 @@ export function tokenSendNotSentLine(job) {
     var steps = Number(send.steps) || 2
     var landed = Number(send.landed) || 0
     if (send.waiting) {
-        var doing = clean(send.doing || "a preparing step")
+        var doing = clean(send.doing || "a preparing step").replace(/ \([0-9]+ base units\)/g, "")
         return "Not sent. Step " + step + " of " + steps + " (" + doing + ") is still waiting for a block, so the transfer didn't go out. Nothing went to the recipient. Send again in a few minutes; it carries on from there."
     }
     var cause = clean(String(value.problem || "")).replace(/^The token transfer didn't go through:\s*/, "").trim()
@@ -7271,6 +7273,18 @@ export function sendNameAccountLine(it) {
     return "Reading " + String(it.name) + "…"
 }
 
+/// Where a token send to a name goes on Review (0.23.9, F22):
+/// "<name>'s <SYMBOL> receive address (made for its account <short id>)" when resolved.
+export function tokenToNameLine(it, symbol) {
+    if (!it)
+        return ""
+    if (it.state === "ok") {
+        var sym = clean(String(symbol || "token")).trim()
+        return String(it.name) + "'s " + sym + " receive address (made for its account " + idShort(String(it.account || "")) + ")"
+    }
+    return sendNameAccountLine(it)
+}
+
 /// Whether the node's read failed because Basecamp's Logos Blockchain node isn't running (the
 /// module's `NOT_LOADED`/`HELD`): not an error the person made, said plainly with the one step.
 export function chainNodeDown(error) {
@@ -8546,7 +8560,7 @@ export function tokenSendPlan(places, amountBase, known) {
         if (!needsTopUp) {
             fromLine = "Your " + places.symbol + " token account " + idShort(taId) + " (" + fmt(taBal) + ")"
         } else if (taId !== "" && taBal !== "0") {
-            fromLine = "Your " + places.symbol + " token account " + idShort(taId) + " (" + fmt(taBal) + "), topped up from your receive address " + idShort(ataId)
+            fromLine = "Your " + places.symbol + " token account " + idShort(taId) + " (" + fmt(taBal) + "), topped up with " + fmt(topUp) + " from your receive address " + idShort(ataId)
         } else if (taId !== "") {
             fromLine = "Your receive address " + idShort(ataId) + " (" + fmt(ataBal) + "), via your " + places.symbol + " token account " + idShort(taId)
         } else {
