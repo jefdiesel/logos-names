@@ -414,10 +414,49 @@ export function replyKind(reply) {
             ? { kind: "ok", value: parsed.value, error: "" }
             : { kind: "error", value: null, error: clean(parsed.error || "Something went wrong.") }
     }
+    // Basecamp gave up on the call: `{"error":"timeout","method":…,"module":…}`. Names Wallet not
+    // installed (or installed but not loaded yet) ends the same way in Basecamp 0.4.1.
+    if (parsed && typeof parsed === "object" && parsed.error === "timeout")
+        return { kind: "timeout", value: null, error: parsed.module && parsed.module !== "names" ? parsed.module + " didn't answer in time." : "Names Wallet didn't answer." }
     var text = typeof reply === "string" ? reply : JSON.stringify(parsed)
     if (/module not connected|module not reachable|no such (module|method)|unknown (module|method)|method not found|module not found|not loaded|is not installed/i.test(text))
         return { kind: "missing", value: null, error: "Install Names " + NEEDED_MODULE + " or later to use ChunkTech." }
     return { kind: "busy", value: null, error: clean(text || "Names Wallet didn't answer in time.") }
+}
+
+/// Where people get Names Wallet when App Manager can't install it here.
+export const NAMES_PAGE = "https://nameswallet.app/basecamp/#download"
+
+/// The notice when Names Wallet can't be reached at start. `kind` is replyKind's: "missing" when
+/// Basecamp says the module isn't there, "timeout" when it never answered (not installed, or
+/// installed but not loaded yet).
+export function namesNeededLine(kind) {
+    if (kind === "missing")
+        return "ChunkTech needs Names Wallet " + NEEDED_MODULE + " or later: it signs every step. Install Names Wallet, then press Try again."
+    return "ChunkTech needs Names Wallet to sign every step, and it didn't answer. If Names Wallet isn't installed, install it. If it is, open it once, then press Try again."
+}
+
+/// Basecamp's answer to `apps.install`: "ok", "cancelled", "not_declared", "unavailable" or "other".
+export function intentAnswer(res) {
+    if (res && res.ok === true)
+        return "ok"
+    var error = res && typeof res === "object" ? String(res.error || "") : ""
+    if (error === "cancelled" || error === "not_declared" || error === "unavailable")
+        return error
+    return "other"
+}
+
+/// The line under the install buttons after `apps.install` answers.
+export function installAnswerLine(answer) {
+    if (answer === "ok")
+        return "Opened App Manager for Names Wallet. Install it there, then press Try again."
+    if (answer === "cancelled")
+        return "Install cancelled."
+    if (answer === "not_declared")
+        return "Basecamp reads ChunkTech's install permission at its next start. Until then, install Names Wallet from App Manager or the download page, then press Try again."
+    if (answer === "unavailable")
+        return "App Manager isn't available here. Get Names Wallet from the download page, then press Try again."
+    return "App Manager couldn't open Names Wallet here. Get it from the download page, then press Try again."
 }
 
 /// Checks Names Wallet's `capabilities()` (and `get_config()`) for generic `calls` and `set_text`

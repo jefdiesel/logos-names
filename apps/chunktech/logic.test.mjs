@@ -29,6 +29,10 @@ import {
   lnsUrl,
   doneNameLine,
   replyKind,
+  namesNeededLine,
+  intentAnswer,
+  installAnswerLine,
+  NAMES_PAGE,
   walletCapabilities,
   hostOf,
   storeProgressLine,
@@ -176,7 +180,32 @@ check("replyKind", [
   replyKind(JSON.stringify({ success: false, busy: true, value: null, error: "busy" })),
   replyKind("Module not connected"),
   replyKind(""),
-].map((r) => r.kind), ["ok", "ok", "error", "busy", "missing", "busy"]);
+  replyKind(JSON.stringify({ error: "timeout", method: "get_config", module: "names" })),
+].map((r) => r.kind), ["ok", "ok", "error", "busy", "missing", "busy", "timeout"]);
+check("replyKind timeout names the module", [
+  replyKind(JSON.stringify({ error: "timeout", method: "get_config", module: "names" })).error,
+  replyKind(JSON.stringify({ error: "timeout", method: "version", module: "chunktech_core" })).error,
+], ["Names Wallet didn't answer.", "chunktech_core didn't answer in time."]);
+
+check("Names Wallet needed lines", [
+  namesNeededLine("missing").startsWith("ChunkTech needs Names Wallet " + NEEDED_MODULE + " or later"),
+  namesNeededLine("timeout").includes("If Names Wallet isn't installed, install it."),
+  NAMES_PAGE,
+], [true, true, "https://nameswallet.app/basecamp/#download"]);
+check("intentAnswer", [
+  intentAnswer({ ok: true }),
+  intentAnswer({ ok: false, error: "cancelled" }),
+  intentAnswer({ ok: false, error: "not_declared" }),
+  intentAnswer({ ok: false, error: "unavailable" }),
+  intentAnswer({ ok: false, error: "weird" }),
+  intentAnswer(null),
+], ["ok", "cancelled", "not_declared", "unavailable", "other", "other"]);
+check("installAnswerLine", [
+  installAnswerLine("ok").startsWith("Opened App Manager"),
+  installAnswerLine("cancelled"),
+  installAnswerLine("unavailable").includes("download page"),
+  installAnswerLine("other").includes("download page"),
+], [true, "Install cancelled.", true, true]);
 
 check("walletCapabilities ready on 0.4 via capabilities()", walletCapabilities({
   module_version: "0.23.0",
@@ -253,7 +282,8 @@ check("metadata.json shape", [
   meta.dependencies[0].name,
   meta.dependencies[0].version,
   meta.optional_dependencies,
-], ["chunktech", "ChunkTech", "0.4.1", "ui_qml", "qml/Main.qml", "chunktech_core", ">=0.1.0", ["names"]]);
+  meta.uses.map((u) => u.intent),
+], ["chunktech", "ChunkTech", "0.4.2", "ui_qml", "qml/Main.qml", "chunktech_core", ">=0.1.0", ["names"], ["basecamp.apps.launch", "apps.install"]]);
 
 const reserved = /\.(public|private|protected|package|interface|implements|static|let|yield|enum|class|const|export|import|extends|super)\b/;
 const stripStrings = (src) => src.replace(/\/\/[^\n]*/g, "").replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, '""');
@@ -285,7 +315,13 @@ check("Main.qml required flows and strings (decoupled via chunktech_core + Names
   !mainQml.includes("propose_store_file"),
   !mainQml.includes("propose_store_folder"),
   !mainQml.includes("propose_point_name"),
-], [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true]);
+  mainQml.includes('"Install Names Wallet"'),
+  mainQml.includes('"apps.install"'),
+  mainQml.includes('name: "names_ui"'),
+  mainQml.includes("Qt.openUrlExternally(Logic.NAMES_PAGE)"),
+  mainQml.includes("enabledNow: !root.namesMissing && !root.storeWaiting"),
+  mainQml.includes("enabledNow: !root.namesMissing && !root.pointWaiting"),
+], [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true]);
 
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
 process.exit(failures ? 1 : 0);

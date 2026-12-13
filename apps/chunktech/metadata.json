@@ -2,7 +2,7 @@
   "name": "chunktech",
   "display_name": "ChunkTech",
   "author": "lns:names",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "type": "ui_qml",
   "icon": "src/icons/icon.png",
   "category": "storage",
@@ -21,6 +21,9 @@
   "uses": [
     {
       "intent": "basecamp.apps.launch"
+    },
+    {
+      "intent": "apps.install"
     }
   ],
   "nix": {

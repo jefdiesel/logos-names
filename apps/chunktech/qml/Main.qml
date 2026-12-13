@@ -23,6 +23,12 @@ Item {
     property string coreVersion: ""
     property bool walletConnected: false
     property string configError: ""
+    // Names Wallet missing or not answering at start: ChunkTech can't sign anything without it.
+    property bool namesMissing: false
+    property string namesNote: ""
+    property string installNote: ""
+    property bool configChecking: false
+    property bool installAsking: false
     property real clockNow: Date.now()
 
     // ── Step 1: Store a file or folder on LEZ (via chunktech_core + Names `calls`) ───
@@ -92,7 +98,7 @@ Item {
             if (res.kind === "ok") {
                 if (done) done(res.value)
             } else {
-                if (failed) failed(res.error || "Names Wallet didn't answer.", res.kind === "busy")
+                if (failed) failed(res.error || "Names Wallet didn't answer.", res.kind === "busy", res.kind)
             }
         }, timeoutMs || 30000)
     }
@@ -100,6 +106,33 @@ Item {
     function openNamesWallet() {
         if (typeof logos !== "undefined" && logos.request)
             logos.request("basecamp.apps.launch", { app: "names_ui" }, function() {})
+        if (namesMissing)
+            installNote = "Opening Names Wallet… When it has loaded, press Try again. If nothing opens, it isn't installed."
+    }
+
+    // Asks Basecamp to open App Manager on Names Wallet (needs "apps.install" in metadata.json).
+    function installNames() {
+        if (installAsking)
+            return
+        if (!(bridgeReady && logos.request)) {
+            installNote = "Open App Manager in Basecamp to install Names Wallet, or use the download page."
+            return
+        }
+        installAsking = true
+        installNote = "Opening App Manager…"
+        logos.request("apps.install", { name: "names_ui" }, function(res) {
+            installAsking = false
+            var answer = Logic.intentAnswer(res)
+            if (answer !== "ok")
+                console.log("chunktech: apps.install names_ui:", JSON.stringify(res))
+            installNote = Logic.installAnswerLine(answer)
+        })
+    }
+
+    function openNamesPage() {
+        installNote = Qt.openUrlExternally(Logic.NAMES_PAGE)
+            ? "Opened the Names Wallet download page in your browser."
+            : "Couldn't open a browser. The download page is " + Logic.NAMES_PAGE
     }
 
     function copyText(text, tag) {
@@ -113,11 +146,16 @@ Item {
 
     function loadConfig() {
         configError = ""
+        configChecking = true
         callCore("version", [], function(cv) {
             if (cv && typeof cv === "object")
                 coreVersion = Logic.clean(cv.version || "")
         }, function() {}, 10000)
         callNames("get_config", [], function(cfg) {
+            configChecking = false
+            namesMissing = false
+            namesNote = ""
+            installNote = ""
             if (cfg && typeof cfg === "object") {
                 moduleVersion = Logic.clean(cfg.module_version || "")
                 callNames("capabilities", [], function(caps) {
@@ -126,8 +164,14 @@ Item {
                     walletInfo = Logic.walletCapabilities(cfg, null)
                 }, 15000)
             }
-        }, function(err) {
-            configError = err
+        }, function(err, busy, kind) {
+            configChecking = false
+            if (kind === "missing" || kind === "timeout") {
+                namesMissing = true
+                namesNote = Logic.namesNeededLine(kind)
+            } else {
+                configError = err
+            }
         }, 15000)
         callNames("granted_accounts", [], function(g) {
             walletConnected = !!(g && g.connected === true)
@@ -596,7 +640,45 @@ Item {
 
             StatusBanner {
                 tone: "problem"
-                text: root.configError !== "" ? root.configError : root.walletInfo.warning
+                text: root.namesMissing ? "" : (root.configError !== "" ? root.configError : root.walletInfo.warning)
+            }
+
+            // ── Names Wallet needed: it signs every step, so nothing works without it ─────────
+            Card {
+                visible: root.namesMissing
+                Heading { text: "Names Wallet needed" }
+                Body { text: root.namesNote }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 10
+                    Action {
+                        look: root.look
+                        label: root.installAsking ? "Opening App Manager…" : "Install Names Wallet"
+                        strong: true
+                        enabledNow: !root.installAsking
+                        onPressed: root.installNames()
+                    }
+                    Action {
+                        look: root.look
+                        label: "Open Names Wallet"
+                        onPressed: root.openNamesWallet()
+                    }
+                    Action {
+                        look: root.look
+                        label: root.configChecking ? "Checking…" : "Try again"
+                        enabledNow: !root.configChecking
+                        onPressed: root.loadConfig()
+                    }
+                }
+                Link {
+                    look: root.look
+                    text: "Names Wallet download page"
+                    onPressed: root.openNamesPage()
+                }
+                Body {
+                    visible: root.installNote !== ""
+                    text: root.installNote
+                }
             }
 
             // ── Step 1: Pick a file and store it on LEZ ──────────────────────────────
@@ -716,7 +798,7 @@ Item {
                         label: root.folderMode ? "Publish folder on LEZ" : "Store on LEZ"
                         busyLabel: "Asking Names Wallet…"
                         working: root.storeAsking
-                        enabledNow: !root.storeWaiting && !root.walletInfo.outdated && root.filePath.trim() !== "" && root.fileProblem === "" && (root.nameInput.trim() === "" || root.nameValidation === "")
+                        enabledNow: !root.namesMissing && !root.storeWaiting && !root.walletInfo.outdated && root.filePath.trim() !== "" && root.fileProblem === "" && (root.nameInput.trim() === "" || root.nameValidation === "")
                         onPressed: root.startStore()
                     }
                     Action {
@@ -850,7 +932,7 @@ Item {
                         label: root.storeWaiting && root.storedAddress === "" ? "Register & point while uploading" : "Point name at file"
                         busyLabel: "Checking name…"
                         working: root.pointAsking
-                        enabledNow: !root.pointWaiting && !root.walletInfo.outdated && root.nameInput.trim() !== "" && root.nameValidation === "" && (root.storedAddress !== "" || root.storeWaiting)
+                        enabledNow: !root.namesMissing && !root.pointWaiting && !root.walletInfo.outdated && root.nameInput.trim() !== "" && root.nameValidation === "" && (root.storedAddress !== "" || root.storeWaiting)
                         onPressed: root.startPointName()
                     }
                     Action {
