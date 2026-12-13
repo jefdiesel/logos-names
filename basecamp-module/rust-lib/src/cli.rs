@@ -1465,6 +1465,89 @@ pub fn token_outcome(log: &str) -> Value {
     })
 }
 
+/// Where a send of several steps stands, from its whole log (the names tool's `step i/N: …`,
+/// `submitted <hash>` and `applied in block B` lines). None for a one-step send.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SendSteps {
+    pub steps: u32,
+    /// The step it is at (1-based).
+    pub step: u32,
+    /// That step in plain words.
+    pub doing: String,
+    /// How many steps are in a block.
+    pub landed: u32,
+    /// Whether the last step (the transfer itself) was sent. False: nothing went to the recipient.
+    pub transfer_sent: bool,
+    /// The hash sent in the current step that is in no block yet.
+    pub waiting: Option<String>,
+}
+
+pub fn send_steps(log: &str) -> Option<SendSteps> {
+    let mut found: Option<SendSteps> = None;
+    for line in log.lines().map(str::trim) {
+        if let Some(rest) = line.strip_prefix("step ") {
+            let Some((count, what)) = rest.split_once(": ") else { continue };
+            let Some((step, steps)) = count.split_once('/') else { continue };
+            let (Ok(step), Ok(steps)) = (step.parse::<u32>(), steps.parse::<u32>()) else { continue };
+            if steps < 2 || step == 0 || step > steps {
+                continue;
+            }
+            let landed = found.as_ref().map_or(0, |at| at.landed);
+            found = Some(SendSteps { steps, step, doing: send_step_words(what), landed, transfer_sent: false, waiting: None });
+        } else if let Some(at) = found.as_mut() {
+            if let Some(hash) = line.strip_prefix("submitted ") {
+                at.waiting = Some(hash.trim().to_owned());
+                if at.step == at.steps {
+                    at.transfer_sent = true;
+                }
+            } else if line.starts_with("applied in block ") {
+                at.landed = at.landed.saturating_add(1);
+                at.waiting = None;
+            }
+        }
+    }
+    found
+}
+
+/// A send step in plain words, from the names tool's description of it (`describe_send_step`).
+pub fn send_step_words(what: &str) -> String {
+    let what = what.trim();
+    if let Some(rest) = what.strip_prefix("move ") {
+        let amount = rest.split(" from ATA").next().unwrap_or("").trim();
+        return format!("moving {} from your receive address into your token account", crate::text::clean_remote(amount, 60));
+    }
+    if what.starts_with("initialize token account") {
+        return "setting up your token account".to_owned();
+    }
+    if what.starts_with("create recipient ATA") {
+        return "setting up the recipient's receive address".to_owned();
+    }
+    if what.starts_with("transfer ") {
+        return "the transfer".to_owned();
+    }
+    "a preparing step".to_owned()
+}
+
+/// [`send_steps`] as the job's `send` field, or null.
+pub fn send_steps_json(log: &str) -> Value {
+    send_steps(log).map_or(Value::Null, |at| json!({ "steps": at.steps, "step": at.step, "doing": at.doing, "landed": at.landed, "transfer_sent": at.transfer_sent, "waiting": at.waiting }))
+}
+
+/// The accounts a send changed, from the names tool's `touches Public/<id> …` lines.
+pub fn touched_accounts(log: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for line in log.lines().map(str::trim) {
+        let Some(rest) = line.strip_prefix("touches ") else { continue };
+        for word in rest.split_whitespace() {
+            let known = word.strip_prefix("Public/").is_some_and(|id| registry::parse_account(id).is_ok());
+            if known && !out.iter().any(|had| had == word) {
+                out.push(word.to_owned());
+            }
+        }
+    }
+    out
+}
+
 /// Whether a `names receive` run claimed nothing: it said so ("nothing to receive", or
 /// "nothing worth claiming" when every credit was worth less than claiming it).
 pub fn claimed_nothing(log: &str) -> bool {
@@ -5370,6 +5453,101 @@ mod tests {
         assert_eq!(token_outcome("Error: refused")["tx"], Value::Null);
         let pool = token_outcome("fee: about 11209864, at most 37811097\nsubmitted ca7a\napplied in block 15162\nfee paid: 3584600\n{\"tx\":\"ca7a\",\"block\":15162}\n");
         assert_eq!((pool["tx"].as_str(), pool["block"].as_u64()), (Some("ca7a"), Some(15162)));
+    }
+
+    #[test]
+    fn send_steps_touched_accounts_and_not_finished_log() {
+        let h1 = "0fc86cf4000000000000000000000000000000000000000000000000000044df";
+        let h2 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        // J2's log stopped during step 1 (move from ATA).
+        let j2 = format!(
+            "plan (2 steps) to send 12 TKNA to C6U8:\n\
+             1. move 5 TKNA from ATA (Ekxkh9) to token account (Public/GTPoB3)\n\
+             2. transfer 12 TKNA from token account to C6U8\n\
+             step 1/2: move 5 TKNA from ATA (Ekxkh9) to token account (Public/GTPoB3)\n\
+             fee: about 1608904, at most 5410017 (gas: 200000 cycles, limit 600000)\n\
+             submitted {h1}\n\
+             Error: not seen yet, still checking: {h1} was sent and is in no block yet after 360 s.\n"
+        );
+        assert_eq!(
+            send_steps(&j2),
+            Some(SendSteps {
+                steps: 2,
+                step: 1,
+                doing: "moving 5 TKNA from your receive address into your token account".to_owned(),
+                landed: 0,
+                transfer_sent: false,
+                waiting: Some(h1.to_owned()),
+            })
+        );
+
+        // Same send with the new tool waiting through step 1 and finishing step 2.
+        let j2_done = format!(
+            "step 1/2: move 5 TKNA from ATA (Ekxkh9) to token account (Public/GTPoB3)\n\
+             submitted {h1}\n\
+             still waiting for step 1/2's block (6 min so far); the transfer is sent once it lands\n\
+             still waiting for step 1/2's block (12 min so far); the transfer is sent once it lands\n\
+             applied in block 15438\n\
+             fee paid: 368416\n\
+             step 2/2: transfer 12 TKNA from token account to C6U8\n\
+             submitted {h2}\n\
+             applied in block 15440\n"
+        );
+        assert_eq!(
+            send_steps(&j2_done),
+            Some(SendSteps {
+                steps: 2,
+                step: 2,
+                doing: "the transfer".to_owned(),
+                landed: 2,
+                transfer_sent: true,
+                waiting: None,
+            })
+        );
+
+        // J1's three-step log stopped after step 2 (step 3 printed, no submitted).
+        let j1_stopped = format!(
+            "step 1/3: initialize token account for TKNA\n\
+             submitted {h1}\n\
+             applied in block 15400\n\
+             step 2/3: move 10 TKNA from ATA to token account\n\
+             submitted {h2}\n\
+             applied in block 15402\n\
+             step 3/3: transfer 10 TKNA from token account to C6U8\n\
+             Error: send not finished: at step 3 of 3 the token account Public/{HOLDER} holds 0, less than the 10 to send\n"
+        );
+        let j1_at = send_steps(&j1_stopped).unwrap();
+        assert_eq!((j1_at.steps, j1_at.step, j1_at.landed, j1_at.transfer_sent, j1_at.waiting), (3, 3, 2, false, None));
+
+        // One-step send -> None.
+        let one = format!("sending 3 TKNA to C6U8\nsubmitted {h2}\napplied in block 15450\n");
+        assert_eq!(send_steps(&one), None);
+
+        // send_step_words for all four descriptions and an unknown one.
+        assert_eq!(send_step_words("move 5 TKNA from ATA (Ekxkh9) to token account"), "moving 5 TKNA from your receive address into your token account");
+        assert_eq!(send_step_words("initialize token account for TKNA"), "setting up your token account");
+        assert_eq!(send_step_words("create recipient ATA (C6U8)"), "setting up the recipient's receive address");
+        assert_eq!(send_step_words("transfer 12 TKNA from token account to C6U8"), "the transfer");
+        assert_eq!(send_step_words("something else"), "a preparing step");
+
+        // touched_accounts keeps distinct valid Public/<id> accounts and drops junk.
+        let touches = format!(
+            "touches Public/{PUBLIC} Public/{HOLDER} junk Private/{PRIVATE} Public/bad!\n\
+             step 1/2: move 5 TKNA from ATA\n\
+             touches Public/{PUBLIC} Public/{PRIVATE}\n"
+        );
+        assert_eq!(
+            touched_accounts(&touches),
+            vec![format!("Public/{PUBLIC}"), format!("Public/{HOLDER}"), format!("Public/{PRIVATE}")]
+        );
+
+        // not_seen_yet is false for a log ending in send_not_finished's text.
+        let not_finished = format!(
+            "step 1/2: move 5 TKNA from ATA\n\
+             submitted {h1}\n\
+             Error: send not finished: step 1 of 2 (move 5 TKNA from ATA) is still waiting for a block after 1560 s, so the transfer was not sent and nothing went to the recipient. Your tokens are still in this wallet. Send again once `names receipt {h1}` says applied.\n"
+        );
+        assert!(!not_seen_yet(&not_finished));
     }
 
     #[test]

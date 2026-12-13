@@ -5473,6 +5473,11 @@ impl Names {
                 }
             }
             Some(kind) if kind.starts_with("nft_") && !running => self.nft_job_ended(state, &log),
+            // A running send of several steps says which step it is at.
+            Some("token_send") if running => {
+                let whole = state["id"].as_str().and_then(|id| self.jobs().ok().map(|jobs| jobs.whole_log(id))).unwrap_or_else(|| log.clone());
+                state["send"] = cli::send_steps_json(&whole);
+            }
             // A token send/receive, swap or pool step changed what the wallet holds (and may have
             // changed a pool). The whole log, so a top-up's block isn't taken for the send's.
             Some("token_send" | "token_receive" | "swap" | "pool") if !running => {
@@ -5481,6 +5486,19 @@ impl Names {
                     for (key, value) in fields {
                         state[key.as_str()] = value.clone();
                     }
+                }
+                if state["kind"] == "token_send" {
+                    // Which step it ended at: a send that stopped before its last step sent nothing.
+                    state["send"] = cli::send_steps_json(&whole);
+                    // The accounts it changed (main, token account) are read again within seconds;
+                    // the token account is in neither `from` nor `to` of the History row.
+                    let mut touched = cli::touched_accounts(&whole);
+                    if let Some(main) = self.cli_setup().ok().and_then(|setup| cli::default_public(&setup).ok()).map(|id| format!("Public/{id}")) {
+                        if !touched.contains(&main) {
+                            touched.push(main);
+                        }
+                    }
+                    self.read_soon(&touched);
                 }
                 // What the wallet holds has changed: drop both token list and LEZ 0.4 card reads.
                 self.forget_tokens();
@@ -6803,7 +6821,15 @@ impl Names {
                             // Sent, and the wait for its block ended without it: it may still land,
                             // so it is followed by its receipt (`provider_refresh`), never shown
                             // failed meanwhile (0.21.20).
-                            if state["state"] != "done" && cli::not_seen_yet(&log) {
+                            // A send that stopped before its last step sent nothing to anyone: its
+                            // row fails. It is never followed by a top-up's hash (which would mark
+                            // the send done when only the top-up landed).
+                            let steps = if entry["kind"] == "token_send" { cli::send_steps(&log) } else { None };
+                            let half_done = steps.as_ref().is_some_and(|at| !at.transfer_sent);
+                            // Its transfer was sent and is in no block (the job may have been stopped
+                            // while it waited, with none of the "not seen yet" words): followed too.
+                            let transfer_waits = steps.as_ref().is_some_and(|at| at.transfer_sent && at.waiting.is_some()) && !log.contains("reverted");
+                            if state["state"] != "done" && !half_done && (transfer_waits || cli::not_seen_yet(&log)) {
                                 if let Some(hash) = cli::job_tx_hash(&log) {
                                     activity::update(dir, &id, &json!({ "follow": true, "hash": hash, "fee": cli::parse_fee(&log) }));
                                     continue;
@@ -6813,6 +6839,9 @@ impl Names {
                                 "state": match state["state"].as_str() { Some("done") => "done", Some("unknown") => "unknown", _ => "failed" },
                                 "fee": cli::parse_fee(&log),
                             });
+                            if half_done && settled["state"] == "failed" {
+                                settled["not_sent"] = json!(true);
+                            }
                             // Its transaction, so the row opens and shows it (0.21.6: pay and
                             // pay_account rows had none). Kept for a failed one too: it may be charged.
                             if entry["hash"].is_null() && entry["tx"].is_null() {
@@ -29506,6 +29535,139 @@ mod tests {
 
         let _ = save_tokens_added(&cur_key, &[]);
         let _ = save_tokens_added(&old_key, &[]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn multi_step_token_send_stopped_before_transfer_never_follows_topup() {
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let h1 = "0fc86cf4000000000000000000000000000000000000000000000000000044df";
+        let tail = format!(
+            "case \"$*\" in\n\
+             *\"token send\"*)\n\
+               echo 'step 1/2: move 5 TKNA from ATA (Ekxkh9) to token account (Public/GTPoB3)'\n\
+               echo 'submitted {h1}'\n\
+               echo 'Error: not seen yet, still checking: {h1} was sent and is in no block yet after 360 s.' >&2\n\
+               exit 1 ;;\n\
+             esac"
+        );
+        let (mut names, dir) = with_wallet("send-j2-half-done", &tail);
+        names.token_program = Some(PROGRAM);
+        let demo = registry::account_text(&DEMO);
+        let started = parsed(&names.cli_token_send(demo, "12".into(), format!("Public/{OTHER}"), false, false));
+        let job_id = started["value"]["id"].as_str().expect("job id").to_owned();
+        let ended = job_end(&mut names, &job_id);
+        assert_eq!(ended["state"], "failed", "{ended}");
+        assert_eq!(ended["send"]["transfer_sent"], false, "{ended}");
+        assert_eq!(ended["send"]["step"], 1, "{ended}");
+        let rows = parsed(&names.activity(String::new()));
+        let row = rows["value"].as_array().unwrap().iter().find(|e| e["job"] == job_id).cloned().expect("activity row");
+        assert_eq!(row["state"], "failed", "{row}");
+        assert_eq!(row["not_sent"], true, "{row}");
+        assert_ne!(row["follow"], true, "{row}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn multi_step_token_send_unseen_transfer_follows_transfer_hash() {
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let h1 = "0fc86cf4000000000000000000000000000000000000000000000000000044df";
+        let h2 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let tail = format!(
+            "case \"$*\" in\n\
+             *\"token send\"*)\n\
+               echo 'step 1/2: move 5 TKNA from ATA (Ekxkh9) to token account (Public/GTPoB3)'\n\
+               echo 'submitted {h1}'\n\
+               echo 'applied in block 15438'\n\
+               echo 'step 2/2: transfer 12 TKNA from token account to C6U8'\n\
+               echo 'submitted {h2}'\n\
+               echo 'Error: not seen yet, still checking: {h2} was sent and is in no block yet after 360 s.' >&2\n\
+               exit 1 ;;\n\
+             esac"
+        );
+        let (mut names, dir) = with_wallet("send-transfer-unseen", &tail);
+        names.token_program = Some(PROGRAM);
+        let demo = registry::account_text(&DEMO);
+        let started = parsed(&names.cli_token_send(demo, "12".into(), format!("Public/{OTHER}"), false, false));
+        let job_id = started["value"]["id"].as_str().expect("job id").to_owned();
+        let ended = job_end(&mut names, &job_id);
+        assert_eq!(ended["send"]["transfer_sent"], true, "{ended}");
+        let rows = parsed(&names.activity(String::new()));
+        let row = rows["value"].as_array().unwrap().iter().find(|e| e["job"] == job_id).cloned().expect("activity row");
+        assert_eq!(row["state"], "sending", "{row}");
+        assert_eq!(row["follow"], true, "{row}");
+        assert_eq!(row["hash"], h2, "{row}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn running_multi_step_token_send_reports_current_step() {
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let h1 = "0fc86cf4000000000000000000000000000000000000000000000000000044df";
+        let h2 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let tail = format!(
+            "case \"$*\" in\n\
+             *\"token send\"*)\n\
+               echo 'step 1/2: move 5 TKNA from ATA (Ekxkh9) to token account (Public/GTPoB3)'\n\
+               echo 'submitted {h1}'\n\
+               sleep 2\n\
+               echo 'applied in block 15438'\n\
+               echo 'step 2/2: transfer 12 TKNA from token account to C6U8'\n\
+               echo 'submitted {h2}'\n\
+               echo 'applied in block 15440' ;;\n\
+             esac"
+        );
+        let (mut names, dir) = with_wallet("send-running-step", &tail);
+        names.token_program = Some(PROGRAM);
+        let demo = registry::account_text(&DEMO);
+        let started = parsed(&names.cli_token_send(demo, "12".into(), format!("Public/{OTHER}"), false, false));
+        let job_id = started["value"]["id"].as_str().expect("job id").to_owned();
+        let mut saw_step_1 = false;
+        for _ in 0..80 {
+            let state = parsed(&names.job(job_id.clone()))["value"].clone();
+            if state["state"] == "running" && state["send"]["step"] == 1 && state["send"]["steps"] == 2 && state["send"]["transfer_sent"] == false {
+                saw_step_1 = true;
+                break;
+            }
+            if state["state"] != "running" {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(saw_step_1, "running multi-step job must report send.step == 1");
+        let ended = job_end(&mut names, &job_id);
+        assert_eq!(ended["state"], "done", "{ended}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn multi_step_token_send_stopped_while_transfer_waits_still_follows() {
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let h1 = "0fc86cf4000000000000000000000000000000000000000000000000000044df";
+        let h2 = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+        let tail = format!(
+            "case \"$*\" in\n\
+             *\"token send\"*)\n\
+               echo 'step 1/2: move 5 TKNA from ATA (Ekxkh9) to token account (Public/GTPoB3)'\n\
+               echo 'submitted {h1}'\n\
+               echo 'applied in block 15438'\n\
+               echo 'step 2/2: transfer 12 TKNA from token account to C6U8'\n\
+               echo 'submitted {h2}'\n\
+               echo 'Error: took too long and was stopped' >&2\n\
+               exit 1 ;;\n\
+             esac"
+        );
+        let (mut names, dir) = with_wallet("send-transfer-stopped", &tail);
+        names.token_program = Some(PROGRAM);
+        let demo = registry::account_text(&DEMO);
+        let started = parsed(&names.cli_token_send(demo, "12".into(), format!("Public/{OTHER}"), false, false));
+        let job_id = started["value"]["id"].as_str().expect("job id").to_owned();
+        let _ = job_end(&mut names, &job_id);
+        let rows = parsed(&names.activity(String::new()));
+        let row = rows["value"].as_array().unwrap().iter().find(|e| e["job"] == job_id).cloned().expect("activity row");
+        assert_eq!(row["state"], "sending", "{row}");
+        assert_eq!(row["follow"], true, "{row}");
+        assert_eq!(row["hash"], h2, "{row}");
         let _ = std::fs::remove_dir_all(dir);
     }
 }
