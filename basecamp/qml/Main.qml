@@ -16661,7 +16661,7 @@ Item {
                                     required property var modelData
                                     readonly property bool isPriv: modelData.kind === "private"
                                     readonly property string initKey: isPriv ? "" : Logic.receiveAddressInfo(modelData.account, root.cliAccounts, root.cliStatus).publicKey
-                                    readonly property string recvKey: isPriv ? "" : Logic.publicReceivingKey(root.cliAccounts, modelData.account, modelData.balance)
+                                    readonly property string recvKey: isPriv ? "" : Logic.publicReceivingKey(root.cliAccounts, modelData.account, modelData.balance, root.namesNet === "0.4" ? Logic.accountFound(root.bridgeNet && root.bridgeNet.read ? root.bridgeNet.read.accounts : [], modelData.account) : undefined)
                                     Layout.fillWidth: true
                                     spacing: 4
                                     RowLayout {
@@ -17409,7 +17409,7 @@ Item {
                         readonly property var receiveInfo: root.cliPublic !== null
                             ? Logic.receiveAddressInfo("Public/" + root.cliPublic.account, root.cliAccounts, root.cliStatus)
                             : ({ shortAddress: "", paymentAddress: "", publicKey: "" })
-                        readonly property string receivingKey: root.cliPublic !== null ? Logic.publicReceivingKey(root.cliAccounts, root.cliPublic.account, root.cliPublic.balance) : ""
+                        readonly property string receivingKey: root.cliPublic !== null ? Logic.publicReceivingKey(root.cliAccounts, root.cliPublic.account, root.cliPublic.balance, root.namesNet === "0.4" ? Logic.accountFound(root.bridgeNet && root.bridgeNet.read ? root.bridgeNet.read.accounts : [], root.cliPublic.account) : undefined) : ""
                         readonly property string shownKey: receiveInfo.publicKey !== "" ? receiveInfo.publicKey : receivingKey
                         visible: root.receiveKind !== "chain" && root.cliPublic !== null && !receive04.visible
                         Layout.fillWidth: true
@@ -19212,7 +19212,7 @@ Item {
                     ColumnLayout {
                         id: accountFirstReceive
                         readonly property string receivingKey: accountPage.row !== null && accountPage.row.kind === "lez" && !accountPage.row.fromPrivate && !accountPage.row.later
-                            ? Logic.publicReceivingKey(root.cliAccounts, accountPage.row.address, accountPage.row.balance)
+                            ? Logic.publicReceivingKey(root.cliAccounts, accountPage.row.address, accountPage.row.balance, root.namesNet === "0.4" ? Logic.accountFound(root.bridgeNet && root.bridgeNet.read ? root.bridgeNet.read.accounts : [], accountPage.row.address) : undefined)
                             : ""
                         visible: receivingKey !== ""
                         Layout.fillWidth: true

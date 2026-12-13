@@ -1520,6 +1520,31 @@ export function registerProgressLine(item, clock, result, now) {
 /// Plain note shown beside a never-used public account's address when receiving on it.
 export const FIRST_RECEIVE_KEY_NOTE = "This public account hasn't been used on the chain yet. A first payment needs its initial key (66 characters starting 00)."
 
+/// Whether the chain has `account`, from the Assets read's rows: true, false, or null when it
+/// isn't read yet or isn't listed.
+export function accountFound(rows, account) {
+    var raw = String(account || "").trim()
+    if (raw === "" || !Array.isArray(rows))
+        return null
+    var bare = raw.replace(/^Public\//, "")
+    for (var i = 0; i < rows.length; i++) {
+        var row = rows[i]
+        if (!row)
+            continue
+        var rowBare = String(row.account || "").trim().replace(/^Public\//, "")
+        if (rowBare === bare) {
+            if (row.unread === true)
+                return null
+            if (row.found === true)
+                return true
+            if (row.found === false)
+                return false
+            return null
+        }
+    }
+    return null
+}
+
 /// The receiving key (`public_key`) of `account` when it is a never-used public account in
 /// `cliAccounts`, or "" otherwise.
 export function publicReceivingKey(cliAccounts, account, balance, found) {
@@ -1538,7 +1563,7 @@ export function publicReceivingKey(cliAccounts, account, balance, found) {
     if (!row || !row.public_key)
         return ""
     var bal = balance !== undefined && balance !== null ? String(balance) : (row.balance !== undefined && row.balance !== null ? String(row.balance) : "")
-    var neverUsed = found === false || (found !== true && (bal === "0" || bal === ""))
+    var neverUsed = found === false || (found === undefined && (bal === "0" || bal === ""))
     return neverUsed ? String(row.public_key) : ""
 }
 

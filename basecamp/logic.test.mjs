@@ -5824,6 +5824,34 @@ check("poolAgreedText: add and remove carry the plan; bad or missing values ask 
     [null, false]);
 }
 
+// 0.23.9 HL round 1, Group F (F3): "Not used on the chain yet" uses Assets found/unread, not 0 LEZ.
+{
+  const Logic = await import("./qml/logic.mjs");
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  check("0.23.9-F (F3): accountFound distinguishes found, not found, unread, and missing",
+    [
+      Logic.accountFound([{ account: "Public/A", found: true }], "A"),
+      Logic.accountFound([{ account: "Public/A", found: false }], "Public/A"),
+      Logic.accountFound([{ account: "Public/A", found: false, unread: true }], "A"),
+      Logic.accountFound([{ account: "Public/A", found: true }], "B"),
+    ],
+    [true, false, null, null]);
+  const ACC = "Public/FLBC4VrQ12UDpbG2ArnRgcwrZTz5cabKbT9oY1M7BE2Z";
+  const KEY = "00" + "ab".repeat(32);
+  const accts = [{ account: ACC, kind: "public", balance: "0", public_key: KEY }];
+  check("0.23.9-F (F3): publicReceivingKey suppresses note when found or unread, keeps it for false or undefined",
+    [
+      Logic.publicReceivingKey(accts, ACC, "0", true),
+      Logic.publicReceivingKey(accts, ACC, "0", null),
+      Logic.publicReceivingKey(accts, ACC, "0", false),
+      Logic.publicReceivingKey(accts, ACC, "0"),
+    ],
+    ["", "", KEY, KEY]);
+  check("0.23.9-F (F3): Main.qml wires Logic.accountFound in all three callers",
+    (qml.match(/Logic\.accountFound\(/g) || []).length,
+    3);
+}
+
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
 // 0.21.20 (deal-room spike S6): a Send that was sent and not seen in a block yet is a wait, never
 // "didn't go through"; an older tool's words count too; a revert is still a failure.
