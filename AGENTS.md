@@ -218,6 +218,12 @@ last two need `../lez-nft` on the same LEZ tag), rebuild the `lez-tx.js` bundle,
 - `Messenger::pump_sends` holds queued sends while RLN is on and the pass isn't usable (`holds_sends`).
 - `rln::plain_send_error` turns RLN send failures into plain words.
 
+## Publishing a release
+
+Every release (Names, ChunkTech, Vest, any Basecamp package) follows `PUBLISHING.md`: one signed
+file per package per version, test the signed files, one GitHub release, the package repository's
+`index.json` carries each `manifest.sig`, then the site (front page included).
+
 ## Release 0.21.21
 
 - Branch `names-release-0221`: 0.21.18 (names-privacy-0218, round 2 to 36b38f0), 0.21.19
