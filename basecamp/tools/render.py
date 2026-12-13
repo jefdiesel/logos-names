@@ -152,7 +152,7 @@ BRIDGE = r"""
             if (method === "cli_balance") {
                 if (mock.balance === null) return JSON.stringify({ success: false, value: null, error: "there is no wallet in /Users/you/.lee/wallet yet" })
                 return ok({ account: "yGrPEbP3Go89i1Cy5EDMqtXxUFjKbe6FuA5VNiRfe4Z", balance: mock.private !== undefined ? mock.private : root.missing === "pauper" ? "5000" : "250000000",
-                    public: { account: "CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk", balance: mock.public !== undefined ? mock.public : "1250000" },
+                    public: { account: mock.publicAccount || "CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk", balance: mock.public !== undefined ? mock.public : "1250000" },
                     waiting: mock.waiting || null })
             }
             // The app's view settings (app_settings / app_setting): the mock's `settings`, then what
@@ -215,7 +215,7 @@ BRIDGE = r"""
             }
             // Accounts and fees: stand-ins for the names CLI's wallet.
             // Tokens: a program on a chain of one's own, one token held and one added by address.
-            if (method === "cli_token_holdings") return ok({ token_program: "Tok3nProgram1111111111111111111111111111111", updating: false, error: null,
+            if (method === "cli_token_holdings") return ok(mock.tokenHoldings || { token_program: "Tok3nProgram1111111111111111111111111111111", updating: false, error: null,
                 holdings: [{ account: "Private/yGrPEbP3Go89i1Cy5EDMqtXxUFjKbe6FuA5VNiRfe4Z", account_kind: "private", definition: "GoLDdef1nition11111111111111111111111111111", name: "Gold", balance: "4200" }] })
             if (method === "cli_token_pending") return ok({ token_program: "Tok3nProgram1111111111111111111111111111111", pending: mock.tokenPending || [], updating: false, error: null })
             if (method === "token_source_holdings") return ok(mock.bridged || [])
@@ -2183,23 +2183,77 @@ SCENARIOS["assets-gear"] = (
 MOCKS["assets-gear"] = _LNS_ADD_MOCK
 HEIGHTS["assets-gear"] = 1500
 
-# Names 0.23.8 (Jef 2026-12-12, "theres no buttins for send in the tokens"): tokens waiting at the
-# main account's receive address get Send, in the gear menu and on the opened row.
-_RECV_MAIN = dict(_TOK_READ["accounts"][0])
-_RECV_MAIN["canonical"] = list(_RECV_MAIN.get("canonical") or []) + [{"program": "FWX7CEBW3fkYDYgrJUVvuhDgEP1XEk7QmnVkAjAbaK2Y", "older": False,
-    "definition": "F21hegrubm5UKSFQ8MienJXEqMrHL4J46GZUy9MBXEnk", "name": "Names", "symbol": "NAMES", "decimals": 0, "amount": "69410000000", "base": "69410000000",
-    "ata": "9rkoj4EshYV5d5nkXoF5mkyCPBudCxvjhsU7gxyhLrUe"}]
-_RECV_READ = dict(_TOK_READ, accounts=[_RECV_MAIN] + list(_TOK_READ["accounts"][1:]))
-_RECV_MOCK = dict(_LNS_ADD_MOCK, bridgeNet=dict(NET04, read=_RECV_READ))
-_RECV_PICK = 'var a = root.assetRowsNow.filter(function(r) { return r.ata !== "" && r.definition === "F21hegrubm5UKSFQ8MienJXEqMrHL4J46GZUy9MBXEnk" })[0]; '
-SCENARIOS["assets-received-gear"] = ('root.openWallet("home"); Qt.callLater(function() { root.setWalletNet("0.4"); root.againAfter(300, function() { ' + _RECV_PICK +
-    'if (a) root.assetGear = a.key; else console.log("assets-received-gear: no received row") }) })')
-MOCKS["assets-received-gear"] = _RECV_MOCK
+# Names 0.23.8 (redo token Send, Jef's real MacBook wallet): 69,409,999,800 NAMES at the main
+# account's receive address (ATA 9rkoj4…LrUe), 200 in token account DCU7w4…hf9z, and 0 in the
+# added account HeQzqX…RrQ7 -> 69,410,000,000 across Assets, gear/opened Send, From list, Review.
+_JEF_PROG = "FWX7CEBW3fkYDYgrJUVvuhDgEP1XEk7QmnVkAjAbaK2Y"
+_JEF_MAIN = "27KREuzK1cUiEhKH1Y4sH9295dBRJJ3jE8UrcxJ6dE7F"
+_JEF_DEF = "F21hegrubm5UKSFQ8MienJXEqMrHL4J46GZUy9MBXEnk"
+_JEF_ATA = "9rkoj4EshYV5d5nkXoF5mkyCPBudCxvjhsU7gxyhLrUe"
+_JEF_TA = "DCU7w4p6B82HJ4v9Rs7HG4YtjB1MDmiU8pCqSTRPhf9z"
+_JEF_ADDED = "HeQzqXzpAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAARrQ7"
+_JEF_READ = dict(NET04_READ, accounts=[
+    {"account": "Public/" + _JEF_MAIN, "found": True, "native": "23786858", "tokens": net04_held("0", "0"), "other_tokens": 0,
+     "canonical": [{"program": _JEF_PROG, "older": False, "definition": _JEF_DEF, "name": "Names", "decimals": 0,
+                    "amount": "69409999800", "ata": "Public/" + _JEF_ATA}]},
+    {"account": "Public/" + _JEF_TA, "found": True, "native": "0", "tokens": net04_held("0", "0"), "other_tokens": 0,
+     "canonical": [{"program": _JEF_PROG, "older": False, "definition": _JEF_DEF, "name": "Names", "decimals": 0,
+                    "amount": "200"}]},
+    {"account": "Public/" + _JEF_ADDED, "found": True, "native": "500000", "tokens": net04_held("0", "0"), "other_tokens": 0,
+     "canonical": [{"program": _JEF_PROG, "older": False, "definition": _JEF_DEF, "name": "Names", "decimals": 0,
+                    "amount": "0"}]},
+])
+_JEF_MOCK = dict(
+    _LNS_ADD_MOCK,
+    publicAccount=_JEF_MAIN,
+    public="23786858",
+    accounts=[
+        {"account": "Public/" + _JEF_MAIN, "kind": "public", "label": "Main", "balance": "23786858", "default": True, "public_key": "ab" * 32},
+        {"account": "Public/" + _JEF_TA, "kind": "public", "label": "token:F21hegru", "balance": "0", "default": False, "public_key": "cd" * 32},
+        {"account": "Public/" + _JEF_ADDED, "kind": "public", "label": "Names", "balance": "500000", "default": False, "public_key": "ef" * 32},
+    ],
+    tokens=list(_TOK_MOCK["tokens"]) + [{"symbol": "NAMES", "name": "Names", "definition": _JEF_DEF, "decimals": 0}],
+    addToken={"added": [{"definition": _JEF_DEF, "name": "Names", "account": "Public/" + _JEF_ADDED, "state": "ready", "older": False}]},
+    tokenHoldings={
+        "token_program": _JEF_PROG,
+        "updating": False,
+        "error": None,
+        "holdings": [
+            {"account": "Public/" + _JEF_ADDED, "account_kind": "public", "definition": _JEF_DEF, "name": "Names", "balance": "0"},
+            {"account": "Public/" + _JEF_TA, "account_kind": "public", "definition": _JEF_DEF, "name": "Names", "balance": "200"},
+        ],
+        "by_definition": [{
+            "definition": _JEF_DEF,
+            "name": "Names",
+            "token_account": "Public/" + _JEF_TA,
+            "token_account_balance": "200",
+            "ata": "Public/" + _JEF_ATA,
+            "ata_balance": "69409999800",
+            "other": [
+                {"account": "Public/" + _JEF_ADDED, "account_kind": "public", "definition": _JEF_DEF, "name": "Names", "balance": "0"},
+            ],
+        }],
+        "token_accounts": {_JEF_DEF: "Public/" + _JEF_TA},
+    },
+    bridgeNet=dict(NET04, read=_JEF_READ),
+)
+_JEF_PICK = 'var a = root.assetRowsShown.filter(function(r) { return r.definition === "%s" })[0]; ' % _JEF_DEF
+SCENARIOS["assets-received-gear"] = ('root.openWallet("home"); Qt.callLater(function() { root.setWalletNet("0.4"); root.againAfter(300, function() { ' + _JEF_PICK +
+    'if (a) root.assetGear = a.key; else console.log("assets-received-gear: no NAMES row") }) })')
+MOCKS["assets-received-gear"] = _JEF_MOCK
 HEIGHTS["assets-received-gear"] = 1500
-SCENARIOS["assets-received-open"] = ('root.openWallet("home"); Qt.callLater(function() { root.setWalletNet("0.4"); root.againAfter(300, function() { ' + _RECV_PICK +
-    'if (a) root.assetOpen = a.key; else console.log("assets-received-open: no received row") }) })')
-MOCKS["assets-received-open"] = _RECV_MOCK
+SCENARIOS["assets-received-open"] = ('root.openWallet("home"); Qt.callLater(function() { root.setWalletNet("0.4"); root.againAfter(300, function() { ' + _JEF_PICK +
+    'if (a) root.assetOpen = a.key; else console.log("assets-received-open: no NAMES row") }) })')
+MOCKS["assets-received-open"] = _JEF_MOCK
 HEIGHTS["assets-received-open"] = 1500
+SCENARIOS["send-token-from"] = ('root.openWallet("home"); Qt.callLater(function() { root.setWalletNet("0.4"); root.againAfter(300, function() { ' + _JEF_PICK +
+    'var row = a ? root.assetSendRow(a) : null; if (row) { root.openSend(row, ""); root.sendFromOpen = true } else console.log("send-token-from: no send row") }) })')
+MOCKS["send-token-from"] = _JEF_MOCK
+HEIGHTS["send-token-from"] = 1500
+SCENARIOS["send-token-review"] = ('root.openWallet("home"); Qt.callLater(function() { root.setWalletNet("0.4"); root.againAfter(300, function() { ' + _JEF_PICK +
+    'var row = a ? root.assetSendRow(a) : null; if (row) { root.openSend(row, "Public/CvZx4rWpfZ4hFsoUxsDNzH7ZN9R4xX8hgzdyegMoGMeQ"); sendAmount.text = "222"; root.sendReview() } else console.log("send-token-review: no send row") }) })')
+MOCKS["send-token-review"] = _JEF_MOCK
+HEIGHTS["send-token-review"] = 1700
 
 # Names 0.23.7 (Jef 2026-12-12, "WTF is LP token", "details on a subpage"): a pool share is under
 # "Your pools", not a token row; Details opens its page.
