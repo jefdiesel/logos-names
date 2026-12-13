@@ -1,21 +1,21 @@
 {
  "schemaVersion": 2,
  "repositoryName": "logos-names",
- "generatedAt": "2026-12-12T04:03:44Z",
+ "generatedAt": "2026-12-13T14:24:02Z",
  "packages": [
   {
    "name": "names",
    "versions": [
     {
-     "releasedAt": "2026-12-12T04:03:44Z",
-     "publisherRef": "basecamp-v0.21.21",
-     "url": "https://github.com/jefdiesel/logos-names/releases/download/basecamp-v0.21.21/names-0.21.21.lgx",
+     "releasedAt": "2026-12-13T14:24:01Z",
+     "publisherRef": "basecamp-v0.23.8",
+     "url": "https://github.com/jefdiesel/logos-names/releases/download/basecamp-v0.23.8/names-0.23.8.lgx",
      "urls": [
-      "https://github.com/jefdiesel/logos-names/releases/download/basecamp-v0.21.21/names-0.21.21.lgx"
+      "https://github.com/jefdiesel/logos-names/releases/download/basecamp-v0.23.8/names-0.23.8.lgx"
      ],
-     "size": 19341672,
-     "sha256": "31ce61ec15534e077002cefec3ca5af4577a58304d405a1c00adcdbd22e1a63f",
-     "rootHash": "43529ef7f7ae19ecc288c0a20d25046a2f9f923c3de380b127bb028a3bbcfa9d",
+     "size": 19516787,
+     "sha256": "2db311e5b3b8ed67edfb9bcd3a5228075c7f1a78a83d7f07a2d60b455c715b27",
+     "rootHash": "763fa65da986dcd5709c5f3e1d90cfe82499ccd58375a6a35133aece74ff9873",
      "manifest": {
       "author": "lns:names",
       "category": "wallet",
@@ -23,11 +23,11 @@
       "description": "Resolve, register and manage private .lez names for any Logos app (registry v8)",
       "display_name": "Names",
       "hashes": {
-       "assets": "5b77313bf36a40bd761ccc0421b9e4d80d797c5dd408740eba81ce924e8fd33b",
-       "root": "43529ef7f7ae19ecc288c0a20d25046a2f9f923c3de380b127bb028a3bbcfa9d",
-       "variants": "c83bb6f7c60f9261354be046ec100adc2fa8d1389c9d0fd5d291935a0736dc1c",
-       "variants/darwin-arm64": "7b597815a1dfa70ba17b46b19339d261a9d725b75ff73274c4cd403909563e22",
-       "variants/linux-amd64": "af5fe44fe45cfb07f941edb8f47906d889a8ae097f3c3442a8bf417df392cc82"
+       "assets": "a8b594e9b8ce6cf60d6455014b28a63850a9edc4622905eea4559c9c4f54f1e2",
+       "root": "763fa65da986dcd5709c5f3e1d90cfe82499ccd58375a6a35133aece74ff9873",
+       "variants": "87098c6d71a521150594342f32daf5aa6089edab544dc1c5e731cbee4ab2a18d",
+       "variants/darwin-arm64": "a2f885516d2068449c5747df3408142502d3dd6483e5d5212f4187369d56624a",
+       "variants/linux-amd64": "25c3a0b008667dab30d50be94f3a1825b03a54cd72cd8b9ede420062094b79b7"
       },
       "icon": "",
       "main": {
@@ -37,7 +37,7 @@
       "manifestVersion": "0.6.0",
       "name": "names",
       "type": "core",
-      "version": "0.21.21"
+      "version": "0.23.8"
      }
     }
    ]
@@ -46,22 +46,22 @@
    "name": "names_ui",
    "versions": [
     {
-     "releasedAt": "2026-12-12T04:03:44Z",
-     "publisherRef": "basecamp-v0.21.21",
-     "url": "https://github.com/jefdiesel/logos-names/releases/download/basecamp-v0.21.21/names_ui-0.21.21.lgx",
+     "releasedAt": "2026-12-13T14:24:02Z",
+     "publisherRef": "basecamp-v0.23.8",
+     "url": "https://github.com/jefdiesel/logos-names/releases/download/basecamp-v0.23.8/names_ui-0.23.8.lgx",
      "urls": [
-      "https://github.com/jefdiesel/logos-names/releases/download/basecamp-v0.21.21/names_ui-0.21.21.lgx"
+      "https://github.com/jefdiesel/logos-names/releases/download/basecamp-v0.23.8/names_ui-0.23.8.lgx"
      ],
-     "size": 37007178,
-     "sha256": "4eda31b6323dca5e9d5684043a138773a60581db826b5eec3bd69d90f7390e57",
-     "rootHash": "fb66d23047bb5ecd93777b7d55c8dbd267879b719417754d517e41bf90032a1a",
+     "size": 34081212,
+     "sha256": "2300047d4509bdb22ee8744e9463d1be4cf72e294d8dded77d5162ee6ca2987e",
+     "rootHash": "8a1c6a0a54c6492b882b9f0d0cef19fa73d42567f4b996054fa3632ebcb6734c",
      "manifest": {
       "author": "lns:names",
       "category": "identity",
       "dependencies": [
        {
         "name": "names",
-        "version": ">=0.21.21"
+        "version": ">=0.23.8"
        },
        {
         "name": "delivery_module",
@@ -71,19 +71,18 @@
       "description": "Your name on Logos: register it, post as it, edit its profile",
       "display_name": "Names Wallet",
       "hashes": {
-       "assets": "82c185ed6a9bacdef0095c5058bc7c934c532810f26a8fdfbbc6ceb12ccd28f0",
-       "root": "fb66d23047bb5ecd93777b7d55c8dbd267879b719417754d517e41bf90032a1a",
-       "variants": "56a70bc4204ff7f6a14a524bf0a47c9cbad51a4a9bda29e3b519bfebda981ec2",
-       "variants/darwin-arm64": "a145d1f45fb2fdbb5ec92697247352a865be3252bc4f704562f646bf88df209c",
-       "variants/linux-amd64": "d3d6f60a4f0b2b07a3e4879c2152fedbdbde31e324577f7b517ab50c2f70016e"
+       "assets": "cb168dded5807e4eb58cf250f719a81d112a257f33045765285a588867ffac7b",
+       "root": "8a1c6a0a54c6492b882b9f0d0cef19fa73d42567f4b996054fa3632ebcb6734c",
+       "variants": "c1be7f03bd0ccf490d66ce2cb73bfd58a4e6790226806a84b66dadd005692e24",
+       "variants/darwin-arm64": "7897375af4b8553207cdc66e8f4427468409c713551ce75794cded939a8bb5b4",
+       "variants/linux-amd64": "fc04ac858e9895d485863c191a2e6c15c4a8192e514661ee56f9351cee4e99a4"
       },
       "icon": "assets/icon.png",
       "main": {},
       "manifestVersion": "0.6.0",
       "name": "names_ui",
       "optional_dependencies": [
-       "lez_bridge",
-       "vesting"
+       "lez_bridge"
       ],
       "provides": [
        {
@@ -91,7 +90,7 @@
        }
       ],
       "type": "ui_qml",
-      "version": "0.21.21",
+      "version": "0.23.8",
       "view": "qml/Main.qml"
      },
      "icon": {
