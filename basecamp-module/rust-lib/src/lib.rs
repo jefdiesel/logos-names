@@ -5482,6 +5482,24 @@ impl Names {
                 }
             }
             Some(kind) if kind.starts_with("nft_") && !running => self.nft_job_ended(state, &log),
+            Some("pay" | "pay_account") if !running => {
+                let whole = state["id"].as_str().and_then(|id| self.jobs().ok().map(|jobs| jobs.whole_log(id))).unwrap_or_else(|| log.clone());
+                if state["tx"].is_null() {
+                    if let Some(hash) = cli::job_tx_hash(&whole) {
+                        state["tx"] = json!(hash);
+                    }
+                }
+                state["block"] = json!(cli::landed_block(&whole));
+                // What the wallet holds changed: the accounts it touched and the main account are read
+                // again within seconds, now that it ended (group E3).
+                let mut touched = cli::touched_accounts(&whole);
+                if let Some(main) = self.cli_setup().ok().and_then(|setup| cli::default_public(&setup).ok()).map(|id| format!("Public/{id}")) {
+                    if !touched.contains(&main) {
+                        touched.push(main);
+                    }
+                }
+                self.read_soon(&touched);
+            }
             // A running send of several steps says which step it is at.
             Some("token_send") if running => {
                 let whole = state["id"].as_str().and_then(|id| self.jobs().ok().map(|jobs| jobs.whole_log(id))).unwrap_or_else(|| log.clone());
@@ -14898,7 +14916,11 @@ impl Names {
                 let status = registry::tx_status(&poll_seq, &poll_tx, registry::Deadline::after(std::time::Duration::from_secs(10)))?;
                 Ok(match status {
                     registry::TxStatus::Pending => json!({ "status": "pending" }),
-                    registry::TxStatus::Applied { block } => json!({ "status": "applied", "block": block }),
+                    registry::TxStatus::Applied { block } => json!({
+                        "status": "applied",
+                        "block": block,
+                        "fee": registry::tx_fee_paid(&poll_seq, &poll_tx, registry::Deadline::after(std::time::Duration::from_secs(10))).map(|fee| fee.to_string()),
+                    }),
                     registry::TxStatus::Reverted { block, fee } => json!({ "status": "reverted", "block": block, "fee": fee.map(|fee| fee.to_string()) }),
                 })
             });
@@ -14906,7 +14928,11 @@ impl Names {
             let Some(dir) = config_dir() else { continue };
             match val["status"].as_str() {
                 Some("applied") => {
-                    activity::update(&dir, &act_id, &json!({ "state": "done", "follow": Value::Null }));
+                    let mut settled = json!({ "state": "done", "follow": Value::Null, "block": val["block"] });
+                    if let Some(fee) = val["fee"].as_str() {
+                        settled["fee"] = json!({ "about": Value::Null, "at_most": Value::Null, "paid": fee });
+                    }
+                    activity::update(&dir, &act_id, &settled);
                     self.served.forget_key(&key);
                     balances_changed = true;
                 }
@@ -29655,6 +29681,13 @@ mod tests {
         assert_eq!(row["state"], "sending", "{row}");
         assert_eq!(row["follow"], true, "{row}");
         assert_eq!(row["hash"], h2, "{row}");
+        registry::TX_STATUS.with(|m| m.borrow_mut().insert(h2.to_owned(), Ok(registry::TxStatus::Applied { block: Some(9) })));
+        let _ = names.pending_requests();
+        let rows = parsed(&names.activity(String::new()));
+        let row = rows["value"].as_array().unwrap().iter().find(|e| e["job"] == job_id).cloned().expect("settled activity row");
+        assert_eq!(row["state"], "done", "{row}");
+        assert_eq!(row["block"], 9, "{row}");
+        registry::TX_STATUS.with(|m| m.borrow_mut().clear());
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -29726,6 +29759,13 @@ mod tests {
         assert_eq!(row["state"], "sending", "{row}");
         assert_eq!(row["follow"], true, "{row}");
         assert_eq!(row["hash"], h2, "{row}");
+        registry::TX_STATUS.with(|m| m.borrow_mut().insert(h2.to_owned(), Ok(registry::TxStatus::Applied { block: Some(9) })));
+        let _ = names.pending_requests();
+        let rows = parsed(&names.activity(String::new()));
+        let row = rows["value"].as_array().unwrap().iter().find(|e| e["job"] == job_id).cloned().expect("settled activity row");
+        assert_eq!(row["state"], "done", "{row}");
+        assert_eq!(row["block"], 9, "{row}");
+        registry::TX_STATUS.with(|m| m.borrow_mut().clear());
         let _ = std::fs::remove_dir_all(dir);
     }
 }

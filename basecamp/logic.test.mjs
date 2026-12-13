@@ -615,9 +615,9 @@ import { inscribeTitle, inscribeChoice, inscribeFirstChoice, inscribeFee, inscri
   // The names network on LEZ 0.4: its own entries say LEZ 0.4, LEZ 0.3's accounts are added once.
   check("activityLine paid a name while on LEZ 0.4",
     ((l) => [l.title, l.sub])(activityLine({ kind: "pay", chain: "lez", zone: "bridge-0.4", name: "lns-smoke-ourzerofour", amount: "1000", state: "done", at: 1 }, 2000)),
-    ["Paid lns-smoke-ourzerofour", "on LEZ 0.4"]);
+    ["Paid lns-smoke-ourzerofour", "on LEZ 0.4, from your public account"]);
   check("activityLine paid a name on LEZ 0.3",
-    ((l) => l.sub)(activityLine({ kind: "pay", chain: "lez", name: "ada", amount: "1000", state: "done", at: 1 }, 2000)), "on LEZ 0.3");
+    ((l) => l.sub)(activityLine({ kind: "pay", chain: "lez", name: "ada", amount: "1000", state: "done", at: 1 }, 2000)), "on LEZ 0.3, from your public account");
   check("mergedAccounts", mergedAccounts(["Public/a", "Public/b"], ["Public/b", "Public/c", 7]), ["Public/a", "Public/b", "Public/c"]);
   check("mergedAccounts empty", mergedAccounts(null, undefined), []);
 }
@@ -1597,7 +1597,8 @@ import { inscribeTitle, inscribeChoice, inscribeFirstChoice, inscribeFee, inscri
   // 0.21.18 adds one: the quiet balance tick (every 10 s, a local ask; the module reads at most one
   // public account per tick, spaced).
   // 0.23.8 adds one: afterSendRereadTimer (one-shot burst at 5 s, 15 s, 40 s after a token send ends).
-  check("wallet-next: no new timer", (qml.match(/^\s*Timer \{/gm) || []).length, 60);
+  // 0.23.9 adds one: followedSend timer (every 10 s while a send outlives the tool's wait, until settled).
+  check("wallet-next: no new timer", (qml.match(/^\s*Timer \{/gm) || []).length, 61);
   check("address step: the box is always shown, nothing pre-filled", [/Field \{ id: sbCodeField; Layout\.fillWidth: true; size: 15; code: true;/.test(qml), /Send to " \+ root\.sbSaved/.test(qml), /\(used before\)/.test(qml)], [true, false, false]);
   check("address step: the button is the tick's", /Action \{ label: root\.sbAsking \? "Getting it ready…" : Logic\.ADDRESS_CONTINUE; strong: true; enabledNow: sbAddressStep\.a\.canContinue; onPressed: root\.sbContinue\(\) \}/.test(qml), true);
   check("address step: the plan refuses an unticked or other value, and says so", /if \(!sbTicked \|\| sbCheck\.key !== Logic\.addressBoxKey\(sbCodeInput\)\) \{\s*\n\s*sbError = /.test(qml), true);
@@ -5681,6 +5682,56 @@ check("poolAgreedText: add and remove carry the plan; bad or missing values ask 
   check("0.23.9-B (F13): Main.qml wires registerHoldNote",
     qml.includes("Logic.registerHoldNote(root.toolNow, root.feeQuote)"),
     true);
+}
+
+// 0.23.9 HL round 1, Group C (F2, F10, F20): followed sends, block/fee in done line, pay row matches pay_account.
+{
+  const Logic = await import("./qml/logic.mjs");
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  check("0.23.9-C: activityRowOfJob finds row by job id or returns null",
+    [Logic.activityRowOfJob([{ job: "a" }, { job: "b", state: "done" }], "b").state, Logic.activityRowOfJob([{ job: "a" }], "x")],
+    ["done", null]);
+  check("0.23.9-C: followedSendLine handles waiting, done, failed, and null",
+    [
+      Logic.followedSendLine("Your payment to jefdiesel", { state: "sending", follow: true }),
+      Logic.followedSendLine("Your payment to jefdiesel", { state: "done", block: 15817, fee: { paid: "4432" } }),
+      Logic.followedSendLine("Your payment to jefdiesel", { state: "failed", problem: "x reverted" }).state,
+      Logic.followedSendLine("Your payment to jefdiesel", null),
+    ],
+    [
+      { state: "waiting", line: Logic.NOT_SEEN_YET_LINE },
+      { state: "done", line: "Your payment to jefdiesel done, in block 15817. Fee paid: 4,432." },
+      "failed",
+      { state: "waiting", line: Logic.NOT_SEEN_YET_LINE },
+    ]);
+  check("0.23.9-C: jobBlock reads paid in block, Transaction is included in block, value.block, empty",
+    [
+      Logic.jobBlock({ log_tail: "submitted ab\npaid in block 15820\nfee paid: 4432" }),
+      Logic.jobBlock({ log_tail: "Transaction is included in block 7" }),
+      Logic.jobBlock({ block: 3 }),
+      Logic.jobBlock({}),
+    ],
+    ["15820", "7", "3", ""]);
+  check("0.23.9-C: payDoneLine prints block and fee paid",
+    Logic.payDoneLine("Your payment to 3qy6Eppo…ZJXJ4R", { log_tail: "paid in block 15820", fee: { paid: "4432" } }),
+    "Your payment to 3qy6Eppo…ZJXJ4R done, in block 15820. Fee paid: 4,432.");
+  const fromAcc = "Public/FLBC4VrQ12UDpbG2ArnRgcwrZTz5cabKbT9oY1M7BE2Z";
+  const toAcc = "Public/3qy6Eppo111111111111111111111111111111ZJXJ4R";
+  const payRow = activityLine({ kind: "pay", chain: "lez", name: "jefdiesel", from: fromAcc, amount: "1000", fee: { paid: "4432" }, state: "done", at: 1 }, 2000);
+  const payAccRow = activityLine({ kind: "pay_account", chain: "lez", to: toAcc, from: fromAcc, amount: "1000", fee: { paid: "4432" }, state: "done", at: 1 }, 2000);
+  check("0.23.9-C (F10): pay and pay_account rows format amount, from, and fee identically",
+    [
+      payRow.amount,
+      payAccRow.amount,
+      payRow.sub.includes("from your public account"),
+      payAccRow.sub.includes("from your public account"),
+      payRow.sub.includes("fee 4,432"),
+      payAccRow.sub.includes("fee 4,432"),
+    ],
+    ["5,432", "5,432", true, true, true, true]);
+  check("0.23.9-C: Main.qml wires followedSend timer and payDoneLine",
+    [qml.includes("running: root.followedSend !== null"), qml.includes("Logic.payDoneLine(job.label, value)")],
+    [true, true]);
 }
 
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");

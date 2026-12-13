@@ -351,6 +351,40 @@ export function problemIsWait(text) {
     return s === NOT_SEEN_YET_LINE || s.indexOf("Not sent. Step ") === 0
 }
 
+/// The History row of job `jobId` (rows carry `job`), or null.
+export function activityRowOfJob(rows, jobId) {
+    var id = String(jobId || "")
+    if (id === "" || !Array.isArray(rows))
+        return null
+    for (var i = 0; i < rows.length; i++) {
+        if (rows[i] && String(rows[i].job || "") === id)
+            return rows[i]
+    }
+    return null
+}
+
+/// label + " done" + (block ? ", in block N" : "") + "." + (fee paid ? " Fee paid: F." : "")
+export function payDoneLine(label, value) {
+    var block = jobBlock(value)
+    var paid = feePaid(value && value.fee)
+    return String(label || "") + " done" + (block !== "" ? ", in block " + block : "") + "." + (paid !== "" ? " " + paid : "")
+}
+
+/// What a followed send says now, from its History row: {state: "waiting"|"done"|"failed", line}.
+/// waiting → NOT_SEEN_YET_LINE; done → label + " done" + (block ? ", in block N" : "") + "." + (fee paid ? " Fee paid: F." : "");
+/// failed → the row's `problem`, cleaned, else label + " didn't go through."
+export function followedSendLine(label, row) {
+    if (!row || typeof row !== "object")
+        return { state: "waiting", line: NOT_SEEN_YET_LINE }
+    if (row.state === "done")
+        return { state: "done", line: payDoneLine(label, row) }
+    if (row.state === "failed") {
+        var problem = row.problem ? clean(String(row.problem)).trim() : ""
+        return { state: "failed", line: problem !== "" ? problem : String(label || "") + " didn't go through." }
+    }
+    return { state: "waiting", line: NOT_SEEN_YET_LINE }
+}
+
 export function jobProblem(job, lead) {
     var value = job || {}
     if (tokenSendNotSent(value))
@@ -1131,12 +1165,16 @@ export function activityLine(entry, now, account, labelOf, asItWas, finalityHour
     }
     var amount = e.amount ? grouped(e.amount) : ""
     var title = "", sub = "", sign = "-"
+    var payFromText = function(entry) {
+        return (entry["private"] ? "on LEZ, from your private account" : "on LEZ, from your public account")
+            + (!entry["private"] && /^Public\//.test(String(entry.from || "")) ? " " + keyShown(String(entry.from).replace(/^Public\//, "")) : "")
+    }
     switch (kind) {
     case "send": title = "Sent on the Logos Blockchain"; sub = "to " + (e.name ? e.name : whoShown(e.to)); break
     case "inscribe": title = "Inscribed a testimonial"; sub = "on the Logos Blockchain, from " + whoShown(e.from); sign = ""; break
     case "split": title = "Made a note of exactly " + amount; sub = "on " + whoShown(e.from) + (e.fee ? " · fee " + grouped(e.fee) : ""); sign = ""; break
     case "bridge": title = "Bridge to LEZ"; sub = "from " + whoShown(e.from) + " into " + whoShown(e.to); break
-    case "pay": title = "Paid " + (e.name || "a name"); sub = "on LEZ"; break
+    case "pay": title = "Paid " + (e.name || "a name"); sub = payFromText(e); break
     case "app_call": title = (e.state === "failed" ? "Couldn't send for " : "Sent for ") + (e.app ? (typeof labelOf === "function" ? labelOf(e.app) : clean(e.app)) : "an app")
         // The wallet's own set-up of an account to receive a token (Names 0.21.2, Add a token).
         if (e.app === "names_ui" && e.token_setup)
@@ -1172,7 +1210,7 @@ export function activityLine(entry, now, account, labelOf, asItWas, finalityHour
         sign = ""; break
     case "resign": title = "Signed again for " + (e.app ? (typeof labelOf === "function" ? labelOf(e.app) : clean(e.app)) : "an app"); sub = "on LEZ 0.4, without asking: only the payer's nonce had moved (payer nonce " + clean(e.payer_nonce) + ", re-sign " + clean(e.resigns) + " of 3)"; sign = ""; break
     // Which of your accounts, shortened (0.21.8: with three public accounts, "your public account" didn't say).
-    case "pay_account": title = "Paid " + whoShown(e.to); sub = (e["private"] ? "on LEZ, from your private account" : "on LEZ, from your public account") + (!e["private"] && /^Public\//.test(String(e.from || "")) ? " " + keyShown(String(e.from).replace(/^Public\//, "")) : ""); break
+    case "pay_account": title = "Paid " + whoShown(e.to); sub = payFromText(e); break
     case "shield": title = "Moved to private"; sub = "on LEZ, from your public account"; sign = ""; break
     case "receive": title = e.claimed === false ? "Nothing claimed" : landedIn(e) ? "Claimed waiting payments" : "Claim of waiting payments"; sub = e.claimed === false ? "on LEZ, what waits is worth less than claiming it costs" : "on LEZ, into your private accounts"; sign = "+"
         if (e.claimed !== false && e.left && typeof e.left === "object" && Object.keys(e.left).length > 0)
@@ -8143,8 +8181,8 @@ export function poolJobLabel(kind, symbolA, symbolB) {
     return kind === "create" ? "Creating the " + pair + " pool" : kind === "add" ? "Adding to the " + pair + " pool" : "Taking your share out of the " + pair + " pool"
 }
 
-/// The block a finished job landed in: the module's `block`, else the last "applied in block N"
-/// of its log tail. "" when neither says.
+/// The block a finished job landed in: `value.block`, else the last "applied in block N" /
+/// "paid in block N" / "Transaction is included in block N" line of `value.log_tail`. "" when none.
 export function jobBlock(value) {
     if (!value || typeof value !== "object")
         return ""
@@ -8154,7 +8192,7 @@ export function jobBlock(value) {
         return value.block.trim()
     var lines = String(value.log_tail || "").split(/\r?\n/)
     for (var i = lines.length - 1; i >= 0; i--) {
-        var m = lines[i].trim().match(/^applied in block ([0-9]+)$/)
+        var m = lines[i].trim().match(/^(?:applied in block|paid in block|Transaction is included in block) ([0-9]+)\.?$/)
         if (m)
             return m[1]
     }

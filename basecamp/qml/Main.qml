@@ -5160,14 +5160,47 @@ Item {
         }, 30000)
     }
 
+    /// A send whose tool wait ended before its block: followed by its History row until it settles.
+    property var followedSend: null   // {jobId, label, since}
+
     /// Whether something in the history is still on its way (worth reading again).
-    readonly property bool activityMoving: activityRows.some(function(e) { return e.state === "sending" || (e.kind === "bridge" && e.state === "in_block") })
+    readonly property bool activityMoving: activityRows.some(function(e) { return e.state === "sending" || (e.kind === "bridge" && e.state === "in_block") }) || root.followedSend !== null
 
     Timer {
         interval: 30000
         repeat: true
         running: root.section === "wallet" && root.activityMoving
         onTriggered: { root.loadActivity(); root.loadCliBalance() }
+    }
+
+    Timer {
+        interval: 10000
+        repeat: true
+        running: root.followedSend !== null
+        onTriggered: root.followedSendTick()
+    }
+
+    function followedSendTick() {
+        if (followedSend === null)
+            return
+        loadAppRequests()
+        loadActivity()
+        var now = Logic.followedSendLine(followedSend.label, Logic.activityRowOfJob(activityRows, followedSend.jobId))
+        if (now.state === "done") {
+            tokenProblem = ""
+            say(now.line, false)
+            followedSend = null
+            loadCliBalance()
+            if (walletNet === "0.4")
+                loadBridgeNet(true)
+            startAfterSendRereads()
+        } else if (now.state === "failed") {
+            tokenProblem = ""
+            say(now.line, true)
+            followedSend = null
+        } else if (Date.now() - followedSend.since > 1800000) {
+            followedSend = null
+        }
     }
 
     // Names 0.21.18: the module reads the wallet's public accounts one at a time, spaced, and
@@ -8580,8 +8613,7 @@ Item {
             }
             boardJob = null
             if (value.state === "done") {
-                var paid = Logic.feePaid(value.fee)
-                say(Logic.changeDoneLine(job.label + " done." + (paid !== "" ? " " + paid : ""), value.tx || value.hash || ""), false)
+                say(Logic.changeDoneLine(Logic.payDoneLine(job.label, value), value.tx || value.hash || ""), false)
                 if (job.after)
                     job.after()
                 boardLoad()
@@ -8589,6 +8621,10 @@ Item {
                 // The module's own words, never the CLI's "Error:" prefix or its last cause line
                 // (send-failure-text-raw-and-no-balance-check, transfer-failure-text-is-last-cause-line).
                 // Sent and not seen yet: it may still land, so it is a wait, not an error (0.21.20).
+                if (Logic.jobNotSeenYet(value) && String(job.kind || "").indexOf("cli_pay") === 0 && job.id !== "") {
+                    followedSend = { jobId: job.id, label: job.label, since: Date.now() }
+                    loadActivity()
+                }
                 say(sentence(Logic.jobProblem(value, "It didn't go through")), Logic.jobNotSeenYet(value) ? "waiting" : true)
             }
         }, function() { job.asking = false })
@@ -9277,7 +9313,13 @@ Item {
                 if (job.after)
                     job.after()
             } else {
-                tokenProblem = sentence(Logic.jobProblem(value, "It didn't go through"))
+                if (Logic.jobNotSeenYet(value) && job.id !== "") {
+                    followedSend = { jobId: job.id, label: job.label, since: Date.now() }
+                    say(sentence(Logic.jobProblem(value, "It didn't go through")), "waiting")
+                    tokenProblem = ""
+                } else {
+                    tokenProblem = sentence(Logic.jobProblem(value, "It didn't go through"))
+                }
             }
             loadTokens()
             loadActivity()

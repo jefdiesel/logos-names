@@ -1465,6 +1465,18 @@ pub fn token_outcome(log: &str) -> Value {
     })
 }
 
+/// The block a job's last transaction landed in, from the tool's "applied in block N",
+/// "paid in block N" or the LEZ wallet's "Transaction is included in block N".
+pub fn landed_block(log: &str) -> Option<u64> {
+    log.lines().rev().find_map(|line| {
+        let line = line.trim();
+        ["applied in block ", "paid in block ", "Transaction is included in block "]
+            .iter()
+            .find_map(|lead| line.strip_prefix(lead))
+            .and_then(|rest| rest.trim().trim_end_matches('.').parse().ok())
+    })
+}
+
 /// Where a send of several steps stands, from its whole log (the names tool's `step i/N: …`,
 /// `submitted <hash>` and `applied in block B` lines). None for a one-step send.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -5784,5 +5796,14 @@ mod tests {
         assert!(!outcome.timed_out && outcome.code == Some(0) && outcome.out.contains("applied in block 9"), "{outcome:?}");
 
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn landed_block_reads_all_three_block_line_shapes() {
+        assert_eq!(landed_block("submitted ab\napplied in block 42\nfee paid: 10"), Some(42));
+        assert_eq!(landed_block("submitted ab\npaid in block 15820\nfee paid: 4432"), Some(15820));
+        assert_eq!(landed_block("Transaction hash is ab\nTransaction is included in block 7."), Some(7));
+        assert_eq!(landed_block("paid in block 1\napplied in block 9"), Some(9));
+        assert_eq!(landed_block("submitted ab\nError: not seen yet"), None);
     }
 }

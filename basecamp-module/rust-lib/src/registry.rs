@@ -2202,6 +2202,19 @@ pub fn tx_status_live(sequencer: &str, hash: &str, deadline: Deadline) -> Result
     }
 }
 
+/// The fee a landed transaction was charged (base fee and tip), from its receipt; None when
+/// the sequencer has no receipts or the receipt names no fee.
+pub fn tx_fee_paid(sequencer: &str, hash: &str, deadline: Deadline) -> Option<u128> {
+    // Tests: only a local stand-in sequencer is asked (as `tx_status` does).
+    #[cfg(test)]
+    if !sequencer.starts_with("http://127.0.0.1:") {
+        return None;
+    }
+    let result = rpc(sequencer, "getTransactionReceipt", json!([hash.trim()]), deadline).ok()?;
+    let amount = |value: &Value| value.as_u64().map(u128::from).or_else(|| value.as_str()?.parse().ok());
+    Some(amount(&result["fee"]["fee_base"])?.saturating_add(amount(&result["fee"]["tip"]).unwrap_or(0)))
+}
+
 /// Reads whether a submitted transaction has landed on `sequencer` by `deadline`.
 #[cfg(not(test))]
 pub fn tx_status(sequencer: &str, hash: &str, deadline: Deadline) -> Result<TxStatus, String> {
