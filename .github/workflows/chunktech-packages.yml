@@ -1,0 +1,193 @@
+name: ChunkTech packages
+
+# Builds chunktech_core and the ChunkTech Basecamp app as portable .lgx packages for
+# macOS (darwin-arm64) and Linux (linux-x86_64).
+#
+# Unlike the Names workflows, ChunkTech does not bundle the names CLI, lez_bridge.lgx, or
+# names-rc3. Instead, chunktech_core's rust-lib crate must be staged in a copy outside the
+# repo via scripts/stage-chunktech-core.py so logos-module-builder sees vendored copies of
+# chunktech_core and lez_chunk_core with workspace fields resolved.
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - chunktech-0.4.x
+    paths:
+      - 'apps/chunktech/**'
+      - '.github/workflows/chunktech-packages.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  darwin-arm64:
+    name: Build .lgx packages (darwin-arm64)
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Run ChunkTech JS tests
+        run: node --test apps/chunktech/logic.test.mjs
+      - name: Stage chunktech_core for Nix
+        run: |
+          rm -rf "$RUNNER_TEMP/chunktech-core" "$RUNNER_TEMP/chunktech-core-portable"
+          cp -R apps/chunktech/core "$RUNNER_TEMP/chunktech-core"
+          python3 scripts/stage-chunktech-core.py "$GITHUB_WORKSPACE" "$RUNNER_TEMP/chunktech-core"
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            extra-substituters = https://cache.nix.logos.co/public
+            extra-trusted-public-keys = public:l4HrXgL4nw246+LBh2SOJyhz64BoGegOYLheT/iIAPU=
+      - name: Build chunktech_core
+        working-directory: ${{ runner.temp }}/chunktech-core
+        run: nix build '.#lgx-portable' --no-write-lock-file -o "$RUNNER_TEMP/chunktech-core-portable" -L
+      - name: Build chunktech
+        working-directory: apps/chunktech
+        run: nix build '.#lgx-portable' --no-write-lock-file --override-input chunktech_core "path:$RUNNER_TEMP/chunktech-core" -o result-portable -L
+      - name: Verify packages and metadata
+        run: |
+          core_name=$(jq -r '.name' apps/chunktech/core/metadata.json)
+          core_ver=$(jq -r '.version' apps/chunktech/core/metadata.json)
+          app_name=$(jq -r '.name' apps/chunktech/metadata.json)
+          app_ver=$(jq -r '.version' apps/chunktech/metadata.json)
+          dep_ver=$(jq -r '.dependencies[] | select(.name == "chunktech_core") | .version' apps/chunktech/metadata.json)
+
+          [ "$core_name" = "chunktech_core" ] && [ -n "$core_ver" ] || { echo "invalid core metadata.json"; exit 1; }
+          [ "$app_name" = "chunktech" ] && [ -n "$app_ver" ] || { echo "invalid app metadata.json"; exit 1; }
+          if [ "$dep_ver" != "$core_ver" ] && [ "$dep_ver" != ">=$core_ver" ]; then
+            echo "app dependency chunktech_core ($dep_ver) does not match core metadata.json ($core_ver)"
+            exit 1
+          fi
+
+          core_lgx=$(find -L "$RUNNER_TEMP/chunktech-core-portable" -maxdepth 1 -name '*.lgx' | head -1)
+          app_lgx=$(find -L apps/chunktech/result-portable -maxdepth 1 -name '*.lgx' | head -1)
+          [ -n "$core_lgx" ] || { echo "no chunktech_core .lgx produced"; exit 1; }
+          [ -n "$app_lgx" ] || { echo "no chunktech .lgx produced"; exit 1; }
+
+          check_pkg() {
+            local f="$1" want_name="$2" want_ver="$3"
+            tar tzf "$f" | grep -qx 'manifest.json' || { echo "$f is missing manifest.json"; exit 1; }
+            local m_name m_ver variants
+            m_name=$(tar xzOf "$f" manifest.json | jq -r '.name')
+            m_ver=$(tar xzOf "$f" manifest.json | jq -r '.version')
+            [ "$m_name" = "$want_name" ] || { echo "$f manifest name is $m_name, expected $want_name"; exit 1; }
+            [ "$m_ver" = "$want_ver" ] || { echo "$f manifest version is $m_ver, expected $want_ver"; exit 1; }
+            variants=$(tar tzf "$f" | grep -o 'variants/[^/]*' | sort -u | tr '\n' ' ')
+            [ -n "$variants" ] || { echo "$f has no variants/ directory"; exit 1; }
+            echo "$m_name $m_ver: $variants"
+          }
+
+          check_pkg "$core_lgx" "$core_name" "$core_ver"
+          check_pkg "$app_lgx" "$app_name" "$app_ver"
+      - name: Name the packages and write SHA256SUMS
+        run: |
+          core_name=$(jq -r '.name' apps/chunktech/core/metadata.json)
+          core_ver=$(jq -r '.version' apps/chunktech/core/metadata.json)
+          app_name=$(jq -r '.name' apps/chunktech/metadata.json)
+          app_ver=$(jq -r '.version' apps/chunktech/metadata.json)
+          core_lgx=$(find -L "$RUNNER_TEMP/chunktech-core-portable" -maxdepth 1 -name '*.lgx' | head -1)
+          app_lgx=$(find -L apps/chunktech/result-portable -maxdepth 1 -name '*.lgx' | head -1)
+
+          mkdir -p out
+          cp "$core_lgx" "out/${core_name}-${core_ver}-darwin-arm64.lgx"
+          cp "$app_lgx" "out/${app_name}-${app_ver}-darwin-arm64.lgx"
+          (cd out && shasum -a 256 *.lgx | tee SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chunktech-darwin-arm64
+          path: |
+            out/*.lgx
+            out/SHA256SUMS
+
+  linux-x86_64:
+    name: Build .lgx packages (linux-x86_64)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install jq
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends jq
+      - name: Run ChunkTech JS tests
+        run: node --test apps/chunktech/logic.test.mjs
+      - name: Stage chunktech_core for Nix
+        run: |
+          rm -rf "$RUNNER_TEMP/chunktech-core" "$RUNNER_TEMP/chunktech-core-portable"
+          cp -R apps/chunktech/core "$RUNNER_TEMP/chunktech-core"
+          python3 scripts/stage-chunktech-core.py "$GITHUB_WORKSPACE" "$RUNNER_TEMP/chunktech-core"
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            extra-substituters = https://cache.nix.logos.co/public
+            extra-trusted-public-keys = public:l4HrXgL4nw246+LBh2SOJyhz64BoGegOYLheT/iIAPU=
+      - name: Build chunktech_core
+        working-directory: ${{ runner.temp }}/chunktech-core
+        run: nix build '.#lgx-portable' --no-write-lock-file -o "$RUNNER_TEMP/chunktech-core-portable" -L
+      - name: Build chunktech
+        working-directory: apps/chunktech
+        run: nix build '.#lgx-portable' --no-write-lock-file --override-input chunktech_core "path:$RUNNER_TEMP/chunktech-core" -o result-portable -L
+      - name: Verify packages and metadata
+        run: |
+          core_name=$(jq -r '.name' apps/chunktech/core/metadata.json)
+          core_ver=$(jq -r '.version' apps/chunktech/core/metadata.json)
+          app_name=$(jq -r '.name' apps/chunktech/metadata.json)
+          app_ver=$(jq -r '.version' apps/chunktech/metadata.json)
+          dep_ver=$(jq -r '.dependencies[] | select(.name == "chunktech_core") | .version' apps/chunktech/metadata.json)
+
+          [ "$core_name" = "chunktech_core" ] && [ -n "$core_ver" ] || { echo "invalid core metadata.json"; exit 1; }
+          [ "$app_name" = "chunktech" ] && [ -n "$app_ver" ] || { echo "invalid app metadata.json"; exit 1; }
+          if [ "$dep_ver" != "$core_ver" ] && [ "$dep_ver" != ">=$core_ver" ]; then
+            echo "app dependency chunktech_core ($dep_ver) does not match core metadata.json ($core_ver)"
+            exit 1
+          fi
+
+          core_lgx=$(find -L "$RUNNER_TEMP/chunktech-core-portable" -maxdepth 1 -name '*.lgx' | head -1)
+          app_lgx=$(find -L apps/chunktech/result-portable -maxdepth 1 -name '*.lgx' | head -1)
+          [ -n "$core_lgx" ] || { echo "no chunktech_core .lgx produced"; exit 1; }
+          [ -n "$app_lgx" ] || { echo "no chunktech .lgx produced"; exit 1; }
+
+          check_pkg() {
+            local f="$1" want_name="$2" want_ver="$3"
+            tar tzf "$f" | grep -qx 'manifest.json' || { echo "$f is missing manifest.json"; exit 1; }
+            local m_name m_ver variants
+            m_name=$(tar xzOf "$f" manifest.json | jq -r '.name')
+            m_ver=$(tar xzOf "$f" manifest.json | jq -r '.version')
+            [ "$m_name" = "$want_name" ] || { echo "$f manifest name is $m_name, expected $want_name"; exit 1; }
+            [ "$m_ver" = "$want_ver" ] || { echo "$f manifest version is $m_ver, expected $want_ver"; exit 1; }
+            variants=$(tar tzf "$f" | grep -o 'variants/[^/]*' | sort -u | tr '\n' ' ')
+            [ -n "$variants" ] || { echo "$f has no variants/ directory"; exit 1; }
+            echo "$m_name $m_ver: $variants"
+          }
+
+          check_pkg "$core_lgx" "$core_name" "$core_ver"
+          check_pkg "$app_lgx" "$app_name" "$app_ver"
+      - name: Name the packages and write SHA256SUMS
+        run: |
+          core_name=$(jq -r '.name' apps/chunktech/core/metadata.json)
+          core_ver=$(jq -r '.version' apps/chunktech/core/metadata.json)
+          app_name=$(jq -r '.name' apps/chunktech/metadata.json)
+          app_ver=$(jq -r '.version' apps/chunktech/metadata.json)
+          core_lgx=$(find -L "$RUNNER_TEMP/chunktech-core-portable" -maxdepth 1 -name '*.lgx' | head -1)
+          app_lgx=$(find -L apps/chunktech/result-portable -maxdepth 1 -name '*.lgx' | head -1)
+
+          mkdir -p out
+          cp "$core_lgx" "out/${core_name}-${core_ver}-linux-x86_64.lgx"
+          cp "$app_lgx" "out/${app_name}-${app_ver}-linux-x86_64.lgx"
+          (cd out && sha256sum *.lgx | tee SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chunktech-linux-x86_64
+          path: |
+            out/*.lgx
+            out/SHA256SUMS
