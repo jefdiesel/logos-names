@@ -2749,6 +2749,7 @@ fn entry_public_accounts(entry: &Value) -> Vec<String> {
     };
     add(entry["from"].as_str());
     add(entry["to"].as_str());
+    add(entry["payer"].as_str());
     if let Some(received) = entry["received"].as_object() {
         for account in received.keys() {
             add(Some(account));
@@ -6401,6 +6402,8 @@ impl Names {
                         }
                         self.log_activity(entry);
                         if reverted {
+                            self.forget_balances();
+                            self.read_soon(&[format!("Public/{}", registry::account_text(&owner))]);
                             // A reverted reveal already landed and failed; it can't land later, so
                             // clear the in-flight mark to let the next attempt retry cleanly.
                             saved.revealed_at = None;
@@ -6446,6 +6449,8 @@ impl Names {
                     reveal_entry["follow"] = json!(true);
                 }
                 self.log_activity(reveal_entry);
+                self.forget_balances();
+                self.read_soon(&[format!("Public/{}", registry::account_text(&owner))]);
                 saved.revealed = sent["tx"].as_str().map(str::to_owned);
                 saved.revealed_at = Some(chain_now);
                 commitments.put(&registry.program, &name, &saved);
@@ -6504,6 +6509,8 @@ impl Names {
                         entry["fee"] = json!({ "about": Value::Null, "at_most": Value::Null, "paid": paid });
                     }
                     self.log_activity(entry);
+                    self.forget_balances();
+                    self.read_soon(&[format!("Public/{}", registry::account_text(&saved.owner))]);
                     plain
                 } else {
                     why.clone()
@@ -6536,6 +6543,8 @@ impl Names {
             commit_entry["follow"] = json!(true);
         }
         self.log_activity(commit_entry);
+        self.forget_balances();
+        self.read_soon(&[format!("Public/{}", registry::account_text(&saved.owner))]);
         self.remember(&registry.program, &name);
         Ok(merged(sent, &json!({ "stage": "committed", "ready_at": saved.ready_at(), "term": registry::term_label(term) })))
     }
@@ -10685,11 +10694,16 @@ impl NamesModule for Names {
             }
             shown = json!({ "pay": swap::shown_token(base, &from), "least": swap::shown_token(min.max(1), &to) });
             self.wallet_job("swap", |setup| {
-                cli::default_public(setup)?;
+                let main = cli::default_public(setup)?;
+                shown["payer"] = Value::from(format!("Public/{}", main.trim_start_matches("Public/")));
                 Ok(command)
             })
         })());
-        self.log_started(&out, json!({ "kind": "swap", "chain": "lez", "from": input.trim(), "to": output.trim(), "amount": shown["pay"], "least": shown["least"] }));
+        let mut entry = json!({ "kind": "swap", "chain": "lez", "from": input.trim(), "to": output.trim(), "amount": shown["pay"], "least": shown["least"] });
+        if let Some(payer) = shown["payer"].as_str().filter(|p| !p.is_empty()) {
+            entry["payer"] = Value::from(payer);
+        }
+        self.log_started(&out, entry);
         out
     }
 
@@ -10741,6 +10755,7 @@ impl NamesModule for Names {
         if let Err(refused) = only_the_names_app() {
             return reply(Err(refused));
         }
+        let mut payer = String::new();
         let out = reply((|| {
             if !self.swap_here() {
                 return Err("Swap works on the network's own chain, in its home zone.".to_owned());
@@ -10750,11 +10765,16 @@ impl NamesModule for Names {
             self.served.forget("cli_pools@");
             self.served.forget("cli_pool_check@");
             self.wallet_job("pool", |setup| {
-                cli::default_public(setup)?;
+                let main = cli::default_public(setup)?;
+                payer = format!("Public/{}", main.trim_start_matches("Public/"));
                 Ok(args)
             })
         })());
-        self.log_started(&out, pool_log_entry(&kind, &a, &b, &accounts));
+        let mut entry = pool_log_entry(&kind, &a, &b, &accounts);
+        if !payer.is_empty() {
+            entry["payer"] = Value::from(payer);
+        }
+        self.log_started(&out, entry);
         out
     }
 
@@ -15189,23 +15209,25 @@ impl Names {
             .collect();
         // History lines of sends whose job ended before their block (0.21.20): read the same way,
         // and settled by their receipt.
-        let followed: Vec<(String, String, String, String)> = config_dir()
+        let followed: Vec<(String, String, String, String, Vec<String>)> = config_dir()
             .map(|dir| {
                 activity::all(&dir)
                     .into_iter()
                     .filter(|entry| entry["follow"] == true && entry["state"] == "sending")
                     .filter_map(|entry| {
+                        let accounts = entry_public_accounts(&entry);
                         Some((
                             entry["id"].as_str()?.to_owned(),
                             entry["hash"].as_str().filter(|h| !h.is_empty())?.to_owned(),
                             entry["kind"].as_str().unwrap_or_default().to_owned(),
                             entry["name"].as_str().unwrap_or_default().to_owned(),
+                            accounts,
                         ))
                     })
                     .collect()
             })
             .unwrap_or_default();
-        for (act_id, tx, act_kind, act_name) in followed {
+        for (act_id, tx, act_kind, act_name, act_accounts) in followed {
             let seq = default_seq.clone();
             let key = format!("provider:tx:{seq}:{tx}");
             let (poll_seq, poll_tx) = (seq.clone(), tx.clone());
@@ -15230,6 +15252,7 @@ impl Names {
                         settled["fee"] = json!({ "about": Value::Null, "at_most": Value::Null, "paid": fee });
                     }
                     activity::update(&dir, &act_id, &settled);
+                    self.read_soon(&act_accounts);
                     self.served.forget_key(&key);
                     balances_changed = true;
                 }
@@ -15272,6 +15295,7 @@ impl Names {
                             }
                         }
                     }
+                    self.read_soon(&act_accounts);
                     self.served.forget_key(&key);
                     balances_changed = true;
                 }
@@ -21477,6 +21501,7 @@ mod tests {
         let pending = pending_public(&entries, Some("Public/DEF"), &[("Public/BR".to_owned(), [1; 32]), ("Private/P".to_owned(), [2; 32])]);
         assert_eq!(pending.into_iter().collect::<Vec<_>>(), vec!["Public/BR".to_owned(), a.clone(), "Public/DEF".to_owned()]);
         assert_eq!(entry_public_accounts(&json!({ "from": a, "to": b, "received": { "Public/R": "1" } })), vec![a.clone(), b.clone(), "Public/R".to_owned()]);
+        assert_eq!(entry_public_accounts(&json!({ "from": a, "payer": b })), vec![a.clone(), b.clone()]);
         // A pool job carries the paying accounts from its options so `read_soon` refreshes them right away.
         let pool_both = pool_log_entry("add", "DA", "DB", &format!("{a},{b},max_a=1,max_b=2,min_lp=3"));
         assert_eq!(entry_public_accounts(&pool_both), vec![a.clone(), b.clone()]);

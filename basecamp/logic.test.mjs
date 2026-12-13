@@ -6084,6 +6084,21 @@ check("poolAgreedText: add and remove carry the plan; bad or missing values ask 
     ["hlr2123546", "hlr2123546", "", "", true]);
 }
 
+// 0.23.9 R2 E-b: reveal, swap and pool trigger immediate balance rereads as after a send.
+{
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  const swapFn = qml.slice(qml.indexOf("function swapCheckJob()"), qml.indexOf("property var pools:"));
+  const poolFn = qml.slice(qml.indexOf("function poolCheckJob()"), qml.indexOf("function poolCheckJob()") + 1600);
+  const revealFn = qml.slice(qml.indexOf("function revealDue()"), qml.indexOf("property real revealAskedAt:"));
+  check("0.23.9-E-b: swapCheckJob, poolCheckJob and revealDue call startAfterSendRereads and loadCliBalance",
+    [
+      swapFn.includes("startAfterSendRereads()") && swapFn.includes("loadCliBalance()"),
+      poolFn.includes("startAfterSendRereads()") && poolFn.includes("loadCliBalance()"),
+      revealFn.includes("startAfterSendRereads()") && revealFn.includes("loadCliBalance()"),
+    ],
+    [true, true, true]);
+}
+
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
 // 0.21.20 (deal-room spike S6): a Send that was sent and not seen in a block yet is a wait, never
 // "didn't go through"; an older tool's words count too; a revert is still a failure.

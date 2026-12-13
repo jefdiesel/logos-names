@@ -1497,6 +1497,9 @@ Item {
                 swapProblem = sentence(Logic.jobProblem(value, "The swap didn't go through")) + " Anything not swapped is still in your accounts; check Assets."
             }
             loadBridgeNet(true)
+            loadCliBalance()
+            loadTokens()
+            startAfterSendRereads()
         }, function() { job.asking = false })
     }
 
@@ -1721,6 +1724,9 @@ Item {
             }
             loadPools(true)
             loadBridgeNet(true)
+            loadCliBalance()
+            loadTokens()
+            startAfterSendRereads()
         }, function() { job.asking = false })
     }
 
@@ -6630,6 +6636,10 @@ Item {
                     setRegisterResult(p.name, p.name + " is yours.", "done")
                     if (notice === "" || Logic.staleStep1NoticeFinished(notice, [p]) !== "")
                         say(p.name + " is yours.", false)
+                    loadCliBalance()
+                    if (walletNet === "0.4")
+                        loadBridgeNet(true)
+                    startAfterSendRereads()
                 } else if (!registerResults[p.name])
                     setRegisterResult(p.name, p.name + ": registration didn't land; register it again.", "problem")
             })
@@ -6709,10 +6719,20 @@ Item {
                     if (root.namesNet === "0.4" && !root.addressRepair)
                         publishAfterRegister(item.name, item.owner)
                     loadMine()
+                    loadCliBalance()
+                    if (walletNet === "0.4")
+                        loadBridgeNet(true)
+                    startAfterSendRereads()
                     if (record !== null && record.name === item.name)
                         read(item.name)
                 } else {
                     loadMine()
+                    if (value && value.stage === "revealed") {
+                        loadCliBalance()
+                        if (walletNet === "0.4")
+                            loadBridgeNet(true)
+                        startAfterSendRereads()
+                    }
                 }
             }, function(message) {
                 revealing = false
