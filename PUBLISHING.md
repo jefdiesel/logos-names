@@ -92,6 +92,19 @@ Run the test round on a **test copy** (never a real Basecamp) with the files fro
 - Release notes, in this order: what's new (features), install order (module, then app; both
   signed by LNS), Known limits.
 
+## 4b. The names command line
+
+The CLI ships with every Names release (Jef, 2026-12-13), built from the same commit, so `names
+--version` and the tool inside the module say the same version.
+
+- Linux: `gh workflow run cli-release.yml -R jefdiesel/logos-names --ref <branch>`. macOS: built on
+  the Mini by `scripts/publish-cli.sh`.
+- Each binary and `names-man.tar.gz` gets a `.sha256` and an SSH `.sig` (release key).
+- `install.sh` downloads from `releases/latest`, so the CLI is its own release, tag `cli-<date>`,
+  marked Latest (a pre-release would never be installed). Run `install.sh` on a clean machine and
+  check `names --version`.
+- `releases.json`: a new entry for the `names-cli` component.
+
 ## 5. Publish the package repository
 
 Basecamp approves the signer the index advertises, then refuses a download signed by anyone else
@@ -205,3 +218,7 @@ with only its signed files. An app that should install from our repository needs
 - it builds, signs and uploads in one go; signing should stop before upload so step 3 can test the
   signed files;
 - its release notes are out of date.
+
+`scripts/publish-cli.sh` also deploys the gateway from wherever it runs. Deploy only from
+`~/logos/worktrees/names-release-0221/gateway`: build and release the CLI from the release branch,
+then deploy from there.
