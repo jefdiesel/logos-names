@@ -1151,7 +1151,7 @@ Item {
         var id = String(r.account).replace(/^Public\//, "")
         if (r.lez)
             return id === String(myPublic).replace(/^Public\//, "")
-        return r.canonical && receiveTokens.some(function(t) { return t.definition === r.definition && String(t.account).replace(/^Public\//, "") === id })
+        return r.canonical && receiveTokens.some(function(t) { return t.definition === r.definition })
     }
     // ── The card kept tidy (tidy.mjs; Jef, 21 and 22 Nov: "only show current vault") ──
     // Only the current bridge (the one the LEZ Bridge's config uses for new receives and sends)
@@ -5152,10 +5152,15 @@ Item {
         })
     }
 
+    property bool activityReading: false
+
     function loadActivity() {
+        activityReading = true
         askLater("activity", [""], function(value) {
+            activityReading = false
             activityRows = Logic.activityDeduped(Array.isArray(value) ? value : [])
         }, function(message) {
+            activityReading = false
             console.log("names_ui: activity:", message)
         }, 30000)
     }
@@ -5343,10 +5348,10 @@ Item {
         go("wallet")
         walletView = "receive"
     }
-    /// The tokens added with "Add a token" that an account of this wallet is set up for.
-    readonly property var receiveTokens: (addedTokens || []).filter(function(t) { return t && t.account && t.definition && (!t.state || t.state === "ready" || t.state === "held") })
+    /// The tokens with Receive tabs: added tokens and held profile tokens, showing the receive address (ATA) when present.
+    readonly property var receiveTokens: Logic.receiveTabs(addedTokens, assetRowsNow, myPublic, knownTokens)
     readonly property var receiveTokenRow: receiveTokens.filter(function(t) { return t.definition === receive04Token })[0] || null
-    readonly property string receiveAccount04: receiveTokenRow !== null ? "Public/" + String(receiveTokenRow.account).replace(/^Public\//, "") : walletAddress
+    readonly property string receiveAccount04: receiveTokenRow !== null ? "Public/" + String(receiveTokenRow.address).replace(/^Public\//, "") : walletAddress
     readonly property string receiveQrText: Qr.receiveText(receiveAccount04, receiveTokenRow !== null ? receiveTokenRow.definition : "")
     readonly property var receiveQr: receiveQrText !== "" ? Qr.qrRows(receiveQrText) : null
 
@@ -12845,7 +12850,9 @@ Item {
         implicitHeight: 44
         implicitWidth: tabText.implicitWidth + 32
         radius: 8
-        color: tab.current ? root.raised : tabArea.containsMouse ? root.hover : "transparent"
+        color: tab.current ? root.raised : "transparent"
+        border.width: 1
+        border.color: tabArea.containsMouse ? root.line : "transparent"
         Text {
             textFormat: Text.PlainText
             id: tabText
@@ -14730,7 +14737,7 @@ Item {
                     Layout.fillWidth: true
                     Text { textFormat: Text.PlainText; text: "Activity"; color: root.ink; font.family: root.sans; font.pixelSize: root.px(28); font.weight: Font.DemiBold }
                     Item { Layout.fillWidth: true }
-                    Link { text: "Refresh"; color: root.faint; font.pixelSize: root.px(15); onPressed: { root.loadActivity(); root.loadCliBalance(); root.loadChain() } }
+                    Link { text: root.activityReading || root.chainReading ? "Reading…" : "Refresh"; color: root.faint; font.pixelSize: root.px(15); onPressed: { root.loadActivity(); root.loadCliBalance(); root.loadChain() } }
                 }
                 Hint { font.pixelSize: root.px(14); text: "What this app sent on the Logos Blockchain and LEZ, followed until it settles, and money seen arriving. Kept on this computer: neither chain is asked for history." }
                 Flow {
@@ -16291,7 +16298,7 @@ Item {
                                     Text {
                                         visible: root.swapQuote !== null && !!root.swapQuote.headline
                                         Layout.fillWidth: true
-                                        text: root.swapQuote !== null && root.swapQuote.headline ? String(root.swapQuote.headline) : ""
+                                        text: root.swapQuote !== null && root.swapQuote.headline ? Logic.shortDecimal(String(root.swapQuote.headline), 6) : ""
                                         textFormat: Text.PlainText
                                         wrapMode: Text.Wrap
                                         color: root.ink
@@ -16312,14 +16319,19 @@ Item {
                                     }
                                     StatusLine { visible: root.swapQuote !== null && root.swapQuote.impact_high === true; kind: "caution"; text: "This swap moves the pool's price a lot: you get noticeably less per token than the pool's current price." }
                                     Hint {
+                                        readonly property string toSym: (root.swapToNow.filter(function(t) { return t.definition === root.swapTo })[0] || { symbol: "token" }).symbol
                                         font.pixelSize: root.px(14)
                                         text: root.swapQuote !== null && root.swapQuote.mode === "wrap"
-                                            ? ((root.swapOutput !== "" ? "Into " + root.accountShort(root.swapOutput) + ". " : "Into a new wLEZ account of its own, created in the same approval. ")
+                                            ? ((root.swapOutput !== "" ? "Into your " + toSym + " token account " + Logic.idShort(root.swapOutput) + ". " : "Into a new " + toSym + " account of its own, created in the same approval. ")
                                                 + "Exact 1:1 — no pool, no fee except the network fee.")
                                             : root.swapQuote !== null && root.swapQuote.mode === "unwrap"
-                                            ? ("Into " + (root.swapOutput !== "" ? root.accountShort(root.swapOutput) : "your main public account") + ". Exact 1:1 — no pool, no fee except the network fee.")
-                                            : ((root.swapOutput !== "" ? "Into " + root.accountShort(root.swapOutput) + ". " : "Into a new account of its own, set up during the swap. ")
-                                                + "Network fees are paid from your main account. The swap stops, sending nothing, if the price moves below the least amount; it expires 10 minutes after you press Swap.")
+                                            ? ("Into " + (root.swapOutput !== "" ? "your main public account " + Logic.idShort(root.swapOutput) : "your main public account") + ". Exact 1:1 — no pool, no fee except the network fee.")
+                                            : ((root.swapOutput !== "" ? "Into your " + toSym + " token account " + Logic.idShort(root.swapOutput) + ". " : "Into a new " + toSym + " token account of its own, set up during the swap. ")
+                                                + "The swap stops, sending nothing, if the price moves below the least amount; it expires 10 minutes after you press Swap.")
+                                    }
+                                    Hint {
+                                        font.pixelSize: root.px(14)
+                                        text: "Plus a network fee in LEZ, paid from your main account."
                                     }
                                     Action {
                                         label: root.swapJob !== null ? "Working…"
@@ -16347,7 +16359,7 @@ Item {
                                     Part { Layout.topMargin: 0; Layout.fillWidth: true; text: "Pools" }
                                     Link { text: "Close"; color: root.dim; font.pixelSize: root.px(14); onPressed: { root.poolOpen = false; root.poolEdited() } }
                                 }
-                                Hint { font.pixelSize: root.px(15); text: "A pool lets anyone swap between its two tokens. You put in both; the ratio you put in sets the starting price. You get the pool's token, named after the pair (NAMES and wLEZ make NAMESWLEZ), for your share of the pool and its fees, and can take your share out any time. Every token pairs with " + (root.wrappedNative ? root.wrappedNative.symbol : "wLEZ") + "." }
+                                Hint { font.pixelSize: root.px(15); text: "A pool lets anyone swap between its two tokens. You put in both; the ratio you put in sets the starting price. You get the pool's token, named after the pair (NAMES and wLEZ make NAMESWLEZ), for your share of the pool and its fees, and can take your share out any time. Most tokens pair with " + (root.wrappedNative ? root.wrappedNative.symbol : "wLEZ") + "; any two tokens can have a pool." }
                                 StatusLine { visible: root.pools === null && root.poolsReading; kind: "working"; text: "Reading the pools on the network…" }
                                 Hint { visible: root.pools !== null && root.pools.pools.length === 0 && root.assetsReadingNow.unread === 0; color: root.ink; font.pixelSize: root.px(15); text: "No pools yet among your tokens." }
                                 Repeater {
@@ -17111,8 +17123,15 @@ Item {
 
                     // The summary: what goes where, what it costs, and what the chain sees.
                     Card {
+                        id: sendReviewCard
                         visible: root.sendReviewing && (root.sendKind !== "chain" || root.chainPlan !== null)
                         Layout.fillWidth: true
+                        onVisibleChanged: if (visible) root.againAfter(150, function() {
+                            if (!sendReviewCard.visible)
+                                return
+                            var top = sendReviewCard.mapToItem(walletFlick.contentItem, 0, 0).y
+                            walletFlick.contentY = Logic.scrollToShow(top, sendReviewCard.height, walletFlick.contentY, walletFlick.height, walletFlick.contentHeight, 12)
+                        })
                         Text { textFormat: Text.PlainText; text: "Check it, then send"; color: root.ink; font.family: root.sans; font.pixelSize: root.px(20); font.weight: Font.DemiBold }
                         Fact {
                             label: "To"
@@ -17346,10 +17365,10 @@ Item {
                             Tab { label: "LEZ"; current: root.receiveTokenRow === null; onPressed: root.receive04Token = "" }
                             Repeater {
                                 model: root.receiveTokens
-                                Tab { required property var modelData; label: Logic.tokenShown(modelData.name); current: root.receive04Token === modelData.definition; onPressed: root.receive04Token = modelData.definition }
+                                Tab { required property var modelData; label: Logic.tokenShown(modelData.symbol || modelData.name); current: root.receive04Token === modelData.definition; onPressed: root.receive04Token = modelData.definition }
                             }
                         }
-                        Part { Layout.topMargin: 0; text: root.receiveTokenRow !== null ? "Your " + Logic.tokenShown(root.receiveTokenRow.name) + " account" : "Your account" }
+                        Part { Layout.topMargin: 0; text: root.receiveTokenRow !== null ? "Your " + Logic.tokenShown(root.receiveTokenRow.symbol || root.receiveTokenRow.name) + " receive address" : "Your account" }
                         TextEdit {
                             Layout.fillWidth: true
                             Layout.minimumWidth: 0

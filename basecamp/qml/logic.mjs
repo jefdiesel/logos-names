@@ -7692,14 +7692,11 @@ export function swapFlipRow(fromRows, toDefinition, main) {
     return own[0] || held[0] || null
 }
 
-/// How a "Pay with" row reads in the Swap panel: whole tokens when decimals are known, or
-/// explicitly base units when decimals aren't known (never guess decimals).
+/// How a "Pay with" row reads in the Swap panel.
 export function swapFromLabel(row) {
     if (!row)
         return ""
-    var amt = row.decimals === null || row.decimals === undefined
-        ? String(row.amount) + " base units of " + String(row.symbol)
-        : String(row.amount) + " " + String(row.symbol)
+    var amt = String(row.amount) + " " + String(row.symbol)
     return amt + " · " + String(row.short || "") + (row.ata !== "" && row.ata ? " · received" : "")
 }
 
@@ -7787,6 +7784,17 @@ export function swapOutputAccount(rows, toDefinition, inputAccount, ready, main)
     return added || ""
 }
 
+/// Cuts decimal numbers in `text` to at most `places` digits after the point (truncating, never
+/// rounding up) and drops trailing fractional zeros and any trailing point (0.23.9, F24b).
+export function shortDecimal(text, places) {
+    var raw = String(text === null || text === undefined ? "" : text)
+    var p = Math.max(0, Math.floor(Number(places) || 0))
+    return raw.replace(/([0-9][0-9,]*)\.([0-9]+)/g, function(full, whole, frac) {
+        var cut = p === 0 ? "" : frac.slice(0, p).replace(/0+$/, "")
+        return cut === "" ? whole : whole + "." + cut
+    })
+}
+
 /// The quote as the Swap screen says it: [{label, value}].
 /// For 1:1 Wrap / Unwrap: no pool fee, no slippage, no minimum-out.
 export function swapQuoteLines(quote) {
@@ -7794,19 +7802,101 @@ export function swapQuoteLines(quote) {
         return []
     if (quote.mode === "wrap" || quote.mode === "unwrap") {
         return [
-            { label: "You pay", value: String(quote.pay_shown) },
-            { label: "You get", value: String(quote.get_shown) },
+            { label: "You pay", value: shortDecimal(String(quote.pay_shown), 6) },
+            { label: "You get", value: shortDecimal(String(quote.get_shown), 6) },
             { label: "Rate", value: "1:1 (exact)" },
             { label: "Fee", value: String(quote.fee_shown || "None (network fee only)") }
         ]
     }
     return [
-        { label: "You pay", value: String(quote.pay_shown) },
-        { label: "You get about", value: String(quote.get_shown) },
-        { label: "At least", value: String(quote.min_shown) + " (" + String(quote.slippage_shown || "1%") + " price move allowed)" },
+        { label: "You pay", value: shortDecimal(String(quote.pay_shown), 6) },
+        { label: "You get about", value: shortDecimal(String(quote.get_shown), 6) },
+        { label: "At least", value: shortDecimal(String(quote.min_shown), 6) + " (" + String(quote.slippage_shown || "1%") + " price move allowed)" },
         { label: "Pool fee", value: String(quote.fee_shown) },
         { label: "Price impact", value: String(quote.impact_shown) }
     ]
+}
+
+/// Receive tabs on LEZ 0.4 (0.23.9, F12): one tab per added token and per held profile token;
+/// each `{definition, symbol, name, address, account, older}` where `address` is the main
+/// account's receive address (ATA) when there is one, else the token account.
+export function receiveTabs(addedTokens, assetRowsNow, myPublic, knownTokens) {
+    var bare = function(a) { return String(a || "").trim().replace(/^(Public|Private)\//, "") }
+    var byDef = {}
+    ;(Array.isArray(knownTokens) ? knownTokens : []).forEach(function(k) {
+        if (k && k.definition && !byDef[String(k.definition)])
+            byDef[String(k.definition)] = k
+    })
+    var rows = Array.isArray(assetRowsNow) ? assetRowsNow : []
+    var added = (Array.isArray(addedTokens) ? addedTokens : []).filter(function(t) {
+        return t && t.account && t.definition && (!t.state || t.state === "ready" || t.state === "held")
+    })
+    var addedByDef = {}
+    var defs = []
+    var seen = {}
+    var addDef = function(def) {
+        var d = String(def || "").trim()
+        if (d !== "" && !seen[d]) { seen[d] = true; defs.push(d) }
+    }
+    added.forEach(function(t) {
+        var d = String(t.definition).trim()
+        if (d !== "" && !addedByDef[d]) addedByDef[d] = t
+        addDef(d)
+    })
+    rows.forEach(function(r) {
+        if (r && r.canonical && !r.older && !r.priv && !r.watched && !r.viewOnly && r.definition && amountHolds(r.amount) && byDef[String(r.definition)])
+            addDef(r.definition)
+    })
+    var out = []
+    defs.forEach(function(def) {
+        var t = addedByDef[def] || null
+        var k = byDef[def] || null
+        var places = tokenPlaces(def, rows, [], [], {}, [], myPublic, knownTokens)
+        var ataId = places && places.ata ? bare(places.ata) : ""
+        var addedAcc = t && t.account ? bare(t.account) : ""
+        var taId = addedAcc !== "" ? addedAcc : (places && places.tokenAccount ? bare(places.tokenAccount) : "")
+        var otherId = places && places.otherAccounts && places.otherAccounts.length > 0 ? bare(places.otherAccounts[0].account) : ""
+        var addrBare = ataId !== "" ? ataId : (taId !== "" ? taId : otherId)
+        if (addrBare === "")
+            return
+        var rowMatch = rows.filter(function(r) { return r && r.canonical && String(r.definition) === def })[0] || null
+        var symbol = (k && k.symbol) ? String(k.symbol)
+            : (t && t.name && String(t.name).trim() !== "") ? String(t.name).trim()
+            : (rowMatch && rowMatch.symbol) ? String(rowMatch.symbol)
+            : idShort(def)
+        out.push({
+            definition: def,
+            symbol: symbol,
+            name: symbol,
+            address: "Public/" + addrBare,
+            account: taId !== "" ? "Public/" + taId : "",
+            older: t ? t.older === true : false,
+        })
+    })
+    return out
+}
+
+/// New `contentY` for a Flickable so an item at `[top, top + height]` is in view with `pad`
+/// pixels of breathing room, clamped to `[0, max(0, contentHeight - viewHeight)]`.
+/// Returns `contentY` unchanged when the item is already fully in view (0.23.9, F18).
+export function scrollToShow(top, height, contentY, viewHeight, contentHeight, pad) {
+    var t = Number(top) || 0
+    var h = Number(height) || 0
+    var y = Number(contentY) || 0
+    var vh = Number(viewHeight) || 0
+    var ch = Number(contentHeight) || 0
+    var p = Number(pad) || 0
+    var maxY = Math.max(0, ch - vh)
+    if (vh <= 0)
+        return Math.max(0, Math.min(y, maxY))
+    if (t >= y && t + h <= y + vh)
+        return y
+    var want = y
+    if (t + h + p > y + vh)
+        want = t + h + p - vh
+    else if (t - p < y)
+        want = t - p
+    return Math.max(0, Math.min(want, maxY))
 }
 
 // ── LNS-named tokens (SPEC.md §7 `token` text entry) ──

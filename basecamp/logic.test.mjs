@@ -4371,9 +4371,9 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   check("swapFromRows: includes profile and added tokens held publicly, skips legacy",
     fromRows.map((r) => [r.account, r.symbol, r.decimals]),
     [["Public/A1", "TKNA", 18], ["Public/C1", "Acorn", null], ["Public/D1", "Mint", null]]);
-  check("swapFromLabel: known decimals show whole tokens, unknown decimals say base units",
+  check("swapFromLabel: shows amount and symbol without 'base units of'",
     fromRows.slice(0, 2).map(L.swapFromLabel),
-    ["1.5 TKNA · A1", "420 base units of Acorn · C1"]);
+    ["1.5 TKNA · A1", "420 Acorn · C1"]);
 
   check("swapToTokens: added token offered once, no duplicate with profile, excludes paid token",
     L.swapToTokens(merged, "DC").map((t) => t.symbol),
@@ -4775,8 +4775,8 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     L.swapFromLabelWithLns({ definition: defA, symbol: "Mint", amount: "100", short: "7wx3U…LznR", decimals: null, ata: "" }, lnsMap),
     L.swapFromLabelWithLns({ definition: defB, symbol: "Copy", amount: "100", short: "7wx3U…LznR", decimals: null, ata: "" }, lnsMap),
   ], [
-    "100 base units of Mint (lns:mint) · 7wx3U…LznR",
-    "100 base units of Copy · 7wx3U…LznR",
+    "100 Mint (lns:mint) · 7wx3U…LznR",
+    "100 Copy · 7wx3U…LznR",
   ]);
 
   check("tokenTransferFact & tokenAmountShownWithLns: show verified lns label only on match", [
@@ -5898,6 +5898,52 @@ check("poolAgreedText: add and remove carry the plan; bad or missing values ask 
       qml.includes('label: root.sendKind === "token" ? "Goes to" : "Its account"'),
     ],
     ["jefdiesel's TKNA receive address (made for its account 3qy6Ep…XJ4R)", true, true]);
+}
+
+// 0.23.9 HL round 1, Group J (F11, F12, F14, F17, F18, F23, F24): small fixes.
+{
+  const Logic = await import("./qml/logic.mjs");
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  check("0.23.9-J (F11): Activity Refresh shows Reading… while loading",
+    qml.includes('root.activityReading || root.chainReading ? "Reading…" : "Refresh"'),
+    true);
+  const MAIN = "Public/MAIN1111111111111111111111111111111111111";
+  const ATA_TKNA = "Public/ATA11111111111111111111111111111111111111";
+  const TA_ACORN = "Public/TAC11111111111111111111111111111111111111";
+  const tabs = Logic.receiveTabs(
+    [{ definition: "DEF_ACORN", name: "Acorn", account: TA_ACORN, state: "ready" }],
+    [{ canonical: true, older: false, priv: false, watched: false, viewOnly: false, definition: "DEF_TKNA", symbol: "TKNA", amount: "10", account: MAIN, ata: ATA_TKNA, asset: { base: "10000000000000000000" } }],
+    MAIN,
+    [{ definition: "DEF_TKNA", symbol: "TKNA", decimals: 18 }],
+  );
+  check("0.23.9-J (F12): receiveTabs adds a tab for held profile token and uses its receive address (ATA)",
+    tabs.map((t) => [t.definition, t.symbol, t.address]),
+    [["DEF_ACORN", "Acorn", TA_ACORN], ["DEF_TKNA", "TKNA", ATA_TKNA]]);
+  check("0.23.9-J (F17, F23): Tab hover uses border instead of fill",
+    [qml.includes('color: tab.current ? root.raised : "transparent"'), qml.includes('border.color: tabArea.containsMouse ? root.line : "transparent"')],
+    [true, true]);
+  check("0.23.9-J (F18): scrollToShow scrolls below-the-fold review card into view and clamps",
+    [
+      Logic.scrollToShow(900, 300, 0, 700, 1400, 12),
+      Logic.scrollToShow(100, 200, 50, 700, 1400, 12),
+      Logic.scrollToShow(1200, 300, 0, 700, 1400, 12),
+      qml.includes("Logic.scrollToShow("),
+    ],
+    [512, 50, 700, true]);
+  check("0.23.9-J (F24b): shortDecimal truncates to 6 places, never rounds up, drops trailing zeros",
+    [
+      Logic.shortDecimal("0.981274666443888664", 6),
+      Logic.shortDecimal("496.5373", 6),
+      Logic.shortDecimal("1.000000001", 6),
+      Logic.swapQuoteLines({ pay_shown: "1.000000001 TKNA", get_shown: "0.981274666443888664 wLEZ", min_shown: "0.971461919779449777 wLEZ", fee_shown: "0.3%", impact_shown: "0.1%" }).slice(0, 3).map((l) => l.value),
+    ],
+    ["0.981274", "496.5373", "1", ["1 TKNA", "0.981274 wLEZ", "0.971461 wLEZ (1% price move allowed)"]]);
+  check("0.23.9-J (F24c, F14): Swap pools copy and network fee note",
+    [
+      qml.includes("any two tokens can have a pool"),
+      qml.includes("Plus a network fee in LEZ, paid from your main account."),
+    ],
+    [true, true]);
 }
 
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
