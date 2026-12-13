@@ -5995,6 +5995,41 @@ check("poolAgreedText: add and remove carry the plan; bad or missing values ask 
     [false, true, true, false, true, true, true]);
 }
 
+// 0.23.9 R2 J-b: pool Check works out fee hold in LEZ with commas and blocks Add when short.
+{
+  const Logic = await import("./qml/logic.mjs");
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  const shortPlan = {
+    name_a: "TKNB", name_b: "wLEZ", shown_a: "2 TKNB", shown_b: "1 wLEZ",
+    lp_minted: "100", share_of_new: "0.01%",
+    fee_about: "11698248", fee_hold: "38299401", fee_payer_balance: "35007011", fee_covered: false,
+  };
+  const okPlan = Object.assign({}, shortPlan, { fee_payer_balance: "45000000", fee_covered: true });
+  const lines = Logic.poolPlanLines(shortPlan, "add", "TKNB", "wLEZ", "2", "1");
+  const feeRow = lines.find(l => l.label === "Network fee");
+  const shortCheck = Logic.poolFeeShortfall(shortPlan, null);
+  const okCheck = Logic.poolFeeShortfall(okPlan, null);
+  check("0.23.9-J-b: poolPlanLines shows fee hold with commas, poolFeeShortfall blocks short account, Main.qml disables Add",
+    [
+      lines.find(l => l.label === "You put in").value,
+      feeRow ? feeRow.value : "",
+      shortCheck.enough,
+      shortCheck.line,
+      okCheck.enough,
+      qml.includes("Logic.poolFeeShortfall(root.poolPlan, root.cliPublic)"),
+      qml.includes("enabledNow: root.poolJob === null && poolPlanCard.feeCheck.enough"),
+    ],
+    [
+      "2 TKNB and 1 wLEZ",
+      "about 11,698,248 LEZ (holds about 38,299,401 LEZ while this runs)",
+      false,
+      "Needs about 38,299,401 LEZ held for fees; your main account has 35,007,011 LEZ.",
+      true,
+      true,
+      true,
+    ]);
+}
+
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
 // 0.21.20 (deal-room spike S6): a Send that was sent and not seen in a block yet is a wait, never
 // "didn't go through"; an older tool's words count too; a revert is still a failure.

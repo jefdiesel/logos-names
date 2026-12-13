@@ -1658,6 +1658,11 @@ Item {
     function poolSend() {
         if (poolPlan === null || poolJob !== null || poolChecking)
             return
+        var feeCheck = Logic.poolFeeShortfall(poolPlan, cliPublic)
+        if (!feeCheck.enough) {
+            poolProblem = feeCheck.line
+            return
+        }
         // The send carries what the checked plan showed, so it can't go through at a worse price.
         var agreed = Logic.poolAgreedText(poolPlan, poolKind)
         if (agreed === null) {
@@ -16470,6 +16475,8 @@ Item {
                                 }
                                 StatusLine { visible: root.poolChecking; kind: "working"; text: "Checking the pool and your accounts on the network…" }
                                 ColumnLayout {
+                                    id: poolPlanCard
+                                    readonly property var feeCheck: Logic.poolFeeShortfall(root.poolPlan, root.cliPublic)
                                     visible: root.poolPlan !== null
                                     Layout.fillWidth: true
                                     spacing: 4
@@ -16489,12 +16496,18 @@ Item {
                                     }
                                     Repeater {
                                         model: Logic.poolPlanNotes(root.poolKind, root.toolNow)
-                                        Hint { required property string modelData; font.pixelSize: root.px(14); text: modelData }
+                                        Hint {
+                                            required property string modelData
+                                            visible: !(root.poolPlan !== null && /^[0-9]+$/.test(String(root.poolPlan.fee_hold || "")) && modelData.indexOf("worked out when you press") >= 0)
+                                            font.pixelSize: root.px(14)
+                                            text: modelData
+                                        }
                                     }
+                                    StatusLine { visible: !poolPlanCard.feeCheck.enough; kind: "problem"; text: poolPlanCard.feeCheck.line }
                                     Action {
                                         label: root.poolJob !== null ? "Working…" : Logic.poolActionLabel(root.poolKind)
                                         strong: true
-                                        enabledNow: root.poolJob === null
+                                        enabledNow: root.poolJob === null && poolPlanCard.feeCheck.enough
                                         onPressed: root.poolSend()
                                     }
                                 }

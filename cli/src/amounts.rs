@@ -47,6 +47,7 @@ impl Amounts {
     /// "1.5 TKNA (1500000000000000000 base units)", or "1500 base units of Token A".
     pub fn show(&self, definition: AccountId, amount: u128, name: &str) -> String {
         match self.known(definition) {
+            Some(token) if token.decimals == 0 => format!("{} {}", crate::chain::grouped(amount), token.symbol),
             Some(token) => format!("{} {} ({amount} base units)", whole(amount, token.decimals), token.symbol),
             None => format!("{amount} base units of {name}"),
         }
@@ -89,6 +90,10 @@ mod tests {
         let amounts = Amounts::new(vec![token(listed, 18)]);
         assert_eq!(amounts.show(listed, 1_500_000_000_000_000_000, "ignored"), "1.5 TKNA (1500000000000000000 base units)");
         assert_eq!(amounts.show(unlisted, 1500, "Token B"), "1500 base units of Token B");
+        let wlez = AccountId::new([3; 32]);
+        let with_wlez = Amounts::new(vec![KnownToken { symbol: "wLEZ".to_owned(), name: "wLEZ".to_owned(), definition: wlez.to_string(), decimals: 0 }]);
+        assert_eq!(with_wlez.show(wlez, 1, "wLEZ"), "1 wLEZ");
+        assert_eq!(with_wlez.show(wlez, 1234, "wLEZ"), "1,234 wLEZ");
         assert_eq!(amounts.json_scale(listed), serde_json::json!({ "symbol": "TKNA", "decimals": 18 }));
         assert!(amounts.json_scale(unlisted).is_null());
     }

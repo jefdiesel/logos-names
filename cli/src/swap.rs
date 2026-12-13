@@ -1296,6 +1296,65 @@ fn one_percent_less(amount: u128) -> u128 {
 struct Deposit {
     holding: Option<AccountId>,
     from_ata: u128,
+    needs_init: bool,
+}
+
+impl Deposit {
+    fn prep_steps(&self) -> usize {
+        if self.from_ata == 0 {
+            0
+        } else {
+            1 + usize::from(self.needs_init)
+        }
+    }
+}
+
+/// Estimated network fee and peak LEZ hold required in `fee_payer` before step 1 of a pool
+/// operation (`create`/`add`/`remove`), so every preparing step and the final pool call pass
+/// `check_payer`.
+pub(crate) fn pool_fee_need(
+    quote: &sequencer_service_rpc::FeeStateQuote,
+    prep_steps: usize,
+    msg_bytes: usize,
+    checked: bool,
+) -> (u128, u128) {
+    let pool_limit = if checked {
+        crate::gas_limit_for(UNCHECKED_POOL_CYCLES)
+    } else {
+        crate::unchecked_limit(UNCHECKED_POOL_CYCLES)
+    };
+    let pool_est = crate::fees::public(quote, UNCHECKED_POOL_CYCLES, pool_limit, msg_bytes);
+    let step_limit = if checked {
+        crate::gas_limit_for(crate::tokens::TOKEN_STEP_PAID_CYCLES)
+    } else {
+        crate::unchecked_limit(crate::tokens::UNCHECKED_TOKEN_CYCLES)
+    };
+    let prep_paid = crate::fees::public(quote, crate::tokens::TOKEN_STEP_PAID_CYCLES, step_limit, 128).about;
+    let prep_total = prep_paid.saturating_mul(prep_steps as u128);
+    let about = pool_est.about.saturating_add(prep_total);
+    let hold = pool_est.at_most.saturating_add(prep_total);
+    (about, hold)
+}
+
+struct PoolFeePlan {
+    about: u128,
+    hold: u128,
+    balance: u128,
+    covered: bool,
+    prep_steps: usize,
+}
+
+impl PoolFeePlan {
+    fn refusal(&self, fee_payer: AccountId) -> Option<String> {
+        if self.covered {
+            return None;
+        }
+        Some(format!(
+            "Public/{fee_payer} holds {} LEZ; needs about {} LEZ held for fees while this runs; nothing was sent",
+            crate::chain::grouped(self.balance),
+            crate::chain::grouped(self.hold),
+        ))
+    }
 }
 
 impl Client {
@@ -1398,16 +1457,20 @@ impl Client {
                     amounts.show(definition, amount, name)
                 );
             }
-            return Ok(Deposit { holding: Some(id), from_ata: 0 });
+            return Ok(Deposit { holding: Some(id), from_ata: 0, needs_init: false });
         }
         // The token's own account (given or not) is topped up from the receive address when short.
         let ta = own;
-        let held = match ta {
-            Some(id) => held_in(self.official_holding_state(token_program, id).await?, id)?,
-            None => 0,
+        let (held, needs_init) = match ta {
+            Some(id) => {
+                let state = self.official_holding_state(token_program, id).await?;
+                let uninit = state.is_none();
+                (held_in(state, id)?, uninit)
+            }
+            None => (0, true),
         };
         if held >= amount {
-            return Ok(Deposit { holding: ta, from_ata: 0 });
+            return Ok(Deposit { holding: ta, from_ata: 0, needs_init: false });
         }
         let short = amount - held;
         let at_ata = match ata_program {
@@ -1427,7 +1490,7 @@ impl Client {
                 amounts.show(definition, amount, name)
             );
         }
-        Ok(Deposit { holding: ta, from_ata: short })
+        Ok(Deposit { holding: ta, from_ata: short, needs_init })
     }
 
     /// Carries out a planned deposit's top-up from the receive address; returns the paying account.
@@ -1458,6 +1521,13 @@ impl Client {
         }
         programs.push((clock.program_account_id, self.program_at(clock.program_account_id, "LOGOS_NAMES_CLOCK_ELF", "lez-clock", "the network clock").await?));
         Ok(programs)
+    }
+
+    async fn pool_fee_plan(&self, fee_payer: AccountId, prep_steps: usize, msg_bytes: usize) -> Option<PoolFeePlan> {
+        let quote = wallet::WalletSequencerClient::get_fee_state(self.wallet.client()).await.ok()?;
+        let balance = self.wallet.get_account_balance(fee_payer).await.ok()?;
+        let (about, hold) = pool_fee_need(&quote, prep_steps, msg_bytes, crate::prover::can_run());
+        Some(PoolFeePlan { about, hold, balance, covered: balance >= hold, prep_steps })
     }
 
     fn checked_payer(&self, payer: Option<AccountId>) -> Result<AccountId> {
@@ -1509,38 +1579,51 @@ impl Client {
         let show_b = amounts.show(b, amount_b, &name_b);
         // An unused LP account left by an earlier try is reused (the pool doesn't exist yet).
         let spare = self.lp_accounts(pool_id).into_iter().next();
+        let prep_steps = dep_a.prep_steps() + dep_b.prep_steps();
+        let fee_plan = self.pool_fee_plan(fee_payer, prep_steps, 192).await;
         if dry_run {
             if json {
-                println!(
-                    "{}",
-                    serde_json::json!({
-                        "dry_run": true,
-                        "pool": pool_id.to_string(),
-                        "a": a.to_string(),
-                        "b": b.to_string(),
-                        "name_a": name_a,
-                        "name_b": name_b,
-                        "amount_a": amount_a.to_string(),
-                        "amount_b": amount_b.to_string(),
-                        "shown_a": show_a,
-                        "shown_b": show_b,
-                        "account_a": dep_a.holding.map(|id| format!("Public/{id}")),
-                        "account_b": dep_b.holding.map(|id| format!("Public/{id}")),
-                        "from_receive_a": dep_a.from_ata.to_string(),
-                        "from_receive_b": dep_b.from_ata.to_string(),
-                        "lp_supply": supply.to_string(),
-                        "lp_yours": lp_yours.to_string(),
-                        "lp_locked": amm_core::MINIMUM_LIQUIDITY.to_string(),
-                        "swap_fee_bps": config.swap_fee_bps.to_string(),
-                        "fee_payer": format!("Public/{fee_payer}"),
-                    })
-                );
+                let mut out = serde_json::json!({
+                    "dry_run": true,
+                    "pool": pool_id.to_string(),
+                    "a": a.to_string(),
+                    "b": b.to_string(),
+                    "name_a": name_a,
+                    "name_b": name_b,
+                    "amount_a": amount_a.to_string(),
+                    "amount_b": amount_b.to_string(),
+                    "shown_a": show_a,
+                    "shown_b": show_b,
+                    "account_a": dep_a.holding.map(|id| format!("Public/{id}")),
+                    "account_b": dep_b.holding.map(|id| format!("Public/{id}")),
+                    "from_receive_a": dep_a.from_ata.to_string(),
+                    "from_receive_b": dep_b.from_ata.to_string(),
+                    "lp_supply": supply.to_string(),
+                    "lp_yours": lp_yours.to_string(),
+                    "lp_locked": amm_core::MINIMUM_LIQUIDITY.to_string(),
+                    "swap_fee_bps": config.swap_fee_bps.to_string(),
+                    "fee_payer": format!("Public/{fee_payer}"),
+                });
+                if let Some(fp) = &fee_plan {
+                    out["fee_about"] = serde_json::json!(fp.about.to_string());
+                    out["fee_hold"] = serde_json::json!(fp.hold.to_string());
+                    out["fee_payer_balance"] = serde_json::json!(fp.balance.to_string());
+                    out["fee_covered"] = serde_json::json!(fp.covered);
+                    out["prep_steps"] = serde_json::json!(fp.prep_steps);
+                }
+                println!("{out}");
             } else {
                 println!("dry run: create the {name_a}/{name_b} pool {pool_id} with {show_a} and {show_b}");
                 println!("  you get {lp_yours} LP tokens ({} locked forever)", amm_core::MINIMUM_LIQUIDITY);
                 println!("  swap fee {}; fees paid from Public/{fee_payer}", format_bps_pct(u32::try_from(config.swap_fee_bps).unwrap_or(u32::MAX)));
+                if let Some(fp) = &fee_plan {
+                    println!("  network fee: about {} LEZ (holds about {} LEZ; Public/{fee_payer} has {} LEZ)", crate::chain::grouped(fp.about), crate::chain::grouped(fp.hold), crate::chain::grouped(fp.balance));
+                }
             }
             return Ok(());
+        }
+        if let Some(reason) = fee_plan.as_ref().and_then(|fp| fp.refusal(fee_payer)) {
+            bail!("{reason}");
         }
         let holding_a = self.make_deposit(ata_program, token_program, a, dep_a, fee_payer).await?;
         let holding_b = self.make_deposit(ata_program, token_program, b, dep_b, fee_payer).await?;
@@ -1625,43 +1708,57 @@ impl Client {
         let show_a = amounts.show(pa, put_a, &name_a);
         let show_b = amounts.show(pb, put_b, &name_b);
         let share_after = format_bps_pct(u32::try_from(amm_core::mul_div_floor(10_000, liquidity, pool.liquidity_pool_supply + liquidity)).unwrap_or(10_000));
+        let lp_needs_init = !matches!(lp, Some((_, Some(_))));
+        let prep_steps = dep_a.prep_steps() + dep_b.prep_steps() + usize::from(lp_needs_init);
+        let fee_plan = self.pool_fee_plan(fee_payer, prep_steps, 153).await;
         if dry_run {
             if json {
-                println!(
-                    "{}",
-                    serde_json::json!({
-                        "dry_run": true,
-                        "pool": pool_id.to_string(),
-                        "a": pa.to_string(),
-                        "b": pb.to_string(),
-                        "name_a": name_a,
-                        "name_b": name_b,
-                        "amount_a": put_a.to_string(),
-                        "amount_b": put_b.to_string(),
-                        "max_a": max_a.to_string(),
-                        "max_b": max_b.to_string(),
-                        "shown_a": show_a,
-                        "shown_b": show_b,
-                        "lp_minted": liquidity.to_string(),
-                        "lp_min": min_lp.to_string(),
-                        "from_receive_a": dep_a.from_ata.to_string(),
-                        "from_receive_b": dep_b.from_ata.to_string(),
-                        // What to send back to agree to this plan, in the caller's --a/--b order.
-                        "agreed": {
-                            "max_a": (if swapped { max_b } else { max_a }).to_string(),
-                            "max_b": (if swapped { max_a } else { max_b }).to_string(),
-                            "min_lp": min_lp.to_string(),
-                        },
-                        "share_of_new": share_after,
-                        "lp_account": lp.map(|(id, _)| format!("Public/{id}")),
-                        "fee_payer": format!("Public/{fee_payer}"),
-                    })
-                );
+                let mut out = serde_json::json!({
+                    "dry_run": true,
+                    "pool": pool_id.to_string(),
+                    "a": pa.to_string(),
+                    "b": pb.to_string(),
+                    "name_a": name_a,
+                    "name_b": name_b,
+                    "amount_a": put_a.to_string(),
+                    "amount_b": put_b.to_string(),
+                    "max_a": max_a.to_string(),
+                    "max_b": max_b.to_string(),
+                    "shown_a": show_a,
+                    "shown_b": show_b,
+                    "lp_minted": liquidity.to_string(),
+                    "lp_min": min_lp.to_string(),
+                    "from_receive_a": dep_a.from_ata.to_string(),
+                    "from_receive_b": dep_b.from_ata.to_string(),
+                    // What to send back to agree to this plan, in the caller's --a/--b order.
+                    "agreed": {
+                        "max_a": (if swapped { max_b } else { max_a }).to_string(),
+                        "max_b": (if swapped { max_a } else { max_b }).to_string(),
+                        "min_lp": min_lp.to_string(),
+                    },
+                    "share_of_new": share_after,
+                    "lp_account": lp.map(|(id, _)| format!("Public/{id}")),
+                    "fee_payer": format!("Public/{fee_payer}"),
+                });
+                if let Some(fp) = &fee_plan {
+                    out["fee_about"] = serde_json::json!(fp.about.to_string());
+                    out["fee_hold"] = serde_json::json!(fp.hold.to_string());
+                    out["fee_payer_balance"] = serde_json::json!(fp.balance.to_string());
+                    out["fee_covered"] = serde_json::json!(fp.covered);
+                    out["prep_steps"] = serde_json::json!(fp.prep_steps);
+                }
+                println!("{out}");
             } else {
                 println!("dry run: add {show_a} and {show_b} to the {name_a}/{name_b} pool {pool_id}");
                 println!("  you get about {liquidity} LP tokens ({share_after} of the pool's LP tokens)");
+                if let Some(fp) = &fee_plan {
+                    println!("  network fee: about {} LEZ (holds about {} LEZ; Public/{fee_payer} has {} LEZ)", crate::chain::grouped(fp.about), crate::chain::grouped(fp.hold), crate::chain::grouped(fp.balance));
+                }
             }
             return Ok(());
+        }
+        if let Some(reason) = fee_plan.as_ref().and_then(|fp| fp.refusal(fee_payer)) {
+            bail!("{reason}");
         }
         let holding_a = self.make_deposit(ata_program, token_program, pa, dep_a, fee_payer).await?;
         let holding_b = self.make_deposit(ata_program, token_program, pb, dep_b, fee_payer).await?;
@@ -1761,36 +1858,58 @@ impl Client {
         let show_a = amounts.show(pa, out_a, &name_a);
         let show_b = amounts.show(pb, out_b, &name_b);
         let fee_payer = self.checked_payer(payer)?;
+        let init_a = match self.find_token_account(pa) {
+            Some(id) => self.official_holding_state(token_program, id).await?.is_none(),
+            None => true,
+        };
+        let init_b = match self.find_token_account(pb) {
+            Some(id) => self.official_holding_state(token_program, id).await?.is_none(),
+            None => true,
+        };
+        let prep_steps = usize::from(init_a) + usize::from(init_b);
+        let fee_plan = self.pool_fee_plan(fee_payer, prep_steps, 153).await;
         if dry_run {
             if json {
-                println!(
-                    "{}",
-                    serde_json::json!({
-                        "dry_run": true,
-                        "pool": pool_id.to_string(),
-                        "a": pa.to_string(),
-                        "b": pb.to_string(),
-                        "name_a": name_a,
-                        "name_b": name_b,
+                let mut out = serde_json::json!({
+                    "dry_run": true,
+                    "pool": pool_id.to_string(),
+                    "a": pa.to_string(),
+                    "b": pb.to_string(),
+                    "name_a": name_a,
+                    "name_b": name_b,
+                    "lp": lp.to_string(),
+                    "lp_held": held.to_string(),
+                    // What to send back to agree to this plan, in the caller's --a/--b order.
+                    "agreed": {
                         "lp": lp.to_string(),
-                        "lp_held": held.to_string(),
-                        // What to send back to agree to this plan, in the caller's --a/--b order.
-                        "agreed": {
-                            "lp": lp.to_string(),
-                            "min_a": (if swapped { min_b } else { min_a }).to_string(),
-                            "min_b": (if swapped { min_a } else { min_b }).to_string(),
-                        },
-                        "amount_a": out_a.to_string(),
-                        "amount_b": out_b.to_string(),
-                        "shown_a": show_a,
-                        "shown_b": show_b,
-                        "lp_account": format!("Public/{holding_lp}"),
-                    })
-                );
+                        "min_a": (if swapped { min_b } else { min_a }).to_string(),
+                        "min_b": (if swapped { min_a } else { min_b }).to_string(),
+                    },
+                    "amount_a": out_a.to_string(),
+                    "amount_b": out_b.to_string(),
+                    "shown_a": show_a,
+                    "shown_b": show_b,
+                    "lp_account": format!("Public/{holding_lp}"),
+                    "fee_payer": format!("Public/{fee_payer}"),
+                });
+                if let Some(fp) = &fee_plan {
+                    out["fee_about"] = serde_json::json!(fp.about.to_string());
+                    out["fee_hold"] = serde_json::json!(fp.hold.to_string());
+                    out["fee_payer_balance"] = serde_json::json!(fp.balance.to_string());
+                    out["fee_covered"] = serde_json::json!(fp.covered);
+                    out["prep_steps"] = serde_json::json!(fp.prep_steps);
+                }
+                println!("{out}");
             } else {
                 println!("dry run: burn {lp} of your {held} LP tokens for about {show_a} and {show_b}");
+                if let Some(fp) = &fee_plan {
+                    println!("  network fee: about {} LEZ (holds about {} LEZ; Public/{fee_payer} has {} LEZ)", crate::chain::grouped(fp.about), crate::chain::grouped(fp.hold), crate::chain::grouped(fp.balance));
+                }
             }
             return Ok(());
+        }
+        if let Some(reason) = fee_plan.as_ref().and_then(|fp| fp.refusal(fee_payer)) {
+            bail!("{reason}");
         }
         let (holding_a, _) = self.ensure_token_account(token_program, pa, fee_payer).await?;
         let (holding_b, _) = self.ensure_token_account(token_program, pb, fee_payer).await?;
@@ -2288,5 +2407,27 @@ mod tests {
         assert_eq!(format_ratio(500_000, 1_000_000), "0.5");
         assert_eq!(format_ratio(0, 1_000_000), "0");
         assert_eq!(no_pool_message("TokenA", "TokenB"), "There's no pool for TokenA and TokenB yet.");
+    }
+
+    #[test]
+    fn pool_fee_need_computes_unchecked_hold_and_refusal_formats_with_commas() {
+        let quote = sequencer_service_rpc::FeeStateQuote {
+            height: 16150,
+            base_fee_exec: 8,
+            base_fee_stor: 8,
+            next_base_fee_exec_floor: 8,
+            next_base_fee_exec_ceiling: 9,
+            next_base_fee_stor_floor: 8,
+            next_base_fee_stor_ceiling: 9,
+            max_gas_exec: fee_core::market::MAX_GAS_EXEC,
+            max_gas_stor: fee_core::market::MAX_GAS_STOR,
+        };
+        let (_, hold0) = pool_fee_need(&quote, 0, 153, false);
+        assert_eq!(hold0, 37_810_377);
+        let (about1, hold1) = pool_fee_need(&quote, 1, 153, false);
+        assert!(hold1 > hold0 && about1 < hold1);
+        let plan = PoolFeePlan { about: about1, hold: hold1, balance: 35_007_011, covered: false, prep_steps: 1 };
+        let msg = plan.refusal(AccountId::new([1; 32])).expect("refusal");
+        assert!(msg.contains("35,007,011 LEZ") && msg.contains("nothing was sent"), "{msg}");
     }
 }

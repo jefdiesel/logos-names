@@ -8344,6 +8344,12 @@ export function poolPlanLines(plan, kind, symbolA, symbolB, amountA, amountB) {
     if (kind === "remove") {
         lines.push({ label: "You burn", value: grouped(String(plan.lp)) + " of your " + grouped(String(plan.lp_held)) + " " + lp })
         lines.push({ label: "You get back", value: "about " + neat(plan.shown_a) + " and " + neat(plan.shown_b) })
+        if (/^[0-9]+$/.test(String(plan.fee_hold || ""))) {
+            var rFee = /^[0-9]+$/.test(String(plan.fee_about || ""))
+                ? "about " + grouped(String(plan.fee_about)) + " LEZ (holds about " + grouped(String(plan.fee_hold)) + " LEZ while this runs)"
+                : "holds about " + grouped(String(plan.fee_hold)) + " LEZ while this runs"
+            lines.push({ label: "Network fee", value: rFee })
+        }
         return lines
     }
     lines.push({ label: "You put in", value: neat(plan.shown_a) + " and " + neat(plan.shown_b) })
@@ -8364,7 +8370,40 @@ export function poolPlanLines(plan, kind, symbolA, symbolB, amountA, amountB) {
         moved.push(String(plan.name_b || symbolB))
     if (moved.length > 0)
         lines.push({ label: "First", value: "moves " + moved.join(" and ") + " from your receive address to its own account (one more network fee)" })
+    if (/^[0-9]+$/.test(String(plan.fee_hold || ""))) {
+        var feeVal = /^[0-9]+$/.test(String(plan.fee_about || ""))
+            ? "about " + grouped(String(plan.fee_about)) + " LEZ (holds about " + grouped(String(plan.fee_hold)) + " LEZ while this runs)"
+            : "holds about " + grouped(String(plan.fee_hold)) + " LEZ while this runs"
+        lines.push({ label: "Network fee", value: feeVal })
+    }
     return lines
+}
+
+/// Whether the paying account can cover a checked pool plan's fee hold before any step is sent.
+/// Returns `{ enough: true, line: "" }` when covered (or when an older tool reported no fee hold),
+/// else `{ enough: false, line: "Needs about X LEZ held for fees; your main account has Y LEZ." }`.
+export function poolFeeShortfall(plan, cliPublic) {
+    if (!plan || typeof plan !== "object")
+        return { enough: true, line: "" }
+    var hold = String(plan.fee_hold || "").trim()
+    if (!/^[0-9]+$/.test(hold))
+        return { enough: true, line: "" }
+    var bal = String(plan.fee_payer_balance !== undefined && plan.fee_payer_balance !== null
+        ? plan.fee_payer_balance
+        : (cliPublic && cliPublic.balance !== undefined && cliPublic.balance !== null ? cliPublic.balance : "")).trim()
+    var short = plan.fee_covered === false
+    if (!short && /^[0-9]+$/.test(bal)) {
+        var sa = bal.replace(/^0+/, "") || "0"
+        var sb = hold.replace(/^0+/, "") || "0"
+        short = sa.length !== sb.length ? sa.length < sb.length : sa < sb
+    }
+    if (!short)
+        return { enough: true, line: "" }
+    var hasPart = /^[0-9]+$/.test(bal) ? "; your main account has " + grouped(bal) + " LEZ." : "."
+    return {
+        enough: false,
+        line: "Needs about " + grouped(hold) + " LEZ held for fees" + hasPart
+    }
 }
 
 /// The plan's heading: what really was checked.

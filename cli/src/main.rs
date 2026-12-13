@@ -5702,11 +5702,24 @@ async fn run() -> Result<()> {
     } else {
         Vec::new()
     };
+    let mut known_tokens = if on_home { net.tokens.clone() } else { Vec::new() };
+    if on_home {
+        if let Some(w) = net.wrapped_native.as_ref() {
+            if !known_tokens.iter().any(|t| t.definition == w.definition) {
+                known_tokens.push(network::KnownToken {
+                    symbol: w.symbol.clone(),
+                    name: w.symbol.clone(),
+                    definition: w.definition.clone(),
+                    decimals: 0,
+                });
+            }
+        }
+    }
     let token_env = tokens::TokenEnv {
         ata_program: cli.ata_program.or_else(|| if on_home { net.ata.as_deref().and_then(|id| parse_account(id.trim()).ok()) } else { None }),
         faucet_program: cli.faucet_program.or_else(|| if on_home { net.faucet.as_deref().and_then(|id| parse_account(id.trim()).ok()) } else { None }),
         legacy_tokens: legacy_tokens.clone(),
-        amounts: amounts::Amounts::new(if on_home { net.tokens.clone() } else { Vec::new() }),
+        amounts: amounts::Amounts::new(known_tokens),
     };
     let swap_env = swap::SwapEnv {
         amm_program: cli.amm_program.or_else(|| if on_home { net.amm.as_deref().and_then(|id| parse_account(id.trim()).ok()) } else { None }),
