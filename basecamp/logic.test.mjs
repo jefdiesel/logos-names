@@ -6183,6 +6183,21 @@ check("poolAgreedText: add and remove carry the plan; bad or missing values ask 
     ]);
 }
 
+// 0.23.9 R2 G-a: at 390 wide (narrowContent), Assets rows reserve title width, scale down amount/badge, and drop empty gear spacer.
+{
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  const tokLine = qml.slice(qml.indexOf("id: tokLine"), qml.indexOf("// The gear, opened."));
+  check("0.23.9-G-a: narrow Assets rows keep LEZ title and long amounts separated without overlap",
+    [
+      tokLine.includes("Layout.minimumWidth: root.narrowContent ? 56 : 0"),
+      tokLine.includes("clip: true"),
+      tokLine.includes("root.narrowContent ? root.px(15) : root.px(18)"),
+      tokLine.includes("visible: tokRow.hasGear || !root.narrowContent"),
+      tokLine.includes("Layout.maximumWidth: root.narrowContent ? Math.max(0, tokLine.width - (tokRow.hasGear ? 148 : 108)) : tokLine.width * 0.5"),
+    ],
+    [true, true, true, true, true]);
+}
+
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
 // 0.21.20 (deal-room spike S6): a Send that was sent and not seen in a block yet is a wait, never
 // "didn't go through"; an older tool's words count too; a revert is still a failure.

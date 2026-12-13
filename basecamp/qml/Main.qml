@@ -15944,26 +15944,27 @@ Item {
                                         anchors.left: parent.left
                                         anchors.right: parent.right
                                         anchors.verticalCenter: parent.verticalCenter
-                                        anchors.leftMargin: 8
-                                        anchors.rightMargin: 8
-                                        spacing: 14
+                                        anchors.leftMargin: root.narrowContent ? 6 : 8
+                                        anchors.rightMargin: root.narrowContent ? 6 : 8
+                                        spacing: root.narrowContent ? 10 : 14
                                         Rectangle {
-                                            Layout.preferredWidth: 36
-                                            Layout.preferredHeight: 36
-                                            radius: 18
+                                            Layout.preferredWidth: root.narrowContent ? 30 : 36
+                                            Layout.preferredHeight: root.narrowContent ? 30 : 36
+                                            radius: root.narrowContent ? 15 : 18
                                             color: root.raised
                                             border.width: 1
                                             border.color: tokRow.modelData.lez ? root.brass : root.line
-                                            Text { anchors.centerIn: parent; text: tokRow.modelData.symbol.charAt(0).toUpperCase(); textFormat: Text.PlainText; color: root.ink; font.family: root.sans; font.pixelSize: root.px(16); font.weight: Font.Bold }
+                                            Text { anchors.centerIn: parent; text: tokRow.modelData.symbol.charAt(0).toUpperCase(); textFormat: Text.PlainText; color: root.ink; font.family: root.sans; font.pixelSize: root.narrowContent ? root.px(14) : root.px(16); font.weight: Font.Bold }
                                         }
                                         ColumnLayout {
                                             Layout.fillWidth: true
-                                            Layout.minimumWidth: 0
+                                            Layout.minimumWidth: root.narrowContent ? 56 : 0
+                                            clip: true
                                             spacing: 0
                                             RowLayout {
                                                 Layout.fillWidth: true
                                                 spacing: 6
-                                                Text { Layout.maximumWidth: tokLine.width * 0.4; text: tokRow.modelData.symbol; textFormat: Text.PlainText; color: root.ink; font.family: root.sans; font.pixelSize: root.px(17); font.weight: Font.DemiBold; elide: Text.ElideRight }
+                                                Text { Layout.minimumWidth: 0; Layout.maximumWidth: Math.max(40, tokLine.width * 0.4); text: tokRow.modelData.symbol; textFormat: Text.PlainText; color: root.ink; font.family: root.sans; font.pixelSize: root.narrowContent ? root.px(15) : root.px(17); font.weight: Font.DemiBold; elide: Text.ElideRight }
                                                 Text { visible: tokRow.modelData.canonical && !tokRow.modelData.older && root.tokenLnsFor(tokRow.modelData.definition) !== ""; text: root.tokenLnsFor(tokRow.modelData.definition); textFormat: Text.PlainText; color: root.brass; font.family: root.sans; font.pixelSize: root.px(13); font.weight: Font.DemiBold }
                                                 LockMark { visible: tokRow.modelData.priv }
                                                 Item { Layout.fillWidth: true }
@@ -15991,13 +15992,14 @@ Item {
                                             }
                                         }
                                         Text {
-                                            Layout.maximumWidth: tokLine.width * 0.5
+                                            Layout.minimumWidth: 0
+                                            Layout.maximumWidth: root.narrowContent ? Math.max(0, tokLine.width - (tokRow.hasGear ? 148 : 108)) : tokLine.width * 0.5
                                             elide: Text.ElideRight
                                             text: root.walletHidden ? "••••••" : Logic.assetAmountShown(tokRow.modelData)
                                             textFormat: Text.PlainText
                                             color: tokRow.modelData.checking ? root.dim : root.ink
                                             font.family: root.sans
-                                            font.pixelSize: tokRow.modelData.checking ? root.px(14) : root.px(18)
+                                            font.pixelSize: tokRow.modelData.checking ? root.px(13) : (root.narrowContent ? root.px(15) : root.px(18))
                                             font.weight: tokRow.modelData.checking ? Font.Normal : Font.DemiBold
                                             horizontalAlignment: Text.AlignRight
                                         }
@@ -16024,8 +16026,10 @@ Item {
                                             }
                                         }
                                         // The coin's settings (0.23.1): copy addresses, the account's own fee LEZ,
-                                        // remove an added token. One width on every row so the amounts line up.
+                                        // remove an added token. One width on every row at desktop widths so amounts line up;
+                                        // on narrow widths, drop the empty spacer on rows without a gear (R2 G-a).
                                         Item {
+                                            visible: tokRow.hasGear || !root.narrowContent
                                             Layout.preferredWidth: 32
                                             implicitHeight: 32
                                             IconButton {
