@@ -6,9 +6,9 @@
 //!   - the last known balance (and, on home, the name) of each public account is kept in
 //!     `balances-known.json` (mode 600) and shown at once;
 //!   - each account is read on its own (one id per read), at most one at a time, with a random
-//!     gap between reads: first reads spread over 90 s after the module starts (all read within
-//!     about 2 minutes for up to about 9 accounts), then every
-//!     5 to 10 minutes, each drawn at random;
+//!     gap between reads: first reads spread over 20 s after the module starts with a 1 to 3 s
+//!     gap (a wallet of ~20 accounts finishes its first pass in about a minute), then every
+//!     5 to 10 minutes with a 4 to 10 s gap, each drawn at random;
 //!   - the main account is read first after a start (`first`), not spread like the others;
 //!   - an account with something on its way (a send, a registration it pays, a bridge that should
 //!     arrive) is read again within 20 to 40 s, and one the person just sent from or to (`soon`)
@@ -30,11 +30,14 @@ use std::time::{Duration, Instant};
 /// The file the last known balances are kept in, in the module's folder.
 pub const FILE: &str = "balances-known.json";
 
-/// The first read of each account after a start: at a random time within this. With the gap
-/// below and the app's 10 s ask, a wallet of up to about 9 public accounts is all read within
-/// about 2 minutes; a larger one at about one account per 10 s after that.
-pub const LOAD_SPREAD: Duration = Duration::from_secs(90);
-/// Between two reads (of any accounts): a random gap in this range.
+/// The first read of each account after a start: at a random time within this. With the first-read
+/// gap below and the app's 3 s ask while accounts are unread, a wallet of about 20 public accounts
+/// finishes its first pass in about a minute.
+pub const LOAD_SPREAD: Duration = Duration::from_secs(20);
+/// Between two reads when an account is being read for the first time since a start (0.23.9, E2).
+pub const FIRST_GAP_MIN: Duration = Duration::from_secs(1);
+pub const FIRST_GAP_MAX: Duration = Duration::from_secs(3);
+/// Between two reads (of any accounts) after an account's first read: a random gap in this range.
 pub const MIN_GAP: Duration = Duration::from_secs(4);
 pub const MAX_GAP: Duration = Duration::from_secs(10);
 /// After a read, the account is read again at a random time in this range.
@@ -84,6 +87,9 @@ pub struct Scope {
     /// Accounts already given their start-of-run `first` turn (or already read in this scope),
     /// so repeating `first` on later asks is a no-op even if the account leaves and returns.
     firsted: BTreeSet<String>,
+    /// Accounts that have finished at least one read in this scope: later reads use
+    /// `MIN_GAP..=MAX_GAP` instead of the shorter first-read gap.
+    read_once: BTreeSet<String>,
 }
 
 /// A read said to be under way for this long without an end is taken as lost (a read that failed
@@ -133,9 +139,11 @@ impl Scope {
             None => self.next.iter().filter(|(_, at)| **at <= now).min_by_key(|(account, at)| (**at, (*account).clone()))?.0.clone(),
         };
         self.soon_due.remove(&account);
+        let first_read = !self.read_once.contains(&account);
         self.in_flight = Some(account.clone());
         self.in_flight_since = Some(now);
-        self.not_before = Some(now + between(MIN_GAP, MAX_GAP, draw()));
+        let (gap_min, gap_max) = if first_read { (FIRST_GAP_MIN, FIRST_GAP_MAX) } else { (MIN_GAP, MAX_GAP) };
+        self.not_before = Some(now + between(gap_min, gap_max, draw()));
         Some(account)
     }
 
@@ -146,6 +154,7 @@ impl Scope {
             self.in_flight_since = None;
         }
         self.firsted.insert(account.to_owned());
+        self.read_once.insert(account.to_owned());
         let after = if self.again.remove(account) {
             Duration::ZERO
         } else if ok {
@@ -335,7 +344,7 @@ mod tests {
     }
 
     /// At a start, no account is read at once together: one at a time, each after a gap of at
-    /// least MIN_GAP, the first reads spread over LOAD_SPREAD.
+    /// least FIRST_GAP_MIN on its first read and MIN_GAP after, the first reads spread over LOAD_SPREAD.
     #[test]
     fn a_start_reads_one_account_at_a_time_spaced_over_two_minutes() {
         let start = Instant::now();
@@ -353,11 +362,13 @@ mod tests {
             }
             t += Duration::from_secs(1);
         }
-        // Every account once in the first 2 minutes plus the gaps (8 reads, gaps at most 15 s).
-        let first: BTreeSet<&String> = reads.iter().filter(|(t, _)| *t <= LOAD_SPREAD + MAX_GAP * 8).map(|(_, a)| a).collect();
+        // Every account once within LOAD_SPREAD plus the first-read gaps.
+        let first: BTreeSet<&String> = reads.iter().filter(|(t, _)| *t <= LOAD_SPREAD + FIRST_GAP_MAX * 8).map(|(_, a)| a).collect();
         assert_eq!(first.len(), 8, "{reads:?}");
+        let mut seen_before: BTreeSet<&String> = BTreeSet::new();
         for pair in reads.windows(2) {
-            assert!(pair[1].0 - pair[0].0 >= MIN_GAP, "{reads:?}");
+            let min = if seen_before.insert(&pair[0].1) { FIRST_GAP_MIN } else { MIN_GAP };
+            assert!(pair[1].0 - pair[0].0 >= min, "{reads:?}");
         }
         // After its read, an account waits at least SLOW_MIN.
         for account in &list {
@@ -514,14 +525,39 @@ mod tests {
         gap_plan.first(&list[0], start);
         gap_plan.first(&list[1], start);
         gap_plan.first(&list[2], start);
-        // First read sets not_before = start + MIN_GAP (draw 0).
+        // First read sets not_before = start + FIRST_GAP_MIN (draw 0).
         assert_eq!(gap_plan.plan(&list, &BTreeSet::new(), start, &mut gap_draw), Some(list[0].clone()));
-        gap_plan.done(&list[0], true, start + Duration::from_secs(1), &mut gap_draw);
-        let inside_gap = start + Duration::from_secs(1);
+        let inside_gap = start + Duration::from_millis(500);
+        gap_plan.done(&list[0], true, inside_gap, &mut gap_draw);
         // Ordinary due accounts A1 and A2 wait for not_before.
         assert_eq!(gap_plan.plan(&list, &BTreeSet::new(), inside_gap, &mut gap_draw), None);
         // Marking A2 soon (draw 0 -> due now) skips the gap and plans A2 immediately.
         gap_plan.soon(&list[2], inside_gap, &mut gap_draw);
         assert_eq!(gap_plan.plan(&list, &BTreeSet::new(), inside_gap, &mut gap_draw), Some(list[2].clone()));
+    }
+
+    #[test]
+    fn first_read_uses_shorter_gap_and_later_reads_use_normal_gap() {
+        let start = Instant::now();
+        let list = accounts(2);
+        let mut plan = Scope::default();
+        let values = [0u64];
+        let mut draw = draws(&values);
+        // First read of A0 (draw 0): gap is FIRST_GAP_MIN (1 s).
+        let first = plan.plan(&list, &BTreeSet::new(), start, &mut draw).unwrap();
+        assert_eq!(first, list[0]);
+        plan.done(&list[0], true, start + Duration::from_millis(200), &mut draw);
+        assert_eq!(plan.plan(&list, &BTreeSet::new(), start + Duration::from_millis(500), &mut draw), None);
+        // At start + FIRST_GAP_MIN, A1 is planned (its first read).
+        assert_eq!(plan.plan(&list, &BTreeSet::new(), start + FIRST_GAP_MIN, &mut draw), Some(list[1].clone()));
+        plan.done(&list[1], true, start + FIRST_GAP_MIN + Duration::from_millis(200), &mut draw);
+        // Later (after SLOW_MIN): A0's second read uses MIN_GAP (4 s), not FIRST_GAP_MIN..=FIRST_GAP_MAX.
+        let later = start + SLOW_MAX + Duration::from_secs(10);
+        assert_eq!(plan.plan(&list, &BTreeSet::new(), later, &mut draw), Some(list[0].clone()));
+        plan.done(&list[0], true, later + Duration::from_millis(200), &mut draw);
+        // Still inside MIN_GAP even past FIRST_GAP_MAX: A1 waits.
+        assert_eq!(plan.plan(&list, &BTreeSet::new(), later + FIRST_GAP_MAX, &mut draw), None);
+        // Once MIN_GAP elapses, A1 is planned.
+        assert_eq!(plan.plan(&list, &BTreeSet::new(), later + MIN_GAP, &mut draw), Some(list[1].clone()));
     }
 }

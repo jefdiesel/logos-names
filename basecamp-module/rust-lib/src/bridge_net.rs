@@ -1081,8 +1081,9 @@ pub fn read(url: &str, programs: &[AccountId], accounts: &[AccountId], dir: &Pat
     read_with(url, programs, accounts, &[], dir, now, None)
 }
 
-/// How often the module asks for a split read (0.21.18): each asks for one account at most.
-pub const SPLIT_EVERY: Duration = Duration::from_secs(10);
+/// How often the module asks for a split read (0.21.18; tightened to 3 s in 0.23.9 for the first pass):
+/// each asks for one account at most.
+pub const SPLIT_EVERY: Duration = Duration::from_secs(3);
 
 /// A split read (0.21.18): the balance book's `scope` and the accounts with something on their
 /// way. Only the account its plan says is due is read (one `getAccount`, one id); every other
