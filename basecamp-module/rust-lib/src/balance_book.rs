@@ -446,7 +446,8 @@ mod tests {
         let list = vec!["a".to_owned(), "b".to_owned(), "c".to_owned()];
         for seed in [0u64, 1, 42, 90_000, u64::MAX] {
             let mut plan = Scope::default();
-            let mut draw = draws(&[seed, seed.wrapping_add(17), seed.wrapping_add(5000)]);
+            let values = [seed, seed.wrapping_add(17), seed.wrapping_add(5000)];
+            let mut draw = draws(&values);
             plan.first("b", start);
             assert_eq!(plan.plan(&list, &BTreeSet::new(), start, &mut draw), Some("b".to_owned()));
         }
