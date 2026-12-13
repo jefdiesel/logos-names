@@ -81,6 +81,9 @@ pub struct Scope {
     soon_due: BTreeSet<String>,
     /// Asked for (`soon`) while their read was under way: read once more as soon as it ends.
     again: BTreeSet<String>,
+    /// Accounts already given their start-of-run `first` turn (or already read in this scope),
+    /// so repeating `first` on later asks is a no-op even if the account leaves and returns.
+    firsted: BTreeSet<String>,
 }
 
 /// A read said to be under way for this long without an end is taken as lost (a read that failed
@@ -142,6 +145,7 @@ impl Scope {
             self.in_flight = None;
             self.in_flight_since = None;
         }
+        self.firsted.insert(account.to_owned());
         let after = if self.again.remove(account) {
             Duration::ZERO
         } else if ok {
@@ -167,9 +171,17 @@ impl Scope {
     }
 
     /// `account` is read first after a start: its first read is due now, not spread like the others.
+    /// No-op once `account` is in flight, already planned in `next`, or already read in this scope.
     pub fn first(&mut self, account: &str, now: Instant) {
+        if self.in_flight.as_deref() == Some(account)
+            || self.next.contains_key(account)
+            || self.firsted.contains(account)
+        {
+            return;
+        }
+        self.firsted.insert(account.to_owned());
         let earlier = now.checked_sub(Duration::from_millis(1)).unwrap_or(now);
-        self.next.entry(account.to_owned()).or_insert(earlier);
+        self.next.insert(account.to_owned(), earlier);
     }
 
     /// The read under way, if any.
@@ -451,6 +463,35 @@ mod tests {
             plan.first("b", start);
             assert_eq!(plan.plan(&list, &BTreeSet::new(), start, &mut draw), Some("b".to_owned()));
         }
+    }
+
+    #[test]
+    fn first_only_applies_once_per_scope() {
+        let start = Instant::now();
+        let list = vec!["a".to_owned(), "b".to_owned(), "c".to_owned()];
+        let mut plan = Scope::default();
+        let values = [10_000u64, 20_000, 30_000];
+        let mut draw = draws(&values);
+        plan.first("b", start);
+        assert_eq!(plan.plan(&list, &BTreeSet::new(), start, &mut draw), Some("b".to_owned()));
+        // Calling first again while in flight is a no-op.
+        plan.first("b", start + Duration::from_millis(200));
+        let ended = start + Duration::from_millis(500);
+        plan.done("b", true, ended, &mut draw);
+        // Calling first again after done must not return "b" before its gap.
+        plan.first("b", ended);
+        assert_eq!(plan.plan(&list, &BTreeSet::new(), ended, &mut draw), None);
+        // Even after the gap passes, "b" stays on its slow schedule.
+        let after_gap = start + MAX_GAP + Duration::from_secs(1);
+        plan.first("b", after_gap);
+        assert_ne!(plan.plan(&list, &BTreeSet::new(), after_gap, &mut draw), Some("b".to_owned()));
+        assert!(plan.next_of("b").is_some_and(|at| at >= ended + SLOW_MIN));
+        // Even if "b" temporarily leaves the list and comes back, first stays a no-op.
+        let without_b = vec!["a".to_owned(), "c".to_owned()];
+        let later = after_gap + Duration::from_secs(1);
+        let _ = plan.plan(&without_b, &BTreeSet::new(), later, &mut draw);
+        plan.first("b", later);
+        assert!(plan.next_of("b").is_none());
     }
 
     #[test]
