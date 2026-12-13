@@ -1,0 +1,100 @@
+name: Basecamp packages (macOS)
+
+# Builds the names module and the Names app as macOS (Apple silicon) .lgx packages on GitHub's
+# Mac runners, the same way the Mac mini's build-lgx script does: the LEZ 0.4.1 names tool is
+# built here, put in the app's qml/bundled/ and its SHA-256 written into logic.mjs, so the app
+# can install it. The app also bundles the LEZ Bridge package (pinned by SHA-256 in logic.mjs)
+# and the old rc3 names tool (checked by its version); both are taken from the published Mac app
+# of BUNDLE_FROM, where they already ship. Run by hand; the packages are kept as the run's artifacts.
+on:
+  workflow_dispatch:
+    inputs:
+      bundle_from:
+        description: Release whose Mac app holds the bundled bridge and rc3 tool
+        default: names-0.23.8
+
+jobs:
+  lgx:
+    name: Build the .lgx packages
+    runs-on: macos-15
+    timeout-minutes: 150
+    env:
+      BUNDLE_FROM: ${{ inputs.bundle_from || 'names-0.23.8' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned Rust toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: The LEZ 0.4.1 names tool (bundled in the app)
+        run: |
+          cargo build --locked --release -p names_cli
+          mkdir -p basecamp/qml/bundled
+          install -m 755 target/release/names basecamp/qml/bundled/names-lez04
+          basecamp/qml/bundled/names-lez04 --version | tee /dev/stderr | grep -q "(LEZ v0.4.1)"
+          sha=$(shasum -a 256 basecamp/qml/bundled/names-lez04 | cut -d' ' -f1)
+          perl -pi -e "s/\@TOOL_SHA256\@/$sha/" basecamp/qml/logic.mjs
+          grep -q "$sha" basecamp/qml/logic.mjs
+          echo "TOOL_SHA=$sha" >> "$GITHUB_ENV"
+          printf "names-build-commit=%s\n" "${GITHUB_SHA::7}" > basecamp-module/rust-lib/src/build_commit.txt
+      - name: The bundled LEZ Bridge package and rc3 tool (from the published Mac app)
+        run: |
+          app=$(mktemp -d)/app.lgx
+          curl -fsSL -o "$app" "https://github.com/${GITHUB_REPOSITORY}/releases/download/${BUNDLE_FROM}/names_ui-${BUNDLE_FROM#names-}-darwin-arm64.lgx"
+          tar xzOf "$app" variants/darwin-arm64/qml/bundled/lez_bridge.lgx > basecamp/qml/bundled/lez_bridge.lgx
+          tar xzOf "$app" variants/darwin-arm64/qml/bundled/names-rc3 > basecamp/qml/bundled/names-rc3
+          chmod 755 basecamp/qml/bundled/names-rc3
+          want=$(python3 -c 'import re,sys;m=re.search(r"file: \"lez_bridge\.lgx\"[^}]*sha256: \"([0-9a-f]{64})\"",open("basecamp/qml/logic.mjs").read());print(m.group(1) if m else "")')
+          got=$(shasum -a 256 basecamp/qml/bundled/lez_bridge.lgx | cut -d' ' -f1)
+          [ -n "$want" ] && [ "$want" = "$got" ] || { echo "bundled lez_bridge.lgx is $got, the app wants $want"; exit 1; }
+          echo "bundled lez_bridge.lgx $got"
+          basecamp/qml/bundled/names-rc3 --version | tee /dev/stderr | grep -q "(LEZ v0.4.0-rc3)"
+          # Nix builds a git checkout from tracked files only: the bundled files and stamp are added.
+          git add -f basecamp/qml/bundled basecamp-module/rust-lib/src/build_commit.txt basecamp/qml/logic.mjs
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            extra-substituters = https://cache.nix.logos.co/public
+            extra-trusted-public-keys = public:l4HrXgL4nw246+LBh2SOJyhz64BoGegOYLheT/iIAPU=
+      - name: The names module
+        working-directory: basecamp-module
+        run: nix build '.#lgx-portable' -o result-portable -L
+      - name: The Names app
+        working-directory: basecamp
+        run: nix build '.#lgx-portable' --override-input names "path:$GITHUB_WORKSPACE/basecamp-module" -o result-portable -L
+      - name: The packaged tool matches its checksum (rebuilt once if packaging changed it)
+        run: |
+          lgx=$(ls basecamp/result-portable/*.lgx | head -1)
+          tool=$(tar tzf "$lgx" | grep 'qml/bundled/names-lez04$' | head -1)
+          [ -n "$tool" ] || { echo "no bundled names-lez04 in $lgx"; exit 1; }
+          packaged=$(tar xzOf "$lgx" "$tool" | shasum -a 256 | cut -d' ' -f1)
+          if [ "$packaged" != "$TOOL_SHA" ]; then
+            echo "packaging changed the tool ($TOOL_SHA -> $packaged): writing the packaged checksum and building again"
+            perl -pi -e "s/$TOOL_SHA/$packaged/" basecamp/qml/logic.mjs
+            git add -f basecamp/qml/logic.mjs
+            rm -f basecamp/result-portable
+            (cd basecamp && nix build '.#lgx-portable' --override-input names "path:$GITHUB_WORKSPACE/basecamp-module" -o result-portable -L)
+            lgx=$(ls basecamp/result-portable/*.lgx | head -1)
+            again=$(tar xzOf "$lgx" "$tool" | shasum -a 256 | cut -d' ' -f1)
+            [ "$again" = "$packaged" ] || { echo "the packaged tool changed again ($again)"; exit 1; }
+          fi
+          logic=$(tar tzf "$lgx" | grep 'qml/logic.mjs$' | head -1)
+          tar xzOf "$lgx" "$logic" | grep -q "$packaged"
+          bridge=$(tar tzf "$lgx" | grep 'qml/bundled/lez_bridge.lgx$' | head -1)
+          [ "$(tar xzOf "$lgx" "$bridge" | shasum -a 256 | cut -d' ' -f1)" = "$(shasum -a 256 basecamp/qml/bundled/lez_bridge.lgx | cut -d' ' -f1)" ]
+          echo "bundled names-lez04 as packaged: $packaged"
+      - name: Name the packages by version
+        run: |
+          mkdir -p out
+          for f in basecamp-module/result-portable/*.lgx basecamp/result-portable/*.lgx; do
+            name=$(tar xzOf "$f" manifest.json | jq -r .name)
+            version=$(tar xzOf "$f" manifest.json | jq -r .version)
+            cp "$f" "out/$name-$version-darwin-arm64.lgx"
+            echo "$name $version: $(tar tzf "$f" | grep -o 'variants/[^/]*' | sort -u | tr '\n' ' ')"
+          done
+          (cd out && shasum -a 256 *.lgx | tee SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: basecamp-darwin-arm64
+          path: |
+            out/*.lgx
+            out/SHA256SUMS.txt
