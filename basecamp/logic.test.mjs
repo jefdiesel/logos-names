@@ -6099,6 +6099,43 @@ check("poolAgreedText: add and remove carry the plan; bad or missing values ask 
     [true, true, true]);
 }
 
+// 0.23.9 R2 J-a: too-small swap error in tokens, single StatusLine text, and network fee figure before Swap.
+{
+  const Logic = await import("./qml/logic.mjs");
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  const namesTok = { symbol: "NAMES", decimals: 6 };
+  const wlezTok = { symbol: "wLEZ", decimals: 0 };
+  check("0.23.9-J-a: swapProblemMessage strips CLI prefix and shows too-small errors in tokens",
+    [
+      Logic.swapProblemMessage("The names CLI failed: Error: input amount 10000000 is too small to produce any output", namesTok, wlezTok),
+      Logic.swapProblemMessage("The names CLI failed: Error: 10 NAMES is too small for this pool: it would get less than 1 wLEZ. Try at least 1,000 NAMES.", namesTok, wlezTok),
+    ],
+    [
+      "10 NAMES is too small for this pool: it would get less than 1 wLEZ.",
+      "10 NAMES is too small for this pool: it would get less than 1 wLEZ. Try at least 1,000 NAMES.",
+    ]);
+  check("0.23.9-J-a: swapNetworkFeeLine formats quote fee or feeQuote fallback and returns empty without data",
+    [
+      Logic.swapNetworkFeeLine({ network_fee_about: "4810000", network_fee_at_most: "16210000" }, null, null),
+      Logic.swapNetworkFeeLine({ mode: "swap" }, { base_fee_exec: 8, base_fee_stor: 8, next_base_fee_exec_ceiling: 9, next_base_fee_stor_ceiling: 9 }, { bare: true }),
+      Logic.swapNetworkFeeLine(null, null, null),
+    ],
+    [
+      "Network fee: about 4,810,000 LEZ (holds up to 16,210,000 LEZ while this runs), paid from your main account.",
+      "Network fee: about 4,809,280 LEZ (holds up to 16,210,440 LEZ while this runs), paid from your main account.",
+      "",
+    ]);
+  check("0.23.9-J-a: Swap uses StatusLine.line (no duplicate text) and swapNetworkFeeLine",
+    [
+      qml.includes('property string line: ""'),
+      qml.includes('text: statusLine.line !== "" ? statusLine.line : statusLine.text'),
+      qml.includes('line: root.swapProblem'),
+      qml.includes('line: "This swap moves the pool\'s price a lot: you get noticeably less per token than the pool\'s current price."'),
+      qml.includes("Logic.swapNetworkFeeLine(root.swapQuote, root.feeQuote, root.toolNow)"),
+    ],
+    [true, true, true, true, true]);
+}
+
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
 // 0.21.20 (deal-room spike S6): a Send that was sent and not seen in a block yet is a wait, never
 // "didn't go through"; an older tool's words count too; a revert is still a failure.

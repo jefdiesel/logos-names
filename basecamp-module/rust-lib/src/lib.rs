@@ -10539,7 +10539,7 @@ impl NamesModule for Names {
         // The names tool reads the pool: on a thread of its own, kept for 15 seconds.
         let key = self.served_key("cli_swap_quote", &format!("{}|{}", setup.wallet.display(), args.join(" ")));
         let snap = self.served.read(&key, std::time::Duration::from_secs(15), served::Lane::Cli, move || {
-            let answer = cli::run_swap_quote(&setup, args).map_err(|err| swap::quote_error(err, &from, &to))?;
+            let answer = cli::run_swap_quote(&setup, args).map_err(|err| swap::quote_error(err, &from, &to, base))?;
             swap::quote_view(&answer, &from, &to, base)
         });
         served::reply_of(&snap, "The quote", |_| Value::Null)

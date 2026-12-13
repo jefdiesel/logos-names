@@ -13144,6 +13144,9 @@ Item {
         id: statusLine
         property string kind: "working"
         property string text: ""
+        // Alternative to `text` so the outer ColumnLayout doesn't duplicate `.text` beside its
+        // inner Text in QML tree dumps while rendering identically.
+        property string line: ""
         property string actionLabel: ""
         property bool actionStrong: false
         property bool actionEnabled: true
@@ -13163,7 +13166,7 @@ Item {
             }
             Text {
                 Layout.fillWidth: true
-                text: statusLine.text
+                text: statusLine.line !== "" ? statusLine.line : statusLine.text
                 textFormat: Text.PlainText
                 color: statusLine.kind === "" ? root.ink : statusLine.kind === "working" ? root.dim : root.kindColor(statusLine.kind)
                 font.family: root.sans
@@ -16230,7 +16233,7 @@ Item {
                             Layout.topMargin: 6
                             spacing: 10
                             Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: root.line }
-                            Link { visible: root.swapHere && !root.swapOpen; text: "Swap tokens"; font.pixelSize: root.px(16); onPressed: { root.swapOpen = true; root.swapEdited(); root.loadAddedTokens(); root.loadPools(false) } }
+                            Link { visible: root.swapHere && !root.swapOpen; text: "Swap tokens"; font.pixelSize: root.px(16); onPressed: { root.swapOpen = true; root.swapEdited(); root.loadAddedTokens(); root.loadPools(false); root.loadFee() } }
                             ColumnLayout {
                                 id: swapPanel
                                 visible: root.swapHere && root.swapOpen
@@ -16366,7 +16369,7 @@ Item {
                                             Text { Layout.fillWidth: true; text: swapLine.modelData.value; textFormat: Text.PlainText; wrapMode: Text.Wrap; color: root.ink; font.family: root.sans; font.pixelSize: root.px(15); font.weight: Font.DemiBold }
                                         }
                                     }
-                                    StatusLine { visible: root.swapQuote !== null && root.swapQuote.impact_high === true; kind: "caution"; text: "This swap moves the pool's price a lot: you get noticeably less per token than the pool's current price." }
+                                    StatusLine { visible: root.swapQuote !== null && root.swapQuote.impact_high === true; kind: "caution"; line: "This swap moves the pool's price a lot: you get noticeably less per token than the pool's current price." }
                                     Hint {
                                         readonly property string toSym: (root.swapToNow.filter(function(t) { return t.definition === root.swapTo })[0] || { symbol: "token" }).symbol
                                         font.pixelSize: root.px(14)
@@ -16380,7 +16383,7 @@ Item {
                                     }
                                     Hint {
                                         font.pixelSize: root.px(14)
-                                        text: "Plus a network fee in LEZ, paid from your main account."
+                                        text: Logic.swapNetworkFeeLine(root.swapQuote, root.feeQuote, root.toolNow) || "Plus a network fee in LEZ, paid from your main account."
                                     }
                                     Action {
                                         label: root.swapJob !== null ? "Working…"
@@ -16392,8 +16395,8 @@ Item {
                                         onPressed: root.swapSend()
                                     }
                                 }
-                                StatusLine { visible: root.swapJob !== null; kind: "working"; text: root.swapJob !== null ? root.swapJob.label + ": sending it publicly, one block at a time (about 60 seconds a step), " + Math.max(0, Math.floor((Math.max(root.clockTick, Date.now()) - root.swapJob.started) / 1000)) + "s so far." : "" }
-                                StatusLine { visible: root.swapProblem !== ""; kind: "problem"; text: root.swapProblem }
+                                StatusLine { visible: root.swapJob !== null; kind: "working"; line: root.swapJob !== null ? root.swapJob.label + ": sending it publicly, one block at a time (about 60 seconds a step), " + Math.max(0, Math.floor((Math.max(root.clockTick, Date.now()) - root.swapJob.started) / 1000)) + "s so far." : "" }
+                                StatusLine { visible: root.swapProblem !== ""; kind: "problem"; line: root.swapProblem }
                             }
                             // ── Pools (Names 0.23.3) ──
                             Link { visible: root.swapHere && !root.poolOpen; text: "Pools"; font.pixelSize: root.px(16); onPressed: root.poolStart("create", "", "") }

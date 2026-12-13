@@ -374,6 +374,68 @@ pub(crate) fn compute_quote(
     })
 }
 
+/// Smallest input amount (in base units) that produces at least 1 base unit of output in
+/// `amm_core::swap_exact_in_amounts`, or `None` when `reserve_out <= 1` (no finite swap can).
+pub(crate) fn min_input_for_output(reserve_in: u128, reserve_out: u128, swap_fee_bps: u128) -> Option<u128> {
+    if reserve_in == 0 || reserve_out <= 1 {
+        return None;
+    }
+    let produces = |amount_in: u128| -> bool {
+        let (eff, out) = amm_core::swap_exact_in_amounts(amount_in, reserve_in, reserve_out, swap_fee_bps);
+        eff > 0 && out >= 1
+    };
+    if produces(1) {
+        return Some(1);
+    }
+    let mut hi: u128 = 1;
+    while !produces(hi) {
+        if hi == u128::MAX {
+            return None;
+        }
+        hi = hi.saturating_mul(2);
+    }
+    let mut lo: u128 = hi / 2;
+    while lo + 1 < hi {
+        let mid = lo + (hi - lo) / 2;
+        if produces(mid) {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    Some(hi)
+}
+
+/// Formats `amount` of `definition` for a plain user-facing message (no trailing "(N base units)").
+fn clean_token_amount(amounts: &crate::amounts::Amounts, definition: AccountId, amount: u128, fallback_name: &str) -> String {
+    match amounts.known(definition) {
+        Some(token) if token.decimals == 0 => format!("{} {}", crate::chain::grouped(amount), token.symbol),
+        Some(token) => {
+            let whole = crate::amounts::whole(amount, token.decimals);
+            let grouped = match whole.split_once('.') {
+                Some((int, frac)) => format!("{}.{frac}", int.parse::<u128>().map(crate::chain::grouped).unwrap_or_else(|_| int.to_owned())),
+                None => whole.parse::<u128>().map(crate::chain::grouped).unwrap_or(whole),
+            };
+            format!("{grouped} {}", token.symbol)
+        }
+        None => format!("{} base units of {fallback_name}", crate::chain::grouped(amount)),
+    }
+}
+
+/// Rounds `min_in` up to a clean human-readable number of whole tokens (up to 6 decimal places,
+/// or exact integer base units when decimals == 0 or unknown) so "Try at least N" is readable and
+/// guaranteed >= `min_in`.
+fn min_input_shown(amounts: &crate::amounts::Amounts, definition: AccountId, min_in: u128, fallback_name: &str) -> String {
+    match amounts.known(definition) {
+        Some(token) if token.decimals > 6 => {
+            let step = 10u128.pow(u32::from(token.decimals - 6));
+            let rounded = min_in.div_ceil(step).saturating_mul(step);
+            clean_token_amount(amounts, definition, rounded, fallback_name)
+        }
+        _ => clean_token_amount(amounts, definition, min_in, fallback_name),
+    }
+}
+
 /// Applies `slippage_bps` to `amount_out` using `amm_core::mul_div_floor` (U256 intermediate).
 /// Always returns at least `1` when `amount_out > 0`.
 pub(crate) fn min_amount_out_for_slippage(amount_out: u128, slippage_bps: u16) -> Result<u128> {
@@ -783,49 +845,75 @@ impl Client {
         let (pool_id, pool) = self
             .read_amm_pool(amm_program, amm_config, config.token_program_id, from, to, amounts)
             .await?;
-        let quote = compute_quote(pool_id, &pool, from, to, amount_in)?;
         let from_name = self
             .official_token_name(config.token_program_id, from)
             .await;
         let to_name = self
             .official_token_name(config.token_program_id, to)
             .await;
+        let from_label = from_name.as_deref().unwrap_or("token_in");
+        let to_label = to_name.as_deref().unwrap_or("token_out");
+        let quote = match compute_quote(pool_id, &pool, from, to, amount_in) {
+            Ok(quote) => quote,
+            Err(err) if err.to_string().contains("too small to produce any output") => {
+                let (reserve_in, reserve_out) = if from == pool.definition_token_a_id {
+                    (pool.reserve_a, pool.reserve_b)
+                } else {
+                    (pool.reserve_b, pool.reserve_a)
+                };
+                let in_shown = clean_token_amount(amounts, from, amount_in, from_label);
+                let one_out = clean_token_amount(amounts, to, 1, to_label);
+                let suggestion = min_input_for_output(reserve_in, reserve_out, pool.swap_fee_bps)
+                    .map(|m| format!(" Try at least {}.", min_input_shown(amounts, from, m, from_label)))
+                    .unwrap_or_default();
+                bail!("{in_shown} is too small for this pool: it would get less than {one_out}.{suggestion}");
+            }
+            Err(err) => return Err(err),
+        };
         let exec_price = format_ratio(quote.amount_out, quote.amount_in);
         let spot_price = format_ratio(quote.reserve_out, quote.reserve_in);
+        let net_fee = wallet::WalletSequencerClient::get_fee_state(self.wallet.client()).await.ok().map(|fee_quote| {
+            let limit = if crate::prover::can_run() {
+                crate::gas_limit_for(UNCHECKED_SWAP_CYCLES)
+            } else {
+                crate::unchecked_limit(UNCHECKED_SWAP_CYCLES)
+            };
+            crate::fees::public(&fee_quote, UNCHECKED_SWAP_CYCLES, limit, 160)
+        });
 
         if json {
-            println!(
-                "{}",
-                serde_json::json!({
-                    "pool": quote.pool_id.to_string(),
-                    "config": quote.config_id.to_string(),
-                    "amm_program": amm_program.to_string(),
-                    "token_program": config.token_program_id.to_string(),
-                    "token_in": quote.token_in.to_string(),
-                    "token_in_name": from_name,
-                    "token_out": quote.token_out.to_string(),
-                    "token_out_name": to_name,
-                    "amount_in": quote.amount_in.to_string(),
-                    "effective_amount_in": quote.effective_amount_in.to_string(),
-                    "amount_out": quote.amount_out.to_string(),
-                    "price": exec_price,
-                    "spot_price": spot_price,
-                    "fee": quote.fee.to_string(),
-                    "protocol_fee": quote.protocol_fee.to_string(),
-                    "swap_fee_bps": quote.swap_fee_bps.to_string(),
-                    "protocol_fee_bps": quote.protocol_fee_bps.to_string(),
-                    "price_impact_bps": quote.price_impact_bps,
-                    "reserve_in": quote.reserve_in.to_string(),
-                    "reserve_out": quote.reserve_out.to_string(),
-                    "token_in_scale": amounts.json_scale(from),
-                    "token_out_scale": amounts.json_scale(to),
-                })
-            );
+            let mut out = serde_json::json!({
+                "pool": quote.pool_id.to_string(),
+                "config": quote.config_id.to_string(),
+                "amm_program": amm_program.to_string(),
+                "token_program": config.token_program_id.to_string(),
+                "token_in": quote.token_in.to_string(),
+                "token_in_name": from_name,
+                "token_out": quote.token_out.to_string(),
+                "token_out_name": to_name,
+                "amount_in": quote.amount_in.to_string(),
+                "effective_amount_in": quote.effective_amount_in.to_string(),
+                "amount_out": quote.amount_out.to_string(),
+                "price": exec_price,
+                "spot_price": spot_price,
+                "fee": quote.fee.to_string(),
+                "protocol_fee": quote.protocol_fee.to_string(),
+                "swap_fee_bps": quote.swap_fee_bps.to_string(),
+                "protocol_fee_bps": quote.protocol_fee_bps.to_string(),
+                "price_impact_bps": quote.price_impact_bps,
+                "reserve_in": quote.reserve_in.to_string(),
+                "reserve_out": quote.reserve_out.to_string(),
+                "token_in_scale": amounts.json_scale(from),
+                "token_out_scale": amounts.json_scale(to),
+            });
+            if let Some(est) = net_fee {
+                out["network_fee_about"] = serde_json::json!(est.about.to_string());
+                out["network_fee_at_most"] = serde_json::json!(est.at_most.to_string());
+            }
+            println!("{out}");
             return Ok(());
         }
 
-        let from_label = from_name.as_deref().unwrap_or("token_in");
-        let to_label = to_name.as_deref().unwrap_or("token_out");
         println!("pool          {}", quote.pool_id);
         println!("pair          {from_label} ({from}) -> {to_label} ({to})");
         println!("amount in     {}", amounts.show(from, quote.amount_in, from_label));
@@ -2429,5 +2517,23 @@ mod tests {
         let plan = PoolFeePlan { about: about1, hold: hold1, balance: 35_007_011, covered: false, prep_steps: 1 };
         let msg = plan.refusal(AccountId::new([1; 32])).expect("refusal");
         assert!(msg.contains("35,007,011 LEZ") && msg.contains("nothing was sent"), "{msg}");
+    }
+
+    #[test]
+    fn min_input_for_output_finds_exact_minimum_and_formats_in_tokens() {
+        let reserve_in: u128 = 100_000_000_000_000_000_000; // 100 TKNB (18 dec)
+        let reserve_out: u128 = 50; // 50 wLEZ (0 dec)
+        let min_in = min_input_for_output(reserve_in, reserve_out, 30).expect("min_in");
+        assert_eq!(amm_core::swap_exact_in_amounts(min_in - 1, reserve_in, reserve_out, 30).1, 0);
+        assert!(amm_core::swap_exact_in_amounts(min_in, reserve_in, reserve_out, 30).1 >= 1);
+        let tknb = AccountId::new([1; 32]);
+        let wlez = AccountId::new([2; 32]);
+        let amounts = crate::amounts::Amounts::new(vec![
+            crate::network::KnownToken { symbol: "TKNB".into(), name: "Token B".into(), definition: tknb.to_string(), decimals: 18 },
+            crate::network::KnownToken { symbol: "wLEZ".into(), name: "wLEZ".into(), definition: wlez.to_string(), decimals: 0 },
+        ]);
+        assert_eq!(clean_token_amount(&amounts, tknb, 1_000_000_000_000_000_000, "TKNB"), "1 TKNB");
+        assert_eq!(clean_token_amount(&amounts, wlez, 1, "wLEZ"), "1 wLEZ");
+        assert!(min_input_shown(&amounts, tknb, min_in, "TKNB").ends_with(" TKNB"));
     }
 }

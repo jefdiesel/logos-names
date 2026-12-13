@@ -7804,12 +7804,58 @@ export function swapNoPoolMessage(fromToken, toToken) {
 /// "There's no pool for <A> and <B> yet.".
 export function swapProblemMessage(message, fromToken, toToken) {
     var text = String(message === null || message === undefined ? "" : message).trim()
+    text = text.replace(/^The names CLI failed:\s*/i, "").replace(/^Error:\s*/i, "").trim()
     if (text === "")
         return ""
     var lower = text.toLowerCase()
     if (lower.indexOf("no amm pool exists") >= 0 || lower.indexOf("there's no pool for ") >= 0 || lower.indexOf("no pool for ") >= 0 || lower.indexOf("pool does not exist") >= 0)
         return swapNoPoolMessage(fromToken, toToken)
+    var small = text.match(/input amount ([0-9]+) is too small to produce any output/i)
+    if (small) {
+        var fromSym = swapTokenLabel(fromToken)
+        var toSym = swapTokenLabel(toToken)
+        var fromDec = fromToken && fromToken.decimals !== null && fromToken.decimals !== undefined ? Number(fromToken.decimals) : null
+        var inShown = fromDec !== null && !isNaN(fromDec)
+            ? decimalShown(small[1], fromDec) + " " + fromSym
+            : grouped(small[1]) + " base units of " + fromSym
+        var toDec = toToken && toToken.decimals !== null && toToken.decimals !== undefined ? Number(toToken.decimals) : null
+        var oneOut = toDec === 0 ? "1 " + toSym
+            : (toDec !== null && !isNaN(toDec) ? decimalShown("1", toDec) + " " + toSym : "1 base unit of " + toSym)
+        return inShown + " is too small for this pool: it would get less than " + oneOut + "."
+    }
     return text
+}
+
+/// Network fee line shown before Swap/Wrap/Unwrap when the quote or chain fee state gives a
+/// figure; "" when neither is available yet.
+export function swapNetworkFeeLine(quote, feeQuote, tool) {
+    var about = quote && /^[0-9]+$/.test(String(quote.network_fee_about || "")) ? String(quote.network_fee_about) : ""
+    var atMost = quote && /^[0-9]+$/.test(String(quote.network_fee_at_most || "")) ? String(quote.network_fee_at_most) : ""
+    if (about === "" && feeQuote && feeQuote.base_fee_exec !== undefined && feeQuote.base_fee_exec !== null
+        && feeQuote.base_fee_stor !== undefined && feeQuote.base_fee_stor !== null) {
+        var exec = Number(feeQuote.base_fee_exec)
+        var stor = Number(feeQuote.base_fee_stor)
+        if (!isNaN(exec) && !isNaN(stor) && exec >= 0 && stor >= 0) {
+            var execCeil = feeQuote.next_base_fee_exec_ceiling !== undefined && feeQuote.next_base_fee_exec_ceiling !== null
+                ? Number(feeQuote.next_base_fee_exec_ceiling)
+                : Math.ceil(exec * 9 / 8)
+            var storCeil = feeQuote.next_base_fee_stor_ceiling !== undefined && feeQuote.next_base_fee_stor_ceiling !== null
+                ? Number(feeQuote.next_base_fee_stor_ceiling)
+                : Math.ceil(stor * 9 / 8)
+            var isWrap = quote && (quote.mode === "wrap" || quote.mode === "unwrap")
+            var cycles = isWrap ? 400000 : 600000
+            var bare = !tool || tool.bare !== false
+            var limit = bare ? cycles * 3 : Math.round(cycles * 3 / 2)
+            var bytes = 1160
+            about = String(Math.round(cycles * exec + bytes * stor))
+            atMost = String(Math.round(limit * execCeil + bytes * storCeil))
+        }
+    }
+    if (about === "")
+        return ""
+    if (atMost !== "" && atMost !== about)
+        return "Network fee: about " + grouped(about) + " LEZ (holds up to " + grouped(atMost) + " LEZ while this runs), paid from your main account."
+    return "Network fee: about " + grouped(about) + " LEZ, paid from your main account."
 }
 
 /// Placeholder for the Swap amount input: whole tokens when decimals are known, base units when

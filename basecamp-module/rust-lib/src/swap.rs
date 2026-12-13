@@ -613,14 +613,29 @@ pub fn no_pool_message(from: &SwapToken, to: &SwapToken) -> String {
     format!("There's no pool for {} and {} yet.", token_label(from), token_label(to))
 }
 
-/// Maps a `names swap quote` failure: any missing-pool answer becomes
-/// `"There's no pool for <A> and <B> yet."`.
-pub fn quote_error(err: String, from: &SwapToken, to: &SwapToken) -> String {
-    let lower = err.to_ascii_lowercase();
+/// Maps a `names swap quote` failure: strips raw CLI error wrappers, turns missing-pool
+/// answers into `"There's no pool for <A> and <B> yet."`, and rewrites legacy raw-base-unit
+/// too-small errors into whole tokens.
+pub fn quote_error(err: String, from: &SwapToken, to: &SwapToken, base: u128) -> String {
+    let cleaned = err
+        .trim()
+        .trim_start_matches("The names CLI failed:")
+        .trim()
+        .trim_start_matches("Error:")
+        .trim()
+        .to_owned();
+    let lower = cleaned.to_ascii_lowercase();
     if lower.contains("no amm pool exists") || lower.contains("there's no pool for ") || lower.contains("no pool for ") || lower.contains("pool does not exist") {
         return no_pool_message(from, to);
     }
-    err
+    if lower.contains("too small to produce any output") {
+        return format!(
+            "{} is too small for this pool: it would get less than {}.",
+            shown_token(base, from),
+            shown_token(1, to)
+        );
+    }
+    cleaned
 }
 
 fn digits(value: &Value) -> Option<u128> {
@@ -646,7 +661,7 @@ pub fn quote_view(answer: &Value, from: &SwapToken, to: &SwapToken, base: u128) 
     let impact = answer["price_impact_bps"].as_u64().unwrap_or(0);
     let from = named_from_answer(from, &answer["token_in_name"]);
     let to = named_from_answer(to, &answer["token_out_name"]);
-    Ok(json!({
+    let mut view = json!({
         "from": from.definition, "to": to.definition,
         "amount": base.to_string(), "amount_out": out.to_string(), "min_out": min.to_string(),
         "pay_shown": shown_token(base, &from), "get_shown": shown_token(out, &to), "min_shown": shown_token(min, &to),
@@ -656,7 +671,14 @@ pub fn quote_view(answer: &Value, from: &SwapToken, to: &SwapToken, base: u128) 
         "slippage_shown": "1%",
         "from_decimals": from.decimals,
         "to_decimals": to.decimals,
-    }))
+    });
+    if let Some(about) = digits(&answer["network_fee_about"]) {
+        view["network_fee_about"] = json!(about.to_string());
+    }
+    if let Some(at_most) = digits(&answer["network_fee_at_most"]) {
+        view["network_fee_at_most"] = json!(at_most.to_string());
+    }
+    Ok(view)
 }
 
 #[cfg(test)]
@@ -813,12 +835,37 @@ mod tests {
         assert_eq!(added_view["fee_shown"], "3 base units of Acorn");
         assert!(added_view["from_decimals"].is_null() && added_view["to_decimals"].is_null());
 
-        // Missing pool translates cleanly to the plain message.
+        // Missing pool translates cleanly to the plain message, and raw too-small CLI errors show
+        // whole tokens instead of base units.
         assert_eq!(
-            quote_error("no AMM pool exists for X / Y under config Z (pool P)".into(), &c, &sa),
+            quote_error("no AMM pool exists for X / Y under config Z (pool P)".into(), &c, &sa, 1),
             "There's no pool for Acorn and TKNA yet."
         );
-        assert_eq!(quote_error("pool 9xQ has zero liquidity".into(), &c, &sa), "pool 9xQ has zero liquidity");
+        assert_eq!(
+            quote_error("The names CLI failed: Error: pool 9xQ has zero liquidity".into(), &c, &sa, 1),
+            "pool 9xQ has zero liquidity"
+        );
+        let names = swap_tok("NAMES", 3, Some(6));
+        let wlez = swap_tok("wLEZ", 4, Some(0));
+        assert_eq!(
+            quote_error(
+                "The names CLI failed: Error: input amount 10000000 is too small to produce any output".into(),
+                &names,
+                &wlez,
+                10_000_000,
+            ),
+            "10 NAMES is too small for this pool: it would get less than 1 wLEZ."
+        );
+        let fee_answer = json!({
+            "amount_out": "2000000000000000000",
+            "fee": "3000000000000000",
+            "price_impact_bps": 12,
+            "network_fee_about": "4810000",
+            "network_fee_at_most": "16210000",
+        });
+        let fee_view = quote_view(&fee_answer, &sa, &sb, 1_000_000_000_000_000_000).unwrap();
+        assert_eq!(fee_view["network_fee_about"], "4810000");
+        assert_eq!(fee_view["network_fee_at_most"], "16210000");
     }
 
     #[test]
