@@ -294,8 +294,9 @@ last two need `../lez-nft` on the same LEZ tag), rebuild the `lez-tx.js` bundle,
     writes `block` and `fee.paid` (`registry::tx_fee_paid`) on settlement; `pay`/`pay_account` jobs
     record `tx`, `block` (`cli::landed_block`), and trigger `read_soon`.
   - `cli_pay_public` and provider sends check `publics_read_lately()` before calling `holds_public`
-    inline; on LEZ 0.4, `lez_serve` backs off `names balance --no-public` to `SLOW_BALANCE_EVERY`
-    (10 min) whenever a run took over `SLOW_BALANCE_RUN` (20 s).
+    inline. (A 10-minute back-off for slow private-balance runs, JEF-3, and a faster first pass,
+    JEF-4, were paused by Jef on 2026-12-13: `lez_serve` reads every `BALANCE_EVERY`, and
+    `balance_book` keeps the 90 s first-read spread.)
   - `balance_book` reads the main account first (`first`), skips the inter-read gap for `soon`
     accounts (`soon_due`), and re-reads immediately if `soon` arrives while that account is in
     flight (`again`). The app caps token totals during/after sends (`totalDuringSend` / `tokenHold`)

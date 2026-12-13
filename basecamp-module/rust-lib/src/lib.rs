@@ -6664,7 +6664,8 @@ impl Names {
         let split = self.lez_split && setup.is_some();
         let plan = dir.as_ref().map(|dir| self.receipt_plan(dir, &sequencer)).map(|plan| if split { plan.keeping(|to| !to.starts_with("Public/"), true) } else { plan });
         let tick_setup = setup.clone();
-        let every = if setup.is_some() { balance_every(self.net, &kept.value) } else { BALANCE_EVERY };
+        // JEF-3 (slow private reads every 10 min) is paused (Jef, 2026-12-13): every read keeps BALANCE_EVERY.
+        let every = BALANCE_EVERY;
         let lane = if setup.is_some() { served::Lane::Cli } else { served::Lane::Host(sequencer) };
         let snap = self.served.read(&key, every, lane, move || {
             let began = std::time::Instant::now();
@@ -13101,21 +13102,6 @@ const NOT_CONNECTED: &str = "ask for access first (request_access), then propose
 
 /// How often an app's balance reads may go to the chain (or the CLI).
 const BALANCE_EVERY: std::time::Duration = std::time::Duration::from_secs(15);
-/// JEF-3 (0.23.9, D2): on LEZ 0.4, if a `names balance --no-public` run took longer than this,
-/// wait `SLOW_BALANCE_EVERY` before starting the next one (public accounts are read one by one
-/// by `balance_book` and don't depend on it).
-const SLOW_BALANCE_RUN: std::time::Duration = std::time::Duration::from_secs(20);
-const SLOW_BALANCE_EVERY: std::time::Duration = std::time::Duration::from_secs(600);
-
-fn balance_every(net: Net, kept: &Option<Value>) -> std::time::Duration {
-    if net == Net::Lez04
-        && kept.as_ref().and_then(|v| v["ran_ms"].as_u64()).is_some_and(|ms| ms > SLOW_BALANCE_RUN.as_millis() as u64)
-    {
-        SLOW_BALANCE_EVERY
-    } else {
-        BALANCE_EVERY
-    }
-}
 /// The served reads' kind for the LEZ balance read (`lez_read`).
 const LEZ_BALANCE_KEY: &str = "lez-balance";
 /// How often `wallet`'s read (the CLI's accounts, then each public one's summary) is made again.
@@ -26331,16 +26317,6 @@ mod tests {
         registry::RECORDS.with(|records| records.borrow_mut().clear());
         registry::UNSEEN.with(|unseen| unseen.borrow_mut().clear());
         let _ = std::fs::remove_dir_all(dir);
-    }
-
-    /// HL round 1, JEF-3 (D2): on LEZ 0.4, a private-balance run that took over 20 s waits 10 min
-    /// before starting again; fast runs and LEZ 0.3 keep `BALANCE_EVERY`.
-    #[test]
-    fn slow_private_balance_on_lez04_waits_ten_minutes() {
-        assert_eq!(balance_every(Net::Lez04, &None), BALANCE_EVERY);
-        assert_eq!(balance_every(Net::Lez04, &Some(json!({ "ran_ms": 20_000 }))), BALANCE_EVERY);
-        assert_eq!(balance_every(Net::Lez04, &Some(json!({ "ran_ms": 20_001 }))), SLOW_BALANCE_EVERY);
-        assert_eq!(balance_every(Net::Lez03, &Some(json!({ "ran_ms": 60_000 }))), BALANCE_EVERY);
     }
 
     /// Every call the module exposes, made once as the host dispatches it, against everything
