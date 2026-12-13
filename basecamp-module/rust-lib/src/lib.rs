@@ -6652,10 +6652,10 @@ impl Names {
 
     fn lez_serve(&mut self, key: String, setup: Option<cli::Setup>, fallback_sequencer: String) -> served::Snap {
         let dir = config_dir();
+        let kept = self.served.peek(&key);
         if !self.served.inline {
             // A read that ended since the last call: its History work first, before another read
             // is planned from the History.
-            let kept = self.served.peek(&key);
             self.lez_noted(&key, &kept);
         }
         let sequencer = setup.as_ref().map_or(fallback_sequencer, |setup| setup.sequencer.clone());
@@ -6664,8 +6664,10 @@ impl Names {
         let split = self.lez_split && setup.is_some();
         let plan = dir.as_ref().map(|dir| self.receipt_plan(dir, &sequencer)).map(|plan| if split { plan.keeping(|to| !to.starts_with("Public/"), true) } else { plan });
         let tick_setup = setup.clone();
+        let every = if setup.is_some() { balance_every(self.net, &kept.value) } else { BALANCE_EVERY };
         let lane = if setup.is_some() { served::Lane::Cli } else { served::Lane::Host(sequencer) };
-        let snap = self.served.read(&key, BALANCE_EVERY, lane, move || {
+        let snap = self.served.read(&key, every, lane, move || {
+            let began = std::time::Instant::now();
             let deadline = registry::Deadline::after(cli::CALL_BUDGET);
             let read = setup.as_ref().map(|setup| cli::balance_read(setup, deadline)).transpose()?;
             // Only a read in which the sequencer gave every balance moves the History: an
@@ -6678,6 +6680,7 @@ impl Names {
                 (Some(plan), Some(dir)) => plan.run(dir, &rows, deadline),
                 _ => ReceiptsAsked { rows, minted: HashMap::new() },
             };
+            let ran_ms = u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX);
             Ok(json!({
                 "value": read.as_ref().map_or(Value::Null, cli::BalanceRead::reply),
                 "marks": read.as_ref().map_or(Value::Null, cli::BalanceRead::marks),
@@ -6685,6 +6688,7 @@ impl Names {
                 "plan_at": plan.as_ref().map(|plan| plan.at),
                 "asked": ReceiptPlan::asked_value(&asked),
                 "split": read.as_ref().is_some_and(cli::BalanceRead::split),
+                "ran_ms": ran_ms,
             }))
         });
         self.lez_noted(&key, &snap);
@@ -9442,7 +9446,11 @@ impl NamesModule for Names {
                         Err(why) => return reply(Err(start_refused(&why))),
                     };
                     start.account_read = true;
-                    if !seen && !holds_public(&setup, &format!("Public/{}", registry::account_text(&to))) {
+                    // The wallet's own accounts as last read in the background; only before the first such read
+                    // is the names tool asked here, on the call's thread (0.23.8 round 1, F15).
+                    let mine = self.publics_read_lately();
+                    let own = if mine.is_empty() { holds_public(&setup, &format!("Public/{}", registry::account_text(&to))) } else { mine.contains(&to) };
+                    if !seen && !own {
                         let Some(pay_addr) = resolved.payment_address() else {
                             return reply(Err(pay_address::UNSEEN_ACCOUNT_MSG.to_owned()));
                         };
@@ -13078,6 +13086,21 @@ const NOT_CONNECTED: &str = "ask for access first (request_access), then propose
 
 /// How often an app's balance reads may go to the chain (or the CLI).
 const BALANCE_EVERY: std::time::Duration = std::time::Duration::from_secs(15);
+/// JEF-3 (0.23.9, D2): on LEZ 0.4, if a `names balance --no-public` run took longer than this,
+/// wait `SLOW_BALANCE_EVERY` before starting the next one (public accounts are read one by one
+/// by `balance_book` and don't depend on it).
+const SLOW_BALANCE_RUN: std::time::Duration = std::time::Duration::from_secs(20);
+const SLOW_BALANCE_EVERY: std::time::Duration = std::time::Duration::from_secs(600);
+
+fn balance_every(net: Net, kept: &Option<Value>) -> std::time::Duration {
+    if net == Net::Lez04
+        && kept.as_ref().and_then(|v| v["ran_ms"].as_u64()).is_some_and(|ms| ms > SLOW_BALANCE_RUN.as_millis() as u64)
+    {
+        SLOW_BALANCE_EVERY
+    } else {
+        BALANCE_EVERY
+    }
+}
 /// The served reads' kind for the LEZ balance read (`lez_read`).
 const LEZ_BALANCE_KEY: &str = "lez-balance";
 /// How often `wallet`'s read (the CLI's accounts, then each public one's summary) is made again.
@@ -13983,7 +14006,11 @@ impl Names {
                             if let Some(to) = resolved.profile.account {
                                 let seen = registry::account_seen(&setup.sequencer, &to, start.deadline).map_err(|why| start_refused(&why))?;
                                 start.account_read = true;
-                                if !seen && !holds_public(&setup, &format!("Public/{}", registry::account_text(&to))) {
+                                // The wallet's own accounts as last read in the background; only before the first such read
+                                // is the names tool asked here, on the call's thread (0.23.8 round 1, F15).
+                                let mine = self.publics_read_lately();
+                                let own = if mine.is_empty() { holds_public(&setup, &format!("Public/{}", registry::account_text(&to))) } else { mine.contains(&to) };
+                                if !seen && !own {
                                     let Some(pay_addr) = resolved.payment_address() else {
                                         return Err(pay_address::UNSEEN_ACCOUNT_MSG.to_owned());
                                     };
@@ -26218,6 +26245,72 @@ mod tests {
         ];
         out.extend(more);
         out
+    }
+
+    /// HL round 1, F15 (D1): once the background list of the wallet's public accounts is filled,
+    /// `cli_pay_public` to a name whose account is unseen refuses with `UNSEEN_ACCOUNT_MSG` and
+    /// never runs the names tool on the call's thread.
+    #[test]
+    fn cli_pay_public_to_unseen_name_uses_background_publics_without_running_tool() {
+        let marker_name = "tool-ran";
+        let tail = format!(
+            "case \"$*\" in\n\
+             *--version*) echo 'names 0.23.9 (LEZ v0.4.1)' ;;\n\
+             *\"module accounts\"*) touch \"$(dirname \"$0\")/{marker_name}\"; echo '{{\"public\":[\"{PUBLIC}\"],\"private\":[]}}' ;;\n\
+             *) touch \"$(dirname \"$0\")/{marker_name}\"; exit 1 ;;\n\
+             esac"
+        );
+        let (mut names, dir) = with_wallet("d1-unseen-no-tool", &tail);
+        names.served = served::Served::threaded();
+        let marker = dir.join(marker_name);
+        as_caller(app("demo_app"));
+        let _ = names.request_access("Demo".into());
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        for _ in 0..40 {
+            let _ = names.pending_requests();
+            if !names.publics_read_lately().is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(!names.publics_read_lately().is_empty(), "publics list must be populated");
+        let _ = std::fs::remove_file(&marker);
+
+        let unseen_acc = [9u8; 32];
+        registry::UNSEEN.with(|unseen| unseen.borrow_mut().push(unseen_acc));
+        let derived = registry::derive("nopay");
+        let rec = registry::Resolved::simple(
+            [2; 32],
+            registry::NEVER,
+            registry::Profile {
+                name: "nopay".into(),
+                account: Some(unseen_acc),
+                npk: None,
+                vpk: Vec::new(),
+                texts: Vec::new(),
+            },
+            false,
+        );
+        registry::RECORDS.with(|records| records.borrow_mut().push((derived.id, rec)));
+
+        let refused = parsed(&names.cli_pay_public("nopay".into(), "100".into()));
+        assert_eq!(refused["success"], false, "{refused}");
+        assert_eq!(refused["error"].as_str(), Some(pay_address::UNSEEN_ACCOUNT_MSG), "{refused}");
+        assert!(!marker.exists(), "cli_pay_public must not run the names tool once publics are known");
+
+        registry::RECORDS.with(|records| records.borrow_mut().clear());
+        registry::UNSEEN.with(|unseen| unseen.borrow_mut().clear());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// HL round 1, JEF-3 (D2): on LEZ 0.4, a private-balance run that took over 20 s waits 10 min
+    /// before starting again; fast runs and LEZ 0.3 keep `BALANCE_EVERY`.
+    #[test]
+    fn slow_private_balance_on_lez04_waits_ten_minutes() {
+        assert_eq!(balance_every(Net::Lez04, &None), BALANCE_EVERY);
+        assert_eq!(balance_every(Net::Lez04, &Some(json!({ "ran_ms": 20_000 }))), BALANCE_EVERY);
+        assert_eq!(balance_every(Net::Lez04, &Some(json!({ "ran_ms": 20_001 }))), SLOW_BALANCE_EVERY);
+        assert_eq!(balance_every(Net::Lez03, &Some(json!({ "ran_ms": 60_000 }))), BALANCE_EVERY);
     }
 
     /// Every call the module exposes, made once as the host dispatches it, against everything

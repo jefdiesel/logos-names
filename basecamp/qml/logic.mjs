@@ -370,6 +370,17 @@ export function payDoneLine(label, value) {
     return String(label || "") + " done" + (block !== "" ? ", in block " + block : "") + "." + (paid !== "" ? " " + paid : "")
 }
 
+/// Shown right after Send it is pressed while a name's payment target is being read (0.23.9, F6).
+export function payStartingLine(to) {
+    var raw = clean(String(to === null || to === undefined ? "" : to)).trim()
+    if (raw === "")
+        return "Sending…"
+    var parsed = parseRecipient(raw, { acceptBarePublic: true })
+    if (parsed.kind === "name")
+        return "Sending to " + raw + ": reading where it is paid…"
+    return "Sending…"
+}
+
 /// What a followed send says now, from its History row: {state: "waiting"|"done"|"failed", line}.
 /// waiting → NOT_SEEN_YET_LINE; done → label + " done" + (block ? ", in block N" : "") + "." + (fee paid ? " Fee paid: F." : "");
 /// failed → the row's `problem`, cleaned, else label + " didn't go through."

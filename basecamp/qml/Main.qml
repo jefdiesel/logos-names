@@ -5464,6 +5464,9 @@ Item {
         sendReviewing = true
     }
 
+    /// Shown immediately after Send it is pressed, before `payName()`'s blocking calls finish (F6).
+    property string payStarting: ""
+
     /// Sends what the summary shows.
     function sendConfirm() {
         sendReviewing = false
@@ -5479,7 +5482,8 @@ Item {
         // On LEZ 0.4 everything goes from the public account (0.19.3): to a name's public account,
         // or to an account ID, publicly; private payments stay off there.
         payFromPublic = sendUsesPublic()
-        payName()
+        payStarting = Logic.payStartingLine(sendToResolved())
+        againAfter(50, function() { try { payName() } finally { payStarting = "" } })
     }
 
     /// What the chain will see, in one line.
@@ -5554,6 +5558,7 @@ Item {
             return (boardJob.kind === "cli_pay_public" || (boardJob.kind === "cli_pay_account" && payingPublicly))
                 ? Logic.publicSendLine(boardJob.label, (Math.max(clockTick, Date.now()) - boardJob.started) / 1000, namesNet)
                 : boardJob.label + ": proving it on this computer. Usually 5–12 min, " + Math.max(0, Math.floor((Math.max(clockTick, Date.now()) - boardJob.started) / 60000)) + " so far."
+        if (payStarting !== "") return payStarting
         if (tokenJob !== null)
             return tokenJobLine(tokenJob)
         if (chainBusy)

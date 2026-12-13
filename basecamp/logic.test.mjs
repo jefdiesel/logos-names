@@ -5734,6 +5734,25 @@ check("poolAgreedText: add and remove carry the plan; bad or missing values ask 
     [true, true]);
 }
 
+// 0.23.9 HL round 1, Group D (F15, F6): immediate Send it feedback while resolving a name.
+{
+  const Logic = await import("./qml/logic.mjs");
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  check("0.23.9-D (F6): payStartingLine names the recipient for names and is plain for accounts/keys",
+    [
+      Logic.payStartingLine("jefdiesel"),
+      Logic.payStartingLine("Public/FLBC4VrQ12UDpbG2ArnRgcwrZTz5cabKbT9oY1M7BE2Z"),
+      Logic.payStartingLine("00" + "ab".repeat(32)),
+    ],
+    ["Sending to jefdiesel: reading where it is paid…", "Sending…", "Sending…"]);
+  check("0.23.9-D (F6): Main.qml paints payStarting before payName()",
+    [
+      qml.includes('if (payStarting !== "") return payStarting'),
+      qml.includes('againAfter(50, function() { try { payName() } finally { payStarting = "" } })'),
+    ],
+    [true, true]);
+}
+
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
 // 0.21.20 (deal-room spike S6): a Send that was sent and not seen in a block yet is a wait, never
 // "didn't go through"; an older tool's words count too; a revert is still a failure.
