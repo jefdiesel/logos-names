@@ -5969,6 +5969,32 @@ check("poolAgreedText: add and remove carry the plan; bad or missing values ask 
     ]);
 }
 
+// 0.23.9 R2 B1: a commitment counts as "on the chain" only when the chain shows it (`landed: true`).
+{
+  const Logic = await import("./qml/logic.mjs");
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  const follow = { name: "hlr2114511", at: 1000 };
+  check("0.23.9-B1: commitFollowState requires landed (or myNames) for 'found'; unlanded waits while window open and is 'lost' once closed",
+    [
+      Logic.commitFollowState(follow, [{ name: "hlr2114511", landed: false, may_land: true }], [], 1000 + 60000),
+      Logic.commitFollowState(follow, [{ name: "hlr2114511", landed: false, may_land: false }], [], 1000 + 20000),
+      Logic.commitFollowState(follow, [{ name: "hlr2114511", landed: true, may_land: false }], [], 1000 + 20000),
+      Logic.commitFollowState(follow, [{ name: "hlr2114511", landed: false, may_land: false }], [{ name: "hlr2114511" }], 1000 + 20000),
+    ],
+    ["waiting", "lost", "found", "found"]);
+  check("0.23.9-B1: pendingCommitLanded and pendingCommitBlocksRegister follow landed/may_land and Main.qml wires them",
+    [
+      Logic.pendingCommitLanded([{ name: "a", landed: false, may_land: true }], "a"),
+      Logic.pendingCommitLanded([{ name: "a", landed: true, may_land: false }], "a"),
+      Logic.pendingCommitBlocksRegister([{ name: "a", landed: false, may_land: true }], "a"),
+      Logic.pendingCommitBlocksRegister([{ name: "a", landed: false, may_land: false }], "a"),
+      Logic.pendingCommitBlocksRegister([{ name: "a", landed: true, may_land: false }], "a"),
+      qml.includes("Logic.pendingCommitBlocksRegister(root.pendingNames, root.missing)"),
+      qml.includes("Logic.pendingCommitLanded(root.pendingNames, root.missing)"),
+    ],
+    [false, true, true, false, true, true, true]);
+}
+
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
 // 0.21.20 (deal-room spike S6): a Send that was sent and not seen in a block yet is a wait, never
 // "didn't go through"; an older tool's words count too; a revert is still a failure.

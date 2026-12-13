@@ -30,7 +30,7 @@ Item {
     // ── State ───────────────────────────────────────────────────────────
 
     property var myNames: []           // [{name, display, owner, expires, never, lapsed}]: names the wallet holds; owner is the wallet account
-    property var pendingNames: []      // [{name, display, owner, stage, ready_at, tx}]: registrations still finishing
+    property var pendingNames: []      // [{name, display, owner, stage, landed, may_land, ready_at, tx}]: registrations still finishing
     property real clockTick: Date.now()  // now, updated every few seconds for elapsed times
     /// Whether the public account holds the deposit plus both registration fees (Register panel).
     /// Registry v8: what the chosen term costs (the quote), else the registry's deposit or fee.
@@ -21693,13 +21693,13 @@ Item {
                             label: sending ? "Sending step 1 of 2…" : followed ? "Step 1 of 2 sent…" : "Register " + root.missing + " publicly (" + Logic.termLabel(root.registerTerm) + ")"
                             strong: true
                             changes: true
-                            enabledNow: !followed && !sending && !root.allMine.some(function(n) { return n.name === root.missing }) && !root.pendingNames.some(function(n) { return n.name === root.missing }) && !root.quoteLoading && root.deposit !== null && root.deposit.tier !== "locked" && root.deposit.mode !== "unconfigured" && root.regShortfall.enough && !(root.registerQuote !== null && root.registerQuote.in_grace === true)
+                            enabledNow: !followed && !sending && !root.allMine.some(function(n) { return n.name === root.missing }) && !Logic.pendingCommitBlocksRegister(root.pendingNames, root.missing) && !root.quoteLoading && root.deposit !== null && root.deposit.tier !== "locked" && root.deposit.mode !== "unconfigured" && root.regShortfall.enough && !(root.registerQuote !== null && root.registerQuote.in_grace === true)
                             onPressed: { root.noticeAt = "register"; root.registerName() }
                         }
                         StatusLine { visible: root.notice !== "" && root.noticeAt === "register"; kind: root.noticeKind; text: root.notice }
                         // Why Register is off (0.21.15: it was only greyed out while step 1 was on the chain).
                         Hint {
-                            visible: root.registerWaiting !== root.missing && root.pendingNames.some(function(n) { return n.name === root.missing })
+                            visible: root.registerWaiting !== root.missing && Logic.pendingCommitLanded(root.pendingNames, root.missing)
                             font.pixelSize: root.px(14)
                             text: "Step 1 of 2 for " + root.missing + " is already on the chain; step 2 goes out by itself while Names is open. Names lists it."
                         }

@@ -7338,11 +7338,19 @@ fn check_wallet_holds_name(setup: &cli::Setup, registry: &Registry, name: &str, 
     }
 }
 
-/// `mine`'s reads: the names CLI's accounts, then each remembered name's record (together) and
-/// each revealed registration's. `{names: [the names the wallet holds, as shown], found: [names
-/// with a record], landed: [names it holds], reveal_landed: [revealed names now held by their
-/// commitment's owner]}`.
-fn mine_read(setup: &cli::Setup, registry: &Registry, remembered: &[String], revealed: &[(String, AccountId)], known: &HashMap<String, Derived>) -> Result<Value, String> {
+/// `mine`'s reads: the names CLI's accounts, then each remembered name's record (together),
+/// each revealed registration's, and whether each pending commitment has landed on chain.
+/// `{names: [the names the wallet holds, as shown], found: [names with a record], landed: [names
+/// it holds], reveal_landed: [revealed names now held by their commitment's owner],
+/// commit_landed: [pending names whose commitment account exists on chain], chain_now: u64?}`.
+fn mine_read(
+    setup: &cli::Setup,
+    registry: &Registry,
+    remembered: &[String],
+    revealed: &[(String, AccountId)],
+    pending_checks: &[(String, AccountId, [u8; 32])],
+    known: &HashMap<String, Derived>,
+) -> Result<Value, String> {
     let held = wallet::accounts(setup)?.public;
     let derived_of = |name: &str| known.get(name).cloned().unwrap_or_else(|| derived_kept(name));
     // Deriving is done one name at a time (it is CPU work and kept); the reads go out together.
@@ -7381,8 +7389,37 @@ fn mine_read(setup: &cli::Setup, registry: &Registry, remembered: &[String], rev
         })
         .map(|(name, _)| name.clone())
         .collect();
+    let commit_promises: Vec<(String, [u8; 32])> = pending_checks
+        .iter()
+        .map(|(name, owner, secret)| {
+            let derived = derived_of(name);
+            let slot = registry::slot_id(name, &derived.id);
+            let promised = registry::commitment(&slot, &registry::owner_tag(&slot, owner), secret);
+            (name.clone(), promised)
+        })
+        .collect();
+    let commit_landed: Vec<String> = std::thread::scope(|scope| {
+        let readers: Vec<_> = commit_promises
+            .iter()
+            .map(|(name, promised)| {
+                let name = name.clone();
+                let promised = *promised;
+                scope.spawn(move || (name, registry.commitment_made(&promised).ok().flatten().is_some()))
+            })
+            .collect();
+        readers.into_iter().filter_map(|r| r.join().ok()).filter_map(|(name, ok)| ok.then_some(name)).collect()
+    });
+    let chain_now = if pending_checks.is_empty() { None } else { registry.now().ok() };
     let held_public: Vec<String> = held.iter().map(registry::account_text).collect();
-    Ok(json!({ "names": names, "found": found, "landed": landed, "reveal_landed": reveal_landed, "held_public": held_public }))
+    Ok(json!({
+        "names": names,
+        "found": found,
+        "landed": landed,
+        "reveal_landed": reveal_landed,
+        "commit_landed": commit_landed,
+        "chain_now": chain_now,
+        "held_public": held_public,
+    }))
 }
 
 /// `resolve`'s read: the name's record, with its deposit and whether its public account has been
@@ -7802,12 +7839,21 @@ impl NamesModule for Names {
             let mut memory = memory()?;
             let remembered = memory.names(&registry.program);
             let mut commitments = pending()?;
+            let all_commitments = commitments.all(&registry.program);
             let revealed: Vec<(String, AccountId)> =
-                commitments.all(&registry.program).into_iter().filter(|(_, saved)| saved.revealed.is_some()).map(|(name, saved)| (name, saved.owner)).collect();
+                all_commitments.iter().filter(|(_, saved)| saved.revealed.is_some()).map(|(name, saved)| (name.clone(), saved.owner)).collect();
+            let pending_checks: Vec<(String, AccountId, [u8; 32])> =
+                all_commitments.iter().map(|(name, saved)| (name.clone(), saved.owner, saved.secret)).collect();
             // The reads (the CLI's accounts, each remembered name's record, each revealed
-            // registration's) on a thread of its own, the names' derivations there too; what they
-            // change here (the names remembered, the registrations under way) on this thread.
-            let known: HashMap<String, Derived> = remembered.iter().map(|(name, _)| name).chain(revealed.iter().map(|(name, _)| name)).filter_map(|name| Some((name.clone(), self.derived.get(name)?.clone()))).collect();
+            // registration's, each pending commitment's account) on a thread of its own, the
+            // names' derivations there too; what they change here (the names remembered, the
+            // registrations under way) on this thread.
+            let known: HashMap<String, Derived> = remembered
+                .iter()
+                .map(|(name, _)| name)
+                .chain(all_commitments.iter().map(|(name, _)| name))
+                .filter_map(|name| Some((name.clone(), self.derived.get(name)?.clone())))
+                .collect();
             let key = self.served_key("mine", &format!("{}|{}|{}", setup.wallet.display(), registry.sequencer, registry::account_text(&registry.program)));
             let (sequencer, program) = (registry.sequencer.clone(), registry.program);
             let asked: Vec<String> = remembered.iter().map(|(name, _)| name.clone()).collect();
@@ -7815,7 +7861,7 @@ impl NamesModule for Names {
             let snap = self.served.read(&key, std::time::Duration::from_secs(15), served::Lane::Cli, move || {
                 let mut registry = Registry::new(&sequencer, program);
                 registry.chat = chat;
-                mine_read(&setup, &registry, &asked, &revealed, &known)
+                mine_read(&setup, &registry, &asked, &revealed, &pending_checks, &known)
             });
             let read = match snap.value_or("your names") {
                 Ok(read) => read.clone(),
@@ -7823,7 +7869,8 @@ impl NamesModule for Names {
                 Err(Err(why)) => return Err(why),
             };
             let listed = |field: &str| -> Vec<String> { read[field].as_array().map(Vec::as_slice).unwrap_or_default().iter().filter_map(|n| n.as_str().map(str::to_owned)).collect() };
-            let (found, landed, reveal_landed, held_public) = (listed("found"), listed("landed"), listed("reveal_landed"), listed("held_public"));
+            let (found, landed, reveal_landed, commit_landed, held_public) = (listed("found"), listed("landed"), listed("reveal_landed"), listed("commit_landed"), listed("held_public"));
+            let chain_now = read["chain_now"].as_u64();
             let mut kept = Vec::new();
             for (name, added) in remembered.iter().cloned() {
                 if found.contains(&name) {
@@ -7874,11 +7921,19 @@ impl NamesModule for Names {
                 if !held_public.contains(&owner_text) {
                     continue;
                 }
+                let is_landed = commit_landed.contains(&name);
+                let commit_by = saved.made.saturating_add(saved.window_ms());
+                let may_land = !is_landed && match chain_now {
+                    Some(chain) => chain < commit_by,
+                    None => local < commit_by.saturating_add(LOCAL_CLOCK_SLACK_MS),
+                };
                 under_way.push(json!({
                     "name": name,
                     "display": format!("{name}{}", registry::NAME_SUFFIX),
                     "owner": owner_text,
                     "stage": if saved.revealed.is_some() { "revealed" } else { "committed" },
+                    "landed": is_landed,
+                    "may_land": may_land,
                     "ready_at": saved.ready_at(),
                     // The last moment a reveal can still land (chain time, milliseconds).
                     "reveal_by": saved.made.saturating_add(registry::MAX_COMMIT_AGE_MS).saturating_sub(saved.window_ms()),
@@ -29931,6 +29986,71 @@ mod tests {
         assert_eq!(row["state"], "done", "{row}");
         assert_eq!(row["block"], 9, "{row}");
         registry::TX_STATUS.with(|m| m.borrow_mut().clear());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn mine_pending_reports_whether_commitment_landed_on_chain() {
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let program = [7_u8; 32];
+        let owner = registry::parse_account(PUBLIC).unwrap();
+        let now_ms = registry::local_now();
+        let landed_secret = [11_u8; 32];
+        let open_secret = [22_u8; 32];
+        let closed_secret = [33_u8; 32];
+        let derived_landed = registry::derive("b1landed");
+        let slot_landed = registry::slot_id("b1landed", &derived_landed.id);
+        let promised_landed = registry::commitment(&slot_landed, &registry::owner_tag(&slot_landed, &owner), &landed_secret);
+        let commit_addr_landed = registry::account_text(&registry::commitment_address(&program, &promised_landed));
+        let program_text = registry::account_text(&program);
+        let clock_text = registry::account_text(registry::CLOCK_ACCOUNT);
+        let clock_prog_text = registry::account_text(&registry::clock_program());
+
+        let script = format!("case \"$*\" in *\"module accounts\"*) echo '{{\"public\":[\"{PUBLIC}\"],\"private\":[]}}' ;; esac");
+        let (mut names, dir) = with_wallet("b1-mine-landed", &script);
+        names.program = Some(program);
+        names.sequencer = registry::stub_rpc(move |request| {
+            let account = request["params"][0]["account_id"].as_str().unwrap_or_default();
+            if account == clock_text {
+                let mut data = vec![64_u8, 65, 1, 0, 0, 0, 0, 0];
+                data.extend_from_slice(&now_ms.to_le_bytes());
+                return registry::rpc_ok(json!({ "nonce": 0, "data": { "shards": { &clock_prog_text: data } } }));
+            }
+            if account == commit_addr_landed {
+                let mut data = vec![1_u8];
+                data.extend_from_slice(&now_ms.to_le_bytes());
+                return registry::rpc_ok(json!({ "nonce": 0, "data": { "shards": { &program_text: data } } }));
+            }
+            registry::rpc_ok(json!({ "nonce": 0, "data": { "shards": {} } }))
+        });
+        let make = |secret: [u8; 32], made: u64| Commitment {
+            owner,
+            secret,
+            made,
+            public: true,
+            term: changes::REGISTER_TERM,
+            private_account: String::new(),
+            auto_account: None,
+            accounts_made: 0,
+            revealed: None,
+            revealed_at: None,
+        };
+        let mut commitments = pending().unwrap();
+        commitments.put(&program, "b1landed", &make(landed_secret, now_ms.saturating_sub(10_000)));
+        commitments.put(&program, "b1open", &make(open_secret, now_ms.saturating_sub(10_000)));
+        commitments.put(&program, "b1closed", &make(closed_secret, now_ms.saturating_sub(registry::PUBLIC_TIME_WINDOW_MS + 5_000)));
+        commitments.save_checked().unwrap();
+
+        let answer = parsed(&names.mine());
+        assert_eq!(answer["success"], true, "{answer}");
+        let entries = answer["value"]["pending"].as_array().expect("pending array");
+        let by_name = |n: &str| entries.iter().find(|e| e["name"] == n).cloned().expect(n);
+        assert_eq!(by_name("b1landed")["landed"], true);
+        assert_eq!(by_name("b1landed")["may_land"], false);
+        assert_eq!(by_name("b1open")["landed"], false);
+        assert_eq!(by_name("b1open")["may_land"], true);
+        assert_eq!(by_name("b1closed")["landed"], false);
+        assert_eq!(by_name("b1closed")["may_land"], false);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -1512,6 +1512,11 @@ export function registerProgressLine(item, clock, result, now) {
         return String(result.text)
     if (!item || typeof item !== "object")
         return ""
+    if (item.landed === false) {
+        if (item.may_land === false)
+            return "Step 1 of 2 didn't land on the chain. Register it again."
+        return "Step 1 of 2 sent; waiting for it to show on the chain. Keep Names open."
+    }
     // More than a minute past its time: step 2 is still being tried, so don't leave a stale time up.
     if (item.ready_at && typeof now === "number" && now > Number(item.ready_at) + 60000)
         return "Step 1 of 2 sent. Step 2 is due: the wallet is busy and keeps trying by itself. Keep Names open."
@@ -7047,19 +7052,52 @@ export const COMMIT_FOLLOW_MS = 12 * 60 * 1000
 /// never sent (two 20 s reads, plus slack).
 export const COMMIT_NOT_KEPT_MS = 50000
 
+/// Whether `pendingNames` has a commitment for `name` that has landed on the chain (older
+/// modules without `landed` count as landed for compatibility).
+export function pendingCommitLanded(pendingNames, name) {
+    var target = String(name || "")
+    if (target === "" || !Array.isArray(pendingNames))
+        return false
+    return pendingNames.some(function(e) { return e && e.name === target && e.landed !== false })
+}
+
+/// Whether `pendingNames` should keep the Register button disabled for `name`: true once the
+/// commitment has landed on the chain, or while an unlanded commitment's window is still open
+/// (`may_land === true`). A commitment that can no longer land frees the button.
+export function pendingCommitBlocksRegister(pendingNames, name) {
+    var target = String(name || "")
+    if (target === "" || !Array.isArray(pendingNames))
+        return false
+    return pendingNames.some(function(e) {
+        return e && e.name === target && (e.landed !== false || e.may_land === true)
+    })
+}
+
 export function commitFollowState(follow, pendingNames, myNames, now, limitMs) {
     if (!follow || !follow.name)
         return "none"
     var name = String(follow.name)
-    var has = function(list) { return (Array.isArray(list) ? list : []).some(function(e) { return e && e.name === name }) }
-    if (has(pendingNames) || has(myNames))
+    var pending = Array.isArray(pendingNames) ? pendingNames : []
+    var mine = Array.isArray(myNames) ? myNames : []
+    var entry = pending.find(function(e) { return e && e.name === name }) || null
+    var held = mine.some(function(e) { return e && e.name === name })
+    if (held || (entry && entry.landed !== false))
         return "found"
+    var elapsed = Number(now) - Number(follow.at || 0)
+    var limit = Number(limitMs) > 0 ? Number(limitMs) : COMMIT_FOLLOW_MS
+    // Kept in pendingNames with landed === false: the wallet saved it before sending, so it is
+    // not "not-sent". Once its commit window has closed (`may_land === false`), it can no longer
+    // land ("lost"); otherwise keep waiting until it lands or `limit` passes.
+    if (entry) {
+        if (entry.may_land === false)
+            return "lost"
+        return elapsed >= limit ? "lost" : "waiting"
+    }
     // Since 0.21.13 a commit is kept before it is sent, so one not in the registrations after
     // two reads was never sent: said now, not after 12 minutes (0.21.15).
-    if (Number(now) - Number(follow.at || 0) >= COMMIT_NOT_KEPT_MS)
+    if (elapsed >= COMMIT_NOT_KEPT_MS)
         return "not-sent"
-    var limit = Number(limitMs) > 0 ? Number(limitMs) : COMMIT_FOLLOW_MS
-    return Number(now) - Number(follow.at || 0) >= limit ? "lost" : "waiting"
+    return elapsed >= limit ? "lost" : "waiting"
 }
 
 /// The line for a commit still being looked for (said under Register and in Names).
