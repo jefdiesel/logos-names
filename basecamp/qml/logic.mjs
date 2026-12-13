@@ -281,23 +281,80 @@ export function publicSendLine(label, seconds, net) {
     return label + ": not in a block yet, still checking. It's sent; don't send it again." + sofar
 }
 
+/// A token send's line while it runs. `send` is the job's `send` field ({steps, step, doing,
+/// transfer_sent}) or null; `multi`: Review planned a top-up, before the first status arrives.
+export function tokenSendRunningLine(label, seconds, net, send, multi) {
+    var s = Math.max(0, Math.floor(Number(seconds) || 0))
+    var minutes = Math.floor(s / 60)
+    var sofar = minutes >= 1 ? ", " + minutes + " min so far" : ""
+    if (send && Number(send.steps) >= 2) {
+        var step = Number(send.step) || 1
+        var steps = Number(send.steps)
+        if (send.transfer_sent === true)
+            return label + ": step " + step + " of " + steps + ", the transfer is sent; waiting for its block" + sofar + ". Don't send it again."
+        var doing = clean(send.doing || "a preparing step")
+        return label + ": step " + step + " of " + steps + ", " + doing + ". Waiting for its block" + sofar + ". The transfer goes out once this lands."
+    }
+    if (multi === true)
+        return label + ": sending it publicly, in two or three steps (1–3 minutes)."
+    return publicSendLine(label, seconds, net)
+}
+
+/// Whether a token send ended before its last step: nothing went to the recipient.
+export function tokenSendNotSent(job) {
+    var value = job || {}
+    return value.state !== "done" && !!(value.send && Number(value.send.steps) >= 2 && value.send.transfer_sent === false)
+}
+
+/// What a token send stopped before its last step says (`tokenSendNotSent`).
+export function tokenSendNotSentLine(job) {
+    var value = job || {}
+    var send = value.send || {}
+    var step = Number(send.step) || 1
+    var steps = Number(send.steps) || 2
+    var landed = Number(send.landed) || 0
+    if (send.waiting) {
+        var doing = clean(send.doing || "a preparing step")
+        return "Not sent. Step " + step + " of " + steps + " (" + doing + ") is still waiting for a block, so the transfer didn't go out. Nothing went to the recipient. Send again in a few minutes; it carries on from there."
+    }
+    var cause = clean(String(value.problem || "")).replace(/^The token transfer didn't go through:\s*/, "").trim()
+    if (cause === "")
+        cause = "it stopped without saying why."
+    var landedNote = landed > 0
+        ? (landed === 1 ? "Step 1 of " + steps + " landed. " : "The first " + landed + " of " + steps + " steps landed. ")
+        : ""
+    return "Not sent: " + cause + " " + landedNote + "Nothing went to the recipient. You can send again; it carries on from there."
+}
+
 /// Whether a job sent its change and then stopped waiting for its block without seeing it
 /// (0.21.20 "not seen yet, still checking"; an older tool's "was not applied: it was not in a
 /// block"; the LEZ wallet's "not found in preconfigured amount of blocks"). It may still land:
 /// never "didn't go through", and nothing invites sending it again. A revert is not this.
 export function jobNotSeenYet(job) {
     var value = job || {}
+    if (tokenSendNotSent(value))
+        return false
     var text = String(value.problem || "") + "\n" + String(value.log_tail || "")
     if (/reverted/.test(text))
         return false
+    if (value.state !== "done" && value.send && value.send.transfer_sent === true && value.send.waiting)
+        return true
     return /not seen yet|still checking|not found in preconfigured amount of blocks|not in a block|in no block|was not included|not found in a block/.test(text)
 }
 
 /// What a job that may still land says (`jobNotSeenYet`).
 export const NOT_SEEN_YET_LINE = "Sent, but not seen in a block yet; still checking. It may still go through, so don't send it again. History shows it when it lands."
 
+/// Whether a Send problem line is a wait (amber), not an error (red).
+export function problemIsWait(text) {
+    var s = String(text || "")
+    return s === NOT_SEEN_YET_LINE || s.indexOf("Not sent. Step ") === 0
+}
+
 export function jobProblem(job, lead) {
     var value = job || {}
+    if (tokenSendNotSent(value))
+        return tokenSendNotSentLine(value)
     if (jobNotSeenYet(value))
         return NOT_SEEN_YET_LINE
     // The module's problem and the CLI's log carry the chain's own words: cleaned before they show.
@@ -1121,7 +1178,7 @@ export function activityLine(entry, now, account, labelOf, asItWas, finalityHour
         if (e.claimed !== false && e.left && typeof e.left === "object" && Object.keys(e.left).length > 0)
             sub += " · some still wait"
         break
-    case "token_send": title = "Sent a token"; sub = "to " + whoShown(e.to)
+    case "token_send": title = "Sent a token"; sub = e.not_sent ? "not sent: a step before the transfer didn't finish" : "to " + whoShown(e.to)
         // A profile token in whole units and its symbol (Names 0.22): "1.5 TKNA".
         if (/^[0-9]+$/.test(String(e.amount || "")) && e.token && (Array.isArray(known) ? known : []).some(function(t) { return t && t.definition === String(e.token).replace(/^.*:/, "") }))
             amount = tokenAmountShown(known, String(e.token).replace(/^.*:/, ""), String(e.amount), "")
@@ -6942,6 +6999,118 @@ export function sendFeeLine(quote, fromPrivate) {
     return "about " + groupDigits(about) + (most !== "" && most !== about ? ", at most " + groupDigits(most) : "") + ". It comes on top of the amount."
 }
 
+/// A token step's gas limit when the tool can't try the call first: the names tool's
+/// unchecked_limit(UNCHECKED_TOKEN_CYCLES = 200,000). The fee held while a step runs.
+export const TOKEN_STEP_LIMIT = 600000
+/// What an earlier step is taken to pay (names tool TOKEN_STEP_PAID_CYCLES).
+export const TOKEN_STEP_ROOM_CYCLES = 60000
+/// What each step ran on the LEZ testnet, 12 Dec 2026 (cycles, billed bytes). `init` was not
+/// measured: taken as `create`.
+export const TOKEN_STEP_COST = {
+    init: { cycles: 58052, bytes: 1113 },
+    move: { cycles: 44689, bytes: 1113 },
+    create: { cycles: 58052, bytes: 1113 },
+    transfer: { cycles: 27704, bytes: 1049 },
+}
+
+/// When the app re-reads balances and tokens after a token send ends (in ms from the end).
+export const AFTER_SEND_REREADS_MS = [5000, 15000, 40000]
+
+/// Honest fee estimate for a public official-token send on LEZ 0.4, or null without a quote
+/// with `base_fee_exec > 0` or an ok plan.
+export function tokenSendFee(quote, plan) {
+    if (!quote || !plan || plan.ok !== true)
+        return null
+    var exec = Number(quote.base_fee_exec)
+    if (!isFinite(exec) || exec <= 0)
+        return null
+    var stor = Number(quote.base_fee_stor) > 0 && isFinite(Number(quote.base_fee_stor)) ? Number(quote.base_fee_stor) : exec
+    var execCeil = Number(quote.next_base_fee_exec_ceiling) > 0 && isFinite(Number(quote.next_base_fee_exec_ceiling))
+        ? Number(quote.next_base_fee_exec_ceiling) : Math.ceil(exec * 9 / 8)
+    var storCeil = Number(quote.next_base_fee_stor_ceiling) > 0 && isFinite(Number(quote.next_base_fee_stor_ceiling))
+        ? Number(quote.next_base_fee_stor_ceiling) : Math.ceil(stor * 9 / 8)
+    var cost = function(step) { return step.cycles * exec + step.bytes * stor }
+    var steps = 1 + (plan.needsTopUp ? 1 : 0) + (plan.createsTokenAccount ? 1 : 0)
+    var aboutNum = cost(TOKEN_STEP_COST.transfer)
+        + (plan.needsTopUp ? cost(TOKEN_STEP_COST.move) : 0)
+        + (plan.createsTokenAccount ? cost(TOKEN_STEP_COST.init) : 0)
+    var aboutMostNum = aboutNum + cost(TOKEN_STEP_COST.create)
+    var heldNum = TOKEN_STEP_LIMIT * execCeil + 1113 * storCeil
+    var needNum = heldNum + steps * (TOKEN_STEP_ROOM_CYCLES * exec + 1113 * stor)
+    var about = String(Math.ceil(aboutNum))
+    var aboutMost = String(Math.ceil(aboutMostNum))
+    var held = String(Math.ceil(heldNum))
+    var need = String(Math.ceil(needNum))
+    var line = steps === 1
+        ? "about " + groupDigits(about) + " LEZ (" + groupDigits(aboutMost) + " if the recipient has no receive address yet). Your main account needs up to " + groupDigits(need) + " LEZ while it runs."
+        : "about " + groupDigits(about) + " LEZ in " + steps + " steps (" + groupDigits(aboutMost) + " in " + (steps + 1) + " if the recipient has no receive address yet). Your main account needs up to " + groupDigits(need) + " LEZ while it runs."
+    return { steps: steps, about: about, aboutMost: aboutMost, held: held, need: need, line: line }
+}
+
+/// Refuses a public token send when the main account can't even cover `fee.about`, else "".
+export function tokenSendFeeProblem(fee, mainLez) {
+    if (!fee || !fee.about || mainLez === null || mainLez === undefined)
+        return ""
+    var bal = String(mainLez).replace(/,/g, "").trim()
+    if (!/^\d+$/.test(bal))
+        return ""
+    if (!atLeast(bal, fee.about))
+        return "Your main account holds " + groupDigits(bal) + " LEZ, less than this send's fees (about " + groupDigits(fee.about) + "). Add LEZ first."
+    return ""
+}
+
+/// Warns on Review when the main account covers `fee.about` but is below `fee.need`, else "".
+export function tokenSendFeeWarning(fee, mainLez) {
+    if (!fee || !fee.about || !fee.need || mainLez === null || mainLez === undefined)
+        return ""
+    var bal = String(mainLez).replace(/,/g, "").trim()
+    if (!/^\d+$/.test(bal))
+        return ""
+    if (atLeast(bal, fee.about) && !atLeast(bal, fee.need))
+        return "Your main account holds " + groupDigits(bal) + " LEZ. If that's too little, the send is refused before anything is sent."
+    return ""
+}
+
+/// The History row of an earlier send of `definition` to `to` whose transfer is still waiting
+/// for its block (kind "token_send", state "sending", same token and to, under 60 min old), or null.
+export function sendStillWaiting(activityRows, definition, to, nowSeconds) {
+    var def = String(definition || "").trim().replace(/^.*:/, "")
+    var normTo = function(v) {
+        var s = String(v || "").trim()
+        if (s === "")
+            return ""
+        if (/^(Public|Private)\//.test(s))
+            return s
+        if (/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(s))
+            return "Public/" + s
+        return s.toLowerCase()
+    }
+    var wantTo = normTo(to)
+    if (def === "" || wantTo === "")
+        return null
+    var nowS = Number(nowSeconds) > 0 && isFinite(Number(nowSeconds)) ? Number(nowSeconds) : Math.floor(Date.now() / 1000)
+    var rows = listOf(activityRows)
+    for (var i = 0; i < rows.length; i++) {
+        var row = rows[i]
+        if (!row || row.kind !== "token_send" || row.state !== "sending" || row.not_sent === true)
+            continue
+        var rowDef = String(row.token || "").trim().replace(/^.*:/, "")
+        if (rowDef !== def)
+            continue
+        if (normTo(row.to) !== wantTo)
+            continue
+        var at = Number(row.at)
+        if (!isFinite(at) || at <= 0)
+            continue
+        if (at >= 1e12)
+            at = Math.floor(at / 1000)
+        if (nowS - at >= 3600)
+            continue
+        return row
+    }
+    return null
+}
+
 /// The "Its account" line on a send sheet for a name (`it`: {name, account, state}).
 export function sendNameAccountLine(it) {
     if (!it)
@@ -8014,10 +8183,19 @@ export function tokenAmountDisplay(baseDigits, definition, known) {
     return k && Number(k.decimals) > 0 ? decimalShown(digits, k.decimals) : grouped(digits)
 }
 
+/// `x` as an array: a JS array as it is, a QML list (length + indexes) copied, else [].
+export function listOf(x) {
+    if (Array.isArray(x)) return x
+    var out = []
+    if (x && typeof x === "object" && typeof x.length === "number")
+        for (var i = 0; i < x.length; i++) out.push(x[i])
+    return out
+}
+
 /// One line listing each place an Assets row's token sits (used on the opened Assets row when
 /// a token is held in more than one place).
 export function assetPlacesLine(places, definition, known) {
-    return (Array.isArray(places) ? places : []).filter(function(p) { return p && p.base && /[1-9]/.test(String(p.base)) }).map(function(p) {
+    return listOf(places).filter(function(p) { return p && p.base && /[1-9]/.test(String(p.base)) }).map(function(p) {
         var shown = tokenAmountDisplay(p.base, definition, known)
         return p.ata ? shown + " at receive address " + idShort(p.ata) : shown + " in " + idShort(p.id || p.account)
     }).join(" · ")
@@ -8077,8 +8255,9 @@ export function tokenPlaces(definition, assetRows, holdings, byDefinition, token
             return
         if (assetSymbol === "" && r.symbol)
             assetSymbol = String(r.symbol)
-        if (Array.isArray(r.places) && r.places.length > 0) {
-            r.places.forEach(function(p) {
+        var rPlaces = listOf(r.places)
+        if (rPlaces.length > 0) {
+            rPlaces.forEach(function(p) {
                 if (!p) return
                 var bal = cleanDigits(p.base !== undefined ? p.base : p.amount)
                 if (p.ata) {

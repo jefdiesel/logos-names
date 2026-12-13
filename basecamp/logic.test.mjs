@@ -1596,7 +1596,8 @@ import { inscribeTitle, inscribeChoice, inscribeFirstChoice, inscribeFee, inscri
   // 0.23 (names-decouple) removes 3: Vesting's 2 timers and chunkProgressTimer.
   // 0.21.18 adds one: the quiet balance tick (every 10 s, a local ask; the module reads at most one
   // public account per tick, spaced).
-  check("wallet-next: no new timer", (qml.match(/^\s*Timer \{/gm) || []).length, 59);
+  // 0.23.8 adds one: afterSendRereadTimer (one-shot burst at 5 s, 15 s, 40 s after a token send ends).
+  check("wallet-next: no new timer", (qml.match(/^\s*Timer \{/gm) || []).length, 60);
   check("address step: the box is always shown, nothing pre-filled", [/Field \{ id: sbCodeField; Layout\.fillWidth: true; size: 15; code: true;/.test(qml), /Send to " \+ root\.sbSaved/.test(qml), /\(used before\)/.test(qml)], [true, false, false]);
   check("address step: the button is the tick's", /Action \{ label: root\.sbAsking \? "Getting it ready…" : Logic\.ADDRESS_CONTINUE; strong: true; enabledNow: sbAddressStep\.a\.canContinue; onPressed: root\.sbContinue\(\) \}/.test(qml), true);
   check("address step: the plan refuses an unticked or other value, and says so", /if \(!sbTicked \|\| sbCheck\.key !== Logic\.addressBoxKey\(sbCodeInput\)\) \{\s*\n\s*sbError = /.test(qml), true);
@@ -5428,6 +5429,228 @@ check("poolAgreedText: add and remove carry the plan; bad or missing values ask 
     L.poolKinds(true).map((x) => x.k),
     qml.includes("Logic.poolKinds(root.poolSharesNow.length > 0)"),
   ], [["create", "add"], ["create", "add", "remove"], true]);
+}
+
+// 0.23.8 (Neon job G): a token Send is never left half done.
+{
+  const Logic = await import("./qml/logic.mjs");
+  const known = [{ definition: "TKNA1111111111111111111111111111111111111111", symbol: "TKNA", decimals: 6 }];
+  const def = known[0].definition;
+
+  // 1. listOf / assetPlacesLine with QML QVariantList-like object vs JS array; null -> "".
+  const p0 = { ata: "Public/Ekxkh911111111111111111111111111111111111", base: "9990000000" };
+  const p1 = { id: "GTPoB311111111111111111111111111111111111111", base: "10000000" };
+  const qmlList = { 0: p0, 1: p1, length: 2 };
+  check("0.23.8-G (1): listOf and assetPlacesLine accept QVariantList-like objects and null",
+    [
+      Logic.listOf(qmlList),
+      Logic.listOf(null),
+      Logic.assetPlacesLine(qmlList, def, known) === Logic.assetPlacesLine([p0, p1], def, known),
+      Logic.assetPlacesLine(qmlList, def, known) !== "",
+      Logic.assetPlacesLine(null, def, known),
+    ],
+    [[p0, p1], [], true, true, ""]);
+
+  // 2. tokenSendFee: three check values, both exact lines, null cases, ceil(base*9/8) fallback.
+  const quote89 = { base_fee_exec: 8, base_fee_stor: 8, next_base_fee_exec_ceiling: 9, next_base_fee_stor_ceiling: 9 };
+  const f1 = Logic.tokenSendFee(quote89, { ok: true, needsTopUp: false, createsTokenAccount: false });
+  const f2 = Logic.tokenSendFee(quote89, { ok: true, needsTopUp: true, createsTokenAccount: false });
+  const f3 = Logic.tokenSendFee(quote89, { ok: true, needsTopUp: true, createsTokenAccount: true });
+  const quoteFallback = { base_fee_exec: 8, base_fee_stor: 8 };
+  const f1Fallback = Logic.tokenSendFee(quoteFallback, { ok: true, needsTopUp: false, createsTokenAccount: false });
+  check("0.23.8-G (2): tokenSendFee three check values, exact lines, null cases, ceiling fallback",
+    [
+      [f1.steps, f1.about, f1.aboutMost, f1.held, f1.need],
+      f1.line,
+      [f2.steps, f2.about, f2.aboutMost, f2.held, f2.need],
+      f2.line,
+      [f3.steps, f3.about, f3.aboutMost, f3.need],
+      Logic.tokenSendFee(null, { ok: true }),
+      Logic.tokenSendFee({ base_fee_exec: 0 }, { ok: true }),
+      Logic.tokenSendFee(quote89, { ok: false }),
+      Logic.tokenSendFee(quote89, null),
+      f1Fallback.held === f1.held && f1Fallback.need === f1.need,
+    ],
+    [
+      [1, "230024", "703344", "5410017", "5898921"],
+      "about 230,024 LEZ (703,344 if the recipient has no receive address yet). Your main account needs up to 5,898,921 LEZ while it runs.",
+      [2, "596440", "1069760", "5410017", "6387825"],
+      "about 596,440 LEZ in 2 steps (1,069,760 in 3 if the recipient has no receive address yet). Your main account needs up to 6,387,825 LEZ while it runs.",
+      [3, "1069760", "1543080", "6876729"],
+      null,
+      null,
+      null,
+      null,
+      true,
+    ]);
+
+  // 3. tokenSendFeeProblem / tokenSendFeeWarning: below about, between, above need, unknown balance.
+  check("0.23.8-G (3): tokenSendFeeProblem and tokenSendFeeWarning ranges",
+    [
+      Logic.tokenSendFeeProblem(f2, "100000"),
+      Logic.tokenSendFeeWarning(f2, "100000"),
+      Logic.tokenSendFeeProblem(f2, "5500000"),
+      Logic.tokenSendFeeWarning(f2, "5500000"),
+      Logic.tokenSendFeeProblem(f2, "7000000"),
+      Logic.tokenSendFeeWarning(f2, "7000000"),
+      Logic.tokenSendFeeProblem(f2, null),
+      Logic.tokenSendFeeWarning(f2, null),
+    ],
+    [
+      "Your main account holds 100,000 LEZ, less than this send's fees (about 596,440). Add LEZ first.",
+      "",
+      "",
+      "Your main account holds 5,500,000 LEZ. If that's too little, the send is refused before anything is sent.",
+      "",
+      "",
+      "",
+      "",
+    ]);
+
+  // 4. Constants pinned to cli/src/tokens.rs.
+  const tokensRs = readFileSync(new URL("../cli/src/tokens.rs", import.meta.url), "utf8");
+  check("0.23.8-G (4): fee constants pinned to cli/src/tokens.rs",
+    [
+      tokensRs.includes("UNCHECKED_TOKEN_CYCLES: u64 = 200_000"),
+      tokensRs.includes("TOKEN_STEP_PAID_CYCLES: u64 = 60_000"),
+      Logic.TOKEN_STEP_LIMIT,
+      Logic.TOKEN_STEP_ROOM_CYCLES,
+    ],
+    [true, true, 600000, 60000]);
+
+  // 5. tokenSendRunningLine: four cases; never "It's sent" or "don't send it again" while transfer_sent is false.
+  const lbl = "Sending 12 TKNA to C6U8";
+  const prepUnder = Logic.tokenSendRunningLine(lbl, 40, "0.4", { steps: 2, step: 1, doing: "moving 5 TKNA from your receive address into your token account", transfer_sent: false }, true);
+  const prepMin = Logic.tokenSendRunningLine(lbl, 180, "0.4", { steps: 2, step: 1, doing: "moving 5 TKNA from your receive address into your token account", transfer_sent: false }, true);
+  const xferSent = Logic.tokenSendRunningLine(lbl, 240, "0.4", { steps: 2, step: 2, doing: "the transfer", transfer_sent: true }, true);
+  const preMulti = Logic.tokenSendRunningLine(lbl, 10, "0.4", null, true);
+  const singleStep = Logic.tokenSendRunningLine(lbl, 20, "0.4", null, false);
+  check("0.23.8-G (5): tokenSendRunningLine four cases and never says sent before transfer",
+    [
+      prepUnder,
+      prepMin,
+      xferSent,
+      preMulti,
+      singleStep === Logic.publicSendLine(lbl, 20, "0.4"),
+      /It's sent|don't send it again/i.test(prepUnder) || /It's sent|don't send it again/i.test(prepMin) || /It's sent|don't send it again/i.test(preMulti),
+    ],
+    [
+      lbl + ": step 1 of 2, moving 5 TKNA from your receive address into your token account. Waiting for its block. The transfer goes out once this lands.",
+      lbl + ": step 1 of 2, moving 5 TKNA from your receive address into your token account. Waiting for its block, 3 min so far. The transfer goes out once this lands.",
+      lbl + ": step 2 of 2, the transfer is sent; waiting for its block, 4 min so far. Don't send it again.",
+      lbl + ": sending it publicly, in two or three steps (1–3 minutes).",
+      true,
+      false,
+    ]);
+
+  // 6. J2 as the module will report it.
+  const j2Send = { steps: 2, step: 1, doing: "moving 5 TKNA from your receive address into your token account", landed: 0, transfer_sent: false, waiting: "0fc86cf4000000000000000000000000000000000000000000000000000044df" };
+  const j2New = {
+    state: "failed",
+    problem: "The token transfer didn't go through: send not finished: step 1 of 2 (move 5 TKNA) is still waiting for a block after 1560 s, so the transfer was not sent.",
+    send: j2Send,
+  };
+  const j2WantLine = "Not sent. Step 1 of 2 (moving 5 TKNA from your receive address into your token account) is still waiting for a block, so the transfer didn't go out. Nothing went to the recipient. Send again in a few minutes; it carries on from there.";
+  check("0.23.8-G (6): J2 new module report is Not sent (wait), never NOT_SEEN_YET_LINE",
+    [Logic.tokenSendNotSent(j2New), Logic.jobNotSeenYet(j2New), Logic.jobProblem(j2New, "It didn't go through"), Logic.problemIsWait(Logic.jobProblem(j2New, "It didn't go through"))],
+    [true, false, j2WantLine, true]);
+
+  // 7. Old tool's J2 log through the new module -> same result as 6, never NOT_SEEN_YET_LINE.
+  const j2Old = {
+    state: "failed",
+    problem: "The token transfer didn't go through: not seen yet, still checking: 0fc86cf4… was sent and is in no block yet after 360 s.",
+    send: j2Send,
+  };
+  check("0.23.8-G (7): J2 old tool log through new module still says Not sent, never NOT_SEEN_YET_LINE",
+    [Logic.tokenSendNotSent(j2Old), Logic.jobNotSeenYet(j2Old), Logic.jobProblem(j2Old, "It didn't go through"), Logic.jobProblem(j2Old, "It didn't go through") !== Logic.NOT_SEEN_YET_LINE],
+    [true, false, j2WantLine, true]);
+
+  // 8. Transfer sent and unseen -> NOT_SEEN_YET_LINE; one-step unseen -> unchanged.
+  const xferUnseen = {
+    state: "failed",
+    problem: "The token transfer didn't go through: not seen yet, still checking: aa…",
+    send: { steps: 2, step: 2, doing: "the transfer", landed: 1, transfer_sent: true, waiting: "aaaa" },
+  };
+  const oneUnseen = { state: "failed", problem: "not seen yet, still checking: bb…", send: null };
+  check("0.23.8-G (8): transfer sent and unseen keeps NOT_SEEN_YET_LINE; one-step unchanged",
+    [
+      Logic.jobNotSeenYet(xferUnseen),
+      Logic.jobProblem(xferUnseen, "It didn't go through"),
+      Logic.jobNotSeenYet(oneUnseen),
+      Logic.jobProblem(oneUnseen, "It didn't go through"),
+    ],
+    [true, Logic.NOT_SEEN_YET_LINE, true, Logic.NOT_SEEN_YET_LINE]);
+
+  // 9. Step 1 landed, step 2 refused -> Not sent: <cause> Step 1 of 2 landed. ..., problemIsWait false.
+  const step2Refused = {
+    state: "failed",
+    problem: "The token transfer didn't go through: Public/7wx3 holds 5130000 LEZ, less than needed.",
+    send: { steps: 2, step: 2, doing: "the transfer", landed: 1, transfer_sent: false, waiting: null },
+  };
+  const step2Line = Logic.jobProblem(step2Refused, "It didn't go through");
+  check("0.23.8-G (9): step 1 landed, step 2 refused says Not sent with landed count and problemIsWait false",
+    [step2Line, Logic.problemIsWait(step2Line)],
+    ["Not sent: Public/7wx3 holds 5130000 LEZ, less than needed. Step 1 of 2 landed. Nothing went to the recipient. You can send again; it carries on from there.", false]);
+
+  // 10. Job stopped while transfer waited -> NOT_SEEN_YET_LINE; same with "reverted" -> false.
+  const stoppedWait = {
+    state: "failed",
+    problem: "The token transfer took too long and was stopped",
+    send: { steps: 3, step: 3, doing: "the transfer", landed: 2, transfer_sent: true, waiting: "abab" },
+  };
+  const stoppedReverted = {
+    state: "failed",
+    problem: "The token transfer reverted: its fee was charged",
+    send: { steps: 3, step: 3, doing: "the transfer", landed: 2, transfer_sent: true, waiting: "abab" },
+  };
+  check("0.23.8-G (10): job stopped while transfer waited follows NOT_SEEN_YET_LINE; reverted does not",
+    [
+      Logic.jobNotSeenYet(stoppedWait),
+      Logic.jobProblem(stoppedWait, "It didn't go through"),
+      Logic.jobNotSeenYet(stoppedReverted),
+    ],
+    [true, Logic.NOT_SEEN_YET_LINE, false]);
+
+  // 10b. sendStillWaiting + activityLine not_sent sub-line.
+  const nowS = 1_700_000_000;
+  const toAcct = "Public/C6U81111111111111111111111111111111111111111";
+  const waitingRow = { kind: "token_send", state: "sending", token: def, to: toAcct, at: nowS - 120 };
+  const otherTok = { kind: "token_send", state: "sending", token: "OTHER111111111111111111111111111111111111111", to: toAcct, at: nowS - 120 };
+  const otherTo = { kind: "token_send", state: "sending", token: def, to: "Public/D7V91111111111111111111111111111111111111111", at: nowS - 120 };
+  const failedRow = { kind: "token_send", state: "failed", token: def, to: toAcct, at: nowS - 120 };
+  const notSentRow = { kind: "token_send", state: "failed", not_sent: true, token: def, to: toAcct, at: nowS - 120 };
+  const oldRow = { kind: "token_send", state: "sending", token: def, to: toAcct, at: nowS - 3600 };
+  check("0.23.8-G (10b): sendStillWaiting and activityLine not_sent sub-line",
+    [
+      Logic.sendStillWaiting([waitingRow], def, toAcct, nowS) === waitingRow,
+      Logic.sendStillWaiting([otherTok], def, toAcct, nowS),
+      Logic.sendStillWaiting([otherTo], def, toAcct, nowS),
+      Logic.sendStillWaiting([failedRow], def, toAcct, nowS),
+      Logic.sendStillWaiting([notSentRow], def, toAcct, nowS),
+      Logic.sendStillWaiting([oldRow], def, toAcct, nowS),
+      activityLine(notSentRow, nowS * 1000).sub,
+    ],
+    [true, null, null, null, null, null, "not sent: a step before the transfer didn't finish"]);
+
+  // 11. Wiring greps on Main.qml and cli/src/tokens.rs.
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  const loopStart = tokensRs.indexOf("for (idx, step) in steps.iter().enumerate()");
+  const loopSlice = loopStart >= 0 ? tokensRs.slice(loopStart, tokensRs.indexOf("last_tx.ok_or_else", loopStart)) : "";
+  const prepCalls = (loopSlice.match(/land_prep_step\(/g) || []).length;
+  const transferArm = loopSlice.slice(loopSlice.indexOf("SendStep::Transfer"));
+  const uncoveredPos = transferArm.indexOf("transfer_not_covered(");
+  const submitPos = transferArm.indexOf("submit_public_program_call(");
+  check("0.23.8-G (11): Main.qml and cli/src/tokens.rs wiring",
+    [
+      qml.includes("Logic.tokenSendFee("),
+      qml.includes("Logic.tokenSendRunningLine("),
+      qml.includes("Logic.problemIsWait("),
+      qml.includes("job.send = value.send"),
+      qml.includes("Logic.sendStillWaiting("),
+      prepCalls,
+      uncoveredPos >= 0 && submitPos > uncoveredPos,
+    ],
+    [true, true, true, true, true, 3, true]);
 }
 
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");

@@ -5418,6 +5418,8 @@ Item {
         // A new review starts clean: the last send's red or green line doesn't stay under it (0.21.6).
         say("", false)
         loadFee()
+        if (sendKind === "token" && sendUsesPublic() && walletNet === "0.4")
+            loadBridgeNet(true)
         sendNameAccount = null
         if (sendKind !== "chain" && sendToName())
             resolveSendName(sendToResolved())
@@ -5481,6 +5483,11 @@ Item {
     function sendFee() {
         if (sendKind === "chain")
             return Logic.chainFeeLine(chainPlan)
+        if (sendKind === "token" && sendUsesPublic() && namesNet === "0.4") {
+            var tokenFee = Logic.tokenSendFee(feeQuote, sendTokenPlan())
+            if (tokenFee !== null)
+                return tokenFee.line
+        }
         var estimate = Logic.sendFeeLine(feeQuote, !sendUsesPublic())
         return estimate !== "" ? estimate : cliPath !== "" ? "Reading the chain's fees…" : ""
     }
@@ -9142,7 +9149,13 @@ Item {
             var plan = sendTokenPlan()
             if (plan !== null && !plan.ok)
                 return plan.problem
+            var fee = Logic.tokenSendFee(feeQuote, plan)
+            var feeProb = Logic.tokenSendFeeProblem(fee, walletPublicBalance)
+            if (feeProb !== "")
+                return feeProb
         }
+        if (Logic.sendStillWaiting(activityRows, definition, sendToResolved(), Math.floor(Math.max(clockTick, Date.now()) / 1000)) !== null)
+            return "Your earlier send of this token to this recipient is still waiting for its block. Sending again could pay twice. History shows it when it lands."
         return ""
     }
 
@@ -9185,20 +9198,20 @@ Item {
         var target = Logic.tokenSendTarget(definition, plan, tokenFromPrivate, isOfficialPublic)
         startTokenJob("cli_token_send", [target, amount, to, tokenFromPrivate, toPublic], label, Logic.tokenSendProves(tokenFromPrivate, to) && !toPublic, function() {
             sendAmount.text = ""
-        })
+        }, plan !== null && plan.needsTopUp)
     }
 
     function tokenReceive() {
         if (tokenJob !== null || tokenPending.length === 0)
             return
         tokenProblem = ""
-        startTokenJob("cli_token_receive", [], tokenPending.length === 1 ? "Receiving 1 credit" : "Receiving " + tokenPending.length + " credits", true, null)
+        startTokenJob("cli_token_receive", [], tokenPending.length === 1 ? "Receiving 1 credit" : "Receiving " + tokenPending.length + " credits", true, null, false)
     }
 
     /// Starts a token job and follows it until it ends.
-    function startTokenJob(method, args, label, proves, after) {
+    function startTokenJob(method, args, label, proves, after, multi) {
         var job = { id: "", kind: method === "cli_token_send" ? "token_send" : "token_receive", label: label, started: Date.now(),
-                    proves: proves, count: tokenPending.length, after: after }
+                    proves: proves, count: tokenPending.length, after: after, multi: multi === true, send: null }
         tokenJob = job
         askLater(method, args, function(value) {
             job.id = value.id
@@ -9210,6 +9223,33 @@ Item {
         })
     }
 
+    property int afterSendRereadIndex: -1
+    function startAfterSendRereads() {
+        afterSendRereadIndex = 0
+        afterSendRereadTimer.interval = Logic.AFTER_SEND_REREADS_MS[0]
+        afterSendRereadTimer.restart()
+    }
+    Timer {
+        id: afterSendRereadTimer
+        repeat: false
+        onTriggered: {
+            if (root.afterSendRereadIndex < 0)
+                return
+            if (root.walletNet === "0.4")
+                root.loadBridgeNet(true)
+            root.loadTokens()
+            var next = root.afterSendRereadIndex + 1
+            if (next < Logic.AFTER_SEND_REREADS_MS.length) {
+                var prev = Logic.AFTER_SEND_REREADS_MS[root.afterSendRereadIndex]
+                root.afterSendRereadIndex = next
+                interval = Math.max(1000, Logic.AFTER_SEND_REREADS_MS[next] - prev)
+                restart()
+            } else {
+                root.afterSendRereadIndex = -1
+            }
+        }
+    }
+
     function tokenCheckJob() {
         var job = tokenJob
         if (job === null || job.id === "" || job.asking)
@@ -9217,8 +9257,17 @@ Item {
         job.asking = true
         askLater("job", [job.id], function(value) {
             job.asking = false
-            if (tokenJob !== job || value.state === "running")
+            if (tokenJob !== job)
                 return
+            if (value.state === "running") {
+                var prevLanded = job.send && Number(job.send.landed) ? Number(job.send.landed) : 0
+                job.send = value.send || null
+                var nextLanded = job.send && Number(job.send.landed) ? Number(job.send.landed) : 0
+                clockTick = Date.now()
+                if (nextLanded > prevLanded && walletNet === "0.4")
+                    loadBridgeNet(true)
+                return
+            }
             tokenJob = null
             if (value.state === "done") {
                 if (job.kind === "token_receive")
@@ -9235,6 +9284,7 @@ Item {
             loadCliBalance()
             if (walletNet === "0.4")
                 loadBridgeNet(true)
+            startAfterSendRereads()
         }, function() { job.asking = false })
     }
 
@@ -9242,7 +9292,7 @@ Item {
     function tokenJobLine(job) {
         var seconds = Math.max(0, Math.floor((Math.max(clockTick, Date.now()) - job.started) / 1000))
         if (!job.proves)
-            return Logic.publicSendLine(job.label, seconds, namesNet)
+            return Logic.tokenSendRunningLine(job.label, seconds, namesNet, job.send, job.multi)
         var each = job.kind === "token_receive" && job.count > 1 ? " each" : ""
         return job.label + ": proving it on this computer, so the chain never learns the private side. This takes 7-12 minutes" + each
             + " on a fast computer; " + Math.floor(seconds / 60) + " min so far. You can keep using Names meanwhile."
@@ -9258,7 +9308,7 @@ Item {
     Timer {
         interval: 3000
         repeat: true
-        running: root.section === "wallet" && root.tokenProgram !== "" && (root.tokenUpdating || (root.tokenHoldings === null && root.tokenError === ""))
+        running: root.section === "wallet" && root.tokenProgram !== "" && (root.tokenUpdating || (root.tokenHoldings === null && (root.tokenError === "" || /^still reading\b/i.test(root.tokenError))))
         onTriggered: root.loadTokens()
     }
 
@@ -16978,7 +17028,7 @@ Item {
                     StatusLine {
                         readonly property string problem: root.sendProblem() !== "" ? root.sendProblem() : root.sendKind === "chain" ? root.chainProblem : root.sendKind === "token" ? root.tokenProblem : ""
                         visible: problem !== ""
-                        kind: problem === Logic.NOT_SEEN_YET_LINE ? "waiting" : "problem"
+                        kind: Logic.problemIsWait(problem) ? "waiting" : "problem"
                         text: problem
                     }
                     Action {
@@ -17032,6 +17082,15 @@ Item {
                             }
                         }
                         Fact { visible: root.sendFee() !== ""; label: "Network fee"; value: root.sendFee() }
+                        Hint {
+                            readonly property string feeWarn: root.sendKind === "token" && root.sendUsesPublic() && root.namesNet === "0.4"
+                                ? Logic.tokenSendFeeWarning(Logic.tokenSendFee(root.feeQuote, root.sendTokenPlan()), root.walletPublicBalance)
+                                : ""
+                            visible: feeWarn !== ""
+                            color: root.waitTone
+                            font.pixelSize: root.px(15)
+                            text: feeWarn
+                        }
                         Hint { font.pixelSize: root.px(16); text: root.sendSeen() }
                         Hint { font.pixelSize: root.px(16); text: root.sendTakes() + " It can't be undone." }
                         // Flow, not a row: at 390 the two buttons made the card wider than the window (0.21.7).
