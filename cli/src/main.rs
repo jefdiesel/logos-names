@@ -3920,7 +3920,25 @@ async fn run_wallet(args: Vec<String>, overrides: Option<WalletConfigOverrides>)
                 _ if wallet_gave_up_waiting(&error) => return Err(anyhow!(WALLET_NOT_SEEN_YET)),
                 _ => return Err(error),
             },
-            Ok(SubcommandReturnValue::TransactionExecuted { tx_hash }) => sent = Some(tx_hash),
+            Ok(SubcommandReturnValue::TransactionExecuted { tx_hash }) => {
+                // Verify the receipt: a transaction included in a block may have reverted on chain,
+                // and must never be reported as done.
+                if let Ok(Some(receipt)) = wallet::WalletSequencerClient::get_transaction_receipt(wallet.client(), tx_hash).await {
+                    let outcome = Outcome::of_receipt(&receipt);
+                    if outcome.reverted {
+                        if let Some(fee) = outcome.fee {
+                            println!("fee paid: {fee}");
+                        }
+                        let block = sequencer_service_rpc::RpcClient::get_transaction(wallet.client(), tx_hash)
+                            .await
+                            .ok()
+                            .flatten()
+                            .map(|(_, block)| block);
+                        bail!("{}", reverted_text(tx_hash, block, outcome.fee));
+                    }
+                }
+                sent = Some(tx_hash);
+            }
             Ok(_) => {}
         }
     } else if continuous_run {

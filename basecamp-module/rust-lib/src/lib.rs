@@ -2452,10 +2452,66 @@ const MODULE_VERSION: &str = "0.23.9";
 /// a revert, or a stop before anything was submitted means nothing of it stands.
 fn commit_may_have_landed(why: &str) -> bool {
     let why = why.to_ascii_lowercase();
-    !why.contains("but reverted")
+    !why.contains("reverted")
+        && !why.contains("didn't take")
         && ["submitted", "did not finalize", "not finalize", "timed out", "didn't answer", "no answer", "took more than", "not seen"]
             .iter()
             .any(|sign| why.contains(sign))
+}
+
+/// Inserts thousands separators into an unsigned decimal digit string (`"562032"` → `"562,032"`).
+fn group_digits_str(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        return trimmed.to_owned();
+    }
+    let bytes = trimmed.as_bytes();
+    let mut out = String::with_capacity(bytes.len() + bytes.len() / 3);
+    for (i, &b) in bytes.iter().enumerate() {
+        if i > 0 && (bytes.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(b as char);
+    }
+    out
+}
+
+/// Extracts the fee charged from a CLI revert error (`"its fee of 562032 was charged"` or
+/// `"fee paid: 562032"`), as plain digits without separators.
+fn reverted_fee_from_error(why: &str) -> Option<String> {
+    let take_digits = |rest: &str| -> Option<String> {
+        let digits: String = rest
+            .trim_start()
+            .chars()
+            .take_while(|c| c.is_ascii_digit() || *c == ',')
+            .filter(|c| c.is_ascii_digit())
+            .collect();
+        (!digits.is_empty()).then_some(digits)
+    };
+    if let Some((_, rest)) = why.split_once("its fee of ") {
+        if let Some(d) = take_digits(rest) {
+            return Some(d);
+        }
+    }
+    if let Some((_, rest)) = why.split_once("fee paid:") {
+        if let Some(d) = take_digits(rest) {
+            return Some(d);
+        }
+    }
+    None
+}
+
+/// Plain line for a registration commit or reveal that was included on chain but reverted.
+fn reverted_step_line(step: u8, fee: Option<&str>) -> String {
+    let fee_clause = fee.map_or_else(
+        || "Its fee was charged.".to_owned(),
+        |f| format!("Its fee of {} was charged.", group_digits_str(f)),
+    );
+    if step == 1 {
+        format!("Step 1 didn't take (the chain refused it late). {fee_clause} Press Register to try again.")
+    } else {
+        format!("Step 2 didn't take (the chain refused it late). {fee_clause}")
+    }
 }
 
 /// How far this computer's clock may run ahead of the chain's before a registration's commitment
@@ -5889,13 +5945,51 @@ impl Names {
                 )
             });
         }
-        let sent = wallet::send_with_fee(&self.cli_setup()?, change)?;
+        let mut sent = wallet::send_with_fee(&self.cli_setup()?, change)?;
+        if !sent.confirmed {
+            // The CLI stopped waiting (or hit SEND timeout) after submitting. Check the chain
+            // receipt once before answering: a reverted tx must never be returned as ok/done.
+            if let Ok(status) = registry::tx_status(
+                &registry.sequencer,
+                &sent.tx,
+                registry::Deadline::after(std::time::Duration::from_secs(10)),
+            ) {
+                match status {
+                    registry::TxStatus::Applied { block } => {
+                        sent.confirmed = true;
+                        if sent.block.is_none() {
+                            sent.block = block;
+                        }
+                        if sent.fee["paid"].is_null() {
+                            if let Some(paid) = registry::tx_fee_paid(
+                                &registry.sequencer,
+                                &sent.tx,
+                                registry::Deadline::after(std::time::Duration::from_secs(10)),
+                            ) {
+                                sent.fee = json!({ "about": sent.fee["about"], "at_most": sent.fee["at_most"], "paid": paid.to_string() });
+                            }
+                        }
+                    }
+                    registry::TxStatus::Reverted { block, fee } => {
+                        let block_text = block.map_or_else(|| "a block".to_owned(), |b| format!("block {b}"));
+                        let fee_text = fee.map_or_else(|| "its fee".to_owned(), |f| format!("its fee of {f}"));
+                        return Err(format!(
+                            "{} was included in {block_text} but reverted: it failed on chain or raced with another change; {fee_text} was charged and nothing else applied",
+                            sent.tx
+                        ));
+                    }
+                    registry::TxStatus::Pending => {}
+                }
+            }
+        }
         Ok(merged(
             json!({
                 "name": name,
                 "signer": registry::account_text(&change.signer),
                 "tx": sent.tx,
                 "tx_fee": sent.fee,
+                "confirmed": sent.confirmed,
+                "block": sent.block,
             }),
             &change.extra,
         ))
@@ -5998,6 +6092,7 @@ impl Names {
             let held = self.held()?;
             let change = build(&registry, &held.public)?;
             let sent = self.send(&registry, &held, name, &change)?;
+            let confirmed = sent["confirmed"].as_bool().unwrap_or(true);
             let mut entry = json!({
                 "kind": kind,
                 "chain": "lez",
@@ -6005,8 +6100,15 @@ impl Names {
                 "name": name,
                 "hash": sent["tx"],
                 "fee": sent["tx_fee"],
-                "state": "done",
+                "state": if confirmed { "done" } else { "sending" },
             });
+            if confirmed {
+                if let Some(block) = sent["block"].as_u64() {
+                    entry["block"] = json!(block);
+                }
+            } else {
+                entry["follow"] = json!(true);
+            }
             if let Some(key) = key {
                 entry["key"] = json!(key);
             }
@@ -6101,15 +6203,25 @@ impl Names {
             return Err(format!("could not keep a note of the repair ({error}), so nothing was sent"));
         }
         match self.send(&registry, &held, &name, &change) {
-            // The names CLI answers once the change applied.
+            // The names CLI answers once the change applied; if it stopped waiting after
+            // submitting, follow the receipt instead of marking it done prematurely.
             Ok(sent) => {
-                activity::update(&dir, &entry, &json!({ "state": "done", "hash": sent["tx"] }));
-                if let Some(saved) = tried.get(&key).cloned() {
-                    tried.insert(key, merged(saved, &json!({ "landed": true })));
-                    let _ = cli::write_private(&file, Value::Object(tried).to_string().as_bytes());
+                let confirmed = sent["confirmed"].as_bool().unwrap_or(true);
+                if confirmed {
+                    let mut patch = json!({ "state": "done", "hash": sent["tx"] });
+                    if let Some(block) = sent["block"].as_u64() {
+                        patch["block"] = json!(block);
+                    }
+                    activity::update(&dir, &entry, &patch);
+                    if let Some(saved) = tried.get(&key).cloned() {
+                        tried.insert(key, merged(saved, &json!({ "landed": true })));
+                        let _ = cli::write_private(&file, Value::Object(tried).to_string().as_bytes());
+                    }
+                } else {
+                    activity::update(&dir, &entry, &json!({ "state": "sending", "follow": true, "hash": sent["tx"] }));
                 }
                 self.forget_balances();
-                Ok(merged(sent, &json!({ "repaired": true })))
+                Ok(merged(sent, &json!({ "repaired": confirmed })))
             }
             Err(why) => {
                 // It may have gone through: the next `repair_name` settles it from the record.
@@ -6267,7 +6379,11 @@ impl Names {
                 let sent = match self.send(&registry, &held, &name, &change) {
                     Ok(sent) => sent,
                     Err(why) => {
-                        self.log_activity(json!({
+                        let reverted = why.to_ascii_lowercase().contains("reverted");
+                        let hash = why.split_whitespace().find(|word| word.len() == 64 && word.bytes().all(|b| b.is_ascii_hexdigit()));
+                        let fee = reverted.then(|| reverted_fee_from_error(&why)).flatten();
+                        let problem = if reverted { reverted_step_line(2, fee.as_deref()) } else { why.clone() };
+                        let mut entry = json!({
                             "kind": "name_reveal",
                             "chain": "lez",
                             "from": format!("Public/{}", registry::account_text(&owner)),
@@ -6275,8 +6391,23 @@ impl Names {
                             "amount": change.extra["deposit"].as_str().or_else(|| change.extra["fee"].as_str()),
                             "charge": if change.extra["deposit"].is_string() { json!("deposit") } else if change.extra["fee"].is_string() { json!("fee") } else { Value::Null },
                             "state": "failed",
-                            "problem": why,
-                        }));
+                            "problem": problem,
+                        });
+                        if let Some(h) = hash {
+                            entry["hash"] = json!(h);
+                        }
+                        if let Some(paid) = fee {
+                            entry["fee"] = json!({ "about": Value::Null, "at_most": Value::Null, "paid": paid });
+                        }
+                        self.log_activity(entry);
+                        if reverted {
+                            // A reverted reveal already landed and failed; it can't land later, so
+                            // clear the in-flight mark to let the next attempt retry cleanly.
+                            saved.revealed_at = None;
+                            commitments.put(&registry.program, &name, &saved);
+                            commitments.save();
+                            return Err(problem);
+                        }
                         return Err(format!("{why}; the reveal is not sent again for {}, in case it went through", reveal_cooldown_words(saved.window_ms())));
                     }
                 };
@@ -6295,7 +6426,8 @@ impl Names {
                         }));
                     }
                 }
-                self.log_activity(json!({
+                let confirmed = sent["confirmed"].as_bool().unwrap_or(true);
+                let mut reveal_entry = json!({
                     "kind": "name_reveal",
                     "chain": "lez",
                     "from": format!("Public/{}", registry::account_text(&owner)),
@@ -6304,8 +6436,16 @@ impl Names {
                     "charge": if sent["deposit"].is_string() { json!("deposit") } else if sent["fee"].is_string() { json!("fee") } else { Value::Null },
                     "hash": sent["tx"],
                     "fee": sent["tx_fee"],
-                    "state": "done",
-                }));
+                    "state": if confirmed { "done" } else { "sending" },
+                });
+                if confirmed {
+                    if let Some(block) = sent["block"].as_u64() {
+                        reveal_entry["block"] = json!(block);
+                    }
+                } else {
+                    reveal_entry["follow"] = json!(true);
+                }
+                self.log_activity(reveal_entry);
                 saved.revealed = sent["tx"].as_str().map(str::to_owned);
                 saved.revealed_at = Some(chain_now);
                 commitments.put(&registry.program, &name, &saved);
@@ -6343,21 +6483,31 @@ impl Names {
         let sent = match self.send_with_reserve(&registry, &held, &name, &change, Some(reveal_fee_max)) {
             Ok(sent) => sent,
             Err(why) => {
-                // Included but reverted: its fee was charged, so the History says so (0.21.12:
-                // round 8's reverted commit took a fee with no row while the line said "look in
-                // Activity for any fee").
-                if why.contains("but reverted") {
+                // Included but reverted: its fee was charged, so the History says so (0.21.12,
+                // R2 B2: Activity is `failed` with fee paid, plain line, and commitment removed
+                // so Register works again).
+                let reverted = why.to_ascii_lowercase().contains("reverted");
+                let returned = if reverted {
                     let hash = why.split_whitespace().find(|word| word.len() == 64 && word.bytes().all(|b| b.is_ascii_hexdigit()));
-                    self.log_activity(json!({
+                    let fee = reverted_fee_from_error(&why);
+                    let plain = reverted_step_line(1, fee.as_deref());
+                    let mut entry = json!({
                         "kind": "name_commit",
                         "chain": "lez",
                         "from": format!("Public/{}", registry::account_text(&saved.owner)),
                         "name": name,
                         "hash": hash,
                         "state": "failed",
-                        "problem": why,
-                    }));
-                }
+                        "problem": plain,
+                    });
+                    if let Some(paid) = fee {
+                        entry["fee"] = json!({ "about": Value::Null, "at_most": Value::Null, "paid": paid });
+                    }
+                    self.log_activity(entry);
+                    plain
+                } else {
+                    why.clone()
+                };
                 // Nothing of it stands on the chain (refused, reverted, or never sent): the kept
                 // commitment goes. One that may have gone through (no answer) stays, for the next
                 // ask to look for.
@@ -6365,18 +6515,27 @@ impl Names {
                     commitments.remove(&registry.program, &name);
                     commitments.save();
                 }
-                return Err(why);
+                return Err(returned);
             }
         };
-        self.log_activity(json!({
+        let confirmed = sent["confirmed"].as_bool().unwrap_or(true);
+        let mut commit_entry = json!({
             "kind": "name_commit",
             "chain": "lez",
             "from": format!("Public/{}", registry::account_text(&saved.owner)),
             "name": name,
             "hash": sent["tx"],
             "fee": sent["tx_fee"],
-            "state": "done",
-        }));
+            "state": if confirmed { "done" } else { "sending" },
+        });
+        if confirmed {
+            if let Some(block) = sent["block"].as_u64() {
+                commit_entry["block"] = json!(block);
+            }
+        } else {
+            commit_entry["follow"] = json!(true);
+        }
+        self.log_activity(commit_entry);
         self.remember(&registry.program, &name);
         Ok(merged(sent, &json!({ "stage": "committed", "ready_at": saved.ready_at(), "term": registry::term_label(term) })))
     }
@@ -14552,7 +14711,29 @@ impl Names {
                     let mut item_setup = setup.clone();
                     item_setup.registry = Some(registry::account_text(&program));
                     let limits = token_limits.get(&item.index).map(|(tok, lim)| (tok, lim));
-                    let sent = wallet::send_batch_call(&item_setup, &change, limits)?;
+                    let mut sent = wallet::send_batch_call(&item_setup, &change, limits)?;
+                    if !sent.confirmed {
+                        match registry::tx_status(
+                            &item_setup.sequencer,
+                            &sent.tx,
+                            registry::Deadline::after(std::time::Duration::from_secs(10)),
+                        ) {
+                            Ok(registry::TxStatus::Applied { .. }) => {
+                                sent.confirmed = true;
+                            }
+                            Ok(registry::TxStatus::Reverted { block, fee }) => {
+                                let block_text = block.map_or_else(|| "a block".to_owned(), |b| format!("block {b}"));
+                                let fee_text = fee.map_or_else(|| "its fee".to_owned(), |f| format!("its fee of {f}"));
+                                return Err(format!(
+                                    "{} was included in {block_text} but reverted: it failed on chain; {fee_text} was charged and nothing else applied",
+                                    sent.tx
+                                ));
+                            }
+                            Ok(registry::TxStatus::Pending) | Err(_) => {
+                                return Err(format!("{} was sent but not confirmed in a block yet; check Activity before retrying", sent.tx));
+                            }
+                        }
+                    }
                     let fee_paid = sent.fee["paid"]
                         .as_str()
                         .and_then(|s| s.parse::<u128>().ok())
@@ -14982,16 +15163,23 @@ impl Names {
             .collect();
         // History lines of sends whose job ended before their block (0.21.20): read the same way,
         // and settled by their receipt.
-        let followed: Vec<(String, String)> = config_dir()
+        let followed: Vec<(String, String, String, String)> = config_dir()
             .map(|dir| {
                 activity::all(&dir)
                     .into_iter()
                     .filter(|entry| entry["follow"] == true && entry["state"] == "sending")
-                    .filter_map(|entry| Some((entry["id"].as_str()?.to_owned(), entry["hash"].as_str().filter(|h| !h.is_empty())?.to_owned())))
+                    .filter_map(|entry| {
+                        Some((
+                            entry["id"].as_str()?.to_owned(),
+                            entry["hash"].as_str().filter(|h| !h.is_empty())?.to_owned(),
+                            entry["kind"].as_str().unwrap_or_default().to_owned(),
+                            entry["name"].as_str().unwrap_or_default().to_owned(),
+                        ))
+                    })
                     .collect()
             })
             .unwrap_or_default();
-        for (act_id, tx) in followed {
+        for (act_id, tx, act_kind, act_name) in followed {
             let seq = default_seq.clone();
             let key = format!("provider:tx:{seq}:{tx}");
             let (poll_seq, poll_tx) = (seq.clone(), tx.clone());
@@ -15021,16 +15209,43 @@ impl Names {
                 }
                 Some("reverted") => {
                     let fee = val["fee"].as_str().map(str::to_owned);
+                    let block_text = val["block"].as_u64().map_or_else(String::new, |b| format!(" in block {b}"));
                     let fee_text = fee.as_deref().map_or_else(|| "its fee".to_owned(), |fee| format!("its fee of {fee}"));
+                    let problem = if act_kind == "name_commit" {
+                        reverted_step_line(1, fee.as_deref())
+                    } else if act_kind == "name_reveal" {
+                        reverted_step_line(2, fee.as_deref())
+                    } else {
+                        format!("{tx} was included{block_text} but reverted: it failed on chain; {fee_text} was charged and nothing else applied")
+                    };
                     let mut settled = json!({
                         "state": "failed",
                         "follow": Value::Null,
-                        "problem": format!("{tx} was included in a block but reverted: it failed on chain; {fee_text} was charged and nothing else applied"),
+                        "block": val["block"],
+                        "problem": problem,
                     });
                     if let Some(fee) = fee {
                         settled["fee"] = json!({ "about": Value::Null, "at_most": Value::Null, "paid": fee });
                     }
                     activity::update(&dir, &act_id, &settled);
+                    // A reverted commit/reveal never took effect on chain: clear the dead
+                    // commitment (or in-flight reveal mark) so Register / reveal can run again.
+                    if !act_name.is_empty() {
+                        if let (Ok(registry), Ok(mut commitments)) = (self.registry(), pending()) {
+                            if act_kind == "name_commit" {
+                                if commitments.get(&registry.program, &act_name).is_some() {
+                                    commitments.remove(&registry.program, &act_name);
+                                    commitments.save();
+                                }
+                            } else if act_kind == "name_reveal" {
+                                if let Some(mut saved) = commitments.get(&registry.program, &act_name) {
+                                    saved.revealed_at = None;
+                                    commitments.put(&registry.program, &act_name, &saved);
+                                    commitments.save();
+                                }
+                            }
+                        }
+                    }
                     self.served.forget_key(&key);
                     balances_changed = true;
                 }
@@ -30051,6 +30266,163 @@ mod tests {
         assert_eq!(by_name("b1open")["may_land"], true);
         assert_eq!(by_name("b1closed")["landed"], false);
         assert_eq!(by_name("b1closed")["may_land"], false);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn reverted_commit_after_send_timeout_logs_failed_with_fee_and_clears_pending() {
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let program = [7_u8; 32];
+        let owner = registry::parse_account(PUBLIC).unwrap();
+        let tx = "268b5faa00000000000000000000000000000000000000000000000000000001";
+        // Simulate `names module send` giving up with NotSeenYet after printing `submitted <tx>`
+        // (same `confirmed: false` path as hitting the 300 s SEND timeout), while the chain
+        // receipt shows the tx was included in block 16113 and reverted with fee 562,032.
+        let zero = "00".repeat(32);
+        let max = "ff".repeat(32);
+        let script = format!(
+            "case \"$*\" in\n\
+             *\"module accounts\"*) echo '{{\"public\":[\"{PUBLIC}\"],\"private\":[]}}' ;;\n\
+             *\"module length-proof\"*) echo '{{\"tier\":0,\"kind\":\"non_member\",\"left\":{{\"id\":\"{zero}\",\"tier\":1}},\"left_index\":0,\"left_path\":[],\"right\":{{\"id\":\"{max}\",\"tier\":1}},\"right_path\":[]}}' ;;\n\
+             *\"module send\"*) echo 'submitted {tx}'; echo 'Error: not seen yet, still checking' >&2; exit 1 ;;\n\
+             esac"
+        );
+        let (mut names, dir) = with_wallet("b2-reverted-commit", &script);
+        names.program = Some(program);
+        let now_ms = registry::local_now();
+        let owner_text = registry::account_text(&owner);
+        let native_text = registry::account_text(&registry::NATIVE_TOKEN);
+        let clock_text = registry::account_text(registry::CLOCK_ACCOUNT);
+        let clock_prog_text = registry::account_text(&registry::clock_program());
+        let balance_bytes = 50_000_000u128.to_le_bytes().to_vec();
+        names.sequencer = registry::stub_rpc(move |request| {
+            let method = request["method"].as_str().unwrap_or_default();
+            if method == "getTransactionReceipt" {
+                return registry::rpc_ok(json!({
+                    "success": false,
+                    "block_id": 16113,
+                    "fee": { "gas_exec": 50000, "gas_stor": 900, "fee_base": 562032, "tip": 0, "refund": 0 }
+                }));
+            }
+            let account = request["params"][0]["account_id"].as_str().unwrap_or_default();
+            if account == clock_text {
+                let mut data = vec![64_u8, 65, 1, 0, 0, 0, 0, 0];
+                data.extend_from_slice(&now_ms.to_le_bytes());
+                return registry::rpc_ok(json!({ "nonce": 0, "data": { "shards": { &clock_prog_text: data } } }));
+            }
+            if account == owner_text {
+                return registry::rpc_ok(json!({ "nonce": 1, "data": { "shards": { &native_text: balance_bytes } } }));
+            }
+            registry::rpc_ok(json!({ "nonce": 0, "data": { "shards": {} } }))
+        });
+        let _ = shortlist::length_proof(&[1; 32]);
+        names.derived("b2revert");
+        let answer = parsed(&names.register_with_term("b2revert".into(), PUBLIC.into(), String::new(), "1y".into()));
+        assert_eq!(answer["success"], false, "reverted commit must fail: {answer}");
+        let err = answer["error"].as_str().unwrap_or_default();
+        assert_eq!(
+            err,
+            "Step 1 didn't take (the chain refused it late). Its fee of 562,032 was charged. Press Register to try again."
+        );
+        // Commitment was removed from pending.json so Register works again.
+        assert_eq!(pending().unwrap().get(&program, "b2revert"), None);
+        // Activity row is failed with fee paid, never done.
+        let rows = parsed(&names.activity(String::new()));
+        let row = rows["value"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["kind"] == "name_commit" && e["name"] == "b2revert")
+            .cloned()
+            .expect("commit activity row");
+        assert_eq!(row["state"], "failed", "{row}");
+        assert_eq!(row["hash"], tx, "{row}");
+        assert_eq!(row["fee"]["paid"], "562032", "{row}");
+        assert_eq!(row["problem"], err, "{row}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn unconfirmed_commit_is_followed_and_settled_failed_on_revert() {
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let program = [7_u8; 32];
+        let owner = registry::parse_account(PUBLIC).unwrap();
+        let tx = "268b5faa00000000000000000000000000000000000000000000000000000002";
+        let zero = "00".repeat(32);
+        let max = "ff".repeat(32);
+        let script = format!(
+            "case \"$*\" in\n\
+             *\"module accounts\"*) echo '{{\"public\":[\"{PUBLIC}\"],\"private\":[]}}' ;;\n\
+             *\"module length-proof\"*) echo '{{\"tier\":0,\"kind\":\"non_member\",\"left\":{{\"id\":\"{zero}\",\"tier\":1}},\"left_index\":0,\"left_path\":[],\"right\":{{\"id\":\"{max}\",\"tier\":1}},\"right_path\":[]}}' ;;\n\
+             *\"module send\"*) echo 'submitted {tx}'; echo 'Error: not seen yet, still checking' >&2; exit 1 ;;\n\
+             esac"
+        );
+        let (mut names, dir) = with_wallet("b2-followed-revert", &script);
+        names.program = Some(program);
+        let now_ms = registry::local_now();
+        let owner_text = registry::account_text(&owner);
+        let native_text = registry::account_text(&registry::NATIVE_TOKEN);
+        let clock_text = registry::account_text(registry::CLOCK_ACCOUNT);
+        let clock_prog_text = registry::account_text(&registry::clock_program());
+        let balance_bytes = 50_000_000u128.to_le_bytes().to_vec();
+        let receipt_ready = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let receipt_flag = receipt_ready.clone();
+        names.sequencer = registry::stub_rpc(move |request| {
+            let method = request["method"].as_str().unwrap_or_default();
+            if method == "getTransactionReceipt" {
+                if receipt_flag.load(std::sync::atomic::Ordering::SeqCst) {
+                    return registry::rpc_ok(json!({
+                        "success": false,
+                        "block_id": 16113,
+                        "fee": { "gas_exec": 50000, "gas_stor": 900, "fee_base": 562032, "tip": 0, "refund": 0 }
+                    }));
+                }
+                return registry::rpc_ok(Value::Null);
+            }
+            let account = request["params"][0]["account_id"].as_str().unwrap_or_default();
+            if account == clock_text {
+                let mut data = vec![64_u8, 65, 1, 0, 0, 0, 0, 0];
+                data.extend_from_slice(&now_ms.to_le_bytes());
+                return registry::rpc_ok(json!({ "nonce": 0, "data": { "shards": { &clock_prog_text: data } } }));
+            }
+            if account == owner_text {
+                return registry::rpc_ok(json!({ "nonce": 1, "data": { "shards": { &native_text: balance_bytes } } }));
+            }
+            registry::rpc_ok(json!({ "nonce": 0, "data": { "shards": {} } }))
+        });
+        let _ = shortlist::length_proof(&[1; 32]);
+        names.derived("b2late00");
+        let answer = parsed(&names.register_with_term("b2late00".into(), PUBLIC.into(), String::new(), "1y".into()));
+        assert_eq!(answer["success"], true, "{answer}");
+        assert_eq!(answer["value"]["confirmed"], false, "{answer}");
+        // While pending on chain, Activity must be `sending` with `follow: true`, NEVER `done`.
+        let rows = parsed(&names.activity(String::new()));
+        let row = rows["value"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["kind"] == "name_commit" && e["name"] == "b2late00")
+            .cloned()
+            .expect("commit activity row");
+        assert_eq!(row["state"], "sending", "{row}");
+        assert_eq!(row["follow"], true, "{row}");
+        // Once the block lands with a reverted receipt, provider_refresh settles it to failed,
+        // records fee paid + block, and clears pending.json so Register works again.
+        receipt_ready.store(true, std::sync::atomic::Ordering::SeqCst);
+        names.provider_refresh();
+        let rows = parsed(&names.activity(String::new()));
+        let row = rows["value"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["kind"] == "name_commit" && e["name"] == "b2late00")
+            .cloned()
+            .expect("settled commit row");
+        assert_eq!(row["state"], "failed", "{row}");
+        assert_eq!(row["block"], 16113, "{row}");
+        assert_eq!(row["fee"]["paid"], "562032", "{row}");
+        assert!(row["problem"].as_str().unwrap_or_default().contains("Step 1 didn't take"), "{row}");
+        assert_eq!(pending().unwrap().get(&program, "b2late00"), None);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -29,6 +29,8 @@ pub struct Sent {
     /// read the chain back until it lands.
     pub confirmed: bool,
     pub fee: Value,
+    /// The block in which the transaction applied, when the CLI reported it.
+    pub block: Option<u64>,
 }
 
 /// The accounts in the wallet, each kind in the wallet's own order. A private
@@ -197,9 +199,14 @@ fn inclusion_timed_out(err: &str, out: &str) -> bool {
 fn interpret_send_outcome(outcome: cli::RunOutcome) -> Result<Sent, String> {
     let tx = submitted(&outcome.out).map(str::to_owned);
     let fee = cli::parse_fee(&outcome.out);
+    let block = cli::landed_block(&outcome.out);
+    // A reverted transaction is never confirmed or followed as pending, regardless of exit code.
+    if reverted_in(&outcome.err, &outcome.out) {
+        return Err(cli::failure(&outcome.err, &outcome.out));
+    }
     if outcome.timed_out {
         if let Some(tx) = tx {
-            return Ok(Sent { tx, confirmed: false, fee });
+            return Ok(Sent { tx, confirmed: false, fee, block: None });
         }
         return Err(outcome
             .timeout_message
@@ -207,14 +214,14 @@ fn interpret_send_outcome(outcome: cli::RunOutcome) -> Result<Sent, String> {
     }
     if outcome.code != Some(0) {
         if let Some(tx) = tx {
-            if !reverted_in(&outcome.err, &outcome.out) && inclusion_timed_out(&outcome.err, &outcome.out) {
-                return Ok(Sent { tx, confirmed: false, fee });
+            if inclusion_timed_out(&outcome.err, &outcome.out) {
+                return Ok(Sent { tx, confirmed: false, fee, block: None });
             }
         }
         return Err(cli::failure(&outcome.err, &outcome.out));
     }
     let tx = tx.ok_or_else(|| "the names CLI sent nothing".to_owned())?;
-    Ok(Sent { tx, confirmed: true, fee })
+    Ok(Sent { tx, confirmed: true, fee, block })
 }
 
 /// Signs `change` with its signer, tries it, sends it and waits for its block.
@@ -431,6 +438,16 @@ mod tests {
         let sent = interpret_send_outcome(confirmed).expect("confirmed send");
         assert_eq!(sent.tx, "cafebabe");
         assert!(sent.confirmed);
+        assert_eq!(sent.block, Some(12));
         assert_eq!(sent.fee["paid"], "1234");
+        // Even if the CLI exited 0 or timed out, a reverted line is always an error.
+        let reverted_exit0 = cli::RunOutcome {
+            code: Some(0),
+            out: "submitted deadbeef\ndeadbeef was included in block 16113 but reverted: its fee of 562032 was charged\n".to_owned(),
+            err: String::new(),
+            timed_out: false,
+            timeout_message: None,
+        };
+        assert!(interpret_send_outcome(reverted_exit0).unwrap_err().contains("reverted"));
     }
 }

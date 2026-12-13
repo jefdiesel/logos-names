@@ -7584,6 +7584,12 @@ Item {
             pending = null
             registerWaiting = ""
             registerRetries = 0
+            if (value && value.confirmed === false) {
+                commitFollow = { name: name, at: Date.now() }
+                say(Logic.commitFollowLine(commitFollow, "waiting"), "waiting")
+                loadMine()
+                return
+            }
             // The Register panel goes away with the name chosen: said on the page.
             say("Step 1 of 2 sent for " + name + " (" + Logic.termLabel(term) + "). A public commit waits 5 minutes; step 2 then goes out by itself while Names is open. Names shows it.", "waiting", "")
             if (missing === name)
