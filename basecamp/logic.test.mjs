@@ -6069,6 +6069,21 @@ check("poolAgreedText: add and remove carry the plan; bad or missing values ask 
     [true, true, true]);
 }
 
+// 0.23.9 R2 B-c: top line clears stale Step 1 of 2 notice once the name is in myNames.
+{
+  const Logic = await import("./qml/logic.mjs");
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  check("0.23.9-B-c: staleStep1NoticeFinished detects finished name in top banner and Main.qml clears it in loadMine",
+    [
+      Logic.staleStep1NoticeFinished("Step 1 of 2 sent for hlr2123546 (1 year). A public commit waits 5 minutes; step 2 then goes out by itself while Names is open. Names shows it.", [{ name: "hlr2123546" }]),
+      Logic.staleStep1NoticeFinished("Step 1 of 2 for hlr2123546 is on the chain. Step 2 goes out by itself; Names shows when it finishes.", [{ name: "hlr2123546" }]),
+      Logic.staleStep1NoticeFinished("Step 1 of 2 sent for othername (1 year). …", [{ name: "hlr2123546" }]),
+      Logic.staleStep1NoticeFinished("hlr2123546 is yours.", [{ name: "hlr2123546" }]),
+      qml.includes("Logic.staleStep1NoticeFinished(notice, myNames)"),
+    ],
+    ["hlr2123546", "hlr2123546", "", "", true]);
+}
+
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
 // 0.21.20 (deal-room spike S6): a Send that was sent and not seen in a block yet is a wait, never
 // "didn't go through"; an older tool's words count too; a revert is still a failure.

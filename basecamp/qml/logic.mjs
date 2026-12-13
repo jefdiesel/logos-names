@@ -7073,6 +7073,24 @@ export function pendingCommitBlocksRegister(pendingNames, name) {
     })
 }
 
+/// Whether the top banner `notice` is still showing a "Step 1 of 2 ..." registration line for
+/// a name that is already held in `myNames` (returns that name, or "").
+export function staleStep1NoticeFinished(notice, myNames) {
+    var line = String(notice || "")
+    if (!/^Step 1 of 2\b/.test(line) || !Array.isArray(myNames))
+        return ""
+    for (var i = 0; i < myNames.length; i++) {
+        var entry = myNames[i]
+        var name = entry && entry.name ? String(entry.name) : ""
+        if (name === "")
+            continue
+        if (line.indexOf("Step 1 of 2 sent for " + name + " ") === 0
+            || line.indexOf("Step 1 of 2 for " + name + " ") === 0)
+            return name
+    }
+    return ""
+}
+
 export function commitFollowState(follow, pendingNames, myNames, now, limitMs) {
     if (!follow || !follow.name)
         return "none"

@@ -6626,11 +6626,16 @@ Item {
             before.forEach(function(p) {
                 if (pendingNames.some(function(q) { return q.name === p.name }))
                     return
-                if (myNames.some(function(n) { return n.name === p.name }))
+                if (myNames.some(function(n) { return n.name === p.name })) {
                     setRegisterResult(p.name, p.name + " is yours.", "done")
-                else if (!registerResults[p.name])
+                    if (notice === "" || Logic.staleStep1NoticeFinished(notice, [p]) !== "")
+                        say(p.name + " is yours.", false)
+                } else if (!registerResults[p.name])
                     setRegisterResult(p.name, p.name + ": registration didn't land; register it again.", "problem")
             })
+            var finishedNotice = Logic.staleStep1NoticeFinished(notice, myNames)
+            if (finishedNotice !== "")
+                say(finishedNotice + " is yours.", false)
             // LEZ 0.4: a registration that was under way and is now a name of this wallet with no
             // public account gets its holder account published (the default; the person unticks
             // it on Register). The reveal answers "revealed", never "registered": the name shows

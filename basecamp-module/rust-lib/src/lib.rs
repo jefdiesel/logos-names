@@ -7557,16 +7557,26 @@ fn mine_read(
             (name.clone(), promised)
         })
         .collect();
-    let commit_landed: Vec<String> = std::thread::scope(|scope| {
+    let (commit_landed, commit_absent): (Vec<String>, Vec<String>) = std::thread::scope(|scope| {
         let readers: Vec<_> = commit_promises
             .iter()
             .map(|(name, promised)| {
                 let name = name.clone();
                 let promised = *promised;
-                scope.spawn(move || (name, registry.commitment_made(&promised).ok().flatten().is_some()))
+                scope.spawn(move || (name, registry.commitment_made(&promised)))
             })
             .collect();
-        readers.into_iter().filter_map(|r| r.join().ok()).filter_map(|(name, ok)| ok.then_some(name)).collect()
+        let (mut landed_out, mut absent_out) = (Vec::new(), Vec::new());
+        for r in readers {
+            if let Ok((name, Ok(found))) = r.join() {
+                if found.is_some() {
+                    landed_out.push(name);
+                } else {
+                    absent_out.push(name);
+                }
+            }
+        }
+        (landed_out, absent_out)
     });
     let chain_now = if pending_checks.is_empty() { None } else { registry.now().ok() };
     let held_public: Vec<String> = held.iter().map(registry::account_text).collect();
@@ -7576,6 +7586,7 @@ fn mine_read(
         "landed": landed,
         "reveal_landed": reveal_landed,
         "commit_landed": commit_landed,
+        "commit_absent": commit_absent,
         "chain_now": chain_now,
         "held_public": held_public,
     }))
@@ -8028,7 +8039,14 @@ impl NamesModule for Names {
                 Err(Err(why)) => return Err(why),
             };
             let listed = |field: &str| -> Vec<String> { read[field].as_array().map(Vec::as_slice).unwrap_or_default().iter().filter_map(|n| n.as_str().map(str::to_owned)).collect() };
-            let (found, landed, reveal_landed, commit_landed, held_public) = (listed("found"), listed("landed"), listed("reveal_landed"), listed("commit_landed"), listed("held_public"));
+            let (found, landed, reveal_landed, commit_landed, commit_absent, held_public) = (
+                listed("found"),
+                listed("landed"),
+                listed("reveal_landed"),
+                listed("commit_landed"),
+                listed("commit_absent"),
+                listed("held_public"),
+            );
             let chain_now = read["chain_now"].as_u64();
             let mut kept = Vec::new();
             for (name, added) in remembered.iter().cloned() {
@@ -8086,6 +8104,14 @@ impl NamesModule for Names {
                     Some(chain) => chain < commit_by,
                     None => local < commit_by.saturating_add(LOCAL_CLOCK_SLACK_MS),
                 };
+                // B-c: once the chain confirms both that the commitment account does not exist
+                // and that the chain clock is past its commit window, it can never land: drop it
+                // from pending.json so it is no longer listed as committed.
+                if !is_landed && !may_land && saved.revealed.is_none() && commit_absent.contains(&name) && chain_now.is_some() {
+                    commitments.remove(&registry.program, &name);
+                    changed = true;
+                    continue;
+                }
                 under_way.push(json!({
                     "name": name,
                     "display": format!("{name}{}", registry::NAME_SUFFIX),
@@ -30264,8 +30290,10 @@ mod tests {
         assert_eq!(by_name("b1landed")["may_land"], false);
         assert_eq!(by_name("b1open")["landed"], false);
         assert_eq!(by_name("b1open")["may_land"], true);
-        assert_eq!(by_name("b1closed")["landed"], false);
-        assert_eq!(by_name("b1closed")["may_land"], false);
+        // B-c: b1closed has no commitment on chain and its commit window passed, so mine()
+        // drops it from pending.json and no longer lists it as committed.
+        assert!(entries.iter().all(|e| e["name"] != "b1closed"), "unlandable commitment must not be listed: {entries:?}");
+        assert_eq!(pending().unwrap().get(&program, "b1closed"), None);
         let _ = std::fs::remove_dir_all(dir);
     }
 
