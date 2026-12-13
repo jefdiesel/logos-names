@@ -2546,7 +2546,7 @@ export function amountHolds(amount) {
 /// row of its own in this list, at 0 too, and its account's own LEZ (what pays that account's
 /// network fees) isn't a second "LEZ" row: it rides on the token row as `fee`, shown in the gear.
 /// Such rows carry `added: true` and `addedState` ("ready" | "setting_up").
-export function assetRows(blocks, known, keep, main, wrappedNative, added, anyUnread) {
+export function assetRows(blocks, known, keep, main, wrappedNative, added, anyUnread, hold) {
     var byDef = {}
     ;(Array.isArray(known) ? known : []).forEach(function(k) { if (k && k.definition && !byDef[k.definition]) byDef[String(k.definition)] = k })
     var wn = wrappedNativeToken(wrappedNative)
@@ -2663,7 +2663,27 @@ export function assetRows(blocks, known, keep, main, wrappedNative, added, anyUn
     rows.forEach(function(r) {
         if (!mergeable(r)) { combined.push(r); return }
         var grp = byMergeDef[r.definition]
-        if (!grp || grp.length <= 1) { combined.push(r); return }
+        if (!grp || grp.length <= 1) {
+            if (hold && hold.definition && String(hold.definition) === String(r.definition)) {
+                var d1 = r.asset && r.asset.base !== undefined && r.asset.base !== null
+                    ? String(r.asset.base)
+                    : String(r.amount || "0").replace(/,/g, "")
+                if (!/^\d+$/.test(d1)) d1 = "0"
+                var capped1 = totalDuringSend(d1, r.definition, hold)
+                if (capped1 !== d1) {
+                    var k1 = byDef[r.definition] || null
+                    var amt1 = k1 ? decimalShown(capped1, k1.decimals) : grouped(capped1)
+                    var copy1 = {}
+                    for (var prop1 in r) copy1[prop1] = r[prop1]
+                    copy1.amount = amt1
+                    copy1.asset = r.asset ? Object.assign({}, r.asset, { base: capped1, amount: amt1 }) : { base: capped1, amount: amt1, definition: r.definition, symbol: r.symbol }
+                    combined.push(copy1)
+                    return
+                }
+            }
+            combined.push(r)
+            return
+        }
         if (emittedMerged[r.definition]) return
         emittedMerged[r.definition] = true
         var places = grp.map(function(x) {
@@ -2680,6 +2700,7 @@ export function assetRows(blocks, known, keep, main, wrappedNative, added, anyUn
             }
         })
         var totalBase = places.reduce(function(sum, p) { return addDigits(sum, p.base) || sum }, "0")
+        totalBase = totalDuringSend(totalBase, r.definition, hold)
         var k = byDef[r.definition] || null
         var isWrapped = !k && !!wn && wn.definition === r.definition
         var totalAmount = k ? decimalShown(totalBase, k.decimals) : grouped(totalBase)
@@ -6853,6 +6874,8 @@ export function walletHeaderBalance(walletNet, walletAddress, bridgeNet, cliBala
         for (var i = 0; i < rows.length; i++) {
             var row = rows[i]
             if (row && String(row.account || "") === want) {
+                if (row.unread === true)
+                    return null
                 if (!row.found)
                     return "0"
                 var nativeBal = row.native !== undefined && row.native !== null ? String(row.native).trim() : ""
@@ -7112,8 +7135,8 @@ export const TOKEN_STEP_COST = {
     transfer: { cycles: 27704, bytes: 1049 },
 }
 
-/// When the app re-reads balances and tokens after a token send ends (in ms from the end).
-export const AFTER_SEND_REREADS_MS = [5000, 15000, 40000]
+/// When the app re-reads balances and tokens after a send ends (in ms from the end).
+export const AFTER_SEND_REREADS_MS = [1000, 4000, 8000, 15000, 25000, 40000, 70000]
 
 /// Honest fee estimate for a public official-token send on LEZ 0.4, or null without a quote
 /// with `base_fee_exec > 0` or an ok plan.
@@ -8579,10 +8602,56 @@ export function tokenSendRowFromPlaces(places, known) {
     }
 }
 
+/// The total to show for a token while one of its sends is running or just ended.
+/// `hold`: null, or {definition, before, amount, own, ended}: `before` = the total (base units) when Send it was
+/// pressed; `amount` = what is being sent; `own` = true when it goes to another account of this wallet;
+/// `ended` = the job ended in "done". While it runs the figure never exceeds `before`; once it ended it never
+/// exceeds `before − amount` (or `before` when `own`). Lower readings pass through.
+export function totalDuringSend(total, definition, hold) {
+    var t = String(total === null || total === undefined ? "" : total)
+    if (!hold || typeof hold !== "object" || String(hold.definition || "") !== String(definition || ""))
+        return t
+    var before = String(hold.before === null || hold.before === undefined ? "" : hold.before).trim()
+    var amount = String(hold.amount === null || hold.amount === undefined ? "0" : hold.amount).trim()
+    if (!/^[0-9]+$/.test(t) || !/^[0-9]+$/.test(before))
+        return t
+    var cap = !hold.ended || hold.own === true ? before : subDigitsOrZero(before, /^[0-9]+$/.test(amount) ? amount : "0")
+    return atLeast(t, cap) ? cap : t
+}
+
+/// The Assets rows with a token's figure marked `checking` while its own token account (`tokenAccounts`:
+/// definition → account) is among the accounts not read yet (`blocks`: each {account, unread}).
+export function withPartialTotals(rows, tokenAccounts, blocks) {
+    var list = Array.isArray(rows) ? rows : []
+    var map = tokenAccounts && typeof tokenAccounts === "object" ? tokenAccounts : null
+    if (!map || !Array.isArray(blocks) || blocks.length === 0)
+        return list
+    var bare = function(a) { return String(a || "").replace(/^(Public|Private)\//, "") }
+    var unread = {}
+    for (var i = 0; i < blocks.length; i++) {
+        var b = blocks[i]
+        if (b && b.unread === true) {
+            var id = bare(b.account)
+            if (id !== "") unread[id] = true
+        }
+    }
+    return list.map(function(r) {
+        if (!r || !r.canonical || r.priv === true || !r.definition)
+            return r
+        var acct = map[r.definition]
+        if (!acct)
+            return r
+        var ta = bare(acct)
+        if (ta !== "" && unread[ta] === true)
+            return Object.assign({}, r, { checking: true })
+        return r
+    })
+}
+
 /// Send's deduplicated "From" list (0.23.8): LEZ accounts, Logos Blockchain keys, private tokens
 /// (when not on LEZ 0.4), and one combined row per public token counting every public holding
 /// account plus the main account's receive address (ATA).
-export function buildSendFromRows(walletRows, assetRows, holdings, byDefinition, tokenAccounts, cliAccounts, main, known, namesNet) {
+export function buildSendFromRows(walletRows, assetRows, holdings, byDefinition, tokenAccounts, cliAccounts, main, known, namesNet, hold) {
     var out = []
     var pubDefs = []
     var seenDef = {}
@@ -8612,6 +8681,7 @@ export function buildSendFromRows(walletRows, assetRows, holdings, byDefinition,
     })
     pubDefs.forEach(function(def) {
         var p = tokenPlaces(def, assetRows, holdings, byDefinition, tokenAccounts, cliAccounts, main, known)
+        p = Object.assign({}, p, { total: totalDuringSend(p.total, def, hold) })
         var row = tokenSendRowFromPlaces(p, known)
         if (row !== null)
             out.push(row)

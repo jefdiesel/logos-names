@@ -6722,6 +6722,9 @@ impl Names {
         let default = rows.iter().find(|row| row["kind"] == "public" && row["default"] == true).and_then(|row| row["account"].as_str());
         let plan = self.receipt_plan(&dir, &setup.sequencer);
         let pending = pending_public(&activity::all(&dir), default, &plan.followed);
+        if let Some(main) = default {
+            balance_book::first(&scope, main);
+        }
         let Some(account) = balance_book::plan(&scope, &publics, &pending) else { return };
         let plan = plan.keeping(|to| to == account, false);
         let home = self.on_home().then_some(self.program).flatten();
@@ -8969,6 +8972,9 @@ impl NamesModule for Names {
             // are read only for the account read.
             let wallet = self.resolve_wallet(self.cli_wallet.as_deref()).unwrap_or_default();
             let scope = format!("{}|bridge:{url}", wallet.display());
+            if let Some(main) = self.cli_setup().ok().and_then(|setup| cli::default_public(&setup).ok()) {
+                balance_book::first(&scope, &format!("Public/{main}"));
+            }
             let pending = pending_public(&activity::all(&dir), None, &[]);
             let read = self.read_in_background(key, bridge_net::SPLIT_EVERY, move || {
                 let split = bridge_net::Split { scope: &scope, pending: &pending };

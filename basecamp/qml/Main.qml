@@ -1115,7 +1115,7 @@ Item {
         return copy
     })
     readonly property int assetOlderCount: bridgeNetView.shown.reduce(function(n, b) { return n + Tidy.tokensFolded(b.assets, bridgeCurrent).folded.length }, 0)
-    readonly property var assetRowsNow: Logic.assetRows(assetBlocks, knownTokens, receiveKeepAccounts, myPublic, wrappedNative, addedTokens)
+    readonly property var assetRowsNow: Logic.withPartialTotals(Logic.assetRows(assetBlocks, knownTokens, receiveKeepAccounts, myPublic, wrappedNative, addedTokens, false, root.tokenHold), tokenAccountsMap, assetBlocks)
     // Assets and Swap without pool shares (0.23.7): those are under "Your pools", each with its own page.
     readonly property var assetRowsShown: Logic.withoutPoolShares(assetRowsNow, pools)
     property string assetOpen: ""          // the Assets row opened (its key), "" for none
@@ -1310,7 +1310,7 @@ Item {
             // Read before a claim seen in the last 2 min: asked again shortly, so "now holds"
             // is said only from a read made after it.
             var readAt = value && value.read ? value.read.read_at : 0
-            if ((value && value.updating) || Logic.bridgeReadBeforeClaims(readAt, receiveClaimedAt, Date.now(), 120000))
+            if ((value && value.updating) || Logic.bridgeReadBeforeClaims(readAt, receiveClaimedAt, Date.now(), 120000) || Logic.assetsReading(root.bridgeNetView.shown).unread > 0)
                 bridgeNetSoon.restart()
         }), function(message) {
             bridgeNetProblem = sentence(readFailed(message))
@@ -5260,7 +5260,7 @@ Item {
     readonly property var walletRows: walletGroups.reduce(function(rows, group) { return rows.concat(group.rows.filter(function(row) { return row.canSend })) }, [])
     // Send's "from" list (0.23.8): every public account holding a token plus the main account's
     // receive address (ATA), one combined row per public token matching Assets and Review.
-    readonly property var sendFromRows: Logic.buildSendFromRows(walletRows, assetRowsNow, tokenHoldings, tokenByDefinition, tokenAccountsMap, cliAccounts, myPublic, knownTokens, namesNet)
+    readonly property var sendFromRows: Logic.buildSendFromRows(walletRows, assetRowsNow, tokenHoldings, tokenByDefinition, tokenAccountsMap, cliAccounts, myPublic, knownTokens, namesNet, tokenHold)
 
     /// Opens the Wallet at `view` (home by default) and reads every balance.
     function openWallet(view) {
@@ -8373,6 +8373,7 @@ Item {
             boardStart("cli_pay_account", [to, amount, !fromPublic], "Your payment to " + targetLabel, function() {
                 sendAmount.text = ""
                 loadCliBalance()
+                startAfterSendRereads()
             }, "-wallet")
             return
         }
@@ -8420,6 +8421,7 @@ Item {
         boardStart(namesNet === "0.4" ? "cli_pay_public" : "cli_pay", [to, amount], "Your payment to " + (target !== "" ? to + " → " + target : to) + (namesNet === "0.4" ? " on LEZ 0.4, from your public account" : ""), function() {
             sendAmount.text = ""
             loadCliBalance()
+            startAfterSendRereads()
         })
     }
 
@@ -9215,6 +9217,10 @@ Item {
         return sendKind === "token" && sendDefinition === definition ? sendTitle : ""
     }
 
+    /// Caps a token's shown total while a public send runs or settles so a partial re-read never
+    /// shows more than is held (0.23.9, F4): `{definition, before, amount, own, ended}` or null.
+    property var tokenHold: null
+
     function tokenSend() {
         var problem = tokenSendProblem()
         if (problem !== "" || tokenJob !== null)
@@ -9237,6 +9243,10 @@ Item {
         var label = "Sending " + shownAmount + " " + shownSym + " to " + to
         var toPublic = namesNet === "0.4" && !/^Public\//.test(to) && !/^Private\//.test(to)
         var target = Logic.tokenSendTarget(definition, plan, tokenFromPrivate, isOfficialPublic)
+        var holdPlaces = isOfficialPublic ? sendTokenPlaces() : null
+        tokenHold = isOfficialPublic && base !== "" && holdPlaces !== null
+            ? { definition: definition, before: holdPlaces.total, amount: base, own: (cliAccounts || []).some(function(a) { return a.account === to }), ended: false }
+            : null
         startTokenJob("cli_token_send", [target, amount, to, tokenFromPrivate, toPublic], label, Logic.tokenSendProves(tokenFromPrivate, to) && !toPublic, function() {
             sendAmount.text = ""
         }, plan !== null && plan.needsTopUp)
@@ -9279,6 +9289,7 @@ Item {
             if (root.walletNet === "0.4")
                 root.loadBridgeNet(true)
             root.loadTokens()
+            root.tickCliBalance()
             var next = root.afterSendRereadIndex + 1
             if (next < Logic.AFTER_SEND_REREADS_MS.length) {
                 var prev = Logic.AFTER_SEND_REREADS_MS[root.afterSendRereadIndex]
@@ -9287,6 +9298,7 @@ Item {
                 restart()
             } else {
                 root.afterSendRereadIndex = -1
+                root.tokenHold = null
             }
         }
     }
@@ -9311,6 +9323,8 @@ Item {
             }
             tokenJob = null
             if (value.state === "done") {
+                if (tokenHold !== null)
+                    tokenHold = Object.assign({}, tokenHold, { ended: true })
                 if (job.kind === "token_receive")
                     say(value.nothing ? "There was nothing to receive." : "Received " + (value.applied === 1 ? "1 credit" : value.applied + " credits") + ".", false)
                 else
@@ -9318,6 +9332,7 @@ Item {
                 if (job.after)
                     job.after()
             } else {
+                tokenHold = null
                 if (Logic.jobNotSeenYet(value) && job.id !== "") {
                     followedSend = { jobId: job.id, label: job.label, since: Date.now() }
                     say(sentence(Logic.jobProblem(value, "It didn't go through")), "waiting")

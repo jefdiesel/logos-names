@@ -4273,7 +4273,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   const q22 = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   check("Main.qml: Assets is token-led (one row per token, lock with a Private tip, copy box, profile tokens)", [
     q22.includes("model: root.walletTab === \"assets\" && root.poolDetail === \"\" ? root.assetRowsShown : []"),
-    q22.includes("Logic.assetRows(assetBlocks, knownTokens, receiveKeepAccounts, myPublic, wrappedNative, addedTokens)"),
+    q22.includes("Logic.assetRows(assetBlocks, knownTokens, receiveKeepAccounts, myPublic, wrappedNative, addedTokens, false, root.tokenHold)"),
     q22.includes("LockMark { visible: tokRow.modelData.priv }"),
     q22.includes('text: "Private"'),
     q22.includes('kind: "copy"'),
@@ -5751,6 +5751,77 @@ check("poolAgreedText: add and remove carry the plan; bad or missing values ask 
       qml.includes('againAfter(50, function() { try { payName() } finally { payStarting = "" } })'),
     ],
     [true, true]);
+}
+
+// 0.23.9 HL round 1, Group E (F7, F9, F4, F25, NEXT #2, #4): unread pace, after-send rereads,
+// never show more than held, partial totals marked checking, unread main balance not primary Get LEZ.
+{
+  const Logic = await import("./qml/logic.mjs");
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  check("0.23.9-E2: bridgeNetSoon restarts while unread accounts remain",
+    qml.includes("Logic.assetsReading(root.bridgeNetView.shown).unread > 0"),
+    true);
+  const rereads = Logic.AFTER_SEND_REREADS_MS;
+  const ascending = rereads.every((v, i) => i === 0 || v > rereads[i - 1]);
+  const rereadCalls = (qml.match(/startAfterSendRereads\(\)/g) || []).length;
+  const timerStart = qml.indexOf("id: afterSendRereadTimer");
+  const timerSlice = timerStart >= 0 ? qml.slice(timerStart, timerStart + 700) : "";
+  check("0.23.9-E3: after-send rereads schedule and wiring",
+    [rereads.length, rereads[0], ascending, rereadCalls >= 3, timerSlice.includes("root.tickCliBalance()")],
+    [7, 1000, true, true, true]);
+  const holdRun = { definition: "T", before: "9955000000000000000000", amount: "30000000000000000000", own: false, ended: false };
+  const holdDone = Object.assign({}, holdRun, { ended: true });
+  check("0.23.9-E4 (F4): totalDuringSend caps running and ended totals without hiding lower readings",
+    [
+      Logic.totalDuringSend("9975000000000000000000", "T", holdRun),
+      Logic.totalDuringSend("9945000000000000000000", "T", holdDone),
+      Logic.totalDuringSend("9900000000000000000000", "T", holdDone),
+      Logic.totalDuringSend("9975000000000000000000", "OTHER", holdRun),
+      Logic.totalDuringSend("9975000000000000000000", "T", null),
+    ],
+    [
+      "9955000000000000000000",
+      "9925000000000000000000",
+      "9900000000000000000000",
+      "9975000000000000000000",
+      "9975000000000000000000",
+    ]);
+  const partialIn = [
+    { canonical: true, priv: false, definition: "T", amount: "9,945" },
+    { canonical: true, priv: false, definition: "U", amount: "10" },
+  ];
+  const partialUnread = Logic.withPartialTotals(partialIn, { T: "Public/B" }, [{ account: "Public/A" }, { account: "Public/B", unread: true }]);
+  const partialRead = Logic.withPartialTotals(partialIn, { T: "Public/B" }, [{ account: "Public/A" }, { account: "Public/B" }]);
+  check("0.23.9-E4 (NEXT #2): withPartialTotals marks checking while token account is unread",
+    [partialUnread[0].checking, partialUnread[1].checking, partialRead[0].checking, partialRead[0] === partialIn[0]],
+    [true, undefined, undefined, true]);
+  const twoPlaceBlocks = [
+    {
+      account: "Public/A",
+      assets: [],
+      canonical: [{ definition: "T", symbol: "TKNA", base: "9945000000000000000000", amount: "9,945", ata: "Public/ATA_T" }],
+    },
+    {
+      account: "Public/B",
+      assets: [],
+      canonical: [{ definition: "T", symbol: "TKNA", base: "30000000000000000000", amount: "30" }],
+    },
+  ];
+  const knownT = [{ definition: "T", symbol: "TKNA", name: "Token A", decimals: 18 }];
+  const withHoldRows = Logic.assetRows(twoPlaceBlocks, knownT, [], "Public/A", null, [], false, holdRun);
+  const noHoldRows = Logic.assetRows(twoPlaceBlocks, knownT, [], "Public/A", null, [], false, null);
+  check("0.23.9-E4: assetRows caps merged two-place total with tokenHold",
+    [withHoldRows[0].amount, noHoldRows[0].amount],
+    ["9,955", "9,975"]);
+  const assetNowLine = qml.split("\n").find((l) => l.includes("readonly property var assetRowsNow:")) || "";
+  const sendFromLine = qml.split("\n").find((l) => l.includes("readonly property var sendFromRows:")) || "";
+  check("0.23.9-E4: Main.qml wires tokenHold and withPartialTotals",
+    [assetNowLine.includes("root.tokenHold"), assetNowLine.includes("Logic.withPartialTotals("), sendFromLine.includes("tokenHold")],
+    [true, true, true]);
+  const unreadBal = Logic.walletHeaderBalance("0.4", "Public/M", { read: { accounts: [{ account: "Public/M", found: false, unread: true, native: "0" }] } }, null, null);
+  check("0.23.9-E5 (F25): unread main account returns null and never highlights Get LEZ",
+    [unreadBal, Logic.getLezIsPrimary(unreadBal, { public_transfer: { about: "4432", at_most: "8000" } })],
+    [null, false]);
 }
 
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");

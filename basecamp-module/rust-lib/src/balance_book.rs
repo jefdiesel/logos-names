@@ -9,9 +9,11 @@
 //!     gap between reads: first reads spread over 90 s after the module starts (all read within
 //!     about 2 minutes for up to about 9 accounts), then every
 //!     5 to 10 minutes, each drawn at random;
+//!   - the main account is read first after a start (`first`), not spread like the others;
 //!   - an account with something on its way (a send, a registration it pays, a bridge that should
-//!     arrive) is read again within 20 to 40 s, and one the person just sent from or to within a
-//!     few seconds (`due_soon`).
+//!     arrive) is read again within 20 to 40 s, and one the person just sent from or to (`soon`)
+//!     skips the gap and, if already in flight when marked, is read once more as soon as that read
+//!     ends.
 //! Spacing only takes away the timing that ties the reads together: they still come from one IP
 //! until the RPC goes over Tor.
 //!
@@ -75,6 +77,10 @@ pub struct Scope {
     in_flight: Option<String>,
     in_flight_since: Option<Instant>,
     not_before: Option<Instant>,
+    /// Accounts the person just sent from or to: read next, without the gap.
+    soon_due: BTreeSet<String>,
+    /// Asked for (`soon`) while their read was under way: read once more as soon as it ends.
+    again: BTreeSet<String>,
 }
 
 /// A read said to be under way for this long without an end is taken as lost (a read that failed
@@ -106,11 +112,24 @@ impl Scope {
             }
             self.in_flight_since = None;
         }
-        if self.in_flight.is_some() || self.not_before.is_some_and(|at| now < at) {
+        if self.in_flight.is_some() {
             return None;
         }
-        let (account, _) = self.next.iter().filter(|(_, at)| **at <= now).min_by_key(|(account, at)| (**at, (*account).clone()))?;
-        let account = account.clone();
+        // An account the person just sent from or to doesn't wait for the gap.
+        let soon = self
+            .next
+            .iter()
+            .filter(|(account, at)| **at <= now && self.soon_due.contains(*account))
+            .min_by_key(|(account, at)| (**at, (*account).clone()))
+            .map(|(account, _)| account.clone());
+        if soon.is_none() && self.not_before.is_some_and(|at| now < at) {
+            return None;
+        }
+        let account = match soon {
+            Some(account) => account,
+            None => self.next.iter().filter(|(_, at)| **at <= now).min_by_key(|(account, at)| (**at, (*account).clone()))?.0.clone(),
+        };
+        self.soon_due.remove(&account);
         self.in_flight = Some(account.clone());
         self.in_flight_since = Some(now);
         self.not_before = Some(now + between(MIN_GAP, MAX_GAP, draw()));
@@ -123,17 +142,34 @@ impl Scope {
             self.in_flight = None;
             self.in_flight_since = None;
         }
-        let after = if ok { between(SLOW_MIN, SLOW_MAX, draw()) } else { between(RETRY_MIN, RETRY_MAX, draw()) };
+        let after = if self.again.remove(account) {
+            Duration::ZERO
+        } else if ok {
+            between(SLOW_MIN, SLOW_MAX, draw())
+        } else {
+            between(RETRY_MIN, RETRY_MAX, draw())
+        };
         self.next.insert(account.to_owned(), now + after);
     }
 
-    /// The person just sent from or to `account`: read within a few seconds (after the gap).
+    /// The person just sent from or to `account`: read next, without waiting for the gap, and
+    /// once more right away if a read of `account` is already in flight.
     pub fn soon(&mut self, account: &str, now: Instant, draw: &mut dyn FnMut() -> u64) {
+        self.soon_due.insert(account.to_owned());
+        if self.in_flight.as_deref() == Some(account) {
+            self.again.insert(account.to_owned());
+        }
         let soon = now + between(Duration::ZERO, SOON_MAX, draw());
         let at = self.next.entry(account.to_owned()).or_insert(soon);
         if *at > soon {
             *at = soon;
         }
+    }
+
+    /// `account` is read first after a start: its first read is due now, not spread like the others.
+    pub fn first(&mut self, account: &str, now: Instant) {
+        let earlier = now.checked_sub(Duration::from_millis(1)).unwrap_or(now);
+        self.next.entry(account.to_owned()).or_insert(earlier);
     }
 
     /// The read under way, if any.
@@ -167,6 +203,11 @@ pub fn plan(scope: &str, accounts: &[String], pending: &BTreeSet<String>) -> Opt
 /// `Scope::done` for `scope`.
 pub fn done(scope: &str, account: &str, ok: bool) {
     plans().entry(scope.to_owned()).or_default().done(account, ok, Instant::now(), &mut random);
+}
+
+/// `Scope::first` for `scope`.
+pub fn first(scope: &str, account: &str) {
+    plans().entry(scope.to_owned()).or_default().first(account, Instant::now());
 }
 
 /// `soon` in every scope of `wallet` (the zone in use may read it from another sequencer).
@@ -397,5 +438,48 @@ mod tests {
             assert_eq!(std::fs::metadata(dir.join(FILE)).unwrap().permissions().mode() & 0o777, 0o600);
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn first_reads_the_main_account_first_regardless_of_draws() {
+        let start = Instant::now();
+        let list = vec!["a".to_owned(), "b".to_owned(), "c".to_owned()];
+        for seed in [0u64, 1, 42, 90_000, u64::MAX] {
+            let mut plan = Scope::default();
+            let mut draw = draws(&[seed, seed.wrapping_add(17), seed.wrapping_add(5000)]);
+            plan.first("b", start);
+            assert_eq!(plan.plan(&list, &BTreeSet::new(), start, &mut draw), Some("b".to_owned()));
+        }
+    }
+
+    #[test]
+    fn soon_while_in_flight_rereads_on_done_and_skips_the_gap() {
+        let start = Instant::now();
+        let list = accounts(3);
+        let mut plan = Scope::default();
+        let mut draw = draws(&[0, 5_000, 10_000]);
+        // Start reading A0; mark A0 soon while it is in flight.
+        plan.first(&list[0], start);
+        assert_eq!(plan.plan(&list, &BTreeSet::new(), start, &mut draw), Some(list[0].clone()));
+        plan.soon(&list[0], start + Duration::from_secs(1), &mut draw);
+        let ended = start + Duration::from_secs(2);
+        plan.done(&list[0], true, ended, &mut draw);
+        assert!(plan.next_of(&list[0]).is_some_and(|at| at <= ended), "in-flight soon must be due at once on done");
+
+        // With not_before still ahead, a soon account is planned at once and an ordinary due account is not.
+        let mut gap_plan = Scope::default();
+        let mut gap_draw = draws(&[0]);
+        gap_plan.first(&list[0], start);
+        gap_plan.first(&list[1], start);
+        gap_plan.first(&list[2], start);
+        // First read sets not_before = start + MIN_GAP (draw 0).
+        assert_eq!(gap_plan.plan(&list, &BTreeSet::new(), start, &mut gap_draw), Some(list[0].clone()));
+        gap_plan.done(&list[0], true, start + Duration::from_secs(1), &mut gap_draw);
+        let inside_gap = start + Duration::from_secs(1);
+        // Ordinary due accounts A1 and A2 wait for not_before.
+        assert_eq!(gap_plan.plan(&list, &BTreeSet::new(), inside_gap, &mut gap_draw), None);
+        // Marking A2 soon (draw 0 -> due now) skips the gap and plans A2 immediately.
+        gap_plan.soon(&list[2], inside_gap, &mut gap_draw);
+        assert_eq!(gap_plan.plan(&list, &BTreeSet::new(), inside_gap, &mut gap_draw), Some(list[2].clone()));
     }
 }
