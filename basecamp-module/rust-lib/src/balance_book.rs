@@ -133,6 +133,7 @@ impl Scope {
             None => self.next.iter().filter(|(_, at)| **at <= now).min_by_key(|(account, at)| (**at, (*account).clone()))?.0.clone(),
         };
         self.soon_due.remove(&account);
+        self.firsted.insert(account.clone());
         self.in_flight = Some(account.clone());
         self.in_flight_since = Some(now);
         self.not_before = Some(now + between(MIN_GAP, MAX_GAP, draw()));
@@ -171,17 +172,18 @@ impl Scope {
     }
 
     /// `account` is read first after a start: its first read is due now, not spread like the others.
-    /// No-op once `account` is in flight, already planned in `next`, or already read in this scope.
+    /// No-op once `account` has been picked or read in this scope (`in_flight` or `firsted`).
+    /// Note: `firsted` is only recorded when `account` is actually picked by `plan` (or `done`),
+    /// so an early startup call before `account` enters `accounts` does not burn its first-read turn.
     pub fn first(&mut self, account: &str, now: Instant) {
-        if self.in_flight.as_deref() == Some(account)
-            || self.next.contains_key(account)
-            || self.firsted.contains(account)
-        {
+        if self.in_flight.as_deref() == Some(account) || self.firsted.contains(account) {
             return;
         }
-        self.firsted.insert(account.to_owned());
         let earlier = now.checked_sub(Duration::from_millis(1)).unwrap_or(now);
-        self.next.insert(account.to_owned(), earlier);
+        let at = self.next.entry(account.to_owned()).or_insert(earlier);
+        if *at > earlier {
+            *at = earlier;
+        }
     }
 
     /// The read under way, if any.
@@ -499,6 +501,22 @@ mod tests {
         let _ = plan.plan(&without_b, &BTreeSet::new(), later, &mut draw);
         plan.first("b", later);
         assert!(plan.next_of("b").is_none());
+    }
+
+    #[test]
+    fn first_still_reads_main_first_after_startup_plan_without_main() {
+        let start = Instant::now();
+        let mut plan = Scope::default();
+        let values = [28_000u64, 49_000, 60_000, 70_000];
+        let mut draw = draws(&values);
+        // Startup call before wallet accounts loaded: `accounts` is empty or holds only a watched account.
+        plan.first("Public/main", start);
+        assert_eq!(plan.plan(&["Public/watched".to_owned()], &BTreeSet::new(), start, &mut draw), None);
+        // Wallet accounts arrive a second later: `Public/main` must still be picked FIRST.
+        let t1 = start + Duration::from_secs(1);
+        let full = vec!["Public/watched".to_owned(), "Public/alpha".to_owned(), "Public/main".to_owned()];
+        plan.first("Public/main", t1);
+        assert_eq!(plan.plan(&full, &BTreeSet::new(), t1, &mut draw), Some("Public/main".to_owned()));
     }
 
     #[test]

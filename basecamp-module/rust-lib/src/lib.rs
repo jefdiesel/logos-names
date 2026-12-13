@@ -9232,7 +9232,9 @@ impl NamesModule for Names {
             let wallet = self.resolve_wallet(self.cli_wallet.as_deref()).unwrap_or_default();
             let scope = format!("{}|bridge:{url}", wallet.display());
             if let Some(main) = self.cli_setup().ok().and_then(|setup| cli::default_public(&setup).ok()) {
-                balance_book::first(&scope, &format!("Public/{main}"));
+                if registry::parse_account(&main).is_ok_and(|id| accounts.contains(&id)) {
+                    balance_book::first(&scope, &format!("Public/{main}"));
+                }
             }
             let pending = pending_public(&activity::all(&dir), None, &[]);
             let read = self.read_in_background(key, bridge_net::SPLIT_EVERY, move || {
