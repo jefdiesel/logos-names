@@ -15290,7 +15290,7 @@ impl Names {
                         }
                     }
                     if let (Some(dir), Some(aid)) = (config_dir(), act_id.as_deref()) {
-                        activity::update(&dir, aid, &json!({ "state": "done" }));
+                        activity::update(&dir, aid, &json!({ "state": "done", "block": val["block"] }));
                     }
                     self.served.forget_key(&key);
                     changed = true;

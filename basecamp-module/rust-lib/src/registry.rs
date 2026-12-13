@@ -2170,7 +2170,12 @@ pub fn tx_receipt_status(result: &Value) -> Option<TxStatus> {
     }
     let map = result.as_object()?;
     let success = map.get("success")?.as_bool()?;
-    let block = map.get("block_id").or_else(|| map.get("block")).and_then(Value::as_u64);
+    let block = map
+        .get("block_id")
+        .or_else(|| map.get("block"))
+        .or_else(|| map.get("block_number"))
+        .or_else(|| map.get("block_height"))
+        .and_then(Value::as_u64);
     // The v0.4.1 receipt: `{success, fee: {gas_exec, gas_stor, fee_base, tip, refund}}`; the fee
     // charged is the base fee and the tip.
     let amount = |value: &Value| value.as_u64().map(u128::from).or_else(|| value.as_str()?.parse().ok());
@@ -2178,9 +2183,22 @@ pub fn tx_receipt_status(result: &Value) -> Option<TxStatus> {
     Some(if success { TxStatus::Applied { block } } else { TxStatus::Reverted { block, fee } })
 }
 
+/// Extracts the block number from a `getTransaction` JSON-RPC reply (`[tx, block]` or `{block_id}`).
+fn tx_block_of(result: &Value) -> Option<u64> {
+    match result {
+        Value::Array(pair) if pair.len() >= 2 => pair[1].as_u64(),
+        Value::Object(map) => map
+            .get("block_id")
+            .or_else(|| map.get("block"))
+            .or_else(|| map.get("block_number"))
+            .and_then(Value::as_u64),
+        _ => None,
+    }
+}
+
 /// Reads whether transaction `hash` has landed on `sequencer` by `deadline`: asks
-/// `getTransactionReceipt` first (LEZ v0.4.1), falling back to `getTransaction` if a
-/// sequencer doesn't implement receipts.
+/// `getTransactionReceipt` first (LEZ v0.4.1), falling back to `getTransaction` for the
+/// block number when the receipt omits it (or when a sequencer doesn't implement receipts).
 pub fn tx_status_live(sequencer: &str, hash: &str, deadline: Deadline) -> Result<TxStatus, String> {
     let hash = hash.trim();
     if hash.is_empty() {
@@ -2189,6 +2207,17 @@ pub fn tx_status_live(sequencer: &str, hash: &str, deadline: Deadline) -> Result
     match rpc(sequencer, "getTransactionReceipt", json!([hash]), deadline) {
         Ok(result) => {
             if let Some(status) = tx_receipt_status(&result) {
+                let status = match status {
+                    TxStatus::Applied { block: None } => {
+                        let block = rpc(sequencer, "getTransaction", json!([hash]), deadline).ok().and_then(|v| tx_block_of(&v));
+                        TxStatus::Applied { block }
+                    }
+                    TxStatus::Reverted { block: None, fee } => {
+                        let block = rpc(sequencer, "getTransaction", json!([hash]), deadline).ok().and_then(|v| tx_block_of(&v));
+                        TxStatus::Reverted { block, fee }
+                    }
+                    other => other,
+                };
                 return Ok(status);
             }
         }
@@ -2197,7 +2226,7 @@ pub fn tx_status_live(sequencer: &str, hash: &str, deadline: Deadline) -> Result
     }
     match rpc(sequencer, "getTransaction", json!([hash]), deadline)? {
         Value::Null => Ok(TxStatus::Pending),
-        Value::Array(pair) if pair.len() >= 2 => Ok(TxStatus::Applied { block: pair[1].as_u64() }),
+        other if tx_block_of(&other).is_some() => Ok(TxStatus::Applied { block: tx_block_of(&other) }),
         _ => Err("the sequencer sent an unreadable transaction reply".to_owned()),
     }
 }
@@ -3426,6 +3455,10 @@ mod tests {
                 ("getTransactionReceipt", "pending") => rpc_ok(Value::Null),
                 ("getTransactionReceipt", "applied") => rpc_ok(json!({ "success": true, "block_id": 100 })),
                 ("getTransactionReceipt", "reverted") => rpc_ok(json!({ "success": false, "block_id": 101 })),
+                ("getTransactionReceipt", "applied_v041") => rpc_ok(json!({ "success": true, "fee": { "fee_base": 4432, "tip": 0 } })),
+                ("getTransaction", "applied_v041") => rpc_ok(json!([{ "tx": 2 }, 16125])),
+                ("getTransactionReceipt", "reverted_v041") => rpc_ok(json!({ "success": false, "fee": { "fee_base": 562032, "tip": 0 } })),
+                ("getTransaction", "reverted_v041") => rpc_ok(json!([{ "tx": 3 }, 16113])),
                 ("getTransactionReceipt", "fallback") => (200, json!({ "jsonrpc": "2.0", "id": 1, "error": { "code": -32601, "message": "Method not found" } }).to_string()),
                 ("getTransaction", "fallback") => rpc_ok(json!([{ "tx": 1 }, 102])),
                 _ => rpc_ok(Value::Null),
@@ -3435,6 +3468,11 @@ mod tests {
         assert_eq!(tx_status_live(&url, "pending", deadline), Ok(TxStatus::Pending));
         assert_eq!(tx_status_live(&url, "applied", deadline), Ok(TxStatus::Applied { block: Some(100) }));
         assert_eq!(tx_status_live(&url, "reverted", deadline), Ok(TxStatus::Reverted { block: Some(101), fee: None }));
+        assert_eq!(tx_status_live(&url, "applied_v041", deadline), Ok(TxStatus::Applied { block: Some(16125) }));
+        assert_eq!(
+            tx_status_live(&url, "reverted_v041", deadline),
+            Ok(TxStatus::Reverted { block: Some(16113), fee: Some(562_032) })
+        );
         assert_eq!(tx_status_live(&url, "fallback", deadline), Ok(TxStatus::Applied { block: Some(102) }));
     }
 }
