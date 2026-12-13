@@ -15899,6 +15899,7 @@ Item {
                                         }
                                         ColumnLayout {
                                             Layout.fillWidth: true
+                                            Layout.minimumWidth: 0
                                             spacing: 0
                                             RowLayout {
                                                 Layout.fillWidth: true
@@ -15931,6 +15932,8 @@ Item {
                                             }
                                         }
                                         Text {
+                                            Layout.maximumWidth: tokLine.width * 0.5
+                                            elide: Text.ElideRight
                                             text: root.walletHidden ? "••••••" : Logic.assetAmountShown(tokRow.modelData)
                                             textFormat: Text.PlainText
                                             color: tokRow.modelData.checking ? root.dim : root.ink
@@ -15941,7 +15944,7 @@ Item {
                                         }
                                         // The address, short, with a copy box (none for a private account: it has no public ID).
                                         Rectangle {
-                                            visible: tokRow.modelData.short !== ""
+                                            visible: tokRow.modelData.short !== "" && !root.narrowContent
                                             // One width for every row, so the amounts line up (a private one has no copy icon).
                                             Layout.preferredWidth: root.px(13) * 8 + 50
                                             implicitHeight: 32
@@ -16039,6 +16042,11 @@ Item {
                                             visible: tokRow.canReceive
                                             label: "Receive"
                                             onPressed: root.openReceive04(tokRow.modelData.lez ? "" : tokRow.modelData.definition)
+                                        }
+                                        Action {
+                                            visible: root.narrowContent && tokRow.modelData.copyable
+                                            label: "Copy address"
+                                            onPressed: root.copy(tokRow.modelData.account, "Address of your " + tokRow.modelData.symbol + " account")
                                         }
                                         Action {
                                             visible: tokRow.lezRow !== null

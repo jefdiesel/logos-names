@@ -5852,6 +5852,17 @@ check("poolAgreedText: add and remove carry the plan; bad or missing values ask 
     3);
 }
 
+// 0.23.9 HL round 1, Group G (F5): narrow Assets rows hide chip, keep gear, add Copy address in opened row.
+{
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  check("0.23.9-G (F5): Main.qml wires narrow Assets row chip hiding and Copy address action",
+    [
+      qml.includes('tokRow.modelData.short !== "" && !root.narrowContent'),
+      qml.includes("visible: root.narrowContent && tokRow.modelData.copyable"),
+    ],
+    [true, true]);
+}
+
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
 // 0.21.20 (deal-room spike S6): a Send that was sent and not seen in a block yet is a wait, never
 // "didn't go through"; an older tool's words count too; a revert is still a failure.
