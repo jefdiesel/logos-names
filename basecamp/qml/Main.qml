@@ -1091,11 +1091,12 @@ Item {
     readonly property var bridgeNetAccounts: Logic.publicAccounts(cliBalance, cliAccounts)
     // A newly read account list is asked about at once (the module answers from memory).
     onBridgeNetAccountsChanged: if (walletNet === "0.4") loadBridgeNet()
-    readonly property var bridgeNetStatusNow: Logic.bridgeNetStatus(bridgeNet, clockShown, networkChoice === "custom" ? networkShownName : "")
     // On LEZ 0.4 the rows know which accounts are the 0.4 wallet's own: a LEZ 0.3 one is view only.
     /// When the bridge network's balances shown were read (seconds; 0 before the first read).
     readonly property double bridgeNetReadAt: bridgeNet && bridgeNet.read ? Number(bridgeNet.read.read_at || 0) : 0
     readonly property var bridgeNetBlocks: Logic.bridgeNetRows(bridgeNet ? bridgeNet.read : null, namesNet === "0.4" ? Logic.publicAccounts(cliBalance, cliAccounts) : null, bridgeTokenTable)
+    readonly property var assetsReadingNow: Logic.assetsReading(bridgeNetBlocks)
+    readonly property var bridgeNetStatusNow: Logic.bridgeNetStatus(bridgeNet, clockShown, networkChoice === "custom" ? networkShownName : "", assetsReadingNow)
     property bool bridgeNetShowEmpty: false   // the wallet's accounts with nothing there, shown one by one
     readonly property var bridgeNetView: Logic.bridgeNetShown(bridgeNetBlocks, bridgeNetShowEmpty, receiveKeepAccounts, myPublic)
     // The wallet's private accounts on the Assets card (0.21.1): what this wallet knows of them
@@ -1349,6 +1350,7 @@ Item {
     readonly property var swapFromNow: Logic.swapFromRows(assetRowsShown, swapKnownTokens, myPublic, addedTokens, wrappedNative)
     property bool swapFromAta: false      // paid from the main account's receive address (its ATA)
     readonly property var swapToNow: Logic.swapToWithPools(Logic.swapToTokens(swapKnownTokens, swapFromDef, addedTokens, wrappedNative), swapFromDef, poolPairsNow, wrappedNative)
+    onSwapToNowChanged: { if (swapJob !== null) return; var kept = Logic.swapToKept(swapToNow, swapTo, swapFromDef); if (kept !== swapTo) { swapTo = kept; swapEdited() } }
     readonly property var swapFromToken: swapFromDef === Logic.NATIVE_LEZ
         ? { symbol: "LEZ", name: "Native LEZ", definition: Logic.NATIVE_LEZ, decimals: 0, native: true, lookalikeWarning: "" }
         : (swapKnownTokens.filter(function(t) { return t && t.definition === swapFromDef })[0] || null)
@@ -1374,9 +1376,7 @@ Item {
         swapFrom = row.account
         swapFromAta = row.ata !== ""
         swapFromDef = row.definition
-        var offered = Logic.swapToTokens(swapKnownTokens, row.definition, addedTokens, wrappedNative)
-        if (swapTo === row.definition || !offered.some(function(t) { return t.definition === swapTo }))
-            swapTo = ""
+        swapTo = Logic.swapToKept(Logic.swapToWithPools(Logic.swapToTokens(swapKnownTokens, row.definition, addedTokens, wrappedNative), row.definition, poolPairsNow, wrappedNative), swapTo, row.definition)
         if (swapTo === "" && row.definition === Logic.NATIVE_LEZ && Logic.wrappedNativeActive(wrappedNative))
             swapTo = String(wrappedNative.definition)
         swapEdited()
@@ -1389,6 +1389,7 @@ Item {
         var was = swapFromDef
         swapPickFrom(row)
         swapTo = was
+        swapTo = Logic.swapToKept(swapToNow, swapTo, swapFromDef)
         swapEdited()
     }
 
@@ -1454,6 +1455,7 @@ Item {
         }
         swapJob = job
         swapProblem = ""
+        notice = ""
         // From the receive address: the names tool moves the tokens to the token's own account first.
         askLater("cli_swap", [q.from, q.to, swapAmount, swapFromAta ? "" : swapFrom, swapOutput, q.min_out], function(value) {
             if (value && value.request) {
@@ -1486,7 +1488,7 @@ Item {
                 return
             swapJob = null
             if (value.state === "done") {
-                say(job.label + ": done" + (value.block !== null && value.block !== undefined ? ", in block " + value.block : "") + ".", false)
+                say(Logic.jobDoneLine(job.label, value), false)
                 swapAmount = ""
                 swapAmountField.text = ""
                 swapEdited()
@@ -1667,10 +1669,13 @@ Item {
         var job = {
             id: "",
             label: Logic.poolJobLabel(poolKind, poolSymbol(poolA), poolSymbol(poolB)),
-            started: Date.now()
+            started: Date.now(),
+            fee: null,
+            logTail: ""
         }
         poolJob = job
         poolProblem = ""
+        notice = ""
         askLater("cli_pool", [poolKind, poolA, poolB, poolFirstAmount(), poolAmountB.trim(), options], function(value) {
             job.id = value.id
             job.started = value.started || Date.now()
@@ -1689,11 +1694,17 @@ Item {
         job.asking = true
         askLater("job", [job.id], function(value) {
             job.asking = false
-            if (poolJob !== job || value.state === "running")
+            if (poolJob !== job)
                 return
+            if (value.state === "running") {
+                job.fee = value.fee || null
+                job.logTail = String(value.log_tail || "")
+                clockTick = Date.now()
+                return
+            }
             poolJob = null
             if (value.state === "done") {
-                say(job.label + ": done" + (value.block !== null && value.block !== undefined ? ", in block " + value.block : "") + ".", false)
+                say(Logic.jobDoneLine(job.label, value), false)
                 poolPlan = null
                 poolAmountAField.text = ""
                 poolAmountBField.text = ""
@@ -1720,7 +1731,7 @@ Item {
     property string tokAddFrom: ""       // the account a new account is funded from
     property var tokAddFollow: null      // {id, kind: "fund"|"setup", account, name}: a request followed until it ends
     property int tokAddPolls: 0          // reads of the slots asked again since the last Check (at most 40)
-    readonly property var tokAddRowsNow: Logic.addTokenRows(tokAddSlots, cliAccounts, tokAddInfo, addedTokens, myPublic)
+    readonly property var tokAddRowsNow: Logic.addTokenRows(tokAddSlots, cliAccounts, tokAddInfo, addedTokens, myPublic, tokAddSlots && tokAddSlots.fee ? String(tokAddSlots.fee.at_most || "") : "")
     readonly property var tokAddFundersNow: Logic.addTokenFunders(tokAddRowsNow, tokAddSlots ? tokAddSlots.fund : "")
 
     function loadAddedTokens(force) {
@@ -15808,12 +15819,12 @@ Item {
                                             }
                                         }
                                         Text {
-                                            text: root.walletHidden ? "••••••" : tokRow.modelData.amount
+                                            text: root.walletHidden ? "••••••" : Logic.assetAmountShown(tokRow.modelData)
                                             textFormat: Text.PlainText
-                                            color: root.ink
+                                            color: tokRow.modelData.checking ? root.dim : root.ink
                                             font.family: root.sans
-                                            font.pixelSize: root.px(18)
-                                            font.weight: Font.DemiBold
+                                            font.pixelSize: tokRow.modelData.checking ? root.px(14) : root.px(18)
+                                            font.weight: tokRow.modelData.checking ? Font.Normal : Font.DemiBold
                                             horizontalAlignment: Text.AlignRight
                                         }
                                         // The address, short, with a copy box (none for a private account: it has no public ID).
@@ -15990,7 +16001,8 @@ Item {
                             Link { text: "‹ Back to Assets"; color: root.dim; font.pixelSize: root.px(15); onPressed: root.poolDetail = "" }
                             Part { Layout.topMargin: 0; Layout.fillWidth: true; text: poolDetailPage.share !== null ? poolDetailPage.share.title : "Pool share" }
                             StatusLine { visible: poolDetailPage.share !== null && !poolDetailPage.share.known; kind: "working"; text: "Reading the pool on the network…" }
-                            Hint { visible: poolDetailPage.share === null; color: root.ink; font.pixelSize: root.px(15); text: "This share isn't in your wallet any more (taken out, or sent on)." }
+                            StatusLine { visible: poolDetailPage.share === null && root.assetsReadingNow.unread > 0; kind: "working"; text: "Reading your accounts…" }
+                            Hint { visible: poolDetailPage.share === null && root.assetsReadingNow.unread === 0; color: root.ink; font.pixelSize: root.px(15); text: "This share isn't in your wallet any more (taken out, or sent on)." }
                             Repeater {
                                 model: poolDetailPage.share !== null ? poolDetailPage.share.lines : []
                                 RowLayout {
@@ -16054,14 +16066,15 @@ Item {
                                     Link { text: "Close"; color: root.dim; font.pixelSize: root.px(14); onPressed: { root.swapOpen = false; root.swapEdited() } }
                                 }
                                 Hint { font.pixelSize: root.px(15); text: "Trade tokens at Logos's exchange pool (the network's tokens and any you added with Add a token). Swaps run on public accounts." }
-                                Hint { visible: root.swapFromNow.length === 0; font.pixelSize: root.px(15); text: "None of your public accounts holds a token you can swap yet. Get some first (Add a token, then the faucet or a transfer)." }
+                                Hint { visible: root.swapFromNow.length === 0 && root.assetsReadingNow.unread > 0; font.pixelSize: root.px(15); text: "Reading your accounts…" }
+                                Hint { visible: root.swapFromNow.length === 0 && root.assetsReadingNow.unread === 0; font.pixelSize: root.px(15); text: "None of your public accounts holds a token you can swap yet. Get some first (Add a token, then the faucet or a transfer)." }
                                 Hint { visible: root.swapFromNow.length > 0; color: root.ink; font.pixelSize: root.px(15); text: "Pay with" }
                                 Repeater {
                                     model: root.swapFromNow
                                     Rectangle {
                                         id: swapFromRow
                                         required property var modelData
-                                        readonly property bool picked: root.swapFrom === modelData.account && root.swapFromAta === (modelData.ata !== "")
+                                        readonly property bool picked: Logic.swapFromPicked(modelData, root.swapFrom, root.swapFromDef, root.swapFromAta)
                                         Layout.fillWidth: true
                                         implicitHeight: swapFromBody.implicitHeight + root.px(16)
                                         radius: 6
@@ -16216,7 +16229,7 @@ Item {
                                 }
                                 Hint { font.pixelSize: root.px(15); text: "A pool lets anyone swap between its two tokens. You put in both; the ratio you put in sets the starting price. You get the pool's token, named after the pair (NAMES and wLEZ make NAMESWLEZ), for your share of the pool and its fees, and can take your share out any time. Every token pairs with " + (root.wrappedNative ? root.wrappedNative.symbol : "wLEZ") + "." }
                                 StatusLine { visible: root.pools === null && root.poolsReading; kind: "working"; text: "Reading the pools on the network…" }
-                                Hint { visible: root.pools !== null && root.pools.pools.length === 0; color: root.ink; font.pixelSize: root.px(15); text: "No pools yet among your tokens." }
+                                Hint { visible: root.pools !== null && root.pools.pools.length === 0 && root.assetsReadingNow.unread === 0; color: root.ink; font.pixelSize: root.px(15); text: "No pools yet among your tokens." }
                                 Repeater {
                                     model: root.pools !== null ? root.pools.pools : []
                                     RowLayout {
@@ -16235,7 +16248,7 @@ Item {
                                     Layout.fillWidth: true
                                     spacing: 8
                                     Repeater {
-                                        model: [{ k: "create", t: "Create a pool" }, { k: "add", t: "Add" }, { k: "remove", t: "Remove" }]
+                                        model: Logic.poolKinds(root.poolSharesNow.length > 0)
                                         Rectangle {
                                             id: poolKindChip
                                             required property var modelData
@@ -16323,19 +16336,24 @@ Item {
                                     visible: root.poolPlan !== null
                                     Layout.fillWidth: true
                                     spacing: 4
-                                    Part { Layout.topMargin: 0; text: "checked before you sign" }
+                                    Part { Layout.topMargin: 0; text: Logic.poolPlanHeading() }
                                     Repeater {
                                         model: Logic.poolPlanLines(root.poolPlan, root.poolKind, root.poolSymbol(root.poolA), root.poolSymbol(root.poolB), root.poolKind === "remove" ? root.poolLp : root.poolAmountA, root.poolAmountB)
-                                        RowLayout {
+                                        GridLayout {
                                             id: poolLine
                                             required property var modelData
                                             Layout.fillWidth: true
-                                            spacing: 10
-                                            Text { Layout.preferredWidth: root.px(15) * 8; text: poolLine.modelData.label; textFormat: Text.PlainText; color: root.dim; font.family: root.sans; font.pixelSize: root.px(15) }
+                                            columns: root.narrowContent ? 1 : 2
+                                            columnSpacing: 10
+                                            rowSpacing: 0
+                                            Text { Layout.preferredWidth: root.narrowContent ? -1 : root.px(15) * 8; Layout.fillWidth: root.narrowContent; text: poolLine.modelData.label; textFormat: Text.PlainText; color: root.dim; font.family: root.sans; font.pixelSize: root.px(15) }
                                             Text { Layout.fillWidth: true; text: poolLine.modelData.value; textFormat: Text.PlainText; wrapMode: Text.Wrap; color: root.ink; font.family: root.sans; font.pixelSize: root.px(15) }
                                         }
                                     }
-                                    Hint { font.pixelSize: root.px(14); text: "Network fees are paid from your main account. It stops, sending nothing, if the pool's price moves more than 1% first; it expires 10 minutes after you press." }
+                                    Repeater {
+                                        model: Logic.poolPlanNotes(root.poolKind, root.toolNow)
+                                        Hint { required property string modelData; font.pixelSize: root.px(14); text: modelData }
+                                    }
                                     Action {
                                         label: root.poolJob !== null ? "Working…" : Logic.poolActionLabel(root.poolKind)
                                         strong: true
@@ -16343,7 +16361,7 @@ Item {
                                         onPressed: root.poolSend()
                                     }
                                 }
-                                StatusLine { visible: root.poolJob !== null; kind: "working"; text: root.poolJob !== null ? root.poolJob.label + ": sending it publicly, one block at a time (about a minute or more)." : "" }
+                                StatusLine { visible: root.poolJob !== null; kind: "working"; text: root.poolJob !== null ? (root.clockTick, Logic.poolWorkingLine(root.poolJob.label, root.poolJob.fee, root.poolJob.logTail)) : "" }
                                 StatusLine { visible: root.poolProblem !== ""; kind: "problem"; text: root.poolProblem }
                             }
                         }
@@ -18626,7 +18644,7 @@ Item {
                         RowLayout {
                             visible: root.sbSources.length === 0 && root.sbPrivateSources.length === 0 && !root.sbPrivateView.reading
                             spacing: 14
-                            StatusLine { Layout.fillWidth: false; kind: root.bridgeNet === null ? "working" : ""; text: root.bridgeNet === null ? "Reading your accounts on the LEZ testnet…" : root.sbElsewhere !== "" ? root.sbElsewhere : "None of your public accounts holds bridged tokens that can go back to Ethereum yet" + (root.sbChosen !== null ? " on the bridge chosen in Settings → Bridge." : " (bridge v4 or v5).") }
+                            StatusLine { Layout.fillWidth: false; kind: root.bridgeNet === null || root.assetsReadingNow.unread > 0 ? "working" : ""; text: root.bridgeNet === null || root.assetsReadingNow.unread > 0 ? "Reading your accounts on the LEZ testnet…" : root.sbElsewhere !== "" ? root.sbElsewhere : "None of your public accounts holds bridged tokens that can go back to Ethereum yet" + (root.sbChosen !== null ? " on the bridge chosen in Settings → Bridge." : " (bridge v4 or v5).") }
                             Action { visible: root.bridgeNet !== null; label: "Receive from Ethereum"; onPressed: root.openEthReceive() }
                         }
                     }

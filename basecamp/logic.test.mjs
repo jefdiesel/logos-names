@@ -5143,6 +5143,293 @@ check("poolAgreedText: add and remove carry the plan; bad or missing values ask 
   ], [true, true, true, true, true, true, true, true, true, true]);
 }
 
+// Pools round — Bug 1: done lines carry block (from module or log_tail) and fee (pool and swap).
+{
+  const L = await import("./qml/logic.mjs");
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  check("jobBlock: module block, last log_tail block, error/empty/null", [
+    L.jobBlock({ block: 15162 }),
+    L.jobBlock({ block: null, log_tail: "submitted ab\napplied in block 3\nsubmitted cd\napplied in block 15164\nfee paid: 2204704\n{\"tx\":\"cd\"}" }),
+    L.jobBlock({ log_tail: "Error: refused" }),
+    L.jobBlock(null),
+  ], ["15162", "15164", "", ""]);
+  check("jobDoneLine: block and fee when known, plain done otherwise", [
+    L.jobDoneLine("Creating the TKNB / wLEZ pool", { block: 15162, fee: { paid: "3584600" } }),
+    L.jobDoneLine("Creating the TKNB / wLEZ pool", {}),
+  ], [
+    "Creating the TKNB / wLEZ pool: done, in block 15162 (network fee 3,584,600).",
+    "Creating the TKNB / wLEZ pool: done.",
+  ]);
+  const doneMatches = qml.split("say(Logic.jobDoneLine(job.label, value), false)").length - 1;
+  check("Main.qml: pool and swap both use jobDoneLine", [qml.includes("say(Logic.jobDoneLine(job.label, value), false)"), doneMatches], [true, 2]);
+}
+
+// Pools round — Bug 2: shownMore compares grouped/decimal amounts as text; poolAccountFor, poolStartPrice, poolShares, namesHeldInRows.
+{
+  const L = await import("./qml/logic.mjs");
+  check("shownMore: grouped, decimal, equal, non-number, >2^53", [
+    L.shownMore("29,564", "1,000"),
+    L.shownMore("1,000", "29,564"),
+    L.shownMore("1,000.5", "1,000.25"),
+    L.shownMore("9", "10"),
+    L.shownMore("496.5373", "496.5373"),
+    L.shownMore("x", "0"),
+    L.shownMore("12345678901234567890123", "12345678901234567890122"),
+  ], [true, false, true, false, false, false, true]);
+  check("poolAccountFor: picks grouped 29,564 over 1,000",
+    L.poolAccountFor([
+      { account: "Public/9gV6", definition: "W", amount: "1,000", ata: "" },
+      { account: "Public/4mHX", definition: "W", amount: "29,564", ata: "" },
+    ], "W"),
+    "Public/4mHX");
+  check("poolStartPrice: grouped() for prices >= 1000",
+    L.poolStartPrice("1", "10000", "A", "B"),
+    "1 A = 10,000 B");
+  check("namesHeldInRows: uses asset.base, falls back only on whole grouped amounts, skips decimals without base", [
+    L.namesHeldInRows([
+      { asset: { base: "1500" }, amount: "1.5" },
+      { asset: { base: "250" }, amount: "0.25" },
+    ], () => true),
+    L.namesHeldInRows([{ amount: "1,000" }], () => true),
+    L.namesHeldInRows([{ amount: "1.5" }], () => true),
+    L.namesHeldInRows([], () => true),
+  ], ["1750", "1000", "", ""]);
+  check("poolShares fallback: decimal shown amount without asset.base becomes 0, not stripped digits",
+    L.poolShares(
+      [{ key: "k1", canonical: true, definition: "DLP", symbol: "LP Token", account: "Public/A", amount: "1.5" }],
+      { pools: [{ pool: "P", a: "DA", b: "DB", lp_definition: "DLP", lp_supply: "100", reserve_a: "100", reserve_b: "100", swap_fee_bps: "30" }] },
+      [{ symbol: "A", definition: "DA", decimals: 0 }, { symbol: "B", definition: "DB", decimals: 0 }],
+    )[0].held,
+    "0");
+}
+
+// Pools round — Bug 3: swap clears stale Get token (pool-filtered) and matches Pay row by token too.
+{
+  const L = await import("./qml/logic.mjs");
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  check("swapToKept: keeps offered non-pay token, clears missing/same/empty/null", [
+    L.swapToKept([{ definition: "A" }, { definition: "B" }], "B", "C"),
+    L.swapToKept([{ definition: "A" }, { definition: "B" }], "Z", "C"),
+    L.swapToKept([{ definition: "A" }, { definition: "B" }], "A", "A"),
+    L.swapToKept([], "A", "C"),
+    L.swapToKept(null, "A", "C"),
+  ], ["B", "", "", "", ""]);
+  const WLEZ = "DWLEZ", COLLATERAL = "DCOLL", TKNA = "DTKNA", TKNB = "DTKNB", NAMES = "DNAMES";
+  const wrapped = { symbol: "wLEZ", name: "Wrapped LEZ", definition: WLEZ, decimals: 0 };
+  const known = [
+    { symbol: "COLLATERAL", definition: COLLATERAL, decimals: 0 },
+    { symbol: "TKNA", definition: TKNA, decimals: 18 },
+    { symbol: "TKNB", definition: TKNB, decimals: 18 },
+    { symbol: "NAMES", definition: NAMES, decimals: 0 },
+    wrapped,
+  ];
+  const pairs = L.poolPairs({ pools: [{ a: TKNA, b: TKNB }, { a: WLEZ, b: NAMES }] });
+  check("swapToKept + swapToWithPools: COLLATERAL clears wLEZ once pools are known, keeps it while pools are null", [
+    L.swapToKept(L.swapToWithPools(L.swapToTokens(known, COLLATERAL, [], wrapped), COLLATERAL, pairs, wrapped), WLEZ, COLLATERAL),
+    L.swapToKept(L.swapToWithPools(L.swapToTokens(known, COLLATERAL, [], wrapped), COLLATERAL, null, wrapped), WLEZ, COLLATERAL),
+  ], ["", WLEZ]);
+  check("swapFromPicked: matches account, token, and receive-address flag", [
+    L.swapFromPicked({ account: "Public/M", definition: L.NATIVE_LEZ, ata: "" }, "Public/M", L.NATIVE_LEZ, false),
+    L.swapFromPicked({ account: "Public/M", definition: L.NATIVE_LEZ, ata: "" }, "Public/M", WLEZ, false),
+    L.swapFromPicked({ account: "Public/M", definition: WLEZ, ata: "ATA1" }, "Public/M", WLEZ, false),
+    L.swapFromPicked({ account: "Public/M", definition: WLEZ, ata: "ATA1" }, "Public/M", WLEZ, true),
+  ], [true, false, false, true]);
+  check("Main.qml: swap uses swapToKept, onSwapToNowChanged, and swapFromPicked", [
+    qml.includes("swapTo = Logic.swapToKept(Logic.swapToWithPools("),
+    qml.includes("swapTo = Logic.swapToKept(swapToNow, swapTo, swapFromDef)"),
+    qml.includes("onSwapToNowChanged:"),
+    qml.includes("Logic.swapFromPicked(modelData, root.swapFrom, root.swapFromDef, root.swapFromAta)"),
+    !qml.includes('root.swapFrom === modelData.account && root.swapFromAta === (modelData.ata !== "")'),
+  ], [true, true, true, true, true]);
+}
+
+// Pools round — Bug 4: accurate pool plan heading, notes, working fee line, stripped base-unit tail, narrow layout.
+{
+  const L = await import("./qml/logic.mjs");
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  check("poolPlanHeading: never claims checked",
+    [/checked/i.test(L.poolPlanHeading()), L.poolPlanHeading()],
+    [false, "worked out from the pool now"]);
+  const bareNotes = L.poolPlanNotes("create", { bare: true });
+  const checkedNotes = L.poolPlanNotes("create", { bare: false });
+  const unknownNotes = L.poolPlanNotes("add", null);
+  check("poolPlanNotes: three states, no 1% on create, 1% on add, Network fee on all", [
+    bareNotes[0].includes("can't try the call"),
+    checkedNotes.some((l) => l.includes("1%")),
+    checkedNotes[0].includes("tried on this computer when you press"),
+    unknownNotes.some((l) => l.includes("1%")),
+    unknownNotes[0].includes("isn't tried until you press"),
+    unknownNotes[0].includes("tried on this computer"),
+    [bareNotes, checkedNotes, unknownNotes].every((ns) => ns.some((l) => l.startsWith("Network fee"))),
+  ], [true, false, true, true, true, false, true]);
+  const wLabel = "Adding to the A / B pool";
+  const wBare = L.poolWorkingLine(wLabel, { about: "11209224" }, "This computer can't check the call first. If the network refuses it, its whole fee reserve is still paid.");
+  check("poolWorkingLine: fee when simulated, no reserve figure when bare, plain sentence before fee", [
+    L.poolWorkingLine(wLabel, { about: "2204704" }, "").endsWith("Network fee about 2.2M."),
+    wBare.includes("couldn't try the call first"),
+    wBare.includes("11.21M"),
+    L.poolWorkingLine(wLabel, null, ""),
+  ], [true, true, false, wLabel + ": sending it publicly, one block at a time (about a minute or more)."]);
+  const planLines = L.poolPlanLines(
+    { name_a: "TKNB", name_b: "wLEZ", shown_a: "50 TKNB (50000000000000000000 base units)", shown_b: "50 base units of wLEZ", lp_yours: "49999999000", lp_locked: "1000", swap_fee_bps: "30" },
+    "create", "TKNB", "wLEZ", "50", "50",
+  );
+  check("poolPlanLines: strips parenthesised base-unit tail when whole tokens are shown",
+    planLines.find((l) => l.label === "You put in").value,
+    "50 TKNB and 50 base units of wLEZ");
+  check("Main.qml: pool plan uses poolPlanHeading, poolPlanNotes, poolWorkingLine, GridLayout; old heading gone", [
+    !qml.includes('text: "checked before you sign" }'),
+    qml.includes("Logic.poolPlanHeading()"),
+    qml.includes("Logic.poolPlanNotes(root.poolKind, root.toolNow)"),
+    qml.includes("Logic.poolWorkingLine(root.poolJob.label, root.poolJob.fee, root.poolJob.logTail)"),
+  ], [true, true, true, true]);
+}
+
+// Pools round — Bug 5 guard: assetRows shows both blocks when the read reports the same token on two accounts (no merge bug).
+{
+  const L = await import("./qml/logic.mjs");
+  const MAIN = "27KREuzK1cUiEhKH1Y4sH9295dBRJJ3jE8UrcxJ6dE7F";
+  const ADDED = "21dsAddedAcct1111111111111111111111111111111";
+  const DTKNB = "DTKNB11111111111111111111111111111111111111";
+  const known = [{ symbol: "TKNB", name: "Token B", definition: DTKNB, decimals: 0 }];
+  const blocks = [
+    { account: "Public/" + MAIN, found: true, assets: [], canonical: [{ definition: DTKNB, symbol: "TKNB", amount: "9950", base: "9950", ata: "ATA9950" }] },
+    { account: "Public/" + ADDED, found: true, assets: [], canonical: [{ definition: DTKNB, symbol: "TKNB", amount: "9950", base: "9950" }] },
+  ];
+  const added = [{ account: "Public/" + ADDED, definition: DTKNB, state: "ready", symbol: "TKNB" }];
+  const tknbRows = L.assetRows(blocks, known, [], MAIN, null, added).filter((r) => r.definition === DTKNB);
+  // Since the 0.23.8 Send redo a token's public places are one row with their total, so a stale
+  // read of a move between two own accounts shows as a doubled total (19,900), not two rows. The
+  // double comes from the read (bug 5; the fast re-read fixes it), not from the merge.
+  check("assetRows (bug 5 guard): main ATA + added account both read at 9,950 sum into one row (stale read doubles it)", [
+    tknbRows.length,
+    tknbRows.map((r) => r.amount),
+  ], [1, ["19,900"]]);
+}
+
+// Pools round — Bug 5b: unread own accounts never show false 0, empty states, or "Updated".
+{
+  const L = await import("./qml/logic.mjs");
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  const MAIN = "27KREuzK1cUiEhKH1Y4sH9295dBRJJ3jE8UrcxJ6dE7F";
+  const ADDN = "HeQzqXzpAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAARrQ7";
+  const WACC = "4mHXwlezAcct11111111111111111111111111111111";
+  const WATCH = "9wAtchedAcct11111111111111111111111111111111";
+  const DNAMES = "F21hegrubm5UKSFQ8MienJXEqMrHL4J46GZUy9MBXEnk";
+  const DWLEZ = "DWLEZ111111111111111111111111111111111111111";
+
+  const oneUnread = L.bridgeNetRows({ accounts: [{ account: "Public/" + MAIN, found: false, unread: true, canonical: [] }] });
+  check("bridgeNetRows: carries unread and kept", [oneUnread[0].unread, oneUnread[0].kept], [true, false]);
+
+  const threePlusWatched = [
+    { account: "Public/" + MAIN, unread: true, watched: false, viewOnly: false },
+    { account: "Public/" + ADDN, unread: true, watched: false, viewOnly: false },
+    { account: "Public/" + WACC, unread: false, watched: false, viewOnly: false },
+    { account: "Public/" + WATCH, unread: true, watched: true, viewOnly: false },
+  ];
+  check("assetsReading: counts only own blocks (3 own, 2 unread; watched ignored)",
+    L.assetsReading(threePlusWatched),
+    { unread: 2, of: 3 });
+
+  const known = [
+    { symbol: "NAMES", name: "Names", definition: DNAMES, decimals: 0 },
+    { symbol: "wLEZ", name: "Wrapped LEZ", definition: DWLEZ, decimals: 0 },
+  ];
+  const added = [{ account: "Public/" + ADDN, definition: DNAMES, state: "ready", symbol: "NAMES" }];
+  const blocksUnread = [
+    { account: "Public/" + MAIN, found: false, unread: true, watched: false, viewOnly: false, assets: [], canonical: [] },
+    { account: "Public/" + ADDN, found: true, unread: false, watched: false, viewOnly: false, assets: [{ symbol: "LEZ", name: "Native", amount: "1,000" }], canonical: [] },
+    { account: "Public/" + WACC, found: true, unread: false, watched: false, viewOnly: false, assets: [], canonical: [{ definition: DWLEZ, symbol: "wLEZ", amount: "500", base: "500" }] },
+  ];
+  const rowsUnread = L.assetRows(blocksUnread, known, [], MAIN, null, added);
+  const namesChecking = rowsUnread.find((r) => r.definition === DNAMES);
+  const wlezRead = rowsUnread.find((r) => r.definition === DWLEZ);
+  check("assetRows (bug 5b): added 0 row is Checking… while any own account is unread", [
+    namesChecking.checking,
+    L.assetAmountShown(namesChecking),
+    wlezRead.checking,
+    L.assetAmountShown(wlezRead),
+  ], [true, "Checking…", false, "500"]);
+
+  const blocksRead = [
+    { account: "Public/" + MAIN, found: true, unread: false, watched: false, viewOnly: false, assets: [], canonical: [{ definition: DNAMES, symbol: "NAMES", amount: "69410000000", base: "69410000000", ata: "Public/ATA1" }] },
+    blocksUnread[1],
+    blocksUnread[2],
+  ];
+  const namesAfter = L.assetRows(blocksRead, known, [], MAIN, null, added).filter((r) => r.definition === DNAMES);
+  check("assetRows (bug 5b): once main is read with ATA NAMES, one received row and no 0 row", [
+    namesAfter.length,
+    namesAfter[0].name.includes("received"),
+    namesAfter[0].amount,
+    namesAfter[0].checking,
+  ], [1, true, "69,410,000,000", false]);
+
+  const clock = (t) => "18:29";
+  const hdrPartial = L.bridgeNetStatus({ read: { read_at: 1000, height: 15220, accounts: [] }, error: null }, clock, "", { unread: 2, of: 3 });
+  const hdrDone = L.bridgeNetStatus({ read: { read_at: 1000, height: 15220, accounts: [] }, error: null }, clock, "", { unread: 0, of: 3 });
+  check("bridgeNetStatus (bug 5b): Reading your accounts: 1 of 3 while unread, Updated once all read", [
+    hdrPartial.line,
+    hdrDone.line,
+  ], [
+    "Reading your accounts: 1 of 3 so far · block 15,220",
+    "Updated 18:29 · block 15,220",
+  ]);
+  check("Main.qml: bug 5b bindings (assetsReading, assetAmountShown, empty states gated on unread)", [
+    qml.includes("Logic.assetsReading(bridgeNetBlocks)"),
+    qml.includes("Logic.assetAmountShown(tokRow.modelData)"),
+    qml.includes("root.assetsReadingNow.unread === 0"),
+    qml.includes("assetsReadingNow.unread > 0"),
+  ], [true, true, true, true]);
+}
+
+// Pools round — Bug 6: sharePercent cap, clear notice on poolSend/swapSend, addTokenRows feeAtMost, poolKinds.
+{
+  const L = await import("./qml/logic.mjs");
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  check("sharePercent (6a): 100 only when held === supply as text; capped at 99.99 otherwise", [
+    L.sharePercent("49999999000", "50000000000"),
+    L.sharePercent("9537", "10537"),
+    L.sharePercent("5", "5"),
+    L.sharePercent("1", "100000"),
+  ], ["99.99", "90.51", "100", "0.001"]);
+  check("poolRowText (6a): never shows yours 100% while 1,000 LP is locked",
+    L.poolRowText(
+      { a: "DA", b: "DB", reserve_a: "50", reserve_b: "50", lp_held: "49999999000", lp_supply: "50000000000" },
+      [{ symbol: "A", definition: "DA", decimals: 0 }, { symbol: "B", definition: "DB", decimals: 0 }],
+    ).endsWith("· yours 99.99%"),
+    true);
+  check("Main.qml (6b): poolSend and swapSend clear notice before starting", [
+    /swapJob = job\s*\n\s*swapProblem = ""\s*\n\s*notice = ""/.test(qml),
+    /poolJob = job\s*\n\s*poolProblem = ""\s*\n\s*notice = ""/.test(qml),
+  ], [true, true]);
+  const slots = {
+    read: {
+      accounts: [
+        { account: "Public/LOW11111111111111111111111111111111111111", slot: "free", native: "1000000" },
+        { account: "Public/ENOUGH111111111111111111111111111111111111", slot: "free", native: "5000000" },
+      ],
+    },
+  };
+  const info = { definition: "DTOK1111111111111111111111111111111111111111", name: "Demo" };
+  const rowsFee = L.addTokenRows(slots, [], info, [], "", "5000000");
+  check("addTokenRows (6c): rejects free account that cannot cover feeAtMost", [
+    rowsFee[0].can,
+    rowsFee[0].line,
+    rowsFee[1].can,
+    qml.includes("tokAddSlots && tokAddSlots.fee ? String(tokAddSlots.fee.at_most || \"\") : \"\""),
+  ], [
+    "",
+    "Holds 1,000,000 LEZ; setting it up can hold up to 5,000,000 for the fee. Add LEZ first.",
+    "set_up",
+    true,
+  ]);
+  check("poolKinds (6d): Remove chip only when holding a pool share", [
+    L.poolKinds(false).map((x) => x.k),
+    L.poolKinds(true).map((x) => x.k),
+    qml.includes("Logic.poolKinds(root.poolSharesNow.length > 0)"),
+  ], [["create", "add"], ["create", "add", "remove"], true]);
+}
+
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
 // 0.21.20 (deal-room spike S6): a Send that was sent and not seen in a block yet is a wait, never
 // "didn't go through"; an older tool's words count too; a revert is still a failure.

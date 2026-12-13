@@ -10,6 +10,57 @@ export function atLeast(a, b) {
     return a.length !== b.length ? a.length > b.length : a >= b
 }
 
+/// Whether shown amount `a` is more than `b`: decimal text, digit grouping allowed ("29,564" > "1,000";
+/// "1,000.5" > "1,000.25"). Text that isn't a number counts as 0.
+export function shownMore(a, b) {
+    var parse = function(v) {
+        var s = String(v === null || v === undefined ? "" : v).replace(/[, ]+/g, "")
+        if (!/^[0-9]*\.?[0-9]*$/.test(s) || !/[0-9]/.test(s))
+            return { w: "", f: "" }
+        var dot = s.indexOf(".")
+        var w = (dot < 0 ? s : s.slice(0, dot)).replace(/^0+/, "")
+        var f = dot < 0 ? "" : s.slice(dot + 1)
+        return { w: w, f: f }
+    }
+    var x = parse(a), y = parse(b)
+    if (x.w.length !== y.w.length)
+        return x.w.length > y.w.length
+    if (x.w !== y.w)
+        return x.w > y.w
+    var fa = x.f, fb = y.f
+    var n = Math.max(fa.length, fb.length)
+    while (fa.length < n) fa += "0"
+    while (fb.length < n) fb += "0"
+    return fa > fb
+}
+
+/// Total base units across matching `rows` (predicate `isNames(row)`), as decimal text, or ""
+/// when no matching row carries a countable amount. Uses `row.asset.base` when set, else
+/// `row.amount` with commas removed only when it is a whole number (`/^[0-9,]+$/`).
+export function namesHeldInRows(rows, isNames) {
+    var total = "0", found = false
+    ;(Array.isArray(rows) ? rows : []).forEach(function(r) {
+        if (!r || (typeof isNames === "function" && !isNames(r)))
+            return
+        var digits = ""
+        if (r.asset && r.asset.base !== undefined && r.asset.base !== null && /^[0-9]+$/.test(String(r.asset.base))) {
+            digits = String(r.asset.base)
+        } else if (r.amount !== undefined && r.amount !== null && /^[0-9,]+$/.test(String(r.amount))) {
+            var stripped = String(r.amount).replace(/,/g, "")
+            if (/^[0-9]+$/.test(stripped))
+                digits = stripped
+        }
+        if (digits === "")
+            return
+        var next = addDigits(total, digits)
+        if (next !== null) {
+            total = next
+            found = true
+        }
+    })
+    return found ? total : ""
+}
+
 /// What a read says about itself beside its value, to show with it: a partial read (some
 /// balances the sequencer didn't give, shown as unknown) or a stale one (the last list,
 /// kept while reading it again fails). "" for a whole, fresh read or no reply.
@@ -1769,11 +1820,29 @@ export function decimalShown(digits, decimals) {
     return grouped(whole) + (part ? "." + part : "")
 }
 
+/// How many of the wallet's own (not watched, not view-only) blocks haven't been read yet:
+/// `{unread: n, of: m}`.
+export function assetsReading(blocks) {
+    var list = (Array.isArray(blocks) ? blocks : []).filter(function(b) {
+        return b && b.watched !== true && b.viewOnly !== true && b.isPrivate !== true
+    })
+    var unread = list.filter(function(b) { return b.unread === true }).length
+    return { unread: unread, of: list.length }
+}
+
+/// The amount text shown for an Assets row: "Checking…" while an unread own account may still
+/// hold it, else the row's amount.
+export function assetAmountShown(row) {
+    if (!row)
+        return ""
+    return row.checking === true ? "Checking…" : String(row.amount === undefined || row.amount === null ? "" : row.amount)
+}
+
 /// The status lines of a `bridge_net_balances` answer: `{line, tone, reset}`. `clock` turns
 /// seconds into a time of day. `tone` is "plain", "warn" or "bad"; `reset` is "" or the
 /// sentence telling the network was reset. `name`: a custom network's name (Settings, Network),
-/// else the bridge test network.
-export function bridgeNetStatus(value, clock, name) {
+/// else the bridge test network. `reading`: optional `assetsReading(blocks)`.
+export function bridgeNetStatus(value, clock, name, reading) {
     var v = value || {}, read = v.read || null, error = String(v.error || "")
     var out = { line: "", tone: "plain", reset: "" }
     if (read && read.reset_at)
@@ -1786,6 +1855,13 @@ export function bridgeNetStatus(value, clock, name) {
     if (error) {
         out.line = "Can't reach the LEZ testnet now. Showing what it said at " + clock(read.read_at) + "."
         out.tone = "warn"
+        return out
+    }
+    var prog = reading && typeof reading === "object"
+        ? { unread: Number(reading.unread) || 0, of: Number(reading.of) || 0 }
+        : assetsReading(Array.isArray(read.accounts) ? read.accounts : [])
+    if (prog.unread > 0 && prog.of > 0) {
+        out.line = "Reading your accounts: " + Math.max(0, prog.of - prog.unread) + " of " + prog.of + " so far · block " + grouped(read.height)
         return out
     }
     out.line = "Updated " + clock(read.read_at) + " · block " + grouped(read.height)
@@ -1821,8 +1897,9 @@ export function bridgeNetShown(rows, showEmpty, keep, main) {
     var bare = function(a) { return String(a || "").replace(/^Public\//, "") }
     var kept = (Array.isArray(keep) ? keep : []).map(bare)
     var mainId = bare(main)
-    // An account the network hasn't seen can still have tokens waiting at its receive address (0.22).
-    var shows = function(r) { return ((r.found || (Array.isArray(r.canonical) && r.canonical.length > 0)) && blockHolds(r)) || r.watched || kept.indexOf(bare(r.account)) >= 0 || (mainId !== "" && bare(r.account) === mainId) }
+    // An account the network hasn't seen can still have tokens waiting at its receive address (0.22),
+    // and an unread account isn't known to be empty yet (so assetRows sees it is still being read).
+    var shows = function(r) { return r.unread === true || ((r.found || (Array.isArray(r.canonical) && r.canonical.length > 0)) && blockHolds(r)) || r.watched || kept.indexOf(bare(r.account)) >= 0 || (mainId !== "" && bare(r.account) === mainId) }
     var empty = list.filter(function(r) { return !shows(r) })
     return { shown: showEmpty ? list : list.filter(shows), empty: empty.length }
 }
@@ -2031,7 +2108,7 @@ export function bridgeNetRows(read, own, tokens) {
         var written = "Public/" + String(a.account || "").replace(/^Public\//, "")
         var viewOnly = mine !== null && !a.watched && mine.indexOf(written) < 0
         var title = viewOnly ? "LEZ 0.3 account " + id + ", view only: your LEZ 0.4 wallet can't sign for it" : (a.watched ? "Watched account " : "Public account ") + id
-        return { account: a.account, title: title, found: !!a.found, watched: !!a.watched, viewOnly: viewOnly, copyable: !viewOnly, other: Number(a.other_tokens) || 0, assets: assets,
+        return { account: a.account, title: title, found: !!a.found, watched: !!a.watched, viewOnly: viewOnly, copyable: !viewOnly, unread: a.unread === true, kept: a.kept === true, other: Number(a.other_tokens) || 0, assets: assets,
                  canonical: canonicalAssets(a.found ? a.canonical : (a.canonical || []).filter(function(c) { return c && c.ata })) }
     })
     if (mine === null)
@@ -2099,10 +2176,11 @@ export function addTokenSummary(info) {
 /// nickname, what it holds for this token, and what can be done there (`can`): "add" (already
 /// holds it: just add it to the list, no send), "set_up" (free, with LEZ for the fee: one approval)
 /// or "" (with `line` saying why, in one sentence).
-export function addTokenRows(slots, cliAccounts, info, added, main) {
+export function addTokenRows(slots, cliAccounts, info, added, main, feeAtMost) {
     // Names 0.22 (token-led Assets): a token gets an account of its own; the main public account
     // (`main`) stays for LEZ and is never set up for a token here.
     var mainId = String(main || "").replace(/^Public\//, "")
+    var need = /^[1-9][0-9]*$/.test(String(feeAtMost || "")) ? String(feeAtMost) : ""
     var read = slots && slots.read && Array.isArray(slots.read.accounts) ? slots.read.accounts : []
     var name = addTokenName(info || (slots && slots.read ? slots.read.token : null))
     var token = info && info.definition ? String(info.definition) : slots && slots.read && slots.read.token && slots.read.token.definition ? String(slots.read.token.definition) : ""
@@ -2133,6 +2211,8 @@ export function addTokenRows(slots, cliAccounts, info, added, main) {
                 row.line = "Your main account stays for LEZ: " + name + " gets an account of its own."
             } else if (lez === "0") {
                 row.line = "No LEZ here to pay the set-up fee."
+            } else if (need !== "" && !atLeast(lez, need)) {
+                row.line = "Holds " + grouped(lez) + " LEZ; setting it up can hold up to " + grouped(need) + " for the fee. Add LEZ first."
             } else {
                 row.can = "set_up"
                 row.line = "Free: it can be set up to receive " + name + " (one approval, a small network fee)."
@@ -2310,13 +2390,14 @@ export function amountHolds(amount) {
 /// row of its own in this list, at 0 too, and its account's own LEZ (what pays that account's
 /// network fees) isn't a second "LEZ" row: it rides on the token row as `fee`, shown in the gear.
 /// Such rows carry `added: true` and `addedState` ("ready" | "setting_up").
-export function assetRows(blocks, known, keep, main, wrappedNative, added) {
+export function assetRows(blocks, known, keep, main, wrappedNative, added, anyUnread) {
     var byDef = {}
     ;(Array.isArray(known) ? known : []).forEach(function(k) { if (k && k.definition && !byDef[k.definition]) byDef[String(k.definition)] = k })
     var wn = wrappedNativeToken(wrappedNative)
     var bare = function(a) { return String(a || "").replace(/^(Public|Private)\//, "") }
     var kept = (Array.isArray(keep) ? keep : []).map(bare)
     var mainId = bare(main)
+    var reading = assetsReading(blocks).unread > 0 || anyUnread === true
     var addedList = (Array.isArray(added) ? added : []).filter(function(t) { return t && t.definition && t.account })
     var holdOf = {}
     addedList.forEach(function(t) { var h = bare(t.account); if (h !== "" && h !== mainId && !holdOf[h]) holdOf[h] = t })
@@ -2335,7 +2416,7 @@ export function assetRows(blocks, known, keep, main, wrappedNative, added) {
         var hold = holdOf[id] || null
         var fee = ""
         var base = { account: String(b.account || ""), priv: b.isPrivate === true, short: keyShown(id), copyable: b.copyable !== false && b.isPrivate !== true,
-                     watched: b.watched === true, viewOnly: b.viewOnly === true, lookalikeWarning: "", block: b, added: false, addedState: "", fee: "" }
+                     watched: b.watched === true, viewOnly: b.viewOnly === true, lookalikeWarning: "", block: b, added: false, addedState: "", fee: "", checking: false }
         var row = function(extra) { var r = {}; for (var k in base) r[k] = base[k]; for (var e in extra) r[e] = extra[e]; return r }
         var assets = Array.isArray(b.assets) ? b.assets : []
         var lezAsset = assets.filter(function(a) { return a && a.symbol === "LEZ" && !a.definition })[0] || null
@@ -2372,7 +2453,7 @@ export function assetRows(blocks, known, keep, main, wrappedNative, added) {
             if (!hasRow)
                 mine.push(row({ key: base.account + "|t|" + hdef + "|added", symbol: addedName(hold), name: "", amount: "0",
                                 lez: false, bridged: false, canonical: true, definition: hdef, older: hold.older === true, ata: "",
-                                wrappedNative: !!wn && wn.definition === hdef, lookalikeWarning: "", asset: null }))
+                                wrappedNative: !!wn && wn.definition === hdef, lookalikeWarning: "", asset: null, checking: reading }))
             mine.forEach(function(r) {
                 if (r.canonical && r.definition === hdef) { r.added = true; r.addedState = hold.state === "setting_up" ? "setting_up" : "ready"; r.fee = fee }
             })
@@ -2380,8 +2461,11 @@ export function assetRows(blocks, known, keep, main, wrappedNative, added) {
         }
         if (mine.length === 0 && (base.watched || kept.indexOf(id) >= 0))
             mine.push(lezRow(lezAsset ? String(lezAsset.amount) : "0"))
-        if (mainId !== "" && id === mainId)
+        if (mainId !== "" && id === mainId) {
             mainRow = lezRow(lezAsset ? String(lezAsset.amount) : "0")
+            if (b.unread === true && !amountHolds(mainRow.amount))
+                mainRow.checking = true
+        }
         rows = rows.concat(mine)
     })
     // An added token whose account isn't read yet (being set up): its row, at 0.
@@ -2391,7 +2475,7 @@ export function assetRows(blocks, known, keep, main, wrappedNative, added) {
         rows.push({ key: "Public/" + id + "|t|" + def + "|added", symbol: addedName(t), name: t.state === "setting_up" ? "Being set up" : "", amount: "0",
                     account: "Public/" + id, priv: false, short: keyShown(id), copyable: t.state !== "setting_up", watched: false, viewOnly: false,
                     lookalikeWarning: "", block: null, lez: false, bridged: false, canonical: true, definition: def, older: t.older === true, ata: "",
-                    wrappedNative: !!wn && wn.definition === def, asset: null, added: true, addedState: t.state === "setting_up" ? "setting_up" : "ready", fee: "" })
+                    wrappedNative: !!wn && wn.definition === def, asset: null, added: true, addedState: t.state === "setting_up" ? "setting_up" : "ready", fee: "", checking: reading })
     })
     // One token, one row (Jef 2026-12-12, "why two"): a token account made by Add a token that
     // still holds 0 isn't listed while the same token is held elsewhere in this wallet (its
@@ -3378,7 +3462,7 @@ export function smallestDenom(list) {
     var byValue = l.every(function(d) { return /^[0-9]+$/.test(String(d.value || "")) })
     var less = byValue
         ? function(a, b) { var x = String(a.value).replace(/^0+(?=.)/, ""), y = String(b.value).replace(/^0+(?=.)/, ""); return x.length !== y.length ? x.length < y.length : x < y }
-        : function(a, b) { return Number(String(a.text || "").replace(/,/g, "")) < Number(String(b.text || "").replace(/,/g, "")) }
+        : function(a, b) { return shownMore(b.text, a.text) }
     var best = l[0]
     l.forEach(function(d) { if (less(d, best)) best = d })
     return Number(best.index)
@@ -7563,6 +7647,24 @@ export function swapToWithPools(list, payDefinition, pairs, wrappedNative) {
     })
 }
 
+/// The Get token to keep: `to` when the offered list (already pool-filtered) has it and it isn't the pay token, else "".
+export function swapToKept(offered, to, payDefinition) {
+    var t = String(to || "")
+    if (t === "" || t === String(payDefinition || ""))
+        return ""
+    var list = Array.isArray(offered) ? offered : []
+    return list.some(function(x) { return x && String(x.definition) === t }) ? t : ""
+}
+
+/// Whether a Pay-with row is the chosen one: same account, same token, same receive-address flag.
+export function swapFromPicked(row, from, fromDefinition, fromAta) {
+    if (!row || !from)
+        return false
+    return String(row.account || "") === String(from)
+        && String(row.definition || "") === String(fromDefinition || "")
+        && (String(row.ata || "") !== "") === (fromAta === true)
+}
+
 /// The tokens a pool can be made with: every swappable token but LEZ itself (it pools as wLEZ).
 export function poolTokens(known) {
     return (Array.isArray(known) ? known : []).filter(function(t) { return t && t.definition && t.definition !== NATIVE_LEZ && t.native !== true })
@@ -7575,7 +7677,7 @@ export function poolAccountFor(fromRows, definition) {
     ;(Array.isArray(fromRows) ? fromRows : []).forEach(function(r) {
         if (!r || String(r.definition) !== String(definition) || r.ata)
             return
-        if (best === null || Number(r.amount) > Number(best.amount))
+        if (best === null || shownMore(r.amount, best.amount))
             best = r
     })
     return best ? String(best.account) : ""
@@ -7601,6 +7703,28 @@ export function poolAgreedText(plan, kind) {
     return out
 }
 
+/// A pool share as a percentage string ("99.99", "90.51", "100", "0.001"): "100" only when
+/// `held` equals `supply` as text; otherwise capped at "99.99" so locked LP never reads as 100%.
+export function sharePercent(held, supply) {
+    var h = String(held === null || held === undefined ? "" : held).replace(/^0+(?=\d)/, "")
+    var s = String(supply === null || supply === undefined ? "" : supply).replace(/^0+(?=\d)/, "")
+    if (!/^[0-9]+$/.test(h) || !/^[1-9][0-9]*$/.test(s))
+        return "0.00"
+    if (h === s)
+        return "100"
+    var pct = Math.min(Number(h) / Number(s), 1) * 100
+    var text = pct.toFixed(pct < 1 ? 3 : 2)
+    return Number(text) >= 100 ? "99.99" : text
+}
+
+/// The kind chips offered in Pools: "Remove" only when the wallet holds a pool share.
+export function poolKinds(hasShare) {
+    var all = [{ k: "create", t: "Create a pool" }, { k: "add", t: "Add" }]
+    if (hasShare === true)
+        all.push({ k: "remove", t: "Remove" })
+    return all
+}
+
 /// One pool as its list row reads: "TKNA / wLEZ · 10,000 TKNA and 10,000 wLEZ · yours 99.99%".
 export function poolRowText(pool, known) {
     if (!pool)
@@ -7611,8 +7735,7 @@ export function poolRowText(pool, known) {
     }
     var mine = ""
     if (pool.lp_held && /^[0-9]+$/.test(String(pool.lp_held)) && /^[1-9][0-9]*$/.test(String(pool.lp_supply))) {
-        var share = Number(pool.lp_held) / Number(pool.lp_supply) * 100
-        mine = " · yours " + (share >= 99.995 ? "100" : share.toFixed(share < 1 ? 3 : 2)) + "%"
+        mine = " · yours " + sharePercent(pool.lp_held, pool.lp_supply) + "%"
     }
     // At most 4 decimals in the list (Jef 2026-12-12: "496.537382485198630026 TKNB").
     var few = function(text) {
@@ -7678,7 +7801,9 @@ export function poolShares(rows, pools, known) {
         if (!isPoolShareRow(r, pools))
             return
         var p = byLp[String(r.definition)] || null
-        var held = r.asset && r.asset.base !== undefined ? String(r.asset.base) : String(r.amount).replace(/[^0-9]/g, "")
+        var held = r.asset && r.asset.base !== undefined && r.asset.base !== null && /^[0-9]+$/.test(String(r.asset.base))
+            ? String(r.asset.base)
+            : (/^[0-9,]+$/.test(String(r.amount)) && /[0-9]/.test(String(r.amount)) ? String(r.amount).replace(/,/g, "") : "0")
         var s = { key: String(r.key), account: String(r.account), lpDefinition: String(r.definition), held: held, known: p !== null,
                   title: "Pool share", line: "Reading which pool it is…", lines: [], addresses: [], a: "", b: "", pool: "" }
         s.addresses = [{ label: "Held at", id: bare(r.account) }, { label: "Pool token", id: String(r.definition) }]
@@ -7689,7 +7814,6 @@ export function poolShares(rows, pools, known) {
         }
         var supply = Number(p.lp_supply)
         var f = supply > 0 ? Math.min(Number(held) / supply, 1) : 0
-        var pct = f * 100
         var ra = whole(p.a, p.reserve_a), rb = whole(p.b, p.reserve_b)
         var bps = Number(p.swap_fee_bps)
         s.pool = String(p.pool)
@@ -7698,7 +7822,7 @@ export function poolShares(rows, pools, known) {
         s.title = sym(p.a) + " / " + sym(p.b) + " pool"
         s.lp = lpSymbol(sym(p.a), sym(p.b))
         s.addresses = [{ label: "Held at", id: bare(r.account) }, { label: s.lp, id: String(r.definition) }]
-        s.share = (pct >= 99.995 ? "100" : pct.toFixed(pct < 1 ? 3 : 2)) + "%"
+        s.share = sharePercent(held, p.lp_supply) + "%"
         s.worth = shown(ra * f) + " " + sym(p.a) + " + " + shown(rb * f) + " " + sym(p.b)
         s.line = grouped(held) + " " + s.lp + " · " + s.share + " of the pool · about " + s.worth
         s.lines = [
@@ -7722,7 +7846,7 @@ export function poolStartPrice(amountA, amountB, symbolA, symbolB) {
     if (!(a > 0) || !(b > 0))
         return ""
     var p = b / a
-    var shown = p >= 1000 ? Math.round(p).toLocaleString("en-US") : String(Number(p.toPrecision(6)))
+    var shown = p >= 1000 ? grouped(String(Math.round(p))) : String(Number(p.toPrecision(6)))
     return "1 " + clean(String(symbolA)) + " = " + shown + " " + clean(String(symbolB))
 }
 
@@ -7730,14 +7854,15 @@ export function poolStartPrice(amountA, amountB, symbolA, symbolB) {
 export function poolPlanLines(plan, kind, symbolA, symbolB, amountA, amountB) {
     if (!plan)
         return []
+    var neat = function(x) { return String(x).replace(/ \([0-9]+ base units\)$/, "") }
     var lp = lpSymbol(plan.name_a || symbolA, plan.name_b || symbolB)
     var lines = [{ label: "Pool", value: clean(String(plan.name_a || symbolA)) + " / " + clean(String(plan.name_b || symbolB)) }]
     if (kind === "remove") {
         lines.push({ label: "You burn", value: grouped(String(plan.lp)) + " of your " + grouped(String(plan.lp_held)) + " " + lp })
-        lines.push({ label: "You get back", value: "about " + String(plan.shown_a) + " and " + String(plan.shown_b) })
+        lines.push({ label: "You get back", value: "about " + neat(plan.shown_a) + " and " + neat(plan.shown_b) })
         return lines
     }
-    lines.push({ label: "You put in", value: String(plan.shown_a) + " and " + String(plan.shown_b) })
+    lines.push({ label: "You put in", value: neat(plan.shown_a) + " and " + neat(plan.shown_b) })
     if (kind === "create") {
         var price = poolStartPrice(amountA, amountB, plan.name_a || symbolA, plan.name_b || symbolB)
         if (price !== "")
@@ -7758,6 +7883,36 @@ export function poolPlanLines(plan, kind, symbolA, symbolB, amountA, amountB) {
     return lines
 }
 
+/// The plan's heading: what really was checked.
+export function poolPlanHeading() {
+    return "worked out from the pool now"
+}
+
+/// The lines under the plan: what is and isn't checked, the fee, the limits. `tool` = cli_status().tool.
+export function poolPlanNotes(kind, tool) {
+    var first = tool && tool.bare === true
+        ? "The amounts come from the pool and your balances now. This computer can't try the call before sending: if the network refuses it, its fee is still paid."
+        : tool && tool.bare === false
+            ? "The amounts come from the pool and your balances now. The call itself is tried on this computer when you press, before anything is sent."
+            : "The amounts come from the pool and your balances now. The call itself isn't tried until you press."
+    var fee = "Network fee: paid from your main account; worked out when you press and shown while it runs."
+    var limit = kind === "create"
+        ? "It expires 10 minutes after you press."
+        : "It stops, sending nothing, if the pool's price moves more than 1% first; it expires 10 minutes after you press."
+    return [first, fee, limit]
+}
+
+/// A running pool/swap job's line, with its fee estimate once the tool printed it.
+export function poolWorkingLine(label, fee, logTail) {
+    var base = label + ": sending it publicly, one block at a time (about a minute or more)."
+    if (String(logTail || "").indexOf("can't check the call first") >= 0)
+        return base + " This computer couldn't try the call first; if the network refuses it, its fee is still paid."
+    var about = fee && fee.about !== null && fee.about !== undefined ? String(fee.about).trim() : ""
+    if (/^[0-9]+$/.test(about))
+        return base + " Network fee about " + shortAmount(about) + "."
+    return base
+}
+
 /// The pool action's button and the job's label.
 export function poolActionLabel(kind) {
     return kind === "create" ? "Create the pool" : kind === "add" ? "Add to the pool" : "Take it out"
@@ -7767,6 +7922,32 @@ export function poolActionLabel(kind) {
 export function poolJobLabel(kind, symbolA, symbolB) {
     var pair = clean(String(symbolA)) + " / " + clean(String(symbolB))
     return kind === "create" ? "Creating the " + pair + " pool" : kind === "add" ? "Adding to the " + pair + " pool" : "Taking your share out of the " + pair + " pool"
+}
+
+/// The block a finished job landed in: the module's `block`, else the last "applied in block N"
+/// of its log tail. "" when neither says.
+export function jobBlock(value) {
+    if (!value || typeof value !== "object")
+        return ""
+    if (typeof value.block === "number" && Number.isInteger(value.block) && value.block >= 0)
+        return String(value.block)
+    if (typeof value.block === "string" && /^[0-9]+$/.test(value.block.trim()))
+        return value.block.trim()
+    var lines = String(value.log_tail || "").split(/\r?\n/)
+    for (var i = lines.length - 1; i >= 0; i--) {
+        var m = lines[i].trim().match(/^applied in block ([0-9]+)$/)
+        if (m)
+            return m[1]
+    }
+    return ""
+}
+
+/// "<label>: done, in block 15162 (network fee 3,584,600)." Block and fee only when known.
+export function jobDoneLine(label, value) {
+    var block = jobBlock(value)
+    var paid = value && value.fee && value.fee.paid !== null && value.fee.paid !== undefined ? String(value.fee.paid).trim() : ""
+    var fee = /^[0-9]+$/.test(paid) ? paid : ""
+    return label + ": done" + (block !== "" ? ", in block " + block : "") + (fee !== "" ? " (network fee " + grouped(fee) + ")" : "") + "."
 }
 
 /// A pool refusal in plain words (the names tool's own sentences, without the error plumbing).
