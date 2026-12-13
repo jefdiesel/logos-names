@@ -5479,6 +5479,8 @@ Item {
 
     /// Sends what the summary shows.
     function sendConfirm() {
+        if (sendingLine() !== "")
+            return
         sendReviewing = false
         if (sendKind === "chain") {
             chainSend()
@@ -5493,7 +5495,9 @@ Item {
         // or to an account ID, publicly; private payments stay off there.
         payFromPublic = sendUsesPublic()
         payStarting = Logic.payStartingLine(sendToResolved())
-        againAfter(50, function() { try { payName() } finally { payStarting = "" } })
+        // `payName` itself clears `payStarting` once `boardJob` is set or a terminal error occurs,
+        // keeping it set across `againWhileBusy` retries so Send it never re-enables in the gap.
+        againAfter(50, function() { payName() })
     }
 
     /// What the chain will see, in one line.
@@ -8369,6 +8373,8 @@ Item {
     }
 
     function payName() {
+        var retrying = false
+        try {
         var to = sendToResolved()
         var amount = sendDigits()
         if (to === "" || amount === "")
@@ -8414,7 +8420,9 @@ Item {
         } catch (error) {
             // Where the name is paid is read on the module's own thread: asked again by itself.
             if (againWhileBusy("payName", error.message, payName)) {
-                say("Reading where " + (bare !== "" ? bare : to) + " is paid…", "working")
+                retrying = true
+                payStarting = "Reading where " + (bare !== "" ? bare : to) + " is paid…"
+                say(payStarting, "working")
                 return
             }
             busyDone("payName")
@@ -8438,6 +8446,10 @@ Item {
             loadCliBalance()
             startAfterSendRereads()
         })
+        } finally {
+            if (!retrying)
+                payStarting = ""
+        }
     }
 
     function boardAgo(time) {

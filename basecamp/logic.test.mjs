@@ -5750,9 +5750,10 @@ check("poolAgreedText: add and remove carry the plan; bad or missing values ask 
   check("0.23.9-D (F6): Main.qml paints payStarting before payName()",
     [
       qml.includes('if (payStarting !== "") return payStarting'),
-      qml.includes('againAfter(50, function() { try { payName() } finally { payStarting = "" } })'),
+      qml.includes("againAfter(50, function() { payName() })"),
+      qml.includes("if (!retrying)"),
     ],
-    [true, true]);
+    [true, true, true]);
 }
 
 // 0.23.9 HL round 1, Group E (F7, F9, F4, F25, NEXT #2, #4): unread pace, after-send rereads,
@@ -6028,6 +6029,19 @@ check("poolAgreedText: add and remove carry the plan; bad or missing values ask 
       true,
       true,
     ]);
+}
+
+// 0.23.9 R2 D-a: Send it stays disabled across payName()'s busy retries until boardJob starts or errors.
+{
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  check("0.23.9-D-a: sendConfirm guards re-entry and payName keeps payStarting set while retrying",
+    [
+      !qml.includes('finally { payStarting = "" }'),
+      qml.includes("retrying = true"),
+      qml.includes("if (!retrying)\n                payStarting = \"\""),
+      qml.includes('if (sendingLine() !== "")\n            return'),
+    ],
+    [true, true, true, true]);
 }
 
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
