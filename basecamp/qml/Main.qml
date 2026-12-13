@@ -809,6 +809,8 @@ Item {
             cliAccounts = null
             cliStatus = null
             tokenHoldings = null
+            tokenByDefinition = []
+            tokenAccountsMap = ({})
             walletAccount = null
             if (walletView === "account")
                 walletView = "home"
@@ -1129,13 +1131,16 @@ Item {
         if (r.lez)
             return assetLezRow(r)
         // Received tokens send from the main account's receive address (the names tool moves them
-        // first); another account's aren't offered yet.
-        if (!r.canonical || r.older || (r.ata && String(r.account).replace(/^Public\//, "") !== String(myPublic).replace(/^Public\//, "")))
+        // first); another account's unmerged ATA isn't offered yet.
+        if (!r.canonical || r.older || (r.ata && !r.places && String(r.account).replace(/^Public\//, "") !== String(myPublic).replace(/^Public\//, "")))
             return null
-        var all = walletGroups.reduce(function(rows, g) { return rows.concat(g.rows) }, [])
-        var found = all.filter(function(x) { return x.kind === "token" && x.definition === r.definition && x.fromPrivate === r.priv })[0] || null
-        // 0.23.8: what waits at the receive address counts too (the names tool moves it in first).
-        return r.priv ? found : Logic.tokenSendRow(found, assetRowsNow, r.definition, myPublic, r.symbol)
+        if (r.priv) {
+            var all = walletGroups.reduce(function(rows, g) { return rows.concat(g.rows) }, [])
+            return all.filter(function(x) { return x.kind === "token" && x.definition === r.definition && x.fromPrivate === true })[0] || null
+        }
+        // 0.23.8: count every public account holding the token plus the main account's receive address.
+        var places = Logic.tokenPlaces(r.definition, assetRowsNow, tokenHoldings, tokenByDefinition, tokenAccountsMap, cliAccounts, myPublic, knownTokens)
+        return Logic.tokenSendRowFromPlaces(places, knownTokens)
     }
     /// Whether Receive shows this row's own account: the main public account's LEZ, or a token
     /// added with "Add a token" to this account.
@@ -4644,6 +4649,8 @@ Item {
         nameTerms = ({})
         revealing = false
         tokenHoldings = null
+        tokenByDefinition = []
+        tokenAccountsMap = ({})
         walletAccount = null
         // An account's name is the network's own (deep review B4).
         accountNames = ({})
@@ -5207,22 +5214,9 @@ Item {
 
     /// Every address that can send, for Send's From choices.
     readonly property var walletRows: walletGroups.reduce(function(rows, group) { return rows.concat(group.rows.filter(function(row) { return row.canSend })) }, [])
-    // Send's "from" list (0.23.8): public tokens count what waits at the main account's receive
-    // address too, and a token held only there is listed.
-    readonly property var sendFromRows: {
-        var base = walletRows.map(function(row) {
-            return row.kind === "token" && !row.fromPrivate ? Logic.tokenSendRow(row, assetRowsNow, row.definition, myPublic, row.title) : row
-        })
-        var seen = {}
-        base.forEach(function(row) { if (row.kind === "token" && !row.fromPrivate) seen[row.definition] = true })
-        assetRowsNow.forEach(function(r) {
-            if (!r || !r.ata || r.priv || r.older || seen[r.definition] || String(r.account).replace(/^Public\//, "") !== String(myPublic).replace(/^Public\//, ""))
-                return
-            var extra = Logic.tokenSendRow(null, assetRowsNow, r.definition, myPublic, r.symbol)
-            if (extra !== null) { seen[r.definition] = true; base.push(extra) }
-        })
-        return base.filter(function(row) { return row.balance !== null && row.balance !== "0" && !(namesNet === "0.4" && row.fromPrivate) })
-    }
+    // Send's "from" list (0.23.8): every public account holding a token plus the main account's
+    // receive address (ATA), one combined row per public token matching Assets and Review.
+    readonly property var sendFromRows: Logic.buildSendFromRows(walletRows, assetRowsNow, tokenHoldings, tokenByDefinition, tokenAccountsMap, cliAccounts, myPublic, knownTokens, namesNet)
 
     /// Opens the Wallet at `view` (home by default) and reads every balance.
     function openWallet(view) {
@@ -5318,7 +5312,10 @@ Item {
         return row.kind === sendKind && row.definition === sendDefinition && (row.kind === "chain" ? row.key === chainFrom : row.fromPrivate === sendFromPrivate)
     }
     function sendFromRow() {
-        var found = walletRows.filter(function(row) { return sendRowIsCurrent(row) })
+        var found = sendFromRows.filter(function(row) { return sendRowIsCurrent(row) })
+        if (found.length > 0)
+            return found[0]
+        found = walletRows.filter(function(row) { return sendRowIsCurrent(row) })
         return found.length > 0 ? found[0] : null
     }
     function sendRowTitle(row) {
@@ -5457,8 +5454,14 @@ Item {
         if (sendKind === "chain")
             return "Your node proves it, up to a minute, then it's in the next blocks."
         var proves = !sendUsesPublic()
-        if (!proves)
+        if (!proves) {
+            if (sendKind === "token" && namesNet === "0.4") {
+                var plan = sendTokenPlan()
+                if (plan !== null && plan.ok && plan.needsTopUp)
+                    return "Two or three blocks, about 1–3 minutes (tops up from your receive address first)."
+            }
             return namesNet === "0.4" ? "One block, about 60 seconds." : "One block, about 30 seconds."
+        }
         return sendKind === "token" ? "Proved on this computer first: 7-12 minutes." : "Proved on this computer first: usually 5–12 minutes."
     }
 
@@ -9008,6 +9011,8 @@ Item {
     property string tokenProgram: ""     // the token program the module uses, "" if none
     property bool tokenProgramEditing: false
     property var tokenHoldings: null     // [{account, account_kind, definition, name, balance}]; null until first read
+    property var tokenByDefinition: []   // cli_token_holdings.by_definition: [{definition, name, token_account, token_account_balance, ata, ata_balance, other}]
+    property var tokenAccountsMap: ({})  // cli_token_holdings.token_accounts (from names.json): {definition: "Public/<id>"}
     property var bridgedHoldings: []     // token_source_holdings: [{token_program, app, definitions, read, holdings, updating, error}]
     property bool bridgedAgain: false    // a re-ask of token_source_holdings is waiting (loadTokens)
     property var tokenPending: []        // [{position, definition, name, amount, to}]
@@ -9043,6 +9048,8 @@ Item {
             return
         askLater("cli_token_holdings", [""], onNet(function(value) {
             tokenHoldings = value.holdings === null || value.holdings === undefined ? null : value.holdings
+            tokenByDefinition = Array.isArray(value.by_definition) ? value.by_definition : []
+            tokenAccountsMap = value.token_accounts && typeof value.token_accounts === "object" ? value.token_accounts : ({})
             tokenUpdating = !!value.updating
             tokenError = value.error ? sentence(value.error) : ""
         }), function(message) {
@@ -9070,9 +9077,39 @@ Item {
         tokenProgram = id
         tokenProgramEditing = false
         tokenHoldings = null
+        tokenByDefinition = []
+        tokenAccountsMap = ({})
         tokenPending = []
         tokenError = ""
         loadTokens()
+    }
+
+    /// Every public place holding the token currently chosen on Send, or null.
+    function sendTokenPlaces() {
+        if (sendKind !== "token" || !sendUsesPublic() || sendDefinition === "")
+            return null
+        return Logic.tokenPlaces(sendDefinition, assetRowsNow, tokenHoldings, tokenByDefinition, tokenAccountsMap, cliAccounts, myPublic, knownTokens)
+    }
+
+    /// The token Send amount in base-unit digits, or "" while invalid/empty.
+    function sendTokenAmountBase() {
+        if (sendKind !== "token")
+            return ""
+        return sendKnown !== null ? Logic.wholeAmountToBase(sendAmount.text, sendKnown.decimals) : sendDigits()
+    }
+
+    /// The planned public source for the current token Send, or null when not applicable/unread.
+    function sendTokenPlan() {
+        if (sendKind !== "token" || !sendUsesPublic() || sendDefinition === "")
+            return null
+        var balancesRead = bridgeNet !== null || tokenHoldings !== null || (Array.isArray(tokenByDefinition) && tokenByDefinition.length > 0)
+        if (!balancesRead)
+            return null
+        var base = sendTokenAmountBase()
+        if (base === "")
+            return null
+        var places = sendTokenPlaces()
+        return places !== null ? Logic.tokenSendPlan(places, base, knownTokens) : null
     }
 
     /// Why the Send form can't send as it stands, or "".
@@ -9085,16 +9122,32 @@ Item {
         if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(definition))
             return "The token is its ID: letters and digits. Pick one you hold above, or paste it."
         var amount = sendKnown !== null ? Logic.wholeAmountProblem(sendAmount.text, sendKnown.decimals) : Logic.amountProblem(sendAmount.text)
-        return amount !== "" ? amount : Logic.tokenToProblem(sendTo.text)
+        if (amount !== "")
+            return amount
+        var toProb = Logic.tokenToProblem(sendTo.text)
+        if (toProb !== "")
+            return toProb
+        if (namesNet === "0.4" && sendUsesPublic()) {
+            var plan = sendTokenPlan()
+            if (plan !== null && !plan.ok)
+                return plan.problem
+        }
+        return ""
     }
 
-    /// The name the wallet knows `definition` by, from its holdings or pending credits.
+    /// The name the wallet knows `definition` by, from profile tokens, Assets, holdings or pending credits.
     function tokenNameOf(definition) {
+        for (var k = 0; k < knownTokens.length; k++)
+            if (knownTokens[k] && knownTokens[k].definition === definition && knownTokens[k].symbol)
+                return knownTokens[k].symbol
+        for (var a = 0; a < assetRowsNow.length; a++)
+            if (assetRowsNow[a] && assetRowsNow[a].definition === definition && assetRowsNow[a].symbol)
+                return assetRowsNow[a].symbol
         var rows = (tokenHoldings || []).concat(tokenPending)
         for (var i = 0; i < rows.length; i++)
             if (rows[i].definition === definition && rows[i].name)
                 return rows[i].name
-        return ""
+        return sendKind === "token" && sendDefinition === definition ? sendTitle : ""
     }
 
     function tokenSend() {
@@ -9102,14 +9155,24 @@ Item {
         if (problem !== "" || tokenJob !== null)
             return
         var definition = sendDefinition
+        var isOfficialPublic = namesNet === "0.4" && !tokenFromPrivate
+        var plan = isOfficialPublic ? sendTokenPlan() : null
+        if (plan !== null && !plan.ok) {
+            tokenProblem = plan.problem
+            return
+        }
         // A profile token goes as the whole amount typed ("1.5"); the module makes it base units.
         var amount = sendKnown !== null ? Logic.wholeAmountText(sendAmount.text) : sendDigits()
+        var base = sendTokenAmountBase()
         var to = sendToResolved()
         // The CLI checks the balance before it proves anything, and says so.
         tokenProblem = ""
-        var label = "Sending " + (sendKnown !== null ? amount + " " + sendKnown.symbol : grouped(amount) + " " + Logic.tokenShown(tokenNameOf(definition))) + " to " + to
+        var shownAmount = base !== "" ? Logic.tokenAmountDisplay(base, definition, knownTokens) : grouped(amount)
+        var shownSym = sendKnown !== null ? sendKnown.symbol : Logic.tokenShown(tokenNameOf(definition))
+        var label = "Sending " + shownAmount + " " + shownSym + " to " + to
         var toPublic = namesNet === "0.4" && !/^Public\//.test(to) && !/^Private\//.test(to)
-        startTokenJob("cli_token_send", [definition, amount, to, tokenFromPrivate, toPublic], label, Logic.tokenSendProves(tokenFromPrivate, to) && !toPublic, function() {
+        var target = Logic.tokenSendTarget(definition, plan, tokenFromPrivate, isOfficialPublic)
+        startTokenJob("cli_token_send", [target, amount, to, tokenFromPrivate, toPublic], label, Logic.tokenSendProves(tokenFromPrivate, to) && !toPublic, function() {
             sendAmount.text = ""
         })
     }
@@ -9157,6 +9220,10 @@ Item {
                 tokenProblem = sentence(Logic.jobProblem(value, "It didn't go through"))
             }
             loadTokens()
+            loadActivity()
+            loadCliBalance()
+            if (walletNet === "0.4")
+                loadBridgeNet(true)
         }, function() { job.asking = false })
     }
 
@@ -9180,7 +9247,7 @@ Item {
     Timer {
         interval: 3000
         repeat: true
-        running: root.section === "tokens" && root.tokenProgram !== "" && (root.tokenUpdating || (root.tokenHoldings === null && root.tokenError === ""))
+        running: root.section === "wallet" && root.tokenProgram !== "" && (root.tokenUpdating || (root.tokenHoldings === null && root.tokenError === ""))
         onTriggered: root.loadTokens()
     }
 
@@ -15808,7 +15875,7 @@ Item {
                                         spacing: 14
                                         // 0.23.8 (Jef: "no buttins for send in the tokens"): Send here too, not only on the opened row.
                                         Link { visible: tokRow.sendRow !== null && !tokRow.modelData.watched && !tokRow.modelData.viewOnly && root.sendState(tokRow.sendRow).enabled; text: "Send"; font.pixelSize: root.px(14); onPressed: { root.assetGear = ""; if (tokRow.modelData.lez) root.sendFrom(tokRow.sendRow); else root.openSend(tokRow.sendRow, "") } }
-                                        Link { visible: tokRow.modelData.copyable && !tokRow.modelData.lez; text: "Copy receive address"; font.pixelSize: root.px(14); onPressed: root.copy(tokRow.modelData.ata || tokRow.modelData.account, "Receive address for " + tokRow.modelData.symbol) }
+                                        Link { visible: tokRow.modelData.copyable && !tokRow.modelData.lez; text: "Copy receive address"; font.pixelSize: root.px(14); onPressed: root.copy(tokRow.modelData.ata || tokRow.modelData.holdingAccount || tokRow.modelData.account, "Receive address for " + tokRow.modelData.symbol) }
                                         Link { visible: tokRow.modelData.canonical; text: "Copy token address"; color: root.dim; font.pixelSize: root.px(14); onPressed: root.copy(tokRow.modelData.definition, "Token address") }
                                         Link { visible: tokRow.modelData.watched; text: "Stop watching"; color: root.dim; font.pixelSize: root.px(14); onPressed: root.bridgeNetWatch(tokRow.modelData.account, false) }
                                         Link { visible: tokRow.modelData.added === true; text: "Remove from list"; color: root.dim; font.pixelSize: root.px(14); onPressed: { root.assetGear = ""; root.say("Taking it off your list…", "working"); root.forgetAddedToken(tokRow.modelData.definition) } }
@@ -15824,7 +15891,11 @@ Item {
                                     spacing: 8
                                     Text {
                                         Layout.fillWidth: true
-                                        text: "Your " + tokRow.modelData.symbol + " account · " + (tokRow.modelData.priv ? "private" : "public") + " · " + tokRow.modelData.account.replace(/^(Public|Private)\//, "")
+                                        text: tokRow.modelData.places && tokRow.modelData.places.length > 1
+                                            ? "Your " + tokRow.modelData.symbol + " · " + Logic.assetPlacesLine(tokRow.modelData.places, tokRow.modelData.definition, root.knownTokens)
+                                            : tokRow.modelData.ata
+                                                ? "Your " + tokRow.modelData.symbol + " receive address · public · " + tokRow.modelData.ata.replace(/^Public\//, "")
+                                                : "Your " + tokRow.modelData.symbol + " account · " + (tokRow.modelData.priv ? "private" : "public") + " · " + tokRow.modelData.account.replace(/^(Public|Private)\//, "")
                                         textFormat: Text.PlainText
                                         wrapMode: Text.WrapAnywhere
                                         color: root.dim
@@ -16815,7 +16886,9 @@ Item {
                     Hint {
                         visible: root.sendKind !== "chain" && root.namesNet === "0.4"
                         color: root.ink
-                        text: "Send pays LEZ from your public account to a name, an account ID (Public/…), or an initial key, in the open."
+                        text: root.sendKind === "token"
+                            ? "Send moves tokens publicly to a name or a public account (Public/…); your main public account pays the network fee."
+                            : "Send pays LEZ from your public account to a name, an account ID (Public/…), or an initial key, in the open."
                     }
 
                     Part { text: "From" }
@@ -16829,7 +16902,7 @@ Item {
                             : (isLez04Public ? (root.walletAddress !== "" ? Logic.keyShown(root.walletAddress.replace(/^Public\//, "")) : "Public") : "")
                         amount: isLez04Public
                             ? (root.walletHidden ? "••••••" : root.walletPublicBalance === null ? "Checking…" : root.grouped(root.walletPublicBalance))
-                            : (row ? root.amountShown(row.balance) : "")
+                            : (row ? (row.amountShown ? (root.walletHidden ? "••••••" : row.amountShown) : root.amountShown(row.balance)) : "")
                         dropdown: true
                         open: root.sendFromOpen
                         onPressed: root.sendFromOpen = !root.sendFromOpen
@@ -16848,7 +16921,7 @@ Item {
                                 sub: modelData.kind === "chain" ? "Logos Blockchain · node key " + Logic.keyShown(modelData.key) : modelData.fromPrivate ? "Private" : "Public"
                                 amount: modelData.kind === "lez" && !modelData.fromPrivate && root.walletNet === "0.4"
                                     ? (root.walletHidden ? "••••••" : root.walletPublicBalance === null ? "Checking…" : root.grouped(root.walletPublicBalance))
-                                    : root.amountShown(modelData.balance)
+                                    : (modelData.amountShown ? (root.walletHidden ? "••••••" : modelData.amountShown) : root.amountShown(modelData.balance))
                                 current: root.sendRowIsCurrent(modelData)
                                 onPressed: { root.sendFromOpen = false; root.openSend(modelData, root.sendToResolved()) }
                             }
@@ -16887,12 +16960,12 @@ Item {
                     StatusLine {
                         readonly property string problem: root.sendProblem() !== "" ? root.sendProblem() : root.sendKind === "chain" ? root.chainProblem : root.sendKind === "token" ? root.tokenProblem : ""
                         visible: problem !== ""
-                        kind: "problem"
+                        kind: problem === Logic.NOT_SEEN_YET_LINE ? "waiting" : "problem"
                         text: problem
                     }
                     Action {
                         visible: !root.sendReviewing
-                        label: root.chainBusy ? "Checking…" : "Review"
+                        label: root.sendingLine() !== "" ? "Sending…" : root.chainBusy ? "Checking…" : "Review"
                         strong: true
                         enabledNow: sendToResolved() !== "" && sendAmount.text.trim() !== "" && root.sendProblem() === "" && root.sendingLine() === ""
                         onPressed: root.sendReview()
@@ -16918,11 +16991,27 @@ Item {
                             full: root.sendNameAccount !== null && root.sendNameAccount.state === "ok" ? "Public/" + root.sendNameAccount.account : ""
                         }
                         Fact { visible: root.zonesMany && root.sendKind !== "chain"; label: "Zone"; value: root.zoneName }
-                        Fact { label: "Amount"; value: root.sendKnown !== null ? Logic.wholeAmountText(sendAmount.text) + " " + root.sendKnown.symbol : root.grouped(root.sendDigits()) + (root.sendKind === "chain" ? "" : " " + root.sendTitle) }
+                        Fact {
+                            label: "Amount"
+                            value: root.sendKind === "token" && root.sendTokenAmountBase() !== ""
+                                ? Logic.tokenAmountDisplay(root.sendTokenAmountBase(), root.sendDefinition, root.knownTokens) + " " + (root.sendKnown !== null ? root.sendKnown.symbol : root.sendTitle)
+                                : root.sendKnown !== null ? Logic.wholeAmountText(sendAmount.text) + " " + root.sendKnown.symbol
+                                : root.grouped(root.sendDigits()) + (root.sendKind === "chain" ? "" : " " + root.sendTitle)
+                        }
                         Fact {
                             label: "From"
-                            value: root.sendKind === "chain" ? "Your node's key " + Logic.keyShown(root.chainFrom)
-                                : !root.sendUsesPublic() ? "Your private account" : "Your public account" + (root.walletAddress !== "" ? " " + Logic.keyShown(root.walletAddress.replace(/^Public\//, "")) : "")
+                            value: {
+                                if (root.sendKind === "chain")
+                                    return "Your node's key " + Logic.keyShown(root.chainFrom)
+                                if (!root.sendUsesPublic())
+                                    return "Your private account"
+                                if (root.sendKind === "token") {
+                                    var plan = root.sendTokenPlan()
+                                    if (plan !== null && plan.ok && plan.fromLine !== "")
+                                        return plan.fromLine
+                                }
+                                return "Your public account" + (root.walletAddress !== "" ? " " + Logic.keyShown(root.walletAddress.replace(/^Public\//, "")) : "")
+                            }
                         }
                         Fact { visible: root.sendFee() !== ""; label: "Network fee"; value: root.sendFee() }
                         Hint { font.pixelSize: root.px(16); text: root.sendSeen() }
@@ -16931,7 +17020,12 @@ Item {
                         Flow {
                             Layout.fillWidth: true
                             spacing: 10
-                            Action { label: "Send it"; strong: true; enabledNow: root.sendingLine() === "" && (root.sendKind === "chain" || root.sendNameAccount === null || root.sendNameAccount.state === "ok"); onPressed: root.sendConfirm() }
+                            Action {
+                                label: root.sendingLine() !== "" ? "Sending…" : "Send it"
+                                strong: true
+                                enabledNow: root.sendingLine() === "" && (root.sendKind === "chain" || root.sendNameAccount === null || root.sendNameAccount.state === "ok") && (root.sendKind !== "token" || !root.sendUsesPublic() || root.sendTokenPlan() === null || root.sendTokenPlan().ok)
+                                onPressed: root.sendConfirm()
+                            }
                             Action { label: "Change something"; onPressed: root.sendReviewing = false }
                         }
                     }

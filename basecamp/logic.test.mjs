@@ -4911,37 +4911,236 @@ check("poolAgreedText: add and remove carry the plan; bad or missing values ask 
   check("poolRowText: at most 4 decimals", [L.poolRowText({ a: "DA", b: "DB", reserve_a: "503497600000000000000", reserve_b: "496537382485198630026" }, known)],
     ["TKNA / TKNB · 503.4976 TKNA and 496.5373 TKNB"]); }
 
-// 0.23.8 (Jef 2026-12-12, "theres no buttins for send in the tokens", "fix the wallet so it sends"):
-// a public token's Send counts what waits at the main account's receive address.
+// 0.23.8 (redo token Send): every place a public token can sit counts (CLI token account,
+// main account's receive address/ATA, added/other public holding accounts), Assets / gear /
+// opened row / From picker / Review all agree on the total, Review names the real source, and
+// split/short amounts fail plainly before pressing Send.
 {
   const L = await import("./qml/logic.mjs");
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
-  const MAIN = "27KREuzK1cUiEhKH1Y4sH9295dBRJJ3jE8UrcxJ6dE7F", D = "F21hegrubm5UKSFQ8MienJXEqMrHL4J46GZUy9MBXEnk";
-  const ata = { account: "Public/" + MAIN, priv: false, canonical: true, older: false, ata: "9rkoj4EshYV5d5nkXoF5mkyCPBudCxvjhsU7gxyhLrUe", definition: D, symbol: "NAMES", asset: { base: "69410000000" } };
-  const other = Object.assign({}, ata, { account: "Public/HeQzqXzpAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAARrQ7" });
-  const found = { id: "t", kind: "token", title: "NAMES", definition: D, fromPrivate: false, balance: "0", canSend: false };
-  check("0.23.8: tokenSendable adds the main receive address", [
-    L.tokenSendable("0", [ata], D, MAIN),
-    L.tokenSendable("5", [ata], D, "Public/" + MAIN),
-    L.tokenSendable("5", [other], D, MAIN),
-    L.tokenSendable(null, [], D, MAIN),
-    L.tokenSendable("7", [Object.assign({}, ata, { priv: true })], D, MAIN),
-    L.tokenSendable("0", [Object.assign({}, ata, { asset: { amount: "1,000" } })], D, MAIN),
-  ], ["69410000000", "69410000005", "5", "0", "7", "1000"]);
-  const r1 = L.tokenSendRow(found, [ata], D, MAIN, "NAMES");
-  const r2 = L.tokenSendRow(null, [ata], D, MAIN, "NAMES");
-  check("0.23.8: tokenSendRow: Send shows for tokens at the receive address", [
-    r1.balance, r1.canSend, r1.id, found.balance,
-    r2.kind, r2.definition, r2.balance, r2.fromPrivate, r2.title,
-    L.tokenSendRow(null, [], D, MAIN, "NAMES"),
-    L.tokenSendRow(found, [], D, MAIN, "NAMES") === found,
-  ], ["69410000000", true, "t", "0", "token", D, "69410000000", false, "NAMES", null, true]);
-  check("0.23.8: Main.qml wires it (row Send + Send's from list)", [
-    qml.includes("return r.priv ? found : Logic.tokenSendRow(found, assetRowsNow, r.definition, myPublic, r.symbol)"),
-    qml.includes("readonly property var sendFromRows: {"),
-    qml.includes("model: root.sendFromRows"),
+  const MAIN = "27KREuzK1cUiEhKH1Y4sH9295dBRJJ3jE8UrcxJ6dE7F";
+  const DEF = "F21hegrubm5UKSFQ8MienJXEqMrHL4J46GZUy9MBXEnk";
+  const ATA = "9rkoj4EshYV5d5nkXoF5mkyCPBudCxvjhsU7gxyhLrUe";
+  const TA = "DCU7w4p6B82HJ4v9Rs7HG4YtjB1MDmiU8pCqSTRPhf9z";
+  const ADDED = "HeQzqXzpAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAARrQ7";
+  const PROG = "FWX7CEBW3fkYDYgrJUVvuhDgEP1XEk7QmnVkAjAbaK2Y";
+  const known = [
+    { symbol: "NAMES", name: "Names", definition: DEF, decimals: 0 },
+    { symbol: "TKNA", name: "Token A", definition: "TKNAdefFWX11111111111111111111111111111111", decimals: 18 },
+  ];
+  const cliAccounts = [
+    { account: "Public/" + MAIN, kind: "public", label: "Main", default: true },
+    { account: "Public/" + TA, kind: "public", label: "token:F21hegru", default: false },
+    { account: "Public/" + ADDED, kind: "public", label: "Names", default: false },
+  ];
+  const addedList = [{ account: "Public/" + ADDED, definition: DEF, name: "Names", state: "ready" }];
+  const blockMain = (ataAmt) => ({
+    account: "Public/" + MAIN, found: true, assets: [{ symbol: "LEZ", name: "Native", amount: "10,000,000" }],
+    canonical: ataAmt ? L.canonicalAssets([{ program: PROG, older: false, definition: DEF, name: "Names", amount: ataAmt, ata: "Public/" + ATA }]) : [],
+  });
+  const blockAcc = (id, amt) => ({
+    account: "Public/" + id, found: true, assets: [{ symbol: "LEZ", name: "Native", amount: "0" }],
+    canonical: amt !== null ? L.canonicalAssets([{ program: PROG, older: false, definition: DEF, name: "Names", amount: amt }]) : [],
+  });
+
+  // Case 1: ONLY at the main account's receive address (ATA), no token account yet.
+  {
+    const aRows = L.assetRows([blockMain("69409999800")], known, [], MAIN, null, []);
+    const p = L.tokenPlaces(DEF, aRows, null, [], {}, [cliAccounts[0]], MAIN, known);
+    const plan = L.tokenSendPlan(p, "222", known);
+    check("0.23.8 case 1 (ATA only, no token account yet)", [
+      aRows.filter(r => r.definition === DEF).map(r => r.amount),
+      p.total, p.autoBalance, p.tokenAccount, p.ata, p.otherAccounts.length,
+      plan.ok, plan.mode, plan.source, plan.needsTopUp, plan.createsTokenAccount, plan.topUp,
+      plan.fromLine.includes("9rkoj4…LrUe") && plan.fromLine.includes("sets up a NAMES token account"),
+      L.tokenSendTarget(DEF, plan, false, true),
+    ], [
+      ["69,409,999,800"], "69409999800", "69409999800", "", ATA, 0,
+      true, "auto", "auto", true, true, "222", true,
+      JSON.stringify({ definition: DEF, from: "auto" }),
+    ]);
+  }
+
+  // Case 2: ATA holds tokens, CLI token account exists at 0.
+  {
+    const aRows = L.assetRows([blockMain("69410000000"), blockAcc(TA, "0")], known, [], MAIN, null, []);
+    const p = L.tokenPlaces(DEF, aRows, null, [], {}, cliAccounts, MAIN, known);
+    const plan = L.tokenSendPlan(p, "222", known);
+    check("0.23.8 case 2 (ATA + empty token account)", [
+      p.total, p.tokenAccount, p.tokenAccountBalance, p.ataBalance,
+      plan.ok, plan.needsTopUp, plan.createsTokenAccount,
+      plan.fromLine.includes("9rkoj4…LrUe") && plan.fromLine.includes("DCU7w4…hf9z"),
+    ], [
+      "69410000000", TA, "0", "69410000000",
+      true, true, false, true,
+    ]);
+  }
+
+  // Case 3: ONLY in the CLI token account (DCU7 = 200, ATA = 0).
+  {
+    const aRows = L.assetRows([blockMain(null), blockAcc(TA, "200")], known, [], MAIN, null, addedList);
+    const p = L.tokenPlaces(DEF, aRows, null, [], {}, cliAccounts, MAIN, known);
+    const okPlan = L.tokenSendPlan(p, "150", known);
+    const shortPlan = L.tokenSendPlan(p, "250", known);
+    check("0.23.8 case 3 (token account only)", [
+      aRows.filter(r => r.definition === DEF).map(r => r.amount),
+      p.total, p.autoBalance, p.tokenAccountBalance, p.ataBalance,
+      okPlan.ok, okPlan.mode, okPlan.needsTopUp, okPlan.fromLine,
+      shortPlan.ok, shortPlan.mode, shortPlan.problem.includes("200") && shortPlan.problem.includes("DCU7w4…hf9z") && shortPlan.problem.includes("less than 250"),
+    ], [
+      ["200"], "200", "200", "200", "0",
+      true, "auto", false, "Your NAMES token account DCU7w4…hf9z (200)",
+      false, "short", true,
+    ]);
+  }
+
+  // Case 4: ONLY in the "Add a token" account (HeQz = 500, DCU7 = none, ATA = 0).
+  {
+    const aRows = L.assetRows([blockMain(null), blockAcc(ADDED, "500")], known, [], MAIN, null, addedList);
+    const p = L.tokenPlaces(DEF, aRows, null, [], {}, [cliAccounts[0], cliAccounts[2]], MAIN, known);
+    const plan = L.tokenSendPlan(p, "300", known);
+    check("0.23.8 case 4 (Add-a-token account only)", [
+      aRows.filter(r => r.definition === DEF).map(r => r.amount),
+      p.total, p.autoBalance, p.otherAccounts.length, p.otherAccounts[0].account,
+      plan.ok, plan.mode, plan.source, plan.needsTopUp, plan.fromLine,
+      L.tokenSendTarget(DEF, plan, false, true),
+    ], [
+      ["500"], "500", "0", 1, "Public/" + ADDED,
+      true, "account", "Public/" + ADDED, false, "Your NAMES account HeQzqX…RrQ7 (500)",
+      JSON.stringify({ definition: DEF, from: "Public/" + ADDED }),
+    ]);
+  }
+
+  // Case 5: Jef's exact real wallet (ATA 69,409,999,800 + DCU7 200 + HeQz 0 = 69,410,000,000).
+  {
+    const aRows = L.assetRows([blockMain("69409999800"), blockAcc(TA, "200"), blockAcc(ADDED, "0")], known, [], MAIN, null, addedList);
+    const namesRows = aRows.filter(r => r.definition === DEF);
+    const holdings = [
+      { account: "Public/" + ADDED, account_kind: "public", definition: DEF, name: "Names", balance: "0" },
+      { account: "Public/" + TA, account_kind: "public", definition: DEF, name: "Names", balance: "200" },
+    ];
+    const byDef = [{
+      definition: DEF, name: "Names",
+      token_account: "Public/" + TA, token_account_balance: "200",
+      ata: "Public/" + ATA, ata_balance: "69409999800",
+      other: [{ account: "Public/" + ADDED, account_kind: "public", definition: DEF, name: "Names", balance: "0" }],
+    }];
+    const taMap = { [DEF]: "Public/" + TA };
+    // Never double-counts whether read from assetRows alone, byDefinition, or both together.
+    const pBoth = L.tokenPlaces(DEF, aRows, holdings, byDef, taMap, cliAccounts, MAIN, known);
+    const pAssetsOnly = L.tokenPlaces(DEF, aRows, null, [], {}, cliAccounts, MAIN, known);
+    const pByDefOnly = L.tokenPlaces(DEF, [], holdings, byDef, taMap, cliAccounts, MAIN, known);
+    const plan150 = L.tokenSendPlan(pBoth, "150", known);
+    const plan222 = L.tokenSendPlan(pBoth, "222", known);
+    const planAll = L.tokenSendPlan(pBoth, "69410000000", known);
+    const planOver = L.tokenSendPlan(pBoth, "69410000001", known);
+    // buildSendFromRows deduplicates even when walletRows has public token entries.
+    const wRows = [
+      { id: "lez-public", kind: "lez", title: "Public account", address: "Public/" + MAIN, balance: "10000000", fromPrivate: false, definition: "", canSend: true },
+      { id: "token-" + DEF + "-public", kind: "token", title: "Names", balance: "200", fromPrivate: false, definition: DEF, canSend: true },
+      { id: "token-" + DEF + "-private", kind: "token", title: "Names", balance: "50", fromPrivate: true, definition: DEF, canSend: true },
+    ];
+    const from04 = L.buildSendFromRows(wRows, aRows, holdings, byDef, taMap, cliAccounts, MAIN, known, "0.4");
+    const from03 = L.buildSendFromRows(wRows, [], holdings, [], {}, cliAccounts, MAIN, known, "0.3");
+    const sendRow = L.tokenSendRowFromPlaces(pBoth, known);
+    check("0.23.8 case 5 (Jef's 3-place wallet: Assets, Send row, From list, Review all agree on 69,410,000,000)", [
+      namesRows.length, namesRows[0].amount, namesRows[0].places.length,
+      L.assetPlacesLine(namesRows[0].places, DEF, known),
+      pBoth.total, pAssetsOnly.total, pByDefOnly.total,
+      sendRow.balance, sendRow.amountShown,
+      from04.filter(r => r.definition === DEF).length,
+      from04.filter(r => r.definition === DEF)[0].amountShown,
+      from04.some(r => r.fromPrivate),
+      from03.some(r => r.fromPrivate),
+      plan150.ok, plan150.needsTopUp, plan150.fromLine,
+      plan222.ok, plan222.needsTopUp, plan222.topUp, plan222.fromLine,
+      planAll.ok, planAll.topUp,
+      planOver.ok, planOver.mode, planOver.problem.includes("69,410,000,000") && planOver.problem.includes("DCU7w4…hf9z") && planOver.problem.includes("9rkoj4…LrUe"),
+    ], [
+      1, "69,410,000,000", 2,
+      "69,409,999,800 at receive address 9rkoj4…LrUe · 200 in DCU7w4…hf9z",
+      "69410000000", "69410000000", "69410000000",
+      "69410000000", "69,410,000,000",
+      1, "69,410,000,000", false, true,
+      true, false, "Your NAMES token account DCU7w4…hf9z (200)",
+      true, true, "22", "Your NAMES token account DCU7w4…hf9z (200), topped up from your receive address 9rkoj4…LrUe",
+      true, "69409999800",
+      false, "short", true,
+    ]);
+  }
+
+  // Case 6: Split across DCU7 (200) + HeQz (500), ATA = 0 -> 150 from DCU7, 400 from HeQz, 600 refused plainly.
+  {
+    const aRows = L.assetRows([blockMain(null), blockAcc(TA, "200"), blockAcc(ADDED, "500")], known, [], MAIN, null, addedList);
+    const p = L.tokenPlaces(DEF, aRows, null, [], {}, cliAccounts, MAIN, known);
+    const p150 = L.tokenSendPlan(p, "150", known);
+    const p400 = L.tokenSendPlan(p, "400", known);
+    const p600 = L.tokenSendPlan(p, "600", known);
+    check("0.23.8 case 6 (split across DCU7 200 + HeQz 500)", [
+      aRows.filter(r => r.definition === DEF).map(r => r.amount),
+      p.total, p.autoBalance, p.otherAccounts[0].balance,
+      p150.ok, p150.mode, p150.source,
+      p400.ok, p400.mode, p400.source, p400.fromLine,
+      p600.ok, p600.mode,
+      p600.problem.includes("700 NAMES") && p600.problem.includes("200 in DCU7w4…hf9z") && p600.problem.includes("500 in HeQzqX…RrQ7") && p600.problem.includes("at most 500 from HeQzqX…RrQ7"),
+    ], [
+      ["700"], "700", "200", "500",
+      true, "auto", "auto",
+      true, "account", "Public/" + ADDED, "Your NAMES account HeQzqX…RrQ7 (500)",
+      false, "split", true,
+    ]);
+  }
+
+  // Case 7: All three places non-zero (DCU7 = 200, ATA = 1000, HeQz = 500; total = 1700).
+  {
+    const aRows = L.assetRows([blockMain("1000"), blockAcc(TA, "200"), blockAcc(ADDED, "500")], known, [], MAIN, null, addedList);
+    const p = L.tokenPlaces(DEF, aRows, null, [], {}, cliAccounts, MAIN, known);
+    const p800 = L.tokenSendPlan(p, "800", known);
+    const p1500 = L.tokenSendPlan(p, "1500", known);
+    check("0.23.8 case 7 (all 3 places non-zero: 200 + 1000 + 500 = 1700)", [
+      aRows.filter(r => r.definition === DEF).map(r => r.amount),
+      p.total, p.autoBalance,
+      p800.ok, p800.mode, p800.topUp,
+      p1500.ok, p1500.mode,
+      p1500.problem.includes("1,700 NAMES") && p1500.problem.includes("at most 1,200 (DCU7w4…hf9z plus receive address 9rkoj4…LrUe)"),
+    ], [
+      ["1,700"], "1700", "1200",
+      true, "auto", "600",
+      false, "split", true,
+    ]);
+  }
+
+  // Case 8: Another account's ATA is NOT spendable; decimals & non-official/private targets stay clean.
+  {
+    const otherAtaRow = { account: "Public/" + ADDED, priv: false, canonical: true, older: false, ata: "Public/" + ATA, definition: DEF, symbol: "NAMES", asset: { base: "999" } };
+    const pOther = L.tokenPlaces(DEF, [otherAtaRow], null, [], {}, cliAccounts, MAIN, known);
+    const dummyPlan = { ok: true, mode: "auto", source: "auto" };
+    check("0.23.8 case 8 (non-main ATA excluded; decimals + private/non-official unchanged)", [
+      pOther.total, pOther.ataBalance,
+      L.wholeAmountToBase("1.5", 18),
+      L.tokenAmountDisplay("1500000000000000000", known[1].definition, known),
+      L.tokenSendTarget(DEF, dummyPlan, true, true),
+      L.tokenSendTarget(DEF, dummyPlan, false, false),
+    ], [
+      "0", "0",
+      "1500000000000000000", "1.5",
+      DEF, DEF,
+    ]);
+  }
+
+  // Wiring checks in Main.qml.
+  check("0.23.8: Main.qml wires unified token Send (Assets, gear, From, Review, job refresh, timer)", [
+    qml.includes("Logic.tokenPlaces(r.definition, assetRowsNow, tokenHoldings, tokenByDefinition, tokenAccountsMap, cliAccounts, myPublic, knownTokens)"),
+    qml.includes("readonly property var sendFromRows: Logic.buildSendFromRows("),
+    qml.includes("var found = sendFromRows.filter(function(row) { return sendRowIsCurrent(row) })"),
+    qml.includes("var plan = root.sendTokenPlan()"),
+    qml.includes("Logic.tokenSendTarget(definition, plan, tokenFromPrivate, isOfficialPublic)"),
     qml.includes('root.sendState(tokRow.sendRow).enabled; text: "Send"'),
-  ], [true, true, true, true]);
+    qml.includes('label: root.sendingLine() !== "" ? "Sending…"'),
+    qml.includes('root.section === "wallet" && root.tokenProgram !== ""'),
+    !qml.includes('root.section === "tokens"'),
+    qml.includes("if (walletNet === \"0.4\")\n                loadBridgeNet(true)"),
+  ], [true, true, true, true, true, true, true, true, true, true]);
 }
 
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");

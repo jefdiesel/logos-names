@@ -96,6 +96,24 @@ export function wholeAmountText(text) {
     return String(text === null || text === undefined ? "" : text).replace(/[\s,_]/g, "")
 }
 
+/// A whole-token amount (`"1.5"`, decimals 18) as base-unit decimal digits (`"1500000000000000000"`),
+/// or `""` when invalid. Pure decimal-string arithmetic.
+export function wholeAmountToBase(text, decimals) {
+    var t = wholeAmountText(text)
+    var places = Number(decimals) || 0
+    var m = /^([0-9]*)(?:[.]([0-9]*))?$/.exec(t)
+    if (!m || (m[1] === "" && (m[2] || "") === ""))
+        return ""
+    var frac = m[2] || ""
+    if (frac.length > places)
+        return ""
+    var whole = m[1] || "0"
+    while (frac.length < places)
+        frac += "0"
+    var digits = (whole + frac).replace(/^0+(?=\d)/, "")
+    return /^\d+$/.test(digits) ? digits : ""
+}
+
 /// `text` as the amount it is, written plainly, or "" when it isn't one (amountRead).
 export function amountDigits(text, max) {
     return amountRead(text, max).digits
@@ -2386,6 +2404,70 @@ export function assetRows(blocks, known, keep, main, wrappedNative, added) {
     rows = rows.filter(function(r) {
         return !(r.added && r.canonical && heldDefs[r.definition] && !/[1-9]/.test(String(r.amount)) && r.addedState !== "setting_up")
     })
+    // Combine a wallet's own public current-program holdings of the same token (e.g. a token
+    // account holding 200 plus the main account's receive address holding 69,409,999,800) into
+    // one row showing the wallet total, keeping `places` for the opened row and Send.
+    var mergeable = function(r) {
+        return r && r.canonical && !r.older && !r.priv && !r.watched && !r.viewOnly && r.definition
+            && amountHolds(r.amount)
+            && (!r.ata || (mainId !== "" && bare(r.account) === mainId))
+    }
+    var byMergeDef = {}
+    rows.forEach(function(r) {
+        if (!mergeable(r)) return
+        if (!byMergeDef[r.definition]) byMergeDef[r.definition] = []
+        byMergeDef[r.definition].push(r)
+    })
+    var emittedMerged = {}
+    var combined = []
+    rows.forEach(function(r) {
+        if (!mergeable(r)) { combined.push(r); return }
+        var grp = byMergeDef[r.definition]
+        if (!grp || grp.length <= 1) { combined.push(r); return }
+        if (emittedMerged[r.definition]) return
+        emittedMerged[r.definition] = true
+        var places = grp.map(function(x) {
+            var d = x.asset && x.asset.base !== undefined && x.asset.base !== null
+                ? String(x.asset.base)
+                : String(x.amount || "0").replace(/,/g, "")
+            if (!/^\d+$/.test(d)) d = "0"
+            return {
+                account: String(x.account),
+                id: bare(x.ata ? x.ata : x.account),
+                ata: String(x.ata || ""),
+                base: d,
+                amount: String(x.amount),
+            }
+        })
+        var totalBase = places.reduce(function(sum, p) { return addDigits(sum, p.base) || sum }, "0")
+        var k = byDef[r.definition] || null
+        var isWrapped = !k && !!wn && wn.definition === r.definition
+        var totalAmount = k ? decimalShown(totalBase, k.decimals) : grouped(totalBase)
+        var ataRow = grp.filter(function(x) { return x.ata !== "" })[0] || null
+        var holdRows = grp.filter(function(x) { return x.ata === "" }).slice().sort(function(a, b) {
+            var ba = a.asset && a.asset.base !== undefined ? String(a.asset.base) : "0"
+            var bb = b.asset && b.asset.base !== undefined ? String(b.asset.base) : "0"
+            return ba === bb ? 0 : atLeast(ba, bb) ? -1 : 1
+        })
+        var holdRow = holdRows[0] || null
+        var primary = holdRow || ataRow || grp[0]
+        var merged = {}
+        for (var prop in primary) merged[prop] = primary[prop]
+        merged.key = (ataRow ? ataRow.account : primary.account) + "|t|" + r.definition + "|merged"
+        merged.account = ataRow ? ataRow.account : primary.account
+        merged.ata = ataRow ? ataRow.ata : ""
+        merged.holdingAccount = holdRow ? holdRow.account : ""
+        merged.short = holdRow ? keyShown(bare(holdRow.account)) : keyShown(bare(ataRow.ata || ataRow.account))
+        merged.name = k && k.name ? String(k.name) : isWrapped ? wn.name : String(primary.name || "").replace(/\s*·\s*received$/, "")
+        merged.amount = totalAmount
+        merged.asset = { base: totalBase, amount: totalAmount, definition: r.definition, symbol: primary.symbol }
+        merged.places = places
+        merged.added = grp.some(function(x) { return x.added === true })
+        merged.addedState = (grp.filter(function(x) { return x.addedState })[0] || {}).addedState || ""
+        merged.fee = (grp.filter(function(x) { return x.fee })[0] || {}).fee || ""
+        combined.push(merged)
+    })
+    rows = combined
     if (rows.length === 0 && mainRow !== null)
         rows.push(mainRow)
     var rank = function(r) { return r.lez ? (r.priv ? 1 : 0) : 2 }
@@ -7279,10 +7361,12 @@ export function swapOutputAccount(rows, toDefinition, inputAccount, ready, main)
         return String(main || "")
     var input = String(inputAccount || "")
     var found = (Array.isArray(rows) ? rows : []).filter(function(r) {
-        return swapUsable(r) && !r.ata && String(r.definition) === to && String(r.account) !== input
+        if (!swapUsable(r) || String(r.definition) !== to) return false
+        var acc = r.holdingAccount ? String(r.holdingAccount) : (!r.ata ? String(r.account) : "")
+        return acc !== "" && acc !== input
     })[0]
     if (found)
-        return String(found.account)
+        return String(found.holdingAccount || found.account)
     var added = (Array.isArray(ready) ? ready : []).map(function(t) {
         return t && t.older !== true && String(t.definition) === to ? "Public/" + String(t.account || "").replace(/^Public\//, "") : ""
     }).filter(function(account) { return account !== "Public/" && account !== "" && account !== input })[0]
@@ -7739,38 +7823,349 @@ export function balanceShowsFunds(value) {
 /// one is due on its spaced plan, never every account together.
 export const BALANCE_TICK_MS = 10000
 
-/// What a public token Send can spend (0.23.8, Jef: "fix the wallet so it sends"): the token
-/// account's balance plus what waits at the main account's receive address for the same token
-/// (the names tool moves that in first). Base-unit digits, "0" when nothing.
-export function tokenSendable(held, rows, definition, main) {
-    var bare = function(a) { return String(a || "").replace(/^(Public|Private)\//, "") }
-    var sum = /^\d+$/.test(String(held === null || held === undefined ? "" : held)) ? String(held) : "0"
-    ;(Array.isArray(rows) ? rows : []).forEach(function(r) {
-        if (!r || !r.canonical || r.older || r.priv || !r.ata || String(r.definition) !== String(definition) || bare(r.account) !== bare(main))
-            return
-        var c = r.asset || {}
-        var base = c.base !== undefined && c.base !== null ? String(c.base) : String(c.amount || "").replace(/,/g, "")
-        if (/^\d+$/.test(base))
-            sum = addDigits(sum, base)
-    })
-    return sum.replace(/^0+(?=\d)/, "")
+/// A token amount in base units formatted for display (0.23.8): whole units for profile tokens
+/// (`known` with `decimals > 0`), grouped integer otherwise.
+export function tokenAmountDisplay(baseDigits, definition, known) {
+    var digits = String(baseDigits === null || baseDigits === undefined ? "" : baseDigits).replace(/,/g, "")
+    if (!/^\d+$/.test(digits))
+        return digits
+    var k = (Array.isArray(known) ? known : []).filter(function(t) { return t && String(t.definition) === String(definition) })[0] || null
+    return k && Number(k.decimals) > 0 ? decimalShown(digits, k.decimals) : grouped(digits)
 }
 
-/// The Send row for a public token on Assets (0.23.8): the wallet's token row with what the main
-/// account's receive address holds added in, or a new one when only the receive address holds it.
-/// null when nothing can be sent.
-export function tokenSendRow(found, rows, definition, main, symbol) {
-    var sendable = tokenSendable(found ? found.balance : "0", rows, definition, main)
-    if (/^0*$/.test(sendable))
-        return found
-    var out = {}
-    if (found) {
-        for (var k in found) out[k] = found[k]
-    } else {
-        out = { id: "token-received-" + definition, kind: "token", title: String(symbol || ("token " + idShort(String(definition)))), sub: "Public · token on LEZ",
-                address: String(definition), fromPrivate: false, definition: String(definition), key: "", account: "" }
+/// One line listing each place an Assets row's token sits (used on the opened Assets row when
+/// a token is held in more than one place).
+export function assetPlacesLine(places, definition, known) {
+    return (Array.isArray(places) ? places : []).filter(function(p) { return p && p.base && /[1-9]/.test(String(p.base)) }).map(function(p) {
+        var shown = tokenAmountDisplay(p.base, definition, known)
+        return p.ata ? shown + " at receive address " + idShort(p.ata) : shown + " in " + idShort(p.id || p.account)
+    }).join(" · ")
+}
+
+/// Every public place a token `definition` sits in this wallet (0.23.8):
+/// - the CLI's per-token holding account (`tokenAccount`, `tokenAccountBalance`),
+/// - the main public account's receive address / ATA (`ata`, `ataBalance`),
+/// - every other public holding account (`otherAccounts`), largest balance first.
+///
+/// Combines `assetRows` (bridge_net_balances canonical rows, including merged rows with `places`),
+/// `holdings` (cli_token_holdings.holdings), `byDefinition` (cli_token_holdings.by_definition),
+/// `tokenAccounts` (cli_token_holdings.token_accounts from names.json), and `cliAccounts`
+/// (labels `token:<first 8 of def>`), deduplicating by bare account ID so every place counts once.
+export function tokenPlaces(definition, assetRows, holdings, byDefinition, tokenAccounts, cliAccounts, main, known) {
+    var bare = function(a) { return String(a || "").replace(/^(Public|Private)\//, "").trim() }
+    var cleanDigits = function(v) {
+        var s = String(v === null || v === undefined ? "" : v).replace(/,/g, "").trim()
+        return /^\d+$/.test(s) ? s.replace(/^0+(?=\d)/, "") : "0"
     }
-    out.balance = sendable
-    out.canSend = true
+    var def = String(definition || "").trim()
+    var mainId = bare(main)
+    var prefix = def.length >= 8 ? "token:" + def.substr(0, 8) : ""
+    var knownTok = (Array.isArray(known) ? known : []).filter(function(t) { return t && String(t.definition) === def })[0] || null
+    var byDef = (Array.isArray(byDefinition) ? byDefinition : []).filter(function(d) { return d && String(d.definition) === def })[0] || null
+
+    // 1. Identify the CLI's per-token account (`find_token_account(def)`).
+    var tokenAccount = ""
+    if (byDef && byDef.token_account)
+        tokenAccount = bare(byDef.token_account)
+    if (tokenAccount === "" && tokenAccounts && typeof tokenAccounts === "object" && tokenAccounts[def])
+        tokenAccount = bare(tokenAccounts[def])
+    if (tokenAccount === "" && prefix !== "") {
+        var labeled = (Array.isArray(cliAccounts) ? cliAccounts : []).filter(function(a) {
+            return a && a.kind === "public" && String(a.label || "").trim() === prefix
+        })[0] || null
+        if (labeled && labeled.account)
+            tokenAccount = bare(labeled.account)
+    }
+
+    // 2. Collect main account's ATA and direct public holdings from `assetRows`.
+    var ata = ""
+    var ataBalance = "0"
+    var ataFromAssets = false
+    var byAccount = {}
+    var fromAssets = {}
+    var assetSymbol = ""
+    var rowBase = function(r) {
+        if (r && r.asset && r.asset.base !== undefined && r.asset.base !== null)
+            return cleanDigits(r.asset.base)
+        if (r && r.base !== undefined && r.base !== null)
+            return cleanDigits(r.base)
+        return cleanDigits(r ? r.amount : "0")
+    }
+    ;(Array.isArray(assetRows) ? assetRows : []).forEach(function(r) {
+        if (!r || !r.canonical || r.older || r.priv || r.watched || r.viewOnly || String(r.definition) !== def)
+            return
+        if (assetSymbol === "" && r.symbol)
+            assetSymbol = String(r.symbol)
+        if (Array.isArray(r.places) && r.places.length > 0) {
+            r.places.forEach(function(p) {
+                if (!p) return
+                var bal = cleanDigits(p.base !== undefined ? p.base : p.amount)
+                if (p.ata) {
+                    if (mainId !== "" && bare(p.account) === mainId) {
+                        ata = bare(p.ata)
+                        ataBalance = bal
+                        ataFromAssets = true
+                    }
+                } else {
+                    var pid = bare(p.account || p.id)
+                    if (pid !== "") {
+                        byAccount[pid] = bal
+                        fromAssets[pid] = true
+                    }
+                }
+            })
+            return
+        }
+        var bal = rowBase(r)
+        if (r.ata) {
+            if (mainId !== "" && bare(r.account) === mainId) {
+                ata = bare(r.ata)
+                ataBalance = bal
+                ataFromAssets = true
+            }
+        } else {
+            var id = bare(r.account)
+            if (id !== "") {
+                byAccount[id] = bal
+                fromAssets[id] = true
+            }
+        }
+    })
+
+    // 3. Fill in anything not yet read by `assetRows` from `byDefinition` and `holdings`.
+    if (!ataFromAssets && byDef && byDef.ata) {
+        ata = bare(byDef.ata)
+        ataBalance = cleanDigits(byDef.ata_balance)
+    }
+    if (byDef) {
+        if (byDef.token_account) {
+            var taId = bare(byDef.token_account)
+            if (taId !== "" && !fromAssets[taId])
+                byAccount[taId] = cleanDigits(byDef.token_account_balance)
+        }
+        ;(Array.isArray(byDef.other) ? byDef.other : []).forEach(function(o) {
+            if (!o || o.account_kind === "private" || o.private === true) return
+            var oid = bare(o.account)
+            if (oid !== "" && !fromAssets[oid] && byAccount[oid] === undefined)
+                byAccount[oid] = cleanDigits(o.balance)
+        })
+    }
+    var holdingSymbol = ""
+    ;(Array.isArray(holdings) ? holdings : []).forEach(function(h) {
+        if (!h || h.account_kind === "private" || h.private === true || String(h.definition) !== def)
+            return
+        if (holdingSymbol === "" && h.name)
+            holdingSymbol = tokenShown(h.name)
+        var hid = bare(h.account)
+        if (hid !== "" && byAccount[hid] === undefined)
+            byAccount[hid] = cleanDigits(h.balance)
+    })
+
+    // 4. Compute exact totals and ordered places.
+    var tokenAccountBalance = tokenAccount !== "" && byAccount[tokenAccount] !== undefined ? byAccount[tokenAccount] : "0"
+    var autoBalance = addDigits(tokenAccountBalance, ataBalance) || "0"
+    var otherAccounts = Object.keys(byAccount).filter(function(id) {
+        return id !== tokenAccount && byAccount[id] !== "0"
+    }).map(function(id) {
+        return { account: "Public/" + id, id: id, balance: byAccount[id] }
+    }).sort(function(a, b) {
+        return a.balance === b.balance ? (a.id < b.id ? -1 : a.id > b.id ? 1 : 0) : atLeast(a.balance, b.balance) ? -1 : 1
+    })
+    var total = otherAccounts.reduce(function(sum, a) { return addDigits(sum, a.balance) || sum }, autoBalance)
+    var places = []
+    if (tokenAccount !== "" && tokenAccountBalance !== "0")
+        places.push({ kind: "token_account", account: "Public/" + tokenAccount, id: tokenAccount, balance: tokenAccountBalance })
+    if (ata !== "" && ataBalance !== "0")
+        places.push({ kind: "ata", account: "Public/" + ata, id: ata, balance: ataBalance })
+    otherAccounts.forEach(function(a) {
+        places.push({ kind: "account", account: a.account, id: a.id, balance: a.balance })
+    })
+    var symbol = knownTok && knownTok.symbol ? String(knownTok.symbol)
+        : assetSymbol !== "" ? assetSymbol
+        : byDef && byDef.name ? tokenShown(byDef.name)
+        : holdingSymbol !== "" ? holdingSymbol
+        : "token " + idShort(def)
+
+    return {
+        definition: def,
+        symbol: symbol,
+        decimals: knownTok ? Number(knownTok.decimals) || 0 : 0,
+        tokenAccount: tokenAccount,
+        tokenAccountBalance: tokenAccountBalance,
+        ata: ata,
+        ataBalance: ataBalance,
+        autoBalance: autoBalance,
+        otherAccounts: otherAccounts,
+        total: total,
+        places: places,
+    }
+}
+
+/// Plans a public token send of `amountBase` (base-unit digits) from `places` (output of
+/// `tokenPlaces`). Returns:
+/// - `{ ok: true, mode: "auto"|"account", source, fromLine, needsTopUp, topUp, createsTokenAccount, problem: "" }`
+/// - `{ ok: false, mode: "short"|"split", source: "", fromLine: "", needsTopUp: false, topUp: "0", createsTokenAccount: false, problem }`
+/// - `null` when `places` or `amountBase` isn't a positive integer.
+export function tokenSendPlan(places, amountBase, known) {
+    if (!places || typeof places !== "object")
+        return null
+    var amt = String(amountBase === null || amountBase === undefined ? "" : amountBase).replace(/,/g, "").trim()
+    if (!/^\d+$/.test(amt) || /^0*$/.test(amt))
+        return null
+    amt = amt.replace(/^0+(?=\d)/, "")
+    var fmt = function(d) { return tokenAmountDisplay(d, places.definition, known) }
+    var breakdown = function() {
+        return (places.places || []).map(function(p) {
+            return p.kind === "ata"
+                ? fmt(p.balance) + " at receive address " + idShort(p.id)
+                : fmt(p.balance) + " in " + idShort(p.id)
+        }).join(", ")
+    }
+    if (!atLeast(places.total, amt)) {
+        var shortMsg = places.total === "0"
+            ? "You hold 0 " + places.symbol + ", less than " + fmt(amt) + "."
+            : "You hold " + fmt(places.total) + " " + places.symbol + " in all (" + breakdown() + "), less than " + fmt(amt) + "."
+        return { ok: false, mode: "short", source: "", fromLine: "", needsTopUp: false, topUp: "0", createsTokenAccount: false, problem: shortMsg }
+    }
+    // Official path: token account + optional top-up from main receive address (ATA).
+    if (places.autoBalance !== "0" && atLeast(places.autoBalance, amt)) {
+        var taId = places.tokenAccount
+        var taBal = places.tokenAccountBalance
+        var ataId = places.ata
+        var ataBal = places.ataBalance
+        var needsTopUp = !atLeast(taBal, amt)
+        var topUp = needsTopUp ? (subDigits(amt, taBal) || "0") : "0"
+        var fromLine = ""
+        if (!needsTopUp) {
+            fromLine = "Your " + places.symbol + " token account " + idShort(taId) + " (" + fmt(taBal) + ")"
+        } else if (taId !== "" && taBal !== "0") {
+            fromLine = "Your " + places.symbol + " token account " + idShort(taId) + " (" + fmt(taBal) + "), topped up from your receive address " + idShort(ataId)
+        } else if (taId !== "") {
+            fromLine = "Your receive address " + idShort(ataId) + " (" + fmt(ataBal) + "), via your " + places.symbol + " token account " + idShort(taId)
+        } else {
+            fromLine = "Your receive address " + idShort(ataId) + " (" + fmt(ataBal) + ") — sets up a " + places.symbol + " token account first"
+        }
+        return {
+            ok: true,
+            mode: "auto",
+            source: "auto",
+            fromLine: fromLine,
+            needsTopUp: needsTopUp,
+            topUp: topUp,
+            createsTokenAccount: needsTopUp && taId === "",
+            problem: "",
+        }
+    }
+    // Single other public holding account that covers `amt` on its own.
+    var others = Array.isArray(places.otherAccounts) ? places.otherAccounts : []
+    for (var i = 0; i < others.length; i++) {
+        if (atLeast(others[i].balance, amt)) {
+            return {
+                ok: true,
+                mode: "account",
+                source: others[i].account,
+                fromLine: "Your " + places.symbol + " account " + idShort(others[i].id) + " (" + fmt(others[i].balance) + ")",
+                needsTopUp: false,
+                topUp: "0",
+                createsTokenAccount: false,
+                problem: "",
+            }
+        }
+    }
+    // Total covers `amt`, but balances are split across accounts that one send can't combine.
+    var bestOther = others.length > 0 ? others[0] : null
+    var maxDesc = ""
+    if (bestOther === null || atLeast(places.autoBalance, bestOther.balance)) {
+        if (places.tokenAccount !== "" && places.tokenAccountBalance !== "0" && places.ata !== "" && places.ataBalance !== "0")
+            maxDesc = fmt(places.autoBalance) + " (" + idShort(places.tokenAccount) + " plus receive address " + idShort(places.ata) + ")"
+        else if (places.ata !== "" && places.ataBalance !== "0")
+            maxDesc = fmt(places.autoBalance) + " from receive address " + idShort(places.ata)
+        else
+            maxDesc = fmt(places.autoBalance) + " from " + idShort(places.tokenAccount)
+    } else {
+        maxDesc = fmt(bestOther.balance) + " from " + idShort(bestOther.id)
+    }
+    return {
+        ok: false,
+        mode: "split",
+        source: "",
+        fromLine: "",
+        needsTopUp: false,
+        topUp: "0",
+        createsTokenAccount: false,
+        problem: "You hold " + fmt(places.total) + " " + places.symbol + " in all, split across accounts (" + breakdown() + "). One send can take at most " + maxDesc + "; send in two steps, or move them into one account first.",
+    }
+}
+
+/// The Send row for a public token from `tokenPlaces` (null when the wallet holds 0).
+export function tokenSendRowFromPlaces(places, known) {
+    if (!places || !places.definition || /^0*$/.test(String(places.total || "0")))
+        return null
+    var acct = places.tokenAccount !== "" ? "Public/" + places.tokenAccount
+        : (places.otherAccounts && places.otherAccounts.length > 0 ? places.otherAccounts[0].account : "")
+    return {
+        id: "token-" + places.definition + "-public",
+        kind: "token",
+        title: places.symbol,
+        sub: "Public · token on LEZ",
+        address: places.definition,
+        balance: places.total,
+        amountShown: tokenAmountDisplay(places.total, places.definition, known),
+        fromPrivate: false,
+        definition: places.definition,
+        key: "",
+        account: acct,
+        canSend: true,
+        places: places,
+    }
+}
+
+/// Send's deduplicated "From" list (0.23.8): LEZ accounts, Logos Blockchain keys, private tokens
+/// (when not on LEZ 0.4), and one combined row per public token counting every public holding
+/// account plus the main account's receive address (ATA).
+export function buildSendFromRows(walletRows, assetRows, holdings, byDefinition, tokenAccounts, cliAccounts, main, known, namesNet) {
+    var out = []
+    var pubDefs = []
+    var seenDef = {}
+    var addDef = function(def) {
+        var d = String(def || "").trim()
+        if (d !== "" && !seenDef[d]) { seenDef[d] = true; pubDefs.push(d) }
+    }
+    ;(Array.isArray(walletRows) ? walletRows : []).forEach(function(row) {
+        if (!row) return
+        if (row.kind === "token" && !row.fromPrivate) {
+            addDef(row.definition)
+            return
+        }
+        if (row.balance !== null && row.balance !== "0" && !(namesNet === "0.4" && row.fromPrivate))
+            out.push(row)
+    })
+    ;(Array.isArray(assetRows) ? assetRows : []).forEach(function(r) {
+        if (r && r.canonical && !r.older && !r.priv && !r.watched && !r.viewOnly && r.definition && amountHolds(r.amount))
+            addDef(r.definition)
+    })
+    ;(Array.isArray(byDefinition) ? byDefinition : []).forEach(function(d) {
+        if (d && d.definition) addDef(d.definition)
+    })
+    ;(Array.isArray(holdings) ? holdings : []).forEach(function(h) {
+        if (h && h.account_kind !== "private" && h.private !== true && h.definition && h.balance !== "0")
+            addDef(h.definition)
+    })
+    pubDefs.forEach(function(def) {
+        var p = tokenPlaces(def, assetRows, holdings, byDefinition, tokenAccounts, cliAccounts, main, known)
+        var row = tokenSendRowFromPlaces(p, known)
+        if (row !== null)
+            out.push(row)
+    })
     return out
+}
+
+/// Encodes the first argument (`definition`) to `cli_token_send`: plain `definition` for private
+/// or non-official sends, or `JSON.stringify({ definition, from })` on official public sends so
+/// the module sends strictly from the source Review named (`"auto"` or `"Public/<id>"`).
+export function tokenSendTarget(definition, plan, fromPrivate, isOfficial) {
+    var def = String(definition || "").trim()
+    if (fromPrivate || !isOfficial || !plan || !plan.ok || !plan.source)
+        return def
+    return JSON.stringify({ definition: def, from: plan.source })
 }
