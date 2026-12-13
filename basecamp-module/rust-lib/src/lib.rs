@@ -3894,10 +3894,19 @@ impl Names {
     }
 
     /// Where LEZ 0.4's test-LEZ faucet answers (`bridge_faucet`): the custom network's file may
-    /// name one; otherwise the chain's own RPC.
+    /// name one; on the profile's chain, the profile's `faucet_rpc`; otherwise the chain's own RPC.
     fn lez04_faucet(&self) -> String {
         let custom = if self.net == Net::Lez04 { &self.custom } else { &self.parked["custom"] };
-        custom["faucet"].as_str().filter(|url| is_http_url(url)).map_or_else(|| self.lez04_rpc(), str::to_owned)
+        if let Some(url) = custom["faucet"].as_str().filter(|url| is_http_url(url)) {
+            return url.to_owned();
+        }
+        // The profile's own chain: the profile's faucet (the chain's RPC serves none).
+        let rpc = self.lez04_rpc();
+        let same = |a: &str, b: &str| a.trim().trim_end_matches('/') == b.trim().trim_end_matches('/');
+        if same(&rpc, profile::sequencer()) && !profile::faucet_rpc().is_empty() {
+            return profile::faucet_rpc().to_owned();
+        }
+        rpc
     }
 
     /// Applies a saved configuration. A registry that this version can't read
@@ -22791,6 +22800,23 @@ mod tests {
         assert!(parsed(&names.faucet_claim(format!("Public/{PUBLIC}")))["error"].is_string(), "another app: refused");
         as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
         assert!(parsed(&names.faucet_claim("Private/x".into()))["error"].is_string(), "a private account: refused");
+    }
+
+    #[test]
+    fn lez04_faucet_uses_the_profile_faucet_for_the_profile_chain() {
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let mut names = fresh();
+        names.net = Net::Lez04;
+        assert_eq!(names.lez04_faucet(), profile::faucet_rpc());
+        assert_eq!(names.lez04_faucet(), "https://lez.nameswallet.app/official");
+        sequencer_says(DEFAULT_SEQUENCER, Ok(lez04_channel()));
+        sequencer_says("http://127.0.0.1:1", Ok(lez04_channel()));
+        assert!(names.set_sequencer("http://127.0.0.1:1".into()));
+        assert_eq!(names.lez04_faucet(), "http://127.0.0.1:1");
+        names.custom = json!({ "faucet": "https://custom.example/faucet" });
+        assert_eq!(names.lez04_faucet(), "https://custom.example/faucet");
+        registry::CHANNELS.with(|known| known.borrow_mut().clear());
+        let _ = std::fs::remove_dir_all(config_dir().unwrap());
     }
 
     /// Send back to Ethereum: a burn of one denomination to bridge v4, relayed. Its token program

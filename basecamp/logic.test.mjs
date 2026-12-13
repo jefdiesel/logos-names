@@ -5653,6 +5653,15 @@ check("poolAgreedText: add and remove carry the plan; bad or missing values ask 
     [true, true, true, true, true, 3, true]);
 }
 
+// 0.23.9 HL round 1, Group A (F1): official testnet profile names the faucet endpoint and the module copy matches.
+{
+  const testnetProfile = JSON.parse(readFileSync(new URL("../networks/lez-testnet.json", import.meta.url), "utf8"));
+  const moduleProfile = JSON.parse(readFileSync(new URL("../basecamp-module/rust-lib/network.json", import.meta.url), "utf8"));
+  check("0.23.9-A (F1): lez-testnet and module network.json pin faucet_rpc",
+    [testnetProfile.faucet_rpc, moduleProfile.faucet_rpc],
+    ["https://lez.nameswallet.app/official", "https://lez.nameswallet.app/official"]);
+}
+
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
 // 0.21.20 (deal-room spike S6): a Send that was sent and not seen in a block yet is a wait, never
 // "didn't go through"; an older tool's words count too; a revert is still a failure.

@@ -18,6 +18,8 @@ const BUILT_IN: &str = include_str!("../network.json");
 pub struct Profile {
     pub name: String,
     pub rpc: String,
+    /// Where this network's test-token faucet answers (`bridge_faucetInfo`, `bridge_faucet`), "" when none.
+    pub faucet_rpc: String,
     /// Empty when the profile names none (a chain not deployed to yet).
     pub registry: String,
     pub retired_registries: Vec<String>,
@@ -109,6 +111,7 @@ impl Profile {
         Some(Self {
             name,
             rpc,
+            faucet_rpc: Some(text_of(&json["faucet_rpc"])).filter(|url| url.starts_with("https://") || url.starts_with("http://")).unwrap_or_default(),
             registry: text_of(&json["programs"]["registry"]),
             channel_id: text_of(&json["channel_id"]).to_ascii_lowercase(),
             lez_version: text_of(&json["lez_version"]),
@@ -166,6 +169,11 @@ pub fn profile() -> &'static Profile {
 /// The sequencer a fresh module uses.
 pub fn sequencer() -> &'static str {
     &profile().rpc
+}
+
+/// The profile's faucet endpoint ("" when it names none).
+pub fn faucet_rpc() -> &'static str {
+    &profile().faucet_rpc
 }
 
 /// The registry a fresh module uses ("" when the profile names none).
@@ -306,5 +314,12 @@ mod tests {
         assert_eq!(p.wrapped_native, Some(WrappedNative { program: "P1".into(), definition: "D1".into(), symbol: "wLEZ".into() }));
         let half = Profile::parse(r#"{"name":"x","rpc":"http://127.0.0.1:1","wrapped_native":{"program":"P1","definition":""}}"#).unwrap();
         assert_eq!(half.wrapped_native, None);
+    }
+
+    #[test]
+    fn faucet_rpc_is_read_when_http_and_ignored_otherwise() {
+        assert_eq!(built_in().faucet_rpc, "https://lez.nameswallet.app/official");
+        let bad = Profile::parse(r#"{"name":"x","rpc":"http://127.0.0.1:1","faucet_rpc":"ftp://x"}"#).unwrap();
+        assert_eq!(bad.faucet_rpc, "");
     }
 }
