@@ -1,29 +1,43 @@
 #!/bin/sh
-# Publishes the Names app and the names module for Basecamp.
+# Publishes the Names app (names_ui) and the names module for Basecamp, as PUBLISHING.md describes.
 #
-#   scripts/publish-basecamp.sh
+#   scripts/publish-basecamp.sh sign <build-commit>
+#   scripts/publish-basecamp.sh publish <build-commit>
 #
-# Builds both .lgx packages on the Mac mini (darwin-arm64), fetches the Linux
-# (linux-amd64) ones from the latest successful "Basecamp packages (Linux)" run
-# of this commit, merges each pair into one package for both, signs them with the
-# release key, attaches them to a GitHub release of this repository
-# (basecamp-v<app version>), and writes a Basecamp package repository as static
-# files in gateway/public/basecamp/: logos-repo.json (what people add in
-# Basecamp's package manager) and index.json (the packages, in the same format
-# as logos-co/logos-modules-release). Deploy the site afterwards (cf deploy, or
-# scripts/publish-cli.sh, which deploys it too).
+# sign: downloads the macOS and Linux packages that GitHub CI built from <build-commit>
+# ("Basecamp packages (macOS)" and "(Linux)"), merges each pair into one package for both
+# platforms on the Mac mini, signs it the Basecamp way (lgx sign, manifest.sig) and checks the
+# signer, then makes the release signature (.sig, SSH key), .sha256 and SHA256SUMS.txt in
+# dist/basecamp/. It stops there: test exactly these files on a test copy before publishing.
+#
+# publish: checks the files in dist/basecamp/ again, puts them (and nothing else) on the GitHub
+# pre-release names-<version> tagged at <build-commit>, and writes the package repository
+# (index.json with each package's manifest.sig; logos-repo.json is only checked) into the gateway that is
+# deployed, keeping the previous index.json beside it for a rollback. Deploy afterwards.
 set -eu
 cd "$(dirname "$0")/.."
 
+step=${1:-}
+commit=${2:-}
+case "$step" in sign|publish) ;; *) echo "usage: $0 sign|publish <build-commit>" >&2; exit 2 ;; esac
+[ -n "$commit" ] || { echo "usage: $0 $step <build-commit>" >&2; exit 2; }
+commit=$(git rev-parse --verify "$commit^{commit}")
+
 MINI=${MINI:-minim4}
 DEV=/Volumes/exos162/logos/dev
-B=$DEV/names-v5-build
 KEY=${NAMES_SIGNING_KEY:-$HOME/.config/logos-names/release-signing-key}
+PUB=scripts/release-signing-key.pub
+DID=$(cat scripts/package-signing-key.did)
 SITE=https://logos-names.wrapit.workers.dev
 REPO=jefdiesel/logos-names
+# The only place the package repository is deployed from (it holds mcp.js, which is not in git).
+GATEWAY=${NAMES_GATEWAY:-$HOME/logos/worktrees/names-release-0221/gateway}
 OUT=dist/basecamp
-[ -f "$KEY" ] || { echo "signing key not found at $KEY" >&2; exit 1; }
-rm -rf "$OUT" && mkdir -p "$OUT"
+
+# The packages must be what CI built from the build commit: later commits may touch only
+# scripts and docs.
+changed=$(git diff --name-only "$commit" HEAD -- . ':!scripts' ':!*.md' ':!docs')
+[ -z "$changed" ] || { printf 'files other than scripts and docs changed since %s:\n%s\n' "$commit" "$changed" >&2; exit 1; }
 
 # Copies survive a dropped connection: rsync resumes, and each try gives up on a stall.
 copy() {
@@ -35,76 +49,109 @@ copy() {
   return 1
 }
 
-echo "== build the module and the app (on $MINI)"
-rsync -a --delete --exclude target --exclude result-portable --exclude build.log --exclude logos-rust-sdk-src basecamp-module/ "$MINI:$DEV/names-module-v5/"
-rsync -a --delete --exclude target --exclude result-portable --exclude build.log --exclude logos-rust-sdk-src basecamp-module/ "$MINI:$B/basecamp-module/"
-rsync -a --delete --exclude result-portable --exclude build.log basecamp/ "$MINI:$B/basecamp/"
-ssh "$MINI" "export PATH=/nix/var/nix/profiles/default/bin:/opt/homebrew/bin:\$PATH;
-  cd $DEV/names-module-v5 && nix build '.#lgx-portable' -o result-portable > build.log 2>&1 &&
-  cd $B/basecamp && nix build '.#lgx-portable' --override-input names path:$B/basecamp-module -o result-portable > build.log 2>&1"
-copy "$MINI:$DEV/names-module-v5/result-portable/logos-names-module-lib.lgx" "$OUT/module.lgx"
-copy "$MINI:$B/basecamp/result-portable/logos-names_ui-module.lgx" "$OUT/app.lgx"
+version_of() { tar xzOf "$1" manifest.json | python3 -c 'import sys,json;print(json.load(sys.stdin)["version"])'; }
 
-module_version=$(tar xzOf "$OUT/module.lgx" manifest.json | python3 -c 'import sys,json;print(json.load(sys.stdin)["version"])')
-app_version=$(tar xzOf "$OUT/app.lgx" manifest.json | python3 -c 'import sys,json;print(json.load(sys.stdin)["version"])')
-tag=basecamp-v$app_version
+# Checks one signed file: Basecamp signature by our DID, release signature, sha256.
+check() {
+  f=$1
+  tar xzOf "$f" manifest.sig | python3 -c 'import sys,json
+s=json.load(sys.stdin)
+sys.exit(0 if s.get("did")==sys.argv[1] else "manifest.sig is not by our package signing key")' "$DID" ||
+    { echo "$f: not signed by $DID" >&2; exit 1; }
+  allowed=$(mktemp)
+  echo "logos-names-release $(cat "$PUB")" > "$allowed"
+  ssh-keygen -Y verify -f "$allowed" -I logos-names-release -n logos-names-release -s "$f.sig" < "$f" >/dev/null ||
+    { rm -f "$allowed"; echo "$f: release signature does not verify" >&2; exit 1; }
+  rm -f "$allowed"
+  [ "$(shasum -a 256 "$f" | awk '{print $1}')" = "$(cat "$f.sha256")" ] || { echo "$f: sha256 differs" >&2; exit 1; }
+}
 
-echo "== the Linux packages (CI, commit $(git rev-parse --short HEAD))"
-run=$(gh run list --repo "$REPO" --workflow basecamp-linux.yml --commit "$(git rev-parse HEAD)" --status success --limit 1 --json databaseId -q '.[0].databaseId')
-[ -n "$run" ] || { echo "no successful Linux build of this commit: gh workflow run basecamp-linux.yml --repo $REPO, then run this again" >&2; exit 1; }
-gh run download "$run" --repo "$REPO" -n basecamp-linux-x86_64 -D "$OUT/linux"
-[ -f "$OUT/linux/names-$module_version-linux-x86_64.lgx" ] && [ -f "$OUT/linux/names_ui-$app_version-linux-x86_64.lgx" ] ||
-  { echo "the Linux build has other versions: $(ls "$OUT/linux")" >&2; exit 1; }
+if [ "$step" = sign ]; then
+  [ -f "$KEY" ] || { echo "signing key not found at $KEY" >&2; exit 1; }
+  rm -rf "$OUT" && mkdir -p "$OUT/in"
 
-echo "== merge into one package per name and sign it the Basecamp way (on $MINI)"
-# lgx sign puts an Ed25519 signature over the manifest (manifest.sig, did:jwk), which
-# Basecamp checks against the repository's trustedSigners. The key lives only on the
-# Mini (~/.config/logos/keys/logos-names.jwk); its DID is scripts/package-signing-key.did.
-DID=$(cat scripts/package-signing-key.did)
-M=$DEV/merge
-ssh "$MINI" "rm -rf $M/in && mkdir -p $M/in"
-copy "$OUT/module.lgx" "$MINI:$M/in/names-mac.lgx"
-copy "$OUT/app.lgx" "$MINI:$M/in/names_ui-mac.lgx"
-copy "$OUT/linux/"*.lgx "$MINI:$M/in/"
-ssh "$MINI" "cd $M && L=$DEV/lgx-merge/lgxtool/bin/lgx &&
-  \$L merge in/names-mac.lgx in/names-$module_version-linux-x86_64.lgx -o in/names-$module_version.lgx -y >/dev/null &&
-  \$L merge in/names_ui-mac.lgx in/names_ui-$app_version-linux-x86_64.lgx -o in/names_ui-$app_version.lgx -y >/dev/null &&
-  for p in in/names-$module_version.lgx in/names_ui-$app_version.lgx; do
-    \$L sign \$p --key logos-names --name LNS --url https://github.com/$REPO >/dev/null &&
-    \$L verify \$p | grep -q '^Signature is valid' || exit 1
-  done"
-copy "$MINI:$M/in/names-$module_version.lgx" "$MINI:$M/in/names_ui-$app_version.lgx" "$OUT/"
-rm -rf "$OUT/linux" "$OUT/module.lgx" "$OUT/app.lgx"
+  echo "== CI packages of $(git rev-parse --short "$commit")"
+  for wf in basecamp-mac.yml:basecamp-darwin-arm64 basecamp-linux.yml:basecamp-linux-x86_64; do
+    run=$(gh run list --repo "$REPO" --workflow "${wf%%:*}" --commit "$commit" --status success --limit 1 --json databaseId -q '.[0].databaseId')
+    [ -n "$run" ] || { echo "no successful ${wf%%:*} run of $commit: gh workflow run ${wf%%:*} --repo $REPO --ref <branch>" >&2; exit 1; }
+    gh run download "$run" --repo "$REPO" -n "${wf#*:}" -D "$OUT/dl/${wf#*:}"
+    (cd "$OUT/dl/${wf#*:}" && shasum -a 256 -c SHA256SUMS.txt >/dev/null) || { echo "${wf#*:}: SHA256SUMS.txt does not match" >&2; exit 1; }
+    mv "$OUT/dl/${wf#*:}"/*.lgx "$OUT/in/"
+  done
+  rm -rf "$OUT/dl"
+  mac_module=$(ls "$OUT"/in/names-*-darwin-arm64.lgx) mac_app=$(ls "$OUT"/in/names_ui-*-darwin-arm64.lgx)
+  module_version=$(version_of "$mac_module") app_version=$(version_of "$mac_app")
+  [ "$module_version" = "$app_version" ] || { echo "module $module_version and app $app_version differ" >&2; exit 1; }
+  v=$module_version
+  for f in "$OUT/in/names-$v-linux-x86_64.lgx" "$OUT/in/names_ui-$v-linux-x86_64.lgx"; do
+    [ -f "$f" ] && [ "$(version_of "$f")" = "$v" ] || { echo "the Linux build is not $v: $(ls "$OUT/in")" >&2; exit 1; }
+  done
 
-echo "== sign"
-for f in "$OUT"/*.lgx; do
-  ssh-keygen -Y sign -q -f "$KEY" -n logos-names-release "$f"
-  shasum -a 256 "$f" | awk '{print $1}' > "$f.sha256"
-done
+  echo "== merge into one package per name and sign it the Basecamp way (on $MINI)"
+  # lgx sign puts an Ed25519 signature over the manifest (manifest.sig, did:jwk), which Basecamp
+  # checks against the repository's trustedSigners. The key lives only on the Mini
+  # (~/.config/logos/keys/logos-names.jwk); its DID is scripts/package-signing-key.did.
+  M=$DEV/merge
+  ssh "$MINI" "rm -rf $M/in && mkdir -p $M/in"
+  copy "$OUT"/in/*.lgx "$MINI:$M/in/"
+  ssh "$MINI" "cd $M/in && L=$DEV/lgx-merge/lgxtool/bin/lgx &&
+    for n in names names_ui; do
+      \$L merge \$n-$v-darwin-arm64.lgx \$n-$v-linux-x86_64.lgx -o \$n-$v.lgx -y >/dev/null &&
+      \$L sign \$n-$v.lgx --key logos-names --name LNS --url https://github.com/$REPO >/dev/null &&
+      \$L verify \$n-$v.lgx | grep -q '^Signature is valid' || exit 1
+    done"
+  copy "$MINI:$M/in/names-$v.lgx" "$MINI:$M/in/names_ui-$v.lgx" "$OUT/"
+  rm -rf "$OUT/in"
 
-echo "== GitHub release $tag"
-notes="The Names app for Basecamp (posts, messages, pay, profile) and the names module.
+  echo "== release signature and hashes"
+  for f in "$OUT/names-$v.lgx" "$OUT/names_ui-$v.lgx"; do
+    ssh-keygen -Y sign -q -f "$KEY" -n logos-names-release "$f"
+    shasum -a 256 "$f" | awk '{print $1}' > "$f.sha256"
+    check "$f"
+  done
+  (cd "$OUT" && shasum -a 256 "names-$v.lgx" "names_ui-$v.lgx" > SHA256SUMS.txt && cat SHA256SUMS.txt)
+  echo "signed $v in $OUT. Test these files on a test copy, then: $0 publish $commit"
+  exit 0
+fi
 
-Names is two packages and needs both: names_ui (the app) and names (the module that does the work).
+# publish
+set -- "$OUT"/names-*.lgx
+[ $# -eq 1 ] && [ -f "$1" ] || { echo "run $0 sign $commit first" >&2; exit 1; }
+v=$(version_of "$1")
+for f in "$OUT/names-$v.lgx" "$OUT/names_ui-$v.lgx"; do check "$f"; done
+(cd "$OUT" && shasum -c SHA256SUMS.txt >/dev/null) || { echo "SHA256SUMS.txt does not match" >&2; exit 1; }
+tag=names-$v
+[ -f "CHANGES-$v.md" ] || { echo "CHANGES-$v.md is missing (it is the release notes)" >&2; exit 1; }
+[ -d "$GATEWAY/public/basecamp" ] || { echo "no gateway at $GATEWAY" >&2; exit 1; }
 
-1. Settings > Package Repositories: add $SITE/basecamp/logos-repo.json
-2. Applications (not Package Manager): search names, click Names, press Install. Both packages are listed under Required and install together.
-3. Install the names command line: curl -fsSL $SITE/install.sh | sh
+echo "== GitHub pre-release $tag at $(git rev-parse --short "$commit")"
+files="$OUT/names-$v.lgx $OUT/names-$v.lgx.sig $OUT/names-$v.lgx.sha256 $OUT/names_ui-$v.lgx $OUT/names_ui-$v.lgx.sig $OUT/names_ui-$v.lgx.sha256 $OUT/SHA256SUMS.txt"
+if gh release view "$tag" --repo "$REPO" >/dev/null 2>&1; then
+  # A public file never changes: refuse to overwrite one with other bytes.
+  for f in $files; do
+    b=$(basename "$f")
+    if gh release view "$tag" --repo "$REPO" --json assets -q '.assets[].name' | grep -qx "$b"; then
+      echo "$tag already has $b: a fix gets a new version number" >&2; exit 1
+    fi
+  done
+  gh release upload "$tag" --repo "$REPO" $files
+else
+  notes=$(mktemp)
+  { echo "Install names-$v.lgx (the module), then names_ui-$v.lgx (the app): one file each for Apple-silicon Macs and Linux, both signed by LNS. Or add the package repository $SITE/basecamp/logos-repo.json in Basecamp and install Names Wallet from there."
+    echo; sed 1d "CHANGES-$v.md"; } > "$notes"
+  gh release create "$tag" --repo "$REPO" --target "$commit" --prerelease --latest=false \
+    --title "Names Wallet $v (Basecamp)" --notes-file "$notes" $files
+  rm -f "$notes"
+fi
 
-The app requires the module at the matching version, so installing or updating Names brings it along."
-gh release view "$tag" --repo "$REPO" >/dev/null 2>&1 || gh release create "$tag" --repo "$REPO" --latest=false --title "Names for Basecamp $app_version" --notes "$notes"
-gh release upload "$tag" --repo "$REPO" --clobber "$OUT"/*.lgx "$OUT"/*.sig "$OUT"/*.sha256
-
-echo "== repository index"
-mkdir -p gateway/public/basecamp
-python3 - "$OUT" "$tag" "$SITE" "$REPO" "$DID" <<'PY'
+echo "== package repository in $GATEWAY/public/basecamp"
+dest=$GATEWAY/public/basecamp
+cp "$dest/index.json" "$dest/index.json.prev-$(date -u +%Y%m%d-%H%M%S)"
+python3 - "$OUT" "$tag" "$SITE" "$REPO" "$DID" "$dest" "$v" <<'PY'
 import hashlib, json, os, sys, tarfile, time
-out, tag, site, repo, did = sys.argv[1:6]
-dest = "gateway/public/basecamp"
+out, tag, site, repo, did, dest, v = sys.argv[1:8]
 packages = []
-for file in sorted(os.listdir(out)):
-    if not file.endswith(".lgx"):
-        continue
+for file in (f"names-{v}.lgx", f"names_ui-{v}.lgx"):
     path = os.path.join(out, file)
     data = open(path, "rb").read()
     with tarfile.open(path) as archive:
@@ -115,6 +162,8 @@ for file in sorted(os.listdir(out)):
             signature = json.load(archive.extractfile("manifest.sig"))
         except KeyError:
             sys.exit(f"{file} is not signed: sign it before publishing")
+        if signature.get("did") != did:
+            sys.exit(f"{file} is signed by {signature.get('did')}, not the trusted signer")
         icon = None
         for member in archive.getmembers():
             if member.name.endswith("icon.png") and member.isfile():
@@ -139,11 +188,12 @@ for file in sorted(os.listdir(out)):
     packages.append({"name": manifest["name"], "versions": [version]})
 index = {"schemaVersion": 2, "repositoryName": "logos-names",
          "generatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "packages": packages}
-json.dump(index, open(os.path.join(dest, "index.json"), "w"), indent=1)
-json.dump({"schemaVersion": 1, "name": "logos-names", "displayName": "LNS",
-           "description": "The Names app (posts, messages, pay, profile) and the names module, for LEZ names.",
-           "homepage": f"https://github.com/{repo}", "indexUrl": f"{site}/basecamp/index.json",
-           "trustedSigners": [did]}, open(os.path.join(dest, "logos-repo.json"), "w"), indent=1)
+json.dump(index, open(os.path.join(dest, "index.json"), "w"), indent=2)
+# logos-repo.json (what people add in Basecamp) is left alone: its trusted signer must stay ours.
+repo_file = json.load(open(os.path.join(dest, "logos-repo.json")))
+if repo_file.get("trustedSigners") != [did]:
+    sys.exit("logos-repo.json does not trust exactly our package signing key")
 print("wrote", dest, [p["name"] for p in packages])
 PY
-echo "done: deploy the site to publish $SITE/basecamp/logos-repo.json"
+echo "done. Deploy: cd $GATEWAY && ~/.nvm/versions/node/v24.11.1/bin/cf deploy"
+echo "rollback: copy the newest index.json.prev-* back to index.json and deploy again"

@@ -36,6 +36,8 @@ gh workflow run basecamp-linux.yml -R jefdiesel/logos-names --ref <branch>
 
 ## 2. Merge and sign (on the Mini)
 
+`scripts/publish-basecamp.sh sign <build-commit>` does all of step 2 and stops. By hand:
+
 The package signing key lives only on the Mini. For each package (`names`, `names_ui`):
 
 - Download both CI artifacts (`basecamp-darwin-arm64`, `basecamp-linux-x86_64`) with
@@ -84,6 +86,9 @@ Run the test round on a **test copy** (never a real Basecamp) with the files fro
   at step 1.
 
 ## 4. Publish on GitHub
+
+`scripts/publish-basecamp.sh publish <build-commit>` does step 4 and writes step 5's `index.json`
+into the gateway (keeping the previous one as `index.json.prev-*`); then deploy.
 
 - Key scan before any push (no keys, passwords or personal data in the diff).
 - One pre-release, tag `names-<v>` at the build commit, holding **only**:
@@ -210,15 +215,6 @@ with only its signed files. An app that should install from our repository needs
 
 ## Known gaps in the tooling
 
-`scripts/publish-basecamp.sh` does not match this guide yet:
-
-- it builds the Mac package on the Mini; CI builds it now (download `basecamp-darwin-arm64`);
-- it looks up the Linux run by HEAD, not by the build commit;
-- it uploads to a second release `basecamp-v<v>` (rule 2 says one release, `names-<v>`);
-- it builds, signs and uploads in one go; signing should stop before upload so step 3 can test the
-  signed files;
-- its release notes are out of date.
-
-`scripts/publish-cli.sh` also deploys the gateway from wherever it runs. Deploy only from
+`scripts/publish-cli.sh` deploys the gateway from wherever it runs. Deploy only from
 `~/logos/worktrees/names-release-0221/gateway`: build and release the CLI from the release branch,
-then deploy from there.
+then deploy from there. Its macOS build still runs on the Mini.
