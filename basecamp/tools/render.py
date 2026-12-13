@@ -2271,6 +2271,32 @@ SCENARIOS["pool-detail"] = ('root.openWallet("home"); Qt.callLater(function() { 
 MOCKS["pool-detail"] = _LP_MOCK
 HEIGHTS["pool-detail"] = 1600
 
+# Names 0.23.9 (HL round 1): narrow Assets at 700/390 (F5), Register's live need/hold line (F13),
+# and multi-step token Send progress without raw base units (F19).
+SCENARIOS["assets-narrow-700"] = 'root.openWallet("home"); Qt.callLater(function() { root.setWalletNet("0.4") })'
+MOCKS["assets-narrow-700"] = _JEF_MOCK
+WIDTHS["assets-narrow-700"] = 700
+HEIGHTS["assets-narrow-700"] = 1500
+SCENARIOS["assets-narrow-390"] = 'root.openWallet("home"); Qt.callLater(function() { root.setWalletNet("0.4") })'
+MOCKS["assets-narrow-390"] = _JEF_MOCK
+WIDTHS["assets-narrow-390"] = 390
+HEIGHTS["assets-narrow-390"] = 1500
+SCENARIOS["register-need-04"] = (
+    'root.setWalletNet("0.4"); Qt.callLater(function() { Qt.callLater(function() { root.show("satoshi"); '
+    'root.feeQuote = { base_fee_exec: 8, base_fee_stor: 8, next_base_fee_exec_ceiling: 9, next_base_fee_stor_ceiling: 9 }; '
+    'root.toolNow = { bare: true, unchecked_gas_limit: { register: "945000" }, unchecked_max_fee: { register: "38080000" } } }) })'
+)
+MOCKS["register-need-04"] = dict(_JEF_MOCK, public="9000000")
+HEIGHTS["register-need-04"] = 1800
+SCENARIOS["send-token-step"] = (
+    'root.openWallet("home"); Qt.callLater(function() { root.setWalletNet("0.4"); root.againAfter(300, function() { ' + _JEF_PICK +
+    'var row = a ? root.assetSendRow(a) : null; if (row) { root.openSend(row, "Public/CvZx4rWpfZ4hFsoUxsDNzH7ZN9R4xX8hgzdyegMoGMeQ"); '
+    'root.tokenJob = { id: "tok-1", kind: "token_send", label: "Sending 30 TKNA to CvZx4r…oGMeQ", started: Date.now() - 130000, proves: false, count: 0, after: null, multi: true, '
+    'send: { steps: 2, step: 1, doing: "moving 30 TKNA (30000000000000000000 base units) from your receive address into your token account", landed: 0, transfer_sent: false } } } }) })'
+)
+MOCKS["send-token-step"] = _JEF_MOCK
+HEIGHTS["send-token-step"] = 1500
+
 def main():
     qml, out_dir = sys.argv[1], sys.argv[2]
     wanted = sys.argv[3:] or list(SCENARIOS)

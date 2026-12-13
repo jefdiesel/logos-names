@@ -281,6 +281,25 @@ last two need `../lez-nft` on the same LEZ tag), rebuild the `lez-tx.js` bundle,
   (`cli::send_steps_json`) and `not_sent` History field say when a send stopped before its last
   step, so History never follows a top-up's hash as the send; sending again is offered only in that
   case, and `Logic.sendStillWaiting` blocks repeating a send whose transfer is still waiting.
+- Headless round 1 fixes (0.23.9):
+  - `networks/lez-testnet.json` sets top-level `faucet_rpc` (`https://lez.nameswallet.app/official`),
+    read by `profile::faucet_rpc()` and used by `lez04_faucet` on the profile's chain when no custom
+    faucet is set.
+  - Registration pre-check uses the live reveal reserve (`limit × next-block ceiling + bytes`, with
+    `REVEAL_UNCHECKED_LIMIT = 945_000` for v8 reveal + NFT mint without `r0vm`) instead of the 38M
+    `unchecked_max_fee` cap, across `names register` (`registration_need`), the module
+    (`registration_hold`), and the app (`registerHold`, `registerShortfall`, `registerHoldNote`);
+    `names prover-status` adds `unchecked_gas_limit`.
+  - Followed sends (`followedSend` 10 s poll) stay tracked via Activity + `provider_refresh`, which
+    writes `block` and `fee.paid` (`registry::tx_fee_paid`) on settlement; `pay`/`pay_account` jobs
+    record `tx`, `block` (`cli::landed_block`), and trigger `read_soon`.
+  - `cli_pay_public` and provider sends check `publics_read_lately()` before calling `holds_public`
+    inline; on LEZ 0.4, `lez_serve` backs off `names balance --no-public` to `SLOW_BALANCE_EVERY`
+    (10 min) whenever a run took over `SLOW_BALANCE_RUN` (20 s).
+  - `balance_book` reads the main account first (`first`), skips the inter-read gap for `soon`
+    accounts (`soon_due`), and re-reads immediately if `soon` arrives while that account is in
+    flight (`again`). The app caps token totals during/after sends (`totalDuringSend` / `tokenHold`)
+    and marks partial totals `Checking…` while the token account is unread (`withPartialTotals`).
 
 ## Sync batches (0.21.20)
 
