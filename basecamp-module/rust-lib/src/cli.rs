@@ -1492,11 +1492,24 @@ pub struct SendSteps {
     pub transfer_sent: bool,
     /// The hash sent in the current step that is in no block yet.
     pub waiting: Option<String>,
+    /// Plain split explanation when the token account already held part of the send (0.23.9 R2 H-b).
+    pub split: Option<String>,
 }
 
 pub fn send_steps(log: &str) -> Option<SendSteps> {
     let mut found: Option<SendSteps> = None;
+    let mut split: Option<String> = None;
     for line in log.lines().map(str::trim) {
+        if line.starts_with("Your token account holds ") {
+            let clean = crate::text::clean_remote(line, 200);
+            if !clean.is_empty() {
+                split = Some(clean.clone());
+                if let Some(at) = found.as_mut() {
+                    at.split = Some(clean);
+                }
+            }
+            continue;
+        }
         if let Some(rest) = line.strip_prefix("step ") {
             let Some((count, what)) = rest.split_once(": ") else { continue };
             let Some((step, steps)) = count.split_once('/') else { continue };
@@ -1505,7 +1518,15 @@ pub fn send_steps(log: &str) -> Option<SendSteps> {
                 continue;
             }
             let landed = found.as_ref().map_or(0, |at| at.landed);
-            found = Some(SendSteps { steps, step, doing: send_step_words(what), landed, transfer_sent: false, waiting: None });
+            found = Some(SendSteps {
+                steps,
+                step,
+                doing: send_step_words(what),
+                landed,
+                transfer_sent: false,
+                waiting: None,
+                split: split.clone(),
+            });
         } else if let Some(at) = found.as_mut() {
             if let Some(hash) = line.strip_prefix("submitted ") {
                 at.waiting = Some(hash.trim().to_owned());
@@ -1521,12 +1542,29 @@ pub fn send_steps(log: &str) -> Option<SendSteps> {
     found
 }
 
+/// Inserts thousands separators into a leading ungrouped integer (`"999800 NAMES"` -> `"999,800 NAMES"`,
+/// `"10000.5 TKNA"` -> `"10,000.5 TKNA"`), leaving already-grouped or non-numeric strings as is.
+fn group_leading_amount(text: &str) -> String {
+    let trimmed = text.trim();
+    let end = trimmed.bytes().take_while(|b| b.is_ascii_digit()).count();
+    if end < 4 {
+        return trimmed.to_owned();
+    }
+    let (head, tail) = trimmed.split_at(end);
+    if tail.starts_with(',') {
+        return trimmed.to_owned();
+    }
+    let Ok(value) = head.parse::<u128>() else { return trimmed.to_owned() };
+    format!("{}{tail}", crate::provider_private::grouped(value))
+}
+
 /// A send step in plain words, from the names tool's description of it (`describe_send_step`).
 pub fn send_step_words(what: &str) -> String {
     let what = what.trim();
     if let Some(rest) = what.strip_prefix("move ") {
         let amount = rest.split(" from ATA").next().unwrap_or("").split(" (").next().unwrap_or("").trim();
-        return format!("moving {} from your receive address into your token account", crate::text::clean_remote(amount, 60));
+        let amount = group_leading_amount(&crate::text::clean_remote(amount, 60));
+        return format!("moving {amount} from your receive address into your token account");
     }
     if what.starts_with("initialize token account") {
         return "setting up your token account".to_owned();
@@ -1542,7 +1580,17 @@ pub fn send_step_words(what: &str) -> String {
 
 /// [`send_steps`] as the job's `send` field, or null.
 pub fn send_steps_json(log: &str) -> Value {
-    send_steps(log).map_or(Value::Null, |at| json!({ "steps": at.steps, "step": at.step, "doing": at.doing, "landed": at.landed, "transfer_sent": at.transfer_sent, "waiting": at.waiting }))
+    send_steps(log).map_or(Value::Null, |at| {
+        json!({
+            "steps": at.steps,
+            "step": at.step,
+            "doing": at.doing,
+            "landed": at.landed,
+            "transfer_sent": at.transfer_sent,
+            "waiting": at.waiting,
+            "split": at.split,
+        })
+    })
 }
 
 /// The accounts a send changed, from the names tool's `touches Public/<id> …` lines.
@@ -5490,6 +5538,7 @@ mod tests {
                 landed: 0,
                 transfer_sent: false,
                 waiting: Some(h1.to_owned()),
+                split: None,
             })
         );
 
@@ -5514,7 +5563,26 @@ mod tests {
                 landed: 2,
                 transfer_sent: true,
                 waiting: None,
+                split: None,
             })
+        );
+
+        // Partial top-up carries the split explanation and groups ungrouped tool amounts (R2 H-b).
+        let split_log = format!(
+            "plan (2 steps) to send 1,000,000 NAMES to C6U8:\n\
+             Your token account holds 200 NAMES; moving 999,800 more from your receive address, then sending 1,000,000.\n\
+             step 1/2: move 999,800 NAMES from ATA (Ekxkh9) to token account (Public/GTPoB3)\n\
+             submitted {h1}\n"
+        );
+        let split_at = send_steps(&split_log).unwrap();
+        assert_eq!(split_at.doing, "moving 999,800 NAMES from your receive address into your token account");
+        assert_eq!(
+            split_at.split.as_deref(),
+            Some("Your token account holds 200 NAMES; moving 999,800 more from your receive address, then sending 1,000,000.")
+        );
+        assert_eq!(
+            send_step_words("move 999800 NAMES (999800 base units) from ATA (Ekxkh9) to token account"),
+            "moving 999,800 NAMES from your receive address into your token account"
         );
 
         // J1's three-step log stopped after step 2 (step 3 printed, no submitted).

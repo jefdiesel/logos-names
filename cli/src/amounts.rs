@@ -26,6 +26,15 @@ pub fn whole(amount: u128, decimals: u8) -> String {
     if fraction.is_empty() { int } else { format!("{int}.{fraction}") }
 }
 
+/// Like [`whole`], with thousands separators on the integer part: `10000` -> `10,000`, `1234.5` -> `1,234.5`.
+pub fn whole_grouped(amount: u128, decimals: u8) -> String {
+    let raw = whole(amount, decimals);
+    match raw.split_once('.') {
+        Some((int, frac)) => format!("{}.{frac}", crate::chain::grouped(int.parse::<u128>().unwrap_or(0))),
+        None => crate::chain::grouped(raw.parse::<u128>().unwrap_or(0)),
+    }
+}
+
 /// The tokens this command knows the scale of.
 #[derive(Debug, Clone, Default)]
 pub struct Amounts {
@@ -48,8 +57,27 @@ impl Amounts {
     pub fn show(&self, definition: AccountId, amount: u128, name: &str) -> String {
         match self.known(definition) {
             Some(token) if token.decimals == 0 => format!("{} {}", crate::chain::grouped(amount), token.symbol),
-            Some(token) => format!("{} {} ({amount} base units)", whole(amount, token.decimals), token.symbol),
+            Some(token) => format!("{} {} ({amount} base units)", whole_grouped(amount, token.decimals), token.symbol),
             None => format!("{amount} base units of {name}"),
+        }
+    }
+
+    /// User-facing amount with thousands separators and no `(N base units)` tail:
+    /// "999,800 NAMES", "1,000.5 TKNA", or "1,500 base units of Token B".
+    pub fn show_plain(&self, definition: AccountId, amount: u128, name: &str) -> String {
+        match self.known(definition) {
+            Some(token) if token.decimals == 0 => format!("{} {}", crate::chain::grouped(amount), token.symbol),
+            Some(token) => format!("{} {}", whole_grouped(amount, token.decimals), token.symbol),
+            None => format!("{} base units of {name}", crate::chain::grouped(amount)),
+        }
+    }
+
+    /// Numeric amount with thousands separators (whole tokens when known, else base units), without a unit suffix.
+    pub fn show_number(&self, definition: AccountId, amount: u128) -> String {
+        match self.known(definition) {
+            Some(token) if token.decimals == 0 => crate::chain::grouped(amount),
+            Some(token) => whole_grouped(amount, token.decimals),
+            None => crate::chain::grouped(amount),
         }
     }
 
@@ -94,6 +122,11 @@ mod tests {
         let with_wlez = Amounts::new(vec![KnownToken { symbol: "wLEZ".to_owned(), name: "wLEZ".to_owned(), definition: wlez.to_string(), decimals: 0 }]);
         assert_eq!(with_wlez.show(wlez, 1, "wLEZ"), "1 wLEZ");
         assert_eq!(with_wlez.show(wlez, 1234, "wLEZ"), "1,234 wLEZ");
+        assert_eq!(whole_grouped(10_000_500_000_000_000_000_000, 18), "10,000.5");
+        assert_eq!(amounts.show_plain(listed, 10_000_500_000_000_000_000_000, "ignored"), "10,000.5 TKNA");
+        assert_eq!(amounts.show_plain(unlisted, 999_800, "Token B"), "999,800 base units of Token B");
+        assert_eq!(amounts.show_number(listed, 10_000_500_000_000_000_000_000), "10,000.5");
+        assert_eq!(with_wlez.show_number(wlez, 999_800), "999,800");
         assert_eq!(amounts.json_scale(listed), serde_json::json!({ "symbol": "TKNA", "decimals": 18 }));
         assert!(amounts.json_scale(unlisted).is_null());
     }

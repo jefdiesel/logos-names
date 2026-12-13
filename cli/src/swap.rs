@@ -1588,7 +1588,7 @@ impl Client {
         }
         let ata = ata_program.ok_or_else(|| anyhow!("no ATA program configured: use a network profile with programs.ata"))?;
         let (ta, _) = self.ensure_token_account(token_program, definition, fee_payer).await?;
-        println!("moving {} from the receive address to Public/{ta} first", deposit.from_ata);
+        println!("moving {} from the receive address to Public/{ta} first", crate::chain::grouped(deposit.from_ata));
         let owner = self.default_public_account()?;
         self.move_ata_to_token_account(ata, token_program, owner, definition, ta, deposit.from_ata, fee_payer).await?;
         Ok(ta)

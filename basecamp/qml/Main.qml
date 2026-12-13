@@ -17233,6 +17233,14 @@ Item {
                                 return "Your public account" + (root.walletAddress !== "" ? " " + Logic.keyShown(root.walletAddress.replace(/^Public\//, "")) : "")
                             }
                         }
+                        Hint {
+                            readonly property string splitLine: root.sendKind === "token" && root.sendUsesPublic() && root.sendTokenPlan() !== null
+                                ? String(root.sendTokenPlan().splitNote || "")
+                                : ""
+                            visible: splitLine !== ""
+                            font.pixelSize: root.px(15)
+                            text: splitLine
+                        }
                         Fact { visible: root.sendFee() !== ""; label: "Network fee"; value: root.sendFee() }
                         Hint {
                             readonly property string feeWarn: root.sendKind === "token" && root.sendUsesPublic() && root.namesNet === "0.4"

@@ -294,7 +294,12 @@ export function tokenSendRunningLine(label, seconds, net, send, multi) {
             return label + ": step " + step + " of " + steps + ", the transfer is sent; waiting for its block" + sofar + ". Don't send it again."
         if (step === steps)
             return label + ": step " + step + " of " + steps + ", sending the transfer" + sofar + "."
-        var doing = clean(send.doing || "a preparing step").replace(/ \([0-9]+ base units\)/g, "")
+        var doing = clean(send.doing || "a preparing step")
+            .replace(/ \([0-9]+ base units\)/g, "")
+            .replace(/^moving ([0-9]{4,})(?=(\.[0-9]+)?\b)/, function(_, d) { return "moving " + grouped(d) })
+        var split = clean(send.split || "")
+        if (split !== "" && /^moving /.test(doing))
+            return label + ": step " + step + " of " + steps + " — " + split + " Waiting for its block" + sofar + ". The transfer goes out once this lands."
         return label + ": step " + step + " of " + steps + ", " + doing + ". Waiting for its block" + sofar + ". The transfer goes out once this lands."
     }
     if (multi === true)
@@ -316,7 +321,9 @@ export function tokenSendNotSentLine(job) {
     var steps = Number(send.steps) || 2
     var landed = Number(send.landed) || 0
     if (send.waiting) {
-        var doing = clean(send.doing || "a preparing step").replace(/ \([0-9]+ base units\)/g, "")
+        var doing = clean(send.doing || "a preparing step")
+            .replace(/ \([0-9]+ base units\)/g, "")
+            .replace(/^moving ([0-9]{4,})(?=(\.[0-9]+)?\b)/, function(_, d) { return "moving " + grouped(d) })
         return "Not sent. Step " + step + " of " + steps + " (" + doing + ") is still waiting for a block, so the transfer didn't go out. Nothing went to the recipient. Send again in a few minutes; it carries on from there."
     }
     var cause = clean(String(value.problem || "")).replace(/^The token transfer didn't go through:\s*/, "").trim()
@@ -8816,7 +8823,7 @@ export function tokenSendPlan(places, amountBase, known) {
         var shortMsg = places.total === "0"
             ? "You hold 0 " + places.symbol + ", less than " + fmt(amt) + "."
             : "You hold " + fmt(places.total) + " " + places.symbol + " in all (" + breakdown() + "), less than " + fmt(amt) + "."
-        return { ok: false, mode: "short", source: "", fromLine: "", needsTopUp: false, topUp: "0", createsTokenAccount: false, problem: shortMsg }
+        return { ok: false, mode: "short", source: "", fromLine: "", splitNote: "", needsTopUp: false, topUp: "0", createsTokenAccount: false, problem: shortMsg }
     }
     // Official path: token account + optional top-up from main receive address (ATA).
     if (places.autoBalance !== "0" && atLeast(places.autoBalance, amt)) {
@@ -8827,10 +8834,12 @@ export function tokenSendPlan(places, amountBase, known) {
         var needsTopUp = !atLeast(taBal, amt)
         var topUp = needsTopUp ? (subDigits(amt, taBal) || "0") : "0"
         var fromLine = ""
+        var splitNote = ""
         if (!needsTopUp) {
             fromLine = "Your " + places.symbol + " token account " + idShort(taId) + " (" + fmt(taBal) + ")"
         } else if (taId !== "" && taBal !== "0") {
             fromLine = "Your " + places.symbol + " token account " + idShort(taId) + " (" + fmt(taBal) + "), topped up with " + fmt(topUp) + " from your receive address " + idShort(ataId)
+            splitNote = "Your token account holds " + fmt(taBal) + " " + places.symbol + "; moving " + fmt(topUp) + " more from your receive address, then sending " + fmt(amt) + "."
         } else if (taId !== "") {
             fromLine = "Your receive address " + idShort(ataId) + " (" + fmt(ataBal) + "), via your " + places.symbol + " token account " + idShort(taId)
         } else {
@@ -8841,6 +8850,7 @@ export function tokenSendPlan(places, amountBase, known) {
             mode: "auto",
             source: "auto",
             fromLine: fromLine,
+            splitNote: splitNote,
             needsTopUp: needsTopUp,
             topUp: topUp,
             createsTokenAccount: needsTopUp && taId === "",
@@ -8856,6 +8866,7 @@ export function tokenSendPlan(places, amountBase, known) {
                 mode: "account",
                 source: others[i].account,
                 fromLine: "Your " + places.symbol + " account " + idShort(others[i].id) + " (" + fmt(others[i].balance) + ")",
+                splitNote: "",
                 needsTopUp: false,
                 topUp: "0",
                 createsTokenAccount: false,
@@ -8881,6 +8892,7 @@ export function tokenSendPlan(places, amountBase, known) {
         mode: "split",
         source: "",
         fromLine: "",
+        splitNote: "",
         needsTopUp: false,
         topUp: "0",
         createsTokenAccount: false,

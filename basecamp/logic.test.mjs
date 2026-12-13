@@ -6136,6 +6136,53 @@ check("poolAgreedText: add and remove carry the plan; bad or missing values ask 
     [true, true, true, true, true]);
 }
 
+// 0.23.9 R2 H-b: thousands separators in token send step lines + split explanation on Review and while sending.
+{
+  const Logic = await import("./qml/logic.mjs");
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  const known = [{ definition: "F21hegrubm5UKSFQ8MienJXEqMrHL4J46GZUy9MBXEnk", symbol: "NAMES", name: "Names", decimals: 0 }];
+  const places = {
+    definition: "F21hegrubm5UKSFQ8MienJXEqMrHL4J46GZUy9MBXEnk",
+    symbol: "NAMES",
+    total: "69410000000",
+    autoBalance: "69410000000",
+    tokenAccount: "DCU7w4xxxxxxxxxxxxxxxxxxxxxxxxxxxxhf9z",
+    tokenAccountBalance: "200",
+    ata: "9rkoj4xxxxxxxxxxxxxxxxxxxxxxxxxxxxLrUe",
+    ataBalance: "69409999800",
+    otherAccounts: [],
+    places: [],
+  };
+  const plan1m = Logic.tokenSendPlan(places, "1000000", known);
+  const plan100 = Logic.tokenSendPlan(places, "100", known);
+  const split = "Your token account holds 200 NAMES; moving 999,800 more from your receive address, then sending 1,000,000.";
+  check("0.23.9-H-b: tokenSendPlan produces splitNote on partial top-up and Main.qml shows it on Review",
+    [
+      plan1m.splitNote,
+      plan100.splitNote,
+      qml.includes("root.sendTokenPlan().splitNote"),
+    ],
+    [split, "", true]);
+  check("0.23.9-H-b: tokenSendRunningLine shows split explanation and groups ungrouped tool step amounts",
+    [
+      Logic.tokenSendRunningLine("Sending 1,000,000 NAMES", 20, "0.4", {
+        steps: 2, step: 1,
+        doing: "moving 999,800 NAMES from your receive address into your token account",
+        split: split,
+        transfer_sent: false,
+      }, true),
+      Logic.tokenSendRunningLine("Sending 1,000,000 NAMES", 20, "0.4", {
+        steps: 2, step: 1,
+        doing: "moving 999800 NAMES (999800 base units) from your receive address into your token account",
+        transfer_sent: false,
+      }, true),
+    ],
+    [
+      "Sending 1,000,000 NAMES: step 1 of 2 — " + split + " Waiting for its block. The transfer goes out once this lands.",
+      "Sending 1,000,000 NAMES: step 1 of 2, moving 999,800 NAMES from your receive address into your token account. Waiting for its block. The transfer goes out once this lands.",
+    ]);
+}
+
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
 // 0.21.20 (deal-room spike S6): a Send that was sent and not seen in a block yet is a wait, never
 // "didn't go through"; an older tool's words count too; a revert is still a failure.

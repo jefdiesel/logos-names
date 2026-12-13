@@ -1307,6 +1307,26 @@ fn describe_send_step(
     }
 }
 
+/// Plain explanation when a multi-step send moves only the shortfall from the receive address
+/// because the token account already holds part of the amount (0.23.9 R2 H-b).
+fn split_send_note(
+    ta_balance: u128,
+    move_amount: u128,
+    total_amount: u128,
+    show_with_unit: &dyn Fn(u128) -> String,
+    show_num: &dyn Fn(u128) -> String,
+) -> Option<String> {
+    if ta_balance == 0 || move_amount == 0 {
+        return None;
+    }
+    Some(format!(
+        "Your token account holds {}; moving {} more from your receive address, then sending {}.",
+        show_with_unit(ta_balance),
+        show_num(move_amount),
+        show_num(total_amount),
+    ))
+}
+
 impl Client {
     pub async fn token(
         &mut self,
@@ -2805,7 +2825,8 @@ impl Client {
         amounts: &crate::amounts::Amounts,
     ) -> Result<(HashType, u64)> {
         let token = self.token_definition(tokens, definition).await?;
-        let show = |amount: u128| amounts.show(definition, amount, &token.name);
+        let show = |amount: u128| amounts.show_plain(definition, amount, &token.name);
+        let show_num = |amount: u128| amounts.show_number(definition, amount);
         let owner = self.default_public_account()?;
         let (recipient_holding, recipient_ata_to_create, shown_to) = match to {
             To::Name(name) => {
@@ -2874,7 +2895,7 @@ impl Client {
             }
         };
 
-        let (existing_ta, own_ata, steps) = if let Some(from_id) = explicit_from {
+        let (existing_ta, own_ata, steps, ta_balance) = if let Some(from_id) = explicit_from {
             if self.is_private(from_id) || self.wallet.get_account_initial_key(from_id).is_none() {
                 bail!("this wallet does not hold the key of Public/{from_id}");
             }
@@ -2903,7 +2924,7 @@ impl Client {
                 to: recipient_holding,
                 amount,
             });
-            (Some(from_id), own_ata, steps)
+            (Some(from_id), own_ata, steps, 0)
         } else {
             let existing_ta = self.find_token_account(definition);
             if existing_ta == Some(recipient_holding) {
@@ -2935,7 +2956,7 @@ impl Client {
                 recipient_holding,
                 recipient_ata_to_create,
             )?;
-            (existing_ta, own_ata, steps)
+            (existing_ta, own_ata, steps, ta_balance)
         };
 
         if steps.len() > 1 {
@@ -2944,6 +2965,14 @@ impl Client {
                 steps.len(),
                 show(amount)
             );
+            if let Some(top_up) = steps.iter().find_map(|step| match *step {
+                SendStep::MoveAtaToTokenAccount { amount, .. } => Some(amount),
+                _ => None,
+            }) {
+                if let Some(note) = split_send_note(ta_balance, top_up, amount, &show, &show_num) {
+                    println!("{note}");
+                }
+            }
             for (idx, step) in steps.iter().enumerate() {
                 println!(
                     "  {}. {}",
@@ -2967,7 +2996,12 @@ impl Client {
             let need = send_fee_need(reserve, paid, steps.len());
             let balance = self.wallet.get_account_balance(owner).await?;
             if balance < need {
-                bail!("Public/{owner} holds {balance} LEZ; this send takes {} steps and needs about {need} held for fees while it runs. Nothing was sent.", steps.len());
+                bail!(
+                    "Public/{owner} holds {} LEZ; this send takes {} steps and needs about {} held for fees while it runs. Nothing was sent.",
+                    crate::chain::grouped(balance),
+                    steps.len(),
+                    crate::chain::grouped(need),
+                );
             }
         }
 
@@ -3918,6 +3952,31 @@ mod tests {
         }
 
         assert_eq!(crate::unchecked_limit(UNCHECKED_TOKEN_CYCLES), 600_000);
+    }
+
+    #[test]
+    fn step_lines_use_thousands_separators_and_explain_partial_top_up() {
+        let names_def = id(5);
+        let amounts = crate::amounts::Amounts::new(vec![crate::network::KnownToken {
+            symbol: "NAMES".to_owned(),
+            name: "Names".to_owned(),
+            definition: names_def.to_string(),
+            decimals: 0,
+        }]);
+        let show = |a: u128| amounts.show_plain(names_def, a, "Names");
+        let show_num = |a: u128| amounts.show_number(names_def, a);
+        let move_step = SendStep::MoveAtaToTokenAccount { definition: names_def, amount: 999_800 };
+        let xfer_step = SendStep::Transfer { to: id(7), amount: 1_000_000 };
+        let move_line = describe_send_step(&move_step, "Names", &show, id(8), Some(id(9)));
+        let xfer_line = describe_send_step(&xfer_step, "Names", &show, id(8), Some(id(9)));
+        assert!(move_line.starts_with("move 999,800 NAMES from ATA ("), "{move_line}");
+        assert!(!move_line.contains("base units"), "{move_line}");
+        assert!(xfer_line.starts_with("transfer 1,000,000 NAMES from token account to "), "{xfer_line}");
+        assert_eq!(
+            split_send_note(200, 999_800, 1_000_000, &show, &show_num).as_deref(),
+            Some("Your token account holds 200 NAMES; moving 999,800 more from your receive address, then sending 1,000,000.")
+        );
+        assert_eq!(split_send_note(0, 1_000_000, 1_000_000, &show, &show_num), None);
     }
 
     #[test]
