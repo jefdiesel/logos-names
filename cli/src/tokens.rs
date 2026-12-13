@@ -561,6 +561,19 @@ impl TokenCodec for OfficialCodec {
 /// (`fee: … (gas: N cycles …)`) and set it to about that.
 pub const UNCHECKED_TOKEN_CYCLES: u64 = 200_000;
 
+/// How long, in all, one send waits for its preparing steps (the token account's set-up, the
+/// top-up from the receive address, the recipient's receive address) after their first wait
+/// ended. They move nothing out of the wallet, so waiting is safe; the transfer is sent only
+/// once they are in a block. 20 minutes: a wait begun just under it can run 10 more, the
+/// transfer's own wait is at most 10, and the module stops a wallet job after 45
+/// (`cli::JOB_PATIENCE`).
+pub(crate) const PREP_WAIT_S: u64 = 20 * 60;
+/// The most a token step ran on the testnet, with room (a receive address's creation: 58,052
+/// cycles, 12 Dec 2026). What an earlier step is taken to pay when a send's fees are checked.
+pub(crate) const TOKEN_STEP_PAID_CYCLES: u64 = 60_000;
+/// A token step's message, in bytes (the top-up's; the transfer's is 49).
+pub(crate) const TOKEN_STEP_BYTES: usize = 113;
+
 /// Fallback cycle estimate for multi-program faucet claims on bare builds without r0vm.
 pub const UNCHECKED_FAUCET_CYCLES: u64 = 400_000;
 
@@ -871,6 +884,30 @@ pub(crate) fn plan_official_send(
         amount,
     });
     Ok(steps)
+}
+
+/// What the fee payer must hold before a send of `steps` transactions starts: the reserve one
+/// step holds while it runs, plus what each earlier step pays.
+pub(crate) fn send_fee_need(step_reserve: u128, step_paid: u128, steps: usize) -> u128 {
+    let earlier = u128::try_from(steps.saturating_sub(1)).unwrap_or(u128::MAX);
+    step_reserve.saturating_add(step_paid.saturating_mul(earlier))
+}
+
+/// Whether a preparing step in no block is waited for again, `waited` seconds after the send's
+/// first step began (wall clock: steps that landed slowly count too).
+pub(crate) fn prep_waits_on(waited: u64) -> bool {
+    waited < PREP_WAIT_S
+}
+
+/// What a send says when a preparing step is still in no block and the wait is over. None of
+/// the module's "not seen yet" marks may be in it: the transfer was not sent.
+pub(crate) fn send_not_finished(step: usize, of: usize, what: &str, hash: HashType, waited: u64) -> String {
+    format!("send not finished: step {step} of {of} ({what}) is still waiting for a block after {waited} s, so the transfer was not sent and nothing went to the recipient. Your tokens are still in this wallet. Send again once `names receipt {hash}` says applied.")
+}
+
+/// What a send says when the token account doesn't cover the transfer just before it is sent.
+pub(crate) fn transfer_not_covered(step: usize, of: usize, held: u128, amount: u128, token_account: AccountId) -> String {
+    format!("send not finished: at step {step} of {of} the token account Public/{token_account} holds {held}, less than the {amount} to send (the network may have dropped a block), so the transfer was not sent and nothing went to the recipient. Send again in a few minutes.")
 }
 
 /// Where a token send goes, as given on the command line.
@@ -2725,6 +2762,32 @@ impl Client {
         Ok(())
     }
 
+    /// Keeps waiting for a preparing step of a send whose first wait ended [`crate::NotSeenYet`],
+    /// while the whole send (`started`: when its first step began) is under [`PREP_WAIT_S`]
+    /// old. Any other error (a revert, a refusal) is returned as it is.
+    async fn land_prep_step(&mut self, error: anyhow::Error, step: usize, of: usize, what: &str, started: std::time::Instant) -> Result<(HashType, u64)> {
+        let mut error = error;
+        loop {
+            let late = error.chain().find_map(|cause| cause.downcast_ref::<crate::NotSeenYet>()).cloned();
+            let Some(late) = late else { return Err(error) };
+            let waited = started.elapsed().as_secs();
+            if !prep_waits_on(waited) {
+                bail!("{}", send_not_finished(step, of, what, late.hash, waited));
+            }
+            println!("still waiting for step {step}/{of}'s block ({} min so far); the transfer is sent once it lands", waited / 60);
+            match self.finish_landed(late.hash).await {
+                Ok((block, fee)) => {
+                    println!("applied in block {block}");
+                    if let Some(fee) = fee {
+                        println!("fee paid: {fee}");
+                    }
+                    return Ok((late.hash, block));
+                }
+                Err(again) => error = again,
+            }
+        }
+    }
+
     /// Official token `send`: when `explicit_from` is `None`, spends from this wallet's token
     /// account first (moving shortfall from ATA → token account first if needed); when
     /// `explicit_from` is `Some(account)`, spends strictly from that public holding account with
@@ -2892,57 +2955,89 @@ impl Client {
             println!("sending {} to {shown_to}", show(amount));
         }
 
+        // Every step's fee is checked before the first is sent: a send must not stop for funds
+        // after its top-up landed.
+        if steps.len() > 1 {
+            let quote = sequencer_service_rpc::RpcClient::get_fee_state(self.wallet.client()).await?;
+            let checked = crate::prover::can_run();
+            let cycles = if checked { TOKEN_STEP_PAID_CYCLES } else { UNCHECKED_TOKEN_CYCLES };
+            let limit = if checked { gas_limit_for(TOKEN_STEP_PAID_CYCLES) } else { crate::unchecked_limit(UNCHECKED_TOKEN_CYCLES) };
+            let reserve = crate::fees::public(&quote, cycles, limit, TOKEN_STEP_BYTES).at_most;
+            let paid = crate::fees::public(&quote, TOKEN_STEP_PAID_CYCLES, limit, TOKEN_STEP_BYTES).about;
+            let need = send_fee_need(reserve, paid, steps.len());
+            let balance = self.wallet.get_account_balance(owner).await?;
+            if balance < need {
+                bail!("Public/{owner} holds {balance} LEZ; this send takes {} steps and needs about {need} held for fees while it runs. Nothing was sent.", steps.len());
+            }
+        }
+
         let mut token_account = existing_ta;
         let mut last_tx = None;
+        let of = steps.len();
+        let started = std::time::Instant::now();
+        // The accounts this send changes, for the module to read again when it ends.
+        if let Some(ta) = token_account {
+            println!("touches Public/{owner} Public/{ta}");
+        }
+        if let To::Public(account) = to {
+            println!("touches Public/{account}");
+        }
         for (idx, step) in steps.iter().enumerate() {
-            if steps.len() > 1 {
-                println!(
-                    "step {}/{}: {}",
-                    idx + 1,
-                    steps.len(),
-                    describe_send_step(step, &token.name, &show, own_ata, token_account)
-                );
+            let what = describe_send_step(step, &token.name, &show, own_ata, token_account);
+            if of > 1 {
+                println!("step {}/{of}: {what}", idx + 1);
             }
             match *step {
                 SendStep::InitializeTokenAccount { definition } => {
-                    let (ta, _) = self
-                        .ensure_token_account(tokens.program, definition, owner)
-                        .await?;
+                    let ta = match self.ensure_token_account(tokens.program, definition, owner).await {
+                        Ok((ta, _)) => ta,
+                        Err(error) => {
+                            self.land_prep_step(error, idx + 1, of, &what, started).await?;
+                            self.ensure_token_account_key(definition)?.0
+                        }
+                    };
+                    println!("touches Public/{owner} Public/{ta}");
                     token_account = Some(ta);
                 }
                 SendStep::MoveAtaToTokenAccount { definition, amount } => {
                     let ta = token_account.ok_or_else(|| anyhow!("token account missing"))?;
-                    last_tx = Some(
-                        self.move_ata_to_token_account(
-                            ata_program,
-                            tokens.program,
-                            owner,
-                            definition,
-                            ta,
-                            amount,
-                            owner,
-                        )
-                        .await?,
-                    );
+                    let sent = self
+                        .move_ata_to_token_account(ata_program, tokens.program, owner, definition, ta, amount, owner)
+                        .await;
+                    last_tx = Some(match sent {
+                        Ok(landed) => landed,
+                        Err(error) => self.land_prep_step(error, idx + 1, of, &what, started).await?,
+                    });
                 }
-                SendStep::CreateRecipientAta {
-                    owner: recipient_owner,
-                    definition,
-                    ..
-                } => {
-                    let (_, hash, block) = self
-                        .create_ata(
-                            ata_program,
-                            tokens.program,
-                            recipient_owner,
-                            definition,
-                            owner,
-                        )
-                        .await?;
-                    last_tx = Some((hash, block));
+                SendStep::CreateRecipientAta { owner: recipient_owner, definition, .. } => {
+                    let sent = self
+                        .create_ata(ata_program, tokens.program, recipient_owner, definition, owner)
+                        .await;
+                    last_tx = Some(match sent {
+                        Ok((_, hash, block)) => (hash, block),
+                        Err(error) => self.land_prep_step(error, idx + 1, of, &what, started).await?,
+                    });
                 }
                 SendStep::Transfer { to, amount } => {
                     let ta = token_account.ok_or_else(|| anyhow!("token account missing"))?;
+                    // Sent only when the chain shows the token account covers it now (a
+                    // dropped block would make an unchecked transfer revert and pay its reserve).
+                    let mut held = 0;
+                    for attempt in 0..3 {
+                        held = match self.official_holding_state(tokens.program, ta).await? {
+                            Some(holding) if holding.definition_id == definition => holding.balance,
+                            _ => 0,
+                        };
+                        if held >= amount {
+                            break;
+                        }
+                        if attempt < 2 {
+                            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                        }
+                    }
+                    if held < amount {
+                        bail!("{}", transfer_not_covered(idx + 1, of, held, amount, ta));
+                    }
                     let mentions = vec![
                         AccountIdentity::Public(ta).select_program_actor_state(tokens.program),
                         AccountIdentity::PublicNoSign(to)
@@ -3779,6 +3874,50 @@ mod tests {
         // Insufficient combined balance -> refused.
         assert!(plan_official_send(def, 500, true, 100, 399, recipient_ata, None).is_err());
         assert!(plan_official_send(def, 0, true, 100, 0, recipient_ata, None).is_err());
+
+        // Rerun after J2's top-up landed: token account 12, receive address 9,985, amount 12 -> one step.
+        let rerun = plan_official_send(def, 12, true, 12, 9_985, recipient_ata, None).unwrap();
+        assert_eq!(
+            rerun,
+            vec![SendStep::Transfer {
+                to: recipient_ata,
+                amount: 12,
+            }]
+        );
+    }
+
+    #[test]
+    fn send_prep_helpers_and_not_finished_copy() {
+        assert_eq!(send_fee_need(5_410_017, 488_904, 1), 5_410_017);
+        assert_eq!(send_fee_need(5_410_017, 488_904, 2), 5_898_921);
+        assert_eq!(send_fee_need(5_410_017, 488_904, 3), 6_387_825);
+
+        assert!(prep_waits_on(0));
+        assert!(prep_waits_on(1199));
+        assert!(!prep_waits_on(1200));
+        assert!(PREP_WAIT_S + 600 + 600 < 45 * 60);
+
+        let hash = HashType([0x0f; 32]);
+        let waiting = send_not_finished(1, 2, "move 5 TKNA from ATA to token account", hash, 1560);
+        let uncovered = transfer_not_covered(2, 2, 7, 12, id(9));
+        let forbidden = [
+            "not seen yet",
+            "still checking",
+            "not in a block",
+            "in no block",
+            "was not included",
+            "not found in a block",
+        ];
+        for text in [&waiting, &uncovered] {
+            assert!(text.starts_with("send not finished: "), "{text}");
+            assert!(text.contains("the transfer was not sent"), "{text}");
+            let low = text.to_ascii_lowercase();
+            for mark in forbidden {
+                assert!(!low.contains(mark), "{text} must not contain {mark:?}");
+            }
+        }
+
+        assert_eq!(crate::unchecked_limit(UNCHECKED_TOKEN_CYCLES), 600_000);
     }
 
     #[test]
