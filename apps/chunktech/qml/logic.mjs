@@ -414,10 +414,53 @@ export function replyKind(reply) {
             ? { kind: "ok", value: parsed.value, error: "" }
             : { kind: "error", value: null, error: clean(parsed.error || "Something went wrong.") }
     }
+    // Basecamp gave up on the call: `{"error":"timeout","method":…,"module":…}`. Names Wallet not
+    // installed (or installed but not loaded yet) ends the same way in Basecamp 0.4.1.
+    if (parsed && typeof parsed === "object" && parsed.error === "timeout")
+        return { kind: "timeout", value: null, error: parsed.module && parsed.module !== "names" ? parsed.module + " didn't answer in time." : "Names Wallet didn't answer." }
     var text = typeof reply === "string" ? reply : JSON.stringify(parsed)
     if (/module not connected|module not reachable|no such (module|method)|unknown (module|method)|method not found|module not found|not loaded|is not installed/i.test(text))
         return { kind: "missing", value: null, error: "Install Names " + NEEDED_MODULE + " or later to use ChunkTech." }
     return { kind: "busy", value: null, error: clean(text || "Names Wallet didn't answer in time.") }
+}
+
+/// Names Wallet's download page: the signed module and app files, with install steps.
+export const NAMES_PAGE = "https://nameswallet.app/basecamp/#download"
+/// The Names package repository. App Manager lists Names Wallet only after it is added.
+export const NAMES_REPO = "https://logos-names.wrapit.workers.dev/basecamp/logos-repo.json"
+
+/// The notice when Names Wallet can't be reached at start. `kind` is replyKind's: "missing" when
+/// Basecamp says the module isn't there, "timeout" when it never answered (not installed, or
+/// installed but not loaded yet).
+export function namesNeededLine(kind) {
+    if (kind === "missing")
+        return "Names Wallet " + NEEDED_MODULE + " or later isn't installed. It publishes folders and points LNS names. Install it, then press Try again."
+    return "Names Wallet didn't answer. It publishes folders and points LNS names. If it isn't installed, install it; if it is, open it once, then press Try again."
+}
+
+/// How to install Names Wallet from App Manager: it isn't in the Logos list until our repository is added.
+export const APP_MANAGER_LINE = "In App Manager, press Manage Repositories and add the Names package repository (Copy repository address, below). Then find Names Wallet, install it, and press Try again here."
+
+/// Basecamp's answer to `apps.install`: "ok", "cancelled", "not_declared", "unavailable" or "other".
+export function intentAnswer(res) {
+    if (res && res.ok === true)
+        return "ok"
+    var error = res && typeof res === "object" ? String(res.error || "") : ""
+    if (error === "cancelled" || error === "not_declared" || error === "unavailable")
+        return error
+    return "other"
+}
+
+/// The line after `apps.install` answers, or "" to keep the App Manager steps on screen. Basecamp 0.4.1
+/// opens App Manager but has no handler there, so the request ends in a timeout ("other") even when it worked.
+export function installAnswerLine(answer) {
+    if (answer === "cancelled")
+        return "Cancelled. Press Get Names Wallet to download it instead."
+    if (answer === "not_declared")
+        return "Basecamp reads ChunkTech's permission to open App Manager at its next start. Until then, press Get Names Wallet."
+    if (answer === "unavailable")
+        return "App Manager isn't available here. Press Get Names Wallet to download it."
+    return ""
 }
 
 /// Checks Names Wallet's `capabilities()` (and `get_config()`) for generic `calls` and `set_text`
@@ -602,4 +645,185 @@ export function pointProgressLine(status, isFolder) {
     if (state === "failed")
         return clean(status.error || "Pointing the name didn't finish.")
     return ""
+}
+
+// ── Paying through any LEZ wallet: the `lez.transactions.send` intent (0.5.0) ─────────────────
+//
+// ChunkTech asks Basecamp for the send (LEZ-INTENT-SPEC v1); the wallet the person uses signs it.
+// A file that fits one request goes that way; a bigger one goes through Names Wallet's direct
+// `propose_calls` when Names is installed, else as several requests one after another, each later
+// manifest carrying the hashes of the pieces already sent.
+
+export const SEND_INTENT = "lez.transactions.send"
+/// The LEZ testnet's zone (sequencer `getZoneId`); a wallet on another network answers `failed`.
+export const TESTNET_ZONE = "52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb"
+/// Calls in one request: a wallet starts none after about 6 minutes, and LEZ makes a block about
+/// every 60 s, so 3 pieces and a manifest.
+export const CALLS_PER_REQUEST = 4
+const SEGMENT = 65536
+const SIGNER = { account: "signer", authorizes: true }
+
+/// One of the core's Names-format calls (`{program_id, accounts, instruction_hex, label, tx_refs}`)
+/// as the spec's call. `refs` are the earlier calls of the same request it reads hashes from.
+function specCall(item, refs) {
+    var hex = String(item.instruction_hex || "").toLowerCase()
+    var data = []
+    for (var at = 0; at < hex.length; at += SEGMENT)
+        data.push(hex.slice(at, at + SEGMENT))
+    var accounts = [SIGNER]
+    var extra = Array.isArray(item.accounts) ? item.accounts : []
+    for (var i = 0; i < extra.length; i++) {
+        if (typeof extra[i] !== "string")
+            throw new Error("ChunkTech built an account it can't ask for")
+        accounts.push({ account: extra[i].replace(/^Public\//, "") })
+    }
+    var call = { program_id: String(item.program_id || "").replace(/^Public\//, ""), accounts: accounts, data: data }
+    if (item.label)
+        call.label = Array.from(String(item.label)).slice(0, 80).join("")
+    if (refs.length > 0)
+        call.refs = refs
+    return call
+}
+
+/// How a file's calls go out as requests: `{ok, fits, manifest, requests: [[call index…]]}`, or
+/// `{ok: false, why}`. Pieces go first in groups of `perRequest`; the last request holds the
+/// pieces left and the manifest, which reads the hashes of the earlier ones.
+export function intentPlan(callsJson, perRequest) {
+    var calls
+    try { calls = JSON.parse(callsJson) } catch (e) { return { ok: false, why: "ChunkTech Core gave calls it can't read" } }
+    if (!Array.isArray(calls) || calls.length === 0)
+        return { ok: false, why: "ChunkTech Core gave no calls" }
+    var per = Math.max(2, Math.floor(perRequest || CALLS_PER_REQUEST))
+    var manifest = calls.length - 1
+    for (var i = 0; i < calls.length; i++)
+        if (Array.isArray(calls[i].tx_refs) && calls[i].tx_refs.length > 0)
+            manifest = i
+    if (manifest !== calls.length - 1)
+        return { ok: false, why: "ChunkTech Core put the manifest before a piece" }
+    var pieces = manifest
+    var early = Math.max(0, Math.ceil((pieces - (per - 1)) / per))
+    var requests = []
+    for (var r = 0; r < early; r++) {
+        var group = []
+        for (var j = r * per; j < (r + 1) * per; j++)
+            group.push(j)
+        requests.push(group)
+    }
+    var last = []
+    for (var k = early * per; k <= manifest; k++)
+        last.push(k)
+    requests.push(last)
+    return { ok: true, fits: requests.length === 1, manifest: manifest, calls: calls, requests: requests }
+}
+
+/// The `lez.transactions.send` params for request `step` of `plan`. `txs` holds the hashes the
+/// earlier requests' calls were sent with (call index → 64 hex); a hash from an earlier request
+/// is written into the manifest here, one from this request travels as a `ref`.
+export function intentParams(plan, step, txs, ref, description, zone) {
+    var group = plan.requests[step]
+    var calls = []
+    for (var i = 0; i < group.length; i++) {
+        var item = plan.calls[group[i]]
+        var hex = String(item.instruction_hex || "").toLowerCase()
+        var refs = []
+        var tx_refs = Array.isArray(item.tx_refs) ? item.tx_refs : []
+        for (var r = 0; r < tx_refs.length; r++) {
+            var from = Number(tx_refs[r].from_item)
+            var offset = Number(tx_refs[r].offset)
+            var local = group.indexOf(from)
+            if (local >= 0 && local < i) {
+                refs.push({ offset: offset, from: local })
+                continue
+            }
+            var tx = String((txs || {})[from] || "").toLowerCase()
+            if (!/^[0-9a-f]{64}$/.test(tx))
+                throw new Error("piece " + (from + 1) + " has no transaction hash yet")
+            hex = hex.slice(0, offset * 2) + tx + hex.slice(offset * 2 + 64)
+        }
+        calls.push(specCall({ program_id: item.program_id, accounts: item.accounts, instruction_hex: hex, label: item.label }, refs))
+    }
+    return {
+        version: 1,
+        network: { zone_id: zone || TESTNET_ZONE },
+        ref: ref,
+        description: Array.from(String(description)).slice(0, 280).join(""),
+        calls: calls
+    }
+}
+
+/// What a store asks the wallet to show (`description`, the app's own words on its sheet).
+export function intentDescription(filename, size, step, steps) {
+    var what = "Store " + clean(filename || "a file") + " (" + formatBytes(size) + ") on LEZ with ChunkTech"
+    return steps > 1 ? what + ", part " + (step + 1) + " of " + steps : what
+}
+
+/// The hashes an answer gives, by the plan's call index, when every call in it was confirmed:
+/// `{complete, txs: {index: hex}, fee}`. A call sent but not confirmed is not counted.
+export function answeredTxs(plan, step, data) {
+    var group = plan.requests[step]
+    // Array-like too: a list handed over by Basecamp may not pass Array.isArray.
+    var rows = data && data.calls && typeof data.calls.length === "number" ? Array.prototype.slice.call(data.calls) : []
+    var txs = {}
+    var confirmed = 0
+    for (var i = 0; i < rows.length; i++) {
+        var row = rows[i] || {}
+        var index = Number(row.index)
+        if (row.status === "confirmed" && /^[0-9a-fA-F]{64}$/.test(String(row.tx || "")) && index >= 0 && index < group.length) {
+            txs[group[index]] = String(row.tx).toLowerCase()
+            confirmed++
+        }
+    }
+    var fee = data && /^[0-9]+$/.test(String(data.fee_spent || "")) ? String(data.fee_spent) : ""
+    return { complete: data && data.complete === true && confirmed === group.length, txs: txs, fee: fee }
+}
+
+/// A Names-style status for `chunktech_core.update_upload` once every request is through, so the
+/// core works out the CID from the manifest's hash as it does after Names Wallet.
+export function namesStatus(plan, txs, fee) {
+    var items = []
+    for (var i = 0; i < plan.calls.length; i++)
+        items.push(txs[i] ? { index: i, state: "done", tx: txs[i] } : { index: i, state: "pending" })
+    var done = items.every(function(item) { return item.state === "done" })
+    var status = { state: done ? "done" : "failed", completed: items.filter(function(item) { return item.state === "done" }).length, items: items }
+    if (fee !== "" && fee !== undefined)
+        status.fee_spent = String(fee)
+    return status
+}
+
+/// Adds two decimal strings of base units (fees), without BigInt.
+export function addDecimal(a, b) {
+    var x = String(a || "0"), y = String(b || "0")
+    var out = "", carry = 0
+    for (var i = x.length - 1, j = y.length - 1; i >= 0 || j >= 0 || carry; i--, j--) {
+        var sum = (i >= 0 ? x.charCodeAt(i) - 48 : 0) + (j >= 0 ? y.charCodeAt(j) - 48 : 0) + carry
+        out = String(sum % 10) + out
+        carry = sum >= 10 ? 1 : 0
+    }
+    return out.replace(/^0+(?=\d)/, "")
+}
+
+/// The line for an intent that didn't go through, by Basecamp's code.
+export function intentProblemLine(code, partly) {
+    var after = partly ? " The pieces already sent stay on LEZ; Store on LEZ starts the file again." : ""
+    if (code === "unavailable")
+        return "Install a LEZ wallet to store this file, such as Names Wallet (Get Names Wallet, above). Then press Store on LEZ again."
+    // Basecamp gives the same answer when the person cancels its prompt or declines in the wallet.
+    if (code === "cancelled")
+        return (partly ? "Stopped: the rest was cancelled." : "Not sent: it was cancelled, in Basecamp or in your wallet. Nothing was stored.") + after
+    if (code === "timeout")
+        return "Your wallet didn't answer in time." + (partly ? after : " Check its history before you try again.")
+    if (code === "bad_request")
+        return "Your wallet refused the request ChunkTech made, as malformed. Nothing was stored. Please report this."
+    if (code === "not_declared")
+        return "Basecamp reads ChunkTech's permission to ask a wallet at its next start. Restart Basecamp, then try again."
+    if (code === "incomplete")
+        return "Your wallet sent part of it, not all." + after
+    return "Your wallet couldn't send it." + (partly ? after : " Check its history before you try again.")
+}
+
+/// The line while a wallet has the request.
+export function intentWaitLine(step, steps, calls) {
+    var part = steps > 1 ? " Part " + (step + 1) + " of " + steps + "." : ""
+    var time = calls > 0 ? " Sending " + calls + (calls === 1 ? " transaction" : " transactions") + " takes about " + calls + (calls === 1 ? " minute" : " minutes") + " once approved." : ""
+    return "Basecamp asked your LEZ wallet. Approve it there." + time + part
 }
