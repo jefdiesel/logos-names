@@ -375,6 +375,9 @@ check("Main.qml required flows and strings (decoupled via chunktech_core + Names
   check("an answer's hashes by call index", [got.complete, got.txs[3], got.fee], [true, hashOf(3), "1200"]);
   const part = L.answeredTxs(ten, 1, { complete: false, calls: [{ index: 0, status: "confirmed", tx: hashOf(4) }, { index: 1, status: "submitted" }, { index: 2, status: "not_sent" }, { index: 3, status: "not_sent" }] });
   check("a partial answer: not complete, only confirmed hashes", [part.complete, Object.keys(part.txs)], [false, ["4"]]);
+  const arrayLike = { length: 4 };
+  for (let i = 0; i < 4; i++) arrayLike[i] = { index: i, status: "confirmed", tx: hashOf(i) };
+  check("calls handed over as an array-like (Qt list): still complete", L.answeredTxs(one, 0, { complete: true, calls: arrayLike }).complete, true);
   check("complete claimed but a hash missing: not complete", L.answeredTxs(one, 0, { complete: true, calls: [{ index: 0, status: "confirmed", tx: hashOf(0) }] }).complete, false);
   check("the status for chunktech_core: done with every hash", L.namesStatus(one, got.txs, "1200"), { state: "done", completed: 4, items: [0, 1, 2, 3].map(i => ({ index: i, state: "done", tx: hashOf(i) })), fee_spent: "1200" });
   check("fees add up without BigInt", [L.addDecimal("0", "1200"), L.addDecimal("999999999999999999999", "1"), L.addDecimal("", "")], ["1200", "1000000000000000000000", "0"]);

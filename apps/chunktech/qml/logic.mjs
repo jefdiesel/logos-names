@@ -761,7 +761,8 @@ export function intentDescription(filename, size, step, steps) {
 /// `{complete, txs: {index: hex}, fee}`. A call sent but not confirmed is not counted.
 export function answeredTxs(plan, step, data) {
     var group = plan.requests[step]
-    var rows = data && Array.isArray(data.calls) ? data.calls : []
+    // Array-like too: a list handed over by Basecamp may not pass Array.isArray.
+    var rows = data && data.calls && typeof data.calls.length === "number" ? Array.prototype.slice.call(data.calls) : []
     var txs = {}
     var confirmed = 0
     for (var i = 0; i < rows.length; i++) {

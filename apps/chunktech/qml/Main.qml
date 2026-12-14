@@ -419,9 +419,13 @@ Item {
         logos.request(Logic.SEND_INTENT, params, function(res) { intentAnswered(run, res) })
     }
 
-    function intentAnswered(run, res) {
+    function intentAnswered(run, answer) {
+        // Basecamp hands the answer over as Qt values: a list inside it isn't a JS Array
+        // (Array.isArray is false), so a complete answer read as "only in part" (headless
+        // matrix, 2026-12-14). Plain JSON first.
+        var res = answer ? JSON.parse(JSON.stringify(answer)) : null
         if (lastIntent !== null)
-            lastIntent = Object.assign({}, lastIntent, { answer: res ? JSON.parse(JSON.stringify(res)) : null, answered: Date.now() })
+            lastIntent = Object.assign({}, lastIntent, { answer: res, answered: Date.now() })
         if (intentRun !== run)
             return
         var steps = run.plan.requests.length
