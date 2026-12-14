@@ -146,7 +146,8 @@ fi
 
 echo "== package repository in $GATEWAY/public/basecamp"
 dest=$GATEWAY/public/basecamp
-cp "$dest/index.json" "$dest/index.json.prev-$(date -u +%Y%m%d-%H%M%S)"
+mkdir -p "$GATEWAY/index-backups"   # outside public/, so it is not served
+cp "$dest/index.json" "$GATEWAY/index-backups/index.json.prev-$(date -u +%Y%m%d-%H%M%S)"
 python3 - "$OUT" "$tag" "$SITE" "$REPO" "$DID" "$dest" "$v" <<'PY'
 import hashlib, json, os, sys, tarfile, time
 out, tag, site, repo, did, dest, v = sys.argv[1:8]
@@ -196,4 +197,4 @@ if repo_file.get("trustedSigners") != [did]:
 print("wrote", dest, [p["name"] for p in packages])
 PY
 echo "done. Deploy: cd $GATEWAY && ~/.nvm/versions/node/v24.11.1/bin/cf deploy"
-echo "rollback: copy the newest index.json.prev-* back to index.json and deploy again"
+echo "rollback: copy the newest $GATEWAY/index-backups/index.json.prev-* to public/basecamp/index.json and deploy again"

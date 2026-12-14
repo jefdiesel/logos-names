@@ -88,7 +88,7 @@ Run the test round on a **test copy** (never a real Basecamp) with the files fro
 ## 4. Publish on GitHub
 
 `scripts/publish-basecamp.sh publish <build-commit>` does step 4 and writes step 5's `index.json`
-into the gateway (keeping the previous one as `index.json.prev-*`); then deploy.
+into the gateway (keeping the previous one in `gateway/index-backups/`); then deploy.
 
 - Key scan before any push (no keys, passwords or personal data in the diff).
 - One pre-release, tag `names-<v>` at the build commit, holding **only**:
@@ -102,13 +102,20 @@ into the gateway (keeping the previous one as `index.json.prev-*`); then deploy.
 The CLI ships with every Names release (Jef, 2026-12-13), built from the same commit, so `names
 --version` and the tool inside the module say the same version.
 
-- Linux: `gh workflow run cli-release.yml -R jefdiesel/logos-names --ref <branch>`. macOS: built on
-  the Mini by `scripts/publish-cli.sh`.
+- macOS: the module's own tool, `qml/bundled/names-lez04` from the darwin-arm64 variant of the
+  signed `names_ui-<v>.lgx` (CI built it with `cargo build --release -p names_cli`). Linux:
+  `gh workflow run cli-release.yml -R jefdiesel/logos-names --ref <branch>` (Ubuntu 22.04, older
+  glibc). Man pages: `names man man/man1` with the macOS binary, then `tar -czf names-man.tar.gz`.
 - Each binary and `names-man.tar.gz` gets a `.sha256` and an SSH `.sig` (release key).
-- `install.sh` downloads from `releases/latest`, so the CLI is its own release, tag `cli-<date>`,
-  marked Latest (a pre-release would never be installed). Run `install.sh` on a clean machine and
-  check `names --version`.
-- `releases.json`: a new entry for the `names-cli` component.
+- `install.sh` installs the release marked **Latest**, which is the stable CLI. So an RC is a
+  **pre-release** `cli-<v>`, not Latest. Test it the way RC users install it:
+
+```sh
+curl -fsSL https://logos-names.wrapit.workers.dev/install.sh | NAMES_DOWNLOAD_BASE=https://github.com/jefdiesel/logos-names/releases/download/cli-<v> sh
+```
+
+- Promotion to stable: `gh release edit cli-<v> --prerelease=false --latest` (same files).
+- `releases.json`: a new `rc` entry for the `names-cli` component.
 
 ## 5. Publish the package repository
 
