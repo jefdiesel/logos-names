@@ -10,10 +10,10 @@
   bigger file goes through Names Wallet's direct `calls` request when Names Wallet is installed (one
   approval, up to 15 pieces a block). Without Names Wallet it is sent as several requests one after
   another, 4 pieces each; the last carries the manifest with the earlier pieces' hashes written in.
-- No LEZ wallet installed: "No LEZ wallet is installed to sign this. Install one, such as Names
-  Wallet", with the Names Wallet download and App Manager buttons.
+- No LEZ wallet installed: "Install a LEZ wallet to store this file, such as Names
+  Wallet", with the Names Wallet download and App Manager buttons. The last request and answer are kept (`lastIntent`) for support.
 - A Names Wallet older than 0.24.0 doesn't take the intent: ChunkTech then asks it directly, as 0.4.2 did.
-- Cancelled in the wallet: "Cancelled in your wallet. Nothing was stored."
+- Cancelled in Basecamp's prompt or in the wallet (Basecamp answers both `cancelled`): "Not sent: it was cancelled, in Basecamp or in your wallet. Nothing was stored."
 - ChunkTech Core stays at 0.1.0. The LEZ Wallet (`lez_core`) path built for 0.5.0 earlier is removed.
 
 ## Known limits

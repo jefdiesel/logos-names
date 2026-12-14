@@ -379,8 +379,8 @@ check("Main.qml required flows and strings (decoupled via chunktech_core + Names
   check("the status for chunktech_core: done with every hash", L.namesStatus(one, got.txs, "1200"), { state: "done", completed: 4, items: [0, 1, 2, 3].map(i => ({ index: i, state: "done", tx: hashOf(i) })), fee_spent: "1200" });
   check("fees add up without BigInt", [L.addDecimal("0", "1200"), L.addDecimal("999999999999999999999", "1"), L.addDecimal("", "")], ["1200", "1000000000000000000000", "0"]);
   check("the description names the file, and the part", [L.intentDescription("photo.png", 1536, 0, 1), L.intentDescription("photo.png", 1536, 1, 3)], ["Store photo.png (1.5 KiB) on LEZ with ChunkTech", "Store photo.png (1.5 KiB) on LEZ with ChunkTech, part 2 of 3"]);
-  check("no wallet: says to install one", L.intentProblemLine("unavailable").indexOf("No LEZ wallet is installed") === 0, true);
-  check("cancelled: nothing stored", L.intentProblemLine("cancelled", false), "Cancelled in your wallet. Nothing was stored.");
+  check("no wallet: says to install one", L.intentProblemLine("unavailable").indexOf("Install a LEZ wallet") === 0, true);
+  check("cancelled (Basecamp's prompt or the wallet): not sent", L.intentProblemLine("cancelled", false), "Not sent: it was cancelled, in Basecamp or in your wallet. Nothing was stored.");
   check("QML asks through Basecamp, with the testnet zone, and Names Wallet stays the fallback", [
     mainQml.includes("logos.request(Logic.SEND_INTENT, params"),
     mainQml.includes('code === "unavailable" && run.step === 0 && !namesMissing'),

@@ -805,9 +805,10 @@ export function addDecimal(a, b) {
 export function intentProblemLine(code, partly) {
     var after = partly ? " The pieces already sent stay on LEZ; Store on LEZ starts the file again." : ""
     if (code === "unavailable")
-        return "No LEZ wallet is installed to sign this. Install one, such as Names Wallet, then press Store on LEZ again."
+        return "Install a LEZ wallet to store this file, such as Names Wallet (Get Names Wallet, above). Then press Store on LEZ again."
+    // Basecamp gives the same answer when the person cancels its prompt or declines in the wallet.
     if (code === "cancelled")
-        return (partly ? "Stopped in your wallet." : "Cancelled in your wallet. Nothing was stored.") + after
+        return (partly ? "Stopped: the rest was cancelled." : "Not sent: it was cancelled, in Basecamp or in your wallet. Nothing was stored.") + after
     if (code === "timeout")
         return "Your wallet didn't answer in time." + (partly ? after : " Check its history before you try again.")
     if (code === "bad_request")

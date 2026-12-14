@@ -45,6 +45,8 @@ Item {
     property bool storePollBusy: false
     // A store sent through the `lez.transactions.send` intent: {plan, step, txs, fee, prep}.
     property var intentRun: null
+    // The last request sent that way and its answer, {params, answer, sent, answered}: for support and tests.
+    property var lastIntent: null
 
     // Stored file result (CID, or manually pasted CID / lezchunk:<hex> / bare hex)
     property string storedAddress: ""
@@ -413,10 +415,13 @@ Item {
         }
         storeRequest = Object.assign({}, storeRequest, { state: "running", progress: Logic.intentWaitLine(run.step, steps, params.calls.length) })
         console.log("chunktech: asking a LEZ wallet for part " + (run.step + 1) + " of " + steps + " (" + params.calls.length + " calls, ref " + ref + ")")
+        lastIntent = { params: params, answer: null, sent: Date.now(), answered: 0 }
         logos.request(Logic.SEND_INTENT, params, function(res) { intentAnswered(run, res) })
     }
 
     function intentAnswered(run, res) {
+        if (lastIntent !== null)
+            lastIntent = Object.assign({}, lastIntent, { answer: res ? JSON.parse(JSON.stringify(res)) : null, answered: Date.now() })
         if (intentRun !== run)
             return
         var steps = run.plan.requests.length
