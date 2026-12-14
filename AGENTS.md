@@ -235,12 +235,26 @@ Every release (Names, ChunkTech, Vest, any Basecamp package) follows `PUBLISHING
 file per package per version, test the signed files, one GitHub release, the package repository's
 `index.json` carries each `manifest.sig`, then the site (front page included).
 
-## 0.24.0 (branch names-intents, not released)
+## 0.24.0 (released as an RC 2026-12-14, see Release 0.24.0 below)
 
 - Names Wallet provides the Basecamp intents `lez.transactions.send` and `lez.tokens.send`
   (WALLET-API.md 3.10, CHANGES-0.24.0.md): any app can ask for a send with no Names-specific code.
   Module: `intent_calls`, `intent_transfer`, `intent_find` (names_ui only), batch `stop_at`.
   App: `basecamp/qml/intent.mjs` and the `lezIntent*` functions in Main.qml.
+
+## Release 0.24.0 + ChunkTech 0.5.0
+
+- Names: branch `names-intents`, build commit 8b81c6fe (CI 49336684886; Basecamp packages macOS run
+  49336734064, Linux run 49345819065). One signed release `names-0.24.0` (names 881cd086…, names_ui
+  01c1a135…, macOS and Linux, signer LNS); the package repository serves it. No CLI release: the bundled
+  names tool is still 0.23.10, byte for byte.
+- ChunkTech: branch `chunktech-lezwallet`, build commit 42fda69b (CI run 49328864533). Signed release
+  `chunktech-0.5.0` (chunktech 8c1fd1fc…, chunktech_core 0.1.0 f69e25c4… unchanged). It asks for
+  `lez.transactions.send` (LEZ-INTENT-SPEC v1) and no longer needs Names for single files.
+- Both branches merged in `release-0240` (main). Tested: the ten-step headless matrix (Basecamp 0.4.1
+  copy), the sheet re-check, and the signed files on Basecamp 0.4.2 copies (an upgrade over a real
+  Basecamp's apps on the MacBook Pro; on the Mini's funded copy cv2-042 a store by intent confirmed its
+  first piece, the rest waited on slow testnet blocks and was answered at the 9-minute limit).
 
 ## Release 0.23.10
 

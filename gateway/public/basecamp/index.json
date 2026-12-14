@@ -1,21 +1,21 @@
 {
   "schemaVersion": 2,
   "repositoryName": "logos-names",
-  "generatedAt": "2026-12-14T13:04:33Z",
+  "generatedAt": "2026-12-14T19:26:24Z",
   "packages": [
     {
       "name": "names",
       "versions": [
         {
-          "releasedAt": "2026-12-14T13:04:33Z",
-          "publisherRef": "names-0.23.10",
-          "url": "https://github.com/jefdiesel/logos-names/releases/download/names-0.23.10/names-0.23.10.lgx",
+          "releasedAt": "2026-12-14T19:26:23Z",
+          "publisherRef": "names-0.24.0",
+          "url": "https://github.com/jefdiesel/logos-names/releases/download/names-0.24.0/names-0.24.0.lgx",
           "urls": [
-            "https://github.com/jefdiesel/logos-names/releases/download/names-0.23.10/names-0.23.10.lgx"
+            "https://github.com/jefdiesel/logos-names/releases/download/names-0.24.0/names-0.24.0.lgx"
           ],
-          "size": 19575385,
-          "sha256": "b77473569f87ebeba16a4ed05d72f38e3d1c4817f9a472661a42ec0783ef2b7d",
-          "rootHash": "6e1cc40b003ce968503ca56dc7317fac9f7ac38e37fba2b5c95e877039bd8154",
+          "size": 19603366,
+          "sha256": "881cd086fa0f0cd4deeaf2169f1689f96e4d28fd55ba8e9615dcf37c359ac6e3",
+          "rootHash": "1499d326c6bbec561448de0497734cc5551376c3e3f539eea3ddff7b932a5d16",
           "manifest": {
             "author": "lns:names",
             "category": "wallet",
@@ -23,11 +23,11 @@
             "description": "Resolve, register and manage private .lez names for any Logos app (registry v8)",
             "display_name": "Names",
             "hashes": {
-              "assets": "55ec954eb51ba93cf1fdc3f58cee43daed44228a90976103c3fdb7c8f5cee704",
-              "root": "6e1cc40b003ce968503ca56dc7317fac9f7ac38e37fba2b5c95e877039bd8154",
-              "variants": "dd791cae23d9c31a10c3d62848b89274cc88be39eb96c90eb47e87b12e1a43df",
-              "variants/darwin-arm64": "9fd3d1f36c5acc3695be95264c08392317224807702bf6d251e89a80227fdc4a",
-              "variants/linux-amd64": "1725061c91ab4fce67974b4d297da3fbf3881369eef3840ce7bb6c6eb388d7de"
+              "assets": "2f3aee23cb9ffd8c5e83b85727a6ea79457621b166f98a9d1d145197be805609",
+              "root": "1499d326c6bbec561448de0497734cc5551376c3e3f539eea3ddff7b932a5d16",
+              "variants": "f75f6e4e39b455e27270a5ab8ac61ab260630ed0e9c4df629977cbe009116eb7",
+              "variants/darwin-arm64": "77628fe952513d0f20d9b157fd22011ca1945986481fe4643fe22f2c790c8c7c",
+              "variants/linux-amd64": "09d1c8973f905140dd3218e709455ed0a3d0c0b016edb2e239792adf9776c37f"
             },
             "icon": "",
             "main": {
@@ -37,13 +37,13 @@
             "manifestVersion": "0.6.0",
             "name": "names",
             "type": "core",
-            "version": "0.23.10"
+            "version": "0.24.0"
           },
           "signature": {
             "algorithm": "ed25519",
             "did": "did:jwk:eyJjcnYiOiJFZDI1NTE5Iiwia3R5IjoiT0tQIiwieCI6IndubmsyemJEWTI3VGxMZmpWbWhyYUlqR0FscHNkbF9DY0VUTUt3Yk5xbXMifQ",
             "linkedDids": [],
-            "signature": "lS7r041GuV8fnsgxOxxiwU6zePP9y9MikfjXiG/YKyH3QIjA9yu9T4yRz4tpFnoRLAopy342mKZmVLY/ZOAKBQ==",
+            "signature": "7arHzYAJ4gHbeZUjyqvUqOMc1neVDiGVDZ4sFYA1myFj2qiLPTi66SoNtvHQ7+Mb+ZLhUxde/VeYI+wJ/3h5AA==",
             "signer": {
               "name": "LNS",
               "url": "https://github.com/jefdiesel/logos-names"
@@ -57,22 +57,22 @@
       "name": "names_ui",
       "versions": [
         {
-          "releasedAt": "2026-12-14T13:04:33Z",
-          "publisherRef": "names-0.23.10",
-          "url": "https://github.com/jefdiesel/logos-names/releases/download/names-0.23.10/names_ui-0.23.10.lgx",
+          "releasedAt": "2026-12-14T19:26:24Z",
+          "publisherRef": "names-0.24.0",
+          "url": "https://github.com/jefdiesel/logos-names/releases/download/names-0.24.0/names_ui-0.24.0.lgx",
           "urls": [
-            "https://github.com/jefdiesel/logos-names/releases/download/names-0.23.10/names_ui-0.23.10.lgx"
+            "https://github.com/jefdiesel/logos-names/releases/download/names-0.24.0/names_ui-0.24.0.lgx"
           ],
-          "size": 34097876,
-          "sha256": "d172469156fbefb6230a3705b23df11e5c3b8e871938a6ac68e2770682e24093",
-          "rootHash": "3f0e051ea95181e2576d00bfaeb1eb776fc4526293f84ddff96925bddb214347",
+          "size": 34113759,
+          "sha256": "01c1a135a24045f194032b07b57575079018d53759203e58ab970662432f38f3",
+          "rootHash": "978c512662f0edf5a812a442bcabc22984cd57cd33e935fe5f850c4d39c25df4",
           "manifest": {
             "author": "lns:names",
             "category": "identity",
             "dependencies": [
               {
                 "name": "names",
-                "version": ">=0.23.10"
+                "version": ">=0.24.0"
               },
               {
                 "name": "delivery_module",
@@ -82,11 +82,11 @@
             "description": "Your name on Logos: register it, post as it, edit its profile",
             "display_name": "Names Wallet",
             "hashes": {
-              "assets": "15f08e8fde191a659ae571ff15c876e56f0fe8d4debb6f1e16b137d3f172a44e",
-              "root": "3f0e051ea95181e2576d00bfaeb1eb776fc4526293f84ddff96925bddb214347",
-              "variants": "bd6e2242abf9cdb61b5cf1acb3659c3cf7ea80628c89c0d234b7c5c89c50fe14",
-              "variants/darwin-arm64": "b5c1e697e52c2498ed158cfebe50c9eda66473d43c3098e84d0114a963425ae5",
-              "variants/linux-amd64": "7c32c2b0a8a2f45c36766889ec448b2f29143fc2b9c5e0bd4617cca305f84b31"
+              "assets": "98afd1ba812a364bdc905ed5e2c0a4000be3384293996f01f80c36c606e5c217",
+              "root": "978c512662f0edf5a812a442bcabc22984cd57cd33e935fe5f850c4d39c25df4",
+              "variants": "3570ead9b59658cdd222bc08c767f0b4dafae6ddeb4c40cd817410a79cabe36b",
+              "variants/darwin-arm64": "be68955df5b3cd778931bc107acb8b7c396f29338d641f9e528a012b0a8809be",
+              "variants/linux-amd64": "d6e98b96cbebf90f70f18835f2520bee895541ed30257ff8dcb8c15cac48367f"
             },
             "icon": "assets/icon.png",
             "main": {},
@@ -98,17 +98,23 @@
             "provides": [
               {
                 "intent": "names.open"
+              },
+              {
+                "intent": "lez.transactions.send"
+              },
+              {
+                "intent": "lez.tokens.send"
               }
             ],
             "type": "ui_qml",
-            "version": "0.23.10",
+            "version": "0.24.0",
             "view": "qml/Main.qml"
           },
           "signature": {
             "algorithm": "ed25519",
             "did": "did:jwk:eyJjcnYiOiJFZDI1NTE5Iiwia3R5IjoiT0tQIiwieCI6IndubmsyemJEWTI3VGxMZmpWbWhyYUlqR0FscHNkbF9DY0VUTUt3Yk5xbXMifQ",
             "linkedDids": [],
-            "signature": "G9DUC9L+Gz2/EeWAYsqtr1xCHvpwrIE2ZMIWzpZENkHThc8a9nu3ChdtiiRnaKC94ZcG1Ae/4ta3JQqEJ3n1Bw==",
+            "signature": "HXd2BvB+207GYV7L9yuOsEijTAZIZhwi6xihhqwNi/LuLWm61W0ocClim4pI9Il2EJqb97FWPoznZ1CPqvIqAQ==",
             "signer": {
               "name": "LNS",
               "url": "https://github.com/jefdiesel/logos-names"
