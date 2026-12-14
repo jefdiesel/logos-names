@@ -23,3 +23,12 @@
 ## Tested
 - Unit tests: module (cargo, CI), `basecamp/intent.test.mjs` (payload checks, mapping, answers), `basecamp/logic.test.mjs`.
 - Offscreen render of the two intent sheets.
+- Headless matrix on the LEZ testnet with ChunkTech 0.5.0 (Basecamp 0.4.1 test copy, 2026-12-14), all ten steps
+  passed: a small file stored by intent and read back, the same `ref` again (same answer, no sheet), cancel in
+  Basecamp, reject in Names, a 1.6 MB file through Names directly, a token send by intent to an account and to an
+  LNS name, no wallet (`unavailable`), wrong network, bad payloads (unknown field, 33 calls: `bad_request`), and a
+  lost answer recovered by `ref` (paid once).
+- Re-check of the three sheet fixes (8b81c6fe, Mac packages): the only paying account was pre-ticked and the send
+  confirmed; a refused send's failure sheet closed at the 9-minute limit and didn't come back over a later send.
+- The signed files (names 881cd086…, names_ui 01c1a135…) installed as an upgrade from 0.23.10 on a Basecamp
+  0.4.2 test copy holding copies of a real Basecamp's apps; after a restart: no refusals, the app opens.

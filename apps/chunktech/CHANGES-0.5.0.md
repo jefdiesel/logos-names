@@ -30,3 +30,10 @@
 - The params ChunkTech builds pass Names Wallet's own intent checks (1, 3, 10 pieces; under
   Basecamp's 4,194,304-character payload limit).
 - Offscreen renders: Names present, no Names, waiting, done, no wallet, cancelled, folder without Names.
+- Headless matrix on the LEZ testnet with Names Wallet 0.24.0 (Basecamp 0.4.1 test copy, 2026-12-14), all ten
+  steps passed: a small file stored by intent and read back (sha matched), the same `ref` again, cancel in
+  Basecamp, reject in Names, a 1.6 MB file through Names directly and read back, no wallet ("Install a LEZ
+  wallet"), wrong network, bad payloads, and a lost answer recovered by `ref` (paid once).
+- The signed file (chunktech 8c1fd1fc…, with chunktech_core 0.1.0 f69e25c4…) installed as an upgrade from 0.4.1
+  on a Basecamp 0.4.2 test copy holding copies of a real Basecamp's apps; after a restart: no refusals, the app
+  opens.
