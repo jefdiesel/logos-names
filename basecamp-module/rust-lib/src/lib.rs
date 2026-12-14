@@ -2445,7 +2445,7 @@ const WALLET_SDK_VERSION: &str = "1.1";
 /// `get_config` reports it so the Names app can refuse a module from another
 /// release (the app's own metadata asks for at least this at install, but an
 /// older module can still be the one loaded).
-const MODULE_VERSION: &str = "0.23.9";
+const MODULE_VERSION: &str = "0.23.10";
 
 /// Whether a commit's failed send may still have reached the chain (no answer in time, submitted
 /// but not seen final): its kept commitment then stays for the next ask to look for. A refusal,
@@ -2737,7 +2737,8 @@ const NOT_A_SEQUENCER: &str = "a sequencer's address starts with https://, or wi
 
 /// Puts a LEZ job that started (its reply `out`) in the Wallet's history, as `entry` with
 /// the job's id; it settles when the job ends (`activity`).
-/// The public accounts an Activity entry moves money for: its `from`, `to` and `received`.
+/// The public accounts an Activity entry moves money for: its `from`, `to`, `payer`, `received`,
+/// and `touched` (accounts a job moves money through, such as a pool's token accounts, 0.23.10).
 fn entry_public_accounts(entry: &Value) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut add = |text: Option<&str>| {
@@ -2753,6 +2754,26 @@ fn entry_public_accounts(entry: &Value) -> Vec<String> {
     if let Some(received) = entry["received"].as_object() {
         for account in received.keys() {
             add(Some(account));
+        }
+    }
+    if let Some(touched) = entry["touched"].as_array() {
+        for account in touched {
+            add(account.as_str());
+        }
+    }
+    out
+}
+
+/// The wallet's own token accounts (`token_accounts` in names.json) of the definitions `tokens`:
+/// a pool job moves tokens through them (receive address -> token account -> pool, and back on
+/// remove), so they are read again when it ends, not only the paying accounts (0.23.10, round 3 E-b).
+fn own_token_accounts(own: &serde_json::Map<String, Value>, tokens: &[&str]) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::new();
+    for token in tokens {
+        let bare = token.trim().trim_start_matches("Public/");
+        let Ok(id) = registry::parse_account(bare) else { continue };
+        if let Some(account) = own.get(&registry::account_text(&id)).filter(|account| !out.contains(account)) {
+            out.push(account.clone());
         }
     }
     out
@@ -10775,6 +10796,11 @@ impl NamesModule for Names {
         let mut entry = pool_log_entry(&kind, &a, &b, &accounts);
         if !payer.is_empty() {
             entry["payer"] = Value::from(payer);
+        }
+        let own = self.cli_setup().ok().map(|setup| cli::token_accounts(&setup.wallet)).unwrap_or_default();
+        let touched = own_token_accounts(&own, &[&a, &b]);
+        if !touched.is_empty() {
+            entry["touched"] = Value::from(touched);
         }
         self.log_started(&out, entry);
         out
@@ -21512,6 +21538,23 @@ mod tests {
         assert!(pool_one.get("to").is_none());
         let pool_none = pool_log_entry("create", "DA", "DB", ",");
         assert!(entry_public_accounts(&pool_none).is_empty());
+        // Round 3 E-b: the token accounts a pool job moves tokens through are read again too.
+        let mut pool_touched = pool_log_entry("add", "DA", "DB", ",");
+        pool_touched["payer"] = json!(a);
+        pool_touched["touched"] = json!(["Public/TA", "Public/TB"]);
+        assert_eq!(entry_public_accounts(&pool_touched), vec![a.clone(), "Public/TA".to_owned(), "Public/TB".to_owned()]);
+    }
+
+    #[test]
+    fn a_pool_job_names_the_wallet_s_own_token_accounts_of_its_two_tokens() {
+        let (ta, tb, other) = (registry::account_text(&[7; 32]), registry::account_text(&[8; 32]), registry::account_text(&[9; 32]));
+        let mut own = serde_json::Map::new();
+        own.insert(ta.clone(), json!(format!("Public/{}", registry::account_text(&[17; 32]))));
+        own.insert(tb.clone(), json!(format!("Public/{}", registry::account_text(&[18; 32]))));
+        let touched = own_token_accounts(&own, &[&ta, &format!("Public/{tb}")]);
+        assert_eq!(touched, vec![json!(format!("Public/{}", registry::account_text(&[17; 32]))), json!(format!("Public/{}", registry::account_text(&[18; 32])))]);
+        // A token without its own account, or a word that isn't an account, adds nothing.
+        assert!(own_token_accounts(&own, &[&other, "wLEZ", ""]).is_empty());
     }
 
     /// A module with a fake CLI whose wallet has a public and a private
