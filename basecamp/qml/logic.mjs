@@ -514,10 +514,30 @@ export function preTicked(request, publisherFailed, hint) {
     // spends): that box, when the app was given it. The person still chooses.
     if (request.kind === "call" && /^Public\//.test(String(request.account_hint || "")))
         return given.filter(function(choice) { return choice.account === request.account_hint }).map(function(choice) { return choice.account })
+    // A payment or a call with only one account that can pay or sign it: that one, so the sheet
+    // doesn't wait on a choice that isn't one (headless matrix, 2026-12-14). Never for access,
+    // private accounts or a compact sheet; a risky request still needs its own tick (canApprove).
+    if (PAYING_KINDS.indexOf(request.kind) >= 0 && choices.length === 1)
+        return [choices[0].account]
     // Anything else, access, payments and calls included: only an account the app named is
     // ticked; otherwise the person chooses (the wallet's main account is not necessarily the one
     // the app is for: an imported account comes after it). SF-4.
     return []
+}
+
+/// Requests paid or signed by the account on the sheet ("Pay from", "Sign with").
+const PAYING_KINDS = ["transfer", "call", "calls", "set_text"]
+
+/// What the sheet says when no account can be offered for a request of `kind`. `walletHere`:
+/// the names CLI's wallet exists (cli_status `wallet`). A payment is offered only the wallet's
+/// main accounts (the ones set to pay); a wallet with accounts but none set to pay was told it had
+/// no accounts at all (headless matrix, 2026-12-14).
+export function noAccountLine(kind, walletHere) {
+    if (kind === "call" || kind === "calls")
+        return "No account can sign this yet. Your wallet's public accounts are being read; if none shows, create your wallet first (Create my wallet)."
+    if (walletHere === true && kind === "transfer")
+        return "No account is set to pay from yet. Pick the account to pay from: Settings > Accounts > Pay from this."
+    return "Your wallet has no accounts yet. Create your wallet first (Create my wallet)."
 }
 
 /// Whether the request sheet's Approve can be pressed. `s`: {request, busy, chosen (the ticked
@@ -4639,7 +4659,7 @@ export function approveWhy(s) {
     if (request.checking === true)
         return "Waiting for the Program Registry's answer."
     if (!Array.isArray(st.chosen) || st.chosen.length === 0)
-        return "Choose the account above."
+        return Array.isArray(request.choices) && request.choices.length === 0 ? "No account can be used for it yet (see above)." : "Choose the account above."
     if (request.kind === "call" && st.feeShort && st.feeShort.short === true)
         return String(st.feeShort.message || "Add LEZ first.")
     if (st.risky && !st.understood)

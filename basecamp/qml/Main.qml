@@ -9240,14 +9240,22 @@ Item {
         lezIntentAnswer(false, undefined, f.code)
     }
 
-    function lezIntentAnswer(ok, data, error) {
+    /// `byLimit`: the 9-minute limit answers (lezIntentCheck's force), which also closes that
+    /// request's failure sheet (Intent.failureAfterAnswer). lezIntent is cleared first, so closing
+    /// it doesn't answer twice (onAppFailureChanged).
+    function lezIntentAnswer(ok, data, error, byLimit) {
         var it = lezIntent
         if (it === null)
             return
         lezIntent = null
         lezIntentPoll.stop()
-        console.log("names_ui: " + it.intent + " from " + it.requester + " answered " + (ok ? "ok" : error))
+        console.log("names_ui: " + it.intent + " from " + it.requester + " answered " + (ok ? "ok" : error) + (byLimit === true ? " (at the limit)" : ""))
         logos.respond(it.id, ok, ok ? data : undefined, ok ? "" : error)
+        var left = Intent.failureAfterAnswer(appFailure, it.request, byLimit === true)
+        if (left !== appFailure) {
+            console.log("names_ui: request " + it.request + " failure sheet closed: " + it.requester + " was told at the limit")
+            appFailure = left
+        }
     }
 
     /// Reads the filed request and answers once it ends; `force` (9 minutes) answers what stands.
@@ -9257,7 +9265,7 @@ Item {
             return
         if (it.held !== null) {
             if (force)
-                lezIntentAnswer(it.held.ok, it.held.data, it.held.error)
+                lezIntentAnswer(it.held.ok, it.held.data, it.held.error, true)
             return
         }
         if (it.request === "") {
@@ -9286,11 +9294,11 @@ Item {
                     appFailure = { request: { id: it.request, app: it.requester, via: "intent" }, problem: String(view.problem || view.error || ""), told: "" }
                 return
             }
-            lezIntentAnswer(o.ok, o.data, o.error)
+            lezIntentAnswer(o.ok, o.data, o.error, force)
         }, function(error) {
             it.reading = false
             if (force)
-                lezIntentAnswer(false, undefined, "timeout")
+                lezIntentAnswer(false, undefined, "timeout", true)
         })
     }
 
@@ -12812,8 +12820,7 @@ Item {
             kind: "problem"
             text: sheetBody.kind === "set_text" && sheetBody.request.point_error ? Logic.clean(sheetBody.request.point_error)
                 : sheetBody.kind === "connect" && sheetBody.request.account_not_held ? Logic.clean(sheetBody.request.account_not_held)
-                : sheetBody.kind === "call" || sheetBody.kind === "calls" ? "No account can sign this yet. Your wallet's public accounts are being read; if none shows, create your wallet first (Create my wallet)."
-                : "Your wallet has no accounts yet. Create your wallet first (Create my wallet)."
+                : Logic.noAccountLine(sheetBody.kind, root.cliStatus !== null && !!root.cliStatus.wallet)
         }
 
         }

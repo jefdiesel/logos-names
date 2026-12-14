@@ -539,6 +539,8 @@ SCENARIOS = {
     "wallet-zone-activity": 'root.go("activity"); root.loadActivity()',
     "wallet-zone-review": 'root.openWallet("home"); root.openSend({ id: "lez-public", kind: "lez", title: "LEZ", definition: "", fromPrivate: false }, "Public/7wx3U7qMRWopjKXH67t9WpuNiNyB12pXUhB6CNA1LznR"); sendAmount.text = "1000"; root.sendReview()',
     "approve-zone": 'root.appRequests = [%(zone_request)s]; root.appChosen = ["Public/CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk"]; root.appChosenFor = "r1"',
+    # A payment from a wallet with accounts but none set to pay: nothing offered, and the line says how to set one.
+    "approve-pay-unset": 'root.appRequests = [{ id: "r1", kind: "transfer", app: "intent_tester", reason: "", created: Date.now(), expires: Date.now() + 600000, asset: "LEZ", asset_kind: "native", amount: "1000", destination: "Public/FZMnBJ6aoMZnaJaoncSjxDeCU3HpK9ybDADmocthhj2V", destination_kind: "account", choices: [] }]; root.appChosen = []; root.appChosenFor = "r1"',
     "approve-other-zone": 'root.appRequests = [%(zone_request)s]; root.appChosen = ["Public/CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk"]; root.appChosenFor = "r1"',
     "approve-removed-zone": 'root.appRequests = [%(zone_request_gone)s]; root.appChosen = ["Public/CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk"]; root.appChosenFor = "r1"',
     "wallet-send": 'root.tokenProgram = "Tok3nProgram1111111111111111111111111111111"; root.openWallet("home"); root.openSend({ id: "lez-private", kind: "lez", title: "LEZ", definition: "", fromPrivate: true }, "ada"); sendAmount.text = "1000"',

@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { SETTLE_CONSENT, settleNotOffered } from "./qml/logic.mjs";
 import { cliOutdatedLine, replyKind, revealNext, revealLine, mergeCliStatus, requestTickKey, requestWarnings, tickStep, connectShort, appLabel, othersWaiting, normalizedReply, noWalletSaid, onNet, preTicked, sameNetAnswer, askAgainAfter, REVEAL_REFUSED_RETRY_MS } from "./qml/logic.mjs";
 import { bridgeReply, claimStage, claimAccountProblem, claimBridge, claimJobFor, runningClaimJob, claimPhases, claimFailure, claimErrorTitle, claimInput, otherDeployment } from "./qml/logic.mjs";
+import { noAccountLine, approveWhy } from "./qml/logic.mjs";
 import { publicAccounts, decimalShown, bridgeNetStatus, bridgeNetRows, bridgeNetShown, publicIdProblem, NET_03, NET_04, mergedAccounts } from "./qml/logic.mjs";
 
 let failures = 0;
@@ -128,6 +129,39 @@ check("cli status across networks", mergeCliStatus(onNet({ wallet: true, public:
   done({ wallet: true, public: "Public/A04" });
   check("late answer after a switch is dropped", shown, null);
   check("an answer on the same network is shown", sameNetAnswer("0.3", "0.3"), true);
+}
+{
+  // One account that can pay or sign: ticked, so the sheet doesn't wait on a choice that isn't one
+  // (headless matrix, 2026-12-14). Access, private and compact-sheet kinds still tick nothing new.
+  const only = [{ account: "Public/A", account_kind: "public", pays: true }];
+  const two = [{ account: "Public/A", pays: true }, { account: "Private/P", pays: true }];
+  check("single paying account pre-ticked", [
+    preTicked({ kind: "transfer", choices: only }, false),
+    preTicked({ kind: "calls", choices: only }, false),
+    preTicked({ kind: "call", choices: only }, false),
+    preTicked({ kind: "set_text", choices: only }, false),
+    preTicked({ kind: "transfer", choices: two }, false),
+    preTicked({ kind: "transfer", choices: [] }, false),
+    preTicked({ kind: "transfer", choices: only, checking: true }, false),
+    preTicked({ kind: "transfer", choices: only }, true),
+    preTicked({ kind: "connect", choices: only }, false),
+    preTicked({ kind: "private_call", choices: [{ account: "Private/P" }] }, false),
+    preTicked({ kind: "secret", choices: [{ account: "Private/P" }] }, false),
+    preTicked({ kind: "relayed_call", choices: only }, false),
+    preTicked({ kind: "call", account_hint: "Public/Z", choices: only }, false),
+  ], [["Public/A"], ["Public/A"], ["Public/A"], ["Public/A"], [], [], [], [], [], [], [], [], []]);
+  check("no account: a wallet with accounts but none set to pay is told how to set one",
+    [noAccountLine("transfer", true), noAccountLine("transfer", false), noAccountLine("calls", true), noAccountLine("connect", true)],
+    ["No account is set to pay from yet. Pick the account to pay from: Settings > Accounts > Pay from this.",
+     "Your wallet has no accounts yet. Create your wallet first (Create my wallet).",
+     "No account can sign this yet. Your wallet's public accounts are being read; if none shows, create your wallet first (Create my wallet).",
+     "Your wallet has no accounts yet. Create your wallet first (Create my wallet)."]);
+  check("Approve's hint with nothing offered points at that line, not at a choice",
+    [approveWhy({ request: { kind: "transfer", choices: [] }, chosen: [] }), approveWhy({ request: { kind: "transfer", choices: only }, chosen: [] })],
+    ["No account can be used for it yet (see above).", "Choose the account above."]);
+  const main = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  check("the sheet's no-account line comes from noAccountLine", /Logic\.noAccountLine\(sheetBody\.kind, root\.cliStatus !== null && !!root\.cliStatus\.wallet\)/.test(main), true);
+  check("Settings has the Pay from this button the line names", /"Pay from this"/.test(main) && /Part \{ text: "Accounts" \}/.test(main), true);
 }
 check("cli status same network", mergeCliStatus(onNet({ wallet: true, public: "Public/A04" }, "0.4"), onNet({ wallet: true, public: null }, "0.4"))["public"], "Public/A04");
 {

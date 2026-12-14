@@ -10,6 +10,11 @@
 - **A payment request now carries its transaction hash** (`tx` in `request_status`): the last one its job submitted, done or failed. Before, only batches and private calls had it.
 - names_ui answers one intent at a time, within 9 minutes; a batch filed for an intent starts no call after 6 minutes. A failed or partial send is shown first, and the app is answered when the person closes it.
 
+## Fixed (headless matrix on testnet, 2026-12-14)
+- **No late failure sheet.** When the 9-minute limit answers the app for a failed send nobody closed, its failure sheet closes too. Left open, it came back over unrelated approvals half an hour later (it shows whenever no approval is up). The reason stays in History.
+- **One paying account is pre-ticked.** A payment or call sheet with only one account that can pay or sign ticks it. Access, private-account and bridge sheets still tick nothing new; a risky request still needs its own tick.
+- **"No accounts yet" said only when true.** A wallet with accounts but none set to pay from was told it had no accounts. The payment sheet (an intent's or an app's) now says: "No account is set to pay from yet. Pick the account to pay from: Settings > Accounts > Pay from this." Approve's hint points at that line instead of asking to choose an account that isn't shown.
+
 ## Known limits
 - Names signs only the shapes its `calls` request takes: the signer's own account of the program first, LEZ balances, the program's own derived accounts, the clock and the token program. Other shapes are answered `bad_request`.
 - No `to` for private recipients, and no memo on chain (v1).

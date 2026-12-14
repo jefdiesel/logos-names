@@ -460,6 +460,18 @@ function tokensOutcome(view, params, toAccount) {
     return { final: true, ok: true, data: data, error: "", held: state === "failed" }
 }
 
+/// The failure sheet (`failure`, Main.qml's appFailure) once the app has been answered. When
+/// the 9-minute limit answered it (`byLimit`), the sheet for that same request (`request`, its
+/// id) is closed: it shows whenever no approval is up, so left open it came back over unrelated
+/// work half an hour later (headless matrix, 2026-12-14). Any other sheet stays; the reason stays
+/// in History either way. Returns the sheet to keep, or null.
+export function failureAfterAnswer(failure, request, byLimit) {
+    if (!failure || byLimit !== true)
+        return failure || null
+    var id = failure.request ? String(failure.request.id) : ""
+    return id !== "" && id === String(request || "") ? null : failure
+}
+
 /// How an error from filing the request is answered: another network or a full queue is the
 /// world (`failed`, said to the person); anything else is the request's shape (`bad_request`).
 export function filingError(message) {

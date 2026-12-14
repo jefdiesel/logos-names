@@ -207,6 +207,22 @@ const meta = JSON.parse(readFileSync(new URL("./metadata.json", import.meta.url)
 const provided = Object.fromEntries((meta.provides || []).map(p => [p.intent, (p.params || []).map(x => x.name + ":" + x.type + (x.required ? "!" : ""))]))
 check("metadata provides lez.transactions.send", provided[S], ["version:number!", "network:object!", "ref:string!", "description:string!", "calls:array!", "account:string"])
 check("metadata provides lez.tokens.send", provided[T], ["version:number!", "network:object!", "ref:string!", "token:string!", "amount:string!", "to:string!", "memo:string", "from:string", "token_program:string"])
+{
+  // The late failure sheet (headless matrix, 2026-12-14): a send refused by the mempool was held
+  // for the person; nobody closed it, the 9-minute limit answered the app, and the sheet stayed set,
+  // coming back over an unrelated approval 30 minutes later. The limit now closes it.
+  const held = { request: { id: "640e9240924348dbfc60ca43db019f96", app: "intent_tester", via: "intent" }, problem: "nonce 161 is already pending", told: "" }
+  check("the limit closes that request's failure sheet", I.failureAfterAnswer(held, "640e9240924348dbfc60ca43db019f96", true), null)
+  check("the person's own answer path leaves it (they close it)", I.failureAfterAnswer(held, "640e9240924348dbfc60ca43db019f96", false), held)
+  check("another request's sheet stays", I.failureAfterAnswer(held, "8f6a9a8986b619e7c3f809438ce9fe14", true), held)
+  check("no sheet: none", I.failureAfterAnswer(null, "640e9240924348dbfc60ca43db019f96", true), null)
+  check("no request filed: the sheet stays", I.failureAfterAnswer(held, "", true), held)
+  const main = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8")
+  check("the limit answers with byLimit (held, read and failed read)",
+    [/lezIntentAnswer\(it\.held\.ok, it\.held\.data, it\.held\.error, true\)/.test(main), /lezIntentAnswer\(o\.ok, o\.data, o\.error, force\)/.test(main), /lezIntentAnswer\(false, undefined, "timeout", true\)/.test(main)],
+    [true, true, true])
+  check("lezIntentAnswer closes the sheet after answering", /logos\.respond\(it\.id[^\n]*\n\s*var left = Intent\.failureAfterAnswer\(appFailure, it\.request, byLimit === true\)/.test(main), true)
+}
 check("intent.mjs has no BigInt literal", /\d+n\b/.test(readFileSync(new URL("./qml/intent.mjs", import.meta.url), "utf8").replace(/\/\/.*$/gm, "")), false)
 
 if (failed) { console.log(failed + " FAILED"); process.exit(1) }
