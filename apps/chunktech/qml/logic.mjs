@@ -646,3 +646,140 @@ export function pointProgressLine(status, isFolder) {
         return clean(status.error || "Pointing the name didn't finish.")
     return ""
 }
+
+// ── LEZ Wallet path (chunktech_core 0.2.0, lez_core 0.8.0 or later) ─────────────────────────────
+
+/// Basecamp's own LEZ Wallet app, opened by "Open LEZ Wallet".
+export const LEZ_WALLET_APP = "lez_wallet_ui"
+
+/// Why ChunkTech's own approval is the only prompt on this path (lez_core has no prompt of its own:
+/// logos-execution-zone-module#94).
+export const LEZ_WALLET_NOTE = "Names Wallet isn't here, so ChunkTech can pay through Basecamp's own LEZ Wallet. ChunkTech shows you the account and the fee before anything is sent; LEZ Wallet itself doesn't ask again while it is unlocked."
+
+/// Short account id for a picker row: `FZMnBJ…hj2V`.
+export function shortAccount(id) {
+    var text = clean(id)
+    return text.length > 14 ? text.slice(0, 6) + "…" + text.slice(-4) : text
+}
+
+/// One picker row: `FZMnBJ…hj2V · 20,000,000 LEZ` (or `balance unknown`).
+export function lezAccountLine(account) {
+    if (!account || typeof account !== "object")
+        return ""
+    var bal = account.balance === null || account.balance === undefined ? "" : String(account.balance)
+    return shortAccount(account.account) + " · " + (/^\d+$/.test(bal) ? grouped(bal) + " LEZ" : "balance unknown")
+}
+
+/// The line under the LEZ Wallet card for a `lez_status` value.
+export function lezStatusLine(status) {
+    if (!status || typeof status !== "object")
+        return "Checking LEZ Wallet…"
+    var line = clean(status.line || "")
+    if (line !== "")
+        return line
+    if (status.state === "ready") {
+        var n = Array.isArray(status.accounts) ? status.accounts.length : 0
+        return "LEZ Wallet is unlocked (" + n + (n === 1 ? " public account" : " public accounts") + "). Choose the account that pays."
+    }
+    return "LEZ Wallet isn't ready. Open LEZ Wallet and unlock it, then press Try again."
+}
+
+/// Whether the LEZ Wallet path can be offered: Names Wallet missing and LEZ Wallet answering.
+export function lezUsable(namesMissing, status) {
+    return !!namesMissing && !!status && status.state === "ready" && Array.isArray(status.accounts) && status.accounts.length > 0
+}
+
+/// The account to preselect: the one kept if still listed, else the richest, else the first.
+export function lezPickAccount(accounts, kept) {
+    if (!Array.isArray(accounts) || accounts.length === 0)
+        return ""
+    for (var i = 0; i < accounts.length; i++)
+        if (accounts[i] && accounts[i].account === kept)
+            return kept
+    var best = accounts[0]
+    for (var j = 1; j < accounts.length; j++) {
+        var a = accounts[j]
+        if (a && /^\d+$/.test(String(a.balance)) && (!/^\d+$/.test(String(best.balance)) || decimalLess(String(best.balance), String(a.balance))))
+            best = a
+    }
+    return best ? String(best.account || "") : ""
+}
+
+/// Decimal string compare (no big integers in QML): whether a < b.
+function decimalLess(a, b) {
+    var x = a.replace(/^0+/, ""), y = b.replace(/^0+/, "")
+    if (x.length !== y.length)
+        return x.length < y.length
+    return x < y
+}
+
+/// The approval screen's lines for a `lez_quote` value.
+export function lezQuoteLines(quote) {
+    if (!quote || typeof quote !== "object")
+        return []
+    var lines = []
+    var n = Math.max(0, Math.floor(Number(quote.transactions || 0)))
+    lines.push({ key: "Pays", value: clean(quote.account || "") })
+    lines.push({ key: "Transactions", value: n + (n === 1 ? " transaction, sent one at a time" : " transactions, sent one at a time") })
+    lines.push({ key: "Fee", value: clean(quote.fee_line || "") })
+    if (quote.balance_line)
+        lines.push({ key: "Balance", value: clean(quote.balance_line) })
+    return lines
+}
+
+/// A warning for the approval screen when the balance may not cover the fee ("" when it does).
+export function lezQuoteWarning(quote) {
+    if (!quote || typeof quote !== "object")
+        return ""
+    if (quote.enough === false)
+        return "This account may not have enough test LEZ for the whole upload. Press Get test LEZ first, then check the fee again."
+    if (quote.balance === null || quote.balance === undefined)
+        return "ChunkTech couldn't read this account's balance. If it is empty, the upload stops at the first transaction."
+    return ""
+}
+
+/// Banner tone for a LEZ Wallet upload's state.
+export function lezTone(state) {
+    var s = String(state || "")
+    if (s === "done")
+        return "good"
+    if (s === "failed" || s === "stuck" || s === "stopped")
+        return "problem"
+    return s === "" ? "plain" : "waiting"
+}
+
+/// Whether ChunkTech should keep stepping this upload (sends and polls go on).
+export function lezStepping(upload) {
+    if (!upload || typeof upload !== "object" || upload.payer !== "lez" || !upload.lez)
+        return false
+    var s = String(upload.state || "")
+    return upload.lez.approved === true && (s === "running" || s === "paused")
+}
+
+/// The newest LEZ Wallet upload to pick up again after ChunkTech restarted ("" for none).
+export function lezResumable(list) {
+    if (!Array.isArray(list))
+        return null
+    for (var i = list.length - 1; i >= 0; i--) {
+        var u = list[i]
+        if (u && u.payer === "lez" && u.lez && (lezStepping(u) || u.state === "stuck"))
+            return u
+    }
+    return null
+}
+
+/// The faucet's answer as one line (`lez_faucet` value).
+export function lezFaucetLine(answer) {
+    if (!answer || typeof answer !== "object")
+        return ""
+    if (answer.code === "pending")
+        return clean(answer.reason || "Asking the faucet…")
+    if (answer.ok === true) {
+        var amount = /^\d+$/.test(String(answer.amount || "")) ? grouped(answer.amount) + " test LEZ" : "Test LEZ"
+        return amount + " sent to " + shortAccount(answer.account || "") + ". The balance updates once it is in a block; press Try again to see it."
+    }
+    return clean(answer.reason || "The faucet didn't send anything.")
+}
+
+/// The line on the name step when only LEZ Wallet is here.
+export const LEZ_NAME_NEEDS_NAMES = "Pointing an LNS name at your file needs Names Wallet: it registers names and signs their records. Your file's CID works without it; copy it and point a name later in Names Wallet."

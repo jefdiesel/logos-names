@@ -153,6 +153,23 @@ last two need `../lez-nft` on the same LEZ tag), rebuild the `lez-tx.js` bundle,
   the gateway and LNS Browser 0.5.10 read. The names tool holds a file, its pieces and its zstd
   form in memory while it stores it (about 400 MB at the limit).
 
+## ChunkTech pays through LEZ Wallet (chunktech_core 0.2.0, app 0.5.0; branch chunktech-lezwallet, NOT released)
+
+- When Names Wallet doesn't answer, ChunkTech can pay through Basecamp's own LEZ Wallet (`lez_core`,
+  optional dependency; contract trimmed in `apps/chunktech/core/lidl/lez_core.lidl`). chunktech_core
+  makes every lez_core call (`lez_status`, `lez_prepare_file`/`_folder`, `lez_quote` = dry runs,
+  `lez_start` = the approval, `lez_step` = one send or poll, `lez_stop`, `lez_faucet`); QML passes
+  strings only. Core code: `core/src/lezpay.rs` (typed `LezHost`, faucet, run state), `lezrun.rs`
+  (runner); rust-lib `lezhost` wires the generated `LezCoreClient`. Tests: `core/src/lez_tests.rs`.
+- A send that got no answer is marked stuck and never resent by itself ("Send it again" asks).
+- BLOCKED: lez_core 0.8.0 (the only published >= 0.8.0) never sets `authorizes` on mentions, so the
+  wallet strips the signer and every program send fails ("no signing account to pay its fees",
+  FFI error 99). Fixed upstream in c4a403d (logos-execution-zone-module PR #90), unreleased; the
+  0.8.1 bump predates the fix. Details: ~/logos/reviews/chunktech-lez-wallet/PLAN.md "G1 result".
+- Render check: rsync `apps/chunktech/qml/` to the Mini's
+  `/Volumes/exos162/logos/chunktech-lezwallet/render/qml/`, then
+  `ssh minim4 'bash /Volumes/exos162/logos/chunktech-lezwallet/render/render.sh'` (10 scenarios).
+
 ## One account's transactions at a time (0.21.16)
 
 - `cli/src/turn.rs`: an account's *turn* is a flock on `names-turns/<account>.lock` beside the
