@@ -2,13 +2,16 @@
   "name": "chunktech_core",
   "display_name": "ChunkTech Core",
   "author": "lns:names",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "core",
   "interface": "cdylib",
   "category": "storage",
-  "description": "Chunking, zstd compression, lez-chunk v2 instructions, folder links lists, and pending upload store for ChunkTech (signs via Names Wallet)",
+  "description": "Chunking, zstd compression, lez-chunk v2 instructions, folder links lists, and pending upload store for ChunkTech (signs via Names Wallet, or via LEZ Wallet when Names Wallet is missing)",
   "main": "chunktech_core_plugin",
   "dependencies": [],
+  "optional_dependencies": [
+    "lez_core"
+  ],
   "codegen": {
     "rust": {
       "crate": "rust-lib",
@@ -26,6 +29,11 @@
       "extra_sources": [],
       "extra_include_dirs": [],
       "extra_link_libraries": []
+    }
+  },
+  "dependency_overrides": {
+    "lez_core": {
+      "file": "lidl/lez_core.lidl"
     }
   }
 }

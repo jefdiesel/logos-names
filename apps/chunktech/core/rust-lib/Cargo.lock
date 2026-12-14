@@ -452,7 +452,7 @@ dependencies = [
 
 [[package]]
 name = "chunktech_core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "borsh",
  "bs58",
@@ -465,7 +465,7 @@ dependencies = [
 
 [[package]]
 name = "chunktech_core_module"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chunktech_core",
  "logos-rust-sdk",

@@ -288,7 +288,7 @@ check("metadata.json shape", [
   meta.dependencies[0].version,
   meta.optional_dependencies,
   meta.uses.map((u) => u.intent),
-], ["chunktech", "ChunkTech", "0.4.2", "ui_qml", "qml/Main.qml", "chunktech_core", ">=0.1.0", ["names"], ["basecamp.apps.launch", "apps.install"]]);
+], ["chunktech", "ChunkTech", "0.5.0", "ui_qml", "qml/Main.qml", "chunktech_core", ">=0.2.0", ["names"], ["basecamp.apps.launch", "apps.install"]]);
 
 const reserved = /\.(public|private|protected|package|interface|implements|static|let|yield|enum|class|const|export|import|extends|super)\b/;
 const stripStrings = (src) => src.replace(/\/\/[^\n]*/g, "").replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, '""');

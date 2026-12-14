@@ -20,6 +20,19 @@ permissions:
   contents: read
 
 jobs:
+  core-tests:
+    name: chunktech_core unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned Rust toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: chunktech-core
+      - run: cargo test --locked -p chunktech_core
+
   darwin-arm64:
     name: Build .lgx packages (darwin-arm64)
     runs-on: macos-15
