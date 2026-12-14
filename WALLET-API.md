@@ -106,7 +106,7 @@ For non-Names apps, returns the public network configuration (never private wall
   - `amount`: positive decimal integer string (base units).
   - `destination`: LNS name (home zone only), `Public/<id>`, initial key (66 hex), or pay address (`lezpay:`).
   - Sheet shows amount, destination, token name & definition ID, and Program Registry label (or profile label for the network's own token program).
-  - Status fields: `asset`, `asset_kind` (`"native"` | `"token"`), `token_name`, `amount`, `destination`, `zone`, `zone_channel`, `account`, `tx`.
+  - Status fields: `asset`, `asset_kind` (`"native"` | `"token"`), `token_name`, `amount`, `destination`, `zone`, `zone_channel`, `account`, `tx` (the last hash the payment's job submitted, from 0.24).
 
 ### 3.3 `call` — Single Public Program Call
 - `propose_call(program_id: String, accounts_json: String, instruction_hex: String, summary: String)`
@@ -205,6 +205,8 @@ The payloads, answers and limits are in `LEZ-INTENT-SPEC` v1; in short:
   becomes one `calls` request (3.3b); the answer is `{version, account, complete, calls: [{index, status, tx?, reason?}]}`.
 - `lez.tokens.send` `{version: 1, network: {zone_id}, ref, token: "lez" | definition, amount, to, memo?, from?, token_program?}`
   becomes one `transfer` request (3.2); the answer is `{version, from, to, to_name?, token, amount, complete, txs: [{kind, status, tx}]}`.
+- A `to` that is an LNS name is resolved first (`recipient`) and the payment filed to its public
+  account; the sheet shows both. Not registered, or private payments only: `failed`.
 - No `connect` first: the app sees no account until the person approves, and the sheet says the
   app asked through Basecamp. A `memo` is shown as the app's words and is not sent on chain.
 - names_ui checks the payload (`basecamp/qml/intent.mjs`, tests in `basecamp/intent.test.mjs`) and

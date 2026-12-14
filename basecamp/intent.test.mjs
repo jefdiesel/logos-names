@@ -154,16 +154,26 @@ check("all done: complete, confirmed hashes", I.outcome({ state: "done", account
 const partial = I.outcome({ state: "failed", account: "Public/" + ACCT, items: [{ state: "done", tx: tx1 }, { state: "failed", error: "not enough LEZ for the fee" }, { state: "skipped" }] }, S)
 check("a later call failed: ok with each call's state, held for the person", [partial.ok, partial.held, partial.data.complete, partial.data.calls.map(c => c.status), partial.data.calls[1].reason], [true, true, false, ["confirmed", "failed", "not_sent"], "funds"])
 check("failed before anything was sent: failed, held", I.outcome({ state: "failed", items: [{ state: "failed", error: "the sequencer can't be reached" }, { state: "skipped" }] }, S), { final: true, ok: false, data: undefined, error: "failed", held: true })
-check("reverted on chain counts as sent", I.outcome({ state: "failed", items: [{ state: "failed", error: "it was sent and failed on chain; its fee was charged" }] }, S).ok, true)
+// The batch worker's own words for a call it sent (lib.rs, run_batch's send_item).
+const reverted = I.outcome({ state: "failed", items: [{ state: "failed", error: tx1 + " was included in block 17200 but reverted: it failed on chain; its fee of 900 was charged and nothing else applied" }, { state: "skipped" }] }, S)
+check("reverted on chain: sent, failed with its hash, reason chain", [reverted.ok, reverted.data.calls[0]], [true, { index: 0, status: "failed", reason: "chain", tx: tx1 }])
+const unconfirmed = I.outcome({ state: "failed", items: [{ state: "done", tx: tx1 }, { state: "failed", error: tx2 + " was sent but not confirmed in a block yet; check Activity before retrying" }] }, S)
+check("sent, not confirmed yet: submitted with its hash", unconfirmed.data.calls[1], { index: 1, status: "submitted", tx: tx2 })
+check("a failure that names no hash sent nothing", I.outcome({ state: "failed", items: [{ state: "failed", error: "gas too low" }] }, S).ok, false)
+check("approved or running: not final, never cancelled", [I.outcome({ state: "approved" }, S).final, I.outcome({ state: "running", items: [] }, T, {}).final], [false, false])
 const timed = I.outcome({ state: "failed", error: "stopped before the rest: the time the asking app allows ran out.", items: [{ state: "done", tx: tx1 }, { state: "skipped" }] }, S)
 check("stopped by time: the rest not_sent", [timed.ok, timed.data.calls[1].status], [true, "not_sent"])
 const forced = I.outcome({ state: "running", items: [{ state: "done", tx: tx1 }, { state: "sending" }, { state: "pending" }] }, S, null, true)
 check("time up while sending: in flight is submitted", forced.data.calls.map(c => c.status), ["confirmed", "submitted", "not_sent"])
 const tp = { token: "lez", amount: "250", to: "alice" }
-check("a token send done", I.outcome({ state: "done", account: "Public/" + ACCT, destination: "alice", tx: tx1 }, T, tp), {
+const BOBACCT = "Public/" + PROG
+check("a token send to a name, done: the account it resolved to and the name", I.outcome({ state: "done", account: "Public/" + ACCT, destination: BOBACCT, tx: tx1 }, T, tp, false, BOBACCT), {
     final: true, ok: true, error: "", held: false,
-    data: { version: 1, from: "Public/" + ACCT, to: "", token: "lez", amount: "250", complete: true, txs: [{ kind: "transfer", status: "confirmed", tx: tx1 }], to_name: "alice" }
+    data: { version: 1, from: "Public/" + ACCT, to: BOBACCT, token: "lez", amount: "250", complete: true, txs: [{ kind: "transfer", status: "confirmed", tx: tx1 }], to_name: "alice" }
 })
+check("a token send still running at 9 minutes: submitted", I.outcome({ state: "running", account: "Public/" + ACCT, destination: BOBACCT }, T, tp, true, BOBACCT).data.txs, [{ kind: "transfer", status: "submitted" }])
+check("a payment that reverted: failed with its hash", I.outcome({ state: "failed", destination: BOBACCT, tx: tx1, problem: "the transaction reverted" }, T, tp, false, BOBACCT).data.txs, [{ kind: "transfer", status: "failed", reason: "chain", tx: tx1 }])
+check("a payment not seen yet: submitted", I.outcome({ state: "failed", destination: BOBACCT, tx: tx1, problem: "sent; not seen yet in a block" }, T, tp, false, BOBACCT).data.txs[0].status, "submitted")
 check("a token send that failed unsent: failed", I.outcome({ state: "failed", destination: "alice" }, T, tp).error, "failed")
 check("a token send to an account names it", I.outcome({ state: "done", destination: "Public/" + ACCT, tx: tx1 }, T, { token: "lez", amount: "1", to: ACCT }).data.to, "Public/" + ACCT)
 

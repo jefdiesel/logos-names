@@ -9127,7 +9127,8 @@ Item {
     // a time; a newer one never replaces the one on screen. Answered by 9 minutes; no call
     // starts after 6. A problem is shown first and answered when the person closes it.
 
-    property var lezIntent: null   // {id, intent, params, requester, received, checked, digest, request, held}
+    // {id, intent, params, requester, received, checked, digest, request, held, toName, toAccount, hint, reading}
+    property var lezIntent: null
 
     function lezIntentArrived(requestId, intent, params, requesterName) {
         if (lezIntent !== null) {
@@ -9135,14 +9136,18 @@ Item {
             logos.respond(requestId, false, undefined, "failed")
             return
         }
-        var checked = intent === Intent.SEND_INTENT ? Intent.checkSend(params) : Intent.checkTokens(params)
+        // A plain copy: what Basecamp hands over may be a host object, not a JS one.
+        var plain = null
+        try { plain = JSON.parse(JSON.stringify(params)) } catch (e) { plain = null }
+        var checked = intent === Intent.SEND_INTENT ? Intent.checkSend(plain) : Intent.checkTokens(plain)
         if (!checked.ok) {
             console.log("names_ui: " + intent + " from " + requesterName + " is malformed: " + checked.why)
             logos.respond(requestId, false, undefined, "bad_request")
             return
         }
-        lezIntent = { id: requestId, intent: intent, params: params, requester: String(requesterName || ""), received: Date.now(),
-                      checked: checked, digest: Qt.md5(Intent.canonical(params)), request: "", held: null }
+        lezIntent = { id: requestId, intent: intent, params: plain, requester: String(requesterName || ""), received: Date.now(),
+                      checked: checked, digest: Qt.md5(Intent.canonical(plain)), request: "", held: null,
+                      toName: "", toAccount: "", hint: checked.prefer ? "Public/" + checked.prefer : "", reading: false }
         console.log("names_ui: " + intent + " from " + requesterName + " (" + (checked.count || 1) + " to send)")
         lezIntentPoll.restart()
         lezIntentStart()
@@ -9162,12 +9167,50 @@ Item {
                     return
                 }
                 // Asked again with the same ref: answered from that request, nothing sent again.
+                console.log("names_ui: " + it.requester + " repeated the ref of request " + found.request)
                 it.request = String(found.request)
+                it.toName = it.checked.named ? it.checked.destination : ""
                 lezIntentCheck(false)
                 return
             }
-            lezIntentFile()
+            if (it.intent === Intent.TOKENS_INTENT && it.checked.named)
+                lezIntentResolve(0)
+            else
+                lezIntentFile()
         }, function(error) { lezIntentFail(error) })
+    }
+
+    /// A payment to a name goes to the public account the name gives now (v1 pays public
+    /// accounts only); the sheet shows both. A name with none, or not registered, is failed.
+    function lezIntentResolve(tries) {
+        var it = lezIntent
+        var name = it.checked.destination
+        askLater("recipient", [name], function(found) {
+            if (lezIntent !== it)
+                return
+            if (!found) {
+                say(appShown(it.requester) + " asked to pay " + name + ", which isn't registered. Nothing was sent.", true)
+                lezIntentAnswer(false, undefined, "failed")
+                return
+            }
+            if (!found["public"]) {
+                say(appShown(it.requester) + " asked to pay " + name + ", which takes only private payments. Nothing was sent.", true)
+                lezIntentAnswer(false, undefined, "failed")
+                return
+            }
+            it.toName = String(found.name || name)
+            it.toAccount = "Public/" + String(found["public"]).replace(/^Public\//, "")
+            lezIntentFile()
+        }, function(error) {
+            if (lezIntent !== it)
+                return
+            // Where a name is paid is read on the module's own thread: asked again by itself.
+            if (error === moduleBusy && tries < 40) {
+                againAfter(1500, function() { if (lezIntent === it) lezIntentResolve(tries + 1) })
+                return
+            }
+            lezIntentFail(error)
+        })
     }
 
     function lezIntentFile() {
@@ -9176,11 +9219,12 @@ Item {
         var method = it.intent === Intent.SEND_INTENT ? "intent_calls" : "intent_transfer"
         var args = it.intent === Intent.SEND_INTENT
             ? [it.requester, c.zone, c.ref, it.digest, c.calls_json, c.summary, c.options_json, String(it.received + Intent.STOP_AFTER_MS)]
-            : [it.requester, c.zone, c.ref, it.digest, c.asset, c.amount, c.destination, c.memo]
+            : [it.requester, c.zone, c.ref, it.digest, c.asset, c.amount, it.toAccount !== "" ? it.toAccount : c.destination, c.memo]
         askLater(method, args, function(value) {
             if (lezIntent !== it)
                 return
             it.request = String(value && value.request ? value.request : "")
+            console.log("names_ui: " + it.intent + " from " + it.requester + " filed as request " + it.request)
             loadAppRequests()
         }, function(error) { lezIntentFail(error) }, 60000)
     }
@@ -9221,22 +9265,30 @@ Item {
                 lezIntentAnswer(false, undefined, "timeout")
             return
         }
+        // The module answers one call at a time: a read still out is not asked again.
+        if (it.reading && !force)
+            return
+        it.reading = true
         askLater("request_status", [it.request], function(view) {
+            it.reading = false
             if (lezIntent !== it || it.held !== null)
                 return
-            var o = Intent.outcome(view, it.intent, it.params, force)
+            var o = Intent.outcome(view, it.intent, it.params, force, it.toAccount)
             if (!o.final)
                 return
             if (force && view && view.state === "pending")
                 askLater("reject_request", [it.request], function() { loadAppRequests() }, function() {})
             if (o.held && !force) {
-                // The person reads what went wrong first; closing it answers the app.
+                // The person reads what went wrong first; closing it answers the app. The wallet's
+                // own answer path may have opened that sheet already.
                 it.held = o
-                appFailure = { request: { id: it.request, app: it.requester, via: "intent" }, problem: String(view.problem || view.error || ""), told: "" }
+                if (appFailure === null || String(appFailure.request.id) !== it.request)
+                    appFailure = { request: { id: it.request, app: it.requester, via: "intent" }, problem: String(view.problem || view.error || ""), told: "" }
                 return
             }
             lezIntentAnswer(o.ok, o.data, o.error)
         }, function(error) {
+            it.reading = false
             if (force)
                 lezIntentAnswer(false, undefined, "timeout")
         })
@@ -10783,7 +10835,8 @@ Item {
             } else if (step.action === "reset") {
                 if (appChosenFor !== "")
                     console.log("names_ui: request " + request.id + " sheet changed: " + step.key.split("|").slice(0, 4).join("|"))
-                var hint = request.app === "lez_bridge" ? bridgeHintAccount : ""
+                var hint = request.app === "lez_bridge" ? bridgeHintAccount
+                    : (lezIntent !== null && lezIntent.request === String(request.id) ? lezIntent.hint : "")
                 var newRequest = appChosenFor.split("|")[0] !== String(request.id)
                 appChosenFor = step.key
                 appTicksTouched = false
@@ -12276,6 +12329,13 @@ Item {
             Fact { visible: root.zoneFact(sheetBody.request) !== ""; label: "Zone"; value: root.zoneFact(sheetBody.request) }
             Fact { visible: !root.appIsToken(sheetBody.request); label: "Asset"; value: sheetBody.kind === "transfer" ? sheetBody.request.asset + " (the native token)" : "" }
             Fact { label: "Amount"; value: sheetBody.kind === "transfer" ? root.appSends(sheetBody.request) : "" }
+            Hint {
+                readonly property string toName: root.lezIntent !== null && root.lezIntent.request === String(sheetBody.request ? sheetBody.request.id : "") ? root.lezIntent.toName : ""
+                visible: sheetBody.kind === "transfer" && toName !== ""
+                textFormat: Text.PlainText
+                font.pixelSize: root.px(15)
+                text: toName !== "" ? "The app asked to pay " + toName + "; this is the public account " + toName + " gives now." : ""
+            }
             Hint {
                 visible: sheetBody.kind === "transfer" && !!sheetBody.request.memo
                 textFormat: Text.PlainText

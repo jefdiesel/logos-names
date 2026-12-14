@@ -342,15 +342,51 @@ export function canonical(value) {
 /// A failed transaction's reason as one of the spec's words.
 export function reasonOf(error) {
     var text = String(error || "").toLowerCase()
-    if (/revert|failed on chain|refused it|program said/.test(text))
+    if (/reverted|failed on chain/.test(text))
         return "chain"
-    if (/fee|fund|balance|enough|short/.test(text))
+    if (/time the asking app allows/.test(text))
+        return "time"
+    if (/fee|fund|balance|enough|short|holds \d/.test(text))
         return "funds"
     if (/reach|network|connect|timed out|timeout|unreachable/.test(text))
         return "network"
-    if (/time the asking app allows/.test(text))
-        return "time"
     return "other"
+}
+
+// What the batch runner says of a call it sent (provider_batch / the batch worker): its hash first,
+// then either "was included in block N but reverted" (on chain, fee charged) or "was sent but not
+// confirmed in a block yet" (may still land). Any other failure sent nothing.
+const SENT_HASH = /^([0-9a-fA-F]{64}) was (included in|sent but not confirmed)/
+// A payment job's words for a change it sent and stopped waiting for (cli::not_seen_yet).
+const NOT_SEEN = /not seen yet|not found in preconfigured|in no block|was not applied: it was not in a block|not confirmed in a block yet/i
+
+/// A call's row in the answer, from the batch's item view.
+export function callRow(item, index) {
+    var it = item || {}
+    var st = String(it.state || "")
+    var row = { index: index }
+    if (st === "done") {
+        row.status = "confirmed"
+        row.tx = String(it.tx || "")
+    } else if (st === "sending") {
+        row.status = "submitted"
+        if (it.tx)
+            row.tx = String(it.tx)
+    } else if (st === "failed") {
+        var sent = SENT_HASH.exec(String(it.error || ""))
+        if (sent && sent[2] === "sent but not confirmed") {
+            row.status = "submitted"
+            row.tx = sent[1].toLowerCase()
+        } else {
+            row.status = "failed"
+            row.reason = reasonOf(it.error)
+            if (sent)
+                row.tx = sent[1].toLowerCase()
+        }
+    } else {
+        row.status = "not_sent"
+    }
+    return row
 }
 
 // A request the person or the wallet ended before anything was sent.
@@ -359,8 +395,9 @@ const ENDED = ["rejected", "expired", "cancelled"]
 /// Where a Names request filed for an intent stands, as the intent's answer:
 /// `{final: false}` while it waits or sends, else `{final: true, ok, data, error, held}`;
 /// `held` means the person should read why before the answer goes (the spec's hold rule).
-/// `force` (the time is up) answers whatever stands now.
-export function outcome(view, intent, params, force) {
+/// `force` (the time is up) answers whatever stands now. `toAccount` is the account a name
+/// resolved to when the request was filed.
+export function outcome(view, intent, params, force, toAccount) {
     var waiting = { final: false }
     if (!isObject(view))
         return force ? { final: true, ok: false, data: undefined, error: "failed", held: false } : waiting
@@ -368,75 +405,59 @@ export function outcome(view, intent, params, force) {
     if (ENDED.indexOf(state) >= 0)
         return { final: true, ok: false, data: undefined, error: "cancelled", held: false }
     // Never approved in time: the wallet closes it (the spec's 9 minutes).
-    if (state === "pending" || state === "approved")
+    if (state === "pending")
         return force ? { final: true, ok: false, data: undefined, error: "cancelled", held: false } : waiting
-    if ((state === "running" || state === "sent") && !force)
+    // Approved and under way (or a state this file doesn't know): never "cancelled" once the person
+    // said yes; at the time limit, what stands is answered (sent ones as submitted).
+    if (state !== "done" && state !== "failed" && !force)
         return waiting
-    return intent === TOKENS_INTENT ? tokensOutcome(view, params) : sendOutcome(view)
+    return intent === TOKENS_INTENT ? tokensOutcome(view, params, toAccount) : sendOutcome(view)
 }
 
 function sendOutcome(view) {
     var items = Array.isArray(view.items) ? view.items : []
-    var calls = []
-    var anySent = false
-    var complete = items.length > 0
-    for (var i = 0; i < items.length; i++) {
-        var it = items[i] || {}
-        var st = String(it.state || "")
-        var row = { index: i }
-        if (st === "done") {
-            row.status = "confirmed"
-            row.tx = String(it.tx || "")
-            anySent = true
-        } else if (st === "sending") {
-            row.status = "submitted"
-            if (it.tx)
-                row.tx = String(it.tx)
-            anySent = true
-            complete = false
-        } else if (st === "failed") {
-            row.status = "failed"
-            row.reason = reasonOf(it.error)
-            if (row.reason === "chain")
-                anySent = true
-            complete = false
-        } else {
-            row.status = "not_sent"
-            complete = false
-        }
-        calls.push(row)
-    }
+    var calls = items.map(callRow)
+    var anySent = calls.some(function(row) { return row.status !== "not_sent" && !(row.status === "failed" && !row.tx) })
     if (!anySent)
-        return { final: true, ok: false, data: undefined, error: "failed", held: true }
+        return { final: true, ok: false, data: undefined, error: "failed", held: String(view.state) === "failed" }
+    var complete = calls.length > 0 && calls.every(function(row) { return row.status === "confirmed" })
     var data = { version: VERSION, account: String(view.account || ""), complete: complete, calls: calls }
     if (view.fee_spent)
         data.fee_spent = String(view.fee_spent)
-    return { final: true, ok: true, data: data, error: "", held: !complete }
+    return { final: true, ok: true, data: data, error: "", held: !complete && String(view.state) === "failed" }
 }
 
-function tokensOutcome(view, params) {
+function tokensOutcome(view, params, toAccount) {
     var state = String(view.state || "")
     var tx = String(view.tx || "")
-    var status = state === "done" ? "confirmed" : (state === "failed" ? "failed" : "submitted")
+    var problem = String(view.problem || view.error || "")
     if (state === "failed" && tx === "")
         return { final: true, ok: false, data: undefined, error: "failed", held: true }
-    var destination = String(view.destination || (params && params.to) || "")
+    var row = { kind: "transfer" }
+    if (state === "done")
+        row.status = "confirmed"
+    else if (state === "failed" && !NOT_SEEN.test(problem)) {
+        row.status = "failed"
+        row.reason = reasonOf(problem)
+    } else
+        row.status = "submitted"
+    if (tx !== "")
+        row.tx = tx
+    var asked = params ? String(params.to || "") : ""
+    var named = toAccount !== undefined && toAccount !== ""
+    var destination = String(view.destination || "")
     var data = {
         version: VERSION,
         from: String(view.account || ""),
-        to: destination.indexOf("Public/") === 0 ? destination : "",
+        to: named ? toAccount : (destination.indexOf("Public/") === 0 ? destination : "Public/" + destination),
         token: params ? params.token : "",
         amount: params ? params.amount : String(view.amount || ""),
         complete: state === "done",
-        txs: [{ kind: "transfer", status: status }]
+        txs: [row]
     }
-    if (tx !== "")
-        data.txs[0].tx = tx
-    if (status === "failed")
-        data.txs[0].reason = reasonOf(view.error)
-    if (destination.indexOf("Public/") !== 0)
-        data.to_name = destination
-    return { final: true, ok: true, data: data, error: "", held: state !== "done" }
+    if (named)
+        data.to_name = asked.trim().toLowerCase()
+    return { final: true, ok: true, data: data, error: "", held: state === "failed" }
 }
 
 /// How an error from filing the request is answered: another network or a full queue is the

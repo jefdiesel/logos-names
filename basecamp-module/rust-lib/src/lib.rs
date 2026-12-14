@@ -15193,6 +15193,14 @@ impl Names {
                         continue;
                     }
                 }
+                // A payment's hash for the app that asked (`tx`, 0.24: a Basecamp intent's answer
+                // names it): the last one the job submitted, when it got that far.
+                if kind == provider::TRANSFER && request["tx"].as_str().is_none_or(str::is_empty) {
+                    let whole = job_id.as_deref().and_then(|job| jobs.as_ref().map(|j| j.whole_log(job))).unwrap_or_default();
+                    if let Some(tx) = cli::job_tx_hash(&whole) {
+                        request["tx"] = json!(tx);
+                    }
+                }
                 request["state"] = json!(if done { "done" } else { "failed" });
                 request["finished"] = json!(now);
                 if !done {
@@ -21913,6 +21921,30 @@ mod tests {
         let full = parsed(&names.request_status(id))["value"].clone();
         assert!(full["problem"].as_str().unwrap().contains("holds 1200"), "{full}");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 0.24: a payment's request carries the hash its job submitted, done or not, so an app (and a
+    /// Basecamp intent's answer) can name the transaction.
+    #[test]
+    fn a_payment_request_carries_the_hash_its_job_submitted() {
+        for (tag, script, state) in [
+            ("provider-tx-done", "echo 'submitted 0xAB12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12'; exit 0", "done"),
+            ("provider-tx-failed", "echo 'submitted ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12'; echo 'Error: it reverted' >&2; exit 1", "failed"),
+        ] {
+            let (mut names, dir) = with_wallet(tag, script);
+            connect(&mut names, "tips_ui", &format!("Public/{PUBLIC}"));
+            as_caller(app("tips_ui"));
+            let asked = parsed(&names.propose_transfer("LEZ".into(), "5000".into(), format!("Public/{OTHER}")))["value"].clone();
+            let id = asked["request"].as_str().unwrap().to_owned();
+            let started = approve(&mut names, &id, &format!("Public/{PUBLIC}"));
+            job_end(&mut names, started["value"]["job"].as_str().unwrap());
+            as_caller(app("tips_ui"));
+            let status = parsed(&names.request_status(id))["value"].clone();
+            assert_eq!(status["state"], state, "{status}");
+            assert_eq!(status["tx"], "ab12".repeat(16), "{status}");
+            as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     /// M-2: while the Program Registry is still being asked (who publishes the app, what a program

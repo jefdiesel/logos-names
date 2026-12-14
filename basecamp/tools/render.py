@@ -2035,8 +2035,11 @@ _INTENT_CALLS = {"id": "r1", "kind": "calls", "app": "chunktech", "via": "intent
 _INTENT_PAY = {"id": "r1", "kind": "transfer", "app": "vesting_ui", "via": "intent", "created": 0, "expires": 4102444800000,
                "asset": "LEZ", "asset_kind": "native", "amount": "2500000", "destination": "alice", "destination_kind": "name", "memo": "lunch \u202eon me",
                "choices": [{"account": "Public/CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk", "label": "Names wallet, main public account", "pays": True}]}
-for _name, _req in [("approve-intent-calls", _INTENT_CALLS), ("approve-intent-transfer", _INTENT_PAY)]:
-    SCENARIOS[_name] = 'root.openWallet("home"); Qt.callLater(function() { root.setWalletNet("0.4"); root.againAfter(300, function() { root.appRequests = [%s]; root.appChosen = ["Public/CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk"]; root.appChosenFor = "r1" }) })' % json.dumps(_req)
+_INTENT_PAY_NAMED = dict(_INTENT_PAY, destination="Public/7wx3U7qMRWopjKXH67t9WpuNiNyB12pXUhB6CNA1LznR", destination_kind="account", memo="")
+for _name, _req, _named in [("approve-intent-calls", _INTENT_CALLS, ""), ("approve-intent-transfer", _INTENT_PAY, ""), ("approve-intent-transfer-named", _INTENT_PAY_NAMED, "alice")]:
+    # The named one: names_ui resolved "alice" to an account and filed it (lezIntent.toName).
+    _who = 'root.lezIntent = {"id": "b1", "request": "r1", "toName": "%s", "hint": "", "held": null}; ' % _named if _named else ""
+    SCENARIOS[_name] = 'root.openWallet("home"); Qt.callLater(function() { root.setWalletNet("0.4"); root.againAfter(300, function() { ' + _who + 'root.appRequests = [%s]; root.appChosen = ["Public/CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk"]; root.appChosenFor = "r1" }) })' % json.dumps(_req)
     MOCKS[_name] = _TOK_MOCK
     HEIGHTS[_name] = 1500
 

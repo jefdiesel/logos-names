@@ -6,6 +6,8 @@
   - `lez.tokens.send`: LEZ or a token, to an account or an LNS name. Filed as a `transfer` request.
 - The approval sheet says the app asked through Basecamp and sees no account until approval; a token send's memo is shown as the app's own words (it is not put on chain).
 - Module (names_ui only): `intent_calls`, `intent_transfer` (check the network against the wallet's sequencer `getZoneId` and that the app's `ref` isn't standing), `intent_find`. A batch can carry `stop_at`: no call starts after it, and the rest are skipped with a plain reason.
+- A token send to an LNS name is filed to the public account the name gives at that moment; the sheet shows the name and the account. A name that isn't registered, or takes only private payments, is answered `failed`.
+- **A payment request now carries its transaction hash** (`tx` in `request_status`): the last one its job submitted, done or failed. Before, only batches and private calls had it.
 - names_ui answers one intent at a time, within 9 minutes; a batch filed for an intent starts no call after 6 minutes. A failed or partial send is shown first, and the app is answered when the person closes it.
 
 ## Known limits
