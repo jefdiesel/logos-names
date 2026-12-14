@@ -224,6 +224,16 @@ Every release (Names, ChunkTech, Vest, any Basecamp package) follows `PUBLISHING
 file per package per version, test the signed files, one GitHub release, the package repository's
 `index.json` carries each `manifest.sig`, then the site (front page included).
 
+## Release 0.23.9
+
+- Branch `hl-1`, build commit c9fcc7b (CI: Basecamp packages macOS run 49150632141, Linux run
+  49150634896). One signed release `names-0.23.9` (names 9d271b72…, names_ui 37c0fe74…, both for
+  macOS and Linux, signer LNS) and the CLI pre-release `cli-0.23.9`. CHANGES-0.23.9.md has the
+  changes and known limits. Package repository index deployed with each package's signature.
+- Tested: headless rounds 2 and 3 on a Basecamp 0.4.1 test copy (round 3 on the signed files);
+  from the package repository a fresh install and upgrades from 0.20.4, unsigned 0.23.8 and signed
+  0.23.8 (no uninstall needed); the CLI RC through install.sh.
+
 ## Release 0.21.21
 
 - Branch `names-release-0221`: 0.21.18 (names-privacy-0218, round 2 to 36b38f0), 0.21.19

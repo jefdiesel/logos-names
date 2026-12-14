@@ -1,70 +1,69 @@
 #!/bin/sh
-# Builds and publishes the `names` command line.
+# Publishes the `names` command line as a release candidate, as PUBLISHING.md (step 4b) describes.
 #
-#   scripts/publish-cli.sh
+#   scripts/publish-cli.sh <build-commit>
 #
-# macOS (Apple silicon): built on the Mac mini (see README, "Build and test").
-# Linux x86_64: the artifact of the latest successful "CLI release build" run
-# (`gh workflow run cli-release.yml` first if the CLI changed).
-# Both binaries and the man pages (names-man.tar.gz), with SHA-256 files and
-# signatures (.sig, made with the key at $NAMES_SIGNING_KEY, default
-# ~/.config/logos-names/release-signing-key; its public half is
-# scripts/release-signing-key.pub and embedded in install.sh), go to
-# a GitHub release of this repository, which install.sh downloads from. The MCP
-# server is bundled as gateway/public/mcp.js, and the static site (guide, install.sh)
-# is deployed.
+# Run it after `scripts/publish-basecamp.sh sign <build-commit>`: the binaries are the names tool the
+# signed app package bundles (qml/bundled/names-lez04, built by CI from <build-commit>), the macOS one
+# from the darwin-arm64 variant and the Linux one from the linux-amd64 variant, so the CLI and the app
+# are the same bytes. The man pages come from the macOS binary. Each file gets a .sha256 and a .sig
+# (release key at $NAMES_SIGNING_KEY, default ~/.config/logos-names/release-signing-key; public half
+# scripts/release-signing-key.pub, embedded in install.sh).
+#
+# The release is a pre-release `cli-<version>`, not Latest: install.sh installs Latest, which is the
+# stable CLI. Promote with `gh release edit cli-<version> --prerelease=false --latest` (same files).
+# This script deploys nothing: the gateway is deployed only from ~/logos/worktrees/names-release-0221/gateway.
 set -eu
 cd "$(dirname "$0")/.."
 
-MINI=${MINI:-minim4}
-DEV=/Volumes/exos162/logos/dev
-DL=dist
+commit=${1:-}
+[ -n "$commit" ] || { echo "usage: $0 <build-commit>" >&2; exit 2; }
+commit=$(git rev-parse --verify "$commit^{commit}")
 KEY=${NAMES_SIGNING_KEY:-$HOME/.config/logos-names/release-signing-key}
-[ -f "$KEY" ] || { echo "signing key not found at $KEY; set NAMES_SIGNING_KEY (public half: scripts/release-signing-key.pub)" >&2; exit 1; }
-rm -rf "$DL" && mkdir -p "$DL"
+[ -f "$KEY" ] || { echo "signing key not found at $KEY" >&2; exit 1; }
+REPO=jefdiesel/logos-names
+set -- dist/basecamp/names_ui-*.lgx
+[ $# -eq 1 ] && [ -f "$1" ] || { echo "no signed app package in dist/basecamp: run scripts/publish-basecamp.sh sign $commit first" >&2; exit 1; }
+app=$1
+DL=dist/cli
+rm -rf "$DL" && mkdir -p "$DL/x"
 
-echo "== macOS arm64 (on $MINI)"
-rsync -a --delete --exclude target --exclude .git --exclude node_modules ./ "$MINI:$DEV/logos-names/"
-ssh "$MINI" "export PATH=\$HOME/.cargo/bin:\$HOME/.risc0/bin:/opt/homebrew/bin:\$PATH;
-  cd $DEV/logos-names && CARGO_TARGET_DIR=$DEV/target-names cargo build --locked --release -p names_cli"
-scp -q "$MINI:$DEV/target-names/release/names" "$DL/names-macos-arm64"
+tar xzf "$app" -C "$DL/x" variants/darwin-arm64/qml/bundled/names-lez04 variants/linux-amd64/qml/bundled/names-lez04
+install -m 755 "$DL/x/variants/darwin-arm64/qml/bundled/names-lez04" "$DL/names-macos-arm64"
+install -m 755 "$DL/x/variants/linux-amd64/qml/bundled/names-lez04" "$DL/names-linux-x86_64"
+rm -rf "$DL/x"
+case "$(uname -s)-$(uname -m)" in Darwin-arm64) ;; *) echo "run this on an Apple-silicon Mac (it runs the macOS binary)" >&2; exit 1 ;; esac
+version=$("$DL/names-macos-arm64" --version | awk '{print $2}')
+grep -aq "$version (LEZ" "$DL/names-linux-x86_64" || { echo "the Linux binary is not $version" >&2; exit 1; }
+tag=cli-$version
 
-echo "== man pages (from the macOS build; they are the same everywhere)"
-ssh "$MINI" "rm -rf /tmp/names-man && $DEV/target-names/release/names man /tmp/names-man/man1 &&
-  tar -C /tmp/names-man -czf /tmp/names-man.tar.gz man1"
-scp -q "$MINI:/tmp/names-man.tar.gz" "$DL/names-man.tar.gz"
+echo "== man pages"
+"$DL/names-macos-arm64" man "$DL/man/man1" >/dev/null
+tar -C "$DL/man" -czf "$DL/names-man.tar.gz" man1
+rm -rf "$DL/man"
 
-echo "== linux x86_64 (CI artifact)"
-run=$(gh run list --workflow cli-release.yml --status success --limit 1 --json databaseId --jq '.[0].databaseId')
-[ -n "$run" ] || { echo "no successful cli-release run; start one with: gh workflow run cli-release.yml" >&2; exit 1; }
-tmp=$(mktemp -d)
-gh run download "$run" --name names-linux-x86_64 --dir "$tmp"
-cp "$tmp/names-linux-x86_64" "$DL/names-linux-x86_64"
-rm -rf "$tmp"
-
-echo "== MCP server, bundled into one file"
-(cd gateway && npx rolldown ../mcp/server.js --platform node --format esm --file public/mcp.js)
-
-for f in "$DL"/names-macos-arm64 "$DL"/names-linux-x86_64 "$DL"/names-man.tar.gz gateway/public/mcp.js; do
-  case "$f" in *.tar.gz) chmod 644 "$f" ;; *) chmod 755 "$f" ;; esac
-  (cd "$(dirname "$f")" && shasum -a 256 "$(basename "$f")" > "$(basename "$f").sha256")
-  cat "$f.sha256"
-done
-
-echo "== sign the release files"
-for f in "$DL"/names-macos-arm64 "$DL"/names-linux-x86_64 "$DL"/names-man.tar.gz; do
-  rm -f "$f.sig"
+echo "== sign"
+for f in "$DL/names-macos-arm64" "$DL/names-linux-x86_64" "$DL/names-man.tar.gz"; do
+  (cd "$DL" && shasum -a 256 "$(basename "$f")" > "$(basename "$f").sha256")
   ssh-keygen -Y sign -q -f "$KEY" -n logos-names-release "$f"
-  [ -s "$f.sig" ] || { echo "signing $f failed" >&2; exit 1; }
+  echo "logos-names-release $(cat scripts/release-signing-key.pub)" > "$DL/allowed"
+  ssh-keygen -Y verify -f "$DL/allowed" -I logos-names-release -n logos-names-release -s "$f.sig" < "$f" >/dev/null ||
+    { echo "$f: signature does not verify" >&2; exit 1; }
 done
+rm -f "$DL/allowed"
+cat "$DL"/*.sha256
 
-echo "== GitHub release"
-TAG=cli-$(date -u +%Y%m%d-%H%M)
-gh release create "$TAG" --latest --title "names CLI $TAG" \
-  --notes "names for macOS (Apple silicon) and Linux (x86_64), with man pages. Install: curl -fsSL https://logos-names.wrapit.workers.dev/install.sh | sh" \
+echo "== GitHub pre-release $tag at $(git rev-parse --short "$commit")"
+gh release view "$tag" --repo "$REPO" >/dev/null 2>&1 && { echo "$tag exists: a public file never changes, a fix gets a new version" >&2; exit 1; }
+gh release create "$tag" --repo "$REPO" --target "$commit" --prerelease --latest=false \
+  --title "names CLI $version (release candidate)" \
+  --notes "The names command line $version for macOS (Apple silicon) and Linux (x86_64), with man pages; the same tool Names Wallet $version bundles. A release candidate: the plain installer still installs the stable CLI.
+
+Install this release candidate:
+curl -fsSL https://logos-names.wrapit.workers.dev/install.sh | NAMES_DOWNLOAD_BASE=https://github.com/$REPO/releases/download/$tag sh
+
+What changed: CHANGES-$version.md." \
   "$DL"/names-macos-arm64 "$DL"/names-macos-arm64.sha256 "$DL"/names-macos-arm64.sig \
   "$DL"/names-linux-x86_64 "$DL"/names-linux-x86_64.sha256 "$DL"/names-linux-x86_64.sig \
   "$DL"/names-man.tar.gz "$DL"/names-man.tar.gz.sha256 "$DL"/names-man.tar.gz.sig
-
-echo "== deploy the static site"
-cd gateway && npx cf deploy
+echo "done. Test: curl -fsSL https://logos-names.wrapit.workers.dev/install.sh | NAMES_DOWNLOAD_BASE=https://github.com/$REPO/releases/download/$tag NAMES_INSTALL_DIR=<empty dir> NAMES_SKIP_PROVER=1 sh"

@@ -102,10 +102,10 @@ into the gateway (keeping the previous one in `gateway/index-backups/`); then de
 The CLI ships with every Names release (Jef, 2026-12-13), built from the same commit, so `names
 --version` and the tool inside the module say the same version.
 
-- macOS: the module's own tool, `qml/bundled/names-lez04` from the darwin-arm64 variant of the
-  signed `names_ui-<v>.lgx` (CI built it with `cargo build --release -p names_cli`). Linux:
-  `gh workflow run cli-release.yml -R jefdiesel/logos-names --ref <branch>` (Ubuntu 22.04, older
-  glibc). Man pages: `names man man/man1` with the macOS binary, then `tar -czf names-man.tar.gz`.
+- `scripts/publish-cli.sh <build-commit>` (after `publish-basecamp.sh sign`): both binaries are the
+  tool the signed app package bundles (`qml/bundled/names-lez04`, macOS from the darwin-arm64
+  variant, Linux from the linux-amd64 variant, built by CI on Ubuntu 22.04), so the CLI and the app
+  are the same bytes. Man pages come from the macOS binary. It deploys nothing.
 - Each binary and `names-man.tar.gz` gets a `.sha256` and an SSH `.sig` (release key).
 - `install.sh` installs the release marked **Latest**, which is the stable CLI. So an RC is a
   **pre-release** `cli-<v>`, not Latest. Test it the way RC users install it:
@@ -135,6 +135,9 @@ Basecamp approves the signer the index advertises, then refuses a download signe
 cd ~/logos/worktrees/names-release-0221/gateway && ~/.nvm/versions/node/v24.11.1/bin/cf deploy
 ```
 
+- Copy the deployed `index.json` (and any new icon `.png`) into `gateway/public/basecamp/` on the
+  release branch and commit it, so every checkout holds the live, signed index. A deploy from a
+  checkout with an old index would bring back "not signed as you approved it".
 - Check live: `https://logos-names.wrapit.workers.dev/basecamp/index.json` has the new version,
   each entry has a `signature` whose `did` is the trusted signer, and the sha256 values equal the
   release files.
@@ -150,16 +153,19 @@ What a user gets, not what we have on disk:
   the signed file.
 - On a fresh test copy **without** Names: install through App Manager / Package Manager from our
   repository. Same checks.
-- Script for both: `repotest.sh <tag>` (on the Mini, currently in
-  `/Volumes/exos162/logos/chunktech-042/`).
+- Scripts (on the Mini, `/Volumes/exos162/logos/basecamp-041-upgrade/`, test copies on port 3871):
+  `repoinstall.sh <tag>` (fresh install), `repotest.sh <tag>` (upgrade from Names 0.20.4),
+  `repoup.sh <tag> <module.lgx> <app.lgx>` (install the given files, then upgrade from the
+  repository; use it with the previous release's files). They drive Package Manager with
+  `pm-install.mjs` (`--local`, `--install`, `--upgrade`).
 
 ## 7. Git
 
 - Tag at the build commit (step 4 did this).
 - Move `main` to the release, **fast-forward only, never force**. If `main` has moved on, merge it
   into the release branch first.
-- The repository shows the new features: `CHANGES-<v>.md`, the AGENTS.md release section, README
-  if a feature list changed.
+- The repository shows the new features: `CHANGES-<v>.md`, a `## Release <v>` section in AGENTS.md
+  (build commit, packages, what was tested), README if a feature list changed.
 
 ## 8. nameswallet.app
 
@@ -220,8 +226,8 @@ Same steps. Tags: `chunktech-<v>` (ChunkTech app and `chunktech_core`), `vest-<v
 with only its signed files. An app that should install from our repository needs its own entries in
 `index.json` with their `signature`.
 
-## Known gaps in the tooling
+## Known gaps
 
-`scripts/publish-cli.sh` deploys the gateway from wherever it runs. Deploy only from
-`~/logos/worktrees/names-release-0221/gateway`: build and release the CLI from the release branch,
-then deploy from there. Its macOS build still runs on the Mini.
+- The Linux halves of the packages and the Linux CLI are built and checked by CI, but our test
+  rounds run only on macOS test copies; nothing here runs them on Linux.
+- The two Mac test copy kits (`basecamp-kit-mac`, its `chunkv2` copy) live only on the Mini.
