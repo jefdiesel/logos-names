@@ -121,7 +121,8 @@ impl Module {
             };
             let piece = dry(piece_at)?;
             if !piece.ok {
-                return Err(format!("The fee check failed: {}. Nothing was sent.", if piece.error.is_empty() { "LEZ Wallet gave no reason" } else { &piece.error }));
+                let version = lez.version().unwrap_or_default();
+                return Err(format!("The fee check failed: {}. Nothing was sent.", lezpay::send_error_line(&piece.error, &version)));
             }
             if let Some(why) = &piece.revert {
                 return Err(format!("The fee check says the chain would refuse this piece: {why}. Nothing was sent."));
@@ -313,8 +314,8 @@ impl Module {
                 // LEZ Wallet answered with an error: the send didn't go through it.
                 run.items[at].sending_ms = None;
                 run.approved = false;
-                let why = if out.error.is_empty() { "LEZ Wallet gave no reason".to_owned() } else { out.error.clone() };
-                let progress = format!("Stopped: LEZ Wallet couldn't send {what}: {why}. Fix that (for example Get test LEZ), then press Try again.");
+                let why = lezpay::send_error_line(&out.error, &lez.version().unwrap_or_default());
+                let progress = format!("Stopped: LEZ Wallet couldn't send {what}: {why}. Fix that (for example Get test LEZ), then press Check the fee again.");
                 self.lez_save(&id, run, Some("stopped"), Some(progress), Some(Some(why)))
             }
             Err(Failure::NotLoaded) => {

@@ -2,6 +2,7 @@
 
 use crate::cid::{encode_cid, DEFAULT_CHUNK_PROGRAM};
 use crate::lezpay::{
+    self,
     account_hex, account_of_commitment, b64url, base58_of_hex, classify_message, clean_remote, faucet_answer,
     parse_version, Failure, Http, LezHost, NoHost, Presence,
 };
@@ -62,6 +63,8 @@ struct StandIn {
     poll_script: RefCell<VecDeque<bool>>,
     polls: RefCell<Vec<String>>,
     calls: RefCell<Vec<String>>,
+    /// An error every dry run answers with (lez_core 0.8.0's "wallet FFI error 99").
+    dry_error: Option<String>,
 }
 
 impl StandIn {
@@ -81,6 +84,7 @@ impl StandIn {
             poll_script: RefCell::new(VecDeque::new()),
             polls: RefCell::new(Vec::new()),
             calls: RefCell::new(Vec::new()),
+            dry_error: None,
         }
     }
 
@@ -152,6 +156,9 @@ impl LezHost for StandIn {
             dry_run,
         });
         if dry_run {
+            if let Some(error) = &self.dry_error {
+                return Ok(json!({ "success": false, "tx_hash": "", "error": error }).to_string());
+            }
             return Ok(dry_reply(if message.first() == Some(&1) { "700" } else { "1000" }));
         }
         if let Some(scripted) = self.send_script.borrow_mut().pop_front() {
@@ -496,5 +503,31 @@ fn uploads_saved_before_0_2_0_still_load_as_names_uploads() {
     assert_eq!(listed["value"][0]["upload_id"], "ct-1-1");
     assert_eq!(listed["value"][0]["payer"], "names");
     assert!(listed["value"][0]["lez"].is_null());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_lez_core_that_cannot_sign_is_told_plainly_and_never_sent_to() {
+    assert!(lezpay::send_error_line("send_generic_public_transaction: wallet FFI error 99", "0.8.0").starts_with(lezpay::CANT_SIGN_LINE));
+    assert!(lezpay::send_error_line("send_generic_public_transaction: wallet FFI error 99", "0.8.1").starts_with(lezpay::CANT_SIGN_LINE));
+    assert_eq!(lezpay::send_error_line("send_generic_public_transaction: wallet FFI error 99", "0.9.0"), "send_generic_public_transaction: wallet FFI error 99");
+    assert_eq!(lezpay::send_error_line("insufficient funds", "0.8.0"), "insufficient funds");
+    assert_eq!(lezpay::send_error_line(" ", "0.8.0"), "LEZ Wallet gave no reason");
+
+    let dir = temp_dir("cantsign");
+    let sample = dir.join("a.txt");
+    fs::write(&sample, b"abc").unwrap();
+    let mut module = Module::new(dir.join("data"));
+    let account = base58_of_hex(&signer_hex());
+    let id = parse(&module.lez_prepare_file(sample.to_str().unwrap(), "", ""))["value"]["upload_id"].as_str().unwrap().to_owned();
+    let mut host = StandIn::ready();
+    host.dry_error = Some("send_generic_public_transaction: wallet FFI error 99".to_owned());
+    let q = parse(&module.lez_quote(&host, &id, &account));
+    assert_eq!(q["success"], false);
+    let error = q["error"].as_str().unwrap();
+    assert!(error.contains("can't sign program calls yet") && error.contains("Nothing was sent"), "{error}");
+    // No approval without a passing dry run, and nothing real was sent.
+    assert_eq!(parse(&module.lez_start(&host, &id, &account))["success"], false);
+    assert!(host.real_sends().is_empty());
     let _ = fs::remove_dir_all(&dir);
 }

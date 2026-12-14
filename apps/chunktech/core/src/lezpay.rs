@@ -397,6 +397,31 @@ impl SendOutcome {
     }
 }
 
+/// What ChunkTech says when LEZ Wallet can't sign a program call. lez_core 0.8.0 (and a 0.8.1
+/// built before logos-execution-zone-module c4a403d) never lets an account mention authorize, so
+/// the LEZ 0.4.1 wallet drops the signer's key and every program call fails while it is built
+/// ("no signing account to pay its fees", wallet FFI error 99). The dry run is the gate: nothing
+/// is offered for approval unless it passes.
+pub const CANT_SIGN_LINE: &str = "This LEZ Wallet version can't sign program calls yet (a LEZ Wallet bug that Logos has fixed but not released). Update LEZ Wallet when Logos releases the fix; until then use Names Wallet";
+
+/// Whether `version` may be a lez_core without the mention fix (0.8.0, or 0.8.1 built before it).
+pub fn may_lack_sign_fix(version: &str) -> bool {
+    matches!(parse_version(version), Some((0, 8, 0)) | Some((0, 8, 1)))
+}
+
+/// A send error from LEZ Wallet in plain words: [`CANT_SIGN_LINE`] for the wallet's "error 99"
+/// from a lez_core that may lack the fix, else the wallet's own text.
+pub fn send_error_line(error: &str, version: &str) -> String {
+    let error = error.trim();
+    if error.is_empty() {
+        return "LEZ Wallet gave no reason".to_owned();
+    }
+    if error.contains("wallet FFI error 99") && may_lack_sign_fix(version) {
+        return format!("{CANT_SIGN_LINE} ({error})");
+    }
+    error.to_owned()
+}
+
 /// `lez_core`, through a host. Every call checks presence first: nothing is asked of a
 /// `lez_core` whose endpoint nobody listens on.
 pub struct Lez<'a> {
