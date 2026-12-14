@@ -177,6 +177,28 @@ check("a payment not seen yet: submitted", I.outcome({ state: "failed", destinat
 check("a token send that failed unsent: failed", I.outcome({ state: "failed", destination: "alice" }, T, tp).error, "failed")
 check("a token send to an account names it", I.outcome({ state: "done", destination: "Public/" + ACCT, tx: tx1 }, T, { token: "lez", amount: "1", to: ACCT }).data.to, "Public/" + ACCT)
 
+// A real batch view from the headless matrix (2026-12-14, testnet): four pieces landed, the
+// manifest was sent but sat in the mempool past the tool's wait. The app must hear what was
+// charged and the manifest's hash as submitted, not "failed".
+const stuck = {
+  state: "failed", kind: "calls", count: 5, completed: 4, fee_spent: "32498496",
+  account: "Public/74ktjMUWEnfvG123q2A7b4CMpgtBh5hikTSMgiVEzbgW",
+  problem: "6981c4116dfa6313f8a91c0b30077dd1d3c3b9726df7c733b1e63a1d0ddaa3c5 was sent but not confirmed in a block yet; check Activity before retrying",
+  items: [
+    { state: "done", tx: "b9501cbc192d1fb3ceec018629066373a743c9b8745e222a9c2cd8655409e3d6" },
+    { state: "done", tx: "07b59f252d814a53c4b8adb64ad75a2e1bd03160017c7e16c0394c4b934102ee" },
+    { state: "done", tx: "ef39f5d6a6c50013c77d6a042955c0dd7f6b9bb86e2e702c8309cb6dbe4fb757" },
+    { state: "done", tx: "b595c1aa26f1eed95aa516bf6282845788d0d940a99dae149b94abd7175b816b" },
+    { state: "failed", error: "6981c4116dfa6313f8a91c0b30077dd1d3c3b9726df7c733b1e63a1d0ddaa3c5 was sent but not confirmed in a block yet; check Activity before retrying" },
+  ],
+}
+for (const force of [false, true]) {
+  const o = I.outcome(stuck, S, {}, force)
+  check("stuck manifest (force " + force + "): ok, not complete, held", [o.ok, o.data.complete, o.held], [true, false, true])
+  check("stuck manifest (force " + force + "): four confirmed, the manifest submitted with its hash", o.data.calls.map(c => c.status + ":" + c.tx.slice(0, 8)), ["confirmed:b9501cbc", "confirmed:07b59f25", "confirmed:ef39f5d6", "confirmed:b595c1aa", "submitted:6981c411"])
+  check("stuck manifest (force " + force + "): the fee charged is told", o.data.fee_spent, "32498496")
+}
+
 check("filing: another network is failed, said plainly", I.filingError("the app asked for another network than the one this wallet uses (asked for zone 00000000…)").code, "failed")
 check("filing: a shape Names refuses is bad_request", I.filingError("call #1: a seed is 32 bytes of hex").code, "bad_request")
 
