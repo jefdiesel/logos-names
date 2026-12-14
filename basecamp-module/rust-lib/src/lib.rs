@@ -1518,6 +1518,27 @@ pub trait NamesModule: Send + 'static {
     /// resumes across restarts, and stops at the first failure with a plain message.
     fn propose_calls(&mut self, calls_json: String, summary: String, options_json: String) -> String;
 
+    // ── Basecamp intents (LEZ-INTENT-SPEC v1, Names 0.24): the Names app files for the asker ──
+
+    /// Files a `calls` request for `requester`, the app Basecamp says sent the
+    /// `lez.transactions.send` intent, with no prior access: the person picks the signing
+    /// account on the sheet as for any request. `zone_id` (64 hex) must be the zone this wallet
+    /// signs for now (the sequencer's `getZoneId`), else nothing is filed. `intent_ref` and
+    /// `digest` are kept with the request for `intent_lookup`; a ref this app used for a request
+    /// that still stands is refused. `stop_at` is "" or epoch ms: no call starts after it. The
+    /// rest is `propose_calls`. Names app only.
+    fn intent_calls(&mut self, requester: String, zone_id: String, intent_ref: String, digest: String, calls_json: String, summary: String, options_json: String, stop_at: String) -> String;
+
+    /// Files a `transfer` request for `requester` (`lez.tokens.send`), as `propose_transfer`,
+    /// with no prior access. `memo` (up to 280 chars, "" for none) is shown on the sheet as the
+    /// app's own words and never sent. `zone_id`, `intent_ref` and `digest` as `intent_calls`.
+    /// Names app only.
+    fn intent_transfer(&mut self, requester: String, zone_id: String, intent_ref: String, digest: String, asset: String, amount: String, destination: String, memo: String) -> String;
+
+    /// The newest request `requester` filed with `intent_ref`: `{request, kind, state,
+    /// intent_digest}`, or null. Names app only.
+    fn intent_lookup(&mut self, requester: String, intent_ref: String) -> String;
+
     /// Asks the person to set an LNS text record `key` = `value` on `name` (empty `value` clears
     /// the key). Optional `options_json`: `{}` or `{"clear_keys": [...], "register_if_free":
     /// bool, "term": "30d"|"1y"|"5y"|"permanent"}`. `summary` (up to 280 chars) is shown as the
@@ -2438,6 +2459,8 @@ impl Default for Names {
 /// The one app that may use the methods that spend, sign, change the module's
 /// settings or read the person's own state: the Names app.
 const NAMES_APP: &str = "names_ui";
+/// The start of the error when an intent asks for a zone other than the one this wallet signs for.
+pub const WRONG_ZONE: &str = "the app asked for another network than the one this wallet uses";
 /// The Names Wallet SDK version this module implements (sdk/qml/NamesWalletSDK.mjs `SDK_VERSION`).
 const WALLET_SDK_VERSION: &str = "1.1";
 
@@ -2445,7 +2468,7 @@ const WALLET_SDK_VERSION: &str = "1.1";
 /// `get_config` reports it so the Names app can refuse a module from another
 /// release (the app's own metadata asks for at least this at install, but an
 /// older module can still be the one loaded).
-const MODULE_VERSION: &str = "0.23.10";
+const MODULE_VERSION: &str = "0.24.0";
 
 /// Whether a commit's failed send may still have reached the chain (no answer in time, submitted
 /// but not seen final): its kept commitment then stays for the next ask to look for. A refusal,
@@ -11332,64 +11355,7 @@ impl NamesModule for Names {
     fn propose_transfer(&mut self, asset: String, amount: String, destination: String) -> String {
         reply((|| {
             let app = asking_app()?;
-            let now = provider::now_ms();
-            let (explicit_program, asset_part) = provider::transfer_asset_program(&asset)?;
-            let mut request = provider::transfer_request(&app, asset_part, &amount, &destination, now)?;
-            if explicit_program.is_some() && provider::token_of(&request).is_none() {
-                return Err("a token program can only be named with a token's definition ID, not LEZ".to_owned());
-            }
-            // A name is paid on home, where names are kept; sinks (empty or program accounts) are refused early.
-            match cli::pay_to(request["destination"].as_str().unwrap_or_default()) {
-                Ok(cli::PayTo::Name(_)) if !self.on_home() => {
-                    return Err("the wallet is using a zone where a name can't be paid; ask to pay an account ID".to_owned());
-                }
-                Ok(cli::PayTo::Account(to))
-                | Ok(cli::PayTo::InitialKey { account: to, .. })
-                | Ok(cli::PayTo::PayAddress { account: to, .. }) => {
-                    if let Ok(id) = registry::parse_account(&to) {
-                        self.not_a_sink(&id, "be paid")?;
-                    }
-                }
-                _ => {}
-            }
-            if let Some(definition) = provider::token_of(&request) {
-                // Reading the token costs a run of the CLI, so only an app that
-                // may ask now gets one.
-                let store = self.store();
-                if store.granted(&app).is_empty() {
-                    return Err(NOT_CONNECTED.to_owned());
-                }
-                store.room_for(&app, now)?;
-                let allowed = self.transfer_token_programs().map_err(|_| "this wallet can't send tokens yet: it has no token program set".to_owned())?;
-                // If the caller named a token program, only the current one or a legacy one (or
-                // the person's own configured program) is accepted; anything else is refused now.
-                // Otherwise check allowed programs in order (current first, then legacy).
-                let (program, info) = match explicit_program {
-                    Some(wanted) => {
-                        if !allowed.contains(&wanted) {
-                            return Err("that token program isn't one this wallet sends tokens for".to_owned());
-                        }
-                        let info = self.token_info_of(&wanted, &definition).map_err(|_| "this wallet's token program has no such token".to_owned())?;
-                        (wanted, info)
-                    }
-                    None => {
-                        let mut found = None;
-                        for candidate in allowed {
-                            if let Ok(info) = self.token_info_of(&candidate, &definition) {
-                                found = Some((candidate, info));
-                                break;
-                            }
-                        }
-                        found.ok_or("this wallet's token program has no such token")?
-                    }
-                };
-                // No Program Registry answer: the network's own token program is named by its
-                // profile (Names 0.22), not "Unknown".
-                let label = program_registry::label(&registry::account_text(&program))
-                    .or_else(|| provider::profile_token_label(&program, self.call_token_program().as_ref()));
-                provider::add_token(&mut request, info["name"].as_str(), &program, label.as_ref());
-            }
-            self.queue(&app, request, now)
+            self.file_transfer(&app, &asset, &amount, &destination, true, &Map::new())
         })())
     }
 
@@ -11442,63 +11408,57 @@ impl NamesModule for Names {
             if self.store().granted(&app).is_empty() {
                 return Err(NOT_CONNECTED.to_owned());
             }
-            let now = provider::now_ms();
-            {
-                let store = self.store();
-                if store.granted(&app).is_empty() {
-                    return Err(NOT_CONNECTED.to_owned());
-                }
-                store.room_for(&app, now)?;
+            self.file_calls(&app, &calls_json, &summary, prefer, true, &Map::new(), None)
+        })())
+    }
+
+    fn intent_calls(&mut self, requester: String, zone_id: String, intent_ref: String, digest: String, calls_json: String, summary: String, options_json: String, stop_at: String) -> String {
+        if let Err(refused) = only_the_names_app() {
+            return reply(Err(refused));
+        }
+        reply((|| {
+            let (app, extra) = intent_fields(&requester, &intent_ref, &digest)?;
+            let prefer = call_options(&options_json)?;
+            let stop_at = intent_stop_at(&stop_at)?;
+            self.intent_ref_free(&app, &intent_ref)?;
+            self.intent_zone_is(&zone_id)?;
+            self.file_calls(&app, &calls_json, &summary, prefer, false, &extra, stop_at)
+        })())
+    }
+
+    fn intent_transfer(&mut self, requester: String, zone_id: String, intent_ref: String, digest: String, asset: String, amount: String, destination: String, memo: String) -> String {
+        if let Err(refused) = only_the_names_app() {
+            return reply(Err(refused));
+        }
+        reply((|| {
+            let (app, mut extra) = intent_fields(&requester, &intent_ref, &digest)?;
+            let memo = provider::clean_text(&memo, provider::MAX_TEXT);
+            if !memo.is_empty() {
+                extra.insert("memo".into(), json!(memo));
             }
-            let token = self.call_token_program();
-            let fee_quote = self.cli_setup().ok().and_then(|setup| {
-                let key = self.served_key("cli_fee", &format!("{}|{}", setup.wallet.display(), setup.sequencer));
-                self.served.peek(&key).value
-            });
-            let mut validated = provider_batch::batch_request(
-                &app,
-                &calls_json,
-                &summary,
-                prefer,
-                self.program.as_ref(),
-                token.as_ref(),
-                fee_quote.as_ref(),
-                now,
-                |prog| program_registry::label(&registry::account_text(prog)),
-            )?;
-            for program in &validated.distinct_programs {
-                let all_setup = token == Some(*program)
-                    && validated
-                        .state
-                        .items
-                        .iter()
-                        .filter(|i| i.program == registry::account_text(program))
-                        .all(|i| i.token_setup.is_some());
-                if !all_setup {
-                    self.call_root_allowed(program)?;
-                }
-                if self.is_listed_nft_program(program) {
-                    if let Some(warnings) = validated.request["warnings"].as_array_mut() {
-                        if !warnings.iter().any(|w| w.as_str() == Some(NFT_ROOT_WARNING)) {
-                            warnings.insert(0, json!(NFT_ROOT_WARNING));
-                        }
-                    }
-                }
-            }
-            let batches_dir = self.batches_dir().ok_or("no folder available to persist batch calls")?;
-            let zones = self.zones_now();
-            validated.state.zone = zones.current_id();
-            let req_id = validated.state.request_id.clone();
-            validated.state.save(&batches_dir)?;
-            let mut request = validated.request;
-            request["items"] = validated.state.progress_view()["items"].clone();
-            match self.queue(&app, request, now) {
-                Ok(view) => Ok(view),
-                Err(why) => {
-                    provider_batch::BatchState::remove_file(&batches_dir, &req_id);
-                    Err(why)
-                }
-            }
+            self.intent_ref_free(&app, &intent_ref)?;
+            self.intent_zone_is(&zone_id)?;
+            self.file_transfer(&app, &asset, &amount, &destination, false, &extra)
+        })())
+    }
+
+    fn intent_lookup(&mut self, requester: String, intent_ref: String) -> String {
+        if let Err(refused) = only_the_names_app() {
+            return reply(Err(refused));
+        }
+        reply((|| {
+            let app = provider::app_name(requester.trim())?;
+            self.provider_refresh();
+            let store = self.store();
+            let found = store
+                .requests
+                .iter()
+                .filter(|r| r["app"] == app.as_str() && r["intent_ref"] == intent_ref.trim())
+                .max_by_key(|r| r["created"].as_u64().unwrap_or(0));
+            Ok(match found {
+                Some(r) => json!({ "request": r["id"], "kind": r["kind"], "state": r["state"], "intent_digest": r["intent_digest"] }),
+                None => Value::Null,
+            })
         })())
     }
 
@@ -13501,6 +13461,34 @@ impl CallFailure {
     }
 }
 
+/// A Basecamp intent's asker, reference and digest (LEZ-INTENT-SPEC v1), checked, and the fields
+/// kept with its request: `via`, `intent_ref`, `intent_digest`.
+fn intent_fields(requester: &str, intent_ref: &str, digest: &str) -> Result<(String, Map<String, Value>), String> {
+    let app = provider::app_name(requester.trim())?;
+    let intent_ref = intent_ref.trim();
+    if intent_ref.is_empty() || intent_ref.len() > 64 || !intent_ref.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')) {
+        return Err("an intent's ref is 1-64 letters, digits, '.', '_' or '-'".to_owned());
+    }
+    let digest = digest.trim();
+    if digest.is_empty() || digest.len() > 128 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("an intent's digest is hex".to_owned());
+    }
+    let mut extra = Map::new();
+    extra.insert("via".into(), json!("intent"));
+    extra.insert("intent_ref".into(), json!(intent_ref));
+    extra.insert("intent_digest".into(), json!(digest.to_ascii_lowercase()));
+    Ok((app, extra))
+}
+
+/// An intent's `stop_at`: "" for none, else epoch ms.
+fn intent_stop_at(text: &str) -> Result<Option<u64>, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    text.parse::<u64>().map(Some).map_err(|_| "stop_at is epoch milliseconds".to_owned())
+}
+
 fn asking_app() -> Result<String, String> {
     match calling() {
         logos_rust_sdk::LogosCaller::Module { name, .. } if name != "host" => provider::app_name(&name),
@@ -13901,7 +13889,177 @@ impl Names {
             .or_else(|| config_dir().map(|dir| dir.join("batches")))
     }
 
-    fn queue(&mut self, app: &str, mut request: Value, now: u64) -> Result<Value, String> {
+    fn queue(&mut self, app: &str, request: Value, now: u64) -> Result<Value, String> {
+        self.queue_with(app, request, now, true)
+    }
+
+    /// `propose_transfer` for `app`. `needs_access` is false for a Basecamp intent: the person
+    /// approves it on the sheet with no prior access. `extra` is merged into the request.
+    fn file_transfer(&mut self, app: &str, asset: &str, amount: &str, destination: &str, needs_access: bool, extra: &Map<String, Value>) -> Result<Value, String> {
+        let app = app.to_owned();
+        let now = provider::now_ms();
+        let (explicit_program, asset_part) = provider::transfer_asset_program(asset)?;
+        let mut request = provider::transfer_request(&app, asset_part, amount, destination, now)?;
+        if explicit_program.is_some() && provider::token_of(&request).is_none() {
+            return Err("a token program can only be named with a token's definition ID, not LEZ".to_owned());
+        }
+        // A name is paid on home, where names are kept; sinks (empty or program accounts) are refused early.
+        match cli::pay_to(request["destination"].as_str().unwrap_or_default()) {
+            Ok(cli::PayTo::Name(_)) if !self.on_home() => {
+                return Err("the wallet is using a zone where a name can't be paid; ask to pay an account ID".to_owned());
+            }
+            Ok(cli::PayTo::Account(to))
+            | Ok(cli::PayTo::InitialKey { account: to, .. })
+            | Ok(cli::PayTo::PayAddress { account: to, .. }) => {
+                if let Ok(id) = registry::parse_account(&to) {
+                    self.not_a_sink(&id, "be paid")?;
+                }
+            }
+            _ => {}
+        }
+        if let Some(definition) = provider::token_of(&request) {
+            // Reading the token costs a run of the CLI, so only an app that
+            // may ask now gets one.
+            let store = self.store();
+            if needs_access && store.granted(&app).is_empty() {
+                return Err(NOT_CONNECTED.to_owned());
+            }
+            store.room_for(&app, now)?;
+            let allowed = self.transfer_token_programs().map_err(|_| "this wallet can't send tokens yet: it has no token program set".to_owned())?;
+            // If the caller named a token program, only the current one or a legacy one (or
+            // the person's own configured program) is accepted; anything else is refused now.
+            // Otherwise check allowed programs in order (current first, then legacy).
+            let (program, info) = match explicit_program {
+                Some(wanted) => {
+                    if !allowed.contains(&wanted) {
+                        return Err("that token program isn't one this wallet sends tokens for".to_owned());
+                    }
+                    let info = self.token_info_of(&wanted, &definition).map_err(|_| "this wallet's token program has no such token".to_owned())?;
+                    (wanted, info)
+                }
+                None => {
+                    let mut found = None;
+                    for candidate in allowed {
+                        if let Ok(info) = self.token_info_of(&candidate, &definition) {
+                            found = Some((candidate, info));
+                            break;
+                        }
+                    }
+                    found.ok_or("this wallet's token program has no such token")?
+                }
+            };
+            // No Program Registry answer: the network's own token program is named by its
+            // profile (Names 0.22), not "Unknown".
+            let label = program_registry::label(&registry::account_text(&program))
+                .or_else(|| provider::profile_token_label(&program, self.call_token_program().as_ref()));
+            provider::add_token(&mut request, info["name"].as_str(), &program, label.as_ref());
+        }
+        for (key, value) in extra {
+            request[key.as_str()] = value.clone();
+        }
+        self.queue_with(&app, request, now, needs_access)
+    }
+
+    /// `propose_calls` for `app`. `needs_access` is false for a Basecamp intent: the person
+    /// approves it on the sheet with no prior access. `extra` is merged into the request;
+    /// `stop_at` (epoch ms) is the time after which the batch starts no call.
+    #[allow(clippy::too_many_arguments)]
+    fn file_calls(&mut self, app: &str, calls_json: &str, summary: &str, prefer: Option<String>, needs_access: bool, extra: &Map<String, Value>, stop_at: Option<u64>) -> Result<Value, String> {
+        let app = app.to_owned();
+        let now = provider::now_ms();
+        {
+            let store = self.store();
+            if needs_access && store.granted(&app).is_empty() {
+                return Err(NOT_CONNECTED.to_owned());
+            }
+            store.room_for(&app, now)?;
+        }
+        let token = self.call_token_program();
+        let fee_quote = self.cli_setup().ok().and_then(|setup| {
+            let key = self.served_key("cli_fee", &format!("{}|{}", setup.wallet.display(), setup.sequencer));
+            self.served.peek(&key).value
+        });
+        let mut validated = provider_batch::batch_request(
+            &app,
+            calls_json,
+            summary,
+            prefer,
+            self.program.as_ref(),
+            token.as_ref(),
+            fee_quote.as_ref(),
+            now,
+            |prog| program_registry::label(&registry::account_text(prog)),
+        )?;
+        for program in &validated.distinct_programs {
+            let all_setup = token == Some(*program)
+                && validated
+                    .state
+                    .items
+                    .iter()
+                    .filter(|i| i.program == registry::account_text(program))
+                    .all(|i| i.token_setup.is_some());
+            if !all_setup {
+                self.call_root_allowed(program)?;
+            }
+            if self.is_listed_nft_program(program) {
+                if let Some(warnings) = validated.request["warnings"].as_array_mut() {
+                    if !warnings.iter().any(|w| w.as_str() == Some(NFT_ROOT_WARNING)) {
+                        warnings.insert(0, json!(NFT_ROOT_WARNING));
+                    }
+                }
+            }
+        }
+        let batches_dir = self.batches_dir().ok_or("no folder available to persist batch calls")?;
+        let zones = self.zones_now();
+        validated.state.zone = zones.current_id();
+        validated.state.stop_at = stop_at;
+        let req_id = validated.state.request_id.clone();
+        validated.state.save(&batches_dir)?;
+        let mut request = validated.request;
+        request["items"] = validated.state.progress_view()["items"].clone();
+        for (key, value) in extra {
+            request[key.as_str()] = value.clone();
+        }
+        match self.queue_with(&app, request, now, needs_access) {
+            Ok(view) => Ok(view),
+            Err(why) => {
+                provider_batch::BatchState::remove_file(&batches_dir, &req_id);
+                Err(why)
+            }
+        }
+    }
+
+    /// A ref `app` used for a request that still stands (pending, running, or one that may have
+    /// sent something) is refused: asking again with it is answered from that request instead.
+    fn intent_ref_free(&mut self, app: &str, intent_ref: &str) -> Result<(), String> {
+        let used = self.store().requests.iter().any(|r| {
+            r["app"] == app && r["intent_ref"] == intent_ref.trim() && !matches!(r["state"].as_str(), Some("rejected" | "expired" | "cancelled"))
+        });
+        if used {
+            return Err("this app already used that ref for a request".to_owned());
+        }
+        Ok(())
+    }
+
+    /// Whether `zone_id` (64 hex) is the zone this wallet signs for now: the in-use zone's
+    /// sequencer's `getZoneId`. LEZ 0.4.1 signs every transaction for its zone.
+    fn intent_zone_is(&mut self, zone_id: &str) -> Result<(), String> {
+        let wanted = zone_id.trim().to_ascii_lowercase();
+        if wanted.len() != 64 || !wanted.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("an intent's zone_id is 64 hex characters".to_owned());
+        }
+        // The zone in use is always asked through `sequencer` (`zones_now`).
+        let sequencer = self.sequencer.clone();
+        let served = registry::rpc(&sequencer, "getZoneId", json!([]), registry::Deadline::after(std::time::Duration::from_secs(10)))?;
+        let served = served.as_str().map(str::to_ascii_lowercase).ok_or("the sequencer didn't say which zone it is")?;
+        if served != wanted {
+            return Err(format!("{WRONG_ZONE} (asked for zone {}…, this wallet signs for {}…)", &wanted[..8], served.get(..8).unwrap_or(&served)));
+        }
+        Ok(())
+    }
+
+    /// `queue`; `needs_access` false files a request for an app with no access (a Basecamp intent).
+    fn queue_with(&mut self, app: &str, mut request: Value, now: u64, needs_access: bool) -> Result<Value, String> {
         // A transfer or a call (or batch of calls) is for the zone in use when it is asked, and
         // is approved only there: the same account ID is another account on another zone.
         if matches!(request["kind"].as_str(), Some(provider::TRANSFER | provider::CALL | provider::CALLS)) {
@@ -13912,7 +14070,7 @@ impl Names {
             request["network"] = json!(self.net.id());
         }
         let store = self.store();
-        if store.granted(app).is_empty() {
+        if needs_access && store.granted(app).is_empty() {
             return Err(NOT_CONNECTED.to_owned());
         }
         let view = provider::app_view(&request);
@@ -29868,6 +30026,70 @@ mod tests {
             assert_eq!(res["success"], false, "{res}");
             assert_eq!(res["error"], provider::REMOVED_CHUNK_KIND_MSG, "{res}");
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn intents_file_for_the_asker_with_no_access_and_only_from_the_names_app() {
+        const ZONE: &str = "52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb";
+        let (mut names, dir) = with_wallet("intent-calls", "exit 0");
+        names.sequencer = registry::stub_rpc(|request| {
+            if request["method"] == "getZoneId" { registry::rpc_ok(json!(ZONE)) } else { (503, String::new()) }
+        });
+        let prog = registry::account_text(&[0x33; 32]);
+        let calls = json!([{ "program_id": prog, "accounts": [], "instruction_hex": "aa01", "label": "Piece 1" }]).to_string();
+        let ask = |names: &mut Names, zone: &str, intent_ref: &str, stop_at: &str| {
+            parsed(&names.intent_calls("chunktech".into(), zone.into(), intent_ref.into(), "ab12".into(), calls.clone(), "Store x".into(), "{}".into(), stop_at.into()))
+        };
+
+        // Another app can't file for anyone, itself included.
+        as_caller(app("chunktech"));
+        let refused = ask(&mut names, ZONE, "ref-1", "");
+        assert_eq!(refused["success"], false, "{refused}");
+        assert!(refused["error"].as_str().unwrap_or_default().contains("only the Names app"), "{refused}");
+        assert!(parsed(&names.intent_lookup("chunktech".into(), "ref-1".into()))["success"] == false);
+
+        // The Names app files for chunktech, which never connected.
+        as_caller(app("names_ui"));
+        let filed = ask(&mut names, ZONE, "ref-1", "");
+        assert_eq!(filed["success"], true, "{filed}");
+        let id = filed["value"]["request"].as_str().unwrap().to_owned();
+        let pending = parsed(&names.pending_requests());
+        let sheet = pending["value"].as_array().unwrap().iter().find(|r| r["id"] == id.as_str()).expect("queued").clone();
+        assert_eq!((sheet["app"].as_str(), sheet["via"].as_str(), sheet["intent_ref"].as_str(), sheet["kind"].as_str()), (Some("chunktech"), Some("intent"), Some("ref-1"), Some("calls")));
+
+        // Its ref is taken while the request stands; the lookup finds it for that app only.
+        let again = ask(&mut names, ZONE, "ref-1", "");
+        assert!(again["error"].as_str().unwrap_or_default().contains("already used"), "{again}");
+        let found = parsed(&names.intent_lookup("chunktech".into(), "ref-1".into()));
+        assert_eq!((found["value"]["request"].as_str(), found["value"]["intent_digest"].as_str(), found["value"]["state"].as_str()), (Some(id.as_str()), Some("ab12"), Some("pending")), "{found}");
+        assert!(parsed(&names.intent_lookup("other_app".into(), "ref-1".into()))["value"].is_null());
+        assert!(parsed(&names.intent_lookup("chunktech".into(), "ref-9".into()))["value"].is_null());
+
+        // Another zone, a bad ref, a bad stop time: refused, nothing filed.
+        let wrong = ask(&mut names, &"00".repeat(32), "ref-2", "");
+        assert!(wrong["error"].as_str().unwrap_or_default().contains(WRONG_ZONE), "{wrong}");
+        assert_eq!(ask(&mut names, ZONE, "has space", "")["success"], false);
+        assert_eq!(ask(&mut names, ZONE, "ref-2", "soon")["success"], false);
+        assert!(parsed(&names.intent_lookup("chunktech".into(), "ref-2".into()))["value"].is_null());
+
+        // The time budget is kept with the batch.
+        let timed = ask(&mut names, ZONE, "ref-3", "1700000000000");
+        let timed_id = timed["value"]["request"].as_str().unwrap().to_owned();
+        let batch = provider_batch::BatchState::load(&names.batches_dir().unwrap(), &timed_id).unwrap();
+        assert_eq!(batch.stop_at, Some(1_700_000_000_000));
+
+        // Rejected, the ref is free again.
+        assert_eq!(parsed(&names.reject_request(id.clone()))["success"], true);
+        assert_eq!(ask(&mut names, ZONE, "ref-1", "")["success"], true);
+
+        // A token or LEZ send for an app with no access, with its memo on the sheet.
+        let sent = parsed(&names.intent_transfer("vest_ui".into(), ZONE.into(), "t-1".into(), "ef".into(), "LEZ".into(), "250".into(), format!("Public/{OTHER}"), "for\u{202e} lunch".into()));
+        assert_eq!(sent["success"], true, "{sent}");
+        let pending = parsed(&names.pending_requests());
+        let shown = pending["value"].as_array().unwrap().iter().find(|r| r["id"] == sent["value"]["request"]).expect("queued").clone();
+        assert_eq!((shown["app"].as_str(), shown["kind"].as_str(), shown["amount"].as_str(), shown["via"].as_str()), (Some("vest_ui"), Some("transfer"), Some("250"), Some("intent")));
+        assert_eq!(shown["memo"], "for lunch", "control and bidi characters are taken out");
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -218,6 +218,9 @@ pub struct BatchState {
     pub stopped_at: Option<usize>,
     pub fee_spent: u128,
     pub items: Vec<BatchItemState>,
+    /// Epoch ms after which no call starts (a Basecamp intent's time budget, Names 0.24): the
+    /// rest are `skipped` and the batch ends with [`TIME_STOP`]. None: no limit.
+    pub stop_at: Option<u64>,
 }
 
 impl BatchState {
@@ -238,6 +241,7 @@ impl BatchState {
             "stopped_at": self.stopped_at,
             "fee_spent": self.fee_spent.to_string(),
             "items": self.items.iter().map(BatchItemState::to_json).collect::<Vec<_>>(),
+            "stop_at": self.stop_at,
         })
     }
 
@@ -259,6 +263,7 @@ impl BatchState {
             stopped_at: v["stopped_at"].as_u64().map(|n| n as usize),
             fee_spent: v["fee_spent"].as_str().and_then(|s| s.parse().ok()).unwrap_or(0),
             items,
+            stop_at: v["stop_at"].as_u64(),
         })
     }
 
@@ -627,6 +632,7 @@ where
         stopped_at: None,
         fee_spent: 0,
         items,
+        stop_at: None,
     };
 
     Ok(ValidatedBatch {
@@ -763,8 +769,14 @@ where
         if state.items[idx].state == "done" {
             continue;
         }
+        if past_stop(state) {
+            return Err(stop_for_time(state, idx, batches_dir, log_path));
+        }
         // Take the account's turn politely before sending this item; drops automatically at end of loop body.
         let _turn_lock = wait_turn(state)?;
+        if past_stop(state) {
+            return Err(stop_for_time(state, idx, batches_dir, log_path));
+        }
 
         let resolved = match resolve_instruction(&state.items[idx], &prior_txs) {
             Ok(bytes) => bytes,
@@ -809,6 +821,31 @@ where
         append_log_line(log, &json!({ "event": "done", "total": total }).to_string());
     }
     Ok(())
+}
+
+/// What a batch stopped by its time budget ends with (Names 0.24, a Basecamp intent).
+pub const TIME_STOP: &str = "stopped before the rest: the time the asking app allows ran out. Nothing else was sent; the app can ask again for the rest";
+
+fn past_stop(state: &BatchState) -> bool {
+    state.stop_at.is_some_and(|stop| provider::now_ms() >= stop)
+}
+
+/// Ends the batch before item `idx` because its time budget ran out: items not started are
+/// `skipped`, nothing is marked failed, and nothing more is sent.
+fn stop_for_time(state: &mut BatchState, idx: usize, batches_dir: &Path, log_path: Option<&Path>) -> String {
+    for rest in &mut state.items[idx..] {
+        if rest.state == "pending" || rest.state == "sending" {
+            rest.state = "skipped".to_owned();
+        }
+    }
+    state.paused = false;
+    state.stopped_at = Some(idx);
+    state.finished = Some(provider::now_ms());
+    let _ = state.save(batches_dir);
+    if let Some(log) = log_path {
+        append_log_line(log, &json!({ "event": "time_stop", "index": idx }).to_string());
+    }
+    TIME_STOP.to_owned()
 }
 
 fn mark_failed(state: &mut BatchState, idx: usize, why: &str, batches_dir: &Path, log_path: Option<&Path>) {
@@ -1026,6 +1063,67 @@ mod tests {
         assert!(validated.state.all_done());
         assert_eq!(validated.state.fee_spent, 2_000);
         assert_eq!(validated.state.items[1].tx.as_deref(), Some(manifest_hash.as_str()));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_time_budget_starts_no_call_after_it_and_survives_a_restart() {
+        let p = prog(13);
+        let calls = json!([
+            { "program_id": p, "accounts": [], "instruction_hex": "01" },
+            { "program_id": p, "accounts": [], "instruction_hex": "02" },
+        ])
+        .to_string();
+        let dir = temp_dir("time-stop");
+
+        // Already past: nothing is sent, every call is skipped, nothing is failed.
+        let mut late = batch_request("demo", &calls, "Two calls", None, None, None, None, 100, |_| None).unwrap();
+        late.state.stop_at = Some(1);
+        late.state.save(&dir).unwrap();
+        assert_eq!(BatchState::load(&dir, &late.state.request_id).unwrap().stop_at, Some(1), "kept across a restart");
+        let mut sent = Vec::new();
+        let err = run_batch(&mut late.state, &dir, None, |_| Ok(None), |item, _| {
+            sent.push(item.index);
+            Ok(SentItem { tx: format!("{:064x}", item.index + 1), fee: Value::Null, fee_paid: 1 })
+        })
+        .unwrap_err();
+        assert_eq!(err, TIME_STOP);
+        assert!(sent.is_empty());
+        assert!(late.state.items.iter().all(|item| item.state == "skipped"), "{:?}", late.state.items);
+        assert_eq!(late.state.stopped_at, Some(0));
+        assert!(late.state.finished.is_some());
+
+        // Runs out while waiting for the account's turn before call 2: call 1 was sent, call 2 is skipped.
+        let mut mid = batch_request("demo", &calls, "Two calls", None, None, None, None, 100, |_| None).unwrap();
+        mid.state.stop_at = Some(provider::now_ms() + 60_000);
+        let mut turns = 0;
+        let mut sent = Vec::new();
+        let err = run_batch(
+            &mut mid.state,
+            &dir,
+            None,
+            |state| {
+                turns += 1;
+                if turns == 2 {
+                    state.stop_at = Some(1);
+                }
+                Ok(None)
+            },
+            |item, _| {
+                sent.push(item.index);
+                Ok(SentItem { tx: format!("{:064x}", item.index + 1), fee: Value::Null, fee_paid: 1 })
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err, TIME_STOP);
+        assert_eq!(sent, vec![0]);
+        assert_eq!(mid.state.items[0].state, "done");
+        assert_eq!(mid.state.items[1].state, "skipped");
+
+        // No budget: as before.
+        let mut free = batch_request("demo", &calls, "Two calls", None, None, None, None, 100, |_| None).unwrap();
+        run_batch(&mut free.state, &dir, None, |_| Ok(None), |item, _| Ok(SentItem { tx: format!("{:064x}", item.index + 1), fee: Value::Null, fee_paid: 1 })).unwrap();
+        assert!(free.state.all_done());
         let _ = fs::remove_dir_all(&dir);
     }
 
