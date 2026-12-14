@@ -153,6 +153,17 @@ last two need `../lez-nft` on the same LEZ tag), rebuild the `lez-tx.js` bundle,
   the gateway and LNS Browser 0.5.10 read. The names tool holds a file, its pieces and its zstd
   form in memory while it stores it (about 400 MB at the limit).
 
+## ChunkTech pays through any LEZ wallet (app 0.5.0; branch chunktech-lezwallet, NOT released)
+
+- ChunkTech asks Basecamp for `lez.transactions.send` (LEZ-INTENT-SPEC v1; Names Wallet 0.24.0
+  provides it): `apps/chunktech/qml/logic.mjs` `intentPlan` / `intentParams` / `answeredTxs` /
+  `namesStatus`, Main.qml `startIntentStore`. A file of up to 3 pieces and a manifest is one request; a
+  bigger one goes to Names Wallet's `propose_calls` when it is installed, else several requests.
+  Folders and LNS names stay on Names Wallet. chunktech_core stays 0.1.0.
+- Render check: rsync `apps/chunktech/qml/` to the Mini's
+  `/Volumes/exos162/logos/chunktech-lezwallet/render/qml/`, then
+  `ssh minim4 'bash /Volumes/exos162/logos/chunktech-lezwallet/render/render.sh'` (7 scenarios).
+
 ## One account's transactions at a time (0.21.16)
 
 - `cli/src/turn.rs`: an account's *turn* is a flock on `names-turns/<account>.lock` beside the

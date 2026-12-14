@@ -1,8 +1,10 @@
 // ChunkTech: store a file or folder permanently on LEZ via lez-chunk and point an LNS name at it.
 //
 // Chunking, zstd compression, lez-chunk v2 instructions, # lns-links/1 folder lists, and pending
-// state live in ChunkTech's own `chunktech_core` module. Names Wallet signs generic `calls` and
-// `set_text` requests (WALLET-API.md v1). ChunkTech never sees a wallet key.
+// state live in ChunkTech's own `chunktech_core` module. A file is paid through any LEZ wallet by
+// the Basecamp intent `lez.transactions.send` (LEZ-INTENT-SPEC v1, 0.5.0); a bigger file, a folder
+// and the LNS name use Names Wallet's generic `calls` and `set_text` requests (WALLET-API.md v1)
+// when it is installed. ChunkTech never sees a wallet key.
 //
 // Left-aligned column using the shared kit (./kit), matching Names Wallet and Testimonial.
 
@@ -41,6 +43,8 @@ Item {
     property var storeRequest: null
     property string storeError: ""
     property bool storePollBusy: false
+    // A store sent through the `lez.transactions.send` intent: {plan, step, txs, fee, prep}.
+    property var intentRun: null
 
     // Stored file result (CID, or manually pasted CID / lezchunk:<hex> / bare hex)
     property string storedAddress: ""
@@ -296,6 +300,11 @@ Item {
                 return
             }
         }
+        // The LNS name is set through Names Wallet; a folder is published through it too.
+        if (namesMissing && (wantName || folderMode)) {
+            storeError = folderMode ? "Publishing a folder needs Names Wallet for now. A single file can be stored through any LEZ wallet." : "Pointing an LNS name needs Names Wallet. Leave the name empty to store the file through any LEZ wallet."
+            return
+        }
         storeError = ""
         pointError = ""
         storeAsking = true
@@ -305,45 +314,71 @@ Item {
         var asFolder = folderMode
         var chunkProg = walletInfo.lezChunk || Logic.DEFAULT_CHUNK_PROGRAM
 
+        var prepMethod = asFolder ? "prepare_folder" : "prepare_file"
+        var prepArgs = asFolder ? [chosenPath, chunkProg] : [chosenPath, chosenMime, chunkProg]
+        callCore(prepMethod, prepArgs, function(prep) {
+            // A file that fits one request goes to whichever LEZ wallet the person uses; a bigger
+            // one through Names Wallet when it is here, else as several requests (Jef, 2026-12-14).
+            var plan = asFolder ? null : Logic.intentPlan(prep.calls_json, Logic.CALLS_PER_REQUEST)
+            if (plan !== null && !plan.ok) {
+                storeAsking = false
+                storeError = plan.why
+                return
+            }
+            if (plan !== null && (plan.fits || namesMissing) && bridgeReady && logos.request) {
+                startIntentStore(prep, plan, chosenPath, wantName, cleanName)
+                return
+            }
+            storeViaNames(prep, chosenPath, asFolder, wantName, cleanName)
+        }, function(err) {
+            storeAsking = false
+            storeError = err
+        }, 60000)
+    }
+
+    /// The store's state as it starts, the same for both ways of paying.
+    function storeStarted(prep, chosenPath, asFolder, requestId, request) {
+        storeAsking = false
+        uploadId = String(prep.upload_id || "")
+        storeRequestId = requestId
+        storeRequest = Object.assign({}, prep, request, { kind: asFolder ? "store_folder" : "store_file" })
+        clockNow = Date.now()
+        storedAddress = ""
+        storedFilename = Logic.clean(prep.folder_name || prep.filename || Logic.fileNameOf(chosenPath))
+        storedSize = Number(prep.size || 0)
+        storedPieces = Number(prep.pieces || 0)
+        storedFeeSpent = ""
+        pointedName = ""
+        pointRequestId = ""
+        pointRequest = null
+    }
+
+    /// Binds the LNS name to the upload in ChunkTech Core: it is set once the CID is known.
+    function bindName(cleanName, openWallet) {
+        callCore("prepare_point_name", [cleanName, "pending:" + uploadId, "true"], function(pRes) {
+            if (pRes && pRes.ready && pRes.set_text) {
+                submitSetText(pRes.set_text)
+            } else {
+                pointRequest = { state: "running", phase: "waiting_upload", name: cleanName, progress: (pRes && pRes.progress) || "" }
+                if (openWallet)
+                    openNamesWallet()
+            }
+        }, function(pErr) {
+            pointError = pErr
+            if (openWallet)
+                openNamesWallet()
+        }, 15000)
+    }
+
+    function storeViaNames(prep, chosenPath, asFolder, wantName, cleanName) {
         ensureConnected(function() {
-            var prepMethod = asFolder ? "prepare_folder" : "prepare_file"
-            var prepArgs = asFolder ? [chosenPath, chunkProg] : [chosenPath, chosenMime, chunkProg]
-            callCore(prepMethod, prepArgs, function(prep) {
-                callNames("propose_calls", [prep.calls_json, prep.summary, prep.options_json || "{}"], function(req) {
-                    storeAsking = false
-                    var reqId = String(req.request || "")
-                    uploadId = String(prep.upload_id || "")
-                    storeRequestId = reqId
-                    storeRequest = Object.assign({}, prep, req, { kind: asFolder ? "store_folder" : "store_file" })
-                    clockNow = Date.now()
-                    storedAddress = ""
-                    storedFilename = Logic.clean(prep.folder_name || prep.filename || Logic.fileNameOf(chosenPath))
-                    storedSize = Number(prep.size || 0)
-                    storedPieces = Number(prep.pieces || 0)
-                    storedFeeSpent = ""
-                    pointedName = ""
-                    pointRequestId = ""
-                    pointRequest = null
-                    callCore("attach_request", [uploadId, reqId], function() {}, function() {}, 10000)
-                    if (wantName && uploadId !== "") {
-                        callCore("prepare_point_name", [cleanName, "pending:" + uploadId, "true"], function(pRes) {
-                            if (pRes && pRes.ready && pRes.set_text) {
-                                submitSetText(pRes.set_text)
-                            } else {
-                                pointRequest = { state: "running", phase: "waiting_upload", name: cleanName, progress: (pRes && pRes.progress) || "" }
-                                openNamesWallet()
-                            }
-                        }, function(pErr) {
-                            pointError = pErr
-                            openNamesWallet()
-                        }, 15000)
-                    } else {
-                        openNamesWallet()
-                    }
-                }, function(err) {
-                    storeAsking = false
-                    storeError = err
-                }, 60000)
+            callNames("propose_calls", [prep.calls_json, prep.summary, prep.options_json || "{}"], function(req) {
+                storeStarted(prep, chosenPath, asFolder, String(req.request || ""), req)
+                callCore("attach_request", [uploadId, storeRequestId], function() {}, function() {}, 10000)
+                if (wantName && uploadId !== "")
+                    bindName(cleanName, true)
+                else
+                    openNamesWallet()
             }, function(err) {
                 storeAsking = false
                 storeError = err
@@ -354,8 +389,104 @@ Item {
         })
     }
 
+    // ── Paying through any LEZ wallet (`lez.transactions.send`) ───────────────────────
+
+    function startIntentStore(prep, plan, chosenPath, wantName, cleanName) {
+        storeStarted(prep, chosenPath, false, "intent:" + String(prep.upload_id || ""), { state: "running" })
+        intentRun = { plan: plan, step: 0, txs: ({}), fee: "0", prep: prep, chosenPath: chosenPath, wantName: wantName, cleanName: cleanName, started: Date.now() }
+        if (wantName && uploadId !== "")
+            bindName(cleanName, false)
+        sendIntentStep()
+    }
+
+    function sendIntentStep() {
+        var run = intentRun
+        var steps = run.plan.requests.length
+        // A fresh reference for each request: the wallet answers a repeat of it from its record.
+        var ref = "chunktech-" + Qt.md5(String(run.prep.upload_id) + ":" + run.step + ":" + Date.now() + ":" + Math.random())
+        var params
+        try {
+            params = Logic.intentParams(run.plan, run.step, run.txs, ref, Logic.intentDescription(storedFilename, storedSize, run.step, steps), Logic.TESTNET_ZONE)
+        } catch (e) {
+            intentEnd(String(e.message || e))
+            return
+        }
+        storeRequest = Object.assign({}, storeRequest, { state: "running", progress: Logic.intentWaitLine(run.step, steps, params.calls.length) })
+        console.log("chunktech: asking a LEZ wallet for part " + (run.step + 1) + " of " + steps + " (" + params.calls.length + " calls, ref " + ref + ")")
+        logos.request(Logic.SEND_INTENT, params, function(res) { intentAnswered(run, res) })
+    }
+
+    function intentAnswered(run, res) {
+        if (intentRun !== run)
+            return
+        var steps = run.plan.requests.length
+        if (!res || res.ok !== true) {
+            var code = res && res.error ? String(res.error) : "failed"
+            console.log("chunktech: the wallet answered " + code + " for part " + (run.step + 1) + " of " + steps)
+            // A Names Wallet older than 0.24 doesn't take the intent: it is asked directly.
+            if (code === "unavailable" && run.step === 0 && !namesMissing) {
+                intentRun = null
+                callCore("forget_upload", [uploadId], function() {}, function() {}, 10000)
+                storeRequestId = ""
+                storeRequest = null
+                storeAsking = true
+                storeViaNames(run.prep, run.chosenPath, false, run.wantName, run.cleanName)
+                return
+            }
+            if (code === "unavailable") {
+                namesMissing = true
+                namesNote = Logic.intentProblemLine("unavailable", false)
+            }
+            intentEnd(Logic.intentProblemLine(code, run.step > 0))
+            return
+        }
+        var got = Logic.answeredTxs(run.plan, run.step, res.data)
+        for (var index in got.txs)
+            run.txs[index] = got.txs[index]
+        run.fee = Logic.addDecimal(run.fee, got.fee)
+        console.log("chunktech: part " + (run.step + 1) + " of " + steps + (got.complete ? " went through" : " went through only in part"))
+        if (!got.complete) {
+            intentEnd(Logic.intentProblemLine("incomplete", true))
+            return
+        }
+        if (run.step + 1 < steps) {
+            run.step++
+            sendIntentStep()
+            return
+        }
+        // Every call is in: ChunkTech Core works out the CID from the manifest's hash.
+        callCore("update_upload", [uploadId, JSON.stringify(Logic.namesStatus(run.plan, run.txs, run.fee))], function(updated) {
+            if (intentRun !== run)
+                return
+            intentRun = null
+            storedPieces = Number(updated.pieces || storedPieces)
+            storeRequest = Object.assign({}, storeRequest || {}, updated, { kind: "store_file", state: "done", progress: "", started: run.started, finished: Date.now(), total: storedPieces })
+            storedAddress = Logic.clean(updated.cid || updated.address || "")
+            storedFilename = Logic.clean(updated.filename || storedFilename)
+            storedSize = Number(updated.size || storedSize)
+            storedPieces = Number(updated.pieces || storedPieces)
+            storedFeeSpent = Logic.clean(updated.fee_spent || run.fee || "")
+            console.log("chunktech: stored as " + storedAddress)
+            if (updated.ready_set_text)
+                submitSetText(updated.ready_set_text)
+        }, function(err) {
+            intentEnd("Every piece is on LEZ, but ChunkTech Core couldn't work out the CID: " + err)
+        }, 30000)
+    }
+
+    /// Ends a store sent through the intent with `line` shown, and tells ChunkTech Core.
+    function intentEnd(line) {
+        intentRun = null
+        storeAsking = false
+        storeRequest = Object.assign({}, storeRequest || {}, { state: "failed", error: line })
+        if (uploadId !== "")
+            callCore("update_upload", [uploadId, JSON.stringify({ state: "failed", error: line })], function() {}, function() {}, 10000)
+        if (pointRequest !== null && pointRequest.phase === "waiting_upload")
+            pointRequest = null
+    }
+
     function cancelStore() {
-        if (storeRequestId === "")
+        if (storeRequestId === "" || storeRequestId.indexOf("intent:") === 0)
             return
         var id = storeRequestId
         callNames("cancel_request", [id], function(value) {
@@ -367,6 +498,7 @@ Item {
     }
 
     function startOver() {
+        intentRun = null
         filePath = ""
         customMime = ""
         uploadId = ""
@@ -463,7 +595,7 @@ Item {
 
     function pollRequests() {
         clockNow = Date.now()
-        if (storeWaiting && !storePollBusy) {
+        if (storeWaiting && !storePollBusy && storeRequestId.indexOf("intent:") !== 0) {
             storePollBusy = true
             var sid = storeRequestId
             var uid = uploadId
@@ -632,7 +764,7 @@ Item {
             PageHeader {
                 look: root.look
                 title: "ChunkTech"
-                sentence: "Store a file permanently on LEZ via lez-chunk and point an LNS name at its CID. Names Wallet signs every step."
+                sentence: "Store a file permanently on LEZ via lez-chunk and point an LNS name at its CID. Your LEZ wallet signs every step."
                 runsOnPrefix: "Runs on"
                 network: "LEZ testnet (0.4)"
                 networkDetail: root.walletInfo.host
@@ -646,8 +778,9 @@ Item {
             // ── Names Wallet needed: it signs every step, so nothing works without it ─────────
             Card {
                 visible: root.namesMissing
-                Heading { text: "Names Wallet needed" }
+                Heading { text: "Names Wallet not found" }
                 Body { text: root.namesNote }
+                Body { text: "A single file can still be stored through any LEZ wallet installed in Basecamp: press Store on LEZ and Basecamp asks it. Folders and LNS names need Names Wallet." }
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: 10
@@ -694,7 +827,7 @@ Item {
                 Heading { text: root.folderMode ? "1. Publish a folder on LEZ" : "1. Store a file on LEZ" }
                 Body { text: root.folderMode
                     ? "Choose a folder: a whole site, up to " + Logic.MAX_FOLDER_FILES + " files and " + Logic.formatBytes(Logic.MAX_FOLDER_BYTES) + " in all, each file up to " + Logic.formatBytes(Logic.MAX_FILE_BYTES) + ". Names Wallet stores every file, then one folder list per folder, and gives you one address for the whole site. Put an index.html at the top for its front page."
-                    : "Choose any file up to " + Logic.formatBytes(Logic.MAX_FILE_BYTES) + ", or a whole folder. Names Wallet reads it, shows the piece count, time estimate and approximate LEZ fee, and stores up to 15 pieces at a time once you approve." }
+                    : "Choose any file up to " + Logic.formatBytes(Logic.MAX_FILE_BYTES) + ", or a whole folder. Your LEZ wallet shows what will be sent and the fee, and stores it once you approve. A file up to about 1.3 MiB takes one approval; a bigger one takes one approval in Names Wallet, or several in another wallet." }
 
                 RowLayout {
                     Layout.fillWidth: true
@@ -804,9 +937,9 @@ Item {
                         look: root.look
                         strong: true
                         label: root.folderMode ? "Publish folder on LEZ" : "Store on LEZ"
-                        busyLabel: "Asking Names Wallet…"
+                        busyLabel: "Preparing…"
                         working: root.storeAsking
-                        enabledNow: !root.namesMissing && !root.storeWaiting && !root.walletInfo.outdated && root.filePath.trim() !== "" && root.fileProblem === "" && (root.nameInput.trim() === "" || root.nameValidation === "")
+                        enabledNow: !root.storeWaiting && !(root.namesMissing && root.folderMode) && !root.walletInfo.outdated && root.filePath.trim() !== "" && root.fileProblem === "" && (root.nameInput.trim() === "" || root.nameValidation === "")
                         onPressed: root.startStore()
                     }
                     Action {

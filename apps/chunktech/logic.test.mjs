@@ -190,8 +190,8 @@ check("replyKind timeout names the module", [
 ], ["Names Wallet didn't answer.", "chunktech_core didn't answer in time."]);
 
 check("Names Wallet needed lines", [
-  namesNeededLine("missing").startsWith("ChunkTech needs Names Wallet " + NEEDED_MODULE + " or later"),
-  namesNeededLine("timeout").includes("If Names Wallet isn't installed, install it."),
+  namesNeededLine("missing").startsWith("Names Wallet " + NEEDED_MODULE + " or later isn't installed. It publishes folders and points LNS names."),
+  namesNeededLine("timeout").includes("If it isn't installed, install it;"),
   NAMES_PAGE,
   NAMES_REPO,
   APP_MANAGER_LINE.includes("Manage Repositories"),
@@ -288,7 +288,7 @@ check("metadata.json shape", [
   meta.dependencies[0].version,
   meta.optional_dependencies,
   meta.uses.map((u) => u.intent),
-], ["chunktech", "ChunkTech", "0.4.2", "ui_qml", "qml/Main.qml", "chunktech_core", ">=0.1.0", ["names"], ["basecamp.apps.launch", "apps.install"]]);
+], ["chunktech", "ChunkTech", "0.5.0", "ui_qml", "qml/Main.qml", "chunktech_core", ">=0.1.0", ["names"], ["basecamp.apps.launch", "apps.install", "lez.transactions.send"]]);
 
 const reserved = /\.(public|private|protected|package|interface|implements|static|let|yield|enum|class|const|export|import|extends|super)\b/;
 const stripStrings = (src) => src.replace(/\/\/[^\n]*/g, "").replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, '""');
@@ -324,9 +324,70 @@ check("Main.qml required flows and strings (decoupled via chunktech_core + Names
   mainQml.includes('"apps.install"'),
   mainQml.includes('name: "names_ui"'),
   mainQml.includes("Qt.openUrlExternally(Logic.NAMES_PAGE)") && mainQml.includes("root.copyText(Logic.NAMES_REPO"),
-  mainQml.includes("enabledNow: !root.namesMissing && !root.storeWaiting"),
+  mainQml.includes("enabledNow: !root.storeWaiting && !(root.namesMissing && root.folderMode)"),
   mainQml.includes("enabledNow: !root.namesMissing && !root.pointWaiting"),
 ], [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true]);
+
+// ── 0.5.0: paying through any LEZ wallet (lez.transactions.send) ──
+{
+  const L = await import("./qml/logic.mjs");
+  const PROG = "Gh1qTEPBjXcSTrWFuyG5vH3WqtKYesMCHoALGCjKCRVb";
+  // Calls as chunktech_core's build_file_calls makes them: pieces, then the manifest whose
+  // tx_refs point at each piece's hash slot (zeros until filled).
+  function fileCalls(pieces, pieceBytes) {
+    const calls = [];
+    for (let i = 0; i < pieces; i++)
+      calls.push({ program_id: PROG, accounts: [], instruction_hex: "ab".repeat(pieceBytes), label: "photo.png · piece " + (i + 1) + " of " + pieces });
+    const base = 10;
+    calls.push({ program_id: PROG, accounts: [], instruction_hex: "01".repeat(base) + "00".repeat(32 * pieces) + "02", label: "photo.png · manifest",
+      tx_refs: Array.from({ length: pieces }, (_, i) => ({ offset: base + 32 * i, from_item: i })) });
+    return JSON.stringify(calls);
+  }
+  const hashOf = (i) => (i + 1).toString(16).padStart(2, "0").repeat(32);
+
+  const one = L.intentPlan(fileCalls(3, 100), 4);
+  check("3 pieces and a manifest fit one request", [one.ok, one.fits, one.requests], [true, true, [[0, 1, 2, 3]]]);
+  const p1 = L.intentParams(one, 0, {}, "chunktech-" + "a".repeat(32), "Store photo.png", L.TESTNET_ZONE);
+  check("one request: the spec's shape, signer first, refs to earlier calls", [p1.version, p1.network.zone_id, p1.calls.length, p1.calls[0].accounts, p1.calls[0].data, p1.calls[3].refs],
+    [1, L.TESTNET_ZONE, 4, [{ account: "signer", authorizes: true }], ["ab".repeat(100)], [{ offset: 10, from: 0 }, { offset: 42, from: 1 }, { offset: 74, from: 2 }]]);
+  const big = L.intentParams(L.intentPlan(fileCalls(1, 100000), 4), 0, {}, "r".repeat(40), "Store", L.TESTNET_ZONE);
+  check("a piece over 64 KiB of hex is split into segments", [big.calls[0].data.length, big.calls[0].data.every(x => x.length <= 65536), big.calls[0].data.join("").length], [4, true, 200000]);
+
+  const ten = L.intentPlan(fileCalls(10, 50), 4);
+  check("10 pieces: pieces in fours, the last request has the rest and the manifest", [ten.fits, ten.requests], [false, [[0, 1, 2, 3], [4, 5, 6, 7], [8, 9, 10]]]);
+  check("4 pieces: one request of pieces, then the manifest alone", L.intentPlan(fileCalls(4, 50), 4).requests, [[0, 1, 2, 3], [4]]);
+  const txs = {}; for (let i = 0; i < 8; i++) txs[i] = hashOf(i);
+  const last = L.intentParams(ten, 2, txs, "r".repeat(40), "Store", L.TESTNET_ZONE);
+  const manifestHex = last.calls[2].data.join("");
+  check("the last request: earlier hashes written into the manifest, this request's as refs", [
+    manifestHex.slice(20, 20 + 64 * 8) === Array.from({ length: 8 }, (_, i) => hashOf(i)).join(""),
+    manifestHex.slice(20 + 64 * 8, 20 + 64 * 10) === "00".repeat(64),
+    last.calls[2].refs, manifestHex.length === 2 * (10 + 320 + 1)
+  ], [true, true, [{ offset: 10 + 256, from: 0 }, { offset: 10 + 288, from: 1 }], true]);
+  let threw = "";
+  try { L.intentParams(ten, 2, { 0: hashOf(0) }, "r".repeat(40), "Store", L.TESTNET_ZONE) } catch (e) { threw = e.message }
+  check("no manifest without every earlier hash", threw, "piece 2 has no transaction hash yet");
+  check("a manifest before a piece is refused", L.intentPlan(JSON.stringify([{ program_id: PROG, accounts: [], instruction_hex: "00", tx_refs: [{ offset: 0, from_item: 1 }] }, { program_id: PROG, accounts: [], instruction_hex: "00" }]), 4).ok, false);
+  check("a long label is cut to 80 characters", L.intentParams(L.intentPlan(JSON.stringify([{ program_id: PROG, accounts: [], instruction_hex: "00", label: "x".repeat(200) }]), 4), 0, {}, "r".repeat(40), "d", L.TESTNET_ZONE).calls[0].label.length, 80);
+
+  const answer = { version: 1, account: "Public/x", complete: true, calls: [0, 1, 2, 3].map(i => ({ index: i, status: "confirmed", tx: hashOf(i).toUpperCase() })), fee_spent: "1200" };
+  const got = L.answeredTxs(one, 0, answer);
+  check("an answer's hashes by call index", [got.complete, got.txs[3], got.fee], [true, hashOf(3), "1200"]);
+  const part = L.answeredTxs(ten, 1, { complete: false, calls: [{ index: 0, status: "confirmed", tx: hashOf(4) }, { index: 1, status: "submitted" }, { index: 2, status: "not_sent" }, { index: 3, status: "not_sent" }] });
+  check("a partial answer: not complete, only confirmed hashes", [part.complete, Object.keys(part.txs)], [false, ["4"]]);
+  check("complete claimed but a hash missing: not complete", L.answeredTxs(one, 0, { complete: true, calls: [{ index: 0, status: "confirmed", tx: hashOf(0) }] }).complete, false);
+  check("the status for chunktech_core: done with every hash", L.namesStatus(one, got.txs, "1200"), { state: "done", completed: 4, items: [0, 1, 2, 3].map(i => ({ index: i, state: "done", tx: hashOf(i) })), fee_spent: "1200" });
+  check("fees add up without BigInt", [L.addDecimal("0", "1200"), L.addDecimal("999999999999999999999", "1"), L.addDecimal("", "")], ["1200", "1000000000000000000000", "0"]);
+  check("the description names the file, and the part", [L.intentDescription("photo.png", 1536, 0, 1), L.intentDescription("photo.png", 1536, 1, 3)], ["Store photo.png (1.5 KiB) on LEZ with ChunkTech", "Store photo.png (1.5 KiB) on LEZ with ChunkTech, part 2 of 3"]);
+  check("no wallet: says to install one", L.intentProblemLine("unavailable").indexOf("No LEZ wallet is installed") === 0, true);
+  check("cancelled: nothing stored", L.intentProblemLine("cancelled", false), "Cancelled in your wallet. Nothing was stored.");
+  check("QML asks through Basecamp, with the testnet zone, and Names Wallet stays the fallback", [
+    mainQml.includes("logos.request(Logic.SEND_INTENT, params"),
+    mainQml.includes('code === "unavailable" && run.step === 0 && !namesMissing'),
+    mainQml.includes('storeRequestId.indexOf("intent:") !== 0'),
+    /\d+n\b/.test(readFileSync(new URL("./qml/logic.mjs", import.meta.url), "utf8").replace(/\/\/.*$/gm, "")),
+  ], [true, true, true, false]);
+}
 
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
 process.exit(failures ? 1 : 0);

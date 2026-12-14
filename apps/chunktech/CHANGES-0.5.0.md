@@ -1,34 +1,32 @@
-# ChunkTech 0.5.0 (app) and ChunkTech Core 0.2.0
+# ChunkTech 0.5.0 (app): pay through any LEZ wallet
 
-## New: pay with Basecamp's own LEZ Wallet when Names Wallet isn't there
+## New: the Basecamp intent `lez.transactions.send`
 
-- When Names Wallet doesn't answer and LEZ Wallet (module `lez_core` 0.8.0 or later) does, ChunkTech
-  offers "Pay with LEZ Wallet": choose one of LEZ Wallet's public accounts, press Check the fee, and
-  ChunkTech shows its own approval screen (account, transactions, fee from a dry run, balance).
-  Nothing is sent before Approve and send.
-- ChunkTech Core makes every LEZ Wallet call itself and sends the upload one transaction at a time:
-  pieces in order, each waited for in a block, then the manifest with the pieces' hashes. It carries
-  on after ChunkTech or Basecamp restarts.
-- A send LEZ Wallet didn't answer is marked stuck and never sent again by itself; "Send it again"
-  asks first.
-- Get test LEZ asks the faucet Names Wallet uses for the chosen account (once per account).
-- LEZ Wallet locked: "Open LEZ Wallet and unlock it, then press Try again".
-- With both wallets installed, Names Wallet stays the default; nothing changes on the Names path.
-- The dry run is the gate. If LEZ Wallet can't sign the program call, ChunkTech says so in plain words
-  and offers nothing to approve.
+- ChunkTech asks Basecamp for the send (LEZ-INTENT-SPEC v1) instead of calling Names Wallet. Basecamp
+  passes it to the LEZ wallet the person uses (Names Wallet 0.24.0 provides it), which shows its own
+  approval and answers with each transaction's hash. ChunkTech Core works out the CID from the
+  manifest's hash, as before.
+- A file that fits one request (3 pieces and a manifest, about 1.3 MiB) always goes this way. A
+  bigger file goes through Names Wallet's direct `calls` request when Names Wallet is installed (one
+  approval, up to 15 pieces a block). Without Names Wallet it is sent as several requests one after
+  another, 4 pieces each; the last carries the manifest with the earlier pieces' hashes written in.
+- No LEZ wallet installed: "No LEZ wallet is installed to sign this. Install one, such as Names
+  Wallet", with the Names Wallet download and App Manager buttons.
+- A Names Wallet older than 0.24.0 doesn't take the intent: ChunkTech then asks it directly, as 0.4.2 did.
+- Cancelled in the wallet: "Cancelled in your wallet. Nothing was stored."
+- ChunkTech Core stays at 0.1.0. The LEZ Wallet (`lez_core`) path built for 0.5.0 earlier is removed.
 
 ## Known limits
 
-- lez_core signs for any module while LEZ Wallet is unlocked, and it never asks the user itself.
-  ChunkTech's approval screen is the only prompt. Reported to Logos:
-  https://github.com/logos-blockchain/logos-execution-zone-module/issues/94
-- Paying through LEZ Wallet needs a lez_core release that contains logos-execution-zone-module
-  c4a403d ("let every account mention authorize"). lez_core 0.8.0 (the current Logos release) and a
-  0.8.1 built at its version bump don't have it: the wallet drops the signer, every program call
-  fails, and ChunkTech says "This LEZ Wallet version can't sign program calls yet".
-- Pointing an LNS name at a file still needs Names Wallet (it registers names and signs their
-  records). The CID works without it.
-- LEZ Wallet sends one transaction at a time and waits for each block, so a big file takes much longer
-  than through Names Wallet (up to 15 pieces per block).
-- Old lez_core (0.4.x, the earlier LEZ Wallet) is never asked to send; ChunkTech asks for LEZ Wallet
-  0.8.0 or later.
+- Publishing a folder and pointing an LNS name still need Names Wallet.
+- A request a wallet answers only in part (some calls sent) ends the store; Store on LEZ starts the
+  file again, and the pieces already sent stay on LEZ, paid.
+- Several requests for a big file means several approvals, about 4 minutes each at LEZ testnet's
+  60 s blocks. Scoped grants in Basecamp would let one approval cover them (asked of Logos in the spec).
+- The network is the LEZ testnet zone (`52a0e231…`); a wallet on another network answers `failed`.
+
+## Tested
+- `node apps/chunktech/logic.test.mjs` (plan, params, hash patching, answers, status for the core).
+- The params ChunkTech builds pass Names Wallet's own intent checks (1, 3, 10 pieces; under
+  Basecamp's 4,194,304-character payload limit).
+- Offscreen renders: Names present, no Names, waiting, done, no wallet, cancelled, folder without Names.
