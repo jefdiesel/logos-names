@@ -61,12 +61,6 @@ pub struct PendingUpload {
     pub fee_spent: Option<String>,
     pub error: Option<String>,
     pub created_ms: u64,
-    /// Who signs and pays: "" = Names Wallet (every upload before 0.2.0), "lez" = LEZ Wallet.
-    #[serde(default)]
-    pub payer: String,
-    /// A LEZ Wallet upload's run (account, approval, the batch's transactions).
-    #[serde(default)]
-    pub lez: Option<crate::lezpay::LezRun>,
 }
 
 impl PendingUpload {
@@ -98,8 +92,6 @@ impl PendingUpload {
             "has_index": self.has_index,
             "skipped_symlinks": self.skipped_symlinks,
             "error": self.error,
-            "payer": if self.payer == "lez" { "lez" } else { "names" },
-            "lez": self.lez.as_ref().map(crate::lezpay::LezRun::view),
         })
     }
 }
@@ -167,11 +159,6 @@ impl PendingStore {
 
     pub fn list(&self) -> Vec<Value> {
         self.uploads.iter().map(PendingUpload::view).collect()
-    }
-
-    /// The ids of every upload kept.
-    pub fn ids(&self) -> Vec<String> {
-        self.uploads.iter().map(|u| u.upload_id.clone()).collect()
     }
 
     /// Updates `upload_id` from a Names Wallet `request_status` JSON object.

@@ -1,6 +1,6 @@
 [package]
 name = "chunktech_core"
-version = "0.2.0"
+version = "0.1.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 description = "ChunkTech core library and Basecamp module: chunking, zstd, lez-chunk v2 instructions, # lns-links/1 folder lists, pending store, and CID text record payloads"

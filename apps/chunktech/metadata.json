@@ -2,16 +2,16 @@
   "name": "chunktech",
   "display_name": "ChunkTech",
   "author": "lns:names",
-  "version": "0.5.0",
+  "version": "0.4.2",
   "type": "ui_qml",
   "icon": "src/icons/icon.png",
   "category": "storage",
-  "description": "Store a file or publish a folder permanently on LEZ via lez-chunk (paid with Names Wallet or LEZ Wallet) and point an LNS name at it",
+  "description": "Store a file or publish a folder permanently on LEZ via lez-chunk and point an LNS name at it",
   "view": "qml/Main.qml",
   "dependencies": [
     {
       "name": "chunktech_core",
-      "version": ">=0.2.0"
+      "version": ">=0.1.0"
     }
   ],
   "optional_dependencies": [

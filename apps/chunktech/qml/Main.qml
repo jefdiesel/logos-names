@@ -4,11 +4,6 @@
 // state live in ChunkTech's own `chunktech_core` module. Names Wallet signs generic `calls` and
 // `set_text` requests (WALLET-API.md v1). ChunkTech never sees a wallet key.
 //
-// When Names Wallet is missing and Basecamp's own LEZ Wallet (lez_core 0.8.0 or later) answers,
-// ChunkTech can pay through it: chunktech_core makes every lez_core call (no numbers cross from
-// QML), ChunkTech shows the account and the fee from a dry run, and nothing is sent before
-// Approve. Pointing an LNS name still needs Names Wallet.
-//
 // Left-aligned column using the shared kit (./kit), matching Names Wallet and Testimonial.
 
 import QtQuick
@@ -65,24 +60,6 @@ Item {
     property string pointError: ""
     property bool pointPollBusy: false
     property string pointedName: ""
-
-    // ── LEZ Wallet path (Names Wallet missing; chunktech_core pays through lez_core) ──
-    property var lezStatus: null
-    property bool lezChecking: false
-    property string lezAccount: ""
-    property var lezQuote: null
-    property bool lezQuoting: false
-    property bool lezStarting: false
-    property string lezError: ""
-    property var lezUpload: null
-    property bool lezStepBusy: false
-    property bool lezFaucetBusy: false
-    property string lezFaucetNote: ""
-    property string lezNote: ""
-    readonly property bool lezPath: Logic.lezUsable(namesMissing, lezStatus)
-    readonly property bool lezSending: Logic.lezStepping(lezUpload)
-    readonly property bool lezApproving: lezQuote !== null && lezUpload !== null && !!lezUpload.lez && lezUpload.lez.approved !== true && lezUpload.state !== "done"
-    readonly property bool lezBusy: lezQuoting || lezStarting || lezSending || lezApproving || (lezUpload !== null && lezUpload.state === "stuck")
 
     // ── Clipboard feedback ───────────────────────────────────────────────────────────
     property string copiedTag: ""
@@ -192,7 +169,6 @@ Item {
             if (kind === "missing" || kind === "timeout") {
                 namesMissing = true
                 namesNote = Logic.namesNeededLine(kind)
-                loadLez()
             } else {
                 configError = err
             }
@@ -227,188 +203,6 @@ Item {
         }, function(err) {
             onFail(err)
         }, 15000)
-    }
-
-    // ── LEZ Wallet path ──────────────────────────────────────────────────────────────
-
-    function openLezWallet() {
-        if (bridgeReady && logos.request)
-            logos.request("basecamp.apps.launch", { app: Logic.LEZ_WALLET_APP }, function() {})
-        lezNote = "Opening LEZ Wallet… Unlock it there, then press Try again here. If nothing opens, install LEZ Wallet from App Manager."
-    }
-
-    // Whether LEZ Wallet is there and unlocked, and its public accounts (chunktech_core reads them).
-    function loadLez() {
-        if (lezChecking)
-            return
-        lezChecking = true
-        callCore("lez_status", [], function(st) {
-            lezChecking = false
-            lezStatus = st
-            lezAccount = Logic.lezPickAccount(st ? st.accounts : [], lezAccount)
-            if (st && st.state === "ready")
-                lezNote = ""
-            resumeLez()
-        }, function(err) {
-            lezChecking = false
-            lezStatus = { state: "missing", line: Logic.clean(err), accounts: [] }
-        }, 60000)
-    }
-
-    // A LEZ Wallet upload that was sending when ChunkTech closed carries on (or shows why it stopped).
-    function resumeLez() {
-        if (lezUpload !== null || uploadId !== "")
-            return
-        callCore("list_pending", [], function(list) {
-            var u = Logic.lezResumable(list)
-            if (!u || lezUpload !== null || uploadId !== "")
-                return
-            uploadId = String(u.upload_id || "")
-            folderMode = u.kind === "folder"
-            storedFilename = Logic.clean(u.filename || "")
-            storedSize = Number(u.size || 0)
-            storedPieces = Number(u.pieces || 0)
-            lezAccount = Logic.clean(u.lez.account || lezAccount)
-            lezUpload = u
-        }, function() {}, 15000)
-    }
-
-    // Prepare the file (or folder) and check the fee with dry runs. Nothing is sent.
-    function startLezStore() {
-        if (lezBusy || storeAsking)
-            return
-        var pathProb = folderMode ? Logic.folderPathProblem(filePath) : Logic.filePathProblem(filePath)
-        if (pathProb !== "") {
-            storeError = pathProb
-            return
-        }
-        if (lezAccount === "") {
-            lezError = "Choose the LEZ Wallet account that pays first."
-            return
-        }
-        storeError = ""
-        lezError = ""
-        lezQuoting = true
-        var chosenPath = Logic.dialogPath(filePath)
-        var chosenMime = showMimeField ? customMime.trim() : ""
-        var asFolder = folderMode
-        var chunkProg = Logic.DEFAULT_CHUNK_PROGRAM
-        var prepMethod = asFolder ? "lez_prepare_folder" : "lez_prepare_file"
-        var prepArgs = asFolder ? [chosenPath, chunkProg] : [chosenPath, chosenMime, chunkProg]
-        callCore(prepMethod, prepArgs, function(prep) {
-            uploadId = String(prep.upload_id || "")
-            storedAddress = ""
-            storedFilename = Logic.clean(prep.folder_name || prep.filename || Logic.fileNameOf(chosenPath))
-            storedSize = Number(prep.size || 0)
-            storedPieces = Number(prep.pieces || 0)
-            storedFeeSpent = ""
-            storeRequest = Object.assign({}, prep, { kind: asFolder ? "store_folder" : "store_file", state: "prepared" })
-            quoteLez()
-        }, function(err) {
-            lezQuoting = false
-            storeError = err
-        }, 120000)
-    }
-
-    // The fee check for the prepared upload and the chosen account (two dry runs in LEZ Wallet).
-    function quoteLez() {
-        lezQuoting = true
-        lezError = ""
-        callCore("lez_quote", [uploadId, lezAccount], function(view) {
-            lezQuoting = false
-            lezUpload = view
-            lezQuote = view.quote || null
-        }, function(err) {
-            lezQuoting = false
-            lezError = err
-        }, 300000)
-    }
-
-    // The approval: ChunkTech starts sending, one transaction at a time.
-    function approveLez() {
-        if (lezStarting || uploadId === "")
-            return
-        lezStarting = true
-        lezError = ""
-        callCore("lez_start", [uploadId, lezAccount], function(view) {
-            lezStarting = false
-            lezQuote = null
-            lezUpload = view
-            stepLez()
-        }, function(err) {
-            lezStarting = false
-            lezError = err
-        }, 60000)
-    }
-
-    function cancelLezQuote() {
-        var id = uploadId
-        lezQuote = null
-        lezUpload = null
-        uploadId = ""
-        storeRequest = null
-        if (id !== "")
-            callCore("forget_upload", [id], function() {}, function() {}, 15000)
-    }
-
-    function stopLez() {
-        if (uploadId === "")
-            return
-        callCore("lez_stop", [uploadId], function(view) {
-            lezUpload = view
-        }, function(err) {
-            lezError = err
-        }, 30000)
-    }
-
-    // One step: at most one send or one status poll, made by chunktech_core.
-    function stepLez() {
-        if (lezStepBusy || uploadId === "")
-            return
-        lezStepBusy = true
-        var id = uploadId
-        callCore("lez_step", [id], function(view) {
-            lezStepBusy = false
-            if (uploadId !== id)
-                return
-            lezUpload = view
-            clockNow = Date.now()
-            if (view && view.state === "done") {
-                storedAddress = Logic.clean(view.cid || view.address || "")
-                storedFilename = Logic.clean(view.filename || storedFilename)
-                storedSize = Number(view.size || storedSize)
-                storedPieces = Number(view.pieces || storedPieces)
-                if (view.ready_set_text)
-                    pointError = Logic.LEZ_NAME_NEEDS_NAMES
-            }
-        }, function(err) {
-            lezStepBusy = false
-            lezError = err
-        }, 200000)
-    }
-
-    // Test LEZ for the chosen account, from the faucet Names Wallet uses (asked by chunktech_core).
-    function askFaucet() {
-        if (lezAccount === "")
-            return
-        lezFaucetBusy = true
-        if (lezFaucetNote === "")
-            lezFaucetNote = "Asking the faucet…"
-        var acct = lezAccount
-        callCore("lez_faucet", [acct], function(answer) {
-            if (answer && answer.code === "pending") {
-                lezFaucetNote = Logic.lezFaucetLine(answer)
-                faucetTimer.restart()
-                return
-            }
-            lezFaucetBusy = false
-            lezFaucetNote = Logic.lezFaucetLine(answer)
-            if (answer && answer.ok === true)
-                loadLez()
-        }, function(err) {
-            lezFaucetBusy = false
-            lezFaucetNote = err
-        }, 60000)
     }
 
     // ── File chooser ─────────────────────────────────────────────────────────────────
@@ -592,9 +386,6 @@ Item {
         pointRequest = null
         pointError = ""
         pointedName = ""
-        lezQuote = null
-        lezUpload = null
-        lezError = ""
     }
 
     function applyPastedAddress() {
@@ -750,20 +541,6 @@ Item {
     }
 
     Timer {
-        id: lezTimer
-        interval: 4000
-        repeat: true
-        running: root.lezSending && !root.lezStepBusy
-        onTriggered: root.stepLez()
-    }
-
-    Timer {
-        id: faucetTimer
-        interval: 3000
-        onTriggered: if (root.lezFaucetBusy) root.askFaucet()
-    }
-
-    Timer {
         id: copyClearTimer
         interval: 2500
         onTriggered: root.copiedTag = ""
@@ -855,9 +632,7 @@ Item {
             PageHeader {
                 look: root.look
                 title: "ChunkTech"
-                sentence: root.lezPath
-                    ? "Store a file permanently on LEZ via lez-chunk. LEZ Wallet pays for each step once you approve here."
-                    : "Store a file permanently on LEZ via lez-chunk and point an LNS name at its CID. Names Wallet signs every step."
+                sentence: "Store a file permanently on LEZ via lez-chunk and point an LNS name at its CID. Names Wallet signs every step."
                 runsOnPrefix: "Runs on"
                 network: "LEZ testnet (0.4)"
                 networkDetail: root.walletInfo.host
@@ -871,8 +646,8 @@ Item {
             // ── Names Wallet needed: it signs every step, so nothing works without it ─────────
             Card {
                 visible: root.namesMissing
-                Heading { text: root.lezPath ? "Names Wallet (optional)" : "Names Wallet needed" }
-                Body { text: root.lezPath ? "ChunkTech is paying with LEZ Wallet below. Install Names Wallet to also point an LNS name at your files." : root.namesNote }
+                Heading { text: "Names Wallet needed" }
+                Body { text: root.namesNote }
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: 10
@@ -914,76 +689,12 @@ Item {
                 }
             }
 
-            // ── Pay with LEZ Wallet: Names Wallet missing, Basecamp's own LEZ Wallet pays ──────
-            Card {
-                visible: root.namesMissing
-                Heading { text: "Pay with LEZ Wallet" }
-                Body { text: Logic.LEZ_WALLET_NOTE }
-                Body {
-                    color: root.lezPath ? root.look.dim : root.look.ink
-                    text: root.lezChecking && root.lezStatus === null ? "Checking LEZ Wallet…" : Logic.lezStatusLine(root.lezStatus)
-                }
-
-                // The account that pays (public accounts of the unlocked LEZ Wallet)
-                Repeater {
-                    model: root.lezPath ? root.lezStatus.accounts : []
-                    delegate: Action {
-                        required property var modelData
-                        look: root.look
-                        label: (modelData.account === root.lezAccount ? "● " : "○ ") + Logic.lezAccountLine(modelData)
-                        strong: modelData.account === root.lezAccount
-                        enabledNow: !root.lezBusy
-                        onPressed: { root.lezAccount = modelData.account; root.lezFaucetNote = ""; root.lezError = "" }
-                    }
-                }
-                Body {
-                    visible: root.lezPath && Number(root.lezStatus.more_accounts || 0) > 0
-                    text: "Showing the first " + (root.lezPath ? root.lezStatus.accounts.length : 0) + " public accounts."
-                }
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 10
-                    Action {
-                        visible: root.lezPath
-                        look: root.look
-                        label: "Get test LEZ"
-                        busyLabel: "Asking the faucet…"
-                        working: root.lezFaucetBusy
-                        enabledNow: root.lezAccount !== ""
-                        onPressed: root.askFaucet()
-                    }
-                    Action {
-                        look: root.look
-                        label: "Open LEZ Wallet"
-                        onPressed: root.openLezWallet()
-                    }
-                    Action {
-                        look: root.look
-                        label: root.lezChecking ? "Checking…" : "Try again"
-                        enabledNow: !root.lezChecking
-                        onPressed: root.loadLez()
-                    }
-                }
-                Body {
-                    visible: root.lezFaucetNote !== ""
-                    color: root.look.ink
-                    text: root.lezFaucetNote
-                }
-                Body {
-                    visible: root.lezNote !== ""
-                    text: root.lezNote
-                }
-            }
-
             // ── Step 1: Pick a file and store it on LEZ ──────────────────────────────
             Card {
                 Heading { text: root.folderMode ? "1. Publish a folder on LEZ" : "1. Store a file on LEZ" }
                 Body { text: root.folderMode
                     ? "Choose a folder: a whole site, up to " + Logic.MAX_FOLDER_FILES + " files and " + Logic.formatBytes(Logic.MAX_FOLDER_BYTES) + " in all, each file up to " + Logic.formatBytes(Logic.MAX_FILE_BYTES) + ". Names Wallet stores every file, then one folder list per folder, and gives you one address for the whole site. Put an index.html at the top for its front page."
-                    : root.lezPath
-                        ? "Choose any file up to " + Logic.formatBytes(Logic.MAX_FILE_BYTES) + ", or a whole folder. ChunkTech reads it, checks the fee with LEZ Wallet, and once you approve sends its pieces one at a time, each waited for in a block (this testnet can take minutes per piece)."
-                        : "Choose any file up to " + Logic.formatBytes(Logic.MAX_FILE_BYTES) + ", or a whole folder. Names Wallet reads it, shows the piece count, time estimate and approximate LEZ fee, and stores up to 15 pieces at a time once you approve." }
+                    : "Choose any file up to " + Logic.formatBytes(Logic.MAX_FILE_BYTES) + ", or a whole folder. Names Wallet reads it, shows the piece count, time estimate and approximate LEZ fee, and stores up to 15 pieces at a time once you approve." }
 
                 RowLayout {
                     Layout.fillWidth: true
@@ -991,13 +702,13 @@ Item {
                     Action {
                         look: root.look
                         label: "Choose a file"
-                        enabledNow: !root.storeAsking && !root.storeWaiting && !root.lezBusy
+                        enabledNow: !root.storeAsking && !root.storeWaiting
                         onPressed: root.openFileDialog()
                     }
                     Action {
                         look: root.look
                         label: "Choose a folder"
-                        enabledNow: !root.storeAsking && !root.storeWaiting && !root.lezBusy
+                        enabledNow: !root.storeAsking && !root.storeWaiting
                         onPressed: root.openFolderDialog()
                     }
                     Link {
@@ -1090,7 +801,6 @@ Item {
                     Layout.fillWidth: true
                     spacing: 12
                     Action {
-                        visible: !root.lezPath
                         look: root.look
                         strong: true
                         label: root.folderMode ? "Publish folder on LEZ" : "Store on LEZ"
@@ -1098,16 +808,6 @@ Item {
                         working: root.storeAsking
                         enabledNow: !root.namesMissing && !root.storeWaiting && !root.walletInfo.outdated && root.filePath.trim() !== "" && root.fileProblem === "" && (root.nameInput.trim() === "" || root.nameValidation === "")
                         onPressed: root.startStore()
-                    }
-                    Action {
-                        visible: root.lezPath
-                        look: root.look
-                        strong: true
-                        label: root.folderMode ? "Check the fee to publish" : "Check the fee"
-                        busyLabel: "Checking the fee…"
-                        working: root.lezQuoting
-                        enabledNow: !root.lezBusy && root.lezAccount !== "" && root.filePath.trim() !== "" && root.fileProblem === ""
-                        onPressed: root.startLezStore()
                     }
                     Action {
                         visible: root.storeRequest !== null && root.storeRequest.state === "pending"
@@ -1141,98 +841,6 @@ Item {
                 StatusBanner {
                     tone: "problem"
                     text: root.storeError
-                }
-
-                // ChunkTech's approval for the LEZ Wallet path: nothing is sent before Approve.
-                Rectangle {
-                    visible: root.lezApproving
-                    Layout.fillWidth: true
-                    implicitHeight: approveCol.implicitHeight + 28
-                    radius: 6
-                    color: root.look.raised
-                    border.width: 1
-                    border.color: root.look.brass
-                    ColumnLayout {
-                        id: approveCol
-                        anchors { left: parent.left; right: parent.right; top: parent.top; margins: 14 }
-                        spacing: 10
-                        Heading { text: "Approve this upload?" }
-                        Body { text: "Nothing has been sent yet. When you approve, LEZ Wallet signs and pays for each transaction below; ChunkTech sends them one at a time." }
-                        Repeater {
-                            model: Logic.lezQuoteLines(root.lezQuote)
-                            delegate: FactRow {
-                                required property var modelData
-                                look: root.look
-                                key: modelData.key
-                                value: modelData.value
-                                monospace: modelData.key === "Pays"
-                            }
-                        }
-                        StatusBanner { tone: "problem"; text: Logic.lezQuoteWarning(root.lezQuote) }
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 12
-                            Action {
-                                look: root.look
-                                strong: true
-                                label: "Approve and send"
-                                busyLabel: "Approving…"
-                                working: root.lezStarting
-                                onPressed: root.approveLez()
-                            }
-                            Action {
-                                look: root.look
-                                label: "Check the fee again"
-                                busyLabel: "Checking the fee…"
-                                working: root.lezQuoting
-                                enabledNow: !root.lezStarting
-                                onPressed: root.quoteLez()
-                            }
-                            Link {
-                                look: root.look
-                                text: "Cancel"
-                                onPressed: root.cancelLezQuote()
-                            }
-                        }
-                    }
-                }
-
-                // The LEZ Wallet upload's progress (one line from chunktech_core per step).
-                StatusBanner {
-                    visible: root.lezUpload !== null && !root.lezApproving && text !== ""
-                    tone: Logic.lezTone(root.lezUpload ? root.lezUpload.state : "")
-                    text: root.lezUpload ? Logic.clean(root.lezUpload.progress || "") : ""
-                }
-                RowLayout {
-                    visible: root.lezUpload !== null && (root.lezSending || root.lezUpload.state === "stuck" || root.lezUpload.state === "stopped")
-                    Layout.fillWidth: true
-                    spacing: 12
-                    Action {
-                        visible: root.lezUpload !== null && root.lezUpload.state === "stuck"
-                        look: root.look
-                        label: "Send it again"
-                        busyLabel: "Sending…"
-                        working: root.lezStarting
-                        onPressed: root.approveLez()
-                    }
-                    Action {
-                        visible: root.lezUpload !== null && root.lezUpload.state === "stopped"
-                        look: root.look
-                        label: "Check the fee again"
-                        busyLabel: "Checking the fee…"
-                        working: root.lezQuoting
-                        onPressed: root.quoteLez()
-                    }
-                    Link {
-                        visible: root.lezSending || (root.lezUpload !== null && root.lezUpload.state === "stuck")
-                        look: root.look
-                        text: "Stop sending"
-                        onPressed: root.stopLez()
-                    }
-                }
-                StatusBanner {
-                    tone: "problem"
-                    text: root.lezError
                 }
             }
 
@@ -1296,11 +904,6 @@ Item {
             Card {
                 Heading { text: "Register a name for it?" }
                 Body { text: "Optional: type an LNS name before, during, or after the upload so anyone can open your file in the LNS Browser. If the name is free, Names Wallet registers it for 1 year while the file uploads and sets its cid record once done." }
-                StatusBanner {
-                    visible: root.namesMissing
-                    tone: "plain"
-                    text: Logic.LEZ_NAME_NEEDS_NAMES
-                }
 
                 Field {
                     Layout.fillWidth: true
@@ -1385,9 +988,7 @@ Item {
                 title: "Technical details"
                 summary: root.walletInfo.lezChunk !== "" ? "lez-chunk · Names " + root.moduleVersion : "Names Wallet Provider SDK"
                 FactRow { look: root.look; key: "lez-chunk program"; monospace: true; value: root.walletInfo.lezChunk || "Not configured on this network" }
-                FactRow { look: root.look; key: "Names module"; value: root.moduleVersion !== "" ? root.moduleVersion : (root.namesMissing ? "Not installed" : "Connecting…") }
-                FactRow { visible: root.namesMissing; look: root.look; key: "LEZ Wallet module"; value: root.lezStatus && root.lezStatus.version ? "lez_core " + root.lezStatus.version : "Not found" }
-                FactRow { look: root.look; key: "ChunkTech Core"; value: root.coreVersion !== "" ? root.coreVersion : "Connecting…" }
+                FactRow { look: root.look; key: "Names module"; value: root.moduleVersion !== "" ? root.moduleVersion : "Connecting…" }
                 FactRow { look: root.look; key: "Piece size"; value: "64 KiB (up to " + Logic.formatBytes(Logic.MAX_FILE_BYTES) + " per file, up to 15 in flight)" }
                 FactRow { look: root.look; key: "Text record key"; monospace: true; value: "cid" }
             }

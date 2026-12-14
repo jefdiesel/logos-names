@@ -39,8 +39,6 @@ import {
   hostOf,
   storeProgressLine,
   pointProgressLine,
-  LEZ_WALLET_APP, LEZ_NAME_NEEDS_NAMES, shortAccount, lezAccountLine, lezStatusLine, lezUsable,
-  lezPickAccount, lezQuoteLines, lezQuoteWarning, lezTone, lezStepping, lezResumable, lezFaucetLine,
 } from "./qml/logic.mjs";
 
 let failures = 0;
@@ -290,7 +288,7 @@ check("metadata.json shape", [
   meta.dependencies[0].version,
   meta.optional_dependencies,
   meta.uses.map((u) => u.intent),
-], ["chunktech", "ChunkTech", "0.5.0", "ui_qml", "qml/Main.qml", "chunktech_core", ">=0.2.0", ["names"], ["basecamp.apps.launch", "apps.install"]]);
+], ["chunktech", "ChunkTech", "0.4.2", "ui_qml", "qml/Main.qml", "chunktech_core", ">=0.1.0", ["names"], ["basecamp.apps.launch", "apps.install"]]);
 
 const reserved = /\.(public|private|protected|package|interface|implements|static|let|yield|enum|class|const|export|import|extends|super)\b/;
 const stripStrings = (src) => src.replace(/\/\/[^\n]*/g, "").replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, '""');
@@ -329,57 +327,6 @@ check("Main.qml required flows and strings (decoupled via chunktech_core + Names
   mainQml.includes("enabledNow: !root.namesMissing && !root.storeWaiting"),
   mainQml.includes("enabledNow: !root.namesMissing && !root.pointWaiting"),
 ], [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true]);
-
-// ── LEZ Wallet path ──────────────────────────────────────────────────────────────
-check("LEZ Wallet app id", LEZ_WALLET_APP, "lez_wallet_ui");
-check("shortAccount", [shortAccount("FZMnBJ6aoMZnaJaoncSjxDeCU3HpK9ybDADmocthhj2V"), shortAccount("abc"), shortAccount(null)], ["FZMnBJ…hj2V", "abc", ""]);
-check("lezAccountLine", [
-  lezAccountLine({ account: "FZMnBJ6aoMZnaJaoncSjxDeCU3HpK9ybDADmocthhj2V", balance: "20000000" }),
-  lezAccountLine({ account: "FZMnBJ6aoMZnaJaoncSjxDeCU3HpK9ybDADmocthhj2V", balance: null }),
-  lezAccountLine(null),
-], ["FZMnBJ…hj2V · 20,000,000 LEZ", "FZMnBJ…hj2V · balance unknown", ""]);
-check("lezStatusLine", [
-  lezStatusLine(null),
-  lezStatusLine({ state: "locked", line: "Open LEZ Wallet and unlock it, then press Try again." }),
-  lezStatusLine({ state: "ready", line: "", accounts: [{}, {}] }),
-], ["Checking LEZ Wallet…", "Open LEZ Wallet and unlock it, then press Try again.", "LEZ Wallet is unlocked (2 public accounts). Choose the account that pays."]);
-const ready = { state: "ready", accounts: [{ account: "A", balance: "5" }, { account: "B", balance: "40" }, { account: "C", balance: null }] };
-check("lezUsable only when Names is missing and LEZ Wallet is ready", [
-  lezUsable(true, ready), lezUsable(false, ready), lezUsable(true, { state: "locked", accounts: [] }), lezUsable(true, { state: "ready", accounts: [] }), lezUsable(true, null),
-], [true, false, false, false, false]);
-check("lezPickAccount keeps the chosen one, else the richest", [
-  lezPickAccount(ready.accounts, "A"), lezPickAccount(ready.accounts, "gone"), lezPickAccount([], "A"),
-  lezPickAccount([{ account: "X", balance: "99999999999999999999" }, { account: "Y", balance: "100000000000000000000" }], ""),
-], ["A", "B", "", "Y"]);
-check("lezQuoteLines", lezQuoteLines({ account: "FZMn", transactions: 2, fee_line: "about 1 LEZ, at most 2 LEZ", balance_line: "20,000,000 LEZ" }).map((l) => l.key + "=" + l.value),
-  ["Pays=FZMn", "Transactions=2 transactions, sent one at a time", "Fee=about 1 LEZ, at most 2 LEZ", "Balance=20,000,000 LEZ"]);
-check("lezQuoteWarning", [lezQuoteWarning({ enough: false, balance: "1" }) !== "", lezQuoteWarning({ enough: true, balance: "9" }), lezQuoteWarning({ balance: null }) !== "", lezQuoteWarning(null)], [true, "", true, ""]);
-check("lezTone", [lezTone("done"), lezTone("stuck"), lezTone("stopped"), lezTone("running"), lezTone("")], ["good", "problem", "problem", "waiting", "plain"]);
-check("lezStepping only after approval", [
-  lezStepping({ payer: "lez", state: "running", lez: { approved: true } }),
-  lezStepping({ payer: "lez", state: "paused", lez: { approved: true } }),
-  lezStepping({ payer: "lez", state: "running", lez: { approved: false } }),
-  lezStepping({ payer: "lez", state: "stuck", lez: { approved: true } }),
-  lezStepping({ payer: "names", state: "running", lez: { approved: true } }),
-], [true, true, false, false, false]);
-check("lezResumable picks the newest LEZ Wallet upload still going", [
-  (lezResumable([{ upload_id: "a", payer: "lez", state: "running", lez: { approved: true } }, { upload_id: "b", payer: "names", state: "running" }]) || {}).upload_id,
-  (lezResumable([{ upload_id: "a", payer: "lez", state: "stuck", lez: { approved: true } }]) || {}).upload_id,
-  lezResumable([{ upload_id: "a", payer: "lez", state: "prepared", lez: { approved: false } }]),
-  lezResumable("x"),
-], ["a", "a", null, null]);
-check("lezFaucetLine", [
-  lezFaucetLine({ code: "pending", reason: "Asking the faucet…" }),
-  lezFaucetLine({ ok: true, amount: "20000000", account: "FZMnBJ6aoMZnaJaoncSjxDeCU3HpK9ybDADmocthhj2V" }),
-  lezFaucetLine({ ok: false, code: "busy", reason: "The faucet couldn't send just now; try again in a minute." }),
-], ["Asking the faucet…", "20,000,000 test LEZ sent to FZMnBJ…hj2V. The balance updates once it is in a block; press Try again to see it.", "The faucet couldn't send just now; try again in a minute."]);
-check("Main.qml LEZ Wallet path", [
-  mainQml.includes('"lez_status"'), mainQml.includes('"lez_quote"'), mainQml.includes('"lez_start"'), mainQml.includes('"lez_step"'),
-  mainQml.includes('"lez_faucet"'), mainQml.includes('"Get test LEZ"'), mainQml.includes('"Approve and send"'), mainQml.includes('"Send it again"'),
-  mainQml.includes("Logic.LEZ_NAME_NEEDS_NAMES"), mainQml.includes("app: Logic.LEZ_WALLET_APP"),
-  // Names stays the default: the LEZ path is offered only when Names Wallet is missing.
-  mainQml.includes("readonly property bool lezPath: Logic.lezUsable(namesMissing, lezStatus)"),
-], [true, true, true, true, true, true, true, true, true, true, true]);
 
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
 process.exit(failures ? 1 : 0);
