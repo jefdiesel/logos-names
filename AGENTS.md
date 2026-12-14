@@ -224,6 +224,19 @@ Every release (Names, ChunkTech, Vest, any Basecamp package) follows `PUBLISHING
 file per package per version, test the signed files, one GitHub release, the package repository's
 `index.json` carries each `manifest.sig`, then the site (front page included).
 
+## Release 0.23.10
+
+- Branch `hl-1`, build commit c79dab5 (CI: Basecamp packages macOS run 49189645111, Linux run
+  49189647958, CI 49189646542). One signed release `names-0.23.10` (names b7747357…, names_ui
+  d1724691…, macOS and Linux, signer LNS) and the CLI pre-release `cli-0.23.10`. CHANGES-0.23.10.md
+  has the change (a pool job re-reads the token accounts it moves tokens through) and known limits.
+- Tested: the signed files on a Basecamp 0.4.1 test copy, pool adds on the testnet with the TKNB
+  total compared against the chain's receive holding plus token account (landed: right within 10 s;
+  two halfway: right throughout); upgrade 0.23.9 → 0.23.10 from the package repository (installed
+  module = signed file); the CLI RC through install.sh.
+- The Mac package workflow now takes the bundled LEZ Bridge package and rc3 tool from the signed
+  merged `names_ui-<v>.lgx` (releases no longer carry per-platform files).
+
 ## Release 0.23.9
 
 - Branch `hl-1`, build commit c9fcc7b (CI: Basecamp packages macOS run 49150632141, Linux run
