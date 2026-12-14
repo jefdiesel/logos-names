@@ -21534,7 +21534,7 @@ mod tests {
         let pool_both = pool_log_entry("add", "DA", "DB", &format!("{a},{b},max_a=1,max_b=2,min_lp=3"));
         assert_eq!(entry_public_accounts(&pool_both), vec![a.clone(), b.clone()]);
         let pool_one = pool_log_entry("remove", "DA", "DB", &format!("{a},,lp=5,min_a=1,min_b=1"));
-        assert_eq!(entry_public_accounts(&pool_one), vec![a]);
+        assert_eq!(entry_public_accounts(&pool_one), vec![a.clone()]);
         assert!(pool_one.get("to").is_none());
         let pool_none = pool_log_entry("create", "DA", "DB", ",");
         assert!(entry_public_accounts(&pool_none).is_empty());

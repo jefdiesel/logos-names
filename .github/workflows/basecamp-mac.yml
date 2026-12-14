@@ -39,7 +39,9 @@ jobs:
       - name: The bundled LEZ Bridge package and rc3 tool (from the published Mac app)
         run: |
           app=$(mktemp -d)/app.lgx
-          curl -fsSL -o "$app" "https://github.com/${GITHUB_REPOSITORY}/releases/download/${BUNDLE_FROM}/names_ui-${BUNDLE_FROM#names-}-darwin-arm64.lgx"
+          # Releases carry one signed file per package (Mac and Linux variants inside); older ones a per-platform file.
+          base="https://github.com/${GITHUB_REPOSITORY}/releases/download/${BUNDLE_FROM}/names_ui-${BUNDLE_FROM#names-}"
+          curl -fsSL -o "$app" "$base.lgx" || curl -fsSL -o "$app" "$base-darwin-arm64.lgx"
           tar xzOf "$app" variants/darwin-arm64/qml/bundled/lez_bridge.lgx > basecamp/qml/bundled/lez_bridge.lgx
           tar xzOf "$app" variants/darwin-arm64/qml/bundled/names-rc3 > basecamp/qml/bundled/names-rc3
           chmod 755 basecamp/qml/bundled/names-rc3
