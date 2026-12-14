@@ -2024,6 +2024,22 @@ for _name, _js in [
     MOCKS[_name] = _TOK_MOCK
     HEIGHTS[_name] = 1500
 
+# Names 0.24: requests filed for a Basecamp intent (lez.transactions.send, lez.tokens.send): the sheet
+# says the app asked through Basecamp and sees no account until approval; a transfer shows its memo.
+_INTENT_CALLS = {"id": "r1", "kind": "calls", "app": "chunktech", "via": "intent", "intent_ref": "chunktech-3f9c1e0b7a2d4c58a1e6b0d9f2c47e15",
+                 "created": 0, "expires": 4102444800000, "count": 2, "completed": 0, "app_summary": "Store hello.txt (121 bytes) on LEZ",
+                 "programs": [{"program": "Gh1qTEPBjXcSTrWFuyG5vH3WqtKYesMCHoALGCjKCRVb", "label": None, "calls": 2}],
+                 "items": [{"index": 0, "label": "hello.txt · piece 1 of 1", "state": "pending"}, {"index": 1, "label": "hello.txt · manifest", "state": "pending"}],
+                 "fee_about": "1400000", "fee_at_most": "9000000", "fee_note": "about 1.4M, at most 9M",
+                 "choices": [{"account": "Public/CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk", "label": "Names wallet, main public account", "account_kind": "public"}]}
+_INTENT_PAY = {"id": "r1", "kind": "transfer", "app": "vesting_ui", "via": "intent", "created": 0, "expires": 4102444800000,
+               "asset": "LEZ", "asset_kind": "native", "amount": "2500000", "destination": "alice", "destination_kind": "name", "memo": "lunch \u202eon me",
+               "choices": [{"account": "Public/CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk", "label": "Names wallet, main public account", "pays": True}]}
+for _name, _req in [("approve-intent-calls", _INTENT_CALLS), ("approve-intent-transfer", _INTENT_PAY)]:
+    SCENARIOS[_name] = 'root.openWallet("home"); Qt.callLater(function() { root.setWalletNet("0.4"); root.againAfter(300, function() { root.appRequests = [%s]; root.appChosen = ["Public/CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk"]; root.appChosenFor = "r1" }) })' % json.dumps(_req)
+    MOCKS[_name] = _TOK_MOCK
+    HEIGHTS[_name] = 1500
+
 # Names 0.23 Step 9: 1:1 LEZ <-> wLEZ wrap approval sheet, 1:1 Swap quote, and look-alike warning.
 _WLEZ_PROG = "WLEZprog11111111111111111111111111111111111"
 _WLEZ_DEF = "WLEZdef111111111111111111111111111111111111"

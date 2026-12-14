@@ -1,0 +1,18 @@
+# Names 0.24.0 (app and module): Basecamp intents for LEZ sends
+
+## New
+- **Names Wallet provides two Basecamp intents (LEZ-INTENT-SPEC v1).** An app declares `uses` and calls `logos.request`; Basecamp passes the request to the wallet the person picks, and the answer comes back the same way. Apps no longer need Names-specific calls, or a `connect` first.
+  - `lez.transactions.send`: up to 32 public program calls, sent in order with one approval; later calls can carry an earlier call's signed hash (`refs`). Filed as a `calls` request.
+  - `lez.tokens.send`: LEZ or a token, to an account or an LNS name. Filed as a `transfer` request.
+- The approval sheet says the app asked through Basecamp and sees no account until approval; a token send's memo is shown as the app's own words (it is not put on chain).
+- Module (names_ui only): `intent_calls`, `intent_transfer` (check the network against the wallet's sequencer `getZoneId` and that the app's `ref` isn't standing), `intent_find`. A batch can carry `stop_at`: no call starts after it, and the rest are skipped with a plain reason.
+- names_ui answers one intent at a time, within 9 minutes; a batch filed for an intent starts no call after 6 minutes. A failed or partial send is shown first, and the app is answered when the person closes it.
+
+## Known limits
+- Names signs only the shapes its `calls` request takes: the signer's own account of the program first, LEZ balances, the program's own derived accounts, the clock and the token program. Other shapes are answered `bad_request`.
+- No `to` for private recipients, and no memo on chain (v1).
+- Six minutes at about 60 s a block is about 4 calls per request (ChunkTech: 3 pieces and a manifest).
+
+## Tested
+- Unit tests: module (cargo, CI), `basecamp/intent.test.mjs` (payload checks, mapping, answers), `basecamp/logic.test.mjs`.
+- Offscreen render of the two intent sheets.

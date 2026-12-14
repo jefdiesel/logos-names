@@ -1524,7 +1524,7 @@ pub trait NamesModule: Send + 'static {
     /// `lez.transactions.send` intent, with no prior access: the person picks the signing
     /// account on the sheet as for any request. `zone_id` (64 hex) must be the zone this wallet
     /// signs for now (the sequencer's `getZoneId`), else nothing is filed. `intent_ref` and
-    /// `digest` are kept with the request for `intent_lookup`; a ref this app used for a request
+    /// `digest` are kept with the request for `intent_find`; a ref this app used for a request
     /// that still stands is refused. `stop_at` is "" or epoch ms: no call starts after it. The
     /// rest is `propose_calls`. Names app only.
     fn intent_calls(&mut self, requester: String, zone_id: String, intent_ref: String, digest: String, calls_json: String, summary: String, options_json: String, stop_at: String) -> String;
@@ -1537,7 +1537,7 @@ pub trait NamesModule: Send + 'static {
 
     /// The newest request `requester` filed with `intent_ref`: `{request, kind, state,
     /// intent_digest}`, or null. Names app only.
-    fn intent_lookup(&mut self, requester: String, intent_ref: String) -> String;
+    fn intent_find(&mut self, requester: String, intent_ref: String) -> String;
 
     /// Asks the person to set an LNS text record `key` = `value` on `name` (empty `value` clears
     /// the key). Optional `options_json`: `{}` or `{"clear_keys": [...], "register_if_free":
@@ -11442,7 +11442,7 @@ impl NamesModule for Names {
         })())
     }
 
-    fn intent_lookup(&mut self, requester: String, intent_ref: String) -> String {
+    fn intent_find(&mut self, requester: String, intent_ref: String) -> String {
         if let Err(refused) = only_the_names_app() {
             return reply(Err(refused));
         }
@@ -30047,7 +30047,7 @@ mod tests {
         let refused = ask(&mut names, ZONE, "ref-1", "");
         assert_eq!(refused["success"], false, "{refused}");
         assert!(refused["error"].as_str().unwrap_or_default().contains("only the Names app"), "{refused}");
-        assert!(parsed(&names.intent_lookup("chunktech".into(), "ref-1".into()))["success"] == false);
+        assert!(parsed(&names.intent_find("chunktech".into(), "ref-1".into()))["success"] == false);
 
         // The Names app files for chunktech, which never connected.
         as_caller(app("names_ui"));
@@ -30061,17 +30061,17 @@ mod tests {
         // Its ref is taken while the request stands; the lookup finds it for that app only.
         let again = ask(&mut names, ZONE, "ref-1", "");
         assert!(again["error"].as_str().unwrap_or_default().contains("already used"), "{again}");
-        let found = parsed(&names.intent_lookup("chunktech".into(), "ref-1".into()));
+        let found = parsed(&names.intent_find("chunktech".into(), "ref-1".into()));
         assert_eq!((found["value"]["request"].as_str(), found["value"]["intent_digest"].as_str(), found["value"]["state"].as_str()), (Some(id.as_str()), Some("ab12"), Some("pending")), "{found}");
-        assert!(parsed(&names.intent_lookup("other_app".into(), "ref-1".into()))["value"].is_null());
-        assert!(parsed(&names.intent_lookup("chunktech".into(), "ref-9".into()))["value"].is_null());
+        assert!(parsed(&names.intent_find("other_app".into(), "ref-1".into()))["value"].is_null());
+        assert!(parsed(&names.intent_find("chunktech".into(), "ref-9".into()))["value"].is_null());
 
         // Another zone, a bad ref, a bad stop time: refused, nothing filed.
         let wrong = ask(&mut names, &"00".repeat(32), "ref-2", "");
         assert!(wrong["error"].as_str().unwrap_or_default().contains(WRONG_ZONE), "{wrong}");
         assert_eq!(ask(&mut names, ZONE, "has space", "")["success"], false);
         assert_eq!(ask(&mut names, ZONE, "ref-2", "soon")["success"], false);
-        assert!(parsed(&names.intent_lookup("chunktech".into(), "ref-2".into()))["value"].is_null());
+        assert!(parsed(&names.intent_find("chunktech".into(), "ref-2".into()))["value"].is_null());
 
         // The time budget is kept with the batch.
         let timed = ask(&mut names, ZONE, "ref-3", "1700000000000");

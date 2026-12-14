@@ -196,6 +196,25 @@ For non-Names apps, returns the public network configuration (never private wall
 - `request_membership_proof(request_json)` (`membership_proof`: `{program, collection, purpose, nonce, ttl?}`)
 - `membership_proof_status(request_id)`, `cancel_membership_proof(request_id)`
 
+### 3.10 Basecamp intents (0.24): `lez.transactions.send`, `lez.tokens.send`
+Any Basecamp app can ask for a LEZ send without knowing which wallet is installed: it declares
+`"uses": [{"intent": "lez.transactions.send"}]` (or `lez.tokens.send`) and calls
+`logos.request(intent, params, cb)`. Names Wallet provides both (names_ui metadata `provides`).
+The payloads, answers and limits are in `LEZ-INTENT-SPEC` v1; in short:
+- `lez.transactions.send` `{version: 1, network: {zone_id}, ref, description, calls: [{program_id, accounts, data: [hex…], label?, refs?}], account?}`
+  becomes one `calls` request (3.3b); the answer is `{version, account, complete, calls: [{index, status, tx?, reason?}]}`.
+- `lez.tokens.send` `{version: 1, network: {zone_id}, ref, token: "lez" | definition, amount, to, memo?, from?, token_program?}`
+  becomes one `transfer` request (3.2); the answer is `{version, from, to, to_name?, token, amount, complete, txs: [{kind, status, tx}]}`.
+- No `connect` first: the app sees no account until the person approves, and the sheet says the
+  app asked through Basecamp. A `memo` is shown as the app's words and is not sent on chain.
+- names_ui checks the payload (`basecamp/qml/intent.mjs`, tests in `basecamp/intent.test.mjs`) and
+  files it with the names_ui-only `intent_calls` / `intent_transfer`, which check the network
+  (`getZoneId` of the wallet's sequencer) and that the app hasn't used the `ref` for a request still
+  standing; `intent_find(requester, ref)` returns that request so a repeat is answered from it.
+- One intent at a time (another is answered `failed`); answered by 9 minutes; a batch starts no call
+  after 6 minutes (`stop_at`, `provider_batch::TIME_STOP`); a problem is shown first and the app is
+  answered when the person closes it.
+
 ---
 
 ## 4. Token Set-Up (Names App Internal)

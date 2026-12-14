@@ -41,6 +41,91 @@
       ],
       "handoff": true,
       "web": true
+    },
+    {
+      "intent": "lez.transactions.send",
+      "params": [
+        {
+          "name": "version",
+          "type": "number",
+          "required": true
+        },
+        {
+          "name": "network",
+          "type": "object",
+          "required": true
+        },
+        {
+          "name": "ref",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "description",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "calls",
+          "type": "array",
+          "required": true
+        },
+        {
+          "name": "account",
+          "type": "string",
+          "required": false
+        }
+      ]
+    },
+    {
+      "intent": "lez.tokens.send",
+      "params": [
+        {
+          "name": "version",
+          "type": "number",
+          "required": true
+        },
+        {
+          "name": "network",
+          "type": "object",
+          "required": true
+        },
+        {
+          "name": "ref",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "token",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "amount",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "to",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "memo",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "from",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "token_program",
+          "type": "string",
+          "required": false
+        }
+      ]
     }
   ],
   "uses": [

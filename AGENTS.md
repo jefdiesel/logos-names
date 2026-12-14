@@ -224,6 +224,13 @@ Every release (Names, ChunkTech, Vest, any Basecamp package) follows `PUBLISHING
 file per package per version, test the signed files, one GitHub release, the package repository's
 `index.json` carries each `manifest.sig`, then the site (front page included).
 
+## 0.24.0 (branch names-intents, not released)
+
+- Names Wallet provides the Basecamp intents `lez.transactions.send` and `lez.tokens.send`
+  (WALLET-API.md 3.10, CHANGES-0.24.0.md): any app can ask for a send with no Names-specific code.
+  Module: `intent_calls`, `intent_transfer`, `intent_find` (names_ui only), batch `stop_at`.
+  App: `basecamp/qml/intent.mjs` and the `lezIntent*` functions in Main.qml.
+
 ## Release 0.23.10
 
 - Branch `hl-1`, build commit c79dab5 (CI: Basecamp packages macOS run 49189645111, Linux run
@@ -369,6 +376,12 @@ Basecamp app logic (the vesting test's `lidl` check already fails, not from 0.21
 
 ```
 node basecamp/logic.test.mjs
+```
+
+Basecamp intents (`lez.transactions.send`, `lez.tokens.send`, 0.24):
+
+```
+node basecamp/intent.test.mjs
 ```
 
 ```

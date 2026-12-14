@@ -23,6 +23,7 @@ import "relayline.mjs" as RelayLine
 import "nft.mjs" as Nft
 import "tidy.mjs" as Tidy
 import "qr.mjs" as Qr
+import "intent.mjs" as Intent
 
 Item {
     id: root
@@ -9105,6 +9106,10 @@ Item {
         target: root.bridgeReady ? logos : null
         ignoreUnknownSignals: true
         function onIntentRequested(requestId, intent, params, requesterName) {
+            if (intent === Intent.SEND_INTENT || intent === Intent.TOKENS_INTENT) {
+                root.lezIntentArrived(requestId, intent, params, requesterName)
+                return
+            }
             if (intent !== "names.open")
                 return
             var wanted = String(params && params.name ? params.name : "")
@@ -9112,6 +9117,142 @@ Item {
             root.find(wanted)
             logos.respond(requestId, !root.noticeIsError, { name: wanted, registered: root.record !== null }, root.noticeIsError ? root.notice : "")
         }
+    }
+
+    // ── Basecamp intents: lez.transactions.send, lez.tokens.send (Names 0.24) ──
+    //
+    // Any app asks Basecamp for a LEZ send; Names files it in that app's name (the module's
+    // intent_calls / intent_transfer, no prior access), the person approves it on the usual
+    // sheet, and the answer goes back through Basecamp (LEZ-INTENT-SPEC v1, intent.mjs). One at
+    // a time; a newer one never replaces the one on screen. Answered by 9 minutes; no call
+    // starts after 6. A problem is shown first and answered when the person closes it.
+
+    property var lezIntent: null   // {id, intent, params, requester, received, checked, digest, request, held}
+
+    function lezIntentArrived(requestId, intent, params, requesterName) {
+        if (lezIntent !== null) {
+            console.log("names_ui: " + intent + " from " + requesterName + " answered failed: another one is open")
+            logos.respond(requestId, false, undefined, "failed")
+            return
+        }
+        var checked = intent === Intent.SEND_INTENT ? Intent.checkSend(params) : Intent.checkTokens(params)
+        if (!checked.ok) {
+            console.log("names_ui: " + intent + " from " + requesterName + " is malformed: " + checked.why)
+            logos.respond(requestId, false, undefined, "bad_request")
+            return
+        }
+        lezIntent = { id: requestId, intent: intent, params: params, requester: String(requesterName || ""), received: Date.now(),
+                      checked: checked, digest: Qt.md5(Intent.canonical(params)), request: "", held: null }
+        console.log("names_ui: " + intent + " from " + requesterName + " (" + (checked.count || 1) + " to send)")
+        lezIntentPoll.restart()
+        lezIntentStart()
+    }
+
+    function lezIntentStart() {
+        var it = lezIntent
+        if (it === null)
+            return
+        askLater("intent_find", [it.requester, it.checked.ref], function(found) {
+            if (lezIntent !== it)
+                return
+            if (found && found.request && ["rejected", "expired", "cancelled"].indexOf(String(found.state)) < 0) {
+                if (String(found.intent_digest) !== it.digest) {
+                    console.log("names_ui: " + it.requester + " reused a ref for another request")
+                    lezIntentAnswer(false, undefined, "bad_request")
+                    return
+                }
+                // Asked again with the same ref: answered from that request, nothing sent again.
+                it.request = String(found.request)
+                lezIntentCheck(false)
+                return
+            }
+            lezIntentFile()
+        }, function(error) { lezIntentFail(error) })
+    }
+
+    function lezIntentFile() {
+        var it = lezIntent
+        var c = it.checked
+        var method = it.intent === Intent.SEND_INTENT ? "intent_calls" : "intent_transfer"
+        var args = it.intent === Intent.SEND_INTENT
+            ? [it.requester, c.zone, c.ref, it.digest, c.calls_json, c.summary, c.options_json, String(it.received + Intent.STOP_AFTER_MS)]
+            : [it.requester, c.zone, c.ref, it.digest, c.asset, c.amount, c.destination, c.memo]
+        askLater(method, args, function(value) {
+            if (lezIntent !== it)
+                return
+            it.request = String(value && value.request ? value.request : "")
+            loadAppRequests()
+        }, function(error) { lezIntentFail(error) }, 60000)
+    }
+
+    function lezIntentFail(error) {
+        var it = lezIntent
+        if (it === null)
+            return
+        var f = Intent.filingError(error)
+        console.log("names_ui: " + it.intent + " from " + it.requester + " not filed: " + error)
+        if (f.notice !== "")
+            say(appShown(it.requester) + " " + f.notice, true)
+        lezIntentAnswer(false, undefined, f.code)
+    }
+
+    function lezIntentAnswer(ok, data, error) {
+        var it = lezIntent
+        if (it === null)
+            return
+        lezIntent = null
+        lezIntentPoll.stop()
+        console.log("names_ui: " + it.intent + " from " + it.requester + " answered " + (ok ? "ok" : error))
+        logos.respond(it.id, ok, ok ? data : undefined, ok ? "" : error)
+    }
+
+    /// Reads the filed request and answers once it ends; `force` (9 minutes) answers what stands.
+    function lezIntentCheck(force) {
+        var it = lezIntent
+        if (it === null)
+            return
+        if (it.held !== null) {
+            if (force)
+                lezIntentAnswer(it.held.ok, it.held.data, it.held.error)
+            return
+        }
+        if (it.request === "") {
+            if (force)
+                lezIntentAnswer(false, undefined, "timeout")
+            return
+        }
+        askLater("request_status", [it.request], function(view) {
+            if (lezIntent !== it || it.held !== null)
+                return
+            var o = Intent.outcome(view, it.intent, it.params, force)
+            if (!o.final)
+                return
+            if (force && view && view.state === "pending")
+                askLater("reject_request", [it.request], function() { loadAppRequests() }, function() {})
+            if (o.held && !force) {
+                // The person reads what went wrong first; closing it answers the app.
+                it.held = o
+                appFailure = { request: { id: it.request, app: it.requester, via: "intent" }, problem: String(view.problem || view.error || ""), told: "" }
+                return
+            }
+            lezIntentAnswer(o.ok, o.data, o.error)
+        }, function(error) {
+            if (force)
+                lezIntentAnswer(false, undefined, "timeout")
+        })
+    }
+
+    onAppFailureChanged: {
+        if (appFailure === null && lezIntent !== null && lezIntent.held !== null)
+            lezIntentAnswer(lezIntent.held.ok, lezIntent.held.data, lezIntent.held.error)
+    }
+
+    // Every 3 s while an intent is open: reads its request, and at 9 minutes answers what stands.
+    Timer {
+        id: lezIntentPoll
+        interval: 3000
+        repeat: true
+        onTriggered: if (root.lezIntent !== null) root.lezIntentCheck(Date.now() - root.lezIntent.received >= Intent.ANSWER_BY_MS)
     }
 
     // ── Tokens ──────────────────────────────────────────────────────────
@@ -10812,6 +10953,11 @@ Item {
     function returnAfterAnswer(request, fresh) {
         if (!(bridgeReady && logos.request))
             return
+        // Asked through a Basecamp intent: Basecamp takes the person back once Names answers.
+        if (request && request.via === "intent") {
+            console.log("names_ui: staying here: Basecamp takes the person back to " + request.app)
+            return
+        }
         var others = Logic.othersWaiting(fresh, request.id)
         if (others !== 0) {
             console.log("names_ui: staying here: " + (others < 0 ? "the requests couldn't be read" : others + " more waiting"))
@@ -12034,7 +12180,7 @@ Item {
             font.pixelSize: root.px(15)
             text: sheetBody.request === null ? "" : (root.appIsOwn(sheetBody.request)
                 ? ((sheetBody.request.own === "wrap" || sheetBody.request.own === "unwrap") ? "Asked here, in Names Wallet (Swap). " : "Asked here, in Names Wallet (Add a token). ")
-                : "Asked by the app " + root.appWho(sheetBody.request.app) + ", as Basecamp names it. ")
+                : "Asked by the app " + root.appWho(sheetBody.request.app) + (sheetBody.request.via === "intent" ? " through Basecamp, as Basecamp names it; it sees no account until you approve. " : ", as Basecamp names it. "))
                 + root.appExpiresIn(sheetBody.request) + (root.appRequests.length > 1 ? " " + (root.appRequests.length - 1) + " more waiting." : "")
         }
         // Who publishes the app, checked against its LNS name by the Program Registry.
@@ -12130,6 +12276,12 @@ Item {
             Fact { visible: root.zoneFact(sheetBody.request) !== ""; label: "Zone"; value: root.zoneFact(sheetBody.request) }
             Fact { visible: !root.appIsToken(sheetBody.request); label: "Asset"; value: sheetBody.kind === "transfer" ? sheetBody.request.asset + " (the native token)" : "" }
             Fact { label: "Amount"; value: sheetBody.kind === "transfer" ? root.appSends(sheetBody.request) : "" }
+            Hint {
+                visible: sheetBody.kind === "transfer" && !!sheetBody.request.memo
+                textFormat: Text.PlainText
+                font.pixelSize: root.px(15)
+                text: sheetBody.kind === "transfer" && sheetBody.request.memo ? "The app's note: “" + Logic.clean(String(sheetBody.request.memo)) + "” (its own words; not sent on chain)" : ""
+            }
             Fact {
                 label: "To"
                 code: sheetBody.kind === "transfer" && sheetBody.request.destination_kind === "account"

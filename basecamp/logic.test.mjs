@@ -1598,7 +1598,8 @@ import { inscribeTitle, inscribeChoice, inscribeFirstChoice, inscribeFee, inscri
   // public account per tick, spaced).
   // 0.23.8 adds one: afterSendRereadTimer (one-shot burst at 5 s, 15 s, 40 s after a token send ends).
   // 0.23.9 adds one: followedSend timer (every 10 s while a send outlives the tool's wait, until settled).
-  check("wallet-next: no new timer", (qml.match(/^\s*Timer \{/gm) || []).length, 61);
+  // 0.24.0 adds one: lezIntentPoll (every 3 s while an app's Basecamp intent is open; answers it by 9 minutes).
+  check("wallet-next: no new timer", (qml.match(/^\s*Timer \{/gm) || []).length, 62);
   check("address step: the box is always shown, nothing pre-filled", [/Field \{ id: sbCodeField; Layout\.fillWidth: true; size: 15; code: true;/.test(qml), /Send to " \+ root\.sbSaved/.test(qml), /\(used before\)/.test(qml)], [true, false, false]);
   check("address step: the button is the tick's", /Action \{ label: root\.sbAsking \? "Getting it ready…" : Logic\.ADDRESS_CONTINUE; strong: true; enabledNow: sbAddressStep\.a\.canContinue; onPressed: root\.sbContinue\(\) \}/.test(qml), true);
   check("address step: the plan refuses an unticked or other value, and says so", /if \(!sbTicked \|\| sbCheck\.key !== Logic\.addressBoxKey\(sbCodeInput\)\) \{\s*\n\s*sbError = /.test(qml), true);

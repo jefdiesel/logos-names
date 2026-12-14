@@ -1,0 +1,181 @@
+// Tests for qml/intent.mjs (LEZ-INTENT-SPEC v1): node basecamp/intent.test.mjs
+import * as I from "./qml/intent.mjs"
+import { readFileSync } from "node:fs"
+
+let failed = 0
+function check(name, got, want) {
+    const a = I.canonical(got), b = I.canonical(want)
+    if (a === b) console.log("ok   " + name)
+    else { failed++; console.log("FAIL " + name + "\n     got  " + a + "\n     want " + b) }
+}
+
+const ZONE = "52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb"
+const PROG = "Gh1qTEPBjXcSTrWFuyG5vH3WqtKYesMCHoALGCjKCRVb"
+const ACCT = "FZMnBJ6aoMZnaJaoncSjxDeCU3HpK9ybDADmocthhj2V"
+const TOKEN_PROG = "DtFUN7joWy7QUo5w5JStvmSR1wm9mffHPCLgeYqv8BzD"
+const NATIVE = "11111111111111111111111111111111"
+const REF = "chunktech-3f9c1e0b7a2d4c58a1e6b0d9f2c47e15"
+const SIGNER = { account: "signer", authorizes: true }
+function send(over) {
+    return Object.assign({
+        version: 1, network: { zone_id: ZONE }, ref: REF, description: "Store hello.txt",
+        calls: [{ program_id: PROG, accounts: [SIGNER], data: ["00ab"], label: "piece 1 of 1" }]
+    }, over || {})
+}
+function why(r) { return r.ok ? "ok" : r.why }
+
+// ── base58 and ids ──
+check("base58 ids decode to 32 bytes", [I.base58Bytes(PROG), I.base58Bytes(NATIVE), I.base58Bytes("0OIl"), I.accountId("Public/" + ACCT), I.accountId("abc")], [32, 32, -1, ACCT, ""])
+
+// ── lez.transactions.send: the good case maps to Names' calls ──
+const good = I.checkSend(send({ account: "Public/" + ACCT }))
+check("a one-call request maps to propose_calls", [good.ok, good.ref, good.zone, JSON.parse(good.calls_json), good.summary, JSON.parse(good.options_json)],
+    [true, REF, ZONE, [{ program_id: PROG, accounts: [], instruction_hex: "00ab", label: "piece 1 of 1" }], "Store hello.txt", { prefer: "Public/" + ACCT }])
+check("no account: options are {}", I.checkSend(send()).options_json, "{}")
+
+// Segments join in order; refs become tx_refs.
+const two = I.checkSend(send({ calls: [
+    { program_id: PROG, accounts: [SIGNER], data: ["aa", "BB"] },
+    { program_id: PROG, accounts: [SIGNER], data: ["00".repeat(40)], refs: [{ offset: 4, from: 0 }] }
+] }))
+const twoItems = JSON.parse(two.calls_json)
+check("segments join, hex lowercased, refs -> tx_refs", [twoItems[0].instruction_hex, twoItems[1].tx_refs], ["aabb", [{ offset: 4, from_item: 0 }]])
+
+// Accounts map onto Names' forms.
+const accts = I.checkSend(send({ calls: [{ program_id: PROG, data: ["01"], accounts: [
+    SIGNER,
+    { account: "signer", program: NATIVE },
+    { account: ACCT },
+    { account: ACCT, program: NATIVE },
+    { account: ACCT, program: TOKEN_PROG },
+    { seed: "ab".repeat(32) },
+    { seed: "cd".repeat(32), program: TOKEN_PROG, seed_program: PROG }
+] }] }))
+check("account entries map to Names' actor forms", JSON.parse(accts.calls_json)[0].accounts, [
+    { account: "signer", balance: true },
+    ACCT,
+    { account: ACCT, balance: true },
+    { account: ACCT, program: TOKEN_PROG },
+    { seed: "ab".repeat(32) },
+    { program: TOKEN_PROG, seed: "cd".repeat(32) }
+])
+
+// ── refused: each one is bad_request, nothing filed ──
+const bad = {
+    "not an object": "x",
+    "unknown top-level field": send({ extra: 1 }),
+    "version 2": send({ version: 2 }),
+    "version as a string": send({ version: "1" }),
+    "channel instead of zone": send({ network: { channel_id: ZONE } }),
+    "short zone": send({ network: { zone_id: "ab" } }),
+    "short ref (no 128 random bits)": send({ ref: "r1" }),
+    "ref with a space": send({ ref: "a".repeat(31) + " " }),
+    "empty description": send({ description: "  " }),
+    "long description": send({ description: "x".repeat(281) }),
+    "bad suggested account": send({ account: "Private/" + ACCT }),
+    "no calls": send({ calls: [] }),
+    "33 calls": send({ calls: Array(33).fill({ program_id: PROG, accounts: [SIGNER], data: ["00"] }) }),
+    "call with unknown field": send({ calls: [{ program_id: PROG, accounts: [SIGNER], data: ["00"], fee: 1 }] }),
+    "bad program id": send({ calls: [{ program_id: "nope", accounts: [SIGNER], data: ["00"] }] }),
+    "odd hex": send({ calls: [{ program_id: PROG, accounts: [SIGNER], data: ["abc"] }] }),
+    "non-hex": send({ calls: [{ program_id: PROG, accounts: [SIGNER], data: ["zz"] }] }),
+    "segment over 64 KB": send({ calls: [{ program_id: PROG, accounts: [SIGNER], data: ["00".repeat(32769)] }] }),
+    "data as one string": send({ calls: [{ program_id: PROG, accounts: [SIGNER], data: "00" }] }),
+    "17 segments": send({ calls: [{ program_id: PROG, accounts: [SIGNER], data: Array(17).fill("00") }] }),
+    "no signer": send({ calls: [{ program_id: PROG, accounts: [{ account: ACCT }], data: ["00"] }] }),
+    "signer not authorizing": send({ calls: [{ program_id: PROG, accounts: [{ account: "signer" }], data: ["00"] }] }),
+    "signer not first (Names)": send({ calls: [{ program_id: PROG, accounts: [{ account: ACCT }, SIGNER], data: ["00"] }] }),
+    "another account authorizing": send({ calls: [{ program_id: PROG, accounts: [SIGNER, { account: ACCT, authorizes: true }], data: ["00"] }] }),
+    "signer with a seed": send({ calls: [{ program_id: PROG, accounts: [SIGNER, { account: "signer", seed: "ab".repeat(32) }], data: ["00"] }] }),
+    "seed of another program (Names)": send({ calls: [{ program_id: PROG, accounts: [SIGNER, { seed: "ab".repeat(32), seed_program: TOKEN_PROG }], data: ["00"] }] }),
+    "seed_program alone": send({ calls: [{ program_id: PROG, accounts: [SIGNER, { account: ACCT, seed_program: PROG }], data: ["00"] }] }),
+    "17 accounts": send({ calls: [{ program_id: PROG, accounts: [SIGNER].concat(Array(16).fill({ account: ACCT })), data: ["00"] }] }),
+    "ref pointing forward": send({ calls: [{ program_id: PROG, accounts: [SIGNER], data: ["00".repeat(40)], refs: [{ offset: 0, from: 0 }] }] }),
+    "ref outside the data": send({ calls: [{ program_id: PROG, accounts: [SIGNER], data: ["00"] }, { program_id: PROG, accounts: [SIGNER], data: ["00".repeat(40)], refs: [{ offset: 9, from: 0 }] }] }),
+    "refs overlapping": send({ calls: [{ program_id: PROG, accounts: [SIGNER], data: ["00"] }, { program_id: PROG, accounts: [SIGNER], data: ["00".repeat(80)], refs: [{ offset: 0, from: 0 }, { offset: 16, from: 0 }] }] }),
+    "long label": send({ calls: [{ program_id: PROG, accounts: [SIGNER], data: ["00"], label: "x".repeat(81) }] }),
+}
+for (const [name, params] of Object.entries(bad))
+    check("refused: " + name, I.checkSend(params).ok, false)
+
+check("a call of exactly 512 KiB (16 full segments) is taken", I.checkSend(send({ calls: [{ program_id: PROG, accounts: [SIGNER], data: Array(16).fill("00".repeat(32768)) }] })).ok, true)
+// The 4,000,000 hex character total: 8 calls of 512 KiB is 8,388,608.
+const heavy = send({ calls: Array(8).fill({ program_id: PROG, accounts: [SIGNER], data: Array(16).fill("00".repeat(32768)) }) })
+check("refused: data over 4,000,000 hex characters", why(I.checkSend(heavy)).indexOf("4000000") >= 0, true)
+// 3 full ChunkTech pieces (458,752 bytes each) and a manifest fit.
+const piece = Array(14).fill("00".repeat(32768)).concat(["00".repeat(1)])
+check("3 full pieces and a manifest fit", I.checkSend(send({ calls: [
+    { program_id: PROG, accounts: [SIGNER], data: piece.slice(0, 14) },
+    { program_id: PROG, accounts: [SIGNER], data: piece.slice(0, 14) },
+    { program_id: PROG, accounts: [SIGNER], data: piece.slice(0, 14) },
+    { program_id: PROG, accounts: [SIGNER], data: ["00".repeat(300)], refs: [{ offset: 0, from: 0 }, { offset: 32, from: 1 }, { offset: 64, from: 2 }] }
+] })).ok, true)
+
+// ── lez.tokens.send ──
+function tokens(over) { return Object.assign({ version: 1, network: { zone_id: ZONE }, ref: REF, token: "lez", amount: "250", to: "Public/" + ACCT }, over || {}) }
+const t1 = I.checkTokens(tokens({ memo: "for lunch", from: "Public/" + ACCT }))
+check("LEZ to an account", [t1.ok, t1.asset, t1.amount, t1.destination, t1.memo, t1.prefer, t1.named], [true, "LEZ", "250", "Public/" + ACCT, "for lunch", ACCT, false])
+const t2 = I.checkTokens(tokens({ token: PROG, to: "Alice", token_program: TOKEN_PROG }))
+check("a token to an LNS name, its program named", [t2.ok, t2.asset, t2.destination, t2.named], [true, TOKEN_PROG + "/" + PROG, "alice", true])
+check("a bare base58 recipient", I.checkTokens(tokens({ to: ACCT })).destination, "Public/" + ACCT)
+check("the largest u128 amount", I.checkTokens(tokens({ amount: "340282366920938463463374607431768211455" })).ok, true)
+const tbad = {
+    "amount 0": tokens({ amount: "0" }),
+    "amount over u128": tokens({ amount: "340282366920938463463374607431768211456" }),
+    "amount with a comma": tokens({ amount: "1,000" }),
+    "amount as a number": tokens({ amount: 250 }),
+    "LEZ with a token program": tokens({ token_program: TOKEN_PROG }),
+    "token not an id": tokens({ token: "TKNB" }),
+    "recipient with a space": tokens({ to: "al ice" }),
+    "private recipient (v1)": tokens({ to: "Private/" + ACCT }),
+    "memo too long": tokens({ memo: "m".repeat(281) }),
+    "unknown field": tokens({ description: "x" }),
+    "no ref": tokens({ ref: undefined }),
+}
+for (const [name, params] of Object.entries(tbad))
+    check("refused: " + name, I.checkTokens(params).ok, false)
+
+// ── the digest is stable whatever the key order ──
+check("canonical sorts keys", I.canonical({ b: 1, a: [{ d: 2, c: "x" }] }), '{"a":[{"c":"x","d":2}],"b":1}')
+check("same params, same text", I.canonical(send()) === I.canonical(JSON.parse(JSON.stringify(send()))), true)
+
+// ── answers from the Names request ──
+const S = I.SEND_INTENT, T = I.TOKENS_INTENT
+check("pending: not final", I.outcome({ state: "pending" }, S, null, false).final, false)
+check("pending at 9 minutes: closed as cancelled", I.outcome({ state: "pending" }, S, null, true), { final: true, ok: false, data: undefined, error: "cancelled", held: false })
+check("declined: cancelled", I.outcome({ state: "rejected" }, S).error, "cancelled")
+check("expired: cancelled", I.outcome({ state: "expired" }, S).error, "cancelled")
+check("running: not final", I.outcome({ state: "running", items: [] }, S).final, false)
+const tx1 = "11".repeat(32), tx2 = "22".repeat(32)
+check("all done: complete, confirmed hashes", I.outcome({ state: "done", account: "Public/" + ACCT, fee_spent: "900", items: [{ state: "done", tx: tx1 }, { state: "done", tx: tx2 }] }, S), {
+    final: true, ok: true, error: "", held: false,
+    data: { version: 1, account: "Public/" + ACCT, complete: true, calls: [{ index: 0, status: "confirmed", tx: tx1 }, { index: 1, status: "confirmed", tx: tx2 }], fee_spent: "900" }
+})
+const partial = I.outcome({ state: "failed", account: "Public/" + ACCT, items: [{ state: "done", tx: tx1 }, { state: "failed", error: "not enough LEZ for the fee" }, { state: "skipped" }] }, S)
+check("a later call failed: ok with each call's state, held for the person", [partial.ok, partial.held, partial.data.complete, partial.data.calls.map(c => c.status), partial.data.calls[1].reason], [true, true, false, ["confirmed", "failed", "not_sent"], "funds"])
+check("failed before anything was sent: failed, held", I.outcome({ state: "failed", items: [{ state: "failed", error: "the sequencer can't be reached" }, { state: "skipped" }] }, S), { final: true, ok: false, data: undefined, error: "failed", held: true })
+check("reverted on chain counts as sent", I.outcome({ state: "failed", items: [{ state: "failed", error: "it was sent and failed on chain; its fee was charged" }] }, S).ok, true)
+const timed = I.outcome({ state: "failed", error: "stopped before the rest: the time the asking app allows ran out.", items: [{ state: "done", tx: tx1 }, { state: "skipped" }] }, S)
+check("stopped by time: the rest not_sent", [timed.ok, timed.data.calls[1].status], [true, "not_sent"])
+const forced = I.outcome({ state: "running", items: [{ state: "done", tx: tx1 }, { state: "sending" }, { state: "pending" }] }, S, null, true)
+check("time up while sending: in flight is submitted", forced.data.calls.map(c => c.status), ["confirmed", "submitted", "not_sent"])
+const tp = { token: "lez", amount: "250", to: "alice" }
+check("a token send done", I.outcome({ state: "done", account: "Public/" + ACCT, destination: "alice", tx: tx1 }, T, tp), {
+    final: true, ok: true, error: "", held: false,
+    data: { version: 1, from: "Public/" + ACCT, to: "", token: "lez", amount: "250", complete: true, txs: [{ kind: "transfer", status: "confirmed", tx: tx1 }], to_name: "alice" }
+})
+check("a token send that failed unsent: failed", I.outcome({ state: "failed", destination: "alice" }, T, tp).error, "failed")
+check("a token send to an account names it", I.outcome({ state: "done", destination: "Public/" + ACCT, tx: tx1 }, T, { token: "lez", amount: "1", to: ACCT }).data.to, "Public/" + ACCT)
+
+check("filing: another network is failed, said plainly", I.filingError("the app asked for another network than the one this wallet uses (asked for zone 00000000…)").code, "failed")
+check("filing: a shape Names refuses is bad_request", I.filingError("call #1: a seed is 32 bytes of hex").code, "bad_request")
+
+// ── the app declares both intents with the spec's params ──
+const meta = JSON.parse(readFileSync(new URL("./metadata.json", import.meta.url), "utf8"))
+const provided = Object.fromEntries((meta.provides || []).map(p => [p.intent, (p.params || []).map(x => x.name + ":" + x.type + (x.required ? "!" : ""))]))
+check("metadata provides lez.transactions.send", provided[S], ["version:number!", "network:object!", "ref:string!", "description:string!", "calls:array!", "account:string"])
+check("metadata provides lez.tokens.send", provided[T], ["version:number!", "network:object!", "ref:string!", "token:string!", "amount:string!", "to:string!", "memo:string", "from:string", "token_program:string"])
+check("intent.mjs has no BigInt literal", /\d+n\b/.test(readFileSync(new URL("./qml/intent.mjs", import.meta.url), "utf8").replace(/\/\/.*$/gm, "")), false)
+
+if (failed) { console.log(failed + " FAILED"); process.exit(1) }
+console.log("ALL PASS")
