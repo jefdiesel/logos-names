@@ -9287,11 +9287,28 @@ Item {
             if (force && view && view.state === "pending")
                 askLater("reject_request", [it.request], function() { loadAppRequests() }, function() {})
             if (o.held && !force) {
+                // Sent and waiting for its block, or nothing sent because this account's last send
+                // still waits: nothing to read in red ("it all looks like it DIDNT work", Jef
+                // 2026-12-15). Said amber and answered now; the answer itself is unchanged (sent
+                // calls as "submitted", complete false; "failed" when nothing was sent).
+                var waits = Logic.blockWaitNotice(view ? String(view.problem || "") + "\n" + String(view.error || "") : "", appShown(it.requester))
+                if (waits !== null) {
+                    console.log("names_ui: request " + it.request + " waits for a block; " + it.requester + " is answered now")
+                    say(waits, "waiting")
+                    lezIntentAnswer(o.ok, o.data, o.error)
+                    return
+                }
                 // The person reads what went wrong first; closing it answers the app. The wallet's
-                // own answer path may have opened that sheet already.
+                // own answer path may have opened that sheet already. They went back to the app
+                // after approving (returnAfterAnswer), so Names comes forward to show it.
                 it.held = o
-                if (appFailure === null || String(appFailure.request.id) !== it.request)
+                if (appFailure === null || String(appFailure.request.id) !== it.request) {
                     appFailure = { request: { id: it.request, app: it.requester, via: "intent" }, problem: String(view.problem || view.error || ""), told: "" }
+                    if (bridgeReady && logos.request) {
+                        console.log("names_ui: request " + it.request + " failed; Names comes forward to say why")
+                        logos.request("basecamp.apps.launch", { app: "names_ui" }, function() {})
+                    }
+                }
                 return
             }
             lezIntentAnswer(o.ok, o.data, o.error, force)
@@ -11004,7 +11021,9 @@ Item {
             root.returnTo = ""
             if (app !== "" && root.appRequest !== null)
                 console.log("names_ui: staying here: another request came in")
-            if (app !== "" && root.appRequest === null && root.bridgeReady && logos.request) {
+            if (app !== "" && root.appRequest === null && root.appFailure !== null)
+                console.log("names_ui: staying here: a failure to read first")
+            if (app !== "" && root.appRequest === null && root.appFailure === null && root.bridgeReady && logos.request) {
                 console.log("names_ui: back to " + app)
                 logos.request("basecamp.apps.launch", { app: app }, function() {})
             }
@@ -11014,11 +11033,12 @@ Item {
     function returnAfterAnswer(request, fresh) {
         if (!(bridgeReady && logos.request))
             return
-        // Asked through a Basecamp intent: Basecamp takes the person back once Names answers.
-        if (request && request.via === "intent") {
-            console.log("names_ui: staying here: Basecamp takes the person back to " + request.app)
-            return
-        }
+        // Asked through a Basecamp intent: Basecamp doesn't take the person back when Names
+        // answers (0.4.2: Jef was left on a wallet page, "not back in chunktech", 2026-12-15), and
+        // a call's answer waits for its blocks. So Names goes back itself, as for any other app;
+        // a failure later brings Names forward again (lezIntentCheck).
+        if (request && request.via === "intent")
+            console.log("names_ui: back to " + request.app + " (a Basecamp intent)")
         var others = Logic.othersWaiting(fresh, request.id)
         if (others !== 0) {
             console.log("names_ui: staying here: " + (others < 0 ? "the requests couldn't be read" : others + " more waiting"))
@@ -11138,7 +11158,8 @@ Item {
             }
             // A call that failed: its whole reason on a sheet of its own, over the page the
             // person is on, with the way back to the app (appFailure). Anything else: a notice.
-            if (outcome.state === "failed")
+            // A send waiting for its block is said amber instead (Logic.blockWaitNotice, 2026-12-15).
+            if (next.failure === true)
                 appFailure = { request: f.request, problem: String(outcome.problem || ""), told: String(outcome.error || "") }
             else if (next.notice !== "")
                 say(next.notice, next.tone)

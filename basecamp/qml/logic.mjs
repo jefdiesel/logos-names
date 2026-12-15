@@ -519,9 +519,21 @@ export function preTicked(request, publisherFailed, hint) {
     // private accounts or a compact sheet; a risky request still needs its own tick (canApprove).
     if (PAYING_KINDS.indexOf(request.kind) >= 0 && choices.length === 1)
         return [choices[0].account]
-    // Anything else, access, payments and calls included: only an account the app named is
-    // ticked; otherwise the person chooses (the wallet's main account is not necessarily the one
-    // the app is for: an imported account comes after it). SF-4.
+    // A payment or a call with several accounts offered: the wallet's main public account (the
+    // module lists it first, set to pay) starts ticked and the person can pick another. Jef,
+    // 2026-12-15: "this doesnt need to pick from ALL wallets most are empty. should be default,
+    // let me choose" (replaces SF-4's nothing-ticked rule for these kinds). Never a private
+    // account: one isn't ticked for another app.
+    if (PAYING_KINDS.indexOf(request.kind) >= 0) {
+        var main = choices.filter(function(choice) {
+            return choice && choice.pays === true && choice.account_kind !== "private" && /^Public\//.test(String(choice.account || ""))
+        })
+        if (main.length > 0)
+            return [main[0].account]
+    }
+    // Anything else, access included: only an account the app named is ticked; otherwise the
+    // person chooses (the wallet's main account is not necessarily the one the app is for: an
+    // imported account comes after it). SF-4.
     return []
 }
 
@@ -781,9 +793,15 @@ export function answerOutcome(outcome, approve, label) {
     var state = String(outcome.state || "")
     if (state === "pending")
         return { settled: false, back: false, notice: "", tone: true }
-    if (state === "failed")
-        return { settled: true, back: false, tone: true,
+    if (state === "failed") {
+        // Sent and waiting for its block, or held back by this account's last send still waiting:
+        // said amber, and back to the app (blockWaitNotice). `failure`: the red sheet (appFailure).
+        var waits = blockWaitNotice(String(outcome.problem || "") + "\n" + String(outcome.error || ""), who)
+        if (waits !== null)
+            return { settled: true, back: true, tone: "waiting", notice: waits }
+        return { settled: true, back: false, tone: true, failure: true,
                  notice: "Couldn't send it for " + who + ": " + bridgeText(outcome.problem || outcome.error || "it wasn't sent", 300) }
+    }
     if (state === "rejected" || state === "cancelled" || state === "expired")
         return { settled: true, back: !approve || state === "rejected", notice: "", tone: false }
     if (state === "done")
@@ -795,6 +813,29 @@ export function answerOutcome(outcome, approve, label) {
     }
     // approved (access), running (a payment under way): the app follows it itself.
     return { settled: true, back: true, notice: "", tone: false }
+}
+
+// A send made but not in a block yet (the batch runner's "<hash> was sent but not confirmed in a
+// block yet", a payment job's "not seen yet"), or one the mempool refused because the account's
+// last send still waits ("Account <who>'s nonce N is already pending"). Neither is a failure to
+// show in red: the testnet is slow or stopped for a while (block 18510 for minutes, 2026-12-15).
+// Jef: "it all looks like it DIDNT work". The answer to the app that asked doesn't change.
+const SENT_NOT_LANDED = /was sent but not confirmed in a block yet|not seen yet|was not applied: it was not in a block/i
+const LAST_SEND_PENDING = /nonce \d+ is already pending/i
+
+/// The amber line for a send that waits on a block (see above), or null for anything else.
+/// `problem`: the request's problem (and error); `who`: the app it was for.
+export function blockWaitNotice(problem, who) {
+    var text = String(problem || "")
+    var app = who || "the app"
+    if (LAST_SEND_PENDING.test(text)) {
+        var named = /Account\s+(.+?)'s nonce \d+ is already pending/i.exec(text)
+        var account = named ? clean(named[1]).trim() : ""
+        return "Your last send from " + (account !== "" ? account : "this account") + " is still waiting for a block. Try again once it lands (check Activity)."
+    }
+    if (SENT_NOT_LANDED.test(text))
+        return "Sent for " + app + ", waiting for the testnet to put it in a block. " + app.charAt(0).toUpperCase() + app.substr(1) + " will carry on once it lands."
+    return null
 }
 
 /// Shortens a transaction hash for a one-line notice ("deadbe…ef42").
@@ -877,6 +918,10 @@ export function withAccountNames(text, names) {
 export function callProblemShown(problem) {
     var raw = String(problem || "").trim()
     var tail = " Nothing was sent; no fee was paid."
+    if (LAST_SEND_PENDING.test(raw))
+        return { plain: blockWaitNotice(raw, ""), raw: raw }
+    if (SENT_NOT_LANDED.test(raw))
+        return { plain: "It was sent and is waiting for the testnet to put it in a block. Check Activity before trying again.", raw: raw }
     if (/refused:\s*Program violated execution rules/i.test(raw))
         return { plain: "The program refused it when the wallet tried it first: usually the account doesn't hold enough LEZ for the amount and the fee." + tail, raw: raw }
     if (/Public\/[1-9A-HJ-NP-Za-km-z]{32,44} holds \d+;/.test(raw))

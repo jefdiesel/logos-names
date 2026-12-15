@@ -149,7 +149,28 @@ check("cli status across networks", mergeCliStatus(onNet({ wallet: true, public:
     preTicked({ kind: "secret", choices: [{ account: "Private/P" }] }, false),
     preTicked({ kind: "relayed_call", choices: only }, false),
     preTicked({ kind: "call", account_hint: "Public/Z", choices: only }, false),
-  ], [["Public/A"], ["Public/A"], ["Public/A"], ["Public/A"], [], [], [], [], [], [], [], [], []]);
+  ], [["Public/A"], ["Public/A"], ["Public/A"], ["Public/A"], ["Public/A"], [], [], [], [], [], [], [], []]);
+  // Several accounts offered (the module's wallet_choices: main public and private set to pay, the
+  // other public accounts sign only): the main public account starts ticked, the person may pick
+  // another; never a private one (Jef, 2026-12-15: "should be default, let me choose").
+  const wallet = [
+    { account: "Public/MAIN", account_kind: "public", pays: true, label: "Names wallet, main public account" },
+    { account: "Private/P", account_kind: "private", pays: true, label: "Names wallet, private account" },
+    { account: "Public/X", account_kind: "public", pays: false, label: "Names wallet, public account" },
+    { account: "Public/Y", account_kind: "public", pays: false, label: "Names wallet, public account" },
+  ];
+  const privateOnly = [{ account: "Private/P", account_kind: "private", pays: true }, { account: "Public/X", account_kind: "public", pays: false }];
+  check("several accounts: the main public one is ticked for a payment or a call", [
+    preTicked({ kind: "calls", choices: wallet }, false),
+    preTicked({ kind: "call", choices: wallet }, false),
+    preTicked({ kind: "transfer", choices: wallet }, false),
+    preTicked({ kind: "set_text", choices: wallet }, false),
+    preTicked({ kind: "calls", choices: privateOnly }, false),
+    preTicked({ kind: "connect", choices: wallet }, false),
+    preTicked({ kind: "calls", choices: wallet, checking: true }, false),
+    preTicked({ kind: "calls", choices: wallet }, true),
+    preTicked({ kind: "calls", account: "Public/Y", choices: wallet }, false),
+  ], [["Public/MAIN"], ["Public/MAIN"], ["Public/MAIN"], ["Public/MAIN"], [], [], [], [], ["Public/Y"]]);
   check("no account: a wallet with accounts but none set to pay is told how to set one",
     [noAccountLine("transfer", true), noAccountLine("transfer", false), noAccountLine("calls", true), noAccountLine("connect", true)],
     ["No account is set to pay from yet. Pick the account to pay from: Settings > Accounts > Pay from this.",
@@ -2220,7 +2241,27 @@ check("nameNftOf: a v8 resolve answer's nft, in the card's shape", [
     answerOutcome(call("done", { tx: "5f1f" }), true, "Vest"), { settled: true, back: true, tone: false, notice: "Sent for Vest." });
   check("outcome: a call that failed → stay, the whole reason",
     answerOutcome(call("failed", { error: "Names Wallet needs an update to send this", problem: "this call reads the network clock, which needs the names tool 0.18 or later (this one says names 0.17.0); nothing was sent" }), true, "Vest"),
-    { settled: true, back: false, tone: true, notice: "Couldn't send it for Vest: this call reads the network clock, which needs the names tool 0.18 or later (this one says names 0.17.0); nothing was sent" });
+    { settled: true, back: false, tone: true, failure: true, notice: "Couldn't send it for Vest: this call reads the network clock, which needs the names tool 0.18 or later (this one says names 0.17.0); nothing was sent" });
+  // Sent but not in a block yet, or refused because this account's last send still waits (the
+  // testnet stopped at block 18510, 2026-12-15): amber, back to the app, no red sheet.
+  const hash = "f1a80d08cc2001f6e7316b9dc6763a8b713dcce9168a3ac476d31711eb054fbb";
+  const pendingNonce = "The names CLI failed: Sequencer client error: Refused by the mempool: Account nameswalletss · 27KREuzK…dE7F's nonce 269 is already pending.";
+  check("outcome: sent, not in a block yet → amber, back",
+    answerOutcome(call("failed", { problem: hash + " was sent but not confirmed in a block yet; check Activity before retrying" }), true, "ChunkTech"),
+    { settled: true, back: true, tone: "waiting", notice: "Sent for ChunkTech, waiting for the testnet to put it in a block. ChunkTech will carry on once it lands." });
+  check("outcome: the account's last send still waits → amber, back, the account named",
+    answerOutcome(call("failed", { problem: pendingNonce }), true, "ChunkTech"),
+    { settled: true, back: true, tone: "waiting", notice: "Your last send from nameswalletss · 27KREuzK…dE7F is still waiting for a block. Try again once it lands (check Activity)." });
+  {
+    const { blockWaitNotice, callProblemShown } = await import("./qml/logic.mjs");
+    check("block wait: other problems are not a wait; an unnamed account is 'this account'",
+      [blockWaitNotice("refused: Program violated execution rules", "Vest"), blockWaitNotice("nonce 3 is already pending", ""), blockWaitNotice("", "")],
+      [null, "Your last send from this account is still waiting for a block. Try again once it lands (check Activity).", null]);
+    check("failure sheet words for both, the chain's words under Details",
+      [callProblemShown(pendingNonce), callProblemShown(hash + " was sent but not confirmed in a block yet; check Activity before retrying").plain],
+      [{ plain: "Your last send from nameswalletss · 27KREuzK…dE7F is still waiting for a block. Try again once it lands (check Activity).", raw: pendingNonce },
+       "It was sent and is waiting for the testnet to put it in a block. Check Activity before trying again."]);
+  }
   check("outcome: rejected → back; still pending → not settled; unread → not settled",
     [answerOutcome(call("rejected"), false, "Vest").back, answerOutcome(call("pending"), true, "Vest").settled, answerOutcome(null, true, "Vest").settled],
     [true, false, false]);
