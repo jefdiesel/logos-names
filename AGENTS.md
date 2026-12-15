@@ -242,6 +242,22 @@ file per package per version, test the signed files, one GitHub release, the pac
   Module: `intent_calls`, `intent_transfer`, `intent_find` (names_ui only), batch `stop_at`.
   App: `basecamp/qml/intent.mjs` and the `lezIntent*` functions in Main.qml.
 
+## 0.24.1 (branch names-onesig-1215, NOT released): one approval for a store and its name
+
+- A `calls` request (`propose_calls`, or the intent via `intent_calls`) may carry `then` in its
+  options: the one set_text it leads to (`{kind: "set_text", action, name, key}`, no value;
+  `split_follow_up`). The sheet shows it (`Logic.followUpLine`). Approving the calls sets
+  `then_armed`; that app's `propose_set_text` of that name and key within `FOLLOW_UP_MS` (30 min)
+  needs no access, is approved at once (`follow_up_for`, then `approve`) and marks `then_used`.
+  ChunkTech 0.5.1 (branch `chunktech-onesig-1215`) declares its name this way.
+- Known limits: `term` and `clear_keys` come from the later set_text, not the sheet (the sheet
+  shows no price); a registration is paid by the main public account, not the account ticked for
+  the calls.
+- Slow blocks: the batch waits up to `BATCH_LAND_WAIT` (240 s) for each sent call (its account's
+  turn is held meanwhile, as a Send from it would hit "nonce already pending" anyway).
+  `intent_status(ref)` (the asking app's intent request) and `tx_landed(hash)` (background read)
+  let an app wait instead of asking again. Capabilities: `follow_ups`, `intent_status`, `tx_landed`.
+
 ## Release 0.24.0 + ChunkTech 0.5.0
 
 - Names: branch `names-intents`, build commit 8b81c6fe (CI 49336684886; Basecamp packages macOS run
