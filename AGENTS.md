@@ -177,6 +177,13 @@ last two need `../lez-nft` on the same LEZ tag), rebuild the `lez-tx.js` bundle,
   failed (the only red). A `timeout` or `failed` answer looks at `intent_status` first. Without those
   methods (older Names), or 30 minutes without a block, the store is `held` (amber), nothing resent.
   Access asked in Names Wallet is waited for (`accessTick`); ChunkTech carries on by itself.
+- End-to-end test of 0.5.1 + Names 0.24.1 on the mbp (`ssh mbp-lan`): kit scripts
+  `~/logos-build/basecamp-kit/onesig/onesig.sh <name>` (fresh run, repo install, local upgrade) and
+  `onesig-store.sh <name>` (store + name only; `SKIPOPEN=1` when both apps are open). It approves only
+  the first Names request and logs any second one. Gotchas: macOS bash 3.2 brace-expands `{…}` inside
+  `log "…$(…)…"` (put the JS in a variable first); `backend.openApp("chunktech")` on an open app whose
+  repo version differs opens the App Manager with a Downgrade dialog (cancel it, never confirm); a
+  repository install of names_ui can hang at 4% (start from `PROFILE` of an earlier run instead).
 
 ## One account's transactions at a time (0.21.16)
 
