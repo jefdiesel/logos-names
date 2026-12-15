@@ -838,6 +838,27 @@ export function blockWaitNotice(problem, who) {
     return null
 }
 
+/// The sidebar's sections and the Wallet's views, as Main.qml shows them.
+export const SECTIONS = ["wallet", "activity", "collectibles", "messages", "profile", "posts", "search", "settings"]
+export const WALLET_VIEWS = ["home", "send", "receive", "stake", "add", "bridge", "bridgemove", "ethreceive", "sendback", "claim", "pclaim", "account", "names"]
+
+/// Where a page change goes (go, openWallet). `kind`: "section" or "view"; `target`: what was
+/// asked; `name`: a name known to the caller, if any. {ok, section, view, name}: `ok` false for
+/// an undefined, empty or unknown target, which QML would refuse on its string property and so
+/// leave the last page showing (Jef: "the target is undefined", 2026-12-15). Then it falls back
+/// to the name's page (`name` set: Search with that name), else the Wallet's home.
+export function navTarget(kind, target, name) {
+    var asked = typeof target === "string" ? target : ""
+    if (kind === "view" && WALLET_VIEWS.indexOf(asked) >= 0)
+        return { ok: true, section: "wallet", view: asked, name: "" }
+    if (kind !== "view" && SECTIONS.indexOf(asked) >= 0)
+        return { ok: true, section: asked, view: "", name: "" }
+    var known = typeof name === "string" ? name.trim().toLowerCase().replace(/\.lez$/, "") : ""
+    if (/^[a-z0-9-]{1,32}$/.test(known))
+        return { ok: false, section: "search", view: "", name: known }
+    return { ok: false, section: "wallet", view: "home", name: "" }
+}
+
 /// The page an app's request is about, shown under its sheet and its result: Names otherwise
 /// stayed on whatever page was open last (Jef answered a ChunkTech request and was left on
 /// Collectibles, 2026-12-15). {section, view, name}, or null to stay put (access, secrets,

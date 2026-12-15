@@ -5280,9 +5280,19 @@ Item {
     readonly property var sendFromRows: Logic.buildSendFromRows(walletRows, assetRowsNow, tokenHoldings, tokenByDefinition, tokenAccountsMap, cliAccounts, myPublic, knownTokens, namesNet, tokenHold)
 
     /// Opens the Wallet at `view` (home by default) and reads every balance.
-    function openWallet(view) {
+    /// The Wallet at `view`. A bad view (undefined, empty, unknown) is logged and opens its home
+    /// (Logic.navTarget); `name`, when known, opens that name's page instead.
+    function openWallet(view, name) {
+        var to = Logic.navTarget("view", view, name)
+        if (!to.ok) {
+            badTarget("openWallet", view)
+            if (to.name !== "") {
+                show(to.name)
+                return
+            }
+        }
         go("wallet")
-        walletView = view || "home"
+        walletView = to.view
         sendReviewing = false
         walletRefresh()
     }
@@ -7064,6 +7074,13 @@ Item {
     }
 
     function show(name) {
+        // Undefined or empty: QML refuses it on the field and stops here, leaving the last page
+        // up. Logged with its caller, and the Wallet's home instead.
+        if (typeof name !== "string" || name.trim() === "") {
+            badTarget("show", name)
+            openWallet("home")
+            return
+        }
         searchField.text = name
         section = "search"
         registering = false
@@ -8203,12 +8220,34 @@ Item {
     // Register is) and Search (where a name checked there opens to register).
     readonly property bool welcomeCovers: needsWelcome && section !== "settings" && section !== "search" && !(section === "wallet" && walletView === "bridge")
 
-    /// Opens a section of the sidebar; a notice from another section doesn't follow.
-    function go(which) {
+    /// Opens a section of the sidebar; a notice from another section doesn't follow. A bad
+    /// `which` (undefined, empty, unknown) is refused and logged with its caller: QML would refuse
+    /// it on `section` and leave the last page up. It falls back to `name`'s page, else the
+    /// Wallet's home (Logic.navTarget).
+    function go(which, name) {
+        var to = Logic.navTarget("section", which, name)
+        if (!to.ok) {
+            badTarget("go", which)
+            if (to.name !== "")
+                show(to.name)
+            else
+                openWallet("home")
+            return
+        }
         say("", false)
-        if (section === "settings" && which !== "settings")
+        if (section === "settings" && to.section !== "settings")
             clearBackupPasswords()
-        section = which
+        section = to.section
+    }
+
+    /// Logs a page change with a bad target and where it came from, for the Basecamp log.
+    function badTarget(what, target) {
+        var shown = target === undefined ? "undefined" : target === null ? "null" : JSON.stringify(target)
+        var where = ""
+        try {
+            where = String(new Error().stack || "").split("\n").slice(2, 5).join(" < ")
+        } catch (e) {}
+        console.log("names_ui: bad page target for " + what + ": " + shown + (where !== "" ? " (from " + where + ")" : ""))
     }
 
     function setMain(name) {
@@ -9892,6 +9931,10 @@ Item {
     readonly property string nftItemOwnerId: nftItemRow !== null ? String(nftItemRow.account).replace(/^(Public|Private)\//, "") : ""
 
     function openNftItem(item) {
+        if (item === undefined || item === null || typeof item !== "object") {
+            badTarget("openNftItem", item)
+            return
+        }
         nftItem = item
         nftSendFor = ""
         nftNameCheck = null

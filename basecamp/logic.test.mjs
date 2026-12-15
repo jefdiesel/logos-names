@@ -2280,6 +2280,36 @@ check("nameNftOf: a v8 resolve answer's nft, in the card's shape", [
       [true, true, true]);
   }
   {
+    // A page change with an undefined, empty or unknown target is refused (QML would refuse it on
+    // the string property and leave the last page up) and falls back to the name's page, else the
+    // Wallet's home (Jef: "the target is undefined", 2026-12-15).
+    const { navTarget } = await import("./qml/logic.mjs");
+    check("page targets: known ones pass, bad ones fall back", [
+      navTarget("section", "activity"), navTarget("view", "names"),
+      navTarget("section", undefined), navTarget("section", ""), navTarget("section", "nowhere"), navTarget("view", undefined),
+      navTarget("section", undefined, "internet-anonymity-over"), navTarget("view", null, "Alice.lez"), navTarget("section", undefined, "not a name!"),
+    ], [
+      { ok: true, section: "activity", view: "", name: "" }, { ok: true, section: "wallet", view: "names", name: "" },
+      { ok: false, section: "wallet", view: "home", name: "" }, { ok: false, section: "wallet", view: "home", name: "" },
+      { ok: false, section: "wallet", view: "home", name: "" }, { ok: false, section: "wallet", view: "home", name: "" },
+      { ok: false, section: "search", view: "", name: "internet-anonymity-over" }, { ok: false, section: "search", view: "", name: "alice" },
+      { ok: false, section: "wallet", view: "home", name: "" },
+    ]);
+    const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+    const sections = [...new Set([...qml.matchAll(/section (?:===|!==|=) "([a-z_-]+)"/g)].map((m) => m[1]))].sort();
+    const views = [...new Set([...qml.matchAll(/walletView (?:===|!==|=) "([a-z_-]+)"/g)].map((m) => m[1]))].sort();
+    const L = await import("./qml/logic.mjs");
+    check("every section and Wallet view Main.qml uses is a known target",
+      [sections.filter((x) => L.SECTIONS.indexOf(x) < 0), views.filter((x) => L.WALLET_VIEWS.indexOf(x) < 0)], [[], []]);
+    check("go, openWallet, show and openNftItem refuse a bad target and log it",
+      [/function go\(which, name\) \{\n\s+var to = Logic\.navTarget\("section", which, name\)/.test(qml),
+       /function openWallet\(view, name\) \{\n\s+var to = Logic\.navTarget\("view", view, name\)/.test(qml),
+       /function show\(name\) \{\n(\s+\/\/[^\n]*\n)+\s+if \(typeof name !== "string" \|\| name\.trim\(\) === ""\) \{\n\s+badTarget\("show", name\)/.test(qml),
+       /function openNftItem\(item\) \{\n\s+if \(item === undefined \|\| item === null/.test(qml),
+       /\bsection = which\b/.test(qml), /walletView = view \|\| "home"/.test(qml)],
+      [true, true, true, true, false, false]);
+  }
+  {
     const { blockWaitNotice, callProblemShown } = await import("./qml/logic.mjs");
     check("block wait: other problems are not a wait; an unnamed account is 'this account'",
       [blockWaitNotice("refused: Program violated execution rules", "Vest"), blockWaitNotice("nonce 3 is already pending", ""), blockWaitNotice("", "")],
