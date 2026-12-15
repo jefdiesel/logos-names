@@ -10348,45 +10348,7 @@ impl NamesModule for Names {
         }
         reply((|| {
             let (url, program) = self.added_token_chain()?;
-            let (definition, resolved_lns, _) = self.resolve_token_input(&definition, &program)?;
-            let lns_name = resolved_lns.or_else(|| self.checked_token_names.get(&(program, definition)).cloned());
-            let (private, from_id) = provider::account_ref(&from)?;
-            if private {
-                return Err("On this network a new account is funded from a public account.".to_owned());
-            }
-            let from_written = provider::account_written(false, &from_id);
-            if !self.held()?.public.contains(&from_id) {
-                return Err(format!("{from_written} isn't an account of this wallet."));
-            }
-            let deadline = registry::Deadline::after(TOKEN_READ_WAIT);
-            let found = bridge_net::get_account(&url, &definition, deadline).map_err(|why| format!("Couldn't read the network just now ({}). Try again.", why.trim_end_matches('.')))?;
-            let info = bridge_net::canonical_token(&found, &program, &definition, &self.bridged_token_programs())?;
-            let name = info["name"].as_str().unwrap_or_default().to_owned();
-            let at_most = self
-                .setup_fee_now()
-                .and_then(|fee| fee["at_most"].as_str().and_then(|text| text.parse::<u128>().ok()))
-                .ok_or("Reading the network's fees first; press again in a moment.")?;
-            let amount = fund_for_setup(at_most);
-            let setup = self.cli_setup()?;
-            self.no_job_running()?;
-            let label: String = if name.is_empty() { "Token".to_owned() } else { name.chars().filter(|c| c.is_alphanumeric() || *c == ' ' || *c == '-').take(30).collect() };
-            let made = cli::run_account_new(&setup, "public", if label.trim().is_empty() { "Token" } else { label.trim() })?;
-            self.forget_balances();
-            let account = made["account"].as_str().ok_or("the new account wasn't given back")?.to_owned();
-            let key = made["public_key"].as_str().unwrap_or_default().to_owned();
-            // The new account is paid by its initial key (a public account the chain hasn't seen
-            // is credited only with it), and that key must be the new account's.
-            let derived = pay_address::parse_initial_key(&key).map_err(|_| "the new account's key wasn't given back, so it can't be funded; it is in your accounts, and can be funded from Send".to_owned())?;
-            if provider::account_written(false, &derived.account) != account {
-                return Err("the new account's key doesn't match it, so nothing was sent; it is in your accounts".to_owned());
-            }
-            let now = provider::now_ms();
-            let mut request = provider::own_token_fund_request(NAMES_APP, &from_written, &key, &account, amount, &definition, &name, now)?;
-            if let Some(lns) = &lns_name {
-                request["for_token_lns"] = json!(format!("lns:{lns}"));
-            }
-            let request_id = self.queue_own(request, now)?;
-            Ok(json!({ "account": account, "amount": amount.to_string(), "request": request_id, "name": info["name"], "lns_name": lns_name }))
+            self.token_new_account_on(&url, program, &definition, &from)
         })())
     }
 
@@ -10705,10 +10667,8 @@ impl NamesModule for Names {
                                 let setup = self.cli_setup()?;
                                 self.no_job_running()?;
                                 let label = format!("token:{}", &def_text[..def_text.len().min(8)]);
-                                let made = cli::run_account_new(&setup, "public", &label)?;
-                                self.forget_balances();
-                                let made_text = made["account"].as_str().ok_or("the new wLEZ account wasn't given back")?;
-                                let (_, out_id) = provider::account_ref(made_text)?;
+                                let url = self.sequencer.clone();
+                                let (_, out_id) = self.new_unseen_public_account(&setup, &url, &label)?;
                                 (out_id, true)
                             };
                             let request = provider::own_wrap_request(
@@ -13826,6 +13786,75 @@ impl Names {
     fn added_token_chain(&self) -> Result<(String, AccountId), String> {
         let program = self.call_token_program().ok_or("Adding a token works on the LEZ testnet the Names network profile names, in its home zone. Switch to it in Settings, Network.")?;
         Ok((self.sequencer.clone(), program))
+    }
+
+    fn token_new_account_on(&mut self, url: &str, program: AccountId, definition: &str, from: &str) -> Result<Value, String> {
+        let (definition, resolved_lns, _) = self.resolve_token_input(definition, &program)?;
+        let lns_name = resolved_lns.or_else(|| self.checked_token_names.get(&(program, definition)).cloned());
+        let (private, from_id) = provider::account_ref(from)?;
+        if private {
+            return Err("On this network a new account is funded from a public account.".to_owned());
+        }
+        let from_written = provider::account_written(false, &from_id);
+        if !self.held()?.public.contains(&from_id) {
+            return Err(format!("{from_written} isn't an account of this wallet."));
+        }
+        let deadline = registry::Deadline::after(TOKEN_READ_WAIT);
+        let found = bridge_net::get_account(url, &definition, deadline).map_err(|why| format!("Couldn't read the network just now ({}). Try again.", why.trim_end_matches('.')))?;
+        let info = bridge_net::canonical_token(&found, &program, &definition, &self.bridged_token_programs())?;
+        let name = info["name"].as_str().unwrap_or_default().to_owned();
+        let at_most = self
+            .setup_fee_now()
+            .and_then(|fee| fee["at_most"].as_str().and_then(|text| text.parse::<u128>().ok()))
+            .ok_or("Reading the network's fees first; press again in a moment.")?;
+        let amount = fund_for_setup(at_most);
+        let setup = self.cli_setup()?;
+        self.no_job_running()?;
+        let label: String = if name.is_empty() { "Token".to_owned() } else { name.chars().filter(|c| c.is_alphanumeric() || *c == ' ' || *c == '-').take(30).collect() };
+        let label = if label.trim().is_empty() { "Token" } else { label.trim() };
+        let (made, _) = self.new_unseen_public_account(&setup, url, label)?;
+        let account = made["account"].as_str().ok_or("the new account wasn't given back")?.to_owned();
+        let key = made["public_key"].as_str().unwrap_or_default().to_owned();
+        // The new account is paid by its initial key (a public account the chain hasn't seen
+        // is credited only with it), and that key must be the new account's.
+        let derived = pay_address::parse_initial_key(&key).map_err(|_| "the new account's key wasn't given back, so it can't be funded; it is in your accounts, and can be funded from Send".to_owned())?;
+        if provider::account_written(false, &derived.account) != account {
+            return Err("the new account's key doesn't match it, so nothing was sent; it is in your accounts".to_owned());
+        }
+        let now = provider::now_ms();
+        let mut request = provider::own_token_fund_request(NAMES_APP, &from_written, &key, &account, amount, &definition, &name, now)?;
+        if let Some(lns) = &lns_name {
+            request["for_token_lns"] = json!(format!("lns:{lns}"));
+        }
+        let request_id = self.queue_own(request, now)?;
+        Ok(json!({ "account": account, "amount": amount.to_string(), "request": request_id, "name": info["name"], "lns_name": lns_name }))
+    }
+
+    /// Makes a new public account that the chain at `url` has never seen (`getAccount` returns
+    /// `null`). Any derived account the chain has already seen is kept in the wallet, labelled
+    /// [`USED_ACCOUNT_LABEL`], and skipped; stops after [`MAX_NEW_ACCOUNT_SKIPS`] skips.
+    fn new_unseen_public_account(&mut self, setup: &cli::Setup, url: &str, label: &str) -> Result<(Value, AccountId), String> {
+        for _ in 0..MAX_NEW_ACCOUNT_SKIPS {
+            let made = cli::run_account_new(setup, "public", label)?;
+            self.forget_balances();
+            let account = made["account"].as_str().ok_or("the new account wasn't given back")?;
+            let (_, id) = provider::account_ref(account)?;
+            let deadline = registry::Deadline::after(TOKEN_READ_WAIT);
+            let found = bridge_net::get_account(url, &id, deadline).map_err(|why| {
+                format!(
+                    "Couldn't check whether the new account was used before ({}), so nothing was sent; it is in your wallet.",
+                    why.trim_end_matches('.')
+                )
+            })?;
+            if account_unseen(&found) {
+                return Ok((made, id));
+            }
+            let _ = cli::run_account_label(setup, account, USED_ACCOUNT_LABEL);
+            self.forget_balances();
+        }
+        Err(format!(
+            "The next {MAX_NEW_ACCOUNT_SKIPS} accounts from your recovery phrase were already used on this network, so nothing was sent; they are in your wallet."
+        ))
     }
 
     /// The bridges' token programs as known now (never waited for), said by that name.
@@ -17762,6 +17791,17 @@ fn verify_token_lns_value(value: &Value, definition: &str, program: &str, saved_
 /// it is tried, and fees may rise before it is sent). What is left stays in the new account.
 fn fund_for_setup(at_most: u128) -> u128 {
     at_most.saturating_mul(3).max(1)
+}
+
+/// Maximum number of already-used accounts skipped when making a fresh public account.
+const MAX_NEW_ACCOUNT_SKIPS: usize = 10;
+
+/// Nickname given to an account derived from the recovery phrase that the chain has already seen.
+const USED_ACCOUNT_LABEL: &str = "Used before";
+
+/// Whether a `getAccount` reply means the chain has never seen the account (`null`).
+fn account_unseen(found: &Value) -> bool {
+    found.is_null()
 }
 
 /// Reads the token `definition` and each of `accounts`' slot under the network's token program
@@ -23000,6 +23040,183 @@ mod tests {
 
         let _ = save_tokens_added(&current_key, &[]);
         let _ = save_tokens_added(&legacy_key, &[]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Only a never-seen (`null`) `getAccount` answer is accepted for a new token account; any
+    /// non-null answer (including one holding another token) is skipped, and the skip label passes
+    /// `cli::account_label`.
+    #[test]
+    fn new_account_unseen_check_accepts_null_and_skips_seen() {
+        assert!(account_unseen(&Value::Null));
+        let holding_other = json!({
+            "nonce": 11,
+            "data": {
+                "actor_states": {
+                    "FWX7CEBW3fkYDYgrJUVvuhDgEP1XEk7QmnVkAjAbaK2Y": [1, 2, 3]
+                }
+            }
+        });
+        assert!(!account_unseen(&holding_other));
+        assert!(!account_unseen(&json!({ "nonce": 0, "data": { "actor_states": {} } })));
+        assert_eq!(cli::account_label(USED_ACCOUNT_LABEL).as_deref(), Ok(USED_ACCOUNT_LABEL));
+    }
+
+    /// Encodes a minimal canonical token definition (`TokenState::Definition`) for `getAccount`
+    /// stubs in tests.
+    fn stub_canonical_definition(program: &AccountId, name: &str) -> Value {
+        let mut bytes = Vec::new();
+        bytes.push(0u8);
+        bytes.extend_from_slice(&(name.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(name.as_bytes());
+        bytes.extend_from_slice(&1_000_000u128.to_le_bytes());
+        bytes.push(0u8); // no authority
+        let program_text = registry::account_text(program);
+        json!({ "nonce": 1, "data": { "actor_states": { program_text: bytes } } })
+    }
+
+    /// `token_new_account` checks each newly derived account on the network: if the first one was
+    /// already seen (e.g. holding another token on a restored wallet), it labels it "Used before",
+    /// keeps it in the wallet without funding it, makes the next account, and queues the funding
+    /// request for the second (never-seen) account.
+    #[test]
+    fn token_new_account_skips_a_used_account_and_funds_the_next_unseen_one() {
+        let program_text = "FWX7CEBW3fkYDYgrJUVvuhDgEP1XEk7QmnVkAjAbaK2Y";
+        let program = registry::parse_account(program_text).unwrap();
+        let def_text = "A8gixPChaXwPbMSoC1Pt54pP53Kk3KiXcJacfELubVzm";
+        let def_reply = stub_canonical_definition(&program, "TESTTOK");
+
+        let key1 = format!("00{}", "11".repeat(32));
+        let key2 = format!("00{}", "22".repeat(32));
+        let acct1 = registry::account_text(&pay_address::parse_initial_key(&key1).unwrap().account);
+        let acct2 = registry::account_text(&pay_address::parse_initial_key(&key2).unwrap().account);
+
+        let fee = r#"{"height":1,"base_fee_exec":1,"base_fee_stor":1,"next_base_fee_exec_ceiling":2,"next_base_fee_stor_ceiling":2,"public_transfer":{"about":"100","at_most":"200"},"private_transfer":{"about":"300","at_most":"400"}}"#;
+        let tail = format!(
+            "dir=\"$(dirname \"$0\")\"\n\
+             case \"$*\" in\n\
+             *\"module accounts\"*) echo '{{\"public\":[\"{PUBLIC}\",\"{OTHER}\"],\"private\":[]}}' ;;\n\
+             *\"module fee\"*) echo '{fee}' ;;\n\
+             *\"module account-new\"*)\n\
+               n=0; [ -f \"$dir/new-count\" ] && n=$(cat \"$dir/new-count\"); n=$((n + 1)); echo \"$n\" > \"$dir/new-count\"\n\
+               if [ \"$n\" -eq 1 ]; then\n\
+                 echo '{{\"account\":\"Public/{acct1}\",\"kind\":\"public\",\"label\":\"TESTTOK\",\"balance\":\"0\",\"default\":false,\"public_key\":\"{key1}\",\"npk\":null}}'\n\
+               else\n\
+                 echo '{{\"account\":\"Public/{acct2}\",\"kind\":\"public\",\"label\":\"TESTTOK\",\"balance\":\"0\",\"default\":false,\"public_key\":\"{key2}\",\"npk\":null}}'\n\
+               fi ;;\n\
+             *\"module account-label\"*)\n\
+               printf '%s\\n' \"$*\" >> \"$dir/labels.log\"\n\
+               echo '{{\"ok\":true}}' ;;\n\
+             esac"
+        );
+        let (mut names, dir) = with_wallet("token-new-account-skip-used", &tail);
+        let acct1_rpc = acct1.clone();
+        let def_rpc = def_text.to_owned();
+        let program_rpc = program_text.to_owned();
+        let url = registry::stub_rpc(move |request| {
+            let asked = request["params"][0].as_str().unwrap_or_default();
+            if asked == def_rpc {
+                registry::rpc_ok(def_reply.clone())
+            } else if asked == acct1_rpc {
+                // Already seen on chain (nonce 11) and holding another token of the same program.
+                let mut holding = vec![1u8];
+                holding.extend_from_slice(&[9u8; 32]);
+                holding.extend_from_slice(&500u128.to_le_bytes());
+                registry::rpc_ok(json!({ "nonce": 11, "data": { "actor_states": { program_rpc.clone(): holding } } }))
+            } else {
+                registry::rpc_ok(Value::Null)
+            }
+        });
+        names.sequencer = url.clone();
+
+        let made = names.token_new_account_on(&url, program, def_text, &format!("Public/{PUBLIC}")).unwrap();
+        assert_eq!(made["account"], format!("Public/{acct2}"), "{made}");
+        assert_eq!(std::fs::read_to_string(dir.join("new-count")).unwrap().trim(), "2");
+
+        let labels = std::fs::read_to_string(dir.join("labels.log")).unwrap();
+        assert!(labels.contains(&format!("Public/{acct1}")), "first account must be labelled: {labels}");
+        assert!(labels.contains(USED_ACCOUNT_LABEL), "first account must be labelled Used before: {labels}");
+        assert!(!labels.contains(&acct2), "second account must keep its token label: {labels}");
+
+        assert_eq!(names.store().requests.len(), 1, "only one funding request should be queued");
+        let req = &names.store().requests[0];
+        assert_eq!(req["own"], provider::OWN_TOKEN_FUND);
+        assert_eq!(req["for_account"], format!("Public/{acct2}"));
+        assert_eq!(req["destination"], key2);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `token_new_account` stops after `MAX_NEW_ACCOUNT_SKIPS` already-used accounts with a plain
+    /// error and queues nothing, and also errors out with nothing sent when `getAccount` fails.
+    #[test]
+    fn token_new_account_stops_after_max_skips_or_read_failure_with_nothing_sent() {
+        let program_text = "FWX7CEBW3fkYDYgrJUVvuhDgEP1XEk7QmnVkAjAbaK2Y";
+        let program = registry::parse_account(program_text).unwrap();
+        let def_text = "A8gixPChaXwPbMSoC1Pt54pP53Kk3KiXcJacfELubVzm";
+        let def_reply = stub_canonical_definition(&program, "TESTTOK");
+
+        let mut cases = String::new();
+        for i in 1..=(MAX_NEW_ACCOUNT_SKIPS + 2) {
+            let key = format!("00{:02x}{}", i, "33".repeat(31));
+            let acct = registry::account_text(&pay_address::parse_initial_key(&key).unwrap().account);
+            cases.push_str(&format!(
+                "  {i}) echo '{{\"account\":\"Public/{acct}\",\"kind\":\"public\",\"label\":\"TESTTOK\",\"balance\":\"0\",\"default\":false,\"public_key\":\"{key}\",\"npk\":null}}' ;;\n"
+            ));
+        }
+        let fee = r#"{"height":1,"base_fee_exec":1,"base_fee_stor":1,"next_base_fee_exec_ceiling":2,"next_base_fee_stor_ceiling":2,"public_transfer":{"about":"100","at_most":"200"},"private_transfer":{"about":"300","at_most":"400"}}"#;
+        let tail = format!(
+            "dir=\"$(dirname \"$0\")\"\n\
+             case \"$*\" in\n\
+             *\"module accounts\"*) echo '{{\"public\":[\"{PUBLIC}\"],\"private\":[]}}' ;;\n\
+             *\"module fee\"*) echo '{fee}' ;;\n\
+             *\"module account-new\"*)\n\
+               n=0; [ -f \"$dir/new-count\" ] && n=$(cat \"$dir/new-count\"); n=$((n + 1)); echo \"$n\" > \"$dir/new-count\"\n\
+               case \"$n\" in\n\
+               {cases}\
+               esac ;;\n\
+             *\"module account-label\"*)\n\
+               printf '%s\\n' \"$*\" >> \"$dir/labels.log\"\n\
+               echo '{{\"ok\":true}}' ;;\n\
+             esac"
+        );
+
+        // 1) Every derived account is already seen on chain: stop after MAX_NEW_ACCOUNT_SKIPS.
+        let (mut names, dir) = with_wallet("token-new-account-max-skips", &tail);
+        let def_rpc = def_text.to_owned();
+        let def_reply_all = def_reply.clone();
+        let url_seen = registry::stub_rpc(move |request| {
+            let asked = request["params"][0].as_str().unwrap_or_default();
+            if asked == def_rpc {
+                registry::rpc_ok(def_reply_all.clone())
+            } else {
+                registry::rpc_ok(json!({ "nonce": 1, "data": { "actor_states": {} } }))
+            }
+        });
+        names.sequencer = url_seen.clone();
+        let err = names.token_new_account_on(&url_seen, program, def_text, &format!("Public/{PUBLIC}")).unwrap_err();
+        assert!(err.contains("nothing was sent") && err.contains("wallet") && err.contains(&MAX_NEW_ACCOUNT_SKIPS.to_string()), "{err}");
+        assert_eq!(std::fs::read_to_string(dir.join("new-count")).unwrap().trim(), MAX_NEW_ACCOUNT_SKIPS.to_string());
+        let label_lines = std::fs::read_to_string(dir.join("labels.log")).unwrap().lines().count();
+        assert_eq!(label_lines, MAX_NEW_ACCOUNT_SKIPS);
+        assert!(names.store().requests.is_empty(), "nothing should be queued after max skips");
+        let _ = std::fs::remove_dir_all(dir);
+
+        // 2) `getAccount` fails for the new account: error out with nothing sent.
+        let (mut names, dir) = with_wallet("token-new-account-read-fail", &tail);
+        let def_rpc = def_text.to_owned();
+        let url_fail = registry::stub_rpc(move |request| {
+            let asked = request["params"][0].as_str().unwrap_or_default();
+            if asked == def_rpc {
+                registry::rpc_ok(def_reply.clone())
+            } else {
+                (500, "internal error".to_owned())
+            }
+        });
+        names.sequencer = url_fail.clone();
+        let err = names.token_new_account_on(&url_fail, program, def_text, &format!("Public/{PUBLIC}")).unwrap_err();
+        assert!(err.contains("nothing was sent") && err.contains("wallet"), "{err}");
+        assert_eq!(std::fs::read_to_string(dir.join("new-count")).unwrap().trim(), "1");
+        assert!(names.store().requests.is_empty(), "nothing should be queued on read failure");
         let _ = std::fs::remove_dir_all(dir);
     }
 
