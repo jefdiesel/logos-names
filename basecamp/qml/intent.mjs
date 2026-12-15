@@ -88,9 +88,16 @@ export function checkSend(params) {
     function no(why) { return { ok: false, why: why } }
     if (!isObject(params))
         return no("the params are not an object")
-    var stray = onlyKeys(params, ["version", "network", "ref", "description", "calls", "account"])
+    var stray = onlyKeys(params, ["version", "network", "ref", "description", "calls", "account", "then"])
     if (stray !== "")
         return no("unknown field " + stray)
+    var then = null
+    if (params.then !== undefined) {
+        then = checkThen(params.then)
+        if (!then.ok)
+            return no("then: " + then.why)
+        then = then.then
+    }
     if (params.version !== VERSION)
         return no("version " + params.version + " isn't supported (this wallet speaks version 1)")
     var zone = zoneOf(params.network)
@@ -119,15 +126,46 @@ export function checkSend(params) {
     }
     if (totalHex > MAX_DATA_HEX)
         return no("the calls' data is over " + MAX_DATA_HEX + " hex characters")
+    var options = {}
+    if (prefer !== "")
+        options.prefer = "Public/" + prefer
+    if (then !== null)
+        options.then = then
     return {
         ok: true,
         ref: params.ref,
         zone: zone,
         calls_json: JSON.stringify(items),
         summary: params.description,
-        options_json: prefer !== "" ? JSON.stringify({ prefer: "Public/" + prefer }) : "{}",
-        count: items.length
+        options_json: JSON.stringify(options),
+        count: items.length,
+        then: then
     }
+}
+
+/// The one LNS record change a batch of calls leads to (Names 0.24.1, `then`): approved with the
+/// calls, so the app's later set_text of that name and key needs no second sheet. Jef, 2026-12-15,
+/// on ChunkTech's store and name: "then it did a second sig for the NAMES thats stupid".
+/// `{kind: "set_text", action: "register_and_set" | "set_text", name, key}`; no value, which the
+/// app learns once the calls are in (a CID). The module checks it again (`split_follow_up`).
+export function checkThen(then) {
+    function no(why) { return { ok: false, why: why } }
+    if (!isObject(then))
+        return no("not an object")
+    var stray = onlyKeys(then, ["kind", "action", "name", "key"])
+    if (stray !== "")
+        return no("unknown field " + stray)
+    if (then.kind !== "set_text")
+        return no("kind is set_text")
+    var action = then.action === undefined ? "set_text" : then.action
+    if (action !== "register_and_set" && action !== "set_text")
+        return no("action is register_and_set or set_text")
+    var name = isString(then.name) ? then.name.replace(/\.lez$/, "") : ""
+    if (!/^[a-z0-9][a-z0-9.-]{0,62}$/.test(name))
+        return no("name is an LNS name")
+    if (!isString(then.key) || !/^[a-z0-9_.-]{1,32}$/.test(then.key))
+        return no("key is a record key")
+    return { ok: true, then: { kind: "set_text", action: action, name: name, key: then.key } }
 }
 
 function checkCall(call, index) {

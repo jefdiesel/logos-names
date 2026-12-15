@@ -39,7 +39,7 @@ Callable by any app without prior access. Returns:
     "connect": ["reason", "account_hint"],
     "transfer": ["asset", "amount", "destination", "token_program_prefix"],
     "call": ["program_id", "accounts", "instruction_hex", "summary", "prefer", "reads_clock", "reaches_tokens", "holding_setup"],
-    "calls": ["calls", "summary", "prefer", "label", "tx_refs"],
+    "calls": ["calls", "summary", "prefer", "label", "tx_refs", "then"],
     "set_text": ["name", "key", "value", "summary", "clear_keys", "register_if_free", "term"],
     "private_call": ["account", "programs", "accounts", "message", "openings", "fee_payer", "declared", "reveal_account", "signer", "authorizes", "summary"],
     "relayed_call": ["account", "program", "message", "accounts", "fee", "privacy", "summary", "resign"],
@@ -51,9 +51,13 @@ Callable by any app without prior access. Returns:
     "nft_transfers": ["reason"],
     "nft_transfer": ["program_id", "from", "destination", "summary"],
     "membership_proof": ["program", "collection", "purpose", "nonce", "ttl"]
-  }
+  },
+  "follow_ups": ["set_text"],
+  "intent_status": true,
+  "tx_landed": true
 }
 ```
+`follow_ups`, `intent_status` and `tx_landed` are Names 0.24.1 (below, 3.3b and 3.10).
 
 ### `get_config() -> String`
 For non-Names apps, returns the public network configuration (never private wallet settings):
@@ -133,14 +137,22 @@ For non-Names apps, returns the public network configuration (never private wall
     - `instruction_hex`: non-empty hex bytes (up to 512 KiB).
     - `label` (optional, max 80 chars): short human-readable label for progress reporting.
     - `tx_refs` (optional): `[{"offset": <byte offset>, "from_item": <index < current_index>}]`. Before sending this item, Names writes the confirmed 32-byte transaction hash of earlier item `from_item` at `offset..offset+32`. Non-overlapping, bounds-checked, and refused on any item that reaches token accounts, signer LEZ balance, or `token_setup`.
-  - `options_json`: `{}` or `{"prefer": "Public/<id>"}`. Must agree with any item-level `prefer` hint.
+  - `options_json`: `{}` or `{"prefer": "Public/<id>", "then": {...}}`. `prefer` must agree with any item-level `prefer` hint.
+  - `then` (Names 0.24.1, `follow_ups` in `capabilities`): the one LNS change the batch leads to,
+    `{"kind": "set_text", "action": "register_and_set" | "set_text", "name", "key"}`, no value. The
+    sheet shows it ("Then, with the same approval"). Approving the batch also approves it: the same
+    app's `propose_set_text` of that name and key (any value) within 30 minutes of the approval runs
+    at once, with no access of its own and no second sheet, once. `register_and_set` also allows
+    registering the name if it is free; `set_text` only changes a registered one. Anything else in
+    `then` refuses the request. ChunkTech declares its LNS name this way (Jef, 2026-12-15: "then it
+    did a second sig for the NAMES thats stupid").
   - One approval sheet displays: transaction count, distinct programs and Program Registry labels, total estimated fees (`fee_about`, `fee_at_most`, `fee_note`), every touched account across the batch, token trial runs for any token-reaching item, and `summary` marked as the app's own words.
   - After approval, Names sends items strictly in order, persists per-item progress atomically so a restart resumes automatically from the first unfinished item, yields the signing account's turn between items (`names-turns/<account>.lock`) so the person's own Send can run (`paused: true`, `"Paused for your Send"`), and **stops at the first failure** with a plain message (remaining items marked `skipped`).
   - Status fields: `count`, `completed`, `current`, `paused`, `progress`, `fee_about`, `fee_at_most`, `fee_note`, `fee_spent`, `items` (`[{index, label?, state, tx?, error?}]`), `programs`, `started`, `finished`, `zone`, `zone_channel`, `account`, `tx` (last confirmed tx hash).
 
 ### 3.3c `set_text` — LNS Text Record Update
 - `propose_set_text(name: String, key: String, value: String, summary: String, options_json: String)`
-  - Generic request to set or clear a text record on an LNS name. Requires prior `connect` access (Names 0.23.6, from 0.21.21's independent security review); the person approves in Names Wallet.
+  - Generic request to set or clear a text record on an LNS name. Requires prior `connect` access (Names 0.23.6, from 0.21.21's independent security review); the person approves in Names Wallet. Exception (0.24.1): the follow-up a `calls` request declared and the person approved (`then`, 3.3b) needs neither; it starts at once and its answer has `follow_up: true`.
   - `name`: LNS name (`.lez` optional).
   - `key`: 1..=64 printable ASCII characters without spaces or `=`.
   - `value`: up to 512 bytes, no control characters (empty string clears `key`).
@@ -216,6 +228,14 @@ The payloads, answers and limits are in `LEZ-INTENT-SPEC` v1; in short:
 - One intent at a time (another is answered `failed`); answered by 9 minutes; a batch starts no call
   after 6 minutes (`stop_at`, `provider_batch::TIME_STOP`); a problem is shown first and the app is
   answered when the person closes it.
+- `lez.transactions.send` may carry `then` (3.3b); names_ui checks it (`Intent.checkThen`) and
+  passes it in the options.
+- Names 0.24.1: each call of a batch is waited for up to 4 minutes (was 10 s) before it ends as "sent
+  but not confirmed", so a slow testnet ends fewer intents as incomplete. `intent_status(ref)` gives
+  the asking app its intent's request as it stands (`state`: `pending` until approved, then
+  `running`/`done`/`failed`, with `items` and `then_request`), so it can say "approved, sending" and
+  wait instead of asking again. `tx_landed(hash)` says whether a hash landed (`applied`, `reverted`,
+  `pending`, or `checking` while the first read runs in the background); any app, no access.
 
 ---
 

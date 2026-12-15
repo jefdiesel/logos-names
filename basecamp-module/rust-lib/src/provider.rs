@@ -283,6 +283,11 @@ pub const API_VERSION: u64 = 1;
 pub fn capabilities() -> Value {
     json!({
         "api": API_VERSION,
+        // A batch of calls may name the one set_text it leads to (`then`): approved with the calls,
+        // no second sheet; `intent_status` reads an intent's request (Names 0.24.1).
+        "follow_ups": [SET_TEXT],
+        "intent_status": true,
+        "tx_landed": true,
         "kinds": [
             CONNECT,
             TRANSFER,
@@ -304,7 +309,7 @@ pub fn capabilities() -> Value {
             CONNECT: ["reason", "account_hint"],
             TRANSFER: ["asset", "amount", "destination", "token_program_prefix"],
             CALL: ["program_id", "accounts", "instruction_hex", "summary", "prefer", "reads_clock", "reaches_tokens", "holding_setup"],
-            CALLS: ["calls", "summary", "prefer", "label", "tx_refs"],
+            CALLS: ["calls", "summary", "prefer", "label", "tx_refs", "then"],
             SET_TEXT: ["name", "key", "value", "summary", "clear_keys", "register_if_free", "term"],
             PRIVATE_CALL: ["account", "programs", "accounts", "message", "openings", "fee_payer", "declared", "reveal_account", "signer", "authorizes", "summary"],
             crate::provider_public::RELAYED_CALL: ["account", "program", "message", "accounts", "fee", "privacy", "summary", "resign"],
@@ -2807,7 +2812,7 @@ mod tests {
             assert!(!kinds.contains(&removed), "removed kind {removed} must not be advertised");
             assert!(cap["fields"][removed].is_null(), "removed kind {removed} must not have fields");
         }
-        assert_eq!(cap["fields"][CALLS], json!(["calls", "summary", "prefer", "label", "tx_refs"]));
+        assert_eq!(cap["fields"][CALLS], json!(["calls", "summary", "prefer", "label", "tx_refs", "then"]));
         assert_eq!(cap["fields"][SET_TEXT], json!(["name", "key", "value", "summary", "clear_keys", "register_if_free", "term"]));
     }
 

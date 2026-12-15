@@ -815,6 +815,22 @@ export function answerOutcome(outcome, approve, label) {
     return { settled: true, back: true, notice: "", tone: false }
 }
 
+/// The sheet's line for the one LNS change a batch of calls leads to (`then`, Names 0.24.1), or ""
+/// when there is none. Approving the calls approves it: the app sets it once the calls are in,
+/// with no second sheet (Jef, 2026-12-15: "then it did a second sig for the NAMES thats stupid").
+export function followUpLine(then) {
+    if (!then || typeof then !== "object" || then.kind !== "set_text")
+        return ""
+    var name = clean(String(then.name || ""))
+    var key = clean(String(then.key || ""))
+    if (name === "" || key === "")
+        return ""
+    var what = key === "cid" ? "point it at the stored file (its cid record)" : "set its " + key + " record"
+    return then.action === "register_and_set"
+        ? "Register " + name + " if it's free (paid from your main public account, as when you register it yourself) and " + what + ". Nothing else is asked of you."
+        : "Change " + name + ": " + what + ". Nothing else is asked of you."
+}
+
 // A send made but not in a block yet (the batch runner's "<hash> was sent but not confirmed in a
 // block yet", a payment job's "not seen yet"), or one the mempool refused because the account's
 // last send still waits ("Account <who>'s nonce N is already pending"). Neither is a failure to

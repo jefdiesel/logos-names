@@ -1539,6 +1539,17 @@ pub trait NamesModule: Send + 'static {
     /// intent_digest}`, or null. Names app only.
     fn intent_find(&mut self, requester: String, intent_ref: String) -> String;
 
+    /// How the asking app's own request filed through an intent with `intent_ref` stands (its
+    /// `request_status` view, plus `then_request` once a follow-up ran), or null. Lets the app
+    /// tell "waiting for your approval" from "approved, sending" (Names 0.24.1).
+    fn intent_status(&mut self, intent_ref: String) -> String;
+
+    /// Whether a transaction landed: `{state: "applied" | "reverted" | "pending" | "checking",
+    /// block, fee}`. Any app may ask: the chain is public and the app gave the hash. Read in the
+    /// background, so it never holds the module. Lets an app told "sent, not in a block yet" wait
+    /// for it instead of sending again (ChunkTech, Names 0.24.1).
+    fn tx_landed(&mut self, tx_hash: String) -> String;
+
     /// Asks the person to set an LNS text record `key` = `value` on `name` (empty `value` clears
     /// the key). Optional `options_json`: `{}` or `{"clear_keys": [...], "register_if_free":
     /// bool, "term": "30d"|"1y"|"5y"|"permanent"}`. `summary` (up to 280 chars) is shown as the
@@ -2468,7 +2479,7 @@ const WALLET_SDK_VERSION: &str = "1.1";
 /// `get_config` reports it so the Names app can refuse a module from another
 /// release (the app's own metadata asks for at least this at install, but an
 /// older module can still be the one loaded).
-const MODULE_VERSION: &str = "0.24.0";
+const MODULE_VERSION: &str = "0.24.1";
 
 /// Whether a commit's failed send may still have reached the chain (no answer in time, submitted
 /// but not seen final): its kept commitment then stays for the next ask to look for. A refusal,
@@ -7846,6 +7857,55 @@ fn settings_json(settings: &Settings, now: u64) -> Value {
     })
 }
 
+/// How long a follow-up approved with a batch of calls stays usable, from that approval.
+const FOLLOW_UP_MS: u64 = 30 * 60 * 1000;
+
+/// How long a batch waits for each sent call to land before it says "not confirmed" (Names
+/// 0.24.1; was one 10 s look). Two calls fit inside an intent's 9-minute answer. None in tests.
+#[cfg(not(test))]
+const BATCH_LAND_WAIT: std::time::Duration = std::time::Duration::from_secs(240);
+#[cfg(test)]
+const BATCH_LAND_WAIT: std::time::Duration = std::time::Duration::from_secs(0);
+
+/// The follow-up an app declares with a batch of calls (Names 0.24.1): ChunkTech's LNS name
+/// stored with its file. Jef, 2026-12-15: "then it did a second sig for the NAMES thats stupid".
+/// Taken out of the options before `call_options` reads them (which refuses unknown options):
+/// `{"then": {"kind": "set_text", "action": "register_and_set" | "set_text", "name", "key"}}`,
+/// no value (the app learns it, a CID, once the calls are in). The sheet shows it with the calls;
+/// approving them approves that one set_text of that app, once, within `FOLLOW_UP_MS`
+/// (`follow_up_for`, `propose_set_text`).
+fn split_follow_up(options_json: &str) -> Result<(String, Option<Value>), String> {
+    let text = if options_json.trim().is_empty() { "{}" } else { options_json.trim() };
+    let Ok(mut options) = serde_json::from_str::<Value>(text) else {
+        return Ok((options_json.to_owned(), None));
+    };
+    let Some(then) = options.as_object_mut().and_then(|fields| fields.remove("then")) else {
+        return Ok((options_json.to_owned(), None));
+    };
+    let rest = serde_json::to_string(&options).unwrap_or_else(|_| "{}".to_owned());
+    if then.is_null() {
+        return Ok((rest, None));
+    }
+    Ok((rest, Some(follow_up_checked(&then)?)))
+}
+
+fn follow_up_checked(then: &Value) -> Result<Value, String> {
+    let fields = then.as_object().ok_or("then is {kind, action, name, key}")?;
+    if let Some(unknown) = fields.keys().find(|key| !matches!(key.as_str(), "kind" | "action" | "name" | "key")) {
+        return Err(format!("unknown field {unknown} in then: it takes kind, action, name and key"));
+    }
+    if then["kind"] != provider::SET_TEXT {
+        return Err("then.kind is set_text".to_owned());
+    }
+    let action = then["action"].as_str().unwrap_or("set_text");
+    if !matches!(action, "register_and_set" | "set_text") {
+        return Err("then.action is register_and_set or set_text".to_owned());
+    }
+    let name = registry::parse_name(then["name"].as_str().ok_or("then.name is an LNS name")?)?;
+    let key = provider::validate_text_key(then["key"].as_str().ok_or("then.key is a record key")?)?;
+    Ok(json!({ "kind": provider::SET_TEXT, "action": action, "name": name, "key": key }))
+}
+
 /// `propose_call_with`'s options (Names 0.22): `{"prefer": "Public/<id>"}` or `{}`. The account
 /// the app would like to sign, written `Public/<id>`; anything else is refused.
 fn call_options(options_json: &str) -> Result<Option<String>, String> {
@@ -11403,12 +11463,17 @@ impl NamesModule for Names {
 
     fn propose_calls(&mut self, calls_json: String, summary: String, options_json: String) -> String {
         reply((|| {
+            let (options_json, then) = split_follow_up(&options_json)?;
             let prefer = call_options(&options_json)?;
             let app = asking_app()?;
             if self.store().granted(&app).is_empty() {
                 return Err(NOT_CONNECTED.to_owned());
             }
-            self.file_calls(&app, &calls_json, &summary, prefer, true, &Map::new(), None)
+            let mut extra = Map::new();
+            if let Some(then) = then {
+                extra.insert("then".into(), then);
+            }
+            self.file_calls(&app, &calls_json, &summary, prefer, true, &extra, None)
         })())
     }
 
@@ -11417,7 +11482,11 @@ impl NamesModule for Names {
             return reply(Err(refused));
         }
         reply((|| {
-            let (app, extra) = intent_fields(&requester, &intent_ref, &digest)?;
+            let (app, mut extra) = intent_fields(&requester, &intent_ref, &digest)?;
+            let (options_json, then) = split_follow_up(&options_json)?;
+            if let Some(then) = then {
+                extra.insert("then".into(), then);
+            }
             let prefer = call_options(&options_json)?;
             let stop_at = intent_stop_at(&stop_at)?;
             self.intent_ref_free(&app, &intent_ref)?;
@@ -11462,13 +11531,55 @@ impl NamesModule for Names {
         })())
     }
 
+    fn intent_status(&mut self, intent_ref: String) -> String {
+        reply((|| {
+            let app = asking_app()?;
+            self.provider_refresh();
+            let store = self.store();
+            let found = store
+                .requests
+                .iter()
+                .filter(|r| r["app"] == app.as_str() && r["intent_ref"] == intent_ref.trim())
+                .max_by_key(|r| r["created"].as_u64().unwrap_or(0));
+            Ok(match found {
+                Some(r) => merged(provider::app_view(r), &json!({ "then_request": r["then_request"] })),
+                None => Value::Null,
+            })
+        })())
+    }
+
+    fn tx_landed(&mut self, tx_hash: String) -> String {
+        reply((|| {
+            asking_app()?;
+            let hash = tx_hash.trim().to_ascii_lowercase();
+            if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err("a transaction hash is 64 hex characters".to_owned());
+            }
+            let sequencer = self.sequencer.clone();
+            let read = self.read_in_background(format!("tx_landed:{hash}"), std::time::Duration::from_secs(10), move || {
+                Ok(match registry::tx_status(&sequencer, &hash, registry::Deadline::after(std::time::Duration::from_secs(10)))? {
+                    registry::TxStatus::Applied { block } => json!({ "state": "applied", "block": block }),
+                    registry::TxStatus::Reverted { block, fee } => json!({ "state": "reverted", "block": block, "fee": fee.map(|f| f.to_string()) }),
+                    registry::TxStatus::Pending => json!({ "state": "pending" }),
+                })
+            });
+            Ok(if read["value"].is_object() { read["value"].clone() } else { json!({ "state": "checking" }) })
+        })())
+    }
+
     fn propose_set_text(&mut self, name: String, key: String, value: String, summary: String, options_json: String) -> String {
         reply((|| {
             let app = asking_app()?;
-            if self.store().granted(&app).is_empty() {
+            let now = provider::now_ms();
+            // The person approved this set_text with the app's calls (a follow-up, Names 0.24.1):
+            // it needs no access of its own and no second sheet.
+            let follow = match (registry::parse_name(&name), provider::validate_text_key(&key)) {
+                (Ok(parsed), Ok(checked)) => self.follow_up_for(&app, &parsed, &checked, now),
+                _ => None,
+            };
+            if follow.is_none() && self.store().granted(&app).is_empty() {
                 return Err(NOT_CONNECTED.to_owned());
             }
-            let now = provider::now_ms();
             self.names_here()?;
             let name = registry::parse_name(&name)?;
             let key = provider::validate_text_key(&key)?;
@@ -11549,11 +11660,39 @@ impl NamesModule for Names {
             request["zone_name"] = json!(zones.zone().name);
             request["zone_channel"] = json!(zones.zone().channel);
             request["network"] = json!(self.net.id());
+            // A follow-up approved as "set" doesn't stretch to registering the name.
+            let follow = follow.filter(|(_, action)| !register_first || action == "register_and_set");
+            if follow.is_none() && self.store().granted(&app).is_empty() {
+                return Err(NOT_CONNECTED.to_owned());
+            }
+            let id = request["id"].as_str().unwrap_or_default().to_owned();
             let view = provider::app_view(&request);
             let store = self.store();
             store.add(request, now)?;
+            if let Some((calls_id, _)) = &follow {
+                if let Some(calls) = store.get_mut(calls_id) {
+                    calls["then_used"] = json!(now);
+                    calls["then_request"] = json!(id);
+                }
+            }
             store.save();
-            Ok(view)
+            let Some(_) = follow else { return Ok(view) };
+            // Approved with the calls: it runs now, paid as the sheet would (a registration by
+            // the main public account, a change by the name's holder). If that can't start, it
+            // stays pending and Names Wallet shows it as usual.
+            let account = if register_first {
+                paying.clone()
+            } else {
+                match self.resolve_name_holder(&name) {
+                    Ok((private, holder)) => provider::account_written(private, &holder),
+                    Err(_) => return Ok(view),
+                }
+            };
+            // The app gets its own view of the request (`app_view`), never the approval's words,
+            // which are the Names app's (accounts, balances).
+            let _ = self.approve(&id, &account);
+            let now_view = self.store().get(&id).map(provider::app_view).unwrap_or(view);
+            Ok(merged(now_view, &json!({ "follow_up": true })))
         })())
     }
 
@@ -14364,6 +14503,11 @@ impl Names {
             }
             _ => return Err("this request can't be approved".to_owned()),
         };
+        // The follow-up shown on this sheet (an LNS name's set_text, `split_follow_up`) is
+        // approved with the calls: usable once, by this app, from now (`follow_up_for`).
+        if failure.is_none() && request["then"].is_object() && matches!(kind.as_str(), provider::CALL | provider::CALLS) {
+            outcome["then_armed"] = json!(now);
+        }
         let store = self.store();
         let view = match store.get_mut(id) {
             Some(stored) => {
@@ -14944,7 +15088,11 @@ impl Names {
                     item_setup.registry = Some(registry::account_text(&program));
                     let limits = token_limits.get(&item.index).map(|(tok, lim)| (tok, lim));
                     let mut sent = wallet::send_batch_call(&item_setup, &change, limits)?;
-                    if !sent.confirmed {
+                    // A slow testnet (about a block a minute on 2026-12-15, a store's first piece
+                    // landed 13 minutes after it was sent) outlasts one 10 s look: the batch looks
+                    // again every 10 s for up to BATCH_LAND_WAIT before it says "not confirmed".
+                    let landing_until = std::time::Instant::now() + BATCH_LAND_WAIT;
+                    while !sent.confirmed {
                         match registry::tx_status(
                             &item_setup.sequencer,
                             &sent.tx,
@@ -14962,7 +15110,10 @@ impl Names {
                                 ));
                             }
                             Ok(registry::TxStatus::Pending) | Err(_) => {
-                                return Err(format!("{} was sent but not confirmed in a block yet; check Activity before retrying", sent.tx));
+                                if std::time::Instant::now() >= landing_until {
+                                    return Err(format!("{} was sent but not confirmed in a block yet; check Activity before retrying", sent.tx));
+                                }
+                                std::thread::sleep(std::time::Duration::from_secs(10));
                             }
                         }
                     }
@@ -15597,6 +15748,25 @@ impl Names {
             self.forget_balances();
             self.refresh_reads(BRIDGE_NET_KEY);
         }
+    }
+
+    /// The approved, unused follow-up of `app` for `name`'s `key`: the calls request's id and the
+    /// action approved (`split_follow_up`). Only from a request the person approved, within
+    /// `FOLLOW_UP_MS` of that approval.
+    fn follow_up_for(&mut self, app: &str, name: &str, key: &str, now: u64) -> Option<(String, String)> {
+        self.store()
+            .requests
+            .iter()
+            .filter(|r| {
+                r["app"] == app
+                    && r["then"]["name"] == name
+                    && r["then"]["key"] == key
+                    && r["then_used"].is_null()
+                    && r["then_armed"].as_u64().is_some_and(|at| now.saturating_sub(at) <= FOLLOW_UP_MS)
+                    && !matches!(r["state"].as_str(), Some("pending" | "rejected" | "cancelled" | "expired"))
+            })
+            .max_by_key(|r| r["then_armed"].as_u64().unwrap_or(0))
+            .map(|r| (r["id"].as_str().unwrap_or_default().to_owned(), r["then"]["action"].as_str().unwrap_or("set_text").to_owned()))
     }
 
     /// Finds which account of this wallet actually holds `name` (public or private) for a
@@ -30339,6 +30509,111 @@ mod tests {
         as_caller(app("stranger"));
         assert!(parsed(&names.request_status(req_id))["error"].as_str().unwrap_or_default().contains("no such request"));
 
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// One approval for ChunkTech's store and its LNS name (Names 0.24.1; Jef, 2026-12-15: "then
+    /// it did a second sig for the NAMES thats stupid"). A batch of calls may declare the one
+    /// set_text it leads to; once the calls are approved, that app's set_text of that name and
+    /// key needs no access of its own and no sheet, once, within FOLLOW_UP_MS.
+    #[test]
+    fn a_follow_up_set_text_is_approved_with_its_calls_once() {
+        const ZONE: &str = "52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb";
+        // The options' follow-up is read apart from `prefer`, and checked.
+        let (rest, then) = split_follow_up(r#"{"prefer":"Public/x","then":{"kind":"set_text","action":"register_and_set","name":"mycat","key":"cid"}}"#).unwrap();
+        assert_eq!(rest, r#"{"prefer":"Public/x"}"#);
+        assert_eq!(then.unwrap()["name"], "mycat");
+        assert_eq!(split_follow_up("{}").unwrap(), ("{}".to_owned(), None));
+        assert!(split_follow_up(r#"{"then":{"kind":"transfer","name":"mycat","key":"cid"}}"#).is_err());
+        assert!(split_follow_up(r#"{"then":{"kind":"set_text","name":"mycat","key":"cid","value":"z"}}"#).is_err());
+        assert!(split_follow_up(r#"{"then":{"kind":"set_text","action":"transfer","name":"mycat","key":"cid"}}"#).is_err());
+
+        let tail = format!("case \"$*\" in *\"module accounts\"*) echo '{{\"public\":[\"{PUBLIC}\"],\"private\":[]}}'; exit 0 ;; esac\nexit 0");
+        let (mut names, dir) = with_wallet("follow-up", &tail);
+        let setup = names.cli_setup().unwrap();
+        std::fs::write(setup.wallet.join(cli::STORAGE_FILE), b"{}").unwrap();
+        names.sequencer = registry::stub_rpc(|request| match request["method"].as_str() {
+            Some("getZoneId") => registry::rpc_ok(json!(ZONE)),
+            Some("getLastBlockId") => registry::rpc_ok(json!(7)),
+            _ => registry::rpc_ok(Value::Null),
+        });
+        let prog = registry::account_text(&[0x33; 32]);
+        let calls = json!([{ "program_id": prog, "accounts": [], "instruction_hex": "aa01", "label": "Piece 1" }]).to_string();
+        let file = |names: &mut Names, intent_ref: &str, name: &str, action: &str| {
+            as_caller(app("names_ui"));
+            let options = json!({ "then": { "kind": "set_text", "action": action, "name": name, "key": "cid" } }).to_string();
+            let filed = parsed(&names.intent_calls("chunktech".into(), ZONE.into(), intent_ref.into(), "ab12".into(), calls.clone(), "Store x".into(), options, String::new()));
+            assert_eq!(filed["success"], true, "{filed}");
+            filed["value"]["request"].as_str().unwrap().to_owned()
+        };
+        // Approved in Names Wallet, as the person would (the first); one batch runs at a time, so
+        // the later ones are marked approved as that leaves them, `at` moving the approval back.
+        let approve_at = |names: &mut Names, id: &str, at: Option<u64>| {
+            if at.is_none() && names.store().requests.iter().all(|r| r["then_armed"].is_null()) {
+                as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+                let approved = parsed(&names.approve_request(id.to_owned(), format!("Public/{PUBLIC}")));
+                assert_eq!(approved["success"], true, "{approved}");
+                let stored = names.store().get(id).unwrap();
+                assert!(stored["then_armed"].is_u64(), "the approval arms the follow-up: {stored}");
+                return;
+            }
+            let stored = names.store().get_mut(id).unwrap();
+            stored["state"] = json!("running");
+            stored["then_armed"] = json!(at.unwrap_or_else(provider::now_ms));
+        };
+        let point = |names: &mut Names, name: &str| {
+            as_caller(app("chunktech"));
+            parsed(&names.propose_set_text(name.into(), "cid".into(), "zTestCid".into(), format!("Point {name}"), r#"{"register_if_free":true}"#.into()))
+        };
+
+        // The sheet shows it with the calls.
+        let id = file(&mut names, "ref-f1", "mycat", "register_and_set");
+        let pending = parsed(&names.pending_requests());
+        let sheet = pending["value"].as_array().unwrap().iter().find(|r| r["id"] == id.as_str()).expect("queued").clone();
+        assert_eq!((sheet["then"]["name"].as_str(), sheet["then"]["action"].as_str()), (Some("mycat"), Some("register_and_set")), "{sheet}");
+
+        // Not approved yet: chunktech, never connected, can't set it.
+        assert_eq!(point(&mut names, "mycat")["error"], NOT_CONNECTED);
+        // Approved: that name only, once.
+        approve_at(&mut names, &id, None);
+        assert_eq!(point(&mut names, "othercat")["error"], NOT_CONNECTED);
+        let pointed = point(&mut names, "mycat");
+        assert_eq!((pointed["success"].as_bool(), pointed["value"]["follow_up"].as_bool()), (Some(true), Some(true)), "{pointed}");
+        let set_id = pointed["value"]["request"].as_str().unwrap().to_owned();
+        // It started at once, with no sheet: never pending, paid by the main public account.
+        let started = names.store().get(&set_id).unwrap().clone();
+        assert_ne!(started["state"], "pending", "the follow-up was approved with the calls: {started}");
+        assert_eq!(started["account"], format!("Public/{PUBLIC}"), "{started}");
+        assert!(pointed["value"]["account"].is_null() || pointed["value"]["account"] == format!("Public/{PUBLIC}"), "the app sees its own view only: {pointed}");
+        as_caller(app("names_ui"));
+        assert!(!parsed(&names.pending_requests())["value"].as_array().unwrap().iter().any(|r| r["id"] == set_id.as_str()), "no sheet for it");
+        let calls_now = names.store().get(&id).unwrap().clone();
+        assert_eq!(calls_now["then_request"], set_id.as_str());
+        assert!(calls_now["then_used"].is_u64());
+        assert_eq!(point(&mut names, "mycat")["error"], NOT_CONNECTED, "used once");
+
+        // The app reads its intent's request, with the set_text it led to.
+        let status = parsed(&names.intent_status("ref-f1".into()));
+        assert_ne!(status["value"]["state"], "pending", "{status}");
+        assert_eq!(status["value"]["then_request"].as_str(), Some(set_id.as_str()), "{status}");
+        assert!(status["value"]["items"].is_array(), "{status}");
+        assert!(parsed(&names.intent_status("ref-none".into()))["value"].is_null());
+        as_caller(app("stranger"));
+        assert!(parsed(&names.intent_status("ref-f1".into()))["value"].is_null(), "another app's intent is not found");
+
+        // Any app may ask whether a hash landed; read in the background, so the first answer waits.
+        as_caller(app("chunktech"));
+        assert_eq!(parsed(&names.tx_landed("zz".into()))["success"], false);
+        let first = parsed(&names.tx_landed("ab".repeat(32)));
+        assert!(matches!(first["value"]["state"].as_str(), Some("checking" | "pending")), "{first}");
+
+        // Too late, or approved only as "set" for a name that needs registering: not followed.
+        let late = file(&mut names, "ref-f2", "latecat", "register_and_set");
+        approve_at(&mut names, &late, Some(provider::now_ms() - FOLLOW_UP_MS - 1000));
+        assert_eq!(point(&mut names, "latecat")["error"], NOT_CONNECTED);
+        let set_only = file(&mut names, "ref-f3", "setcat", "set_text");
+        approve_at(&mut names, &set_only, None);
+        assert_eq!(point(&mut names, "setcat")["error"], NOT_CONNECTED);
         let _ = std::fs::remove_dir_all(dir);
     }
 

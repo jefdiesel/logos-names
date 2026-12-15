@@ -223,6 +223,25 @@ check("metadata provides lez.tokens.send", provided[T], ["version:number!", "net
     [true, true, true])
   check("lezIntentAnswer closes the sheet after answering", /logos\.respond\(it\.id[^\n]*\n\s*var left = Intent\.failureAfterAnswer\(appFailure, it\.request, byLimit === true\)/.test(main), true)
 }
+// ── `then`: the one LNS change a batch leads to (Names 0.24.1, one approval for ChunkTech's store and name) ──
+{
+  const THEN = { kind: "set_text", action: "register_and_set", name: "mycat.lez", key: "cid" }
+  const withThen = I.checkSend(send({ then: THEN }))
+  check("then travels in the options, .lez dropped", [withThen.ok, JSON.parse(withThen.options_json), withThen.then],
+    [true, { then: { kind: "set_text", action: "register_and_set", name: "mycat", key: "cid" } }, { kind: "set_text", action: "register_and_set", name: "mycat", key: "cid" }])
+  check("then with prefer", JSON.parse(I.checkSend(send({ then: THEN, account: "Public/" + ACCT })).options_json),
+    { prefer: "Public/" + ACCT, then: { kind: "set_text", action: "register_and_set", name: "mycat", key: "cid" } })
+  check("no then: options stay {} and then is null", [I.checkSend(send()).options_json, I.checkSend(send()).then], ["{}", null])
+  check("then refused when malformed", [
+      why(I.checkSend(send({ then: "x" }))),
+      why(I.checkSend(send({ then: Object.assign({}, THEN, { kind: "transfer" }) }))),
+      why(I.checkSend(send({ then: Object.assign({}, THEN, { action: "transfer" }) }))),
+      why(I.checkSend(send({ then: Object.assign({}, THEN, { value: "zCid" }) }))),
+      why(I.checkSend(send({ then: Object.assign({}, THEN, { name: "Bad Name" }) }))),
+      why(I.checkSend(send({ then: Object.assign({}, THEN, { key: "bad=key" }) })))],
+    ["then: not an object", "then: kind is set_text", "then: action is register_and_set or set_text", "then: unknown field value", "then: name is an LNS name", "then: key is a record key"])
+  check("action defaults to set_text", I.checkThen({ kind: "set_text", name: "mycat", key: "cid" }).then.action, "set_text")
+}
 check("intent.mjs has no BigInt literal", /\d+n\b/.test(readFileSync(new URL("./qml/intent.mjs", import.meta.url), "utf8").replace(/\/\/.*$/gm, "")), false)
 
 if (failed) { console.log(failed + " FAILED"); process.exit(1) }

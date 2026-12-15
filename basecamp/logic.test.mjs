@@ -2319,6 +2319,15 @@ check("nameNftOf: a v8 resolve answer's nft, in the card's shape", [
       [{ plain: "Your last send from nameswalletss · 27KREuzK…dE7F is still waiting for a block. Try again once it lands (check Activity).", raw: pendingNonce },
        "It was sent and is waiting for the testnet to put it in a block. Check Activity before trying again."]);
   }
+  {
+    const { followUpLine } = await import("./qml/logic.mjs");
+    check("follow-up line: register and point, set only, none",
+      [followUpLine({ kind: "set_text", action: "register_and_set", name: "mycat", key: "cid" }),
+       followUpLine({ kind: "set_text", action: "set_text", name: "mycat", key: "avatar" }),
+       followUpLine(undefined), followUpLine({ kind: "transfer", name: "x", key: "cid" })],
+      ["Register mycat if it's free (paid from your main public account, as when you register it yourself) and point it at the stored file (its cid record). Nothing else is asked of you.",
+       "Change mycat: set its avatar record. Nothing else is asked of you.", "", ""]);
+  }
   check("outcome: rejected → back; still pending → not settled; unread → not settled",
     [answerOutcome(call("rejected"), false, "Vest").back, answerOutcome(call("pending"), true, "Vest").settled, answerOutcome(null, true, "Vest").settled],
     [true, false, false]);
@@ -2780,8 +2789,8 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
 
   // Version 0.21.2 in Main.qml and metadata.json.
   check("Main.qml version: app 0.21.7, module 0.21.7", [
-    qml.includes('readonly property string neededModule: "0.24.0"'),
-    qml.includes('readonly property string appVersion: "0.24.0"'),
+    qml.includes('readonly property string neededModule: "0.24.1"'),
+    qml.includes('readonly property string appVersion: "0.24.1"'),
   ], [true, true]);
 }
 
@@ -2823,7 +2832,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   const logicSrc = readFileSync(new URL("./qml/logic.mjs", import.meta.url), "utf8");
   const meta = JSON.parse(readFileSync(new URL("./metadata.json", import.meta.url), "utf8"));
-  check("metadata.json version 0.24.0 (module 0.24.0)", [meta.version, meta.dependencies[0].version], ["0.24.0", ">=0.24.0"]);
+  check("metadata.json version 0.24.1 (module 0.24.1)", [meta.version, meta.dependencies[0].version], ["0.24.1", ">=0.24.1"]);
   check("Main.qml stops calling it payment address (lezpay:...)", [
     qml.includes("payment address (lezpay:"),
     qml.includes("Your payment address"),
@@ -2887,8 +2896,8 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes("chunkProgressTimer"),
     qml.includes('import "vesting.mjs"'),
     qml.includes('id: vestFlick'),
-    qml.includes('readonly property string neededModule: "0.24.0"'),
-    qml.includes('readonly property string appVersion: "0.24.0"'),
+    qml.includes('readonly property string neededModule: "0.24.1"'),
+    qml.includes('readonly property string appVersion: "0.24.1"'),
     !qml.includes("!value.cli && cliPath === \"\" && !toolAutoTried"),
   ], [true, true, true, true, false, false, false, false, false, false, true, true, true]);
 }
@@ -2988,7 +2997,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     modMeta.version,
     Array.isArray(modMeta.dependencies) && modMeta.dependencies.length === 0,
     (appMeta.dependencies || []).some(d => d.name === "delivery_module"),
-  ], ["0.24.0", true, true]);
+  ], ["0.24.1", true, true]);
 
   check("Main.qml removes chat_module completely", [
     qml.includes("chat_module"),
@@ -3723,12 +3732,12 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   // 0.23.8: multi-step token sends finish in one job, honest fees, not-sent copy, duplicate guard.
   // 0.23.9: headless round 1 fixes (faucet profile URL, live registration hold, followed sends, balances, narrow Assets, Send/Swap copy).
   // 0.23.10: a pool job re-reads the token accounts it moves tokens through (round 3 E-b).
-  check("0.24.0: app, module and Rust lib 0.24.0", [
+  check("0.24.1: app, module and Rust lib 0.24.1", [
     appMeta.version,
     appMeta.dependencies[0].version,
     modMeta.version,
-    libRs.includes('const MODULE_VERSION: &str = "0.24.0";'),
-  ], ["0.24.0", ">=0.24.0", "0.24.0", true]);
+    libRs.includes('const MODULE_VERSION: &str = "0.24.1";'),
+  ], ["0.24.1", ">=0.24.1", "0.24.1", true]);
 }
 
 // Names 0.21 (call_reaches_tokens): a public call that reaches token accounts shows what its trial
