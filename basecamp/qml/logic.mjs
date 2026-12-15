@@ -838,6 +838,28 @@ export function blockWaitNotice(problem, who) {
     return null
 }
 
+/// The page an app's request is about, shown under its sheet and its result: Names otherwise
+/// stayed on whatever page was open last (Jef answered a ChunkTech request and was left on
+/// Collectibles, 2026-12-15). {section, view, name}, or null to stay put (access, secrets,
+/// programs, token lists: the sheet is the whole of it).
+///   set_text (point, register and set)  its name's page (Search with the name), else Names
+///   payments and program calls          Activity
+///   NFT requests                        Collectibles
+export function requestPage(request) {
+    if (!request || typeof request !== "object")
+        return null
+    var kind = String(request.kind || "")
+    if (kind === "set_text") {
+        var name = String(request.name || request.display || "").trim().toLowerCase().replace(/\.lez$/, "")
+        return /^[a-z0-9-]{1,32}$/.test(name) ? { section: "search", view: "", name: name } : { section: "wallet", view: "names", name: "" }
+    }
+    if (["call", "calls", "transfer", "relayed_call", "private_call"].indexOf(kind) >= 0)
+        return { section: "activity", view: "", name: "" }
+    if (["nft_list", "nft_transfers", "membership_proof"].indexOf(kind) >= 0)
+        return { section: "collectibles", view: "", name: "" }
+    return null
+}
+
 /// Shortens a transaction hash for a one-line notice ("deadbe…ef42").
 function shortTx(tx) {
     var text = clean(String(tx || "")).trim()

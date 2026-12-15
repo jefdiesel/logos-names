@@ -9292,6 +9292,8 @@ Item {
                 // 2026-12-15). Said amber and answered now; the answer itself is unchanged (sent
                 // calls as "submitted", complete false; "failed" when nothing was sent).
                 var waits = Logic.blockWaitNotice(view ? String(view.problem || "") + "\n" + String(view.error || "") : "", appShown(it.requester))
+                // The sends' page under the line: Activity (showRequestPage).
+                showRequestPage({ kind: "calls", app: it.requester })
                 if (waits !== null) {
                     console.log("names_ui: request " + it.request + " waits for a block; " + it.requester + " is answered now")
                     say(waits, "waiting")
@@ -11029,6 +11031,29 @@ Item {
             }
         }
     }
+    /// Shows the page `request` is about (Logic.requestPage) under its sheet and its result, so
+    /// Names never stays on a leftover page (Jef was left on Collectibles, 2026-12-15). Called
+    /// before the result is said: a page change clears the notice (go).
+    function showRequestPage(request) {
+        var page = Logic.requestPage(request)
+        if (page === null)
+            return
+        if (page.name !== "") {
+            if (!(section === "search" && searchField.text === page.name))
+                show(page.name)
+        } else if (page.section === "wallet") {
+            if (section !== "wallet" || walletView !== page.view) {
+                openWallet(page.view)
+                if (page.view === "names")
+                    loadCliMine()
+            }
+        } else if (section !== page.section) {
+            go(page.section)
+            if (page.section === "activity")
+                loadActivity()
+        }
+    }
+
     /// After `request` was answered: `fresh`, the requests read since (null if the read failed).
     function returnAfterAnswer(request, fresh) {
         if (!(bridgeReady && logos.request))
@@ -11074,6 +11099,9 @@ Item {
                 loadAppGrants()
                 return
             }
+            // The page it is about, before its line is said (showRequestPage).
+            if (approve && !drawnHere && !appIsOwn(request))
+                showRequestPage(request)
             if (approve && appIsOwn(request) && (request.own === "wrap" || request.own === "unwrap")) {
                 var verb = request.own === "wrap" ? "Wrapped" : "Unwrapped"
                 say(value && (value.state === "sent" || value.state === "running")
@@ -11158,6 +11186,8 @@ Item {
             }
             // A call that failed: its whole reason on a sheet of its own, over the page the
             // person is on, with the way back to the app (appFailure). Anything else: a notice.
+            if (f.approve && !f.drawnHere && !appIsOwn(f.request))
+                showRequestPage(f.request)
             // A send waiting for its block is said amber instead (Logic.blockWaitNotice, 2026-12-15).
             if (next.failure === true)
                 appFailure = { request: f.request, problem: String(outcome.problem || ""), told: String(outcome.error || "") }

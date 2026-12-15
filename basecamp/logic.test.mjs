@@ -2253,6 +2253,33 @@ check("nameNftOf: a v8 resolve answer's nft, in the card's shape", [
     answerOutcome(call("failed", { problem: pendingNonce }), true, "ChunkTech"),
     { settled: true, back: true, tone: "waiting", notice: "Your last send from nameswalletss · 27KREuzK…dE7F is still waiting for a block. Try again once it lands (check Activity)." });
   {
+    // Where Names stands under a request's result (Jef was left on Collectibles, 2026-12-15).
+    const { requestPage } = await import("./qml/logic.mjs");
+    check("request page: a name's page, Activity, Collectibles, or stay", [
+      requestPage({ kind: "set_text", action: "register_and_set", name: "internet-anonymity-over" }),
+      requestPage({ kind: "set_text", name: "Alice.lez" }),
+      requestPage({ kind: "set_text", name: "" }),
+      requestPage({ kind: "calls" }), requestPage({ kind: "call" }), requestPage({ kind: "transfer", asset_kind: "token" }),
+      requestPage({ kind: "relayed_call" }), requestPage({ kind: "private_call" }),
+      requestPage({ kind: "nft_transfers" }),
+      requestPage({ kind: "connect" }), requestPage({ kind: "secret" }), requestPage({ kind: "programs" }), requestPage(null),
+    ], [
+      { section: "search", view: "", name: "internet-anonymity-over" },
+      { section: "search", view: "", name: "alice" },
+      { section: "wallet", view: "names", name: "" },
+      { section: "activity", view: "", name: "" }, { section: "activity", view: "", name: "" }, { section: "activity", view: "", name: "" },
+      { section: "activity", view: "", name: "" }, { section: "activity", view: "", name: "" },
+      { section: "collectibles", view: "", name: "" },
+      null, null, null, null,
+    ]);
+    const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+    check("the request's page is shown before its result is said, on every answer path",
+      [/showRequestPage\(request\)\n\s+if \(approve && appIsOwn\(request\) && \(request\.own === "wrap"/.test(qml),
+       /showRequestPage\(f\.request\)\n[^\n]*\n\s+if \(next\.failure === true\)/.test(qml),
+       /showRequestPage\(\{ kind: "calls", app: it\.requester \}\)/.test(qml)],
+      [true, true, true]);
+  }
+  {
     const { blockWaitNotice, callProblemShown } = await import("./qml/logic.mjs");
     check("block wait: other problems are not a wait; an unnamed account is 'this account'",
       [blockWaitNotice("refused: Program violated execution rules", "Vest"), blockWaitNotice("nonce 3 is already pending", ""), blockWaitNotice("", "")],
