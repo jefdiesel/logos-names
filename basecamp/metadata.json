@@ -5,7 +5,7 @@
   "version": "0.24.0",
   "type": "ui_qml",
   "category": "identity",
-  "description": "Your name on Logos: register it, post as it, edit its profile",
+  "description": "Your LEZ wallet with your LNS name: send and receive, register names, message, edit your profile",
   "view": "qml/Main.qml",
   "icon": "src/icons/icon.png",
   "dependencies": [

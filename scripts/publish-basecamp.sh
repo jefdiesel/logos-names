@@ -187,8 +187,11 @@ for file in (f"names-{v}.lgx", f"names_ui-{v}.lgx"):
         open(os.path.join(dest, digest + ".png"), "wb").write(icon)
         version["icon"] = {"path": digest + ".png", "sha256": digest, "size": len(icon)}
     packages.append({"name": manifest["name"], "versions": [version]})
+# Keep the other packages this repository serves (ChunkTech, added by scripts/basecamp-repo-add.py).
+ours = {p["name"] for p in packages}
+others = [p for p in json.load(open(os.path.join(dest, "index.json"))).get("packages", []) if p["name"] not in ours]
 index = {"schemaVersion": 2, "repositoryName": "logos-names",
-         "generatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "packages": packages}
+         "generatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "packages": packages + others}
 json.dump(index, open(os.path.join(dest, "index.json"), "w"), indent=2)
 # logos-repo.json (what people add in Basecamp) is left alone: its trusted signer must stay ours.
 repo_file = json.load(open(os.path.join(dest, "logos-repo.json")))
