@@ -225,7 +225,15 @@ check("walletCapabilities ready on 0.4 via capabilities()", walletCapabilities({
   host: "testnet.lez.logos.co",
   lezChunk: "Gh1qTEPBjXcSTrWFuyG5vH3WqtKYesMCHoALGCjKCRVb",
   warning: "",
+  followUps: false,
+  intentStatus: false,
+  txLanded: false,
 });
+{
+  const caps = walletCapabilities({ module_version: "0.24.1", features: [], names_network: { id: "lez-0.4" }, sequencer: "https://testnet.lez.logos.co" },
+    { api: 1, kinds: ["calls", "set_text"], follow_ups: ["set_text"], intent_status: true, tx_landed: true });
+  check("walletCapabilities: Names 0.24.1 takes the name with the store and says where a send stands", [caps.followUps, caps.intentStatus, caps.txLanded], [true, true, true]);
+}
 check("walletCapabilities outdated", walletCapabilities({ module_version: "0.19.8", features: [] }, null).outdated, true);
 check("walletCapabilities on LEZ 0.3", walletCapabilities({
   module_version: "0.23.0",
@@ -288,7 +296,7 @@ check("metadata.json shape", [
   meta.dependencies[0].version,
   meta.optional_dependencies,
   meta.uses.map((u) => u.intent),
-], ["chunktech", "ChunkTech", "0.5.0", "ui_qml", "qml/Main.qml", "chunktech_core", ">=0.1.0", ["names"], ["basecamp.apps.launch", "apps.install", "lez.transactions.send"]]);
+], ["chunktech", "ChunkTech", "0.5.1", "ui_qml", "qml/Main.qml", "chunktech_core", ">=0.1.0", ["names"], ["basecamp.apps.launch", "apps.install", "lez.transactions.send"]]);
 
 const reserved = /\.(public|private|protected|package|interface|implements|static|let|yield|enum|class|const|export|import|extends|super)\b/;
 const stripStrings = (src) => src.replace(/\/\/[^\n]*/g, "").replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, '""');
@@ -384,6 +392,56 @@ check("Main.qml required flows and strings (decoupled via chunktech_core + Names
   check("the description names the file, and the part", [L.intentDescription("photo.png", 1536, 0, 1), L.intentDescription("photo.png", 1536, 1, 3)], ["Store photo.png (1.5 KiB) on LEZ with ChunkTech", "Store photo.png (1.5 KiB) on LEZ with ChunkTech, part 2 of 3"]);
   check("no wallet: says to install one", L.intentProblemLine("unavailable").indexOf("Install a LEZ wallet") === 0, true);
   check("cancelled (Basecamp's prompt or the wallet): not sent", L.intentProblemLine("cancelled", false), "Not sent: it was cancelled, in Basecamp or in your wallet. Nothing was stored.");
+  // ── One approval for the store and its name; slow blocks (2026-12-15) ──
+  check("the name rides with the store: followUpOf and intentParams' then", [
+    L.followUpOf("Internet-Anonymity-Over.lez"), L.followUpOf(""),
+    L.intentParams(one, 0, {}, "r".repeat(40), "Store", L.TESTNET_ZONE, L.followUpOf("cat")).then,
+    "then" in L.intentParams(one, 0, {}, "r".repeat(40), "Store", L.TESTNET_ZONE)],
+    [{ kind: "set_text", action: "register_and_set", name: "internet-anonymity-over", key: "cid" }, null,
+     { kind: "set_text", action: "register_and_set", name: "cat", key: "cid" }, false]);
+  const rows = L.intentRows(ten, 1, [
+    { index: 0, status: "confirmed", tx: hashOf(4) }, { index: 1, status: "submitted", tx: hashOf(5).toUpperCase() },
+    { index: 2, status: "submitted" }, { index: 3, status: "not_sent" }]);
+  check("answer rows: in a block, sent (never asked again), left (asked once the sent ones land)", rows,
+    { txs: { 4: hashOf(4) }, sent: { 5: hashOf(5) }, left: [6, 7], failed: [] });
+  check("a call that failed on chain is the only failure", L.intentRows(one, 0, [{ index: 0, status: "failed", reason: "reverted", tx: hashOf(0) }]).failed,
+    [{ index: 0, reason: "reverted" }]);
+  const items = L.intentRows(one, 0, [
+    { index: 0, state: "done", tx: hashOf(0) },
+    { index: 1, state: "failed", error: hashOf(1) + " was sent but not confirmed in a block yet; check Activity before retrying" },
+    { index: 2, state: "skipped" }], true);
+  check("Names Wallet's items: a call sent but not confirmed is sent, not failed; one never named is left", items,
+    { txs: { 0: hashOf(0) }, sent: { 1: hashOf(1) }, left: [2, 3], failed: [] });
+  check("the request is over only once the wallet ended it", ["pending", "running", "done", "failed", "cancelled"].map(state => L.intentEnded({ state })), [false, false, true, true, true]);
+  const rest = L.planWithLeft(ten, 2, [10, 9]);
+  const allTxs = {}; for (let i = 0; i < 9; i++) allTxs[i] = hashOf(i);
+  const again = L.intentParams(rest, 2, allTxs, "r".repeat(40), "Store", L.TESTNET_ZONE);
+  check("asking only for the rest: piece 10 and the manifest, the sent piece's hash written in", [rest.requests[2], again.calls.length, again.calls[1].refs,
+    again.calls[1].data.join("").slice(20 + 64 * 8, 20 + 64 * 9) === hashOf(8), ten.requests[2]],
+    [[9, 10], 2, [{ offset: 10 + 288, from: 0 }], true, [8, 9, 10]]);
+  check("wording: approve before, approved after (never 'Approve it there' once approved)", [
+    L.intentStatusLine({ state: "pending" }, 0, 1, 2).includes("Approve it there"),
+    L.intentStatusLine({ state: "running", items: [{ state: "pending" }, { state: "pending" }] }, 0, 1, 2),
+    L.intentStatusLine({ state: "running", items: [{ state: "done", tx: hashOf(0) }, { state: "sending" }] }, 0, 1, 2),
+    L.waitBlockLine(1, 2, 0), L.waitBlockLine(1, 2, 7).includes("not sent again"), L.askRestLine(2)],
+    [true, "Approved. Sending 2 transactions…",
+     "Approved. 1 of 2 in a block. Waiting for a block… The testnet makes about one a minute; nothing to do here.",
+     "Sent. 1 of 2 in a block. Waiting for a block… The testnet makes about one a minute; nothing to do here.", true,
+     "The calls sent are in. Asking your wallet for the 2 calls it didn't send. Approve them there."]);
+  check("held (can't tell, or very slow) is its own state, never the red one", [
+    L.storeProgressLine({ kind: "store_file", state: "held", error: L.heldLine(false) }).includes("Nothing was sent twice"),
+    L.heldLine(true).includes("press Store on LEZ to send the rest")], [true, true]);
+  check("QML: one approval and slow blocks", [
+    mainQml.includes("Logic.followUpOf(cleanName)"),
+    mainQml.includes('code === "bad_request" && run.then'),
+    mainQml.includes('callNames("intent_status", [run.ref]'),
+    mainQml.includes('callNames("tx_landed", [hash]'),
+    mainQml.includes("intentLookBeforeEnd(run, code)"),
+    /if \(!got\.complete\) \{\s*var rows = Logic\.intentRows/.test(mainQml),
+    mainQml.includes('"Point name at file", "point")'),
+    mainQml.includes("Approve account access in Names Wallet first, then press Store on LEZ again."),
+    mainQml.includes('root.storeRequest.state === "held"') || !/state === "held"[^\n]*"problem"/.test(mainQml)],
+    [true, true, true, true, true, true, true, false, true]);
   check("QML asks through Basecamp, with the testnet zone, and Names Wallet stays the fallback", [
     mainQml.includes("logos.request(Logic.SEND_INTENT, params"),
     mainQml.includes('code === "unavailable" && run.step === 0 && !namesMissing'),

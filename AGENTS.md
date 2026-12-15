@@ -163,6 +163,20 @@ last two need `../lez-nft` on the same LEZ tag), rebuild the `lez-tx.js` bundle,
 - Render check: rsync `apps/chunktech/qml/` to the Mini's
   `/Volumes/exos162/logos/chunktech-lezwallet/render/qml/`, then
   `ssh minim4 'bash /Volumes/exos162/logos/chunktech-lezwallet/render/render.sh'` (7 scenarios).
+  A second copy of the kit for branch work: `/Volumes/exos162/logos/chunktech-onesig/render/`.
+- App 0.5.1 (branch `chunktech-onesig-1215`, with Names 0.24.1 on `names-onesig-1215`): one approval
+  for a store and its LNS name. When Names' `capabilities` lists `follow_ups: ["set_text"]`, every
+  store request (intent or `propose_calls`) carries `then` (`Logic.followUpOf`: register_and_set, key
+  `cid`); after the store, `submitSetText` proposes the set_text without connecting first, and Names
+  runs it with no sheet. An older wallet: the intent answers `bad_request`, so it is asked again
+  without `then`, and the name gets its own approval as before.
+- Slow blocks (0.5.1): while the wallet has the request, `intent_status(ref)` turns "Approve it
+  there" into "Approved…" (`Logic.intentStatusLine`). An incomplete answer is not red:
+  `Logic.intentRows` sorts calls into in a block / sent (waited for with `tx_landed`, never asked for
+  again) / left (asked for again, alone, once the sent ones landed and the wallet's request ended) /
+  failed (the only red). A `timeout` or `failed` answer looks at `intent_status` first. Without those
+  methods (older Names), or 30 minutes without a block, the store is `held` (amber), nothing resent.
+  Access asked in Names Wallet is waited for (`accessTick`); ChunkTech carries on by itself.
 
 ## One account's transactions at a time (0.21.16)
 

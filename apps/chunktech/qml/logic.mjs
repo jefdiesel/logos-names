@@ -468,7 +468,7 @@ export function installAnswerLine(answer) {
 /// Returns `{ ready, outdated, on04, host, lezChunk, warning }`.
 export function walletCapabilities(config, caps) {
     if (!config || typeof config !== "object")
-        return { ready: false, outdated: false, on04: false, host: "", lezChunk: DEFAULT_CHUNK_PROGRAM, warning: "" }
+        return { ready: false, outdated: false, on04: false, host: "", lezChunk: DEFAULT_CHUNK_PROGRAM, warning: "", followUps: false, intentStatus: false, txLanded: false }
     var kinds = caps && Array.isArray(caps.kinds) ? caps.kinds : []
     var features = Array.isArray(config.features) ? config.features : []
     var hasCalls = kinds.indexOf("calls") >= 0 || features.indexOf("calls") >= 0
@@ -485,7 +485,11 @@ export function walletCapabilities(config, caps) {
         warning = "ChunkTech needs a wallet supporting API v1 `calls` and `set_text` (Names " + NEEDED_MODULE + " or later; this build is " + clean(config.module_version || "older") + ")."
     else if (!on04)
         warning = "Names Wallet is on LEZ 0.3 right now. Switch to the LEZ testnet (LEZ 0.4) in Names Wallet → Settings → Network."
-    return { ready: supported && on04, outdated: !supported, on04: on04, host: host, lezChunk: lezChunk, warning: warning }
+    // Names 0.24.1: the LNS name approved with the store (`then`), the intent's request as it stands,
+    // and whether a sent hash landed. An older wallet has none of them: the two-step flow.
+    var followUps = caps && Array.isArray(caps.follow_ups) ? caps.follow_ups : []
+    return { ready: supported && on04, outdated: !supported, on04: on04, host: host, lezChunk: lezChunk, warning: warning,
+        followUps: followUps.indexOf("set_text") >= 0, intentStatus: !!(caps && caps.intent_status === true), txLanded: !!(caps && caps.tx_landed === true) }
 }
 
 /// Extracts `host` from a sequencer URL for the `Runs on` line.
@@ -604,6 +608,8 @@ export function storeProgressLine(status, nowMs) {
         return "The request expired before it was approved. Try again."
     if (state === "failed")
         return clean(status.error || "Storing the file didn't finish.")
+    if (state === "held")
+        return clean(status.error || heldLine(true))
     return ""
 }
 
@@ -719,7 +725,7 @@ export function intentPlan(callsJson, perRequest) {
 /// The `lez.transactions.send` params for request `step` of `plan`. `txs` holds the hashes the
 /// earlier requests' calls were sent with (call index → 64 hex); a hash from an earlier request
 /// is written into the manifest here, one from this request travels as a `ref`.
-export function intentParams(plan, step, txs, ref, description, zone) {
+export function intentParams(plan, step, txs, ref, description, zone, then) {
     var group = plan.requests[step]
     var calls = []
     for (var i = 0; i < group.length; i++) {
@@ -742,13 +748,121 @@ export function intentParams(plan, step, txs, ref, description, zone) {
         }
         calls.push(specCall({ program_id: item.program_id, accounts: item.accounts, instruction_hex: hex, label: item.label }, refs))
     }
-    return {
+    var params = {
         version: 1,
         network: { zone_id: zone || TESTNET_ZONE },
         ref: ref,
         description: Array.from(String(description)).slice(0, 280).join(""),
         calls: calls
     }
+    if (then)
+        params.then = then
+    return params
+}
+
+/// The LNS name change a store leads to, declared with it (`then`, Names 0.24.1): approving the
+/// store approves it too, so the name needs no second approval (Jef, 2026-12-15: "then it did a
+/// second sig for the NAMES thats stupid"). Register the name if it's free, then point its cid
+/// record at the file; one name, one key, no value (the CID isn't known yet).
+export function followUpOf(name) {
+    var clean = normalizeName(name)
+    return clean === "" ? null : { kind: "set_text", action: "register_and_set", name: clean, key: "cid" }
+}
+
+// A call's hash in the batch's words "<hash> was sent but not confirmed in a block yet".
+var SENT_NOT_CONFIRMED = /^([0-9a-fA-F]{64}) was sent but not confirmed/
+
+/// Where each call of request `step` stands, from the wallet's answer rows (`data.calls`) or from
+/// Names Wallet's own items (`intent_status`, `fromItems`): `{txs: {plan index: hash}` in a block,
+/// `sent: {plan index: hash}` sent and not in a block yet (never asked for again), `left: [plan
+/// index]` not sent (asked for again once the sent ones land), `failed: [{index, reason}]` failed
+/// on chain or refused}. Only `failed` is a failure.
+export function intentRows(plan, step, rows, fromItems) {
+    var group = plan.requests[step]
+    var list = rows && typeof rows.length === "number" ? Array.prototype.slice.call(rows) : []
+    var out = { txs: {}, sent: {}, left: [], failed: [] }
+    var seen = {}
+    for (var i = 0; i < list.length; i++) {
+        var row = list[i] || {}
+        var local = Number(row.index)
+        if (!(local >= 0 && local < group.length))
+            continue
+        var index = group[local]
+        var status = String(row.status || "")
+        var tx = String(row.tx || "").toLowerCase()
+        if (fromItems) {
+            var state = String(row.state || "")
+            var named = SENT_NOT_CONFIRMED.exec(String(row.error || ""))
+            status = state === "done" ? "confirmed"
+                : state === "sending" ? "submitted"
+                : state === "failed" && named ? "submitted"
+                : state === "failed" ? "failed" : "not_sent"
+            if (named)
+                tx = named[1].toLowerCase()
+        }
+        seen[index] = true
+        if (status === "confirmed" && /^[0-9a-f]{64}$/.test(tx))
+            out.txs[index] = tx
+        else if (status === "submitted" && /^[0-9a-f]{64}$/.test(tx))
+            out.sent[index] = tx
+        else if (status === "failed")
+            out.failed.push({ index: index, reason: clean(row.reason || row.error || "") })
+        else
+            out.left.push(index)
+    }
+    // A call the answer doesn't name, or one "sending" with no hash yet, is not sent as far as
+    // ChunkTech knows: it is only asked for again once the request has ended.
+    for (var k = 0; k < group.length; k++)
+        if (!seen[group[k]])
+            out.left.push(group[k])
+    return out
+}
+
+/// Whether the wallet ended the intent's request: then its `left` calls will never be sent by it.
+export function intentEnded(view) {
+    var state = view && typeof view === "object" ? String(view.state || "") : ""
+    return state === "done" || state === "failed" || state === "cancelled" || state === "rejected" || state === "expired"
+}
+
+/// `plan` with request `step` holding only `left`: the calls asked for again, after the sent ones landed.
+export function planWithLeft(plan, step, left) {
+    var requests = plan.requests.slice()
+    requests[step] = left.slice().sort(function(a, b) { return a - b })
+    return Object.assign({}, plan, { requests: requests })
+}
+
+/// The line while the wallet has the request, from Names Wallet's view of it (`intent_status`):
+/// waiting for the person, then approved and sending (never "approve it" once approved).
+export function intentStatusLine(view, step, steps, calls) {
+    var part = steps > 1 ? " Part " + (step + 1) + " of " + steps + "." : ""
+    var state = view && typeof view === "object" ? String(view.state || "") : ""
+    if (state === "" || state === "pending")
+        return intentWaitLine(step, steps, calls)
+    var items = view.items && typeof view.items.length === "number" ? Array.prototype.slice.call(view.items) : []
+    var total = items.length > 0 ? items.length : calls
+    var landed = items.filter(function(item) { return item && item.state === "done" }).length
+    if (landed === 0 && !items.some(function(item) { return item && (item.state === "sending" || item.tx) }))
+        return "Approved. Sending " + total + (total === 1 ? " transaction" : " transactions") + "…" + part
+    return "Approved. " + landed + " of " + total + " in a block. Waiting for a block… The testnet makes about one a minute; nothing to do here." + part
+}
+
+/// The line while sent calls wait for a block after the wallet answered.
+export function waitBlockLine(inBlock, total, minutes) {
+    var slow = minutes >= 5 ? " It has been " + minutes + " minutes; the testnet is slow, and the calls already sent are not sent again." : " The testnet makes about one a minute; nothing to do here."
+    return "Sent. " + inBlock + " of " + total + " in a block. Waiting for a block…" + slow
+}
+
+/// The line when the sent calls landed and the rest goes to the wallet again.
+export function askRestLine(left) {
+    return "The calls sent are in. Asking your wallet for the " + left + (left === 1 ? " call" : " calls") + " it didn't send. Approve them there."
+}
+
+/// The line when ChunkTech can't tell whether the sent calls landed (an older wallet), or they
+/// still aren't in a block after a long wait. Not a failure: nothing is sent again.
+export function heldLine(older) {
+    return older
+        ? "Your wallet sent part of it and the rest isn't in a block yet. Check your wallet's history; once it's in, press Store on LEZ to send the rest."
+        : "Still not in a block after 30 minutes. Nothing was sent twice. Check Names Wallet's Activity, then press Store on LEZ to send the rest."
 }
 
 /// What a store asks the wallet to show (`description`, the app's own words on its sheet).

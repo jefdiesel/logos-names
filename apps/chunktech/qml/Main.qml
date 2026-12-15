@@ -47,6 +47,14 @@ Item {
     property var intentRun: null
     // The last request sent that way and its answer, {params, answer, sent, answered}: for support and tests.
     property var lastIntent: null
+    property bool intentTickBusy: false
+    // The LNS name the wallet approved with the store (`then`, Names 0.24.1): its set_text needs
+    // no second approval (Jef, 2026-12-15: "then it did a second sig for the NAMES thats stupid").
+    property string followUpName: ""
+    // Waiting for the person to give ChunkTech access in Names Wallet: {request, until, onReady, onFail, button, where}.
+    property var accessWait: null
+    property bool accessBusy: false
+    property string accessNote: ""
 
     // Stored file result (CID, or manually pasted CID / lezchunk:<hex> / bare hex)
     property string storedAddress: ""
@@ -184,7 +192,10 @@ Item {
         }, function() {}, 10000)
     }
 
-    function ensureConnected(onReady, onFail) {
+    /// Calls `onReady` once ChunkTech has access in Names Wallet. When the person has to approve it
+    /// there, ChunkTech waits and carries on by itself (never "press Store on LEZ again" when the
+    /// button that matters is another); `button` names the one to press if access isn't given.
+    function ensureConnected(onReady, onFail, button, where) {
         if (walletConnected) {
             onReady()
             return
@@ -199,8 +210,9 @@ Item {
                         walletConnected = true
                         onReady()
                     } else {
+                        accessWait = { request: String(req && req.request || ""), until: Date.now() + 10 * 60000, onReady: onReady, onFail: onFail, button: button || "Store on LEZ", where: where || "store" }
+                        accessNote = "Approve access for ChunkTech in Names Wallet. ChunkTech carries on by itself once it's approved."
                         openNamesWallet()
-                        onFail("Approve account access in Names Wallet first, then press Store on LEZ again.")
                     }
                 }, function(err) {
                     onFail(err)
@@ -209,6 +221,44 @@ Item {
         }, function(err) {
             onFail(err)
         }, 15000)
+    }
+
+    function accessTick() {
+        var w = accessWait
+        if (w === null || accessBusy)
+            return
+        if (Date.now() > w.until) {
+            accessWait = null
+            accessNote = ""
+            w.onFail("Access wasn't approved in 10 minutes, so nothing was sent. Press " + w.button + " to ask again.")
+            return
+        }
+        accessBusy = true
+        callNames("granted_accounts", [], function(g) {
+            accessBusy = false
+            if (accessWait !== w)
+                return
+            if (g && g.connected === true) {
+                walletConnected = true
+                accessWait = null
+                accessNote = ""
+                w.onReady()
+                return
+            }
+            if (w.request === "")
+                return
+            callNames("request_status", [w.request], function(v) {
+                if (accessWait !== w || !v)
+                    return
+                if (v.state === "rejected" || v.state === "cancelled" || v.state === "expired") {
+                    accessWait = null
+                    accessNote = ""
+                    w.onFail("Access wasn't given, so nothing was sent. Press " + w.button + " to ask again.")
+                }
+            }, function() {}, 10000)
+        }, function() {
+            accessBusy = false
+        }, 10000)
     }
 
     // ── File chooser ─────────────────────────────────────────────────────────────────
@@ -268,6 +318,28 @@ Item {
         if (!st || !st.name)
             return
         pointAsking = true
+        // Approved with the store (Names 0.24.1): Names Wallet runs it at once, no access asked,
+        // no second sheet. If it says otherwise (an older or another wallet), the two-step flow.
+        if (followUpName !== "" && Logic.normalizeName(st.name) === followUpName) {
+            followUpName = ""
+            callNames("propose_set_text", [st.name, st.key, st.value, st.summary, st.options_json], function(pVal) {
+                pointAsking = false
+                pointRequestId = String(pVal.request || "")
+                pointRequest = pVal
+                console.log("chunktech: the name went with the store's approval: " + (pVal.follow_up === true) + ", " + pVal.state)
+                if (pVal.state === "pending")
+                    openNamesWallet()
+            }, function(pErr) {
+                if (/request_access|ask for access/i.test(String(pErr))) {
+                    console.log("chunktech: the wallet didn't take the name with the store; asking for access")
+                    submitSetText(st)
+                    return
+                }
+                pointAsking = false
+                pointError = pErr
+            }, 30000)
+            return
+        }
         // Names 0.23.6 (independent review): set_text needs a connected app, as calls does.
         ensureConnected(function() {
             callNames("propose_set_text", [st.name, st.key, st.value, st.summary, st.options_json], function(pVal) {
@@ -283,7 +355,7 @@ Item {
         }, function(err) {
             pointAsking = false
             pointError = err
-        })
+        }, "Point name at file", "point")
     }
 
     function startStore() {
@@ -353,6 +425,7 @@ Item {
         pointedName = ""
         pointRequestId = ""
         pointRequest = null
+        followUpName = ""
     }
 
     /// Binds the LNS name to the upload in ChunkTech Core: it is set once the CID is known.
@@ -373,9 +446,16 @@ Item {
     }
 
     function storeViaNames(prep, chosenPath, asFolder, wantName, cleanName) {
+        // The name goes with the store's approval here too (Names 0.24.1); an older Names asks twice.
+        var options = {}
+        try { options = JSON.parse(prep.options_json || "{}") || {} } catch (e) { options = {} }
+        if (wantName && walletInfo.followUps)
+            options.then = Logic.followUpOf(cleanName)
         ensureConnected(function() {
-            callNames("propose_calls", [prep.calls_json, prep.summary, prep.options_json || "{}"], function(req) {
+            callNames("propose_calls", [prep.calls_json, prep.summary, JSON.stringify(options)], function(req) {
                 storeStarted(prep, chosenPath, asFolder, String(req.request || ""), req)
+                if (options.then)
+                    followUpName = options.then.name
                 callCore("attach_request", [uploadId, storeRequestId], function() {}, function() {}, 10000)
                 if (wantName && uploadId !== "")
                     bindName(cleanName, true)
@@ -388,14 +468,17 @@ Item {
         }, function(err) {
             storeAsking = false
             storeError = err
-        })
+        }, asFolder ? "Publish folder on LEZ" : "Store on LEZ", "store")
     }
 
     // ── Paying through any LEZ wallet (`lez.transactions.send`) ───────────────────────
 
     function startIntentStore(prep, plan, chosenPath, wantName, cleanName) {
         storeStarted(prep, chosenPath, false, "intent:" + String(prep.upload_id || ""), { state: "running" })
-        intentRun = { plan: plan, step: 0, txs: ({}), fee: "0", prep: prep, chosenPath: chosenPath, wantName: wantName, cleanName: cleanName, started: Date.now() }
+        // The name goes with the store's approval when the wallet takes follow-ups (Names 0.24.1).
+        var then = wantName && walletInfo.followUps ? Logic.followUpOf(cleanName) : null
+        intentRun = { plan: plan, step: 0, txs: ({}), fee: "0", prep: prep, chosenPath: chosenPath, wantName: wantName, cleanName: cleanName, started: Date.now(),
+            then: then, ref: "", asking: false, waiting: null, lastTick: 0 }
         if (wantName && uploadId !== "")
             bindName(cleanName, false)
         sendIntentStep()
@@ -408,13 +491,17 @@ Item {
         var ref = "chunktech-" + Qt.md5(String(run.prep.upload_id) + ":" + run.step + ":" + Date.now() + ":" + Math.random())
         var params
         try {
-            params = Logic.intentParams(run.plan, run.step, run.txs, ref, Logic.intentDescription(storedFilename, storedSize, run.step, steps), Logic.TESTNET_ZONE)
+            // The name rides on every request of the store, a re-ask too, so a slow chain re-arms it.
+            params = Logic.intentParams(run.plan, run.step, run.txs, ref, Logic.intentDescription(storedFilename, storedSize, run.step, steps), Logic.TESTNET_ZONE, run.then)
         } catch (e) {
             intentEnd(String(e.message || e))
             return
         }
+        run.ref = ref
+        run.asking = true
+        run.calls = params.calls.length
         storeRequest = Object.assign({}, storeRequest, { state: "running", progress: Logic.intentWaitLine(run.step, steps, params.calls.length) })
-        console.log("chunktech: asking a LEZ wallet for part " + (run.step + 1) + " of " + steps + " (" + params.calls.length + " calls, ref " + ref + ")")
+        console.log("chunktech: asking a LEZ wallet for part " + (run.step + 1) + " of " + steps + " (" + params.calls.length + " calls, ref " + ref + (run.then ? ", with the name " + run.then.name : "") + ")")
         lastIntent = { params: params, answer: null, sent: Date.now(), answered: 0 }
         logos.request(Logic.SEND_INTENT, params, function(res) { intentAnswered(run, res) })
     }
@@ -428,10 +515,24 @@ Item {
             lastIntent = Object.assign({}, lastIntent, { answer: res, answered: Date.now() })
         if (intentRun !== run)
             return
+        run.asking = false
         var steps = run.plan.requests.length
         if (!res || res.ok !== true) {
             var code = res && res.error ? String(res.error) : "failed"
             console.log("chunktech: the wallet answered " + code + " for part " + (run.step + 1) + " of " + steps)
+            // A wallet that doesn't take the name with the store refuses the request as malformed
+            // before showing it: asked again without it; the name then has its own approval.
+            if (code === "bad_request" && run.then) {
+                run.then = null
+                sendIntentStep()
+                return
+            }
+            // Basecamp gave up waiting, or the wallet answered "failed", while Names Wallet may still
+            // be sending what the person approved: ChunkTech looks before it says anything failed.
+            if ((code === "timeout" || code === "failed") && walletInfo.intentStatus && run.ref !== "") {
+                intentLookBeforeEnd(run, code)
+                return
+            }
             // A Names Wallet older than 0.24 doesn't take the intent: it is asked directly.
             if (code === "unavailable" && run.step === 0 && !namesMissing) {
                 intentRun = null
@@ -449,15 +550,180 @@ Item {
             intentEnd(Logic.intentProblemLine(code, run.step > 0))
             return
         }
+        if (run.then)
+            followUpName = run.then.name
         var got = Logic.answeredTxs(run.plan, run.step, res.data)
         for (var index in got.txs)
             run.txs[index] = got.txs[index]
         run.fee = Logic.addDecimal(run.fee, got.fee)
         console.log("chunktech: part " + (run.step + 1) + " of " + steps + (got.complete ? " went through" : " went through only in part"))
         if (!got.complete) {
-            intentEnd(Logic.intentProblemLine("incomplete", true))
+            var rows = Logic.intentRows(run.plan, run.step, res.data ? res.data.calls : null, false)
+            intentWait(run, rows, false)
             return
         }
+        intentStepDone(run)
+    }
+
+    /// Sent calls not in a block yet, or calls the wallet didn't send: wait for the sent ones (never
+    /// ask for them again: "nonce 269 already pending"), then ask only for the rest. Red only for a
+    /// call that failed on chain or was refused. `ended`: the wallet's request is known to be over.
+    function intentWait(run, rows, ended) {
+        for (var index in rows.txs)
+            run.txs[index] = rows.txs[index]
+        if (rows.failed.length > 0) {
+            console.log("chunktech: a call failed: " + rows.failed[0].reason)
+            var group = run.plan.requests[run.step]
+            var anyIn = run.step > 0 || group.some(function(at) { return !!run.txs[at] || !!rows.sent[at] })
+            intentEnd(anyIn ? Logic.intentProblemLine("incomplete", true) : Logic.intentProblemLine("failed", false))
+            return
+        }
+        if (Object.keys(rows.sent).length === 0 && rows.left.length === 0) {
+            intentStepDone(run)
+            return
+        }
+        // An older wallet can't say where its calls stand: ChunkTech says so and sends nothing twice.
+        if (!walletInfo.intentStatus && !walletInfo.txLanded) {
+            intentHold(Logic.heldLine(true))
+            return
+        }
+        run.waiting = { sent: rows.sent, left: rows.left, since: Date.now(), ended: ended || !walletInfo.intentStatus }
+        run.lastTick = 0
+        intentWaitShown(run)
+    }
+
+    function intentWaitShown(run) {
+        var group = run.plan.requests[run.step]
+        var inBlock = group.filter(function(index) { return !!run.txs[index] }).length
+        var minutes = run.waiting ? Math.floor((Date.now() - run.waiting.since) / 60000) : 0
+        storeRequest = Object.assign({}, storeRequest || {}, { state: "running", progress: Logic.waitBlockLine(inBlock, group.length, minutes) })
+    }
+
+    /// The wallet's answer said it failed or Basecamp timed out: if Names Wallet's request was
+    /// approved and is sending, wait for it like any slow send; else it ends as before.
+    function intentLookBeforeEnd(run, code) {
+        callNames("intent_status", [run.ref], function(view) {
+            if (intentRun !== run)
+                return
+            if (view && typeof view === "object" && view.state && view.state !== "pending" && view.state !== "rejected" && view.state !== "cancelled" && view.state !== "expired") {
+                console.log("chunktech: the wallet's request is " + view.state + "; waiting for it")
+                if (run.then)
+                    followUpName = run.then.name
+                var ended = Logic.intentEnded(view)
+                var rows = Logic.intentRows(run.plan, run.step, view.items, true)
+                // Still sending: nothing it hasn't sent is asked for until it ends.
+                intentWait(run, ended ? rows : { txs: rows.txs, sent: rows.sent, left: rows.left, failed: rows.failed }, ended)
+                return
+            }
+            intentEnd(Logic.intentProblemLine(code, run.step > 0))
+        }, function() {
+            if (intentRun === run)
+                intentEnd(Logic.intentProblemLine(code, run.step > 0))
+        }, 15000)
+    }
+
+    /// Every 8 s while a store goes through the intent: the wallet's view while it has the request
+    /// (approved yet?), then the sent calls until they're in a block, then the rest.
+    function intentTick() {
+        var run = intentRun
+        if (run === null || intentTickBusy || Date.now() - run.lastTick < 8000)
+            return
+        run.lastTick = Date.now()
+        var steps = run.plan.requests.length
+        if (run.asking) {
+            if (!walletInfo.intentStatus || run.ref === "")
+                return
+            intentTickBusy = true
+            callNames("intent_status", [run.ref], function(view) {
+                intentTickBusy = false
+                if (intentRun !== run || !run.asking || !view)
+                    return
+                storeRequest = Object.assign({}, storeRequest || {}, { state: "running", progress: Logic.intentStatusLine(view, run.step, steps, run.calls || 0) })
+            }, function() {
+                intentTickBusy = false
+            }, 15000)
+            return
+        }
+        var w = run.waiting
+        if (w === null)
+            return
+        if (Date.now() - w.since > 30 * 60000) {
+            intentHold(Logic.heldLine(false))
+            return
+        }
+        // 1. Until the wallet's request is over, its own view says what was sent.
+        if (!w.ended) {
+            intentTickBusy = true
+            callNames("intent_status", [run.ref], function(view) {
+                intentTickBusy = false
+                if (intentRun !== run || run.waiting !== w)
+                    return
+                if (!view || typeof view !== "object") {
+                    w.ended = true
+                    return
+                }
+                var rows = Logic.intentRows(run.plan, run.step, view.items, true)
+                for (var index in rows.txs)
+                    run.txs[index] = rows.txs[index]
+                if (Logic.intentEnded(view)) {
+                    if (rows.failed.length > 0) {
+                        intentWait(run, rows, true)
+                        return
+                    }
+                    w.sent = rows.sent
+                    w.left = rows.left
+                    w.ended = true
+                }
+                intentWaitShown(run)
+            }, function() {
+                intentTickBusy = false
+            }, 15000)
+            return
+        }
+        // 2. The sent calls, until each is in a block.
+        var pending = Object.keys(w.sent)
+        if (pending.length > 0) {
+            if (!walletInfo.txLanded) {
+                intentHold(Logic.heldLine(true))
+                return
+            }
+            var at = pending[0]
+            var hash = w.sent[at]
+            intentTickBusy = true
+            callNames("tx_landed", [hash], function(landed) {
+                intentTickBusy = false
+                if (intentRun !== run || run.waiting !== w || !landed)
+                    return
+                if (landed.state === "applied") {
+                    run.txs[at] = hash
+                    delete w.sent[at]
+                    run.lastTick = 0
+                } else if (landed.state === "reverted") {
+                    console.log("chunktech: " + hash + " reverted")
+                    intentEnd("A call was sent and failed on chain; its fee was charged. The pieces already in stay on LEZ; Store on LEZ starts the file again.")
+                    return
+                }
+                intentWaitShown(run)
+            }, function() {
+                intentTickBusy = false
+            }, 15000)
+            return
+        }
+        // 3. All the sent ones are in: ask only for the rest, or carry on.
+        run.waiting = null
+        if (w.left.length > 0) {
+            console.log("chunktech: asking again for " + w.left.length + " calls the wallet didn't send")
+            run.plan = Logic.planWithLeft(run.plan, run.step, w.left)
+            sendIntentStep()
+            storeRequest = Object.assign({}, storeRequest || {}, { progress: Logic.askRestLine(w.left.length) })
+            return
+        }
+        intentStepDone(run)
+    }
+
+    /// A request's calls are all in: the next request, or the CID.
+    function intentStepDone(run) {
+        var steps = run.plan.requests.length
         if (run.step + 1 < steps) {
             run.step++
             sendIntentStep()
@@ -494,6 +760,18 @@ Item {
             pointRequest = null
     }
 
+    /// Ends a store sent through the intent without calling it a failure: some calls may still land,
+    /// and nothing is sent twice. `line` says what to do.
+    function intentHold(line) {
+        intentRun = null
+        storeAsking = false
+        storeRequest = Object.assign({}, storeRequest || {}, { state: "held", error: line })
+        if (uploadId !== "")
+            callCore("update_upload", [uploadId, JSON.stringify({ state: "failed", error: line })], function() {}, function() {}, 10000)
+        if (pointRequest !== null && pointRequest.phase === "waiting_upload")
+            pointRequest = null
+    }
+
     function cancelStore() {
         if (storeRequestId === "" || storeRequestId.indexOf("intent:") === 0)
             return
@@ -508,6 +786,9 @@ Item {
 
     function startOver() {
         intentRun = null
+        followUpName = ""
+        accessWait = null
+        accessNote = ""
         filePath = ""
         customMime = ""
         uploadId = ""
@@ -604,6 +885,8 @@ Item {
 
     function pollRequests() {
         clockNow = Date.now()
+        if (intentRun !== null)
+            intentTick()
         if (storeWaiting && !storePollBusy && storeRequestId.indexOf("intent:") !== 0) {
             storePollBusy = true
             var sid = storeRequestId
@@ -671,6 +954,14 @@ Item {
         repeat: true
         running: root.anyWaiting
         onTriggered: root.pollRequests()
+    }
+
+    Timer {
+        id: accessTimer
+        interval: 3000
+        repeat: true
+        running: root.accessWait !== null
+        onTriggered: root.accessTick()
     }
 
     Timer {
@@ -984,6 +1275,11 @@ Item {
                     tone: "problem"
                     text: root.storeError
                 }
+
+                StatusBanner {
+                    tone: "waiting"
+                    text: root.accessWait !== null && root.accessWait.where === "store" ? root.accessNote : ""
+                }
             }
 
             // ── Stored CID card ──────────────────────────────────────────────────────
@@ -1105,6 +1401,11 @@ Item {
                         : root.pointRequest.state === "failed" || root.pointRequest.state === "rejected" || root.pointRequest.state === "expired" ? "problem"
                         : "waiting"
                     text: root.pointRequest !== null ? Logic.pointProgressLine(root.pointRequest, root.folderMode) : ""
+                }
+
+                StatusBanner {
+                    tone: "waiting"
+                    text: root.accessWait !== null && root.accessWait.where === "point" ? root.accessNote : ""
                 }
 
                 StatusBanner {
