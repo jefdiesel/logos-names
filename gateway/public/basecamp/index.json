@@ -1,21 +1,21 @@
 {
   "schemaVersion": 2,
   "repositoryName": "logos-names",
-  "generatedAt": "2026-12-14T19:26:24Z",
+  "generatedAt": "2026-12-16T13:42:16Z",
   "packages": [
     {
       "name": "names",
       "versions": [
         {
-          "releasedAt": "2026-12-14T19:26:23Z",
-          "publisherRef": "names-0.24.0",
-          "url": "https://github.com/jefdiesel/logos-names/releases/download/names-0.24.0/names-0.24.0.lgx",
+          "releasedAt": "2026-12-16T13:41:18Z",
+          "publisherRef": "names-0.24.1",
+          "url": "https://github.com/jefdiesel/logos-names/releases/download/names-0.24.1/names-0.24.1.lgx",
           "urls": [
-            "https://github.com/jefdiesel/logos-names/releases/download/names-0.24.0/names-0.24.0.lgx"
+            "https://github.com/jefdiesel/logos-names/releases/download/names-0.24.1/names-0.24.1.lgx"
           ],
-          "size": 19603366,
-          "sha256": "881cd086fa0f0cd4deeaf2169f1689f96e4d28fd55ba8e9615dcf37c359ac6e3",
-          "rootHash": "1499d326c6bbec561448de0497734cc5551376c3e3f539eea3ddff7b932a5d16",
+          "size": 19640428,
+          "sha256": "5791b72fef63490768266ac4f26d07e6572dda7babc437fe03b8f597e75691d7",
+          "rootHash": "033f39e88732bd87aca36a026cd5ee213eac1f7dcb6050e5999c2b24ba1adc7d",
           "manifest": {
             "author": "lns:names",
             "category": "wallet",
@@ -23,11 +23,11 @@
             "description": "Resolve, register and manage private .lez names for any Logos app (registry v8)",
             "display_name": "Names",
             "hashes": {
-              "assets": "2f3aee23cb9ffd8c5e83b85727a6ea79457621b166f98a9d1d145197be805609",
-              "root": "1499d326c6bbec561448de0497734cc5551376c3e3f539eea3ddff7b932a5d16",
-              "variants": "f75f6e4e39b455e27270a5ab8ac61ab260630ed0e9c4df629977cbe009116eb7",
-              "variants/darwin-arm64": "77628fe952513d0f20d9b157fd22011ca1945986481fe4643fe22f2c790c8c7c",
-              "variants/linux-amd64": "09d1c8973f905140dd3218e709455ed0a3d0c0b016edb2e239792adf9776c37f"
+              "assets": "2bd5a8ae2ed7848728e39ef4ab5f0dc989ac0a5d429d1854712ecfc9efa00c2a",
+              "root": "033f39e88732bd87aca36a026cd5ee213eac1f7dcb6050e5999c2b24ba1adc7d",
+              "variants": "8c6687b88fd048238cf6c1a46d9a04e51dd67b43d6e28b06f80c3375eb1b773c",
+              "variants/darwin-arm64": "27a7bbc52646901267920db572c513e144b4dd737b6e199e0f77e4db57cc3e99",
+              "variants/linux-amd64": "474d5d273d9175152d033aacf4a4d6a83569c1c7c072a570a9821b79735cad25"
             },
             "icon": "",
             "main": {
@@ -37,13 +37,13 @@
             "manifestVersion": "0.6.0",
             "name": "names",
             "type": "core",
-            "version": "0.24.0"
+            "version": "0.24.1"
           },
           "signature": {
             "algorithm": "ed25519",
             "did": "did:jwk:eyJjcnYiOiJFZDI1NTE5Iiwia3R5IjoiT0tQIiwieCI6IndubmsyemJEWTI3VGxMZmpWbWhyYUlqR0FscHNkbF9DY0VUTUt3Yk5xbXMifQ",
             "linkedDids": [],
-            "signature": "7arHzYAJ4gHbeZUjyqvUqOMc1neVDiGVDZ4sFYA1myFj2qiLPTi66SoNtvHQ7+Mb+ZLhUxde/VeYI+wJ/3h5AA==",
+            "signature": "EOSxhgtiFMXCFWNV4ZsgMNwc+NxAD2tTsFCg80go75K2hqWw6m8Hd2EUEMVgrsw74Yi1F5lFKF4kBLZthT11Cw==",
             "signer": {
               "name": "LNS",
               "url": "https://github.com/jefdiesel/logos-names"
@@ -57,36 +57,36 @@
       "name": "names_ui",
       "versions": [
         {
-          "releasedAt": "2026-12-14T19:26:24Z",
-          "publisherRef": "names-0.24.0",
-          "url": "https://github.com/jefdiesel/logos-names/releases/download/names-0.24.0/names_ui-0.24.0.lgx",
+          "releasedAt": "2026-12-16T13:41:18Z",
+          "publisherRef": "names-0.24.1",
+          "url": "https://github.com/jefdiesel/logos-names/releases/download/names-0.24.1/names_ui-0.24.1.lgx",
           "urls": [
-            "https://github.com/jefdiesel/logos-names/releases/download/names-0.24.0/names_ui-0.24.0.lgx"
+            "https://github.com/jefdiesel/logos-names/releases/download/names-0.24.1/names_ui-0.24.1.lgx"
           ],
-          "size": 34113759,
-          "sha256": "01c1a135a24045f194032b07b57575079018d53759203e58ab970662432f38f3",
-          "rootHash": "978c512662f0edf5a812a442bcabc22984cd57cd33e935fe5f850c4d39c25df4",
+          "size": 34124706,
+          "sha256": "5c9f32069206be9d812913f557dc0edc470eea4a5ae1af0e7595c7fc0a89537e",
+          "rootHash": "6a0694269cd28fe8466c6b75896eddc805f7fe692b14adf36058d9bf290f590b",
           "manifest": {
             "author": "lns:names",
             "category": "identity",
             "dependencies": [
               {
                 "name": "names",
-                "version": ">=0.24.0"
+                "version": ">=0.24.1"
               },
               {
                 "name": "delivery_module",
                 "version": ">=0.3.0"
               }
             ],
-            "description": "Your name on Logos: register it, post as it, edit its profile",
+            "description": "Your LEZ wallet with your LNS name: send and receive, register names, message, edit your profile",
             "display_name": "Names Wallet",
             "hashes": {
-              "assets": "98afd1ba812a364bdc905ed5e2c0a4000be3384293996f01f80c36c606e5c217",
-              "root": "978c512662f0edf5a812a442bcabc22984cd57cd33e935fe5f850c4d39c25df4",
-              "variants": "3570ead9b59658cdd222bc08c767f0b4dafae6ddeb4c40cd817410a79cabe36b",
-              "variants/darwin-arm64": "be68955df5b3cd778931bc107acb8b7c396f29338d641f9e528a012b0a8809be",
-              "variants/linux-amd64": "d6e98b96cbebf90f70f18835f2520bee895541ed30257ff8dcb8c15cac48367f"
+              "assets": "320390be016dbf986202cc41acc7e729e455d68a9d4b57bfd121fbb8169bc395",
+              "root": "6a0694269cd28fe8466c6b75896eddc805f7fe692b14adf36058d9bf290f590b",
+              "variants": "b8e0a8f6942dc3595083d1e4dacab37b1014bdbe213e67f55c6b1da90f310af5",
+              "variants/darwin-arm64": "41bddb24d32edb42b6dcdcbeab33b78a6330ed2776f5ea2dd6e9649b8d0c0260",
+              "variants/linux-amd64": "6733c270f71706ca20cc5bde0e2e4e60795264a306e72e28f6d4b2ead2819fe6"
             },
             "icon": "assets/icon.png",
             "main": {},
@@ -107,14 +107,14 @@
               }
             ],
             "type": "ui_qml",
-            "version": "0.24.0",
+            "version": "0.24.1",
             "view": "qml/Main.qml"
           },
           "signature": {
             "algorithm": "ed25519",
             "did": "did:jwk:eyJjcnYiOiJFZDI1NTE5Iiwia3R5IjoiT0tQIiwieCI6IndubmsyemJEWTI3VGxMZmpWbWhyYUlqR0FscHNkbF9DY0VUTUt3Yk5xbXMifQ",
             "linkedDids": [],
-            "signature": "HXd2BvB+207GYV7L9yuOsEijTAZIZhwi6xihhqwNi/LuLWm61W0ocClim4pI9Il2EJqb97FWPoznZ1CPqvIqAQ==",
+            "signature": "2kPeZIXYdWAhGYcmvHBG5JAmOXYswhlosfiX2jLxYQls81v0QL12L9QHpW8DRKKa3ejRoIAGrm3efhpost3PAg==",
             "signer": {
               "name": "LNS",
               "url": "https://github.com/jefdiesel/logos-names"
@@ -125,6 +125,117 @@
             "path": "28a8eade4b5e29efa4bb3782bfb9e46b7bbc70993941f79e8f53b403b610cbcc.png",
             "sha256": "28a8eade4b5e29efa4bb3782bfb9e46b7bbc70993941f79e8f53b403b610cbcc",
             "size": 6051
+          }
+        }
+      ]
+    },
+    {
+      "name": "chunktech_core",
+      "versions": [
+        {
+          "releasedAt": "2026-12-15T12:46:19Z",
+          "publisherRef": "chunktech-0.5.0",
+          "url": "https://github.com/jefdiesel/logos-names/releases/download/chunktech-0.5.0/chunktech_core-0.1.0.lgx",
+          "urls": [
+            "https://github.com/jefdiesel/logos-names/releases/download/chunktech-0.5.0/chunktech_core-0.1.0.lgx"
+          ],
+          "size": 12726024,
+          "sha256": "f69e25c40772a5b6314423246e053f8cfd6f955fce3b99edb76cd6720471e49f",
+          "rootHash": "d3e2d232abcfb47d5d76ea2e0fc8eab25607c883b8ff4b4276ecfe1cc6151cf4",
+          "manifest": {
+            "author": "lns:names",
+            "category": "storage",
+            "dependencies": [],
+            "description": "Chunking, zstd compression, lez-chunk v2 instructions, folder links lists, and pending upload store for ChunkTech (signs via Names Wallet)",
+            "display_name": "ChunkTech Core",
+            "hashes": {
+              "assets": "54addca9793f9b091c65f85f6802be9f0a7ad183c63517b2b856132c671e0d6b",
+              "root": "d3e2d232abcfb47d5d76ea2e0fc8eab25607c883b8ff4b4276ecfe1cc6151cf4",
+              "variants": "41dc68eb972797889be5594ceb758b467e40bc1c832bc4493d131246e21edb08",
+              "variants/darwin-arm64": "e11d6ea2866f58b6ba0379a5b9f7984a2ac0f0609f31f28f850f1b459c996c7e",
+              "variants/linux-amd64": "cce13bc37fa7898b9275e758b81447c77dafd5f1f3f1814ddaa4fa1a993a3c4c"
+            },
+            "icon": "",
+            "main": {
+              "darwin-arm64": "chunktech_core_plugin.dylib",
+              "linux-amd64": "chunktech_core_plugin.so"
+            },
+            "manifestVersion": "0.6.0",
+            "name": "chunktech_core",
+            "type": "core",
+            "version": "0.1.0"
+          },
+          "signature": {
+            "algorithm": "ed25519",
+            "did": "did:jwk:eyJjcnYiOiJFZDI1NTE5Iiwia3R5IjoiT0tQIiwieCI6IndubmsyemJEWTI3VGxMZmpWbWhyYUlqR0FscHNkbF9DY0VUTUt3Yk5xbXMifQ",
+            "linkedDids": [],
+            "signature": "dI70aHALauUaVhCmBlcvcFLYWYzRscRP2z1ODjYDocJ1pE8MEJKV1OEBEQoJ6oU8f14T+WH4+h5WJEt1520kCg==",
+            "signer": {
+              "name": "LNS",
+              "url": "https://github.com/jefdiesel/logos-names"
+            },
+            "version": 1
+          }
+        }
+      ]
+    },
+    {
+      "name": "chunktech",
+      "versions": [
+        {
+          "releasedAt": "2026-12-16T13:42:16Z",
+          "publisherRef": "chunktech-0.5.1",
+          "url": "https://github.com/jefdiesel/logos-names/releases/download/chunktech-0.5.1/chunktech-0.5.1.lgx",
+          "urls": [
+            "https://github.com/jefdiesel/logos-names/releases/download/chunktech-0.5.1/chunktech-0.5.1.lgx"
+          ],
+          "size": 106478,
+          "sha256": "8e21fbc55230aa6420016e0fef645aac91e4c25212499ab6329d25acfbf93ca1",
+          "rootHash": "b6ec4db1dc184cd872b962e8b218af67c1b52400a9c59a6f3ca2b9ea3540fa72",
+          "manifest": {
+            "author": "lns:names",
+            "category": "storage",
+            "dependencies": [
+              {
+                "name": "chunktech_core",
+                "version": ">=0.1.0"
+              }
+            ],
+            "description": "Store a file or publish a folder permanently on LEZ via lez-chunk (paid through any LEZ wallet) and point an LNS name at it",
+            "display_name": "ChunkTech",
+            "hashes": {
+              "assets": "0dc911c18bf5406a9919cf1b7d856c713b838f542393d8f4381c631e7efe7e13",
+              "root": "b6ec4db1dc184cd872b962e8b218af67c1b52400a9c59a6f3ca2b9ea3540fa72",
+              "variants": "6d4ed9107f81e1a3c3e9fb36f0c6d2dd0dc509266e48261ff9785c4a2e099e7d",
+              "variants/darwin-arm64": "87319d4ed8ba04615fff4bfe224e9943c1092d33d8ab9ac589a9b14adf6acca5",
+              "variants/linux-amd64": "87319d4ed8ba04615fff4bfe224e9943c1092d33d8ab9ac589a9b14adf6acca5"
+            },
+            "icon": "assets/icon.png",
+            "main": {},
+            "manifestVersion": "0.6.0",
+            "name": "chunktech",
+            "optional_dependencies": [
+              "names"
+            ],
+            "type": "ui_qml",
+            "version": "0.5.1",
+            "view": "qml/Main.qml"
+          },
+          "signature": {
+            "algorithm": "ed25519",
+            "did": "did:jwk:eyJjcnYiOiJFZDI1NTE5Iiwia3R5IjoiT0tQIiwieCI6IndubmsyemJEWTI3VGxMZmpWbWhyYUlqR0FscHNkbF9DY0VUTUt3Yk5xbXMifQ",
+            "linkedDids": [],
+            "signature": "12HF+ZIUQN2+NOoiH6cL3Vy9K3DhmO+3wOpTE9Yvtow6yHl2UHMqtxkTctzC1p/gy1Ypd4tzqdVuq6tPh2SBDA==",
+            "signer": {
+              "name": "LNS",
+              "url": "https://github.com/jefdiesel/logos-names"
+            },
+            "version": 1
+          },
+          "icon": {
+            "path": "8612113e06b92ff8175694a587e9958417b92047fd59b3b546d1a89a07ed5150.png",
+            "sha256": "8612113e06b92ff8175694a587e9958417b92047fd59b3b546d1a89a07ed5150",
+            "size": 5502
           }
         }
       ]
