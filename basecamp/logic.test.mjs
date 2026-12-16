@@ -3970,11 +3970,11 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
      L.commitFollowState(follow, [], [{ name: "nwtest5337" }], 2000),
      L.commitFollowState(follow, [{ name: "other" }], [], 1000 + 60000),
      L.commitFollowState(follow, [], [], 1000 + L.COMMIT_FOLLOW_MS),
-     L.commitFollowState(null, [], [], 0)], ["found", "found", "not-sent", "not-sent", "none"]);
+     L.commitFollowState(null, [], [], 0)], ["found", "found", "waiting", "lost", "none"]);
   check("pendingReadDue: while a commit is looked for or a registration is under way (the reveal timer needs the list)",
     [L.pendingReadDue(follow, []), L.pendingReadDue(null, [{ name: "a" }]), L.pendingReadDue(null, []), L.pendingReadDue(null, null)], [true, true, false, false]);
   check("commitFollowLine: plain, says it carries on and what to do if it never shows",
-    [L.commitFollowLine(follow, "waiting").includes("continues by itself"), L.commitFollowLine(follow, "lost").includes("register it again"), /No answer/.test(L.commitFollowLine(follow, "waiting"))], [true, true, false]);
+    [L.commitFollowLine(follow, "waiting").includes("continues by itself"), L.commitFollowLine(follow, "lost").includes("Look in Activity before registering again"), /No answer/.test(L.commitFollowLine(follow, "waiting"))], [true, true, false]);
   const asked = 100000;
   check("changeFollowStep: an answered change is read every tick for 40 tries",
     [L.changeFollowStep({ tries: 3 }, 0), L.changeFollowStep({ tries: 40 }, 0), L.changeFollowStep(null, 0)], ["read", "over", "over"]);
@@ -4346,11 +4346,20 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   check("feeForChosen", [L.feeForChosen(req, ["Public/B"]).at_most, L.feeForChosen(req, ["Public/A"]).at_most, L.feeForChosen(req, []).at_most], ["571005", "279297", "279297"]);
 }
 
-// 0.21.15: a commit not kept after two reads was never sent.
+// 0.21.15 / 0.24.2: a commit not kept after two reads is "not-sent" only when its job has ended;
+// with unknown job state it stays "waiting" until the 12-minute "lost" rule.
 {
   const L = await import("./qml/logic.mjs");
   const f = { name: "rten", at: 1000 };
-  check("commitFollowState: not-sent", [L.commitFollowState(f, [], [], 1000 + 20000), L.commitFollowState(f, [], [], 1000 + 60000), L.commitFollowState(f, [{ name: "rten" }], [], 1000 + 60000)], ["waiting", "not-sent", "found"]);
+  check("commitFollowState: not-sent only when job ended",
+    [
+      L.commitFollowState(f, [], [], 1000 + 20000, 0, { state: "done" }),
+      L.commitFollowState(f, [], [], 1000 + 60000, 0, { state: "done" }),
+      L.commitFollowState(f, [], [], 1000 + 60000, 0, { state: "running" }),
+      L.commitFollowState(f, [], [], 1000 + 60000),
+      L.commitFollowState(f, [{ name: "rten" }], [], 1000 + 60000, 0, { state: "done" }),
+    ],
+    ["waiting", "not-sent", "waiting", "waiting", "found"]);
 }
 
 // 0.21.16: a Send from the account an upload pays from waits for the upload's next gap, and says so.
@@ -6615,6 +6624,166 @@ console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
       (qml.match(/TokenAddressRow \{/g) || []).length,
     ],
     ["A8gixP…bVzm", "SHORT123", "", true, 2]);
+}
+
+// 0.24.2 part 2: old answers on resolve/recipient, false "wasn't sent", proving tool card on Linux (2026-12-16)
+{
+  const L = await import("./qml/logic.mjs");
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+
+  // 1. Send to a name: fresh-only resolve/recipient, separate unregistered vs no-public-account,
+  //    and "Checking <name>…" button while reading.
+  const unreg = L.sendNameResolved("nenad", null, { publicLez: false, ownAccounts: [] });
+  const unregUndef = L.sendNameResolved("nenad", undefined, { publicLez: true, ownAccounts: [] });
+  const privOnly = L.sendNameResolved("privonly", { name: "privonly", account: "" }, { publicLez: false, ownAccounts: [] });
+  const okPub = L.sendNameResolved("nenad", { name: "nenad", account: "Public/7tMz", seen: true }, { publicLez: false, ownAccounts: [] });
+  check("0.24.2 part 2 #1: sendNameResolved separates unregistered vs no public account",
+    [
+      unreg,
+      unregUndef,
+      privOnly,
+      okPub,
+      L.sendNameAccountLine(unreg),
+      L.tokenToNameLine(unreg, "NAMES"),
+      L.sendNameAccountLine(privOnly),
+      L.tokenToNameLine(privOnly, "NAMES"),
+      L.sendNameAccountLine({ name: "nenad", account: "", state: "reading" }),
+    ],
+    [
+      { name: "nenad", account: "", state: "none", registered: false },
+      { name: "nenad", account: "", state: "none", registered: false },
+      { name: "privonly", account: "", state: "none", registered: true },
+      { name: "nenad", account: "7tMz", state: "ok" },
+      "nenad isn't a registered name.",
+      "nenad isn't a registered name.",
+      "None: privonly takes no public payments, so this can't be sent.",
+      "None: privonly takes no public payments, so this can't be sent.",
+      "Reading nenad…",
+    ]);
+  check("0.24.2 part 2 #1: sendConfirmLabel shows Checking <name>… while reading and replyIsUpdating/Stale work",
+    [
+      L.sendConfirmLabel("", "token", { name: "nenad", account: "", state: "reading" }),
+      L.sendConfirmLabel("", "lez", { name: "nenad", account: "", state: "reading" }),
+      L.sendConfirmLabel("Sending…", "token", { name: "nenad", account: "", state: "reading" }),
+      L.sendConfirmLabel("", "token", { name: "nenad", account: "7tMz", state: "ok" }),
+      L.sendConfirmLabel("", "chain", { name: "nenad", account: "", state: "reading" }),
+      L.replyIsUpdating({ updating: true }),
+      L.replyIsUpdating({ updating: false }),
+      L.replyIsUpdating(null),
+      L.replyIsStale({ stale: true }),
+      L.replyIsStale({ stale: false }),
+    ],
+    ["Checking nenad…", "Checking nenad…", "Sending…", "Send it", "Send it", true, false, false, true, false]);
+  check("0.24.2 part 2 #1: Main.qml waits for fresh resolve/recipient answers and labels Send button",
+    [
+      qml.includes('askLater("resolve", [name], function(found, reply)'),
+      qml.includes("Logic.sendConfirmLabel(root.sendingLine(), root.sendKind, root.sendNameAccount)"),
+      qml.includes('askWithReply("recipient", [bare !== "" ? bare : to])'),
+      qml.includes('askLater("recipient", [name], function(found, reply)'),
+      qml.includes('askLater("resolve", [name], function(record, reply)'),
+      qml.includes('askLater("resolve", [asked], function(record, reply)'),
+      qml.includes('askWithReply("resolve", [name])'),
+    ],
+    [true, true, true, true, true, true, true]);
+
+  // 2. Register: never false "wasn't sent" while queued/running or job state unknown.
+  const cf = { name: "nenad", at: 1000 };
+  check("0.24.2 part 2 #2: commitFollowState never says not-sent while job is queued/running or unknown",
+    [
+      // Unknown job state (register_with_term): stays waiting past 50s, lost only at 12 min
+      L.commitFollowState(cf, [], [], 1000 + 60000),
+      L.commitFollowState(cf, [], [], 1000 + 5 * 60000, 0, null),
+      L.commitFollowState(cf, [], [], 1000 + L.COMMIT_FOLLOW_MS, 0, null),
+      // Queued or running job: stays waiting even past 50s and 12 min
+      L.commitFollowState(cf, [], [], 1000 + 60000, 0, { state: "queued" }),
+      L.commitFollowState(cf, [], [], 1000 + 60000, 0, { state: "running", note: "Waiting for another change…" }),
+      L.commitFollowState(cf, [], [], 1000 + L.COMMIT_FOLLOW_MS + 1000, 0, { state: "running" }),
+      // Ended job (done or failed) without commitment: waiting before 50s, not-sent after 50s
+      L.commitFollowState(cf, [], [], 1000 + 20000, 0, { state: "failed" }),
+      L.commitFollowState(cf, [], [], 1000 + 60000, 0, { state: "failed" }),
+      L.commitFollowState(cf, [], [], 1000 + 60000, 0, { state: "done" }),
+      // Ended job with commitment found in pendingNames: found
+      L.commitFollowState(cf, [{ name: "nenad" }], [], 1000 + 60000, 0, { state: "done" }),
+    ],
+    ["waiting", "waiting", "lost", "waiting", "waiting", "waiting", "waiting", "not-sent", "not-sent", "found"]);
+  const runningNoteLine = L.commitFollowLine(cf, "waiting", { state: "running", note: "Waiting for the batch to pause (up to a minute)…" });
+  const queuedNoteLine = L.commitFollowLine(cf, "waiting", { state: "queued", note: "Waiting behind another change" });
+  const lostLine = L.commitFollowLine(cf, "lost");
+  check("0.24.2 part 2 #2: commitFollowLine shows job note while waiting, safe lost wording, and commitFollowJob maps boardJob",
+    [
+      runningNoteLine.includes("Waiting for the batch to pause (up to a minute)…"),
+      runningNoteLine.includes("continues by itself"),
+      queuedNoteLine.includes("Waiting behind another change."),
+      lostLine.includes("Look in Activity before registering again."),
+      lostLine.includes("Press Register again"),
+      L.commitFollowJob(cf, { kind: "register", name: "nenad", note: "Waiting…" }),
+      L.commitFollowJob(cf, { kind: "pay", name: "nenad" }),
+      L.commitFollowJob(cf, { kind: "register", name: "other" }),
+      L.commitFollowJob(cf, null),
+      qml.includes("Logic.commitFollowJob("),
+    ],
+    [
+      true,
+      true,
+      true,
+      true,
+      false,
+      { state: "running", note: "Waiting…" },
+      null,
+      null,
+      null,
+      true,
+    ]);
+
+  // 3. Proving tool card on Linux: never shows macOS URL/SHA-256 on Linux or other non-osx OSes.
+  const allProverJson = JSON.parse(readFileSync(new URL("../basecamp-module/rust-lib/src/prover_tool.json", import.meta.url), "utf8")).platforms;
+  const osxInfo = L.proverToolForPlatform("osx");
+  const linuxInfo = L.proverToolForPlatform("linux");
+  const winInfo = L.proverToolForPlatform("windows");
+  const linuxReal = L.proverToolForPlatform("linux", {
+    linux: { url: "https://github.com/jefdiesel/logos-names/releases/download/names-0.21.0/names-lez04-prove-linux-x86_64", sha256: "a".repeat(64), approx_mb: 82 }
+  });
+  check("0.24.2 part 2 #3: proverToolForPlatform hides macOS URL/SHA-256 on Linux and supports real per-OS entries",
+    [
+      osxInfo.hasSource,
+      osxInfo.url === allProverJson["macos-arm64"].url,
+      osxInfo.sha256 === allProverJson["macos-arm64"].sha256,
+      osxInfo.approx_mb,
+      linuxInfo.hasSource,
+      linuxInfo.url,
+      linuxInfo.sha256,
+      linuxInfo.approx_mb,
+      winInfo.hasSource,
+      L.proverEntryHasSource(allProverJson["linux-x86_64"]),
+      linuxReal.hasSource,
+      linuxReal.approx_mb,
+      L.proverSetupLead("osx").includes("about 78 MB"),
+      L.proverSetupLead("linux").includes("about 80 MB"),
+      qml.includes("Logic.proverToolForPlatform(Qt.platform.os)"),
+      qml.includes("visible: root.proverToolInfo.hasSource"),
+      qml.includes("Logic.PROVER_TOOL.url"),
+      qml.includes("Logic.PROVER_TOOL.sha256"),
+    ],
+    [
+      true,
+      true,
+      true,
+      78,
+      false,
+      "",
+      "",
+      80,
+      false,
+      false,
+      true,
+      82,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false,
+    ]);
 }
 
 process.exit(failures ? 1 : 0);

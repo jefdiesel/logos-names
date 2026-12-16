@@ -232,15 +232,32 @@ Item {
             if (name === "" || nameAccounts[name] !== undefined)
                 return
             var asked = Object.assign({}, nameAccounts); asked[name] = ""; nameAccounts = asked
-            askLater("resolve", [name], function(found) {
-                var next = Object.assign({}, nameAccounts)
-                next[name] = found && found.account ? String(found.account).replace(/^Public\//, "") : ""
-                nameAccounts = next
-                // Its term, for the Names list: held until when, or permanent (0.21.6).
-                var terms = Object.assign({}, nameTerms)
-                terms[name] = found ? { never: !!found.never, expires: found.expires, lapsed: !!found.lapsed, in_grace: !!found.in_grace } : null
-                nameTerms = terms
-            }, function() {})
+            var fetch = function(tries) {
+                askLater("resolve", [name], function(found, reply) {
+                    if (found) {
+                        var next = Object.assign({}, nameAccounts)
+                        next[name] = found.account ? String(found.account).replace(/^Public\//, "") : ""
+                        nameAccounts = next
+                        // Its term, for the Names list: held until when, or permanent (0.21.6).
+                        var terms = Object.assign({}, nameTerms)
+                        terms[name] = { never: !!found.never, expires: found.expires, lapsed: !!found.lapsed, in_grace: !!found.in_grace }
+                        nameTerms = terms
+                    }
+                    if (Logic.replyIsUpdating(reply) && (tries || 0) < 15) {
+                        againAfter(2000, function() { fetch((tries || 0) + 1) })
+                        return
+                    }
+                    if (!found) {
+                        var emptyNext = Object.assign({}, nameAccounts)
+                        emptyNext[name] = ""
+                        nameAccounts = emptyNext
+                        var emptyTerms = Object.assign({}, nameTerms)
+                        emptyTerms[name] = null
+                        nameTerms = emptyTerms
+                    }
+                }, function() {})
+            }
+            fetch(0)
         })
     }
     /// The title of a wallet account row: the main name when it is paid there, else another name
@@ -363,8 +380,8 @@ Item {
         return parsed(reply)
     }
 
-    /// Asks the names module, returning its value or throwing its error.
-    function ask(method, args) {
+    /// Asks the names module, returning `{value, reply}` or throwing its error.
+    function askWithReply(method, args) {
         if (!bridgeReady)
             throw new Error("This screen needs to run inside Basecamp.")
         var raw = logos.callModule("names", method, args)
@@ -376,7 +393,12 @@ Item {
             throw new Error(answer.notTaken ? moduleBusy : moduleNoAnswer)
         if (answer.kind === "error")
             throw new Error(answer.error)
-        return answer.value
+        return { value: answer.value, reply: parsed(raw) }
+    }
+
+    /// Asks the names module, returning its value or throwing its error.
+    function ask(method, args) {
+        return askWithReply(method, args).value
     }
 
     /// The name `text` writes ("" when it isn't a name), from the module's `normalize`. Throws, as
@@ -5608,20 +5630,40 @@ Item {
     }
 
     /// The account a name being paid resolves to, for the review sheet: {name, account, state}
-    /// with state "reading", "ok", "new" (unseen on chain), "none" (takes no public payments), or "unknown", or null.
+    /// with state "reading", "ok", "new" (unseen on chain), "none" (unregistered or takes no public payments), or "unknown", or null.
     property var sendNameAccount: null
-    function resolveSendName(name, again) {
-        sendNameAccount = { name: name, account: "", state: "reading" }
-        askLater("resolve", [name], function(found) {
+    function resolveSendName(name, tries) {
+        var n = tries || 0
+        if (sendNameAccount === null || sendNameAccount.name !== name)
+            sendNameAccount = { name: name, account: "", state: "reading" }
+        askLater("resolve", [name], function(found, reply) {
             if (sendNameAccount === null || sendNameAccount.name !== name)
                 return
+            // An older cached answer while a newer read is under way: keep "reading" and ask again.
+            // Only a fresh answer may set "ok" or "none" (0.24.2).
+            if (Logic.replyIsUpdating(reply)) {
+                if (n < 15) {
+                    againAfter(2000, function() { if (sendNameAccount !== null && sendNameAccount.name === name) resolveSendName(name, n + 1) })
+                    return
+                }
+                sendNameAccount = { name: name, account: "", state: "unknown" }
+                return
+            }
+            if (Logic.replyIsStale(reply)) {
+                sendNameAccount = { name: name, account: "", state: "unknown" }
+                return
+            }
             sendNameAccount = Logic.sendNameResolved(name, found, { publicLez: sendKind !== "token" && sendUsesPublic(), ownAccounts: cliAccounts })
-        }, function() {
+        }, function(message) {
             if (sendNameAccount === null || sendNameAccount.name !== name)
                 return
+            if (waitAgain(message) && n < 15) {
+                againAfter(2000, function() { if (sendNameAccount !== null && sendNameAccount.name === name) resolveSendName(name, n + 1) })
+                return
+            }
             // One more try after 3 s before saying it couldn't be read (a slow first read was common).
-            if (again !== true)
-                againAfter(3000, function() { if (sendNameAccount !== null && sendNameAccount.name === name) resolveSendName(name, true) })
+            if (n === 0)
+                againAfter(3000, function() { if (sendNameAccount !== null && sendNameAccount.name === name) resolveSendName(name, 1) })
             else
                 sendNameAccount = { name: name, account: "", state: "unknown" }
         }, 30000)
@@ -6719,15 +6761,15 @@ Item {
                 })
             // A commit whose answer didn't come: once it shows, its reveal goes out as any other.
             if (commitFollow !== null) {
-                var followed = Logic.commitFollowState(commitFollow, pendingNames, myNames, Date.now())
+                var followJob = Logic.commitFollowJob(commitFollow, boardJob)
+                var followed = Logic.commitFollowState(commitFollow, pendingNames, myNames, Date.now(), 0, followJob)
                 if (followed === "found") {
-                    if (notice === sentence(Logic.commitFollowLine(commitFollow, "waiting")))
+                    if (notice === sentence(Logic.commitFollowLine(commitFollow, "waiting", followJob)) || notice === sentence(Logic.commitFollowLine(commitFollow, "waiting")))
                         say("Step 1 of 2 for " + commitFollow.name + " is on the chain. Step 2 goes out by itself; Names shows when it finishes.", "waiting", "")
                     commitFollow = null
                 } else if (followed === "lost" || followed === "not-sent") {
-                    // Not sent: told after this fresh read (0.21.15), not after 12 minutes.
-                    say(Logic.commitFollowLine(commitFollow, followed), true)
-                    registerFailed = { name: commitFollow.name, text: Logic.commitFollowLine(commitFollow, followed) }
+                    say(Logic.commitFollowLine(commitFollow, followed, followJob), true)
+                    registerFailed = { name: commitFollow.name, text: Logic.commitFollowLine(commitFollow, followed, followJob) }
                     commitFollow = null
                 }
             }
@@ -7088,8 +7130,21 @@ Item {
                 ? "The wallet is still busy with another task. Press Check again in a minute."
                 : readFailed(message)
         }
-        var lookUp = function(name) {
-            askLater("resolve", [name], function(record) {
+        var lookUp = function(name, tries) {
+            var n = tries || 0
+            askLater("resolve", [name], function(record, reply) {
+                if (Logic.replyIsUpdating(reply)) {
+                    if (n < 15) {
+                        againAfter(2000, function() { lookUp(name, n + 1) })
+                        return
+                    }
+                    failed(reply && reply.warning ? reply.warning : "Couldn't read that name just now. Try again.")
+                    return
+                }
+                if (Logic.replyIsStale(reply)) {
+                    failed(reply && reply.warning ? reply.warning : "Couldn't read that name just now. Try again.")
+                    return
+                }
                 registerChecking = false
                 registerWait = ""
                 if (record !== null && record !== undefined) {
@@ -7187,8 +7242,13 @@ Item {
     /// Reads a name again without closing the panel the holder is working in.
     function read(name) {
         try {
-            var found = ask("resolve", [name])
+            var res = askWithReply("resolve", [name])
+            var found = res.value
             if (found === null) {
+                // An old cached "not registered" while a newer read is under way: wait for the
+                // fresh answer instead of flashing "Available" (0.24.2).
+                if (Logic.replyIsUpdating(res.reply))
+                    throw new Error(moduleBusy)
                 record = null
                 page = null
                 tool = ""
@@ -7747,9 +7807,10 @@ Item {
         running: root.bridgeReady && Logic.pendingReadDue(root.commitFollow, root.pendingNames)
         onTriggered: {
             root.loadMine()
-            if (root.commitFollow !== null && Logic.commitFollowState(root.commitFollow, root.pendingNames, root.myNames, Date.now()) === "lost") {
-                root.say(Logic.commitFollowLine(root.commitFollow, "lost"), true)
-                root.registerFailed = { name: root.commitFollow.name, text: Logic.commitFollowLine(root.commitFollow, "lost") }
+            var followJob = Logic.commitFollowJob(root.commitFollow, root.boardJob)
+            if (root.commitFollow !== null && Logic.commitFollowState(root.commitFollow, root.pendingNames, root.myNames, Date.now(), 0, followJob) === "lost") {
+                root.say(Logic.commitFollowLine(root.commitFollow, "lost", followJob), true)
+                root.registerFailed = { name: root.commitFollow.name, text: Logic.commitFollowLine(root.commitFollow, "lost", followJob) }
                 root.commitFollow = null
             }
         }
@@ -8530,7 +8591,12 @@ Item {
         // A name that forwards is paid where it points: say so first (SPEC.md §7).
         var target = ""
         try {
-            var recipient = ask("recipient", [bare !== "" ? bare : to])
+            var recipientRes = askWithReply("recipient", [bare !== "" ? bare : to])
+            if (Logic.replyIsUpdating(recipientRes.reply))
+                throw new Error(moduleBusy)
+            if (Logic.replyIsStale(recipientRes.reply))
+                throw new Error(recipientRes.reply && recipientRes.reply.warning ? recipientRes.reply.warning : "Couldn't read where " + (bare !== "" ? bare : to) + " is paid just now. Try again.")
+            var recipient = recipientRes.value
             if (recipient && recipient.forwarded_from)
                 target = recipient.name
             busyDone("payName")
@@ -8676,25 +8742,31 @@ Item {
     }
 
     /// A name's display name, colour and avatar, checked once for its posts.
-    function boardLookUp(name) {
-        if (boardPeople[name] !== undefined)
+    function boardLookUp(name, tries) {
+        var n = tries || 0
+        if (n === 0 && boardPeople[name] !== undefined)
             return
-        var known = Object.assign({}, boardPeople)
-        known[name] = { display: "", color: "", pixels: null }
-        boardPeople = known
-        askLater("resolve", [name], function(found) {
-            if (found === null)
-                return
-            var texts = found.texts || {}
-            var next = Object.assign({}, boardPeople)
-            next[name] = Object.assign({}, next[name], {
-                npk: typeof found.npk === "string" ? found.npk.toLowerCase() : "",
-                display: typeof texts.display === "string" ? texts.display.trim() : "",
-                color: /^#[0-9a-fA-F]{6}$/.test(texts.color || "") ? readable(texts.color) : ""
-            })
-            boardPeople = next
-            if (typeof texts.avatar === "string" && texts.avatar.trim() !== "")
-                boardAvatar(name)
+        if (boardPeople[name] === undefined) {
+            var known = Object.assign({}, boardPeople)
+            known[name] = { display: "", color: "", pixels: null }
+            boardPeople = known
+        }
+        askLater("resolve", [name], function(found, reply) {
+            if (found !== null) {
+                var texts = found.texts || {}
+                var next = Object.assign({}, boardPeople)
+                next[name] = Object.assign({}, next[name], {
+                    npk: typeof found.npk === "string" ? found.npk.toLowerCase() : "",
+                    display: typeof texts.display === "string" ? texts.display.trim() : "",
+                    color: /^#[0-9a-fA-F]{6}$/.test(texts.color || "") ? readable(texts.color) : ""
+                })
+                boardPeople = next
+                if (typeof texts.avatar === "string" && texts.avatar.trim() !== "")
+                    boardAvatar(name)
+            }
+            if (Logic.replyIsUpdating(reply) && n < 10) {
+                againAfter(2000, function() { boardLookUp(name, n + 1) })
+            }
         }, function(message) {
             // The module reads names on its own thread: busy until the first read is back. The
             // name is looked up again then (never left blank for good).
@@ -9275,9 +9347,21 @@ Item {
     function lezIntentResolve(tries) {
         var it = lezIntent
         var name = it.checked.destination
-        askLater("recipient", [name], function(found) {
+        askLater("recipient", [name], function(found, reply) {
             if (lezIntent !== it)
                 return
+            if (Logic.replyIsUpdating(reply)) {
+                if (tries < 15) {
+                    againAfter(2000, function() { if (lezIntent === it) lezIntentResolve(tries + 1) })
+                    return
+                }
+                lezIntentFail(reply && reply.warning ? reply.warning : "Couldn't read where " + name + " is paid just now. Try again.")
+                return
+            }
+            if (Logic.replyIsStale(reply)) {
+                lezIntentFail(reply && reply.warning ? reply.warning : "Couldn't read where " + name + " is paid just now. Try again.")
+                return
+            }
             if (!found) {
                 say(appShown(it.requester) + " asked to pay " + name + ", which isn't registered. Nothing was sent.", true)
                 lezIntentAnswer(false, undefined, "failed")
@@ -10045,9 +10129,22 @@ Item {
         nftAskName(name, name)
     }
     function nftAskName(name, asked) {
-        askLater("resolve", [asked], function(record) {
+        askLater("resolve", [asked], function(record, reply) {
             if (nftNameCheck === null || nftNameCheck.typed !== name)
                 return
+            if (Logic.replyIsUpdating(reply)) {
+                if (nftNameTries < 15) {
+                    nftNameTries++
+                    againAfter(2000, function() { if (root.nftNameCheck !== null && root.nftNameCheck.typed === name) root.nftAskName(name, asked) })
+                    return
+                }
+                nftNameCheck = { typed: name, state: "unavailable", why: sentence(reply && reply.warning ? reply.warning : "Couldn't read " + asked + " just now").replace(/\.$/, "") }
+                return
+            }
+            if (Logic.replyIsStale(reply)) {
+                nftNameCheck = { typed: name, state: "unavailable", why: sentence(reply && reply.warning ? reply.warning : "Couldn't read " + asked + " just now").replace(/\.$/, "") }
+                return
+            }
             var step = Nft.nameStep(name, asked, record, Date.now())
             if (step.follow) {
                 nftAskName(name, step.follow)
@@ -10082,10 +10179,12 @@ Item {
         if (!fromRetry)
             deedTries = 0
         names.forEach(function(name) {
-            askLater("resolve", [name], onNet(function(value) {
+            askLater("resolve", [name], onNet(function(value, reply) {
                 var all = Object.assign({}, nameDeeds)
                 all[name] = Object.assign({}, all[name] || {}, { deed: Logic.nameNftOf(value) })
                 nameDeeds = all
+                if (Logic.replyIsUpdating(reply))
+                    deedRetry.restart()
             }), function(message) {
                 if (waitAgain(message))
                     deedRetry.restart()
@@ -12254,6 +12353,10 @@ Item {
     /// The LEZ Bridge's setup where it is needed (the claim screen, Receive, the LEZ 0.4 card): one
     /// line and at most one button, from the one state machine (Logic.bridgeSetupState). `then`: the
     /// screen the person goes back to when the step is over.
+    /// Proving tool metadata for the current OS: macOS shows its built-in release URL and
+    /// SHA-256; Linux and other systems omit them while no real per-platform entry is built in.
+    readonly property var proverToolInfo: Logic.proverToolForPlatform(Qt.platform.os)
+
     /// Normal (non-red) verification details shown wherever the proving tool download is offered.
     component ProverTrustNote: ColumnLayout {
         Layout.fillWidth: true
@@ -12262,15 +12365,16 @@ Item {
             textFormat: Text.PlainText
             font.pixelSize: root.px(14)
             color: root.ink
-            text: Logic.PROVER_TOOL.verify_line
+            text: root.proverToolInfo.verify_line
         }
         RowLayout {
+            visible: root.proverToolInfo.hasSource
             Layout.fillWidth: true
             spacing: 8
             Text {
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
-                text: "From: " + Logic.PROVER_TOOL.url
+                text: "From: " + root.proverToolInfo.url
                 textFormat: Text.PlainText
                 wrapMode: Text.WrapAnywhere
                 color: root.dim
@@ -12278,19 +12382,20 @@ Item {
                 font.pixelSize: root.px(12)
             }
             Link {
-                text: root.copiedWhat === "Proving tool URL" && root.copiedText === Logic.PROVER_TOOL.url ? "Copied" : "Copy URL"
+                text: root.copiedWhat === "Proving tool URL" && root.copiedText === root.proverToolInfo.url ? "Copied" : "Copy URL"
                 color: root.dim
                 font.pixelSize: root.px(13)
-                onPressed: root.copy(Logic.PROVER_TOOL.url, "Proving tool URL")
+                onPressed: root.copy(root.proverToolInfo.url, "Proving tool URL")
             }
         }
         RowLayout {
+            visible: root.proverToolInfo.hasSource
             Layout.fillWidth: true
             spacing: 8
             Text {
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
-                text: "SHA-256: " + Logic.PROVER_TOOL.sha256
+                text: "SHA-256: " + root.proverToolInfo.sha256
                 textFormat: Text.PlainText
                 wrapMode: Text.WrapAnywhere
                 color: root.dim
@@ -12298,10 +12403,10 @@ Item {
                 font.pixelSize: root.px(12)
             }
             Link {
-                text: root.copiedWhat === "Proving tool SHA-256" && root.copiedText === Logic.PROVER_TOOL.sha256 ? "Copied" : "Copy SHA-256"
+                text: root.copiedWhat === "Proving tool SHA-256" && root.copiedText === root.proverToolInfo.sha256 ? "Copied" : "Copy SHA-256"
                 color: root.dim
                 font.pixelSize: root.px(13)
-                onPressed: root.copy(Logic.PROVER_TOOL.sha256, "Proving tool SHA-256")
+                onPressed: root.copy(root.proverToolInfo.sha256, "Proving tool SHA-256")
             }
         }
     }
@@ -12785,7 +12890,7 @@ Item {
                     visible: !tokenProverBox.proverBusy
                     textFormat: Text.PlainText
                     color: root.ink
-                    text: Logic.PROVER_SETUP_LEAD
+                    text: Logic.proverSetupLead(Qt.platform.os)
                 }
                 ProverTrustNote {}
                 StatusLine {
@@ -17223,11 +17328,11 @@ Item {
                             id: walletProverCard
                             visible: root.walletTab === "assets" && Logic.FULL_TOOL_DOWNLOAD && (Logic.proverSetupNeeded(root.namesNet, root.hasCliWallet, root.toolNow, root.cliPath) || root.installJob !== null)
                             Layout.fillWidth: true
-                            Part { Layout.topMargin: 0; text: "Proving tool (one-time setup, about " + Logic.PROVER_TOOL.approx_mb + " MB)" }
+                            Part { Layout.topMargin: 0; text: "Proving tool (one-time setup, about " + root.proverToolInfo.approx_mb + " MB)" }
                             Hint {
                                 textFormat: Text.PlainText
                                 color: root.ink
-                                text: Logic.PROVER_SETUP_LEAD
+                                text: Logic.proverSetupLead(Qt.platform.os)
                             }
                             ProverTrustNote {}
                             StatusLine {
@@ -17241,7 +17346,7 @@ Item {
                                 text: root.installProblem
                             }
                             Action {
-                                label: root.installJob !== null ? "Downloading…" : "Download proving tool (about " + Logic.PROVER_TOOL.approx_mb + " MB)"
+                                label: root.installJob !== null ? "Downloading…" : "Download proving tool (about " + root.proverToolInfo.approx_mb + " MB)"
                                 enabledNow: root.installJob === null
                                 onPressed: root.installFullTool()
                             }
@@ -17825,12 +17930,21 @@ Item {
                         }
                         Hint { font.pixelSize: root.px(16); text: root.sendSeen() }
                         Hint { font.pixelSize: root.px(16); text: root.sendTakes() + " It can't be undone." }
+                        Hint {
+                            readonly property string planProb: root.sendKind === "token" && root.sendUsesPublic() && root.sendTokenPlan() !== null && !root.sendTokenPlan().ok
+                                ? String(root.sendTokenPlan().problem || "")
+                                : ""
+                            visible: planProb !== ""
+                            color: root.warn
+                            font.pixelSize: root.px(15)
+                            text: planProb
+                        }
                         // Flow, not a row: at 390 the two buttons made the card wider than the window (0.21.7).
                         Flow {
                             Layout.fillWidth: true
                             spacing: 10
                             Action {
-                                label: root.sendingLine() !== "" ? "Sending…" : "Send it"
+                                label: Logic.sendConfirmLabel(root.sendingLine(), root.sendKind, root.sendNameAccount)
                                 strong: true
                                 enabledNow: Logic.sendCanConfirm(root.sendingLine(), root.sendKind, root.sendNameAccount, root.sendUsesPublic(), root.sendKind === "token" ? root.sendTokenPlan() : null)
                                 onPressed: root.sendConfirm()
@@ -18453,7 +18567,7 @@ Item {
                             Layout.fillWidth: true
                             spacing: 4
                             Text { textFormat: Text.PlainText; Layout.fillWidth: true; elide: Text.ElideRight; text: root.commitFollow !== null ? root.commitFollow.name : ""; color: root.ink; font.family: root.sans; font.pixelSize: root.px(22); font.weight: Font.Bold }
-                            StatusLine { kind: "waiting"; text: root.commitFollow !== null ? Logic.commitFollowLine(root.commitFollow, "waiting") : "" }
+                            StatusLine { kind: "waiting"; text: root.commitFollow !== null ? Logic.commitFollowLine(root.commitFollow, "waiting", Logic.commitFollowJob(root.commitFollow, root.boardJob)) : "" }
                         }
                         Repeater {
                             model: root.allMine

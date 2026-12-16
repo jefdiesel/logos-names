@@ -7243,7 +7243,22 @@ export function staleStep1NoticeFinished(notice, myNames) {
     return ""
 }
 
-export function commitFollowState(follow, pendingNames, myNames, now, limitMs) {
+/// Returns the module job state for a registration being followed (`{state, note}`) when the app
+/// has a tracked background job for it, or `null` when the app cannot tell the job's state (as for
+/// the synchronous `register_with_term` call, which has no entry in `running_jobs`).
+export function commitFollowJob(follow, boardJob) {
+    if (!follow || !follow.name || !boardJob || typeof boardJob !== "object")
+        return null
+    if (String(boardJob.name || "") !== String(follow.name))
+        return null
+    var kind = String(boardJob.kind || "")
+    if (kind !== "register" && kind !== "cli_register_term" && kind !== "set_text_register")
+        return null
+    var state = typeof boardJob.state === "string" && boardJob.state !== "" ? boardJob.state : "running"
+    return { state: state, note: typeof boardJob.note === "string" ? boardJob.note : "" }
+}
+
+export function commitFollowState(follow, pendingNames, myNames, now, limitMs, jobState) {
     if (!follow || !follow.name)
         return "none"
     var name = String(follow.name)
@@ -7263,10 +7278,20 @@ export function commitFollowState(follow, pendingNames, myNames, now, limitMs) {
             return "lost"
         return elapsed >= limit ? "lost" : "waiting"
     }
-    // Since 0.21.13 a commit is kept before it is sent, so one not in the registrations after
-    // two reads was never sent: said now, not after 12 minutes (0.21.15).
-    if (elapsed >= COMMIT_NOT_KEPT_MS)
-        return "not-sent"
+    // Not in pendingNames yet: say "not-sent" ONLY when the app knows the registration job has
+    // ended (done/failed) without recording a commitment. While that job is queued or running, or
+    // when the app cannot tell its state (e.g. synchronous `register_with_term`), stay amber
+    // "waiting" until the 12-minute "lost" rule so we never tell someone "Press Register again"
+    // while their first try may still land (0.24.2).
+    var job = jobState !== undefined ? jobState : (follow.jobState || null)
+    var js = job && typeof job.state === "string" ? job.state : ""
+    if (js === "running" || js === "queued")
+        return "waiting"
+    if (js === "done" || js === "failed" || js === "finished" || js === "ended") {
+        if (elapsed >= COMMIT_NOT_KEPT_MS)
+            return "not-sent"
+        return "waiting"
+    }
     return elapsed >= limit ? "lost" : "waiting"
 }
 
@@ -7280,12 +7305,19 @@ export function jobWaitNote(state) {
     return clean(state.note)
 }
 
-export function commitFollowLine(follow, state) {
+export function commitFollowLine(follow, state, jobState) {
     var name = follow && follow.name ? String(follow.name) : "the name"
     if (state === "lost")
-        return "Step 1 of 2 for " + name + " hasn't shown on the chain after 12 minutes, so it most likely didn't go through. Look in Activity, then register it again."
+        return "Step 1 of 2 for " + name + " hasn't shown on the chain after 12 minutes, so it most likely didn't go through. Look in Activity before registering again."
     if (state === "not-sent")
         return "Step 1 of 2 for " + name + " wasn't sent: the wallet stopped before sending it. Nothing was charged. Press Register again."
+    var job = jobState !== undefined ? jobState : (follow && follow.jobState ? follow.jobState : null)
+    var note = job && job.state === "running" ? jobWaitNote(job)
+        : (job && job.state === "queued" && typeof job.note === "string" ? clean(job.note) : "")
+    if (note !== "") {
+        var ended = /[.?!…]$/.test(note) ? note : note + "."
+        return "Step 1 of 2 for " + name + ": " + ended + " Checking every 20 seconds: it continues by itself once it shows. Keep Names open."
+    }
     return "Step 1 of 2 for " + name + " was handed to the wallet; the chain is slow to answer. Checking every 20 seconds: it continues by itself once it shows. Keep Names open."
 }
 
@@ -7468,15 +7500,29 @@ export function sendStillWaiting(activityRows, definition, to, nowSeconds) {
     return null
 }
 
-/// Turns a `resolve` reply (`found`) into Review's `sendNameAccount` object ({name, account, state}).
+/// Whether a served-read reply (`askLater`'s second argument, or `askWithReply().reply`) is an
+/// older cached answer while a newer read is still under way (0.24.2).
+export function replyIsUpdating(reply) {
+    return !!(reply && reply.updating === true)
+}
+
+/// Whether a served-read reply is stale (the refresh failed and the module returned the last value).
+export function replyIsStale(reply) {
+    return !!(reply && reply.stale === true)
+}
+
+/// Turns a `resolve` reply (`found`) into Review's `sendNameAccount` object ({name, account, state, registered?}).
 /// `opts`: optional {publicLez: bool, ownAccounts: [{account}]}.
-/// State is "none" when the name has no public account; "new" when a public LEZ send targets an
-/// account `resolve` reported unseen (`found.seen === false`) with no verified `payment_address`
-/// and not belonging to this wallet; "ok" otherwise (0.23.9, F8).
+/// State is "none" with `registered: false` when the name is not registered (`found` null/undefined),
+/// or "none" with `registered: true` when registered with no public account; "new" when a public LEZ
+/// send targets an account `resolve` reported unseen (`found.seen === false`) with no verified
+/// `payment_address` and not belonging to this wallet; "ok" otherwise (0.23.9 F8, 0.24.2).
 export function sendNameResolved(name, found, opts) {
+    if (found === null || found === undefined)
+        return { name: name, account: "", state: "none", registered: false }
     var account = found && found.account ? String(found.account).replace(/^Public\//, "") : ""
     if (account === "")
-        return { name: name, account: "", state: "none" }
+        return { name: name, account: "", state: "none", registered: true }
     var publicLez = !opts || opts.publicLez !== false
     var hasPayKey = !!(found && found.payment_address)
     var own = false
@@ -7505,7 +7551,17 @@ export function sendCanConfirm(sendingLine, sendKind, sendNameAccount, usesPubli
     return true
 }
 
-/// The "Its account" line on a send sheet for a name (`it`: {name, account, state}).
+/// Label for Review's Send button: "Sending…" while a send runs, "Checking <name>…" while a
+/// recipient name is still being read (never a grey button with no reason), else "Send it" (0.24.2).
+export function sendConfirmLabel(sendingLine, sendKind, sendNameAccount) {
+    if (String(sendingLine || "") !== "")
+        return "Sending…"
+    if (sendKind !== "chain" && sendNameAccount !== null && sendNameAccount !== undefined && sendNameAccount.state === "reading")
+        return "Checking " + String(sendNameAccount.name || "name") + "…"
+    return "Send it"
+}
+
+/// The "Its account" line on a send sheet for a name (`it`: {name, account, state, registered?}).
 export function sendNameAccountLine(it) {
     if (!it)
         return ""
@@ -7513,8 +7569,11 @@ export function sendNameAccountLine(it) {
         return "Public/" + String(it.account)
     if (it.state === "new")
         return "This name's account is new on LEZ: it can't be paid by name yet. Ask for its initial key (66 characters starting 00) and paste that instead."
-    if (it.state === "none")
+    if (it.state === "none") {
+        if (it.registered === false)
+            return String(it.name) + " isn't a registered name."
         return "None: " + String(it.name) + " takes no public payments, so this can't be sent."
+    }
     if (it.state === "unknown")
         return "Couldn't read it just now; the payment reads it again when it is sent."
     return "Reading " + String(it.name) + "…"
@@ -9458,6 +9517,59 @@ export const PROVER_TOOL = {
 }
 
 export const PROVER_SETUP_LEAD = "One-time setup: download the proving tool (about 78 MB) so Names can preview what calls move and prove private transactions on this computer."
+
+/// True only when a platform prover entry has a real HTTPS URL and a 64-hex SHA-256 (not build
+/// placeholders like `@PROVER_URL_linux-x86_64@`).
+export function proverEntryHasSource(entry) {
+    if (!entry || typeof entry !== "object")
+        return false
+    var url = typeof entry.url === "string" ? entry.url.trim() : ""
+    var sha = typeof entry.sha256 === "string" ? entry.sha256.trim() : ""
+    return /^https:\/\//.test(url) && url.indexOf("@") < 0 && /^[0-9a-f]{64}$/i.test(sha)
+}
+
+/// Built-in prover metadata per Qt.platform.os ("osx", "linux", ...). Mirrors
+/// `basecamp-module/rust-lib/src/prover_tool.json`: Linux keeps empty source while placeholders
+/// remain so Linux never displays macOS's URL or SHA-256 (0.24.2).
+export const PROVER_TOOL_PLATFORMS = {
+    osx: {
+        url: PROVER_TOOL.url,
+        sha256: PROVER_TOOL.sha256,
+        approx_mb: PROVER_TOOL.approx_mb
+    },
+    linux: {
+        url: "",
+        sha256: "",
+        approx_mb: 80
+    }
+}
+
+/// Proving tool metadata for the current OS (`Qt.platform.os`). `hasSource` is true only when
+/// that platform has a real release URL and SHA-256 to show on From / SHA-256 lines.
+export function proverToolForPlatform(os, platforms) {
+    var key = String(os || "").trim().toLowerCase()
+    if (key === "macos" || key === "macos-arm64" || key === "darwin")
+        key = "osx"
+    else if (key === "linux-x86_64")
+        key = "linux"
+    var table = platforms && typeof platforms === "object" ? platforms : PROVER_TOOL_PLATFORMS
+    var entry = table[key] || null
+    var hasSource = proverEntryHasSource(entry)
+    var mb = entry && Number(entry.approx_mb) > 0 ? Number(entry.approx_mb) : 80
+    return {
+        os: key,
+        hasSource: hasSource,
+        url: hasSource ? String(entry.url).trim() : "",
+        sha256: hasSource ? String(entry.sha256).trim() : "",
+        approx_mb: mb,
+        verify_line: PROVER_TOOL.verify_line
+    }
+}
+
+export function proverSetupLead(os, platforms) {
+    var info = proverToolForPlatform(os, platforms)
+    return "One-time setup: download the proving tool (about " + info.approx_mb + " MB) so Names can preview what calls move and prove private transactions on this computer."
+}
 
 /// True on LEZ 0.4 when the wallet is set up and the active names tool cannot yet prove or
 /// produce the token-movement report, so the proving tool setup step should be offered up front.
