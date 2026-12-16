@@ -137,11 +137,17 @@ for file in sorted(os.listdir(out)):
         open(os.path.join(dest, digest + ".png"), "wb").write(icon)
         version["icon"] = {"path": digest + ".png", "sha256": digest, "size": len(icon)}
     packages.append({"name": manifest["name"], "versions": [version]})
+# Keep the packages other projects publish here (Vest, the Program Registry: scripts/basecamp-repo-add.py).
+ours = {p["name"] for p in packages}
+try:
+    packages += [p for p in json.load(open(os.path.join(dest, "index.json")))["packages"] if p["name"] not in ours]
+except FileNotFoundError:
+    pass
 index = {"schemaVersion": 2, "repositoryName": "logos-names",
          "generatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "packages": packages}
 json.dump(index, open(os.path.join(dest, "index.json"), "w"), indent=1)
 json.dump({"schemaVersion": 1, "name": "logos-names", "displayName": "LNS",
-           "description": "The Names app (posts, messages, pay, profile) and the names module, for LEZ names.",
+           "description": "Names Wallet (your LNS name, LEZ wallet, messages and profile) and ChunkTech (store files on LEZ and name them), signed by LNS. Also Vest (token vesting).",
            "homepage": f"https://github.com/{repo}", "indexUrl": f"{site}/basecamp/index.json",
            "trustedSigners": [did]}, open(os.path.join(dest, "logos-repo.json"), "w"), indent=1)
 print("wrote", dest, [p["name"] for p in packages])
