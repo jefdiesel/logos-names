@@ -6,6 +6,11 @@ faucet account. Listens on localhost only; the Cloudflare tunnel
 (lez.buggers.online/faucet) forwards to it with the caller's address in
 CF-Connecting-IP. Limits: each account once a day, each address once a day,
 and a daily total.
+
+POST /faucet/pioneers {"account": ...} sends PIONEERS_DRIP (enough for one
+Logos Pioneers claim: move to private, claim, prove, post in the room) only
+while FAUCET_PIONEERS=1. Each account gets it once ever; each address once a
+day; its own daily total. Turn it off when the Pioneers claim closes.
 """
 import json
 import os
@@ -31,8 +36,14 @@ DRIP = int(os.environ.get("FAUCET_DRIP", 2_000_000))
 RESERVE = 100_000
 PER_ADDRESS = 1
 PER_DAY = int(os.environ.get("FAUCET_PER_DAY", 50))
+# Logos Pioneers: one full claim costs about 18M in fees and needs about 25M on
+# hand so each step has its fee reserve (measured 2026-12-16).
+PIONEERS = os.environ.get("FAUCET_PIONEERS") == "1"
+PIONEERS_DRIP = int(os.environ.get("FAUCET_PIONEERS_DRIP", 25_000_000))
+PIONEERS_PER_DAY = int(os.environ.get("FAUCET_PIONEERS_PER_DAY", 50))
 DAY = 86400
-STATE = f"{HOME}/faucet-state.json"
+STATE = os.environ.get("FAUCET_STATE", f"{HOME}/faucet-state.json")
+PORT = int(os.environ.get("FAUCET_PORT", 3041))
 ACCOUNT = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
 ENV = dict(os.environ, LEE_WALLET_HOME_DIR=WALLET, LOGOS_NAMES_RPC=RPC)
 
@@ -51,11 +62,12 @@ sending = threading.Lock()  # one transfer in flight at a time
 def forget(record):
     with lock:
         state = load()
-        state["sends"] = [s for s in state["sends"] if s != record]
+        for key in ("sends", "pioneers"):
+            state[key] = [s for s in state.get(key, []) if s != record]
         save(state)
 
 
-def confirm(process, record, before):
+def confirm(process, record, before, amount):
     """Waits until the tokens arrive. LEZ includes failed transactions, and a
     late inclusion looks like a timeout to the wallet, so the recipient's
     balance is what counts. A send that never arrives is forgotten, so the
@@ -67,7 +79,7 @@ def confirm(process, record, before):
     try:
         for _ in range(60):
             try:
-                if balance(record["account"]) >= before + DRIP:
+                if balance(record["account"]) >= before + amount:
                     return
             except (OSError, ValueError, KeyError):
                 pass
@@ -103,8 +115,15 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_POST(self):
-        if self.path != "/faucet":
+        if self.path == "/faucet/pioneers":
+            if not PIONEERS:
+                return self.reply(404, {"error": "the Logos Pioneers faucet is closed"})
+            pioneers = True
+        elif self.path == "/faucet":
+            pioneers = False
+        else:
             return self.reply(404, {"error": "not found"})
+        amount = PIONEERS_DRIP if pioneers else DRIP
         try:
             length = min(int(self.headers.get("Content-Length", 0)), 4096)
             account = json.loads(self.rfile.read(length))["account"].strip()
@@ -127,26 +146,40 @@ class Handler(BaseHTTPRequestHandler):
                 now = time.time()
                 state = load()
                 sends = [s for s in state["sends"] if now - s["at"] < DAY]
-                if any(s["account"] == account for s in sends):
-                    return self.reply(429, {"error": "this account was funded in the last day"})
-                if sum(s["address"] == address for s in sends) >= PER_ADDRESS:
-                    return self.reply(429, {"error": "too many requests from your address today"})
-                if len(sends) >= PER_DAY:
-                    return self.reply(429, {"error": "the faucet's daily limit is spent; try tomorrow"})
+                given = state.get("pioneers", [])  # kept for good: once per account ever
+                if pioneers:
+                    today = [s for s in given if now - s["at"] < DAY]
+                    if any(s["account"] == account for s in given):
+                        return self.reply(429, {"error": "this account already had its Logos Pioneers funds"})
+                    if sum(s["address"] == address for s in today) >= PER_ADDRESS:
+                        return self.reply(429, {"error": "too many requests from your address today"})
+                    if len(today) >= PIONEERS_PER_DAY:
+                        return self.reply(429, {"error": "today's Logos Pioneers funds are spent; try tomorrow"})
+                else:
+                    if any(s["account"] == account for s in sends):
+                        return self.reply(429, {"error": "this account was funded in the last day"})
+                    if sum(s["address"] == address for s in sends) >= PER_ADDRESS:
+                        return self.reply(429, {"error": "too many requests from your address today"})
+                    if len(sends) >= PER_DAY:
+                        return self.reply(429, {"error": "the faucet's daily limit is spent; try tomorrow"})
                 try:
                     before = balance(account)
                     funds = balance(FAUCET)
                 except (OSError, ValueError, KeyError):
                     return self.reply(409, {"error": "cannot reach the chain; try again shortly"})
-                if funds < DRIP + RESERVE:
+                if funds < amount + RESERVE:
                     return self.reply(409, {"error": "the faucet is empty until its next refill; "
                                             "you can bridge tokens from the Logos Blockchain instead"})
                 record = {"account": account, "address": address, "at": now}
-                state["sends"] = sends + [record]
+                if pioneers:
+                    state["pioneers"] = given + [record]
+                    state["sends"] = sends
+                else:
+                    state["sends"] = sends + [record]
                 save(state)
             process = subprocess.Popen(
                 [NAMES, "wallet", "auth-transfer", "send", "--from", f"Public/{FAUCET}",
-                 "--to", f"Public/{account}", "--amount", str(DRIP)],
+                 "--to", f"Public/{account}", "--amount", str(amount)],
                 env=ENV, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             tx = None
             for line in process.stdout:
@@ -161,18 +194,22 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(422, {"error": "the transfer could not be sent; try again shortly"})
             # Inclusion on the public testnet can take minutes, longer than a
             # proxied request may stay open: answer now, confirm in the background.
-            threading.Thread(target=confirm, args=(process, record, before), daemon=True).start()
+            threading.Thread(target=confirm, args=(process, record, before, amount), daemon=True).start()
             handed_off = True
         finally:
             if not handed_off:
                 sending.release()
-        self.reply(200, {"account": account, "amount": str(DRIP), "tx": tx})
+        self.reply(200, {"account": account, "amount": str(amount), "tx": tx})
 
     def do_GET(self):
         if self.path == "/faucet":
             return self.reply(200, {"amount": str(DRIP), "per_account": "once a day"})
+        if self.path == "/faucet/pioneers":
+            if not PIONEERS:
+                return self.reply(404, {"error": "the Logos Pioneers faucet is closed"})
+            return self.reply(200, {"amount": str(PIONEERS_DRIP), "per_account": "once"})
         self.reply(404, {"error": "not found"})
 
 
 if __name__ == "__main__":
-    ThreadingHTTPServer(("127.0.0.1", 3041), Handler).serve_forever()
+    ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
