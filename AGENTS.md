@@ -419,7 +419,10 @@ file per package per version, test the signed files, one GitHub release, the pac
 - Runs on the M2 as LaunchAgent `local.lez-faucet` (127.0.0.1:3041, copy at `~/lez-chain/faucet.py`), reached
   through the M2's lez tunnel at `https://lez.itsremi.app/faucet` (`lez.buggers.online` lapsed 2026-11-19; its
   route is kept). `POST /faucet {"account"}` pays `FAUCET_DRIP` (2M), each account and address once a day,
-  `FAUCET_PER_DAY` (50) in all.
+  `FAUCET_PER_DAY` (50) in all. `account` may be a base58 ID or, for an account not used yet, its 66-hex initial
+  key (sent with `--to-initial-key`; confirmed by the transaction landing). Since 2026-12-16 the LaunchAgent sets
+  `FAUCET_WALLET=~/lez-chain/faucet-041` (a LEZ 0.4.1 wallet, account `4AGfQeTJ…gpFZ`; the old `faucet-official`
+  wallet is pre-0.4.1 and can't sign) and `FAUCET_NAMES=~/lez-chain/bin/names-0.23.10`.
 - `POST /faucet/pioneers` (2026-12-16) pays `FAUCET_PIONEERS_DRIP` (25M: one Logos Pioneers claim, move to
   private + claim + prove + post) only while `FAUCET_PIONEERS=1` is set in the LaunchAgent; each account once
   ever (`state.pioneers` is never pruned), each address once a day, `FAUCET_PIONEERS_PER_DAY` (50) a day. Off
