@@ -17935,7 +17935,7 @@ Item {
                                 ? String(root.sendTokenPlan().problem || "")
                                 : ""
                             visible: planProb !== ""
-                            color: root.warn
+                            color: root.waitTone
                             font.pixelSize: root.px(15)
                             text: planProb
                         }
