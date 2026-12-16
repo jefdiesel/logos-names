@@ -258,6 +258,18 @@ file per package per version, test the signed files, one GitHub release, the pac
   `intent_status(ref)` (the asking app's intent request) and `tx_landed(hash)` (background read)
   let an app wait instead of asking again. Capabilities: `follow_ups`, `intent_status`, `tx_landed`.
 
+## Release 0.24.1 + ChunkTech 0.5.1
+
+- Names 0.24.1: build commit e8a6a703 (CI runs 49616450778 Mac, 49616848332 Linux), signed on the Mini:
+  names-0.24.1.lgx 5791b72f…, names_ui-0.24.1.lgx 5c9f3206…; pre-release `names-0.24.1`, notes CHANGES-0.24.1.md.
+- ChunkTech 0.5.1: build commit 01128cfe (branch chunktech-onesig-1215, CI run 49616456735), chunktech-0.5.1.lgx
+  8e21fbc5…; chunktech_core 0.1.0 unchanged (f69e25c4…, also attached); pre-release `chunktech-0.5.1`.
+- Tested: the signed files on a fresh Basecamp 0.4.2 test copy on the mbp (Neon, 2026-12-16, TEST-REPORT.md in
+  ~/logos-build/basecamp-kit/onesig-signed): one approval for a store and its name, main account pre-ticked, back in
+  ChunkTech, no second sheet, no red line, name registered with the stored `cid`, gateway bytes identical.
+- Package repository deployed from names-release-0221/gateway (version dbfa1bce); both real Basecamps upgraded.
+- Not in 0.24.1: fa616ba6 (new accounts only if never seen) went to 0.24.2.
+
 ## Release 0.24.0 + ChunkTech 0.5.0
 
 - Names: branch `names-intents`, build commit 8b81c6fe (CI 49336684886; Basecamp packages macOS run
