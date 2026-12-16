@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Faucet for Logos Names on the public LEZ testnet.
 
-POST /faucet {"account": "<base58 account id>"} sends DRIP base units from the
+POST /faucet {"account": "<base58 account id or 66-hex initial key>"} sends DRIP base units from the
 faucet account. Listens on localhost only; the Cloudflare tunnel
 (lez.buggers.online/faucet) forwards to it with the caller's address in
 CF-Connecting-IP. Limits: each account once a day, each address once a day,
@@ -45,6 +45,9 @@ DAY = 86400
 STATE = os.environ.get("FAUCET_STATE", f"{HOME}/faucet-state.json")
 PORT = int(os.environ.get("FAUCET_PORT", 3041))
 ACCOUNT = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
+# LEZ 0.4.1: a public account that has never been used is paid through its
+# initial key (66 hex, as `wallet account show` prints it), not its ID.
+INITIAL_KEY = re.compile(r"^[0-9a-fA-F]{66}$")
 ENV = dict(os.environ, LEE_WALLET_HOME_DIR=WALLET, LOGOS_NAMES_RPC=RPC)
 
 def balance(account):
@@ -53,6 +56,14 @@ def balance(account):
     request = urllib.request.Request(RPC, body, {"Content-Type": "application/json"})
     with urllib.request.urlopen(request, timeout=20) as response:
         return int(json.load(response)["result"])
+
+
+def landed(tx):
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "getTransaction",
+                       "params": [tx]}).encode()
+    request = urllib.request.Request(RPC, body, {"Content-Type": "application/json"})
+    with urllib.request.urlopen(request, timeout=20) as response:
+        return json.load(response).get("result") is not None
 
 
 lock = threading.Lock()  # guards the state file
@@ -67,11 +78,13 @@ def forget(record):
         save(state)
 
 
-def confirm(process, record, before, amount):
+def confirm(process, record, before, amount, tx):
     """Waits until the tokens arrive. LEZ includes failed transactions, and a
     late inclusion looks like a timeout to the wallet, so the recipient's
-    balance is what counts. A send that never arrives is forgotten, so the
-    account may ask again."""
+    balance is what counts. A send to an initial key (an account not used yet,
+    whose ID the faucet doesn't know) counts once its transaction is in a
+    block. A send that never arrives is forgotten, so the account may ask
+    again."""
     try:
         process.communicate(timeout=600)
     except subprocess.TimeoutExpired:
@@ -79,7 +92,10 @@ def confirm(process, record, before, amount):
     try:
         for _ in range(60):
             try:
-                if balance(record["account"]) >= before + amount:
+                if before is None:
+                    if landed(tx):
+                        return
+                elif balance(record["account"]) >= before + amount:
                     return
             except (OSError, ValueError, KeyError):
                 pass
@@ -130,8 +146,11 @@ class Handler(BaseHTTPRequestHandler):
             account = account.removeprefix("Public/")
         except (ValueError, KeyError, TypeError, AttributeError):
             return self.reply(400, {"error": 'send {"account": "<account id>"}'})
-        if not ACCOUNT.match(account):
-            return self.reply(400, {"error": "that is not a public account ID"})
+        initial_key = bool(INITIAL_KEY.match(account))
+        if initial_key:
+            account = account.lower()
+        elif not ACCOUNT.match(account):
+            return self.reply(400, {"error": "that is not a public account ID or initial key"})
         # Through the Cloudflare tunnel the caller's address is in CF-Connecting-IP;
         # the old gateway Worker put it in X-Client-IP.
         address = self.headers.get("CF-Connecting-IP") or self.headers.get("X-Client-IP", "local")
@@ -163,7 +182,7 @@ class Handler(BaseHTTPRequestHandler):
                     if len(sends) >= PER_DAY:
                         return self.reply(429, {"error": "the faucet's daily limit is spent; try tomorrow"})
                 try:
-                    before = balance(account)
+                    before = None if initial_key else balance(account)
                     funds = balance(FAUCET)
                 except (OSError, ValueError, KeyError):
                     return self.reply(409, {"error": "cannot reach the chain; try again shortly"})
@@ -179,7 +198,8 @@ class Handler(BaseHTTPRequestHandler):
                 save(state)
             process = subprocess.Popen(
                 [NAMES, "wallet", "auth-transfer", "send", "--from", f"Public/{FAUCET}",
-                 "--to", f"Public/{account}", "--amount", str(amount)],
+                 *(["--to-initial-key", account] if initial_key else ["--to", f"Public/{account}"]),
+                 "--amount", str(amount)],
                 env=ENV, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             tx = None
             for line in process.stdout:
@@ -194,7 +214,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(422, {"error": "the transfer could not be sent; try again shortly"})
             # Inclusion on the public testnet can take minutes, longer than a
             # proxied request may stay open: answer now, confirm in the background.
-            threading.Thread(target=confirm, args=(process, record, before, amount), daemon=True).start()
+            threading.Thread(target=confirm, args=(process, record, before, amount, tx), daemon=True).start()
             handed_off = True
         finally:
             if not handed_off:
