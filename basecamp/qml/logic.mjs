@@ -2167,7 +2167,7 @@ export function bridgeNetStatus(value, clock, name, reading) {
     if (read && read.reset_at)
         out.reset = networkResetLine(read.reset_at, name, clock) + " Settings → Network says whether it has new ids."
     if (!read) {
-        out.line = error ? "Can't read the LEZ testnet: " + error.replace(/^can't reach the (bridge test network|LEZ testnet): /, "") : "Reading the LEZ testnet…"
+        out.line = error ? "Can't read the LEZ testnet: " + plainNetworkWords(error.replace(/^can't reach the (bridge test network|LEZ testnet): /, "")) : "Reading the LEZ testnet…"
         out.tone = error ? "bad" : "plain"
         return out
     }
@@ -3252,14 +3252,14 @@ export function claimErrorTitle(code) {
         cfg_mismatch: "This deposit is for another bridge", token_not_registered: "Token not supported",
         bad_denomination: "Not a valid amount", wrong_amount: "Not a valid amount",
         wrong_leaf: "The claim file's leaf does not match", not_in_vault: "No such deposit in the vault",
-        not_final: "Not final on Sepolia yet", root_not_attested: "Not recorded on the bridge test network yet",
+        not_final: "Not final on Sepolia yet", root_not_attested: "Not recorded on the LEZ testnet yet",
         already_claimed: "Already claimed", minting_frozen: "Claims are paused", minting_frozen_token: "Claims of this token are paused",
         leaves_mismatch: "The vault's deposits don't add up here", no_bridge: "No bridge on this network",
         wrong_chain: "This bridge belongs to another network", bridge_unreadable: "The bridge's settings can't be read",
         bad_config: "The bridge module's settings are out of date", no_relay: "No claim relay for this bridge",
         relay_cap: "The relay's limit is reached", relay_funds: "The relay is out of funds", relay_once: "The relay already sent this claim",
         relay_refused: "The relay refused the claim", relay_other_bridge: "The relay no longer pays claims on this vault", relay_busy: "The relay is busy", relay_unavailable: "The relay is not answering",
-        rate_limited: "Too many requests just now", unreachable: "The bridge test network can't be reached",
+        rate_limited: "Too many requests just now", unreachable: "The LEZ testnet can't be reached",
         eth_unreachable: "Sepolia can't be read", wrong_account: "Wrong account", busy: "The relay was busy",
         landed_or_used: "Your account was used since you approved", reverted: "Included, then refused",
         wallet_failed: "Your Names Wallet could not finish it", wallet_rejected: "Nothing was sent",
@@ -3738,7 +3738,7 @@ export function claimErrorLine(code, error) {
         private_account: "This deposit is for a private account. Private claims aren't in this wallet yet.",
         bad_file: "That isn't a claim file. Choose the file the deposit page gave you.",
         not_in_vault: "No such deposit in the vault yet. Check the file, or try again later.",
-        unreachable: "The bridge test network can't be reached. Try again.",
+        unreachable: "The LEZ testnet can't be reached. Try again.",
         eth_unreachable: "Sepolia can't be read just now. Try again.",
         // The bridge's own words say which: no, nobody answered within 10 minutes, or cancelled.
         wallet_rejected: /didn't answer|Nobody answered/i.test(String(e.message || "")) ? approvalEndedLine("expired")
@@ -4834,7 +4834,7 @@ export function faucetReply(value, grouped) {
     if (v.ok === true)
         return { line: "Got " + g(String(v.amount || "0")) + " LEZ" + (v.block ? " · block " + String(v.block) : "") + ".", kind: "done", retry: false }
     var waits = ["busy", "rate_limited", "already_today", "pending"]
-    var reason = String(v.reason || "") || (v.code === "already_today" ? "This account already had test LEZ today." : v.code === "faucet_empty" ? "The faucet is empty for now." : v.code === "pending" ? "Asking the faucet…" : "The faucet said no.")
+    var reason = plainNetworkWords(String(v.reason || "")) || (v.code === "already_today" ? "This account already had test LEZ today." : v.code === "faucet_empty" ? "The faucet is empty for now." : v.code === "pending" ? "Asking the faucet…" : "The faucet said no.")
     // `pending`: the module asks the faucet on its own thread; the app asks it again for the answer.
     return { line: reason, kind: v.code === "pending" ? "working" : waits.indexOf(String(v.code || "")) >= 0 ? "waiting" : "problem", retry: v.retry === true, pending: v.code === "pending" }
 }
@@ -5365,7 +5365,7 @@ export function removeReply(value, kind) {
         unknown: "This one can't be checked here, so it stays.",
         not_found: "It was already gone from this computer.",
         unreachable: receive ? "Couldn't read Sepolia just now, so nothing was removed. Try again in a moment."
-                             : "Couldn't read the bridge test network just now, so nothing was removed. Try again in a moment."
+                             : "Couldn't read the LEZ testnet just now, so nothing was removed. Try again in a moment."
     }
     var line = v.text ? String(v.text) : (words[code] || (v.removed === true ? "Removed." : "It stays: the bridge didn't remove it."))
     if (v.removed === true || code === "not_found")
@@ -7123,6 +7123,27 @@ export function activeAppRequestUpdate(outcome, active) {
         return { done: false, refresh: false, notice: "", tone: "waiting" }
     var state = String(outcome.state || "")
     var tx = shortTx(outcome.tx)
+    if (kind === "own_call") {
+        var acct = active && active.account ? String(active.account) : "your account"
+        var tok = clean(String(active && active.token_name ? active.token_name : "the token")) || "the token"
+        if (state === "running" || state === "sent")
+            return { done: false, refresh: false, notice: "Sent; waiting for its block (about 60 seconds)…", tone: "waiting" }
+        if (state === "done")
+            return { done: true, refresh: true, notice: "Set up. " + acct + " can now receive " + tok + "; it's on your list.", tone: false }
+        if (state === "failed")
+            return { done: true, refresh: true, notice: "Set-up didn't finish: " + plainNetworkWords(bridgeText(outcome.problem || outcome.error || "it didn't finish", 240)), tone: true }
+        return { done: true, refresh: false, notice: "", tone: false }
+    }
+    if (kind === "own_wrap") {
+        var title = clean(String(active && active.title ? active.title : "Wrap")) || "Wrap"
+        if (state === "running" || state === "sent")
+            return { done: false, refresh: false, notice: title + ": sent, waiting for its block (about 60 seconds)…", tone: "waiting" }
+        if (state === "done")
+            return { done: true, refresh: true, notice: title + ": done.", tone: false }
+        if (state === "failed")
+            return { done: true, refresh: true, notice: title + " didn't finish: " + plainNetworkWords(bridgeText(outcome.problem || outcome.error || "it didn't finish", 240)), tone: true }
+        return { done: true, refresh: false, notice: "", tone: false }
+    }
     if (state === "running") {
         if (outcome.phase === "submit")
             return { done: false, refresh: false, notice: "Submitting for " + who + "…", tone: "waiting" }
@@ -9142,4 +9163,316 @@ export function tokenSendTarget(definition, plan, fromPrivate, isOfficial) {
     if (fromPrivate || !isOfficial || !plan || !plan.ok || !plan.source)
         return def
     return JSON.stringify({ definition: def, from: plan.source })
+}
+
+// ── 0.24.2: no empty pages, no false alarms ──────────────────────────────────────────────
+
+/// Rewrites any legacy "bridge test network" phrasing from module replies into "LEZ testnet".
+export function plainNetworkWords(text) {
+    var s = String(text === undefined || text === null ? "" : text)
+    if (s === "")
+        return ""
+    return s
+        .replace(/\bThe bridge test network\b/g, "The LEZ testnet")
+        .replace(/\bthe bridge test network\b/g, "the LEZ testnet")
+        .replace(/\bBridge test network\b/g, "LEZ testnet")
+        .replace(/\bbridge test network\b/g, "LEZ testnet")
+}
+
+/// What the Register page shows when `wallet` has no usable (funded) public account yet,
+/// so an available name never lands on an empty page below "Register from a public account below."
+/// Returns `null` for locked/reserved names, else `{title, text, actionLabel, faucetAccount, faucetLabel}`.
+export function registerEmptyState(opts) {
+    var o = opts || {}
+    if (o.locked === true)
+        return null
+    var hasWallet = o.hasWallet === true
+    var pubRaw = String(o.publicAccount || "").trim()
+    var pubId = pubRaw.replace(/^Public\//, "")
+    var pub = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(pubId) ? "Public/" + pubId : ""
+    var net = String(o.namesNet || "0.4")
+    if (!hasWallet) {
+        return {
+            title: "Create a wallet first",
+            text: "You need a wallet with a funded public account to register a name.",
+            actionLabel: "Create my wallet",
+            faucetAccount: "",
+            faucetLabel: ""
+        }
+    }
+    if (pub !== "") {
+        var faucetOn = o.faucetOffered === true
+        var amt = String(o.faucetAmount || "0")
+        return {
+            title: faucetOn ? "Get test LEZ to register" : "Add LEZ to register",
+            text: faucetOn
+                ? "Your public account has no LEZ yet. Claim free test LEZ from the faucet below, or open your Wallet."
+                : "Your public account has no LEZ yet. Add LEZ to it in your Wallet first.",
+            actionLabel: "Open Wallet",
+            faucetAccount: faucetOn ? pub : "",
+            faucetLabel: faucetOn ? "Get " + grouped(amt) + " test LEZ" : ""
+        }
+    }
+    return {
+        title: "No public account yet",
+        text: net === "0.4"
+            ? "Names on LEZ 0.4.1 are registered from a public account. Open your Wallet to add one."
+            : "Registering publicly needs a public account. Open your Wallet to add one.",
+        actionLabel: "Open Wallet",
+        faucetAccount: "",
+        faucetLabel: ""
+    }
+}
+
+/// Estimated network fee (digit string) for registering a name, or "" when no quote is available.
+export function registerFeeAbout(feeQuote, fromPrivate) {
+    if (fromPrivate) {
+        var est = feeQuote ? feeQuote.private_transfer : null
+        var about = est && est.about !== null && est.about !== undefined ? String(est.about).trim() : ""
+        return /^[0-9]+$/.test(about) ? about : ""
+    }
+    var base = feeQuote ? Number(feeQuote.base_fee_exec) : NaN
+    if (base > 0 && isFinite(base))
+        return String(Math.ceil(CALL_CYCLES.register * base / 1000) * 1000)
+    return ""
+}
+
+/// Registration price line with explicit LEZ unit and the estimated network fee when known.
+export function registerPriceLine(qp, feeQuote, fromPrivate) {
+    if (!qp || typeof qp !== "object")
+        return ""
+    var fee = registerFeeAbout(feeQuote, fromPrivate)
+    if (qp.mode === "deposit") {
+        return "Deposit " + grouped(qp.total) + " LEZ, refunded in full when you release it"
+            + (fee !== "" ? ", plus a network fee of about " + grouped(fee) + " LEZ." : ", plus a network fee.")
+    }
+    var breakdown = someAmount(qp.premium)
+        ? " (base " + grouped(qp.base) + " LEZ + re-release premium " + grouped(qp.premium) + " LEZ)"
+        : ""
+    return "Price for " + qp.label + ": " + grouped(qp.total) + " LEZ" + breakdown
+        + (fee !== "" ? ", plus a network fee of about " + grouped(fee) + " LEZ." : ", plus a network fee.")
+}
+
+/// Chosen account's LEZ balance next to what registering needs (price + fee/hold).
+export function registerBalanceLine(balance, shortfall) {
+    var bal = balance !== undefined && balance !== null ? String(balance).trim() : ""
+    if (!/^[0-9]+$/.test(bal))
+        return ""
+    var sf = shortfall || null
+    var needed = sf && sf.needed && /^[0-9]+$/.test(String(sf.needed)) ? String(sf.needed) : ""
+    if (needed === "" || needed === "0")
+        return "Your account has " + grouped(bal) + " LEZ."
+    if (sf.enough === false) {
+        var shortAmt = sf.short && /^[0-9]+$/.test(String(sf.short)) ? String(sf.short) : subDigitsOrZero(needed, bal)
+        return "Your account has " + grouped(bal) + " LEZ — needs about " + grouped(needed) + " LEZ (" + grouped(shortAmt) + " LEZ short)."
+    }
+    return "Your account has " + grouped(bal) + " LEZ (needs about " + grouped(needed) + " LEZ including fee hold)."
+}
+
+/// When the chosen term doesn't fit `balance`, returns the longest shorter term that fits
+/// (`{term, label, total, needed}`), or `null` if none fits (or already on 30 days / deposit mode).
+export function registerShorterTerm(quote, currentTerm, balance, tool, feeQuote) {
+    if (!quote || typeof quote !== "object" || quote.mode === "deposit")
+        return null
+    var order = ["30d", "1y", "5y", "permanent"]
+    var idx = order.indexOf(String(currentTerm || "1y"))
+    if (idx <= 0)
+        return null
+    for (var i = idx - 1; i >= 0; i--) {
+        var t = order[i]
+        var qp = quotePrice(quote, t)
+        if (!qp)
+            continue
+        var sf = registerShortfall(balance, { deposit: qp.total }, tool, feeQuote)
+        if (sf.enough)
+            return { term: t, label: qp.label, total: qp.total, needed: sf.needed }
+    }
+    return null
+}
+
+/// Plain-English reason when the public Register button is disabled and no other notice explains why.
+export function registerDisabledReason(opts) {
+    var o = opts || {}
+    if (o.sending || o.followed || o.pendingCommitBlocks || o.inGrace || o.shortfallEnough === false)
+        return ""
+    if (o.alreadyMine)
+        return "You already hold this name."
+    if (o.quoteLoading)
+        return "Checking the price…"
+    if (!o.deposit)
+        return "Checking the registry price…"
+    if (o.deposit.tier === "locked")
+        return "Reserved names can't be registered here."
+    if (o.deposit.mode === "unconfigured")
+        return "This registry isn't open for registrations yet."
+    return ""
+}
+
+export const FAUCET_WAITING_LINE = "Asked the faucet. Test LEZ usually arrives in a minute or two."
+export const FAUCET_POLL_MS = 15000
+export const FAUCET_POLL_WINDOW_MS = 240000
+
+/// True when a faucet request was sent and then timed out waiting for the HTTP/RPC response
+/// (the faucet waits ~60-70 s for its transaction to land in a block). False when the request
+/// could not be sent (DNS/connect refused) or the faucet itself refused.
+export function faucetTimedOutAfterSend(message) {
+    var s = String(message || "")
+    if (s === "")
+        return false
+    if (/dns|resolve|connection refused|failed to connect|connect timed out|timed out connecting|network is unreachable|host is unreachable|refused bridge_faucet|no such method|HTTP 4\d\d|isn't a public account|LEZ 0\.3/i.test(s))
+        return false
+    return /timed out reading response|read timed out|timeout reading|response timed out|timed out waiting|gateway time-?out|HTTP 504|reply broke off|took too long|didn't answer|no answer/i.test(s)
+}
+
+/// Classifies a `faucet_claim` error callback: post-send response timeouts become amber "waiting"
+/// (and trigger balance polling); real send failures or refusals stay red "problem".
+export function faucetClaimError(message, format) {
+    if (faucetTimedOutAfterSend(message))
+        return { timedOutAfterSend: true, line: FAUCET_WAITING_LINE, kind: "waiting" }
+    var text = plainNetworkWords(typeof format === "function" ? format(message) : String(message || ""))
+    return { timedOutAfterSend: false, line: text, kind: noticeKind(text, true) }
+}
+
+/// Native LEZ balance (digit string) for `account` from `bridgeNet.read.accounts` or `wallet`,
+/// or `""` when not yet read. An account read as `found: false` has `"0"`.
+export function bridgeNetNativeFor(bridgeNet, account, wallet) {
+    var want = String(account || "").replace(/^Public\//, "")
+    if (want === "")
+        return ""
+    var accts = bridgeNet && bridgeNet.read && Array.isArray(bridgeNet.read.accounts) ? bridgeNet.read.accounts : []
+    for (var i = 0; i < accts.length; i++) {
+        var a = accts[i]
+        if (!a || String(a.account || "").replace(/^Public\//, "") !== want)
+            continue
+        if (a.found === true && a.native !== undefined && a.native !== null && /^[0-9]+$/.test(String(a.native)))
+            return String(a.native)
+        if (a.found === false)
+            return "0"
+    }
+    var w = Array.isArray(wallet) ? wallet : []
+    for (var j = 0; j < w.length; j++) {
+        var wa = w[j]
+        if (wa && String(wa.account || "").replace(/^Public\//, "") === want && wa.balance !== undefined && wa.balance !== null && /^[0-9]+$/.test(String(wa.balance)))
+            return String(wa.balance)
+    }
+    return ""
+}
+
+/// Reconciles `faucetState` against the latest balances:
+/// - When an account's balance rises above its pre-faucet `before` snapshot, clears any waiting or
+///   stale red faucet error and replaces it with `"Arrived: +X LEZ."` (`kind: "done"`).
+/// - When a timeout-wait window (`watchUntil`) elapses with no rise yet, stops polling cleanly.
+/// Returns `{state, changed, arrived}`.
+export function reconcileFaucetStates(faucetState, bridgeNet, wallet, nowMs) {
+    var cur = faucetState && typeof faucetState === "object" ? faucetState : {}
+    var keys = Object.keys(cur)
+    var next = {}
+    var changed = false
+    var arrived = false
+    var now = Number(nowMs) || 0
+    for (var i = 0; i < keys.length; i++) {
+        var acct = keys[i]
+        var st = cur[acct]
+        if (!st || typeof st !== "object") {
+            next[acct] = st
+            continue
+        }
+        var watchUntil = Number(st.watchUntil) || 0
+        var before = st.before !== undefined && st.before !== null ? String(st.before) : ""
+        var canClear = !st.busy && (st.kind === "waiting" || st.kind === "problem" || watchUntil > 0)
+        if (canClear) {
+            var nowBal = bridgeNetNativeFor(bridgeNet, acct, wallet)
+            var rose = false
+            var diff = "0"
+            if (/^[0-9]+$/.test(nowBal)) {
+                if (/^[0-9]+$/.test(before)) {
+                    diff = subDigitsOrZero(nowBal, before)
+                    rose = someAmount(diff)
+                } else if (before === "" && someAmount(nowBal)) {
+                    diff = nowBal
+                    rose = true
+                }
+            }
+            if (rose) {
+                next[acct] = { busy: false, line: "Arrived: +" + grouped(diff) + " LEZ.", kind: "done", before: "", watchUntil: 0 }
+                changed = true
+                arrived = true
+                continue
+            }
+            if (watchUntil > 0 && now > 0 && now >= watchUntil) {
+                next[acct] = { busy: false, line: "Still waiting for test LEZ. Refresh your balance in a moment or try the faucet again.", kind: "waiting", before: before, watchUntil: 0 }
+                changed = true
+                continue
+            }
+        }
+        next[acct] = st
+    }
+    return { state: changed ? next : cur, changed: changed, arrived: arrived }
+}
+
+/// True while any account in `faucetState` is polling for a timed-out faucet grant to arrive.
+export function faucetAnyWatching(faucetState) {
+    if (!faucetState || typeof faucetState !== "object")
+        return false
+    var keys = Object.keys(faucetState)
+    for (var i = 0; i < keys.length; i++) {
+        var st = faucetState[keys[i]]
+        if (st && Number(st.watchUntil) > 0)
+            return true
+    }
+    return false
+}
+
+/// True if `bridgeNet.read.accounts` shows at least one of `ownAccounts` holding native LEZ > 0.
+export function bridgeNetHasFunded(bridgeNet, ownAccounts) {
+    var accts = bridgeNet && bridgeNet.read && Array.isArray(bridgeNet.read.accounts) ? bridgeNet.read.accounts : []
+    var own = Array.isArray(ownAccounts) ? ownAccounts.map(function(a) { return String(a || "").replace(/^Public\//, "") }) : null
+    for (var i = 0; i < accts.length; i++) {
+        var a = accts[i]
+        if (!a || a.found !== true || a.watched === true)
+            continue
+        var id = String(a.account || "").replace(/^Public\//, "")
+        if (own !== null && own.length > 0 && own.indexOf(id) < 0)
+            continue
+        if (someAmount(a.native))
+            return true
+    }
+    return false
+}
+
+/// True when `notice` is a token set-up / new-account waiting notice that should clear once set-up lands.
+export function isTokenSetupWaitNotice(text) {
+    var s = String(text || "")
+    return /^Sent; waiting for its block\b/.test(s)
+        || (/^Sending [0-9,]+ LEZ to your new account for /.test(s) && /then it is set up\.$/.test(s))
+}
+
+/// Built-in metadata for the one-time LEZ 0.4.1 proving tool download (mirrors
+/// `basecamp-module/rust-lib/src/prover_tool.json`, verified against it in `logic.test.mjs`).
+export const PROVER_TOOL = {
+    lez_version: "0.4.1",
+    url: "https://github.com/jefdiesel/logos-names/releases/download/names-0.21.0/names-lez04-prove-macos-arm64",
+    sha256: "7b489718b9bce5e4b311877327f7fd48118f30f3abf27e42067bb4b296d117b9",
+    approx_mb: 78,
+    verify_line: "Checked against the fingerprint built into this app before it is used."
+}
+
+export const PROVER_SETUP_LEAD = "One-time setup: download the proving tool (about 78 MB) so Names can preview what calls move and prove private transactions on this computer."
+
+/// True on LEZ 0.4 when the wallet is set up and the active names tool cannot yet prove or
+/// produce the token-movement report, so the proving tool setup step should be offered up front.
+export function proverSetupNeeded(namesNet, hasCliWallet, toolNow, cliPath) {
+    if (String(namesNet || "") !== "0.4" || hasCliWallet !== true || !cliPath)
+        return false
+    if (!toolNow || typeof toolNow !== "object")
+        return false
+    return toolNow.bare === true || toolNow.prove !== true || toolNow.token_report !== true
+}
+
+/// Short form of a token definition address: first 6 … last 4 (e.g. `A8gixP…bVzm`).
+export function tokenAddressShort(definition) {
+    var id = String(definition || "").trim()
+    if (id === "")
+        return ""
+    return id.length > 12 ? id.substr(0, 6) + "…" + id.substr(id.length - 4) : id
 }

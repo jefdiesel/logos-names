@@ -524,7 +524,7 @@ Item {
     /// A message as a sentence. One that opens with a name keeps the name's
     /// lower case.
     function sentence(message) {
-        var text = String(message).trim()
+        var text = Logic.plainNetworkWords(String(message).trim())
         if (text === "")
             return ""
         // The sequencer refusing a second change while one from the same account waits (round 2).
@@ -1022,6 +1022,8 @@ Item {
             // re-check (Names 0.21.18).
             if (wallet.length === 0 && walletProblem === Logic.WALLET_NO_FUNDS && Logic.balanceShowsFunds(value))
                 loadWallet(false)
+            if (Logic.balanceShowsFunds(value))
+                faucetError = ""
             // Balances the sequencer didn't give show as unknown, and this says which.
             balanceNote = Logic.readNote(reply)
             // The module answered with its last read while a newer one is under way: asked again.
@@ -1259,37 +1261,74 @@ Item {
         }, 30000)
     }
     function faucetSet(account, st) {
-        var all = faucetState
+        var all = Object.assign({}, faucetState)
         all[account] = st
         faucetState = all
         faucetStateChanged()
     }
+    function reconcileFaucet(bn, w, skipWallet) {
+        var res = Logic.reconcileFaucetStates(faucetState, bn, w, Date.now())
+        if (res.changed) {
+            faucetState = res.state
+            faucetStateChanged()
+        }
+        if (res.arrived) {
+            if (skipWallet !== true)
+                loadWallet(false)
+            loadFaucetInfo()
+        }
+    }
+    property bool faucetPolling: false
+    function scheduleFaucetPoll() {
+        if (faucetPolling || !Logic.faucetAnyWatching(faucetState))
+            return
+        faucetPolling = true
+        againAfter(Logic.FAUCET_POLL_MS, function() {
+            faucetPolling = false
+            reconcileFaucet(bridgeNet, wallet)
+            if (Logic.faucetAnyWatching(faucetState)) {
+                loadBridgeNet(true)
+                loadWallet(false)
+                scheduleFaucetPoll()
+            }
+        })
+    }
     /// "Get 10,000,000 test LEZ": the module asks the faucet by the account's public key; the
     /// answer comes once the transfer is in a block. A busy faucet is asked again (3 times).
-    function getTestLez(account, tries) {
+    function getTestLez(account, tries, beforeArg) {
         var n = tries || 0
-        faucetSet(account, { busy: true, line: n > 0 ? "The faucet is busy; asking again…" : "", kind: "working" })
+        var before = beforeArg !== undefined ? String(beforeArg) : Logic.bridgeNetNativeFor(bridgeNet, account, wallet)
+        faucetSet(account, { busy: true, line: n > 0 ? "The faucet is busy; asking again…" : "", kind: "working", before: before, watchUntil: 0 })
         askLater("faucet_claim", [account], function(value) {
             var r = Logic.faucetReply(value, Logic.grouped)
             // The ask under way (the module waits for the faucet on its own thread): asked again for
             // its answer, every 3 s for up to 3 minutes; never a second ask of the faucet.
             if (r.pending && n < 60) {
-                faucetSet(account, { busy: true, line: r.line, kind: "working" })
-                againAfter(3000, function() { getTestLez(account, n + 1) })
+                faucetSet(account, { busy: true, line: r.line, kind: "working", before: before, watchUntil: 0 })
+                againAfter(3000, function() { getTestLez(account, n + 1, before) })
                 return
             }
             if (r.retry && !r.pending && n < 3) {
-                faucetSet(account, { busy: true, line: r.line, kind: "waiting" })
-                againAfter(5000, function() { getTestLez(account, n + 1) })
+                faucetSet(account, { busy: true, line: r.line, kind: "waiting", before: before, watchUntil: 0 })
+                againAfter(5000, function() { getTestLez(account, n + 1, before) })
                 return
             }
-            faucetSet(account, { busy: false, line: r.line, kind: r.kind })
+            faucetSet(account, { busy: false, line: r.line, kind: r.kind, before: r.kind === "done" ? "" : before, watchUntil: 0 })
             if (r.kind === "done") {
                 loadBridgeNet(true)
+                loadWallet(false)
                 loadFaucetInfo()
             }
         }, function(message) {
-            faucetSet(account, { busy: false, line: sentence(message), kind: Logic.noticeKind(message, true) })
+            var err = Logic.faucetClaimError(message, sentence)
+            if (err.timedOutAfterSend) {
+                faucetSet(account, { busy: false, line: err.line, kind: "waiting", before: before, watchUntil: Date.now() + Logic.FAUCET_POLL_WINDOW_MS })
+                loadBridgeNet(true)
+                loadWallet(false)
+                scheduleFaucetPoll()
+                return
+            }
+            faucetSet(account, { busy: false, line: err.line, kind: err.kind, before: before, watchUntil: 0 })
         }, 150000)
     }
     /// `fresh`: a read made now (after a claim or a burn the kept one may be from before it).
@@ -1298,6 +1337,9 @@ Item {
         askLater("bridge_net_balances", [asked], onNet(function(value) {
             bridgeNet = value
             bridgeNetProblem = ""
+            reconcileFaucet(value, wallet)
+            if (wallet.length === 0 && walletProblem !== "" && Logic.bridgeNetHasFunded(value, bridgeNetAccounts))
+                loadWallet(false)
             loadAddedTokens()
             // A reset this read saw first (the module dropped its reads): everything read again.
             var resetAt = value && value.read && value.read.reset_at && Number(value.read.reset_at) > Date.now() / 1000 - 3600 ? Number(value.read.reset_at) : 0
@@ -1881,9 +1923,13 @@ Item {
                 if (state === "running" || state === "sent") {
                     root.tokAddLine = f.kind === "fund" ? "Sending LEZ to the new account… one block, about 60 seconds." : "Setting up " + Logic.idShort(f.account) + "… one block, about 60 seconds."
                     root.tokAddKind = "working"
+                    if (root.noticeAt === "" && Logic.isTokenSetupWaitNotice(root.notice))
+                        root.notice = ""
                     return
                 }
                 root.tokAddFollow = null
+                if (root.noticeAt === "" && Logic.isTokenSetupWaitNotice(root.notice))
+                    root.notice = ""
                 if (state === "done" && f.kind === "fund") {
                     root.loadBridgeNet(true)
                     // The token it was made for, whatever was checked since.
@@ -6262,6 +6308,8 @@ Item {
                 return
             var before = cliStatus
             cliStatus = Logic.mergeCliStatus(cliStatus, Logic.onNet(value, net))
+            if (value && value.tool && !Logic.proverSetupNeeded(net, true, value.tool, String(value.cli || cliPath || "")))
+                installProblem = ""
             if (before && before.wallet && !(cliStatus && cliStatus.wallet))
                 console.log("names_ui: the module says there is no wallet now:", JSON.stringify(value))
             if (value && value.installing && installJob === null)
@@ -6929,6 +6977,9 @@ Item {
             if (senderIndex >= funded.length + privateWallet.length)
                 senderIndex = 0
             walletProblem = funded.length > 0 ? "" : Logic.WALLET_NO_FUNDS
+            if (funded.length > 0)
+                faucetError = ""
+            reconcileFaucet(bridgeNet, funded, true)
             if (fromIndex >= funded.length)
                 fromIndex = 0
             console.log("names_ui: wallet has", funded.length, "funded account(s)")
@@ -11142,23 +11193,67 @@ Item {
                 loadAppGrants()
                 return
             }
+            var followedTok = tokAddFollow !== null && tokAddFollow.id === request.id
             // The page it is about, before its line is said (showRequestPage).
             if (approve && !drawnHere && !appIsOwn(request))
                 showRequestPage(request)
             if (approve && appIsOwn(request) && (request.own === "wrap" || request.own === "unwrap")) {
                 var verb = request.own === "wrap" ? "Wrapped" : "Unwrapped"
-                say(value && (value.state === "sent" || value.state === "running")
+                var wrapWaiting = value && (value.state === "sent" || value.state === "running")
+                say(wrapWaiting
                     ? String(request.title || verb) + ": sent, waiting for its block (about 60 seconds)…"
                     : String(request.title || verb) + ": done.",
-                    value && (value.state === "sent" || value.state === "running") ? "waiting" : false)
+                    wrapWaiting ? "waiting" : false)
+                if (wrapWaiting) {
+                    appActiveRequest = { id: request.id, kind: "own_wrap", title: String(request.title || verb) }
+                    appActiveTimer.restart()
+                }
                 loadBridgeNet(true)
-            } else if (approve && appIsOwn(request) && request.kind === "transfer")
-                say("Sending " + grouped(request.amount) + " LEZ to your new account for " + Logic.clean(String(request.for_token_name || "the token")) + ". One block, about 60 seconds; then it is set up.", "waiting")
-            else if (approve && appIsOwn(request) && request.kind === "call")
-                say(value && value.state === "sent" ? "Sent; waiting for its block (about 60 seconds)…" : "Set up: " + accountShort(request.account) + " can now receive " + Logic.clean(String(request.token_name || "the token")) + ".", value && value.state === "sent" ? "waiting" : false)
-            else if (!approve && appIsOwn(request))
-                say("Not approved. Nothing was sent.", false)
-            else if (approve && appIsToken(request))
+            } else if (approve && appIsOwn(request) && request.kind === "transfer") {
+                if (followedTok) {
+                    tokAddLine = "Sending LEZ to the new account… one block, about 60 seconds."
+                    tokAddKind = "working"
+                    if (noticeAt === "")
+                        notice = ""
+                } else {
+                    say("Sending " + grouped(request.amount) + " LEZ to your new account for " + Logic.clean(String(request.for_token_name || "the token")) + ". One block, about 60 seconds; then it is set up.", "waiting")
+                }
+            } else if (approve && appIsOwn(request) && request.kind === "call") {
+                var callSent = value && value.state === "sent"
+                if (followedTok) {
+                    if (callSent) {
+                        tokAddLine = "Setting up " + Logic.idShort(tokAddFollow.account) + "… one block, about 60 seconds."
+                        tokAddKind = "working"
+                    } else {
+                        tokAddLine = "Set up. " + Logic.keyShown(tokAddFollow.account) + " can now receive " + tokAddFollow.name + "; it's on your list."
+                        tokAddKind = ""
+                        tokAddFollow = null
+                        loadAddedTokens(true)
+                        loadBridgeNet(true)
+                        loadTokenSlots()
+                    }
+                    if (noticeAt === "")
+                        notice = ""
+                } else if (callSent) {
+                    say("Sent; waiting for its block (about 60 seconds)…", "waiting")
+                    appActiveRequest = { id: request.id, kind: "own_call", account: accountShort(request.account), token_name: Logic.clean(String(request.token_name || "the token")) }
+                    appActiveTimer.restart()
+                } else {
+                    say("Set up: " + accountShort(request.account) + " can now receive " + Logic.clean(String(request.token_name || "the token")) + ".", false)
+                    loadAddedTokens(true)
+                    loadBridgeNet(true)
+                }
+            } else if (!approve && appIsOwn(request)) {
+                if (followedTok) {
+                    tokAddFollow = null
+                    tokAddLine = "Not approved. Nothing was sent."
+                    tokAddKind = ""
+                    if (noticeAt === "")
+                        notice = ""
+                } else {
+                    say("Not approved. Nothing was sent.", false)
+                }
+            } else if (approve && appIsToken(request))
                 say("Sending " + appSends(request) + " to " + request.destination + " for " + root.appShown(request.app) + ". "
                     + (Logic.tokenSendProves(/^Private\//.test(chosen[0] || ""), request.destination) ? "It's proven on this computer first: 7-12 minutes." : (namesNet === "0.4" ? "One block, about 60 seconds." : "One block, about 30 seconds.")), "waiting")
             else if (approve && request.kind === "transfer")
@@ -12159,6 +12254,115 @@ Item {
     /// The LEZ Bridge's setup where it is needed (the claim screen, Receive, the LEZ 0.4 card): one
     /// line and at most one button, from the one state machine (Logic.bridgeSetupState). `then`: the
     /// screen the person goes back to when the step is over.
+    /// Normal (non-red) verification details shown wherever the proving tool download is offered.
+    component ProverTrustNote: ColumnLayout {
+        Layout.fillWidth: true
+        spacing: 4
+        Hint {
+            textFormat: Text.PlainText
+            font.pixelSize: root.px(14)
+            color: root.ink
+            text: Logic.PROVER_TOOL.verify_line
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+            Text {
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                text: "From: " + Logic.PROVER_TOOL.url
+                textFormat: Text.PlainText
+                wrapMode: Text.WrapAnywhere
+                color: root.dim
+                font.family: root.mono
+                font.pixelSize: root.px(12)
+            }
+            Link {
+                text: root.copiedWhat === "Proving tool URL" && root.copiedText === Logic.PROVER_TOOL.url ? "Copied" : "Copy URL"
+                color: root.dim
+                font.pixelSize: root.px(13)
+                onPressed: root.copy(Logic.PROVER_TOOL.url, "Proving tool URL")
+            }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+            Text {
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                text: "SHA-256: " + Logic.PROVER_TOOL.sha256
+                textFormat: Text.PlainText
+                wrapMode: Text.WrapAnywhere
+                color: root.dim
+                font.family: root.mono
+                font.pixelSize: root.px(12)
+            }
+            Link {
+                text: root.copiedWhat === "Proving tool SHA-256" && root.copiedText === Logic.PROVER_TOOL.sha256 ? "Copied" : "Copy SHA-256"
+                color: root.dim
+                font.pixelSize: root.px(13)
+                onPressed: root.copy(Logic.PROVER_TOOL.sha256, "Proving tool SHA-256")
+            }
+        }
+    }
+
+    /// Token definition address in short form (first 6 … last 4) with full address on click or hover,
+    /// next to Copy token address.
+    component TokenAddressRow: ColumnLayout {
+        id: tokAddrRow
+        property string address: ""
+        property bool expanded: false
+        visible: address !== ""
+        Layout.fillWidth: true
+        spacing: 4
+        Flow {
+            Layout.fillWidth: true
+            spacing: 10
+            Rectangle {
+                id: tokAddrChip
+                implicitWidth: tokAddrShortText.implicitWidth + 12
+                implicitHeight: tokAddrShortText.implicitHeight + 6
+                radius: 5
+                color: tokAddrArea.containsMouse || tokAddrRow.expanded ? root.hover : root.raised
+                border.width: 1
+                border.color: root.line
+                Text {
+                    id: tokAddrShortText
+                    anchors.centerIn: parent
+                    text: Logic.tokenAddressShort(tokAddrRow.address)
+                    textFormat: Text.PlainText
+                    color: root.ink
+                    font.family: root.mono
+                    font.pixelSize: root.px(13)
+                }
+                MouseArea {
+                    id: tokAddrArea
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: tokAddrRow.expanded = !tokAddrRow.expanded
+                }
+            }
+            Link {
+                text: root.copiedWhat === "Token address" && root.copiedText === tokAddrRow.address ? "Copied" : "Copy token address"
+                color: root.dim
+                font.pixelSize: root.px(14)
+                onPressed: root.copy(tokAddrRow.address, "Token address")
+            }
+        }
+        Text {
+            visible: tokAddrRow.expanded || tokAddrArea.containsMouse
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            text: tokAddrRow.address
+            textFormat: Text.PlainText
+            wrapMode: Text.WrapAnywhere
+            color: root.dim
+            font.family: root.mono
+            font.pixelSize: root.px(12)
+        }
+    }
+
     /// What a request asks the wallet, and Approve / Not now: the sheet over everything for
     /// another app's request, or, for this app's own Claim and Receive (`inline`), the step itself
     /// on that screen (root.appInline). The same request, checks and answer either way.
@@ -12564,20 +12768,26 @@ Item {
             }
             StatusLine {
                 readonly property string tokenWhy: sheetBody.kind === "call" ? Logic.tokenTrialProblem(sheetBody.request, root.appChosen) : ""
-                // Round 8 C10: not while the proving tool downloads (it read as if the download failed).
-                visible: tokenWhy !== "" && root.installJob === null && Logic.tokenTrialFor(sheetBody.request, root.appChosen) !== null && Logic.tokenTrialFor(sheetBody.request, root.appChosen).state !== "trying"
+                // Round 8 C10 + 0.24.2: not while the proving tool downloads, and never red when
+                // the proving tool is a normal one-time setup step (`tokenProverBox` below).
+                visible: tokenWhy !== "" && root.installJob === null && !Logic.tokenTrialNeedsProver(sheetBody.request, root.appChosen) && Logic.tokenTrialFor(sheetBody.request, root.appChosen) !== null && Logic.tokenTrialFor(sheetBody.request, root.appChosen).state !== "trying"
                 kind: "problem"
                 text: tokenWhy
             }
-            // Round 6 (R6-1): the names tool in use can't try calls, or is older than the token
-            // report: the same one-time proving tool download private claims offer. Once it is in
-            // place the wallet tries the call again by itself.
+            // Round 6 (R6-1) + 0.24.2: one-time proving tool setup step (normal styling, never red).
             ColumnLayout {
                 id: tokenProverBox
                 readonly property bool proverBusy: root.installJob !== null
                 visible: sheetBody.kind === "call" && Logic.tokenTrialNeedsProver(sheetBody.request, root.appChosen)
                 Layout.fillWidth: true
                 spacing: 8
+                Hint {
+                    visible: !tokenProverBox.proverBusy
+                    textFormat: Text.PlainText
+                    color: root.ink
+                    text: Logic.PROVER_SETUP_LEAD
+                }
+                ProverTrustNote {}
                 StatusLine {
                     visible: tokenProverBox.proverBusy
                     kind: "working"
@@ -12761,6 +12971,7 @@ Item {
                     color: root.ink
                     text: sheetBody.kind === "private_call" && sheetBody.request.prover_reason ? sheetBody.request.prover_reason : Logic.PROVER_DOWNLOAD_REASON
                 }
+                ProverTrustNote {}
                 StatusLine {
                     visible: privateCallBox.proverBusy
                     kind: "working"
@@ -16030,7 +16241,7 @@ Item {
                             RowLayout {
                                 Layout.fillWidth: true
                                 spacing: 10
-                                Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: "Bridge test network"; color: root.ink; font.family: root.sans; font.pixelSize: root.px(20); font.weight: Font.DemiBold }
+                                Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: "LEZ testnet"; color: root.ink; font.family: root.sans; font.pixelSize: root.px(20); font.weight: Font.DemiBold }
                                 Text { textFormat: Text.PlainText; text: "LEZ 0.4"; color: root.dim; font.family: root.sans; font.pixelSize: root.px(14) }
                             }
                             Hint { font.pixelSize: root.px(15); text: "Our own chain for the bridge, where bridged Sepolia tokens arrive. It is reset now and then." }
@@ -16381,13 +16592,16 @@ Item {
                                         font.pixelSize: root.px(14)
                                         text: "This " + tokRow.modelData.symbol + " account also holds " + root.grouped(tokRow.modelData.fee || "0") + " LEZ, which pays its own network fees."
                                     }
+                                    TokenAddressRow {
+                                        visible: !tokRow.modelData.lez && String(tokRow.modelData.definition || "") !== ""
+                                        address: String(tokRow.modelData.definition || "")
+                                    }
                                     Flow {
                                         Layout.fillWidth: true
                                         spacing: 14
                                         // 0.23.8 (Jef: "no buttins for send in the tokens"): Send here too, not only on the opened row.
                                         Link { visible: tokRow.sendRow !== null && !tokRow.modelData.watched && !tokRow.modelData.viewOnly && root.sendState(tokRow.sendRow).enabled; text: "Send"; font.pixelSize: root.px(14); onPressed: { root.assetGear = ""; if (tokRow.modelData.lez) root.sendFrom(tokRow.sendRow); else root.openSend(tokRow.sendRow, "") } }
                                         Link { visible: tokRow.modelData.copyable && !tokRow.modelData.lez; text: "Copy receive address"; font.pixelSize: root.px(14); onPressed: root.copy(tokRow.modelData.ata || tokRow.modelData.holdingAccount || tokRow.modelData.account, "Receive address for " + tokRow.modelData.symbol) }
-                                        Link { visible: tokRow.modelData.canonical; text: "Copy token address"; color: root.dim; font.pixelSize: root.px(14); onPressed: root.copy(tokRow.modelData.definition, "Token address") }
                                         Link { visible: tokRow.modelData.watched; text: "Stop watching"; color: root.dim; font.pixelSize: root.px(14); onPressed: root.bridgeNetWatch(tokRow.modelData.account, false) }
                                         Link { visible: tokRow.modelData.added === true; text: "Remove from list"; color: root.dim; font.pixelSize: root.px(14); onPressed: { root.assetGear = ""; root.say("Taking it off your list…", "working"); root.forgetAddedToken(tokRow.modelData.definition) } }
                                     }
@@ -16412,6 +16626,10 @@ Item {
                                         color: root.dim
                                         font.family: root.sans
                                         font.pixelSize: root.px(14)
+                                    }
+                                    TokenAddressRow {
+                                        visible: !tokRow.modelData.lez && String(tokRow.modelData.definition || "") !== ""
+                                        address: String(tokRow.modelData.definition || "")
                                     }
                                     Flow {
                                         Layout.fillWidth: true
@@ -17000,6 +17218,34 @@ Item {
                         }
                         // The faucet closed for now: its reason, once.
                         StatusLine { visible: root.walletTab === "assets" && root.faucetInfo !== null && root.faucetInfo.available === false; kind: "waiting"; text: root.faucetInfo !== null && root.faucetInfo.reason ? "Test LEZ: " + String(root.faucetInfo.reason) : "The test LEZ faucet is closed just now." }
+                        // Proving tool: normal one-time setup step up front on the Wallet page (0.24.2).
+                        Card {
+                            id: walletProverCard
+                            visible: root.walletTab === "assets" && Logic.FULL_TOOL_DOWNLOAD && (Logic.proverSetupNeeded(root.namesNet, root.hasCliWallet, root.toolNow, root.cliPath) || root.installJob !== null)
+                            Layout.fillWidth: true
+                            Part { Layout.topMargin: 0; text: "Proving tool (one-time setup, about " + Logic.PROVER_TOOL.approx_mb + " MB)" }
+                            Hint {
+                                textFormat: Text.PlainText
+                                color: root.ink
+                                text: Logic.PROVER_SETUP_LEAD
+                            }
+                            ProverTrustNote {}
+                            StatusLine {
+                                visible: root.installJob !== null
+                                kind: "working"
+                                text: root.installJob && root.installJob.line ? root.installJob.line : "Downloading the proving tool…"
+                            }
+                            StatusLine {
+                                visible: root.installProblem !== ""
+                                kind: "problem"
+                                text: root.installProblem
+                            }
+                            Action {
+                                label: root.installJob !== null ? "Downloading…" : "Download proving tool (about " + Logic.PROVER_TOOL.approx_mb + " MB)"
+                                enabledNow: root.installJob === null
+                                onPressed: root.installFullTool()
+                            }
+                        }
                         // No line for the accounts the balance list leaves out (0.21.17, Jef: "we should hide
                         // empy wallets"): the Accounts tab lists every account.
                         Hint {
@@ -17088,7 +17334,7 @@ Item {
                             }
                             Link { text: "Manage accounts in Settings ›"; color: root.dim; font.pixelSize: root.px(15); onPressed: { root.go("settings"); root.loadAccounts() } }
                         }
-                        Hint { visible: root.ethBridgeHere && (root.walletTab === "assets" || root.walletTab === "accounts"); font.pixelSize: root.px(14); text: "Private balances on the bridge test network are not shown yet." }
+                        Hint { visible: root.ethBridgeHere && (root.walletTab === "assets" || root.walletTab === "accounts"); font.pixelSize: root.px(14); text: "Private balances on the LEZ testnet are not shown yet." }
                         Hint { visible: !root.ethBridgeHere && root.walletTab === "accounts"; font.pixelSize: root.px(14); text: "Wallet sends and names are public on LEZ 0.4.1; apps can still make private calls with your private accounts." }
                         Hint { visible: root.walletTab === "assets" && root.moveCan && root.ethBridgeHere; font.pixelSize: root.px(14); text: "Move beside a wrapped token sends it to another account here." }
                     }
@@ -17629,7 +17875,7 @@ Item {
                     readonly property bool importedTo: root.moveImported.indexOf(root.moveToText().indexOf("/") < 0 ? "Public/" + root.moveToText() : root.moveToText()) >= 0
                     readonly property var result: Logic.moveResultLine(root.moveSent !== null ? root.moveSent.plan : null, root.moveSent !== null && root.moveSent.state !== "sending" ? root.moveSent : null)
                     PageHeader { title: "Move wrapped tokens"; net: "0.4"; onBack: root.walletView = "home" }
-                    Hint { color: root.ink; text: "Moves wrapped tokens to another account on the bridge test network. Nothing goes to Ethereum: Bridge to Ethereum does that, from an account made from your recovery phrase." }
+                    Hint { color: root.ink; text: "Moves wrapped tokens to another account on the LEZ testnet. Nothing goes to Ethereum: Bridge to Ethereum does that, from an account made from your recovery phrase." }
                     StatusLine { visible: !root.moveCan; kind: "problem"; text: "This Names build can't move wrapped tokens. Update Names." }
 
                     Part { text: "From" }
@@ -18679,8 +18925,8 @@ Item {
                         visible: root.claimDetails && claimScreen.stepsShown && root.claimStageNow !== "start" && !root.appInline
                         Layout.fillWidth: true
                         spacing: 10
-                        Hint { visible: root.claimStageNow === "checking"; font.pixelSize: root.px(15); text: "Checking the claim file on Sepolia and the bridge test network. Nothing is signed or sent." }
-                        Hint { visible: root.claimCheck !== null && root.claimCheck.ok === true; font.pixelSize: root.px(15); text: root.claimCheck !== null && root.claimCheck.ok ? String(root.claimCheck.network || "LEZ 0.4 · bridge test network") : "" }
+                        Hint { visible: root.claimStageNow === "checking"; font.pixelSize: root.px(15); text: "Checking the claim file on Sepolia and the LEZ testnet. Nothing is signed or sent." }
+                        Hint { visible: root.claimCheck !== null && root.claimCheck.ok === true; font.pixelSize: root.px(15); text: root.claimCheck !== null && root.claimCheck.ok ? Logic.plainNetworkWords(String(root.claimCheck.network || "LEZ 0.4 · LEZ testnet")) : "" }
                         Fact { visible: root.claimCheck !== null && root.claimCheck.ok === true; label: "Into"; code: true; value: root.claimAccount; full: root.claimAccount }
                         Fact { visible: root.claimCheck !== null && root.claimCheck.ok === true; label: "Bridge"; value: root.claimBridgeNow.label }
                         Fact { visible: root.claimCheck !== null && root.claimCheck.ok === true; label: "From"; value: root.claimCheck !== null && root.claimCheck.deposit ? "Sepolia deposit, leaf " + root.claimCheck.deposit.leaf_index + " of " + root.claimCheck.deposit.leaves + " (final)" : "" }
@@ -18828,7 +19074,7 @@ Item {
                         visible: root.pcDetails && pclaimScreen.stage !== "looking" && !root.appInline
                         Layout.fillWidth: true
                         spacing: 10
-                        Hint { font.pixelSize: root.px(15); text: "LEZ 0.4 · bridge test network. The LEZ Bridge builds the claim and asks your wallet; your wallet simulates it, shows you what it does, then proves it on this computer and sends it. The bridge never sees your keys and never proves." }
+                        Hint { font.pixelSize: root.px(15); text: "LEZ 0.4 · LEZ testnet. The LEZ Bridge builds the claim and asks your wallet; your wallet simulates it, shows you what it does, then proves it on this computer and sends it. The bridge never sees your keys and never proves." }
                         Fact { visible: pclaimScreen.row !== null; label: "Into"; code: true; value: pclaimScreen.row !== null ? Logic.receiveAccountShown(pclaimScreen.row) : ""; full: pclaimScreen.row !== null ? Logic.receiveAccountShown(pclaimScreen.row) : "" }
                         Hint { visible: root.pcDelayView.detail !== ""; font.pixelSize: root.px(15); text: root.pcDelayView.detail }
                         Fact { visible: root.pcPlan !== null && root.pcPlan.sponsored !== undefined && root.pcPlan.sponsored !== null; label: "Fee"; value: root.pcPlan !== null && root.pcPlan.sponsored === true ? "Sponsored by the bridge, paid inside the proof" : "Paid inside the proof from the account" }
@@ -19470,7 +19716,7 @@ Item {
                         visible: root.sbDetails && sendBackScreen.shows && !root.appInline
                         Layout.fillWidth: true
                         spacing: 10
-                        Hint { visible: !root.sbFromPrivate; font.pixelSize: root.px(15); text: "The wallet burns the wrapped tokens on the bridge test network; the bridge's relay pays the LEZ fee. Ethereum then records the burn, this computer proves it, and the vault releases the ETH to the address you connected, after its delay if it has one." }
+                        Hint { visible: !root.sbFromPrivate; font.pixelSize: root.px(15); text: "The wallet burns the wrapped tokens on the LEZ testnet; the bridge's relay pays the LEZ fee. Ethereum then records the burn, this computer proves it, and the vault releases the ETH to the address you connected, after its delay if it has one." }
                         Hint { visible: root.sbFromPrivate; font.pixelSize: root.px(15); text: "From a private account the wallet proves the burn on this computer (" + Logic.PRIVATE_PROOF_TIME + ", about 9.5 GB of memory) and sends it; its fee comes from the account's own LEZ, inside the proof. Ethereum then records the burn, and the vault releases the ETH to the address you connected." }
                         Hint { font.pixelSize: root.px(15); text: "The burn carries an exit commitment, not the address: the address stays hidden until the release. Your wallet makes the exit's secret from your account's key; this app never sees it." }
                         Hint { font.pixelSize: root.px(15); text: "Text copied in Names may not reach another computer through Screen Sharing: open the link in a browser on this computer, or select it below." }
@@ -21921,13 +22167,13 @@ Item {
                                 Layout.alignment: Qt.AlignTop
                                 label: registerPrivCard.qp !== null && registerPrivCard.qp.mode === "deposit" ? "Deposit" : "Price (" + Logic.termLabel(root.registerTerm) + ")"
                                 value: root.quoteLoading ? "Checking price…"
-                                    : registerPrivCard.qp !== null ? root.grouped(registerPrivCard.qp.total)
+                                    : registerPrivCard.qp !== null ? root.grouped(registerPrivCard.qp.total) + " LEZ"
                                     : root.deposit === null ? "…"
-                                    : root.deposit.deposit !== null && root.deposit.deposit !== undefined ? root.grouped(root.deposit.deposit)
-                                    : root.deposit.fee ? root.grouped(root.deposit.fee) : "Not set up"
+                                    : root.deposit.deposit !== null && root.deposit.deposit !== undefined ? root.grouped(root.deposit.deposit) + " LEZ"
+                                    : root.deposit.fee ? root.grouped(root.deposit.fee) + " LEZ" : "Not set up"
                                 note: registerPrivCard.qp !== null && registerPrivCard.qp.mode === "deposit" ? "Refunded in full when you release it"
                                     : registerPrivCard.qp !== null && Logic.someAmount(registerPrivCard.qp.premium)
-                                        ? "Base " + root.grouped(registerPrivCard.qp.base) + " + re-release premium " + root.grouped(registerPrivCard.qp.premium)
+                                        ? "Base " + root.grouped(registerPrivCard.qp.base) + " LEZ + re-release premium " + root.grouped(registerPrivCard.qp.premium) + " LEZ"
                                     : "Read from the on-chain price table; network fee extra"
                             }
                             Figure {
@@ -22026,6 +22272,11 @@ Item {
                         onPressed: root.publicRegisterOpen = !root.publicRegisterOpen
                     }
                     Panel {
+                        id: registerPublicPanel
+                        readonly property var chosenRow: root.wallet.length > root.fromIndex ? root.wallet[root.fromIndex] : null
+                        readonly property string chosenBalance: chosenRow !== null && chosenRow.balance !== undefined && chosenRow.balance !== null ? String(chosenRow.balance) : ""
+                        readonly property string chosenPublicAcct: chosenRow !== null && chosenRow.account ? "Public/" + String(chosenRow.account).replace(/^Public\//, "") : ""
+                        readonly property var shorterTerm: !root.regShortfall.enough ? Logic.registerShorterTerm(root.registerQuote, root.registerTerm, chosenBalance, root.toolNow, root.feeQuote) : null
                         visible: root.wallet.length > 0 && (root.cliPath === "" || root.publicRegisterOpen || root.namesNet === "0.4")
                         title: root.cliPath !== "" ? "From a public account (5-min commit wait)" : "Register it to"
                         Accounts {}
@@ -22049,10 +22300,14 @@ Item {
                             readonly property var qp: Logic.quotePrice(root.registerQuote, root.registerTerm)
                             visible: !registerPrivCard.visible
                             color: root.ink
-                            text: root.quoteLoading ? "Checking the price…"
-                                : qp === null ? ""
-                                : (qp.mode === "deposit" ? "Deposit " + root.grouped(qp.total) + ", refunded in full when you release it."
-                                   : "Price for " + qp.label + ": " + root.grouped(qp.total) + (Logic.someAmount(qp.premium) ? " (base " + root.grouped(qp.base) + " + re-release premium " + root.grouped(qp.premium) + ")" : "") + ". Network fee extra.")
+                            text: root.quoteLoading ? "Checking the price…" : Logic.registerPriceLine(qp, root.feeQuote, false)
+                        }
+                        Hint {
+                            readonly property string balLine: Logic.registerBalanceLine(registerPublicPanel.chosenBalance, root.regShortfall)
+                            visible: !registerPrivCard.visible && balLine !== ""
+                            color: root.regShortfall.enough ? root.dim : root.ink
+                            font.pixelSize: root.px(15)
+                            text: balLine
                         }
                         Hint {
                             visible: !registerPrivCard.visible && root.registerQuote !== null && root.registerQuote.in_grace === true
@@ -22085,10 +22340,39 @@ Item {
                             kind: "problem"
                             text: root.regShortfall.line
                         }
+                        Flow {
+                            visible: !root.regShortfall.enough && ((root.faucetOffered && registerPublicPanel.chosenPublicAcct !== "") || registerPublicPanel.shorterTerm !== null)
+                            Layout.fillWidth: true
+                            spacing: 10
+                            Action {
+                                readonly property var st: root.faucetState[registerPublicPanel.chosenPublicAcct] || null
+                                visible: root.faucetOffered && registerPublicPanel.chosenPublicAcct !== ""
+                                label: st !== null && st.busy ? "Getting test LEZ…" : "Get " + root.grouped(root.faucetInfo !== null && root.faucetInfo.amount ? root.faucetInfo.amount : "0") + " test LEZ"
+                                enabledNow: !(st !== null && st.busy)
+                                onPressed: root.getTestLez(registerPublicPanel.chosenPublicAcct)
+                            }
+                            Action {
+                                visible: registerPublicPanel.shorterTerm !== null
+                                label: registerPublicPanel.shorterTerm !== null ? "Use " + registerPublicPanel.shorterTerm.label + " (" + root.grouped(registerPublicPanel.shorterTerm.total) + " LEZ)" : ""
+                                onPressed: {
+                                    if (registerPublicPanel.shorterTerm !== null) {
+                                        root.registerTerm = registerPublicPanel.shorterTerm.term
+                                        root.loadQuote(root.missing, registerPublicPanel.shorterTerm.term)
+                                    }
+                                }
+                            }
+                        }
+                        StatusLine {
+                            readonly property var st: registerPublicPanel.chosenPublicAcct !== "" ? (root.faucetState[registerPublicPanel.chosenPublicAcct] || null) : null
+                            visible: !root.regShortfall.enough && st !== null && st.line !== ""
+                            kind: st !== null ? st.kind : ""
+                            text: st !== null ? st.line : ""
+                        }
                         Hint { textFormat: Text.PlainText; visible: text !== ""; color: root.ink; font.pixelSize: root.px(15); text: Logic.uncheckedLine(root.toolNow, ["commit", "register"]) }
                         Hint { font.pixelSize: root.px(14); text: Logic.actionFeeNote(root.feeQuote, root.toolNow, "register", false) }
                         Hint { visible: text !== ""; font.pixelSize: root.px(14); text: Logic.registerHoldNote(root.toolNow, root.feeQuote) }
                         Action {
+                            id: registerPublicAction
                             readonly property bool followed: root.commitFollow !== null && root.commitFollow.name === root.missing
                             readonly property bool sending: root.registerWaiting !== "" && root.registerWaiting === root.missing
                             label: sending ? "Sending step 1 of 2…" : followed ? "Step 1 of 2 sent…" : "Register " + root.missing + " publicly (" + Logic.termLabel(root.registerTerm) + ")"
@@ -22096,6 +22380,21 @@ Item {
                             changes: true
                             enabledNow: !followed && !sending && !root.allMine.some(function(n) { return n.name === root.missing }) && !Logic.pendingCommitBlocksRegister(root.pendingNames, root.missing) && !root.quoteLoading && root.deposit !== null && root.deposit.tier !== "locked" && root.deposit.mode !== "unconfigured" && root.regShortfall.enough && !(root.registerQuote !== null && root.registerQuote.in_grace === true)
                             onPressed: { root.noticeAt = "register"; root.registerName() }
+                        }
+                        Hint {
+                            readonly property string whyOff: Logic.registerDisabledReason({
+                                sending: registerPublicAction.sending,
+                                followed: registerPublicAction.followed,
+                                alreadyMine: root.allMine.some(function(n) { return n.name === root.missing }),
+                                pendingCommitBlocks: Logic.pendingCommitBlocksRegister(root.pendingNames, root.missing),
+                                quoteLoading: root.quoteLoading,
+                                deposit: root.deposit,
+                                inGrace: root.registerQuote !== null && root.registerQuote.in_grace === true,
+                                shortfallEnough: root.regShortfall.enough
+                            })
+                            visible: whyOff !== ""
+                            font.pixelSize: root.px(14)
+                            text: whyOff
                         }
                         StatusLine { visible: root.notice !== "" && root.noticeAt === "register"; kind: root.noticeKind; text: root.notice }
                         // Why Register is off (0.21.15: it was only greyed out while step 1 was on the chain).
@@ -22110,19 +22409,56 @@ Item {
                             text: "You can leave this page: it carries on, and Names lists it."
                         }
                     }
-                    }
-                    ColumnLayout {
-                        visible: root.wallet.length === 0 && root.cliPath === ""
-                        Layout.fillWidth: true
-                        spacing: 12
+                    // No usable (funded) public account yet: never leave the Register page empty (0.24.2).
+                    Panel {
+                        id: registerEmptyPanel
+                        readonly property var emptyState: Logic.registerEmptyState({
+                            locked: root.deposit !== null && root.deposit.tier === "locked",
+                            hasWallet: root.hasCliWallet,
+                            publicAccount: root.myPublic !== "" ? root.myPublic : (root.bridgeNetAccounts.length > 0 ? root.bridgeNetAccounts[0] : ""),
+                            namesNet: root.namesNet,
+                            faucetOffered: root.faucetOffered,
+                            faucetAmount: root.faucetInfo !== null && root.faucetInfo.amount ? root.faucetInfo.amount : "0"
+                        })
+                        visible: root.wallet.length === 0 && (root.cliPath === "" || root.publicRegisterOpen || root.namesNet === "0.4") && emptyState !== null
+                        title: emptyState !== null ? emptyState.title : ""
                         Hint {
-                            font.pixelSize: root.px(17)
-                            text: root.walletProblem
+                            color: root.ink
+                            text: registerEmptyPanel.emptyState !== null ? registerEmptyPanel.emptyState.text : ""
                         }
-                        Action {
-                            label: "Check the wallet again"
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: 10
+                            Action {
+                                readonly property string acct: registerEmptyPanel.emptyState !== null ? registerEmptyPanel.emptyState.faucetAccount : ""
+                                readonly property var st: acct !== "" ? (root.faucetState[acct] || null) : null
+                                visible: acct !== ""
+                                label: st !== null && st.busy ? "Getting test LEZ…" : (registerEmptyPanel.emptyState !== null ? registerEmptyPanel.emptyState.faucetLabel : "")
+                                strong: true
+                                enabledNow: !(st !== null && st.busy)
+                                onPressed: root.getTestLez(acct)
+                            }
+                            Action {
+                                label: registerEmptyPanel.emptyState !== null ? registerEmptyPanel.emptyState.actionLabel : "Open Wallet"
+                                strong: registerEmptyPanel.emptyState === null || registerEmptyPanel.emptyState.faucetAccount === ""
+                                onPressed: root.openWallet("home")
+                            }
+                        }
+                        StatusLine {
+                            readonly property string acct: registerEmptyPanel.emptyState !== null ? registerEmptyPanel.emptyState.faucetAccount : ""
+                            readonly property var st: acct !== "" ? (root.faucetState[acct] || null) : null
+                            visible: st !== null && st.line !== ""
+                            kind: st !== null ? st.kind : ""
+                            text: st !== null ? st.line : ""
+                        }
+                        Link {
+                            visible: root.walletProblem !== ""
+                            text: "Check the wallet again"
+                            color: root.dim
+                            font.pixelSize: root.px(15)
                             onPressed: root.connectWallet()
                         }
+                    }
                     }
                 }
 

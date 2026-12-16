@@ -1617,7 +1617,7 @@ import { inscribeTitle, inscribeChoice, inscribeFirstChoice, inscribeFee, inscri
     L.removeReply({ removed: false, code: "unreachable" }, "receive"), L.removeReply({ removed: false, code: "unreachable" }, "send_back").line],
     [{ removed: true, line: "No deposit was made for this code. Removed.", kind: "done" }, { removed: false, line: "A deposit was made for this code and isn't claimed yet, so it stays.", kind: "" },
      { removed: false, line: "Couldn't read Sepolia just now, so nothing was removed. Try again in a moment.", kind: "waiting" },
-     "Couldn't read the bridge test network just now, so nothing was removed. Try again in a moment."]);
+     "Couldn't read the LEZ testnet just now, so nothing was removed. Try again in a moment."]);
   check("remove reply: send-back words; the bridge's own text wins; gone already counts", [L.removeReply({ removed: true, code: "never_burned" }, "send_back").line, L.removeReply({ removed: false, code: "with_wallet" }, "send_back").line,
     L.removeReply({ removed: true, code: "released", text: "Released in tx 0xab. Removed." }, "send_back").line, L.removeReply({ removed: false, code: "not_found" }, "receive").removed, L.removeReply(null, "receive").kind],
     ["Nothing was burned for this send-back. Removed.", "The burn is waiting in your wallet. Reject it there first; this send-back stays.", "Released in tx 0xab. Removed.", true, "problem"]);
@@ -6387,6 +6387,234 @@ console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
     ["Show 2 entries from earlier test networks (our old LEZ 0.4 test chain, LEZ 0.3)", "", "", false, true])
   check("0.21.20: the public send lines all come from publicSendLine",
     [/sending it publicly, one block \(" \+ \(namesNet/.test(qml), /"Sending the change publicly, one block/.test(qml)], [false, false])
+}
+
+// 0.24.2: no empty pages, no false alarms (Nenad's first run, 2026-12-16)
+{
+  const L = await import("./qml/logic.mjs");
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  const logicSrc = readFileSync(new URL("./qml/logic.mjs", import.meta.url), "utf8");
+
+  // 1. Register page never empty.
+  const PUB = "HbVK1111111111111111111111111111111111111111";
+  const noWallet = L.registerEmptyState({ hasWallet: false, publicAccount: "", namesNet: "0.4", faucetOffered: true, faucetAmount: "20000000" });
+  const unfundedWithFaucet = L.registerEmptyState({ hasWallet: true, publicAccount: PUB, namesNet: "0.4", faucetOffered: true, faucetAmount: "20000000" });
+  const unfundedNoFaucet = L.registerEmptyState({ hasWallet: true, publicAccount: "Public/" + PUB, namesNet: "0.4", faucetOffered: false });
+  const noPubAcct = L.registerEmptyState({ hasWallet: true, publicAccount: "", namesNet: "0.4", faucetOffered: true });
+  check("0.24.2 #1: registerEmptyState covers no wallet, unfunded + faucet, unfunded without faucet, no public account, locked",
+    [
+      [noWallet.actionLabel, noWallet.faucetAccount],
+      [unfundedWithFaucet.actionLabel, unfundedWithFaucet.faucetAccount, unfundedWithFaucet.faucetLabel],
+      [unfundedNoFaucet.actionLabel, unfundedNoFaucet.faucetAccount],
+      [noPubAcct.title, noPubAcct.actionLabel],
+      L.registerEmptyState({ locked: true, hasWallet: false }),
+    ],
+    [
+      ["Create my wallet", ""],
+      ["Open Wallet", "Public/" + PUB, "Get 20,000,000 test LEZ"],
+      ["Open Wallet", ""],
+      ["No public account yet", "Open Wallet"],
+      null,
+    ]);
+  check("0.24.2 #1: Main.qml renders registerEmptyPanel when wallet is empty",
+    [qml.includes("id: registerEmptyPanel"), qml.includes("Logic.registerEmptyState(")], [true, true]);
+
+  // 2. Price with LEZ unit, account balance next to needed, shortfall + shorter term + never dead Register button.
+  const quote = { mode: "fee", prices: { "30d": "5000000", "1y": "20000000", "5y": "80000000", permanent: "200000000" }, rerelease_premium: "0" };
+  const feeQ = { base_fee_exec: 8, base_fee_stor: 8, next_base_fee_exec_ceiling: 9, next_base_fee_stor_ceiling: 9 };
+  const qp1y = L.quotePrice(quote, "1y");
+  const qpPrem = L.quotePrice(Object.assign({}, quote, { rerelease_premium: "1000000" }), "1y");
+  check("0.24.2 #2: registerPriceLine includes LEZ unit and estimated network fee",
+    [
+      L.registerPriceLine(qp1y, feeQ, false),
+      L.registerPriceLine(qp1y, null, false),
+      L.registerPriceLine(qpPrem, feeQ, false),
+      L.registerPriceLine({ mode: "deposit", total: "10000000", base: "10000000", premium: "0", label: "1 year" }, feeQ, false),
+    ],
+    [
+      "Price for 1 year: 20,000,000 LEZ, plus a network fee of about 2,349,000 LEZ.",
+      "Price for 1 year: 20,000,000 LEZ, plus a network fee.",
+      "Price for 1 year: 21,000,000 LEZ (base 20,000,000 LEZ + re-release premium 1,000,000 LEZ), plus a network fee of about 2,349,000 LEZ.",
+      "Deposit 10,000,000 LEZ, refunded in full when you release it, plus a network fee of about 2,349,000 LEZ.",
+    ]);
+  const sfShort = L.registerShortfall("20000000", { deposit: qp1y.total }, {}, feeQ);
+  const sfOk = L.registerShortfall("35000000", { deposit: qp1y.total }, {}, feeQ);
+  check("0.24.2 #2: registerBalanceLine shows account LEZ next to needed and shortfall",
+    [L.registerBalanceLine("20000000", sfShort), L.registerBalanceLine("35000000", sfOk), L.registerBalanceLine(null, sfOk)],
+    [
+      "Your account has 20,000,000 LEZ — needs about 28,761,104 LEZ (8,761,104 LEZ short).",
+      "Your account has 35,000,000 LEZ (needs about 28,761,104 LEZ including fee hold).",
+      "",
+    ]);
+  const shorter30 = L.registerShorterTerm(quote, "1y", "20000000", {}, feeQ);
+  const shorterNone = L.registerShorterTerm(quote, "1y", "1000000", {}, feeQ);
+  const shorterOn30 = L.registerShorterTerm(quote, "30d", "20000000", {}, feeQ);
+  check("0.24.2 #2: registerShorterTerm offers 30 days when 1 year is short and 30 days fits",
+    [shorter30 ? [shorter30.term, shorter30.label, shorter30.total] : null, shorterNone, shorterOn30],
+    [["30d", "30 days", "5000000"], null, null]);
+  check("0.24.2 #2: registerDisabledReason explains every otherwise-silent disabled state",
+    [
+      L.registerDisabledReason({ alreadyMine: true }),
+      L.registerDisabledReason({ quoteLoading: true }),
+      L.registerDisabledReason({ deposit: null }),
+      L.registerDisabledReason({ deposit: { mode: "unconfigured" } }),
+      L.registerDisabledReason({ deposit: { tier: "locked" } }),
+      L.registerDisabledReason({ deposit: { mode: "fee" }, shortfallEnough: false }),
+      L.registerDisabledReason({ deposit: { mode: "fee" }, shortfallEnough: true }),
+    ],
+    [
+      "You already hold this name.",
+      "Checking the price…",
+      "Checking the registry price…",
+      "This registry isn't open for registrations yet.",
+      "Reserved names can't be registered here.",
+      "",
+      "",
+    ]);
+  check("0.24.2 #2: Main.qml wires registerPriceLine, registerBalanceLine, registerShorterTerm, registerDisabledReason",
+    [qml.includes("Logic.registerPriceLine("), qml.includes("Logic.registerBalanceLine("), qml.includes("Logic.registerShorterTerm("), qml.includes("Logic.registerDisabledReason(")],
+    [true, true, true, true]);
+
+  // 3 & 6. Faucet slow answer is amber waiting + polls balance + reports "Arrived: +X LEZ." + clears stale errors.
+  const nenadErr = "Can't reach the bridge test network: https://lez.nameswallet.app/official: Dns Failed? no, timed out reading response";
+  const realTimedOut = "Can't reach the bridge test network: https://lez.nameswallet.app/official: io: timed out reading response";
+  const connRefused = "Can't reach the bridge test network: https://lez.nameswallet.app/official: Connection Failed: connection refused";
+  const dnsErr = "Can't reach the bridge test network: https://lez.nameswallet.app/official: Dns Failed: failed to lookup address";
+  const refusedErr = "the bridge test network refused bridge_faucet: already funded today";
+  check("0.24.2 #3: faucetClaimError treats post-send read timeout as amber waiting, real failures as red problem with LEZ testnet wording",
+    [
+      L.faucetClaimError(realTimedOut),
+      L.faucetClaimError("faucet_claim took too long"),
+      L.faucetClaimError(connRefused),
+      L.faucetClaimError(dnsErr),
+      L.faucetClaimError(refusedErr),
+    ],
+    [
+      { timedOutAfterSend: true, line: "Asked the faucet. Test LEZ usually arrives in a minute or two.", kind: "waiting" },
+      { timedOutAfterSend: true, line: "Asked the faucet. Test LEZ usually arrives in a minute or two.", kind: "waiting" },
+      { timedOutAfterSend: false, line: "Can't reach the LEZ testnet: https://lez.nameswallet.app/official: Connection Failed: connection refused", kind: "problem" },
+      { timedOutAfterSend: false, line: "Can't reach the LEZ testnet: https://lez.nameswallet.app/official: Dns Failed: failed to lookup address", kind: "problem" },
+      { timedOutAfterSend: false, line: "the LEZ testnet refused bridge_faucet: already funded today", kind: "problem" },
+    ]);
+  const acctP = "Public/" + PUB;
+  const bnEmpty = { read: { accounts: [{ account: acctP, found: false }] } };
+  const bnFunded = { read: { accounts: [{ account: acctP, found: true, native: "20000000" }] } };
+  const bnMore = { read: { accounts: [{ account: acctP, found: true, native: "40000000" }] } };
+  const waitingSt = { [acctP]: { busy: false, line: L.FAUCET_WAITING_LINE, kind: "waiting", before: "0", watchUntil: 1000000 } };
+  const recWait = L.reconcileFaucetStates(waitingSt, bnEmpty, [], 500000);
+  const recArrived = L.reconcileFaucetStates(waitingSt, bnFunded, [], 560000);
+  const recExpired = L.reconcileFaucetStates(waitingSt, bnEmpty, [], 1000001);
+  // Item 6: a stale RED faucet error clears and shows Arrived once the balance rises.
+  const staleRed = { [acctP]: { busy: false, line: "Some error.", kind: "problem", before: "20000000", watchUntil: 0 } };
+  const recCleared = L.reconcileFaucetStates(staleRed, bnMore, [], 560000);
+  check("0.24.2 #3 & #6: reconcileFaucetStates reports Arrived on balance rise, clears stale red errors, stops polling at window end",
+    [
+      [recWait.changed, recWait.arrived, L.faucetAnyWatching(recWait.state)],
+      [recArrived.changed, recArrived.arrived, recArrived.state[acctP].line, recArrived.state[acctP].kind, L.faucetAnyWatching(recArrived.state)],
+      [recExpired.changed, recExpired.arrived, recExpired.state[acctP].kind, L.faucetAnyWatching(recExpired.state)],
+      [recCleared.changed, recCleared.arrived, recCleared.state[acctP].line, recCleared.state[acctP].kind],
+      L.bridgeNetHasFunded(bnFunded, [acctP]),
+      L.bridgeNetHasFunded(bnEmpty, [acctP]),
+    ],
+    [
+      [false, false, true],
+      [true, true, "Arrived: +20,000,000 LEZ.", "done", false],
+      [true, false, "waiting", false],
+      [true, true, "Arrived: +20,000,000 LEZ.", "done"],
+      true,
+      false,
+    ]);
+  check("0.24.2 #3 & #6: Main.qml wires faucetClaimError, reconcileFaucet, scheduleFaucetPoll, clears faucetError on funds",
+    [qml.includes("Logic.faucetClaimError("), qml.includes("reconcileFaucet("), qml.includes("scheduleFaucetPoll()"), qml.includes("Logic.bridgeNetHasFunded(")],
+    [true, true, true, true]);
+
+  // 4. Wording: no user-visible "bridge test network" in Main.qml or logic.mjs (comments allowed).
+  const nonCommentBridgeQml = qml.split("\n").filter(l => !/^\s*\/\//.test(l) && /bridge test network/i.test(l));
+  const nonCommentBridgeLogic = logicSrc.split("\n").filter(l => !/^\s*\/\//.test(l) && /bridge test network/i.test(l) && !/plainNetworkWords|bridge test network\|LEZ testnet/.test(l) && !/replace\(\/\\b/.test(l));
+  check("0.24.2 #4: plainNetworkWords and zero user-visible 'bridge test network' strings in Main.qml / logic.mjs",
+    [
+      L.plainNetworkWords("Can't reach the bridge test network: timed out"),
+      L.plainNetworkWords("Bridge test network"),
+      L.plainNetworkWords("The bridge test network can't be reached."),
+      nonCommentBridgeQml.length,
+      nonCommentBridgeLogic.length,
+      qml.includes("Logic.plainNetworkWords("),
+    ],
+    [
+      "Can't reach the LEZ testnet: timed out",
+      "LEZ testnet",
+      "The LEZ testnet can't be reached.",
+      0,
+      0,
+      true,
+    ]);
+
+  // 5. Token set-up result shows one line (never "done" and "waiting" at once).
+  check("0.24.2 #5: isTokenSetupWaitNotice and activeAppRequestUpdate for own_call / own_wrap",
+    [
+      L.isTokenSetupWaitNotice("Sent; waiting for its block (about 60 seconds)…"),
+      L.isTokenSetupWaitNotice("Sending 2,400 LEZ to your new account for Names. One block, about 60 seconds; then it is set up."),
+      L.isTokenSetupWaitNotice("Taken off your list."),
+      L.activeAppRequestUpdate({ state: "done" }, { kind: "own_call", account: "Public/HbVK…1111", token_name: "Names" }),
+      L.activeAppRequestUpdate({ state: "done" }, { kind: "own_wrap", title: "Wrap LEZ" }),
+      qml.includes("Logic.isTokenSetupWaitNotice(root.notice)"),
+      qml.includes('kind: "own_call"'),
+    ],
+    [
+      true,
+      true,
+      false,
+      { done: true, refresh: true, notice: "Set up. Public/HbVK…1111 can now receive Names; it's on your list.", tone: false },
+      { done: true, refresh: true, notice: "Wrap LEZ: done.", tone: false },
+      true,
+      true,
+    ]);
+
+  // 7. Proving tool as a normal (non-red) setup step, matching built-in prover_tool.json.
+  const proverJson = JSON.parse(readFileSync(new URL("../basecamp-module/rust-lib/src/prover_tool.json", import.meta.url), "utf8")).platforms["macos-arm64"];
+  check("0.24.2 #7: PROVER_TOOL matches basecamp-module/rust-lib/src/prover_tool.json and proverSetupNeeded works",
+    [
+      L.PROVER_TOOL.url === proverJson.url,
+      L.PROVER_TOOL.sha256 === proverJson.sha256,
+      L.PROVER_TOOL.approx_mb === proverJson.approx_mb,
+      L.PROVER_TOOL.verify_line,
+      L.proverSetupNeeded("0.4", true, { bare: true, prove: false, token_report: true }, "/bin/names"),
+      L.proverSetupNeeded("0.4", true, { bare: false, prove: true, token_report: false }, "/bin/names"),
+      L.proverSetupNeeded("0.4", true, { bare: false, prove: true, token_report: true }, "/bin/names"),
+      L.proverSetupNeeded("0.3", true, { bare: true, prove: false }, "/bin/names"),
+      L.proverSetupNeeded("0.4", false, { bare: true, prove: false }, "/bin/names"),
+    ],
+    [
+      true,
+      true,
+      true,
+      "Checked against the fingerprint built into this app before it is used.",
+      true,
+      true,
+      false,
+      false,
+      false,
+    ]);
+  check("0.24.2 #7: Main.qml offers proving tool up front on Wallet and not as red error on call sheet",
+    [
+      qml.includes("component ProverTrustNote:"),
+      qml.includes("id: walletProverCard"),
+      qml.includes("!Logic.tokenTrialNeedsProver(sheetBody.request, root.appChosen)"),
+      (qml.match(/ProverTrustNote \{\}/g) || []).length,
+    ],
+    [true, true, true, 3]);
+
+  // 8. Token address on Wallet row in short form (first 6 … last 4) with full on hover/click next to Copy.
+  const DEF = "A8gixPChaXwPbMSoC1Pt54pP53Kk3KiXcJacfELubVzm";
+  check("0.24.2 #8: tokenAddressShort formats first 6 … last 4 and Main.qml wires TokenAddressRow",
+    [
+      L.tokenAddressShort(DEF),
+      L.tokenAddressShort("SHORT123"),
+      L.tokenAddressShort(""),
+      qml.includes("component TokenAddressRow:"),
+      (qml.match(/TokenAddressRow \{/g) || []).length,
+    ],
+    ["A8gixP…bVzm", "SHORT123", "", true, 2]);
 }
 
 process.exit(failures ? 1 : 0);
