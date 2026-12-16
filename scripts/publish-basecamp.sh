@@ -147,7 +147,7 @@ index = {"schemaVersion": 2, "repositoryName": "logos-names",
          "generatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "packages": packages}
 json.dump(index, open(os.path.join(dest, "index.json"), "w"), indent=1)
 json.dump({"schemaVersion": 1, "name": "logos-names", "displayName": "LNS",
-           "description": "Names Wallet (your LNS name, LEZ wallet, messages and profile) and ChunkTech (store files on LEZ and name them), signed by LNS. Also Vest (token vesting).",
+           "description": "Names Wallet (your LNS name, LEZ wallet, messages and profile) and ChunkTech (store files on LEZ and name them), signed by LNS. Also Vest (token vesting) and the Program Registry app.",
            "homepage": f"https://github.com/{repo}", "indexUrl": f"{site}/basecamp/index.json",
            "trustedSigners": [did]}, open(os.path.join(dest, "logos-repo.json"), "w"), indent=1)
 print("wrote", dest, [p["name"] for p in packages])
