@@ -257,7 +257,7 @@ file per package per version, test the signed files, one GitHub release, the pac
   turn is held meanwhile, as a Send from it would hit "nonce already pending" anyway).
   `intent_status(ref)` (the asking app's intent request) and `tx_landed(hash)` (background read)
   let an app wait instead of asking again. Capabilities: `follow_ups`, `intent_status`, `tx_landed`.
-- New accounts only if never seen (fa616ba): "Make a new account" (`token_new_account`) and a wrap to
+- New accounts only if never seen (fa616ba, in 0.24.2, not in the released 0.24.1): "Make a new account" (`token_new_account`) and a wrap to
   a new wLEZ account make the wallet's next account and fund it by its initial key; a wallet restored
   from its phrase (or a copy) can be handed an account it used before, perhaps holding another token.
   `new_unseen_public_account` now reads each one (`getAccount`; `null` = never seen), keeps a used one
