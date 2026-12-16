@@ -72,6 +72,14 @@ if [ "$step" = sign ]; then
 
   echo "== CI packages of $(git rev-parse --short "$commit")"
   for wf in basecamp-mac.yml:basecamp-darwin-arm64 basecamp-linux.yml:basecamp-linux-x86_64; do
+    # MAC_LGX_DIR: Mac packages built from the build commit by the same steps on our own Mac
+    # (when GitHub gives the Mac run no runner), with their SHA256SUMS.txt.
+    if [ "${wf#*:}" = basecamp-darwin-arm64 ] && [ -n "${MAC_LGX_DIR:-}" ]; then
+      (cd "$MAC_LGX_DIR" && shasum -a 256 -c SHA256SUMS.txt >/dev/null) || { echo "$MAC_LGX_DIR: SHA256SUMS.txt does not match" >&2; exit 1; }
+      cp "$MAC_LGX_DIR"/*-darwin-arm64.lgx "$OUT/in/"
+      echo "macOS packages from $MAC_LGX_DIR"
+      continue
+    fi
     run=$(gh run list --repo "$REPO" --workflow "${wf%%:*}" --commit "$commit" --status success --limit 1 --json databaseId -q '.[0].databaseId')
     [ -n "$run" ] || { echo "no successful ${wf%%:*} run of $commit: gh workflow run ${wf%%:*} --repo $REPO --ref <branch>" >&2; exit 1; }
     gh run download "$run" --repo "$REPO" -n "${wf#*:}" -D "$OUT/dl/${wf#*:}"
