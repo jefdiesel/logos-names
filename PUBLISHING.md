@@ -36,7 +36,8 @@ gh workflow run basecamp-linux.yml -R jefdiesel/logos-names --ref <branch>
 
 ## 2. Merge and sign (on the Mini)
 
-`scripts/publish-basecamp.sh sign <build-commit>` does all of step 2 and stops. By hand:
+`scripts/publish-basecamp.sh sign <build-commit>` does all of step 2 and stops.
+If GitHub gives the macOS run no runner, build the Mac packages from the same commit on our own Apple-silicon Mac with the workflow's steps (0.24.2: `~/logos-build/mac-0242/build.sh` on the mbp, without `pipefail`), put them with their `SHA256SUMS.txt` in a folder and run `MAC_LGX_DIR=<folder> scripts/publish-basecamp.sh sign <build-commit>`; the Linux packages still come from CI. By hand:
 
 The package signing key lives only on the Mini. For each package (`names`, `names_ui`):
 
