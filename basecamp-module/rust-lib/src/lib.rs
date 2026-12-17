@@ -17393,7 +17393,8 @@ impl Names {
 
     /// Starts `names module private-call send` for an approved call: the CLI simulates it
     /// again, refuses unless what it does still matches `digest` (what the person saw), then
-    /// proves and sends it with `RISC0_PROVER=local` and `RAYON_NUM_THREADS=max(1, cores/2)`.
+    /// proves and sends it with `RAYON_NUM_THREADS=max(1, cores/2)` and `RISC0_PROVER` removed
+    /// so the CLI uses its own prover (in-process if built with `local-prove`, else `r0vm`).
     /// The call goes in a 0600 file the job removes when it ends.
     fn private_call_job(&mut self, request: &Value, digest: &str) -> Result<Value, String> {
         let setup = self.cli_setup()?;
@@ -17412,7 +17413,7 @@ impl Names {
             cli::WALLET_JOB,
             "private_call",
             command,
-            &[("RISC0_PROVER", "local"), ("RAYON_NUM_THREADS", &threads)],
+            &[("RISC0_PROVER", None), ("RAYON_NUM_THREADS", Some(&threads))],
             Some(file),
         )
     }
@@ -29669,7 +29670,8 @@ mod tests {
              case \"$*\" in\n\
                *\"private-call plan\"*) cat > /dev/null; echo '{report}'; exit 0 ;;\n\
                *\"private-call send\"*)\n\
-                 printf 'RISC0_PROVER=%s\\nRAYON_NUM_THREADS=%s\\nARGS=%s\\n' \"$RISC0_PROVER\" \"$RAYON_NUM_THREADS\" \"$*\" > '{}'\n\
+                 r0=$(env | grep '^RISC0_PROVER=' || true)\n\
+                 printf '%s\\nRAYON_NUM_THREADS=%s\\nARGS=%s\\n' \"$r0\" \"$RAYON_NUM_THREADS\" \"$*\" > '{0}.tmp' && mv '{0}.tmp' '{0}'\n\
                  echo 'phase: prove'\n\
                  echo 'phase: submit'\n\
                  echo 'submitted deadbeef'\n\
@@ -29742,7 +29744,7 @@ mod tests {
         assert!(status["value"].get("sheet").is_none(), "sheet must never be exposed to apps");
         assert!(!status["value"].to_string().contains("777000000"), "private balance must never leak in app view");
 
-        // Approve -> spawns `private-call send` with RISC0_PROVER=local and RAYON_NUM_THREADS=max(1, cores/2).
+        // Approve -> spawns `private-call send` without RISC0_PROVER and with RAYON_NUM_THREADS=max(1, cores/2).
         as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
         let approved = parsed(&names.approve_request(req_id.clone(), format!("Private/{PRIVATE}")));
         assert_eq!(approved["success"], true, "{approved}");
@@ -29754,7 +29756,7 @@ mod tests {
         }
         let logged = std::fs::read_to_string(&env_log).expect("send ran and recorded env");
         let expected_threads = prover_download::proving_threads();
-        assert!(logged.contains("RISC0_PROVER=local"), "{logged}");
+        assert!(!logged.contains("RISC0_PROVER="), "{logged}");
         assert!(logged.contains(&format!("RAYON_NUM_THREADS={expected_threads}")), "{logged}");
 
         // PRIVATE_OFF_04 still blocks Send / shield / receive on LEZ 0.4.
@@ -29770,6 +29772,114 @@ mod tests {
         assert!(cfg["features"].as_array().unwrap().contains(&json!("private_call_signer")));
 
         let _ = std::fs::remove_file(&env_log);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 0.24.3: approving a private call with a plain (r0vm) names tool that refuses
+    /// `RISC0_PROVER=local` must succeed because the module clears `RISC0_PROVER`.
+    #[test]
+    fn private_call_succeeds_with_r0vm_tool_that_refuses_risc0_prover_local() {
+        let vest_prog = "JECKBk3xL78P8f7E9a1y8z111111111111111111nUx7";
+        let report = json!({
+            "report": {
+                "account": format!("Private/{PRIVATE}"),
+                "signer": format!("Public/{PUBLIC}"),
+                "digest": "ab".repeat(32),
+                "public_cycles": 81568,
+                "fee": {
+                    "about": "5723160",
+                    "at_most": "9300135",
+                    "headroom": "9300135",
+                    "reserve": "5723160",
+                    "payer": format!("Public/{PUBLIC}"),
+                    "payer_balance": "50000000",
+                    "covered": true
+                },
+                "revert_reason": null,
+                "own": [
+                    { "asset": "LEZ", "before": "777000000", "after": "797000000" }
+                ],
+                "public": [
+                    { "account": PUBLIC, "program": "native", "kind": "native", "before": "50000000", "after": "50000000" }
+                ],
+                "aliases": [],
+                "events": 1,
+                "account_public": false
+            }
+        });
+        let script = format!(
+            "if [ \"$1\" = \"--version\" ]; then echo 'names 0.24.3 (LEZ v0.4.1)'; exit 0; fi\n\
+             if [ \"$1\" = \"prover-status\" ]; then\n\
+               if [ \"$RISC0_PROVER\" = \"local\" ]; then echo '{{\"run\":true,\"prove\":false,\"bare\":false}}'; else echo '{{\"run\":true,\"prove\":true,\"bare\":false}}'; fi\n\
+               exit 0\n\
+             fi\n\
+             case \"$*\" in\n\
+               *\"private-call plan\"*) cat > /dev/null; echo '{report}'; exit 0 ;;\n\
+               *\"private-call send\"*)\n\
+                 if [ \"$RISC0_PROVER\" = \"local\" ]; then\n\
+                   echo \"names can't make the proof a private change needs on this computer: RISC0_PROVER=local asks for it inside names, and this names was built without that (the local-prove feature). Unset RISC0_PROVER to use r0vm, then try again. Nothing was sent.\" >&2\n\
+                   exit 1\n\
+                 fi\n\
+                 echo 'phase: prove'\n\
+                 echo 'phase: submit'\n\
+                 echo 'submitted deadbeef'\n\
+                 echo 'phase: confirm'\n\
+                 echo 'applied in block 99'\n\
+                 exit 0 ;;\n\
+             esac\n"
+        );
+        let (mut names, dir) = with_fake_cli("priv-r0vm-no-local-prover", &script);
+        names.net = Net::Lez04;
+        let setup = names.cli_setup().unwrap();
+        std::fs::write(setup.wallet.join(cli::STORAGE_FILE), b"{}").unwrap();
+        let now = provider::now_ms();
+        names.store().grant("vesting_ui", &[format!("Private/{PRIVATE}"), format!("Public/{PUBLIC}")], now).unwrap();
+        names.store().save();
+
+        let call = json!({
+            "signer": format!("Public/{PUBLIC}"),
+            "programs": [vest_prog],
+            "accounts": [
+                { "actor": "account", "program": "native", "openings": true, "authorizes": false }
+            ],
+            "message": "010203",
+            "openings": ["33".repeat(32)],
+            "fee_payer": "signer",
+            "declared": {
+                "credits": [{ "asset": "LEZ", "amount": "20000000" }],
+                "max_fee": "10000000"
+            }
+        })
+        .to_string();
+
+        as_caller(app("vesting_ui"));
+        let proposed = parsed(&names.propose_private_call(format!("Private/{PRIVATE}"), call, "Claim privately".into()));
+        assert_eq!(proposed["success"], true, "{proposed}");
+        let req_id = proposed["value"]["request"].as_str().unwrap().to_owned();
+        let mut status = Value::Null;
+        for _ in 0..40 {
+            status = parsed(&names.request_status(req_id.clone()));
+            if status["value"]["check"] == "ready" {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert_eq!(status["value"]["check"], "ready", "{status}");
+
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let approved = parsed(&names.approve_request(req_id.clone(), format!("Private/{PRIVATE}")));
+        assert_eq!(approved["success"], true, "{approved}");
+        let mut out = Value::Null;
+        for _ in 0..60 {
+            out = parsed(&names.request_outcome(req_id.clone()));
+            if out["value"]["state"] == "done" || out["value"]["state"] == "failed" {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert_eq!(out["value"]["state"], "done", "{out}");
+        assert_eq!(out["value"]["tx"], "deadbeef", "{out}");
+
         let _ = std::fs::remove_dir_all(dir);
     }
 

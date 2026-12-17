@@ -636,9 +636,10 @@ message and pays the fee while `account` receives privately (check `get_config()
   account's ID in public state or events unless you set `reveal_account`; anything the simulation
   can't run or read.
 - **Approving** starts a wallet job that simulates again and stops unless the effects are those
-  the person approved, then proves on the person's computer with `RISC0_PROVER=local` and
-  `RAYON_NUM_THREADS` capped at half the machine's CPU cores (minimum 1) so Basecamp stays
-  responsive, sends and waits for the block. `state` is `running` with `phase`; `done` gives `tx`.
+  the person approved, then proves on the person's computer with `RAYON_NUM_THREADS` capped at
+  half the machine's CPU cores (minimum 1) so Basecamp stays responsive (with `RISC0_PROVER`
+  cleared so the names tool uses its own prover, in-process or `r0vm`), sends and waits for the
+  block. `state` is `running` with `phase`; `done` gives `tx`.
   You may `cancel_request` it until `phase` is `submit` (a cancel late in proving may come after it
   was sent: the request says so); the module can also pause and resume it (`private_call_control`,
   Names app only; no buttons in the app yet).

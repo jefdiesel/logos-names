@@ -3926,10 +3926,12 @@ impl Jobs {
 
     /// `start`, with `env` set for the CLI (`LOGOS_NAMES_DRY_RUN` for a check that sends nothing).
     pub fn start_with_env(&self, setup: &Setup, id: &str, name: &str, kind: &str, command: Vec<String>, env: &[(&str, &str)]) -> Result<Value, String> {
-        self.start_with_env_scratch(setup, id, name, kind, command, env, None)
+        let env: Vec<(&str, Option<&str>)> = env.iter().map(|&(k, v)| (k, Some(v))).collect();
+        self.start_with_env_scratch(setup, id, name, kind, command, &env, None)
     }
 
-    /// `start`, with `env` set for the CLI and an optional `scratch` file removed when the job ends.
+    /// `start`, with `env` set (`Some`) or removed (`None`) for the CLI and an optional `scratch`
+    /// file removed when the job ends.
     pub fn start_with_env_scratch(
         &self,
         setup: &Setup,
@@ -3937,13 +3939,16 @@ impl Jobs {
         name: &str,
         kind: &str,
         command: Vec<String>,
-        env: &[(&str, &str)],
+        env: &[(&str, Option<&str>)],
         scratch: Option<PathBuf>,
     ) -> Result<Value, String> {
         let what = format!("the names CLI at {}", setup.program.display());
         let mut process = setup.command(command);
         for (key, value) in env {
-            process.env(key, value);
+            match value {
+                Some(value) => process.env(key, value),
+                None => process.env_remove(key),
+            };
         }
         self.start_process(id, name, kind, process, &what, scratch, None)
     }
@@ -5874,5 +5879,64 @@ mod tests {
         assert_eq!(landed_block("Transaction hash is ab\nTransaction is included in block 7."), Some(7));
         assert_eq!(landed_block("paid in block 1\napplied in block 9"), Some(9));
         assert_eq!(landed_block("submitted ab\nError: not seen yet"), None);
+    }
+
+    #[test]
+    fn start_with_env_scratch_sets_some_and_removes_none() {
+        let dir = std::env::temp_dir().join(format!(
+            "logos-names-cli-env-remove-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let out_file = dir.join("env.txt");
+        let script = dir.join("record-env.sh");
+        std::fs::write(
+            &script,
+            format!("#!/bin/sh\nenv > '{}'\n", out_file.display()),
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        std::env::set_var("NAMES_TEST_REMOVED_ENV", "inherited");
+        struct Unset;
+        impl Drop for Unset {
+            fn drop(&mut self) {
+                std::env::remove_var("NAMES_TEST_REMOVED_ENV");
+            }
+        }
+        let _unset = Unset;
+
+        let jobs = Jobs { dir: dir.join("jobs") };
+        private_dir(&jobs.dir).unwrap();
+        let setup = Setup {
+            program: script,
+            wallet: dir.clone(),
+            registry: None,
+            sequencer: "http://127.0.0.1:1".to_owned(),
+        };
+        let id = jobs.prepare(WALLET_JOB).unwrap();
+        jobs.start_with_env_scratch(
+            &setup,
+            &id,
+            WALLET_JOB,
+            "env_check",
+            vec![],
+            &[("NAMES_TEST_REMOVED_ENV", None), ("NAMES_TEST_SET_ENV", Some("kept"))],
+            None,
+        )
+        .unwrap();
+        for _ in 0..40 {
+            if out_file.is_file() && jobs.state(&id).is_ok_and(|s| s["state"] == "done") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let logged = std::fs::read_to_string(&out_file).unwrap();
+        assert!(!logged.contains("NAMES_TEST_REMOVED_ENV="), "{logged}");
+        assert!(logged.contains("NAMES_TEST_SET_ENV=kept"), "{logged}");
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
