@@ -265,6 +265,28 @@ file per package per version, test the signed files, one GitHub release, the pac
   Live check on a test Basecamp: 5 skipped, a never-seen one handed out. Known limit: the app waits
   60 s for `token_new_account`; many skips on a slow wallet can outlast it.
 
+## Release 0.24.3
+
+- Names 0.24.3: build commit bec0b9f6 (branch names-0243; CI run 50120482683, Linux packages 50120487351; the Mac run
+  got no runner, so the Mac packages were built on the mbp with the same steps, `MAC_LGX_DIR`), signed on the Mini:
+  names-0.24.3.lgx 3868c13b…, names_ui-0.24.3.lgx 0ae83fcb…; pre-release `names-0.24.3`, notes CHANGES-0.24.3.md.
+- The fix: `private_call_job` no longer sets `RISC0_PROVER=local` (since 0.20.0 it did, and a names-lez04 built
+  without `local-prove` refuses that even with r0vm beside it). It now removes the variable and keeps
+  `RAYON_NUM_THREADS`; `start_with_env_scratch` takes `Option` values (None = remove).
+- Tested: the signed files with Vest 0.11.2 / 0.10.2 on a fresh Basecamp 0.4.2 test copy on the mbp (Neon,
+  2026-12-17, TEST-REPORT.md in ~/logos-build/basecamp-kit/signed-0243): Vest private claim of 421 LEZ with a real
+  r0vm proof (~4.5 min), block 20,885, tx 2cb9bf2d…; public claim block 20,928; send to `nameswallet` block 20,936.
+- Package repository deployed from names-release-0221/gateway (version cdc6d4cf). Real Basecamps: only on Jef's go.
+
+## Release 0.24.2
+
+- Names 0.24.2: build commit f07a5674 (Linux CI run 49825053687; Mac packages built on our own Mac, no GitHub Mac
+  runner), signed on the Mini: names-0.24.2.lgx 33150b84…, names_ui-0.24.2.lgx 90eb6f39…; pre-release
+  `names-0.24.2`, notes CHANGES-0.24.2.md.
+- Tested: the signed files with ChunkTech 0.5.1 on a fresh Basecamp 0.4.2 test copy on the mbp (Neon, 2026-12-16).
+  Both real Basecamps upgraded.
+- Found later (M4 acceptance run, 2026-12-17): app private calls fail when the tool proves with r0vm. Fixed in 0.24.3.
+
 ## Release 0.24.1 + ChunkTech 0.5.1
 
 - Names 0.24.1: build commit e8a6a703 (CI runs 49616450778 Mac, 49616848332 Linux), signed on the Mini:
