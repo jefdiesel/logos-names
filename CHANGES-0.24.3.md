@@ -1,0 +1,4 @@
+# Names 0.24.3 (app and module): private calls work when the names tool proves with r0vm
+
+## Fixed
+- **App private calls no longer fail when the names tool proves with `r0vm`.** Approving a private call from an app through Names Wallet (such as a Vest private claim) used to start `names module private-call send` with `RISC0_PROVER=local`, which a plain `names-lez04` build without the `local-prove` feature refuses even when `r0vm` is installed and `names-lez04 prover-status` reports that it can prove. The module now leaves `RISC0_PROVER` unset (and clears any value inherited from Basecamp's environment) while keeping `RAYON_NUM_THREADS` capped at half the machine's cores, so each tool uses its own prover — in-process when built with `local-prove`, or `r0vm` otherwise. Nothing else changed from 0.24.2.
