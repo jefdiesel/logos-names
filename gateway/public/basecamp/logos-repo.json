@@ -2,7 +2,7 @@
  "schemaVersion": 1,
  "name": "logos-names",
  "displayName": "LNS",
- "description": "The Names app (posts, messages, pay, profile) and the names module, for LEZ names.",
+ "description": "Names Wallet (your LNS name, LEZ wallet, messages and profile) and ChunkTech (store files on LEZ and name them), signed by LNS. Also Vest (token vesting) and the Program Registry app.",
  "homepage": "https://github.com/jefdiesel/logos-names",
  "indexUrl": "https://logos-names.wrapit.workers.dev/basecamp/index.json",
  "trustedSigners": [

@@ -1,21 +1,21 @@
 {
  "schemaVersion": 2,
  "repositoryName": "logos-names",
- "generatedAt": "2026-12-12T04:03:44Z",
+ "generatedAt": "2026-12-18T15:39:18Z",
  "packages": [
   {
    "name": "names",
    "versions": [
     {
-     "releasedAt": "2026-12-12T04:03:44Z",
-     "publisherRef": "basecamp-v0.21.21",
-     "url": "https://github.com/jefdiesel/logos-names/releases/download/basecamp-v0.21.21/names-0.21.21.lgx",
+     "releasedAt": "2026-12-17T19:38:28Z",
+     "publisherRef": "names-0.24.3",
+     "url": "https://github.com/jefdiesel/logos-names/releases/download/names-0.24.3/names-0.24.3.lgx",
      "urls": [
-      "https://github.com/jefdiesel/logos-names/releases/download/basecamp-v0.21.21/names-0.21.21.lgx"
+      "https://github.com/jefdiesel/logos-names/releases/download/names-0.24.3/names-0.24.3.lgx"
      ],
-     "size": 19341672,
-     "sha256": "31ce61ec15534e077002cefec3ca5af4577a58304d405a1c00adcdbd22e1a63f",
-     "rootHash": "43529ef7f7ae19ecc288c0a20d25046a2f9f923c3de380b127bb028a3bbcfa9d",
+     "size": 19651678,
+     "sha256": "3868c13b0f780f89834b4776cbb8b4145fef1dfe1204a671aacf9979cd731a89",
+     "rootHash": "780981809e0aec1a5b5af42e7962448b982a0e482a3059f3e18efb110376a212",
      "manifest": {
       "author": "lns:names",
       "category": "wallet",
@@ -23,11 +23,11 @@
       "description": "Resolve, register and manage private .lez names for any Logos app (registry v8)",
       "display_name": "Names",
       "hashes": {
-       "assets": "5b77313bf36a40bd761ccc0421b9e4d80d797c5dd408740eba81ce924e8fd33b",
-       "root": "43529ef7f7ae19ecc288c0a20d25046a2f9f923c3de380b127bb028a3bbcfa9d",
-       "variants": "c83bb6f7c60f9261354be046ec100adc2fa8d1389c9d0fd5d291935a0736dc1c",
-       "variants/darwin-arm64": "7b597815a1dfa70ba17b46b19339d261a9d725b75ff73274c4cd403909563e22",
-       "variants/linux-amd64": "af5fe44fe45cfb07f941edb8f47906d889a8ae097f3c3442a8bf417df392cc82"
+       "assets": "ae79cedd3339f25e31b2dd8f221f0d99242a0dfbf683aae03542cfbae588ce7f",
+       "root": "780981809e0aec1a5b5af42e7962448b982a0e482a3059f3e18efb110376a212",
+       "variants": "d59f07dc3dddb918b662684691bf8aa16d887666a01437e671d7211cb49af525",
+       "variants/darwin-arm64": "4f7d2d0a4bd69b7db7267ba0b5cf9457da50f08bd7065b19c671e5599d223c3b",
+       "variants/linux-amd64": "d4d206acf029802e07696e2e8cbb3d9708ac47fd529bf28bdac9b6aee4d2b953"
       },
       "icon": "",
       "main": {
@@ -37,7 +37,18 @@
       "manifestVersion": "0.6.0",
       "name": "names",
       "type": "core",
-      "version": "0.21.21"
+      "version": "0.24.3"
+     },
+     "signature": {
+      "algorithm": "ed25519",
+      "did": "did:jwk:eyJjcnYiOiJFZDI1NTE5Iiwia3R5IjoiT0tQIiwieCI6IndubmsyemJEWTI3VGxMZmpWbWhyYUlqR0FscHNkbF9DY0VUTUt3Yk5xbXMifQ",
+      "linkedDids": [],
+      "signature": "libJ51mxDWZtZcl0dGlG2VHWR7T9zfYeRKVbwcaF2JnW5s/RmrKYFTWYPMg9Do0yy9i2/1AYz6Sj2jUVishfAg==",
+      "signer": {
+       "name": "LNS",
+       "url": "https://github.com/jefdiesel/logos-names"
+      },
+      "version": 1
      }
     }
    ]
@@ -46,58 +57,524 @@
    "name": "names_ui",
    "versions": [
     {
-     "releasedAt": "2026-12-12T04:03:44Z",
-     "publisherRef": "basecamp-v0.21.21",
-     "url": "https://github.com/jefdiesel/logos-names/releases/download/basecamp-v0.21.21/names_ui-0.21.21.lgx",
+     "releasedAt": "2026-12-17T19:38:28Z",
+     "publisherRef": "names-0.24.3",
+     "url": "https://github.com/jefdiesel/logos-names/releases/download/names-0.24.3/names_ui-0.24.3.lgx",
      "urls": [
-      "https://github.com/jefdiesel/logos-names/releases/download/basecamp-v0.21.21/names_ui-0.21.21.lgx"
+      "https://github.com/jefdiesel/logos-names/releases/download/names-0.24.3/names_ui-0.24.3.lgx"
      ],
-     "size": 37007178,
-     "sha256": "4eda31b6323dca5e9d5684043a138773a60581db826b5eec3bd69d90f7390e57",
-     "rootHash": "fb66d23047bb5ecd93777b7d55c8dbd267879b719417754d517e41bf90032a1a",
+     "size": 34143629,
+     "sha256": "0ae83fcb99b13e945a56ebde902f04f50458e9c6781b7a34ec61e56b529c50fa",
+     "rootHash": "15fce896fd6e89342d2d13a4859622c5587258382a3994b4130686492d369acf",
      "manifest": {
       "author": "lns:names",
       "category": "identity",
       "dependencies": [
        {
         "name": "names",
-        "version": ">=0.21.21"
+        "version": ">=0.24.3"
        },
        {
         "name": "delivery_module",
         "version": ">=0.3.0"
        }
       ],
-      "description": "Your name on Logos: register it, post as it, edit its profile",
+      "description": "Your LEZ wallet with your LNS name: send and receive, register names, message, edit your profile",
       "display_name": "Names Wallet",
       "hashes": {
-       "assets": "82c185ed6a9bacdef0095c5058bc7c934c532810f26a8fdfbbc6ceb12ccd28f0",
-       "root": "fb66d23047bb5ecd93777b7d55c8dbd267879b719417754d517e41bf90032a1a",
-       "variants": "56a70bc4204ff7f6a14a524bf0a47c9cbad51a4a9bda29e3b519bfebda981ec2",
-       "variants/darwin-arm64": "a145d1f45fb2fdbb5ec92697247352a865be3252bc4f704562f646bf88df209c",
-       "variants/linux-amd64": "d3d6f60a4f0b2b07a3e4879c2152fedbdbde31e324577f7b517ab50c2f70016e"
+       "assets": "b003b6438583f43afe01fd50f1f7b9716b52e2921d15ba2b86e7950b68f552a4",
+       "root": "15fce896fd6e89342d2d13a4859622c5587258382a3994b4130686492d369acf",
+       "variants": "a1d3875d6ab85df41b88feff428fba30d9d8cf9965f2b3a1a5e0db1c93082ec8",
+       "variants/darwin-arm64": "53d8948a3d30fc065a95ad7df1bd6d67998a2cbbd2f54842f7ed322a9face419",
+       "variants/linux-amd64": "decce928e2780f56eb80cc073091d26f3ff24a7cdb66030dcaa70f188729a4ba"
       },
       "icon": "assets/icon.png",
       "main": {},
       "manifestVersion": "0.6.0",
       "name": "names_ui",
       "optional_dependencies": [
-       "lez_bridge",
-       "vesting"
+       "lez_bridge"
       ],
       "provides": [
        {
         "intent": "names.open"
+       },
+       {
+        "intent": "lez.transactions.send"
+       },
+       {
+        "intent": "lez.tokens.send"
        }
       ],
       "type": "ui_qml",
-      "version": "0.21.21",
+      "version": "0.24.3",
       "view": "qml/Main.qml"
+     },
+     "signature": {
+      "algorithm": "ed25519",
+      "did": "did:jwk:eyJjcnYiOiJFZDI1NTE5Iiwia3R5IjoiT0tQIiwieCI6IndubmsyemJEWTI3VGxMZmpWbWhyYUlqR0FscHNkbF9DY0VUTUt3Yk5xbXMifQ",
+      "linkedDids": [],
+      "signature": "3qXlxuibOevYi6YFQy8ej7glf5IwKT+hYy1eeyD19xRT3cj+NHQx40ihwvGF0C9MjBiE3G58pG9DXG12v2VMDg==",
+      "signer": {
+       "name": "LNS",
+       "url": "https://github.com/jefdiesel/logos-names"
+      },
+      "version": 1
      },
      "icon": {
       "path": "28a8eade4b5e29efa4bb3782bfb9e46b7bbc70993941f79e8f53b403b610cbcc.png",
       "sha256": "28a8eade4b5e29efa4bb3782bfb9e46b7bbc70993941f79e8f53b403b610cbcc",
       "size": 6051
+     }
+    }
+   ]
+  },
+  {
+   "name": "chunktech_core",
+   "versions": [
+    {
+     "releasedAt": "2026-12-15T12:46:19Z",
+     "publisherRef": "chunktech-0.5.0",
+     "url": "https://github.com/jefdiesel/logos-names/releases/download/chunktech-0.5.0/chunktech_core-0.1.0.lgx",
+     "urls": [
+      "https://github.com/jefdiesel/logos-names/releases/download/chunktech-0.5.0/chunktech_core-0.1.0.lgx"
+     ],
+     "size": 12726024,
+     "sha256": "f69e25c40772a5b6314423246e053f8cfd6f955fce3b99edb76cd6720471e49f",
+     "rootHash": "d3e2d232abcfb47d5d76ea2e0fc8eab25607c883b8ff4b4276ecfe1cc6151cf4",
+     "manifest": {
+      "author": "lns:names",
+      "category": "storage",
+      "dependencies": [],
+      "description": "Chunking, zstd compression, lez-chunk v2 instructions, folder links lists, and pending upload store for ChunkTech (signs via Names Wallet)",
+      "display_name": "ChunkTech Core",
+      "hashes": {
+       "assets": "54addca9793f9b091c65f85f6802be9f0a7ad183c63517b2b856132c671e0d6b",
+       "root": "d3e2d232abcfb47d5d76ea2e0fc8eab25607c883b8ff4b4276ecfe1cc6151cf4",
+       "variants": "41dc68eb972797889be5594ceb758b467e40bc1c832bc4493d131246e21edb08",
+       "variants/darwin-arm64": "e11d6ea2866f58b6ba0379a5b9f7984a2ac0f0609f31f28f850f1b459c996c7e",
+       "variants/linux-amd64": "cce13bc37fa7898b9275e758b81447c77dafd5f1f3f1814ddaa4fa1a993a3c4c"
+      },
+      "icon": "",
+      "main": {
+       "darwin-arm64": "chunktech_core_plugin.dylib",
+       "linux-amd64": "chunktech_core_plugin.so"
+      },
+      "manifestVersion": "0.6.0",
+      "name": "chunktech_core",
+      "type": "core",
+      "version": "0.1.0"
+     },
+     "signature": {
+      "algorithm": "ed25519",
+      "did": "did:jwk:eyJjcnYiOiJFZDI1NTE5Iiwia3R5IjoiT0tQIiwieCI6IndubmsyemJEWTI3VGxMZmpWbWhyYUlqR0FscHNkbF9DY0VUTUt3Yk5xbXMifQ",
+      "linkedDids": [],
+      "signature": "dI70aHALauUaVhCmBlcvcFLYWYzRscRP2z1ODjYDocJ1pE8MEJKV1OEBEQoJ6oU8f14T+WH4+h5WJEt1520kCg==",
+      "signer": {
+       "name": "LNS",
+       "url": "https://github.com/jefdiesel/logos-names"
+      },
+      "version": 1
+     }
+    }
+   ]
+  },
+  {
+   "name": "chunktech",
+   "versions": [
+    {
+     "releasedAt": "2026-12-16T13:42:16Z",
+     "publisherRef": "chunktech-0.5.1",
+     "url": "https://github.com/jefdiesel/logos-names/releases/download/chunktech-0.5.1/chunktech-0.5.1.lgx",
+     "urls": [
+      "https://github.com/jefdiesel/logos-names/releases/download/chunktech-0.5.1/chunktech-0.5.1.lgx"
+     ],
+     "size": 106478,
+     "sha256": "8e21fbc55230aa6420016e0fef645aac91e4c25212499ab6329d25acfbf93ca1",
+     "rootHash": "b6ec4db1dc184cd872b962e8b218af67c1b52400a9c59a6f3ca2b9ea3540fa72",
+     "manifest": {
+      "author": "lns:names",
+      "category": "storage",
+      "dependencies": [
+       {
+        "name": "chunktech_core",
+        "version": ">=0.1.0"
+       }
+      ],
+      "description": "Store a file or publish a folder permanently on LEZ via lez-chunk (paid through any LEZ wallet) and point an LNS name at it",
+      "display_name": "ChunkTech",
+      "hashes": {
+       "assets": "0dc911c18bf5406a9919cf1b7d856c713b838f542393d8f4381c631e7efe7e13",
+       "root": "b6ec4db1dc184cd872b962e8b218af67c1b52400a9c59a6f3ca2b9ea3540fa72",
+       "variants": "6d4ed9107f81e1a3c3e9fb36f0c6d2dd0dc509266e48261ff9785c4a2e099e7d",
+       "variants/darwin-arm64": "87319d4ed8ba04615fff4bfe224e9943c1092d33d8ab9ac589a9b14adf6acca5",
+       "variants/linux-amd64": "87319d4ed8ba04615fff4bfe224e9943c1092d33d8ab9ac589a9b14adf6acca5"
+      },
+      "icon": "assets/icon.png",
+      "main": {},
+      "manifestVersion": "0.6.0",
+      "name": "chunktech",
+      "optional_dependencies": [
+       "names"
+      ],
+      "type": "ui_qml",
+      "version": "0.5.1",
+      "view": "qml/Main.qml"
+     },
+     "signature": {
+      "algorithm": "ed25519",
+      "did": "did:jwk:eyJjcnYiOiJFZDI1NTE5Iiwia3R5IjoiT0tQIiwieCI6IndubmsyemJEWTI3VGxMZmpWbWhyYUlqR0FscHNkbF9DY0VUTUt3Yk5xbXMifQ",
+      "linkedDids": [],
+      "signature": "12HF+ZIUQN2+NOoiH6cL3Vy9K3DhmO+3wOpTE9Yvtow6yHl2UHMqtxkTctzC1p/gy1Ypd4tzqdVuq6tPh2SBDA==",
+      "signer": {
+       "name": "LNS",
+       "url": "https://github.com/jefdiesel/logos-names"
+      },
+      "version": 1
+     },
+     "icon": {
+      "path": "8612113e06b92ff8175694a587e9958417b92047fd59b3b546d1a89a07ed5150.png",
+      "sha256": "8612113e06b92ff8175694a587e9958417b92047fd59b3b546d1a89a07ed5150",
+      "size": 5502
+     }
+    }
+   ]
+  },
+  {
+   "name": "vesting",
+   "versions": [
+    {
+     "releasedAt": "2026-12-16T14:45:30Z",
+     "publisherRef": "vest-module-0.10.2",
+     "url": "https://github.com/jefdiesel/vest/releases/download/vest-module-0.10.2/vesting-0.10.2.lgx",
+     "urls": [
+      "https://github.com/jefdiesel/vest/releases/download/vest-module-0.10.2/vesting-0.10.2.lgx"
+     ],
+     "size": 217562093,
+     "sha256": "87d8e2a68c1807725e0fae805d1ad0dcdbdaec43de07efceb46bc567b0e7aa4c",
+     "rootHash": "ff75c9c6c3620d40c57ff5b93602ce7ee59f59005c55ef0bbdeb012a3774a590",
+     "manifest": {
+      "author": "lns:names",
+      "category": "finance",
+      "dependencies": [],
+      "description": "Vest (Logos RFP-017): token vesting schedules on Logos, read from the network and signed through Names Wallet or a wallet folder",
+      "display_name": "Vest",
+      "hashes": {
+       "assets": "8bb900906e6bcd1023ea615be79cfd6659e739578c6dfe183e21f841eb426c51",
+       "root": "ff75c9c6c3620d40c57ff5b93602ce7ee59f59005c55ef0bbdeb012a3774a590",
+       "variants": "575d3fe25809018b31f0bfb5850c1b28a3d300c77a21d459c78ca5ab878fba9f",
+       "variants/darwin-arm64": "c0cfb5442d8e94f13a03740c0a0416a22dd3fb36396f5543c4cda2a8675a947d",
+       "variants/linux-amd64": "e27a22d4751a9d2fb02f998a8b817a398a96a2a6530af24b13ed97e9e11bfc2b",
+       "variants/linux-arm64": "cf75f12893295f32722a7d608b41fff83d591d0d3df63cf1262348c40b1d9c77"
+      },
+      "icon": "",
+      "main": {
+       "darwin-arm64": "vesting_plugin.dylib",
+       "linux-amd64": "vesting_plugin.so",
+       "linux-arm64": "vesting_plugin.so"
+      },
+      "manifestVersion": "0.6.0",
+      "name": "vesting",
+      "type": "core",
+      "version": "0.10.2"
+     },
+     "signature": {
+      "algorithm": "ed25519",
+      "did": "did:jwk:eyJjcnYiOiJFZDI1NTE5Iiwia3R5IjoiT0tQIiwieCI6IndubmsyemJEWTI3VGxMZmpWbWhyYUlqR0FscHNkbF9DY0VUTUt3Yk5xbXMifQ",
+      "linkedDids": [],
+      "signature": "QORi50YpelOZPKQkCcKTkVZ7VmrT01g88js6NIGD+2hrblrHDG97I4HxSHjenoDTNp+VfSFMYMwsNrcVN3idBQ==",
+      "signer": {
+       "name": "LNS",
+       "url": "https://github.com/jefdiesel/logos-names"
+      },
+      "version": 1
+     }
+    }
+   ]
+  },
+  {
+   "name": "logos_pioneers_core",
+   "versions": [
+    {
+     "releasedAt": "2026-12-17T20:59:40Z",
+     "publisherRef": "pioneers-0.5.5",
+     "url": "https://github.com/jefdiesel/lp0001-nft-gate/releases/download/pioneers-0.5.5/logos_pioneers_core-0.3.1.lgx",
+     "urls": [
+      "https://github.com/jefdiesel/lp0001-nft-gate/releases/download/pioneers-0.5.5/logos_pioneers_core-0.3.1.lgx"
+     ],
+     "size": 17549807,
+     "sha256": "00d12d5a0783bbb85ad636cca161748f4dd1dee89bf86966dbd1762bfee8a28b",
+     "rootHash": "8f315eaa1b8c316bbf9f5c726485f98466c862fa41c02ee08cfa80486bf78656",
+     "manifest": {
+      "author": "lns:names",
+      "category": "wallet",
+      "dependencies": [],
+      "description": "Built-in LEZ wallet implementing the Names Wallet SDK 1.1 (including LP-0001 NFT and on-chain membership proof APIs), plus faucet and read-only sequencer proxy for Logos Pioneers",
+      "display_name": "Logos Pioneers Wallet",
+      "hashes": {
+       "assets": "d6766cd9fa22216ef1dc64ce47c0f7734836b200a5dea7a8f22b7eddcaae9222",
+       "root": "8f315eaa1b8c316bbf9f5c726485f98466c862fa41c02ee08cfa80486bf78656",
+       "variants": "c5c345a968399c67ae11e70213bbd4f37147395478b81b08f92f43e6dcf483c8",
+       "variants/darwin-arm64": "265bf2a39f3a6abea6a38a4be87466a17c402804e1f3b21299035d27b1c8b4dc",
+       "variants/linux-amd64": "cfa567e00357d040351fccd4e10d7a015db6872dc277a9f0b83a06c2c843984b"
+      },
+      "icon": "",
+      "main": {
+       "darwin-arm64": "logos_pioneers_core_plugin.dylib",
+       "linux-amd64": "logos_pioneers_core_plugin.so"
+      },
+      "manifestVersion": "0.6.0",
+      "name": "logos_pioneers_core",
+      "type": "core",
+      "version": "0.3.1"
+     },
+     "signature": {
+      "algorithm": "ed25519",
+      "did": "did:jwk:eyJjcnYiOiJFZDI1NTE5Iiwia3R5IjoiT0tQIiwieCI6IndubmsyemJEWTI3VGxMZmpWbWhyYUlqR0FscHNkbF9DY0VUTUt3Yk5xbXMifQ",
+      "linkedDids": [],
+      "signature": "yqKsKPqa6DSChMDrlrI3T/sZ1Wtvk/HkGCFQ1UACr+98zHZFXzDbhgWxhNr2HV1Rptwfcgm+Hb/clSTe405lAg==",
+      "signer": {
+       "name": "LNS",
+       "url": "https://github.com/jefdiesel/lp0001-nft-gate"
+      },
+      "version": 1
+     }
+    }
+   ]
+  },
+  {
+   "name": "logos_pioneers",
+   "versions": [
+    {
+     "releasedAt": "2026-12-17T23:50:07Z",
+     "publisherRef": "pioneers-0.5.6",
+     "url": "https://github.com/jefdiesel/lp0001-nft-gate/releases/download/pioneers-0.5.6/logos_pioneers-0.5.6.lgx",
+     "urls": [
+      "https://github.com/jefdiesel/lp0001-nft-gate/releases/download/pioneers-0.5.6/logos_pioneers-0.5.6.lgx"
+     ],
+     "size": 506859,
+     "sha256": "3e76245235d16bb2b043a2707a75156d9c13e665e2355efa596d4955facdb632",
+     "rootHash": "5f7705316aec6ebdd886aa44c26f175b66e6cd95c389a2131493d167cca8c2c8",
+     "manifest": {
+      "author": "lns:names",
+      "category": "social",
+      "dependencies": [
+       {
+        "name": "logos_pioneers_core",
+        "version": ">=0.3.1"
+       }
+      ],
+      "description": "Claim a free Logos Pioneers NFT into your private account, prove membership privately, and enter the Logos Pioneers room",
+      "display_name": "Logos Pioneers",
+      "hashes": {
+       "assets": "4a25b0a17bd0069f0f121a0c0597f99cbfdb7c03989d65c3b5f56c5e46aa50ce",
+       "root": "5f7705316aec6ebdd886aa44c26f175b66e6cd95c389a2131493d167cca8c2c8",
+       "variants": "194ed356dcd159cb9be222654df80126c999525d320b0efafbae0428457492ee",
+       "variants/darwin-arm64": "66ef33354e99ee96ba7c109b366c95215e2a266a79d93e728352f7ce4667f32c",
+       "variants/linux-amd64": "66ef33354e99ee96ba7c109b366c95215e2a266a79d93e728352f7ce4667f32c"
+      },
+      "icon": "assets/icon.png",
+      "main": {},
+      "manifestVersion": "0.6.0",
+      "name": "logos_pioneers",
+      "optional_dependencies": [
+       "names"
+      ],
+      "type": "ui_qml",
+      "version": "0.5.6",
+      "view": "qml/Main.qml"
+     },
+     "signature": {
+      "algorithm": "ed25519",
+      "did": "did:jwk:eyJjcnYiOiJFZDI1NTE5Iiwia3R5IjoiT0tQIiwieCI6IndubmsyemJEWTI3VGxMZmpWbWhyYUlqR0FscHNkbF9DY0VUTUt3Yk5xbXMifQ",
+      "linkedDids": [],
+      "signature": "wmuXmSECMKsEXYSOXM6VbrMtzHr9wwq74itGS9brnJT6CHoN2G9qVE8kHNtLb4jvvKS2lT0kkL0NuyViNLvDBQ==",
+      "signer": {
+       "name": "LNS",
+       "url": "https://github.com/jefdiesel/lp0001-nft-gate"
+      },
+      "version": 1
+     },
+     "icon": {
+      "path": "f52ecbdfd9b11888ab4beed22c2e812f0a3623fabc220d1b704d97d7f76f2cce.png",
+      "sha256": "f52ecbdfd9b11888ab4beed22c2e812f0a3623fabc220d1b704d97d7f76f2cce",
+      "size": 57195
+     }
+    }
+   ]
+  },
+  {
+   "name": "vesting_ui",
+   "versions": [
+    {
+     "releasedAt": "2026-12-18T14:59:29Z",
+     "publisherRef": "vest-0.11.3",
+     "url": "https://github.com/jefdiesel/vest/releases/download/vest-0.11.3/vesting_ui-0.11.3.lgx",
+     "urls": [
+      "https://github.com/jefdiesel/vest/releases/download/vest-0.11.3/vesting_ui-0.11.3.lgx"
+     ],
+     "size": 646599,
+     "sha256": "5dbb3a72f53f9f6a4028838eb39b49a8c0f393da6ae075aa4d5cd4ba249235c3",
+     "rootHash": "81e201fd96a39c400391a7e93655935b03a6af346ba01b9c1fc0de53b0f9f443",
+     "manifest": {
+      "author": "lns:vest",
+      "category": "finance",
+      "dependencies": [
+       {
+        "name": "vesting",
+        "version": ">=0.10.1"
+       }
+      ],
+      "description": "Pay tokens out over time, or claim what has vested to you; opens read-only without a wallet, and signs through Names Wallet or a LEZ wallet folder",
+      "display_name": "Vest",
+      "hashes": {
+       "assets": "49f3c886ec3c31aa8d00f41c123d037fb5cd0a0b3a4e5f97398525cdcaa89aa1",
+       "root": "81e201fd96a39c400391a7e93655935b03a6af346ba01b9c1fc0de53b0f9f443",
+       "variants": "e57d2d9fed5d77c2be3720ce6e806ce8cf13f3de1fcef5cebd73292bd1da61e7",
+       "variants/darwin-arm64": "b46e01126c27a43d0f46860a2eb019e9a3e7536cb129142af88dd0421f1fd0ec",
+       "variants/linux-amd64": "b46e01126c27a43d0f46860a2eb019e9a3e7536cb129142af88dd0421f1fd0ec",
+       "variants/linux-arm64": "b46e01126c27a43d0f46860a2eb019e9a3e7536cb129142af88dd0421f1fd0ec"
+      },
+      "icon": "assets/icon.png",
+      "main": {},
+      "manifestVersion": "0.6.0",
+      "name": "vesting_ui",
+      "optional_dependencies": [
+       "names"
+      ],
+      "type": "ui_qml",
+      "version": "0.11.3",
+      "view": "qml/Main.qml"
+     },
+     "signature": {
+      "algorithm": "ed25519",
+      "did": "did:jwk:eyJjcnYiOiJFZDI1NTE5Iiwia3R5IjoiT0tQIiwieCI6IndubmsyemJEWTI3VGxMZmpWbWhyYUlqR0FscHNkbF9DY0VUTUt3Yk5xbXMifQ",
+      "linkedDids": [],
+      "signature": "VQ6c1nZTGmdCKuE3JOv6p5tzWSwDaXeMIsVmpCFHn1v4yD5aFfJHNHVNXmG09qcP69589DXNTZ2ViMWgPERECw==",
+      "signer": {
+       "name": "LNS",
+       "url": "https://github.com/jefdiesel/logos-names"
+      },
+      "version": 1
+     },
+     "icon": {
+      "path": "6cdfed6adcf57038793e8b013fa55b44ec2f8250701c5744522f2ecafcc49677.png",
+      "sha256": "6cdfed6adcf57038793e8b013fa55b44ec2f8250701c5744522f2ecafcc49677",
+      "size": 10042
+     }
+    }
+   ]
+  },
+  {
+   "name": "program_registry",
+   "versions": [
+    {
+     "releasedAt": "2026-12-18T15:39:18Z",
+     "publisherRef": "registry_browser-v0.4.3",
+     "url": "https://github.com/jefdiesel/lez-program-registry/releases/download/registry_browser-v0.4.3/program_registry-0.5.5.lgx",
+     "urls": [
+      "https://github.com/jefdiesel/lez-program-registry/releases/download/registry_browser-v0.4.3/program_registry-0.5.5.lgx"
+     ],
+     "size": 15614450,
+     "sha256": "4deebe2a708d751dd7b69a9b00911cca1e461563de6b8013d1d44a3bdb1c1221",
+     "rootHash": "94bab5974b959eb795e67eb516d3eb84611771f9423b7b73dfa0d881181decc2",
+     "manifest": {
+      "author": "",
+      "category": "developer",
+      "dependencies": [],
+      "description": "LEZ Program Registry: turn a program id into a name, author, IDL and verification status, for wallets and any Logos app",
+      "display_name": "Program Registry",
+      "hashes": {
+       "assets": "5974f78f6c9c36e279bb1ea594bf5c4aebe151f2e91da9a6fcd44dcf3d39d607",
+       "root": "94bab5974b959eb795e67eb516d3eb84611771f9423b7b73dfa0d881181decc2",
+       "variants": "60caaaf91a09d8aeba3519f5ce0a739a2d77ba8adb77368fb00cb390d839fffd",
+       "variants/darwin-arm64": "205525e5ff269d8e3e609ca10751986e40ee84f39daa046ae95de8b9c2344f8c",
+       "variants/linux-amd64": "f410aad48beff888fd75cc98d4ec5cc31f9d54e758352bce1484de870cf284fa"
+      },
+      "icon": "",
+      "main": {
+       "darwin-arm64": "program_registry_plugin.dylib",
+       "linux-amd64": "program_registry_plugin.so"
+      },
+      "manifestVersion": "0.7.0",
+      "name": "program_registry",
+      "type": "core",
+      "version": "0.5.5"
+     },
+     "signature": {
+      "algorithm": "ed25519",
+      "did": "did:jwk:eyJjcnYiOiJFZDI1NTE5Iiwia3R5IjoiT0tQIiwieCI6IndubmsyemJEWTI3VGxMZmpWbWhyYUlqR0FscHNkbF9DY0VUTUt3Yk5xbXMifQ",
+      "linkedDids": [],
+      "signature": "7oQcfv6Jd8GpD4/Z+uZJKBTfI9CNfJhLFkN9Y/jsJ+7DE9Zrjshew+E++n9K19MadXzAYPykdtEmTXdBS5I7BQ==",
+      "signer": {
+       "name": "LNS",
+       "url": "https://github.com/jefdiesel/logos-names"
+      },
+      "version": 1
+     }
+    }
+   ]
+  },
+  {
+   "name": "registry_browser",
+   "versions": [
+    {
+     "releasedAt": "2026-12-18T15:39:18Z",
+     "publisherRef": "registry_browser-v0.4.3",
+     "url": "https://github.com/jefdiesel/lez-program-registry/releases/download/registry_browser-v0.4.3/registry_browser-0.4.3.lgx",
+     "urls": [
+      "https://github.com/jefdiesel/lez-program-registry/releases/download/registry_browser-v0.4.3/registry_browser-0.4.3.lgx"
+     ],
+     "size": 8082841,
+     "sha256": "e92d7354b4d7adf2c849c9bb8a0ded616039af7789addeea346090e2663ea0f9",
+     "rootHash": "79e77709b9281c974ab79cb9ea41faa0caae0282aae9c67aa9526ff0e9ac1a9f",
+     "manifest": {
+      "author": "",
+      "category": "developer",
+      "dependencies": [
+       {
+        "name": "program_registry",
+        "version": ">=0.5.5"
+       }
+      ],
+      "description": "The LEZ Program Registry as one list of apps and programs: filter it, check an app against its LNS name, repository and release files, see who deployed a program and whether it still runs the registered code; install listed apps in Basecamp; add an app or program in one approval; update or freeze your own entries",
+      "display_name": "Program Registry",
+      "hashes": {
+       "assets": "edd32e93b31c27b2e8cf8fc6aa202d4600b37f70e658235d964abf8ee41e742d",
+       "root": "79e77709b9281c974ab79cb9ea41faa0caae0282aae9c67aa9526ff0e9ac1a9f",
+       "variants": "931b059e22c0a7e7758dc6e42a96ffdb8f9b8dbd963c1d263cd8fef2de1046bd",
+       "variants/darwin-arm64": "e0a5ee6e9949395aacfc5c606d6fde8f2a7982e394e547c9272556770f63ef4e",
+       "variants/linux-amd64": "b337b1a11f4219f0954819b89f63c86cc1d2a167884a81d128f82c46c09f470c"
+      },
+      "icon": "assets/icon.png",
+      "interface_dependencies": [
+       "intents"
+      ],
+      "main": {
+       "darwin-arm64": "registry_browser_backend_plugin.dylib",
+       "linux-amd64": "registry_browser_backend_plugin.so"
+      },
+      "manifestVersion": "0.7.0",
+      "name": "registry_browser",
+      "type": "ui_qml",
+      "version": "0.4.3",
+      "view": "qml/Main.qml"
+     },
+     "signature": {
+      "algorithm": "ed25519",
+      "did": "did:jwk:eyJjcnYiOiJFZDI1NTE5Iiwia3R5IjoiT0tQIiwieCI6IndubmsyemJEWTI3VGxMZmpWbWhyYUlqR0FscHNkbF9DY0VUTUt3Yk5xbXMifQ",
+      "linkedDids": [],
+      "signature": "F5JuRwYhcIS36CtHcQj/o2g45csLLhqhNuRh9bk7d4XAHWWpLz6G9+PrDHawmTZtO/yVOKKjLhJX4O7iBn/nCQ==",
+      "signer": {
+       "name": "LNS",
+       "url": "https://github.com/jefdiesel/logos-names"
+      },
+      "version": 1
+     },
+     "icon": {
+      "path": "7709fee909b984baa157b654d40943eb6e5103d943836ef3556ca83fbc325153.png",
+      "sha256": "7709fee909b984baa157b654d40943eb6e5103d943836ef3556ca83fbc325153",
+      "size": 1097
      }
     }
    ]
