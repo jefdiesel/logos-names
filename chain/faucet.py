@@ -202,15 +202,25 @@ class Handler(BaseHTTPRequestHandler):
                  "--amount", str(amount)],
                 env=ENV, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             tx = None
+            said = []
             for line in process.stdout:
                 found = re.search(r"Transaction hash is ([0-9a-f]{64})", line)
                 if found:
                     tx = found.group(1)
                     break
+                said.append(line)
             if not tx:
                 process.wait()
                 forget(record)
-                self.log_message("send failed before submitting")
+                if not initial_key and any("account is new on LEZ" in line for line in said):
+                    # A brand-new LEZ 0.4 account can only be paid through its initial key.
+                    self.log_message("send refused: new account given by address")
+                    return self.reply(400, {"error": "this account is new on LEZ, so the faucet needs its "
+                                            "public initial key (66 characters starting 00), not its "
+                                            "address. In Logos Pioneers, press Install proving tools "
+                                            "first and leave the box as the app fills it in"})
+                reason = next((line.strip() for line in said if line.strip().startswith("Error")), "")
+                self.log_message("send failed before submitting: %s", reason[:160])
                 return self.reply(422, {"error": "the transfer could not be sent; try again shortly"})
             # Inclusion on the public testnet can take minutes, longer than a
             # proxied request may stay open: answer now, confirm in the background.
