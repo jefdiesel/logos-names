@@ -2,6 +2,7 @@
   "name": "names_ui",
   "display_name": "Names Wallet",
   "author": "lns:nameswallet",
-  "description": "Names Wallet for Logos Basecamp. This file names the publisher (lns:nameswallet) for the LEZ Program Registry's repository check. The app's own metadata is basecamp/metadata.json and the core module's is basecamp-module/metadata.json.",
+  "modules": ["names_ui", "chunktech"],
+  "description": "Names Wallet for Logos Basecamp. This file names the publisher (lns:nameswallet) for the LEZ Program Registry's repository check, for both apps released from this repository: Names Wallet (names_ui) and ChunkTech (chunktech). The apps' own metadata is basecamp/metadata.json, basecamp-module/metadata.json and the ChunkTech folders.",
   "repository": "https://github.com/jefdiesel/logos-names"
 }
