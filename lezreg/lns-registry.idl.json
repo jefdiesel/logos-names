@@ -1,7 +1,7 @@
 {
   "version": "2",
   "name": "logos_names",
-  "docs": "LNS (Logos Names) registry v8, program 7UDc3BkLYFtZnzrztiui4zZidXAcGYg1LVGbk3xqTB3U on the official LEZ v0.4.1 testnet. Source github.com/jefdiesel/logos-names @ 9817c700c7745aa5d16e591aac3cc6e54a023dd6 (core crate `names_core`, core/src/*.rs; guest methods/guest is `lee_core::actor_entrypoint!(names_core::handle)`). The wire message is `borsh(names_core::Message)`: one tag byte for the Message variant, then its fields; an instruction is therefore `0x00 || instruction tag || fields`.",
+  "docs": "LNS (Logos Names) registry v8, program 7UDc3BkLYFtZnzrztiui4zZidXAcGYg1LVGbk3xqTB3U on the official LEZ v0.4.1 testnet (live image id 6f1afa4fde07e66cd422fd689d76426a797599e95364a4d97b2ec6b5bd52ea75). Source github.com/jefdiesel/logos-names @ f43c2ec43b2b697d5f0677908969b7e9c7fe9657 (core crate `names_core`, core/src/*.rs; guest methods/guest is `lee_core::actor_entrypoint!(names_core::handle)`). The wire message is `borsh(names_core::Message)`: one tag byte for the Message variant, then its fields; an instruction is therefore `0x00 || instruction tag || fields`.",
   "messages": [
     {
       "name": "Instruction",
@@ -106,7 +106,8 @@
     "PrimaryName",
     "MarketBucket",
     "SiteBucket",
-    "SiteDirHeader"
+    "SiteDirHeader",
+    "NamesPay"
   ],
   "events": [
     {
@@ -1061,6 +1062,244 @@
                 ]
               },
               "docs": "Rust type: `NameId`."
+            }
+          ]
+        },
+        {
+          "name": "SetTokenPay",
+          "docs": "`0x1b`: Set the token route and switch token pay on (`enabled`: the registry takes the\ntoken only; `settings.mode` becomes [`MODE_TOKEN`]) or off (back to [`MODE_FEE`]).\nAdmin only; refused in deposit mode. The first call creates [`NamesPay`] with\n[`DEFAULT_TOKEN_PRICES`] and [`DEFAULT_TOKEN_PREMIUM_START`]; later calls keep its prices.",
+          "fields": [
+            {
+              "name": "route",
+              "type": {
+                "defined": "TokenRoute"
+              }
+            },
+            {
+              "name": "enabled",
+              "type": "bool"
+            }
+          ]
+        },
+        {
+          "name": "SetTokenPrices",
+          "docs": "`0x1c`: Replace the token price table `[price_tier][term]` (token base units). Admin only.",
+          "fields": [
+            {
+              "name": "prices",
+              "type": {
+                "array": [
+                  {
+                    "array": [
+                      "u128",
+                      4
+                    ]
+                  },
+                  3
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "SetTokenPremium",
+          "docs": "`0x1d`: Set the day-0 token re-release premium (`0` disables). Admin only.",
+          "fields": [
+            {
+              "name": "premium_start",
+              "type": "u128"
+            }
+          ]
+        },
+        {
+          "name": "RegisterWithToken",
+          "docs": "`0x1e`: [`Instruction::Register`] paid in the token: same commitment, lock, length-tier,\nterm and re-release premium rules, prices from [`NamesPay`]; `fee` goes from the\nsigner's ATA holding to `route.treasury`'s (nothing when `fee == 0`).",
+          "fields": [
+            {
+              "name": "id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `NameId`."
+            },
+            {
+              "name": "sealed",
+              "type": {
+                "vec": "u8"
+              }
+            },
+            {
+              "name": "term",
+              "type": "u8"
+            },
+            {
+              "name": "fee",
+              "type": "u128"
+            },
+            {
+              "name": "now",
+              "type": "u64"
+            },
+            {
+              "name": "secret",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              }
+            },
+            {
+              "name": "length",
+              "type": {
+                "defined": "LengthProof"
+              }
+            },
+            {
+              "name": "price_tier",
+              "type": "u8"
+            },
+            {
+              "name": "route",
+              "type": {
+                "defined": "TokenRoute"
+              }
+            }
+          ]
+        },
+        {
+          "name": "RenewWithToken",
+          "docs": "`0x1f`: [`Instruction::Renew`] paid in the token.",
+          "fields": [
+            {
+              "name": "id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `NameId`."
+            },
+            {
+              "name": "term",
+              "type": "u8"
+            },
+            {
+              "name": "fee",
+              "type": "u128"
+            },
+            {
+              "name": "now",
+              "type": "u64"
+            },
+            {
+              "name": "route",
+              "type": {
+                "defined": "TokenRoute"
+              }
+            }
+          ]
+        },
+        {
+          "name": "BuyWithToken",
+          "docs": "`0x20`: [`Instruction::Buy`] paid in the token: `price - fee` to `pay_to`'s holding and\nthe 2.5% `fee` to `route.treasury`'s (all of `price` when `pay_to == route.treasury`).",
+          "fields": [
+            {
+              "name": "id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `NameId`."
+            },
+            {
+              "name": "price",
+              "type": "u128"
+            },
+            {
+              "name": "pay_to",
+              "type": "account_id"
+            },
+            {
+              "name": "expected_nonce",
+              "type": "u64"
+            },
+            {
+              "name": "now",
+              "type": "u64"
+            },
+            {
+              "name": "route",
+              "type": {
+                "defined": "TokenRoute"
+              }
+            }
+          ]
+        },
+        {
+          "name": "BuySubnameWithToken",
+          "docs": "`0x21`: [`Instruction::BuySubname`] paid in the token: the parent's `sale.price` to the\nparent's `payout` holding (the route is checked only when `price > 0`).",
+          "fields": [
+            {
+              "name": "parent_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `NameId`."
+            },
+            {
+              "name": "sub_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `NameId`."
+            },
+            {
+              "name": "sealed",
+              "type": {
+                "vec": "u8"
+              }
+            },
+            {
+              "name": "price",
+              "type": "u128"
+            },
+            {
+              "name": "payout",
+              "type": {
+                "option": "account_id"
+              }
+            },
+            {
+              "name": "now",
+              "type": "u64"
+            },
+            {
+              "name": "secret",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              }
+            },
+            {
+              "name": "route",
+              "type": {
+                "defined": "TokenRoute"
+              }
             }
           ]
         }
@@ -2378,6 +2617,366 @@
               "type": "bool"
             }
           ]
+        },
+        {
+          "name": "SetTokenPay",
+          "docs": "On settings: admin check, `mode` to [`MODE_TOKEN`] or [`MODE_FEE`], then\n`WriteTokenPay` to [`NamesPay`].",
+          "fields": [
+            {
+              "name": "signer",
+              "type": "account_id"
+            },
+            {
+              "name": "route",
+              "type": {
+                "defined": "TokenRoute"
+              }
+            },
+            {
+              "name": "enabled",
+              "type": "bool"
+            }
+          ]
+        },
+        {
+          "name": "WriteTokenPay",
+          "docs": "On [`NamesPay`]: write the route and the switch's mirror (created with default prices).",
+          "fields": [
+            {
+              "name": "route",
+              "type": {
+                "defined": "TokenRoute"
+              }
+            },
+            {
+              "name": "enabled",
+              "type": "bool"
+            }
+          ]
+        },
+        {
+          "name": "SetTokenPrices",
+          "docs": "On settings: admin check, then `WriteTokenPrices` to [`NamesPay`].",
+          "fields": [
+            {
+              "name": "signer",
+              "type": "account_id"
+            },
+            {
+              "name": "prices",
+              "type": {
+                "array": [
+                  {
+                    "array": [
+                      "u128",
+                      4
+                    ]
+                  },
+                  3
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "WriteTokenPrices",
+          "docs": "On [`NamesPay`]: replace the token price table.",
+          "fields": [
+            {
+              "name": "prices",
+              "type": {
+                "array": [
+                  {
+                    "array": [
+                      "u128",
+                      4
+                    ]
+                  },
+                  3
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "SetTokenPremium",
+          "docs": "On settings: admin check, then `WriteTokenPremium` to [`NamesPay`].",
+          "fields": [
+            {
+              "name": "signer",
+              "type": "account_id"
+            },
+            {
+              "name": "premium_start",
+              "type": "u128"
+            }
+          ]
+        },
+        {
+          "name": "WriteTokenPremium",
+          "docs": "On [`NamesPay`]: set the token re-release premium.",
+          "fields": [
+            {
+              "name": "premium_start",
+              "type": "u128"
+            }
+          ]
+        },
+        {
+          "name": "RegisterWithToken",
+          "docs": "On the record: [`Effect::Register`] with the price checked by `RequireTokenPrice`.",
+          "fields": [
+            {
+              "name": "id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `NameId`."
+            },
+            {
+              "name": "owner",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `OwnerTag`."
+            },
+            {
+              "name": "now",
+              "type": "u64"
+            },
+            {
+              "name": "expires",
+              "type": "u64"
+            },
+            {
+              "name": "sealed",
+              "type": {
+                "vec": "u8"
+              }
+            },
+            {
+              "name": "price_tier",
+              "type": "u8"
+            },
+            {
+              "name": "generation",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              }
+            },
+            {
+              "name": "token_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              }
+            },
+            {
+              "name": "fee",
+              "type": "u128"
+            },
+            {
+              "name": "route",
+              "type": {
+                "defined": "TokenRoute"
+              }
+            },
+            {
+              "name": "term",
+              "type": "u8"
+            },
+            {
+              "name": "shortlist_tier",
+              "type": "u8"
+            }
+          ]
+        },
+        {
+          "name": "RenewWithToken",
+          "docs": "On the record: [`Effect::Renew`] with the price checked by `RequireTokenPrice`.",
+          "fields": [
+            {
+              "name": "id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `NameId`."
+            },
+            {
+              "name": "payer",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `OwnerTag`."
+            },
+            {
+              "name": "route",
+              "type": {
+                "defined": "TokenRoute"
+              }
+            },
+            {
+              "name": "term",
+              "type": "u8"
+            },
+            {
+              "name": "fee",
+              "type": "u128"
+            },
+            {
+              "name": "now",
+              "type": "u64"
+            }
+          ]
+        },
+        {
+          "name": "RequireTokenPrice",
+          "docs": "On settings: token pay on, lock rule, treasury exemption; forwards `RequireTokenFee`.",
+          "fields": [
+            {
+              "name": "id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `NameId`."
+            },
+            {
+              "name": "payer",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `OwnerTag`."
+            },
+            {
+              "name": "route",
+              "type": {
+                "defined": "TokenRoute"
+              }
+            },
+            {
+              "name": "term",
+              "type": "u8"
+            },
+            {
+              "name": "fee",
+              "type": "u128"
+            },
+            {
+              "name": "shortlist_tier",
+              "type": "u8"
+            },
+            {
+              "name": "price_tier",
+              "type": "u8"
+            },
+            {
+              "name": "premium_elapsed",
+              "type": {
+                "option": "u64"
+              }
+            }
+          ]
+        },
+        {
+          "name": "RequireTokenFee",
+          "docs": "On [`NamesPay`]: route check, then `fee` against the token price (+ premium).",
+          "fields": [
+            {
+              "name": "id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `NameId`."
+            },
+            {
+              "name": "payer",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Rust type: `OwnerTag`."
+            },
+            {
+              "name": "route",
+              "type": {
+                "defined": "TokenRoute"
+              }
+            },
+            {
+              "name": "term",
+              "type": "u8"
+            },
+            {
+              "name": "fee",
+              "type": "u128"
+            },
+            {
+              "name": "price_tier",
+              "type": "u8"
+            },
+            {
+              "name": "premium_elapsed",
+              "type": {
+                "option": "u64"
+              }
+            },
+            {
+              "name": "exempt",
+              "type": "bool"
+            }
+          ]
+        },
+        {
+          "name": "RequireTokenPay",
+          "docs": "On settings: token pay on; forwards `RequireTokenRoute` (for `BuyWithToken` and paid\n`BuySubnameWithToken`).",
+          "fields": [
+            {
+              "name": "route",
+              "type": {
+                "defined": "TokenRoute"
+              }
+            }
+          ]
+        },
+        {
+          "name": "RequireTokenRoute",
+          "docs": "On [`NamesPay`]: `route` is the registry's.",
+          "fields": [
+            {
+              "name": "route",
+              "type": {
+                "defined": "TokenRoute"
+              }
+            }
+          ]
         }
       ]
     },
@@ -2704,6 +3303,48 @@
           "name": "total_listed",
           "type": "u32",
           "docs": "Approximate count of live entries across all buckets (updated on upsert, prune, remove)."
+        }
+      ]
+    },
+    {
+      "name": "NamesPay",
+      "kind": "struct",
+      "docs": "The registry's token-payment account (`NamesPay`), stored at [`names_pay_address`].",
+      "fields": [
+        {
+          "name": "version",
+          "type": "u8"
+        },
+        {
+          "name": "enabled",
+          "type": "bool",
+          "docs": "Mirrors `Settings.mode == MODE_TOKEN` (the switch itself), for readers of this account."
+        },
+        {
+          "name": "route",
+          "type": {
+            "defined": "TokenRoute"
+          }
+        },
+        {
+          "name": "prices",
+          "type": {
+            "array": [
+              {
+                "array": [
+                  "u128",
+                  4
+                ]
+              },
+              3
+            ]
+          },
+          "docs": "Token price table `[price_tier][term]` in token base units."
+        },
+        {
+          "name": "premium_start",
+          "type": "u128",
+          "docs": "Day-0 token re-release premium (halving daily over 21 days); `0` disables it."
         }
       ]
     },
@@ -3235,6 +3876,33 @@
       ]
     },
     {
+      "name": "TokenRoute",
+      "kind": "struct",
+      "docs": "Which token a payment moves, through which programs, and who receives the registry's share.",
+      "fields": [
+        {
+          "name": "ata_program",
+          "type": "account_id",
+          "docs": "The ATA program (Logos's `CvZx4r…` on the LEZ testnet)."
+        },
+        {
+          "name": "token_program",
+          "type": "account_id",
+          "docs": "The fungible token program (`FWX7CE…aK2Y` on the LEZ testnet)."
+        },
+        {
+          "name": "definition",
+          "type": "account_id",
+          "docs": "The token definition (the Names token, `F21heg…XEnk` on the LEZ testnet)."
+        },
+        {
+          "name": "treasury",
+          "type": "account_id",
+          "docs": "The owner whose ATA holding receives fees, premiums and the resale cut."
+        }
+      ]
+    },
+    {
       "name": "Actor",
       "kind": "struct",
       "docs": "lee_core::account::Actor (LEZ v0.4.1, lee/state_machine/core/src/account.rs:195): an account and the program whose actor state it is.",
@@ -3534,24 +4202,26 @@
     }
   ],
   "notes": {
-    "source": "github.com/jefdiesel/logos-names @ 9817c700c7745aa5d16e591aac3cc6e54a023dd6",
+    "source": "github.com/jefdiesel/logos-names @ f43c2ec43b2b697d5f0677908969b7e9c7fe9657",
+    "image_id": "6f1afa4fde07e66cd422fd689d76426a797599e95364a4d97b2ec6b5bd52ea75",
     "wire": [
       "Message bytes are plain Borsh of names_core::Message (lee_core::program::run_actor -> borsh::from_slice; trailing bytes are refused). Enum tags are u8 variant indexes in source order; integers little-endian; Vec/String = u32 LE length + items; Option = 0x00 | 0x01 + value; [u8; N] raw; AccountId = 32 raw bytes.",
-      "Messages are the 4 top-level Message variants. The 27 wallet instructions are variants of the `Instruction` type, reached through message `Instruction` (tag 0); the 46 internal effects through message `Effect` (tag 1). Call listings that show only `messages[]` will show the envelope; a wallet must descend into types.Instruction to label a call.",
+      "Messages are the 4 top-level Message variants. The 34 wallet instructions are variants of the `Instruction` type, reached through message `Instruction` (tag 0); the 58 internal effects through message `Effect` (tag 1). Call listings that show only `messages[]` will show the envelope; a wallet must descend into types.Instruction to label a call.",
       "Tuple variants and tuple fields have positional field names \"0\", \"1\" (the Rust tuple index): Message::Instruction(Instruction), Message::Effect(Effect), LengthProof::Membership(Membership), LengthProof::NonMembership(NonMembership). Borsh is unaffected by the names.",
       "Type aliases NameId, OwnerTag ([u8; 32]) and ClaimProof (Vec<[u8; 32]>) are written as their underlying types; each such field's docs end with its Rust type (an OwnerTag is a hash, not an account id).",
       "Actor (lee_core) is included because Effect::RequireNftTokenSender carries one."
     ],
-    "state": "state_types lists every actor-state layout this program writes, primary first. Which one an account holds depends on its PDA (see actors._how). An empty actor state means 'absent' (released names, cleared pages and primary names are written as empty state, not as a zeroed struct). The deposit PDA holds only a native balance (no LNS state). PrimaryName lives in the signer's own account's LNS actor state.",
-    "events": "Event selector = first 8 bytes of sha256('logos_names::<EventName>'), payload = borsh(struct). Transferred is also emitted by NftTransferHook.",
+    "state": "state_types lists every actor-state layout this program writes, primary first. Which one an account holds depends on its PDA (see actors._how). An empty actor state means 'absent' (released names, cleared pages and primary names are written as empty state, not as a zeroed struct; NamesPay is empty until the first SetTokenPay). The deposit PDA holds only a native balance (no LNS state). PrimaryName lives in the signer's own account's LNS actor state.",
+    "events": "Event selector = first 8 bytes of sha256('logos_names::<EventName>'), payload = borsh(struct). Transferred is also emitted by NftTransferHook; Registered, Renewed, Sold and SubnameBought are also emitted by the *WithToken instructions.",
     "not_expressed": [
       "Authorization (who must sign, receiver actor, from_own_program checks) and the actor list of each call: SPEL IDL v2 has no accounts; see `actors` below.",
       "Timestamp validity windows: calls with `now` are only valid in a block with timestamp in [now, now + 10 min) (TIME_WINDOW_MS); CommitPublic uses [now, now + 1 min); the reveal of a public commitment 10 min. Commit age before reveal: >= 15 min private / >= 5 min public, <= 24 h.",
-      "Value constraints checked in code: term 0..=3 (30d, 1y, 5y, permanent), price_tier 0..=2, mode 0 (fee) or 1 (deposit), sealed <= 12 KiB (record) / 80 KiB (page), names 1-32 chars a-z0-9- (subname total <= 62, no '--'), site title <= 64 bytes, List/Buy price >= 40.",
-      "Derived ids: the on-chain id is slot_id = tiered_id(base_id, price_tier) (Register/Claim take the base id plus price_tier; every later call takes slot_id). base_id comes from Argon2id of the name client-side."
+      "Value constraints checked in code: term 0..=3 (30d, 1y, 5y, permanent), price_tier 0..=2, mode 0 (fee), 1 (deposit), or 2 (token pay: native Register/Renew/Buy refused while on; *WithToken refused while off; paid BuySubname still pays in LEZ while on), sealed <= 12 KiB (record) / 80 KiB (page), names 1-32 chars a-z0-9- (subname total <= 62, no '--'), site title <= 64 bytes, List/Buy/BuyWithToken price >= 40.",
+      "TokenRoute validation: none of ata_program, token_program, definition, treasury may be the zero account (NATIVE_TOKEN_PROGRAM_ID); neither ata_program nor token_program may be the registry itself; ata_program != token_program; every paid *WithToken call checks route == NamesPay.route.",
+      "Derived ids: the on-chain id is slot_id = tiered_id(base_id, price_tier) (Register/RegisterWithToken/Claim take the base id plus price_tier; every later call takes slot_id). base_id comes from Argon2id of the name client-side."
     ],
     "actors": {
-      "_how": "LEZ v0.4 has no per-instruction account list: a transaction sends one root message to one actor and declares every actor the cascade of sync messages touches. Below: the root receiver, then the actors the cascade reaches (all public PDAs of LNS unless marked), from `instruct`/`apply` in core/src/lib.rs and the actor lists the names CLI declares (cli/src/main.rs, cli/src/v8.rs). PDA seeds: record = sha256('logos-names/v5/name/' || slot_id), page = sha256('logos-names/v5/page/' || slot_id), deposit = sha256('logos-names/v5/deposit/' || slot_id), commitment = sha256('logos-names/v5/commit/' || commitment), settings = sha256('logos-names/v5/config'), subname record = sha256('logos-names/v7/subname/' || parent_id || sub_id), subname page = sha256('logos-names/v7/subpage/' || parent_id || sub_id), market bucket b = sha256('logos-names/v8/market/' || b), site bucket (b, page) = sha256('logos-names/v8/sites/' || b || page u16 LE), site header = sha256('logos-names/v8/sites-meta'); bucket b = id[0] & 0x0f. NFT token = lez_nft PDA sha256('lez-nft/v3/token/' || token_id) under settings.nft_program; NFT config = sha256('lez-nft/v3/config') under nft_program. 'native balance of X' = actor (X, native token program); paying needs the signer's native balance grant (`with_lent_grant`).",
+      "_how": "LEZ v0.4 has no per-instruction account list: a transaction sends one root message to one actor and declares every actor the cascade of sync messages touches. Below: the root receiver, then the actors the cascade reaches (all public PDAs of LNS unless marked), from `instruct`/`apply` in core/src/lib.rs, core/src/names_pay.rs, the names CLI (cli/src/main.rs, cli/src/v8.rs), and tools/engine-test/src/token_pay.rs. PDA seeds: record = sha256('logos-names/v5/name/' || slot_id), page = sha256('logos-names/v5/page/' || slot_id), deposit = sha256('logos-names/v5/deposit/' || slot_id), commitment = sha256('logos-names/v5/commit/' || commitment), settings = sha256('logos-names/v5/config'), names_pay = sha256('logos-names/v8/names-pay'), subname record = sha256('logos-names/v7/subname/' || parent_id || sub_id), subname page = sha256('logos-names/v7/subpage/' || parent_id || sub_id), market bucket b = sha256('logos-names/v8/market/' || b), site bucket (b, page) = sha256('logos-names/v8/sites/' || b || page u16 LE), site header = sha256('logos-names/v8/sites-meta'); bucket b = id[0] & 0x0f. NFT token = lez_nft PDA sha256('lez-nft/v3/token/' || token_id) under settings.nft_program; NFT config = sha256('lez-nft/v3/config') under nft_program. 'native balance of X' = actor (X, native token program); paying needs the signer's native balance grant (`with_lent_grant`). ATA holding of owner = public PDA sha256(token_program || owner || definition) under route.ata_program (its token state lives under route.token_program). 'token payment to R' = signer's ATA actor (signer, route.ata_program) with the signer's grant (`with_lent_grant`), signer's token holding (holding(signer), route.token_program), each recipient's holding (holding(R), route.token_program), plus (route.definition, route.token_program) if a recipient's holding does not exist yet (ATA Create).",
       "Instruction::Register": [
         "receiver = (signer, LNS) with the signer's grant (the instruction is sent to the signer's own actor of the registry; `instruct` asserts `input.is_authorized()`)",
         "commitment PDA of commitment(tiered_id(id, price_tier), owner_tag, secret) [Reveal]",
@@ -3716,6 +4386,60 @@
         "settings PDA",
         "NFT token PDA [RefreshShielded]",
         "the stored private deed PDA (UpdateDeed); from guest code only, not declared by the names CLI (unconfirmed)"
+      ],
+      "Instruction::SetTokenPay": [
+        "receiver = (signer, LNS) with the signer's grant (the instruction is sent to the signer's own actor of the registry; `instruct` asserts `input.is_authorized()`)",
+        "settings PDA [SetTokenPay] (signer must be settings.admin; refused in deposit mode)",
+        "names_pay PDA [WriteTokenPay]"
+      ],
+      "Instruction::SetTokenPrices": [
+        "receiver = (signer, LNS) with the signer's grant (the instruction is sent to the signer's own actor of the registry; `instruct` asserts `input.is_authorized()`)",
+        "settings PDA [SetTokenPrices] (signer must be settings.admin)",
+        "names_pay PDA [WriteTokenPrices]"
+      ],
+      "Instruction::SetTokenPremium": [
+        "receiver = (signer, LNS) with the signer's grant (the instruction is sent to the signer's own actor of the registry; `instruct` asserts `input.is_authorized()`)",
+        "settings PDA [SetTokenPremium] (signer must be settings.admin)",
+        "names_pay PDA [WriteTokenPremium]"
+      ],
+      "Instruction::RegisterWithToken": [
+        "receiver = (signer, LNS) with the signer's grant (the instruction is sent to the signer's own actor of the registry; `instruct` asserts `input.is_authorized()`)",
+        "commitment PDA of commitment(tiered_id(id, price_tier), owner_tag, secret) [Reveal]",
+        "record PDA of slot_id [RegisterWithToken]",
+        "page PDA of slot_id [WritePage]",
+        "settings PDA [RequireTokenPrice, SyncNft]",
+        "names_pay PDA [RequireTokenFee]",
+        "NFT token PDA of the new token_id (mint) [AuthoritySync Mint]",
+        "NFT config PDA [RequireAuthority]",
+        "if overwriting a lapsed name: NFT token PDA of the old token (burn); market bucket if it was listed in the market; site bucket + site header if it was in the sites directory",
+        "if fee > 0: token payment to route.treasury — signer's ATA actor (signer, route.ata_program) (granted), signer's holding (holding(signer), route.token_program), treasury's holding (holding(route.treasury), route.token_program), plus (route.definition, route.token_program) if treasury's holding does not exist yet"
+      ],
+      "Instruction::RenewWithToken": [
+        "receiver = (signer, LNS) with the signer's grant (the instruction is sent to the signer's own actor of the registry; `instruct` asserts `input.is_authorized()`)",
+        "record PDA [RenewWithToken]",
+        "settings PDA [RequireTokenPrice, SyncNft SetExpiry]",
+        "names_pay PDA [RequireTokenFee]",
+        "NFT token PDA [SetExpiry]",
+        "market bucket if listed in the market [RefreshListingExpiry] (or [RemoveListing] if renewing out of grace); site bucket if in the sites directory [RefreshSiteExpiry] (no header)",
+        "if fee > 0: token payment to route.treasury — signer's ATA actor (granted), signer's holding, treasury's holding, plus (route.definition, route.token_program) if treasury's holding does not exist yet"
+      ],
+      "Instruction::BuyWithToken": [
+        "receiver = (signer, LNS) with the signer's grant (the instruction is sent to the signer's own actor of the registry; `instruct` asserts `input.is_authorized()`)",
+        "settings PDA [RequireTokenPay, SyncNft]",
+        "names_pay PDA [RequireTokenRoute]",
+        "record PDA [Buy]",
+        "page PDA [WritePage]",
+        "NFT token PDA [Transfer]",
+        "market bucket / site bucket + header if listed",
+        "token payment to pay_to and route.treasury (one payment of price if pay_to == route.treasury): signer's ATA actor (granted), signer's holding, pay_to's holding, treasury's holding, plus (route.definition, route.token_program) if either recipient's holding does not exist yet"
+      ],
+      "Instruction::BuySubnameWithToken": [
+        "receiver = (signer, LNS) with the signer's grant (the instruction is sent to the signer's own actor of the registry; `instruct` asserts `input.is_authorized()`)",
+        "commitment PDA of subname_commitment(parent_id, sub_id, owner_tag, secret) [Reveal]",
+        "parent record PDA [AuthorizeBuySubname]",
+        "subname record PDA [WriteSubname]",
+        "subname page PDA [WritePage]",
+        "if price > 0: settings PDA [RequireTokenPay], names_pay PDA [RequireTokenRoute], and token payment to payout — signer's ATA actor (granted), signer's holding, payout's holding, plus (route.definition, route.token_program) if payout's holding does not exist yet"
       ],
       "Message::Effect": [
         "sent only by another actor of LNS (`handle` asserts `input.from_own_program()`); never by a wallet. The actor each effect targets is in its docs ('On the record', 'On settings', ...)."

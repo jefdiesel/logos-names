@@ -4,7 +4,7 @@
 
 [program]
 name = "lns-registry"            # immutable once registered: [a-z0-9][a-z0-9._-]*, at most 32 bytes
-version = "8.1.0"
+version = "8.2.0"
 label = "jefdiesel"           # free-text author name, shown as UNPROVEN
 description = "LNS, the Logos name service: register names, point them at accounts, profiles, sites and apps; private registration; deposits, subnames and the 10-minute reveal window (LNS v8)."
 tags = ["names", "lns", "identity"]            # at most 8, [a-z0-9-]
