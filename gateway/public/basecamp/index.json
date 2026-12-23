@@ -1,7 +1,7 @@
 {
  "schemaVersion": 2,
  "repositoryName": "logos-names",
- "generatedAt": "2026-12-22T13:25:25Z",
+ "generatedAt": "2026-12-23T12:40:16Z",
  "packages": [
   {
    "name": "names",
@@ -405,70 +405,6 @@
    ]
   },
   {
-   "name": "registry_browser",
-   "versions": [
-    {
-     "releasedAt": "2026-12-20T12:50:07Z",
-     "publisherRef": "registry_browser-v0.4.6",
-     "url": "https://github.com/jefdiesel/lez-program-registry/releases/download/registry_browser-v0.4.6/registry_browser-0.4.6.lgx",
-     "urls": [
-      "https://github.com/jefdiesel/lez-program-registry/releases/download/registry_browser-v0.4.6/registry_browser-0.4.6.lgx"
-     ],
-     "size": 8095988,
-     "sha256": "428773f0819be4b3e2acbf20d11a24ca2a136a5f0f5527e29d0a10fe0f97754e",
-     "rootHash": "5f58f5dfa2073189bd7462f570eb58129096e1078aa9782d5bc1b1c675466de3",
-     "manifest": {
-      "author": "lns:nameswallet",
-      "category": "developer",
-      "dependencies": [
-       {
-        "name": "program_registry",
-        "version": ">=0.5.5"
-       }
-      ],
-      "description": "The LEZ Program Registry as one list of apps and programs: filter it, check an app against its LNS name, repository and release files, see who deployed a program and whether it still runs the registered code; install listed apps in Basecamp; add an app or program in one approval; update or freeze your own entries",
-      "display_name": "Program Registry",
-      "hashes": {
-       "assets": "30972bc085509ee17a355a4fd98debad5efa42d9abc6e95ba4b0c0f6bcce7054",
-       "root": "5f58f5dfa2073189bd7462f570eb58129096e1078aa9782d5bc1b1c675466de3",
-       "variants": "815479e69a6d86577d2d6d386b9b51363a4db828fd157ccb9bc3ef08cf1e0219",
-       "variants/darwin-arm64": "bef41fac030966ade9ec87c191066613fddfc7362d2c07bd786bf1d3f3d4b334",
-       "variants/linux-amd64": "b222d75b132275f5883ea78e874722cd9da8e78353772ee5b2c7f92b5455d215"
-      },
-      "icon": "assets/icon.png",
-      "interface_dependencies": [
-       "intents"
-      ],
-      "main": {
-       "darwin-arm64": "registry_browser_backend_plugin.dylib",
-       "linux-amd64": "registry_browser_backend_plugin.so"
-      },
-      "manifestVersion": "0.7.0",
-      "name": "registry_browser",
-      "type": "ui_qml",
-      "version": "0.4.6",
-      "view": "qml/Main.qml"
-     },
-     "signature": {
-      "algorithm": "ed25519",
-      "did": "did:jwk:eyJjcnYiOiJFZDI1NTE5Iiwia3R5IjoiT0tQIiwieCI6IndubmsyemJEWTI3VGxMZmpWbWhyYUlqR0FscHNkbF9DY0VUTUt3Yk5xbXMifQ",
-      "linkedDids": [],
-      "signature": "7qs3j+1vYbi44h0yWyV9rlgBy9bx+B0EC9l9w2HmvsTbrLORwxQk/WCNxiYmQcnTyjJajoUW4fz0g+cXIYFpBA==",
-      "signer": {
-       "name": "LNS",
-       "url": "https://github.com/jefdiesel/logos-names"
-      },
-      "version": 1
-     },
-     "icon": {
-      "path": "7709fee909b984baa157b654d40943eb6e5103d943836ef3556ca83fbc325153.png",
-      "sha256": "7709fee909b984baa157b654d40943eb6e5103d943836ef3556ca83fbc325153",
-      "size": 1097
-     }
-    }
-   ]
-  },
-  {
    "name": "logos_pioneers_core",
    "versions": [
     {
@@ -575,6 +511,70 @@
       "path": "f52ecbdfd9b11888ab4beed22c2e812f0a3623fabc220d1b704d97d7f76f2cce.png",
       "sha256": "f52ecbdfd9b11888ab4beed22c2e812f0a3623fabc220d1b704d97d7f76f2cce",
       "size": 57195
+     }
+    }
+   ]
+  },
+  {
+   "name": "registry_browser",
+   "versions": [
+    {
+     "releasedAt": "2026-12-23T12:40:16Z",
+     "publisherRef": "registry_browser-v0.4.7",
+     "url": "https://github.com/jefdiesel/lez-program-registry/releases/download/registry_browser-v0.4.7/registry_browser-0.4.7.lgx",
+     "urls": [
+      "https://github.com/jefdiesel/lez-program-registry/releases/download/registry_browser-v0.4.7/registry_browser-0.4.7.lgx"
+     ],
+     "size": 8096041,
+     "sha256": "d727eac88e5ec038646ce9129f1de281da03b3ddcb11cd80ba5ccaadbb075e5b",
+     "rootHash": "e94b1a1f0e55c281adf1be2244df4f68307eba106d5d8dce7d51c03757b7eba6",
+     "manifest": {
+      "author": "lns:nameswallet",
+      "category": "developer",
+      "dependencies": [
+       {
+        "name": "program_registry",
+        "version": ">=0.5.5"
+       }
+      ],
+      "description": "The LEZ Program Registry as one list of apps and programs: filter it, check an app against its LNS name, repository and release files, see who deployed a program and whether it still runs the registered code; install listed apps in Basecamp; add an app or program in one approval; update or freeze your own entries",
+      "display_name": "Program Registry",
+      "hashes": {
+       "assets": "30972bc085509ee17a355a4fd98debad5efa42d9abc6e95ba4b0c0f6bcce7054",
+       "root": "e94b1a1f0e55c281adf1be2244df4f68307eba106d5d8dce7d51c03757b7eba6",
+       "variants": "b5385a6e6ef80be6ec51a3b3da54024232a615fa13d879472220bb4c238c887e",
+       "variants/darwin-arm64": "00ae4ad16c7cdf1ac918e2ac642dcbd285c25dd6fa335c11844bc93eb2b0fc50",
+       "variants/linux-amd64": "1744df405340f15b048bbe3a9130bc00c6c8c79f52ee1185bebfcca16df21735"
+      },
+      "icon": "assets/icon.png",
+      "interface_dependencies": [
+       "intents"
+      ],
+      "main": {
+       "darwin-arm64": "registry_browser_backend_plugin.dylib",
+       "linux-amd64": "registry_browser_backend_plugin.so"
+      },
+      "manifestVersion": "0.7.0",
+      "name": "registry_browser",
+      "type": "ui_qml",
+      "version": "0.4.7",
+      "view": "qml/Main.qml"
+     },
+     "signature": {
+      "algorithm": "ed25519",
+      "did": "did:jwk:eyJjcnYiOiJFZDI1NTE5Iiwia3R5IjoiT0tQIiwieCI6IndubmsyemJEWTI3VGxMZmpWbWhyYUlqR0FscHNkbF9DY0VUTUt3Yk5xbXMifQ",
+      "linkedDids": [],
+      "signature": "3D1STU6Ws3xIFDIPEuuGDyCTxDJY2wG7Ta4XoJDE9sHEgcNcH85AnrAXhQFnTdSPzOdjtiU1wYjy7rT2COwWCQ==",
+      "signer": {
+       "name": "LNS",
+       "url": "https://github.com/jefdiesel/logos-names"
+      },
+      "version": 1
+     },
+     "icon": {
+      "path": "7709fee909b984baa157b654d40943eb6e5103d943836ef3556ca83fbc325153.png",
+      "sha256": "7709fee909b984baa157b654d40943eb6e5103d943836ef3556ca83fbc325153",
+      "size": 1097
      }
     }
    ]
