@@ -280,7 +280,7 @@ file per package per version, test the signed files, one GitHub release, the pac
   semver).
 - Tested (mbp, 2026-12-23, ~/logos-build/basecamp-kit/signed-0244): upgrade from signed 0.24.3 with r0vm in Names' bin
   (tool replaced, `names-lez04.0.23.10-bak` kept, proves, nothing downloaded); blank home (archive downloaded into the
-  shared folder in 11 s, reused on a second press); a real public-to-private send of 1,000 LEZ proven with the shared
+  shared folder in 11 s, reused on a second press); a Pioneers module_data r0vm copied into the shared folder (6 s, no download); a real public-to-private send of 1,000 LEZ proven with the shared
   r0vm, block 27,621, tx fa7dfaaa…; a send to `nameswallet`, block 27,612. No real Linux run (Haswell boxes, no ADX).
 
 ## Release 0.24.3
