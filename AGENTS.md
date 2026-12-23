@@ -265,6 +265,24 @@ file per package per version, test the signed files, one GitHub release, the pac
   Live check on a test Basecamp: 5 skipped, a never-seen one handed out. Known limit: the app waits
   60 s for `token_new_account`; many skips on a slow wallet can outlast it.
 
+## Release 0.24.4
+
+- Names 0.24.4: build commit 4fbceaaa (branch names-0244; Linux packages CI run 51335097343; no Mac runner, so the Mac
+  packages were built on the mbp from the same commit, `MAC_LGX_DIR`), signed on the Mini: names-0.24.4.lgx db7a9732…,
+  names_ui-0.24.4.lgx 72df9115…; pre-release `names-0.24.4`, notes CHANGES-0.24.4.md.
+- The change: one shared prover folder, `~/.config/logos-prover/risc0-<ver>/r0vm` (`cli/src/prover.rs` lookup order:
+  RISC0_SERVER_PATH, the shared folder, beside the tool, `~/.config/logos-names/bin`, `~/.risc0`, PATH; a wrong-version
+  r0vm counts as missing). The card (`install_lez04_tool`) no longer downloads names-lez04-prove: a tool that proves is
+  kept; else `prover_download::adopt_shared_r0vm` links or copies an r0vm already here, else RISC Zero's v3.1.0 archive
+  is downloaded, sha-checked (`prover_tool.json`, real Linux sha), temp file + rename, never over a link.
+- The names tool's own version is now the release's (cli/Cargo.toml 0.24.4; it said 0.23.10 since 0.23.10): without
+  that, an upgrade kept the 0.24.3 tool, which ignores the shared folder (`install_bundled_tool` replaces only a lower
+  semver).
+- Tested (mbp, 2026-12-23, ~/logos-build/basecamp-kit/signed-0244): upgrade from signed 0.24.3 with r0vm in Names' bin
+  (tool replaced, `names-lez04.0.23.10-bak` kept, proves, nothing downloaded); blank home (archive downloaded into the
+  shared folder in 11 s, reused on a second press); a real public-to-private send of 1,000 LEZ proven with the shared
+  r0vm, block 27,621, tx fa7dfaaa…; a send to `nameswallet`, block 27,612. No real Linux run (Haswell boxes, no ADX).
+
 ## Release 0.24.3
 
 - Names 0.24.3: build commit bec0b9f6 (branch names-0243; CI run 50120482683, Linux packages 50120487351; the Mac run
