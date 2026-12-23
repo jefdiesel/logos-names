@@ -246,8 +246,10 @@ impl Rln {
         }
     }
 
-    /// The pass in plain words for the Messages page: `{state, text, …}` with state one of
-    /// `off`, `checking`, `active`, `in_progress`, `needs_funds`, `refused`.
+    /// The pass in plain words for the Messages page and registration result: `{state, phase?, text, …}`
+    /// with state one of `off`, `checking`, `active`, `in_progress`, `needs_funds`, `refused`.
+    /// When `state` is `in_progress`, `phase` is `"confirming"` once `rln_module` reports the
+    /// membership as `"pending"` (registration sent, waiting to become usable), and `"asking"` before.
     pub fn status_json(&self) -> Value {
         let node = self.node_state.as_deref().unwrap_or("");
         if node == "Disabled" {
@@ -263,19 +265,19 @@ impl Rln {
                 "text": format!("Messaging can't send yet: the pass system didn't start ({}). Restart Basecamp.", if why.is_empty() { "no reason given".to_owned() } else { why }) });
         }
         let Some(m) = &self.membership else {
-            return json!({ "state": "checking", "text": "Checking this computer's messaging pass…" });
+            return json!({ "state": "checking", "phase": "asking", "text": "Messaging pass: asking…" });
         };
         if usable(m) {
             let rate = m.get("rate_limit").and_then(Value::as_u64).unwrap_or(0);
-            return json!({ "state": "active", "rate_limit": rate,
-                "text": if rate > 0 { format!("Messaging pass active: up to {rate} messages every 10 minutes.") } else { "Messaging pass active.".to_owned() } });
+            return json!({ "state": "active", "phase": "ready", "rate_limit": rate,
+                "text": if rate > 0 { format!("Messaging pass: ready ({rate} messages per 10 minutes)") } else { "Messaging pass: ready".to_owned() } });
         }
         if state_of(m) == "pending" {
-            return json!({ "state": "in_progress", "text": "Getting your messaging pass: it's being written to the chain (a few minutes)." });
+            return json!({ "state": "in_progress", "phase": "confirming", "text": "Messaging pass: confirming…" });
         }
         match &self.ours {
             Ours::Sending | Ours::Asked { .. } => {
-                return json!({ "state": "in_progress", "text": "Getting the free messaging pass that comes with your name (a few minutes)." });
+                return json!({ "state": "in_progress", "phase": "asking", "text": "Messaging pass: asking…" });
             }
             Ours::Refused { why, transient, .. } => {
                 if step_of(m) == "awaiting_funding" {
@@ -295,7 +297,7 @@ impl Rln {
                 if allocator().is_none() {
                     return needs_funds(m, Some("Names' free-pass service isn't reachable from here yet"));
                 }
-                json!({ "state": "in_progress", "text": "Getting the free messaging pass that comes with your name…" })
+                json!({ "state": "in_progress", "phase": "asking", "text": "Messaging pass: asking…" })
             }
             "refused" => {
                 let why = m.pointer("/provisioning/detail").and_then(Value::as_str).unwrap_or("refused");
@@ -306,7 +308,7 @@ impl Rln {
                     let why = m.get("failed_reason").and_then(Value::as_str).unwrap_or(state_of(m));
                     json!({ "state": "refused", "retry": true, "text": format!("No messaging pass yet: {}.", plain_reason(why)) })
                 }
-                _ => json!({ "state": "in_progress", "text": "Getting a free messaging pass for this computer (usually a few minutes)." }),
+                _ => json!({ "state": "in_progress", "phase": "asking", "text": "Messaging pass: asking…" }),
             },
         }
     }
@@ -358,7 +360,7 @@ pub fn plain_send_error(err: &str) -> Option<String> {
         return Some("Not sent: this computer reached its messaging limit for these 10 minutes. Press Retry in a few minutes.".to_owned());
     }
     if ["rln", "membership", "not_ready", "proof"].iter().any(|w| lower.contains(w)) {
-        return Some("Not sent: this computer has no messaging pass yet (see the line at the top of Messages). Press Retry once it says active.".to_owned());
+        return Some("Not sent: this computer has no messaging pass yet (see the line at the top of Messages). Press Retry once it says ready.".to_owned());
     }
     None
 }
@@ -797,5 +799,94 @@ mod tests {
         assert!(plain_send_error("RLN membership not found").unwrap().contains("no messaging pass"));
         assert!(plain_send_error("budget_exhausted for epoch 12").unwrap().contains("limit"));
         assert!(plain_send_error("Unable to send within retry time window").is_none());
+    }
+
+    #[test]
+    fn asking_confirming_and_ready_phases_and_words() {
+        let mut r = Rln::default();
+        ready(&mut r);
+
+        // Before membership is read: checking / asking.
+        let s = r.status_json();
+        assert_eq!(s["state"], "checking");
+        assert_eq!(s["phase"], "asking");
+        assert_eq!(s["text"], "Messaging pass: asking…");
+
+        // Public delegating: in_progress / asking.
+        r.membership = Some(json!({"state": "unknown", "provisioning": {"step": "delegating"}}));
+        let s = r.status_json();
+        assert_eq!(s["state"], "in_progress");
+        assert_eq!(s["phase"], "asking");
+        assert_eq!(s["text"], "Messaging pass: asking…");
+
+        // Our allocator asked, not yet pending on chain: still asking.
+        r.ours = Ours::Asked { at: Instant::now() };
+        let s = r.status_json();
+        assert_eq!(s["state"], "in_progress");
+        assert_eq!(s["phase"], "asking");
+        assert_eq!(s["text"], "Messaging pass: asking…");
+
+        // Pass registration sent and waiting to confirm on chain: confirming.
+        r.membership = Some(json!({"state": "pending"}));
+        let s = r.status_json();
+        assert_eq!(s["state"], "in_progress");
+        assert_eq!(s["phase"], "confirming");
+        assert_eq!(s["text"], "Messaging pass: confirming…");
+
+        // Usable pass with rate limit: ready (N messages per 10 minutes).
+        r.membership = Some(json!({"state": "active", "rate_limit": 100}));
+        let s = r.status_json();
+        assert_eq!(s["state"], "active");
+        assert_eq!(s["phase"], "ready");
+        assert_eq!(s["rate_limit"], 100);
+        assert_eq!(s["text"], "Messaging pass: ready (100 messages per 10 minutes)");
+
+        // Usable pass without a rate limit figure.
+        r.membership = Some(json!({"state": "active"}));
+        let s = r.status_json();
+        assert_eq!(s["state"], "active");
+        assert_eq!(s["phase"], "ready");
+        assert_eq!(s["text"], "Messaging pass: ready");
+
+        // Grace period is also usable.
+        r.membership = Some(json!({"state": "grace_period", "rate_limit": 50}));
+        let s = r.status_json();
+        assert_eq!(s["state"], "active");
+        assert_eq!(s["phase"], "ready");
+        assert_eq!(s["text"], "Messaging pass: ready (50 messages per 10 minutes)");
+    }
+
+    #[test]
+    fn pump_uses_newly_set_main_name_for_free_pass() {
+        std::env::set_var(ALLOCATOR_ENV, format!("{OUR_ALLOCATOR_PEER}@/ip4/127.0.0.1/tcp/30310"));
+        crate::msg::test_stand_in::reset(true);
+        crate::msg::test_stand_in::with(|d| {
+            d.rln_state = Some(json!({"state": "Ready", "registryId": RELAY_REGISTRY, "rlnIdentifier": "bb".repeat(32)}));
+        });
+        test_stand_in::with(|m| {
+            m.calls.clear();
+            m.membership = json!({"state": "unknown", "provisioning": {"step": "awaiting_funding", "payer": "ab", "required": "182000000"}});
+            m.register_reply = json!({"state": "pending", "membership_hash": "h-new"});
+        });
+        let rln = Arc::new(Mutex::new(Rln::default()));
+        // Without a main name: reads state and membership, does not ask our allocator, reports needs_funds.
+        pump(&rln, None);
+        pump(&rln, None);
+        pump(&rln, None);
+        let calls_before: Vec<String> = test_stand_in::with(|m| m.calls.iter().map(|c| c.0.clone()).collect());
+        assert_eq!(calls_before, ["get_membership_state"]);
+        assert_eq!(lock(&rln).status_json()["state"], "needs_funds");
+        assert!(lock(&rln).status_json()["text"].as_str().unwrap().contains("choose a main name"));
+
+        // Once the newly registered name is set as the main name, the next pump asks our allocator with it.
+        pump(&rln, Some("satoshi"));
+        let calls_after: Vec<(String, Value)> = test_stand_in::with(|m| m.calls.clone());
+        assert_eq!(calls_after.len(), 2, "{calls_after:?}");
+        assert_eq!(calls_after[1].0, "register_membership");
+        let opts: Value = serde_json::from_str(calls_after[1].1[2].as_str().unwrap()).unwrap();
+        let auth_args_str = opts.as_array().unwrap().iter().find(|e| e["key"] == "auth_args").unwrap()["value"].as_str().unwrap();
+        let auth_args: Value = serde_json::from_str(auth_args_str).unwrap();
+        assert_eq!(auth_args, json!({"name": "satoshi", "device": 0}));
+        assert_eq!(lock(&rln).take_arm("satoshi").unwrap(), ("satoshi".to_owned(), 0));
     }
 }
