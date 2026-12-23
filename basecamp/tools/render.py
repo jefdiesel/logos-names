@@ -2318,6 +2318,18 @@ SCENARIOS["send-token-step"] = (
 MOCKS["send-token-step"] = _JEF_MOCK
 HEIGHTS["send-token-step"] = 1500
 
+# Names 0.24.4: the proving tool card and a private call waiting on it show the size of RISC Zero's
+# prover (prover_tool.json), downloaded once into the folder Logos apps share.
+SCENARIOS["assets-prover-card"] = 'root.openWallet("home"); Qt.callLater(function() { root.setWalletNet("0.4") })'
+MOCKS["assets-prover-card"] = dict(_JEF_MOCK, status=dict(_JEF_MOCK.get("status") or {}, tool={"run": False, "prove": False, "bare": True, "token_report": True}))
+HEIGHTS["assets-prover-card"] = 1500
+SCENARIOS["approve-private-needs-prover"] = SCENARIOS["approve-private-call"].replace('"check": "ready"', '"check": "needs_prover", "prover_reason": "Private claims are proven on this computer; Names needs RISC Zero\u2019s prover for that, a one-time download that other Logos apps share."', 1)
+if "approve-private-call" in MOCKS:
+    MOCKS["approve-private-needs-prover"] = MOCKS["approve-private-call"]
+if "approve-private-call" in HEIGHTS:
+    HEIGHTS["approve-private-needs-prover"] = HEIGHTS["approve-private-call"]
+
+
 def main():
     qml, out_dir = sys.argv[1], sys.argv[2]
     wanted = sys.argv[3:] or list(SCENARIOS)

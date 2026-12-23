@@ -2254,6 +2254,51 @@ fn config_dir() -> Option<std::path::PathBuf> {
     Some(std::env::temp_dir().join(format!("logos-names-test-config-{}-{thread}", std::process::id())))
 }
 
+/// The home folder holding the shared prover (`~/.config/logos-prover`, Names 0.24.4) and the
+/// other places an `r0vm` may already be.
+#[cfg(not(test))]
+fn prover_home() -> Option<std::path::PathBuf> {
+    std::env::var_os("HOME").filter(|home| !home.is_empty()).map(std::path::PathBuf::from)
+}
+
+/// Tests keep the shared prover in a folder of their own, never the person's, one per test thread.
+#[cfg(test)]
+fn prover_home() -> Option<std::path::PathBuf> {
+    let thread = format!("{:?}", std::thread::current().id()).chars().filter(char::is_ascii_digit).collect::<String>();
+    Some(std::env::temp_dir().join(format!("logos-names-test-home-{}-{thread}", std::process::id())))
+}
+
+/// Where a good `r0vm` may already be, to fill the shared folder without downloading: Names' own
+/// install folder (`bin`, where older installs put it beside the names tool), Names' default
+/// folder under `home`, then Logos Pioneers' copies (before Pioneers 0.7.0).
+fn r0vm_sources(home: &std::path::Path, bin: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = vec![bin.join(prover_download::R0VM_FILE), home.join(".config/logos-names/bin").join(prover_download::R0VM_FILE)];
+    out.extend(prover_download::pioneers_r0vm_copies(home));
+    let mut seen = Vec::new();
+    out.retain(|path| {
+        let fresh = !seen.contains(path);
+        seen.push(path.clone());
+        fresh
+    });
+    out
+}
+
+/// The shared `r0vm` for this build's version, as a probe's cache key part: its path and when it
+/// (or the link to it) last changed, so what a names tool can do is asked again once it appears.
+fn shared_prover_stamp() -> String {
+    let Some(path) = prover_tool_spec().ok().zip(prover_home()).map(|(spec, home)| prover_download::shared_r0vm(&home, &spec.r0vm_version)) else {
+        return String::new();
+    };
+    let link = std::fs::symlink_metadata(&path).and_then(|meta| meta.modified()).ok();
+    let file = std::fs::metadata(&path).and_then(|meta| meta.modified()).ok();
+    format!("{}:{link:?}:{file:?}", path.display())
+}
+
+/// Said when RISC Zero's prover is in the shared folder but the names tool in use still can't
+/// prove with it (a names tool from before 0.24.4, which doesn't look there).
+const TOOL_IGNORES_SHARED_PROVER: &str =
+    "RISC Zero's prover is set up, but the names tool in use doesn't use it yet. Reopen Names Wallet so it puts in the names tool it comes with, then try again.";
+
 /// The Names app's view settings (`app_settings`), beside config.json: no secret in it.
 const APP_SETTINGS_FILE: &str = "app-settings.json";
 /// The most settings kept, and the longest value.
@@ -3201,7 +3246,11 @@ fn lez04_tool_sha() -> String {
 /// Sentinel returned by `start_private_check` when the installed LEZ 0.4 tool cannot prove yet.
 const NEEDS_PROVER_SENTINEL: &str = "__needs_prover__";
 
-/// Download spec for the LEZ 0.4.1 proving tool (`prover_tool.json`, overridable in tests).
+/// SHA-256 of names-0.21.0's proving tool (`names-lez04-prove-macos-arm64`), which the proving tool
+/// card downloaded before Names 0.24.4: a copy of it still counts as a current proving tool.
+const LEGACY_PROVING_TOOL_SHA256: &str = "7b489718b9bce5e4b311877327f7fd48118f30f3abf27e42067bb4b296d117b9";
+
+/// Download spec for RISC Zero's prover (`prover_tool.json`, overridable in tests).
 fn prover_tool_spec() -> Result<prover_download::ProverSpec, String> {
     #[cfg(test)]
     if let Some(spec) = PROVER_SPEC_TEST.with(|cell| cell.borrow().clone()) {
@@ -3212,15 +3261,15 @@ fn prover_tool_spec() -> Result<prover_download::ProverSpec, String> {
 
 /// Whether `path` is the proving tool this build takes as its own (round 6, R6-1): it can prove
 /// here (`prove`, not `bare`), and it either says its trial reports what a call moves in tokens
-/// (`token_report`, Names 0.21) or is the very file `prover_tool.json` pins (its SHA-256).
-/// names-0.20.3's proving tool can prove but is neither, so the pinned one is offered again; an
-/// unfilled pin matches nothing.
+/// (`token_report`, Names 0.21) or is names-0.21.0's proving tool ([`LEGACY_PROVING_TOOL_SHA256`]).
+/// names-0.20.3's proving tool can prove but is neither, so it is not taken. Since Names 0.24.4 a
+/// bundled names tool proves with the shared `r0vm`, and is a current proving tool then.
 fn is_current_prover(path: &std::path::Path) -> bool {
     let Ok(status) = cli::prover_status(path) else { return false };
     if status["prove"] != true || status["bare"] == true {
         return false;
     }
-    status["token_report"] == true || prover_tool_spec().ok().is_some_and(|spec| tool_sha256(path).is_some_and(|sha| sha == spec.sha256))
+    status["token_report"] == true || tool_sha256(path).is_some_and(|sha| sha == LEGACY_PROVING_TOOL_SHA256)
 }
 
 /// The SHA-256 of the file at `path` as lowercase hex, read in pieces (a proving tool is ~80 MB).
@@ -3244,6 +3293,10 @@ fn tool_sha256(path: &std::path::Path) -> Option<String> {
 fn lez04_install_problem(log: &str, done: bool) -> String {
     if log.contains("no build for") {
         "The LEZ 0.4 names tool is built for Apple silicon Macs only.".to_owned()
+    } else if done && (log.contains("Installed RISC Zero's prover") || log.contains("Keeping RISC Zero's prover")) {
+        TOOL_IGNORES_SHARED_PROVER.to_owned()
+    } else if log.contains("couldn't download RISC Zero's prover") {
+        "Couldn't download RISC Zero's prover: check the network, then try again.".to_owned()
     } else if log.contains("could not download") {
         "Couldn't download the LEZ 0.4 names tool: check the network, then try again.".to_owned()
     } else if log.contains("SHA-256") {
@@ -4865,12 +4918,13 @@ impl Names {
             .ok_or_else(|| "this device has nowhere to keep a job's log".to_owned())
     }
 
-    /// The LEZ 0.4.1 proving names tool, installed into Names' own data folder
-    /// (`~/.config/logos-names/bin/names-lez04`, never into the plugin/install folder):
-    /// a working LEZ 0.4.1 tool that is the current proving tool (`is_current_prover`: it proves
-    /// and reports token changes, or is the pinned file) is left as it is; otherwise (an older
-    /// proving tool too, round 6 R6-1) a SHA-256-pinned download starts in the background with
-    /// byte progress.
+    /// Sets up proving for the LEZ 0.4.1 names tool. A working tool that is the current proving
+    /// tool (`is_current_prover`: it proves and reports token changes) is left as it is. Otherwise
+    /// (Names 0.24.4) RISC Zero's prover goes into the folder Logos apps share
+    /// (`~/.config/logos-prover/risc0-<version>/r0vm`): from a good copy already on this computer
+    /// (Names' own folder, Logos Pioneers'), else by a SHA-256-pinned download of RISC Zero's own
+    /// archive in the background, with byte progress. The bundled names tool then proves with it
+    /// and is used. The whole 78 MB proving names tool is no longer downloaded.
     fn install_lez04_tool(&mut self) -> Result<Value, String> {
         let jobs = self.jobs()?;
         let (bin, _) = self.install_dirs()?;
@@ -4908,12 +4962,21 @@ impl Names {
             }
         }
         let spec = prover_tool_spec()?;
-        let mark = lez04_cli_mark();
+        let home = prover_home().ok_or("this device has no home folder to keep RISC Zero's prover in")?;
+        if prover_download::adopt_shared_r0vm(&home, &spec.r0vm_version, &r0vm_sources(&home, &bin))? != prover_download::SharedProver::NeedsDownload {
+            // A good r0vm is in the shared folder now: the names tool in use (or Names' own) proves with it.
+            return match self.tool_that_proves() {
+                Some((path, line)) => {
+                    self.adopt_prover_tool(&path);
+                    Ok(json!({ "installed": true, "path": path, "version": line, "prover": true, "job": null }))
+                }
+                None => Err(TOOL_IGNORES_SHARED_PROVER.to_owned()),
+            };
+        }
         let job_id = jobs.prepare(cli::INSTALL04_JOB)?;
-        let bin_for_job = bin.clone();
         let job = jobs.start_thread_job(&job_id, cli::INSTALL04_JOB, "install04", move |log_path, _work_dir| {
             served::as_background();
-            prover_download::download_and_verify(&spec, &bin_for_job, &mark, log_path).map(|_| ())
+            prover_download::download_r0vm(&spec, &home, log_path).map(|_| ())
         })?;
         // Any waiting `needs_prover` private calls now show downloading_prover.
         let mut touched = false;
@@ -4929,6 +4992,24 @@ impl Names {
             self.store().save();
         }
         Ok(json!({ "installed": false, "path": ours, "version": null, "prover": false, "job": job }))
+    }
+
+    /// The LEZ 0.4.1 names tool that can prove here now, asked afresh (never the cached probe: a
+    /// tool's file doesn't change when RISC Zero's prover arrives in the shared folder): the one in
+    /// use, else Names' own (`bin/names-lez04`). With its version line.
+    fn tool_that_proves(&self) -> Option<(std::path::PathBuf, String)> {
+        let ours = self.install_dirs().ok().map(|(bin, _)| bin.join(LEZ04_TOOL_FILE));
+        let mark = lez04_cli_mark();
+        self.cli
+            .as_deref()
+            .map(std::path::PathBuf::from)
+            .into_iter()
+            .chain(ours)
+            .filter(|path| path.is_file())
+            .find_map(|path| {
+                let line = cli::version(&path).ok().filter(|line| line.contains(&mark))?;
+                is_current_prover(&path).then_some((path, line))
+            })
     }
 
     /// Adopts `path` as the active LEZ 0.4 tool, clears cached version/prover probes, and
@@ -5137,14 +5218,16 @@ impl Names {
             }),
             _ => None,
         };
+        // What the tool can prove also changes when RISC Zero's prover arrives in the shared folder.
         let key = format!(
-            "cli-probes:{:?}|{:?}|{:?}|{:?}|{:?}|{}",
+            "cli-probes:{:?}|{:?}|{:?}|{:?}|{:?}|{}|{}",
             program,
             program.as_deref().and_then(stamp),
             wallet,
             wallet.and_then(|dir| stamp(&dir.join(cli::STORAGE_FILE))),
             wallet.and_then(|dir| cli::saved_account(dir, "public")),
-            self.net.id()
+            self.net.id(),
+            if lez04 { shared_prover_stamp() } else { String::new() }
         );
         let probed = program.clone();
         let snap = self.served.read(&key, std::time::Duration::from_secs(24 * 3600), served::Lane::Free, move || {
@@ -5521,19 +5604,14 @@ impl Names {
                     .and_then(|id| self.jobs().ok().map(|jobs| jobs.whole_log(id)))
                     .unwrap_or_else(|| log.clone());
                 if done {
-                    if let Some(path) = path.as_ref().filter(|p| p.is_file()) {
-                        let line = cli::version(path).ok().filter(|l| l.contains(&lez04_cli_mark()));
-                        let proves = line.is_some()
-                            && cli::prover_status(path)
-                                .ok()
-                                .is_some_and(|st| st["prove"] == true && st["bare"] != true);
-                        if let (Some(line), true) = (line, proves) {
-                            self.adopt_prover_tool(path);
-                            state["path"] = json!(path);
-                            state["version"] = Value::from(line);
-                            state["prover"] = Value::from(true);
-                            return;
-                        }
+                    // RISC Zero's prover is in the shared folder now: the tool in use (or Names'
+                    // own) proves with it.
+                    if let Some((tool, line)) = self.tool_that_proves() {
+                        self.adopt_prover_tool(&tool);
+                        state["path"] = json!(tool);
+                        state["version"] = Value::from(line);
+                        state["prover"] = Value::from(true);
+                        return;
                     }
                 }
                 // Fallback for legacy LEZ 0.4 tool adoption (hash-checked on its own thread).
@@ -16458,18 +16536,11 @@ impl Names {
                     let Ok(st) = jobs.state(&job_id) else { continue };
                     match st["state"].as_str() {
                         Some("done") => {
-                            if let Ok((bin, _)) = self.install_dirs() {
-                                let ours = bin.join(LEZ04_TOOL_FILE);
-                                if ours.is_file()
-                                    && cli::prover_status(&ours)
-                                        .ok()
-                                        .is_some_and(|ps| ps["prove"] == true && ps["bare"] != true)
-                                {
-                                    self.adopt_prover_tool(&ours);
-                                    adopted_prover = true;
-                                    changed = true;
-                                    break;
-                                }
+                            if let Some((tool, _)) = self.tool_that_proves() {
+                                self.adopt_prover_tool(&tool);
+                                adopted_prover = true;
+                                changed = true;
+                                break;
                             }
                         }
                         Some("failed") => {
@@ -29883,19 +29954,61 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// A RISC Zero-shaped archive (`cargo-risczero` and a stand-in `r0vm` that says `version`) in
+    /// `dir`, as a download spec for it (Names 0.24.4: the proving tool card downloads RISC Zero's
+    /// prover into the shared folder).
+    fn r0vm_archive_spec(dir: &std::path::Path, version: &str) -> prover_download::ProverSpec {
+        use sha2::{Digest, Sha256};
+        use std::os::unix::fs::PermissionsExt;
+        let root = dir.join("risc0-pkg");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("r0vm"), format!("#!/bin/sh\necho risc0-r0vm {version}\n")).unwrap();
+        std::fs::set_permissions(root.join("r0vm"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(root.join("cargo-risczero"), "#!/bin/sh\n").unwrap();
+        let tgz = dir.join("cargo-risczero.tgz");
+        assert!(std::process::Command::new("tar").arg("-czf").arg(&tgz).arg("-C").arg(&root).args(["cargo-risczero", "r0vm"]).status().unwrap().success());
+        let sha: String = Sha256::digest(std::fs::read(&tgz).unwrap()).iter().map(|b| format!("{b:02x}")).collect();
+        prover_download::ProverSpec {
+            platform: "macos-arm64".into(),
+            url: format!("file://{}", tgz.display()),
+            sha256: sha,
+            approx_mb: 52,
+            r0vm_version: "3.1.0".into(),
+        }
+    }
+
+    /// The shared prover this test thread's module uses (`prover_home`), emptied first.
+    fn fresh_shared_r0vm() -> std::path::PathBuf {
+        let home = prover_home().unwrap();
+        let _ = std::fs::remove_dir_all(&home);
+        prover_download::shared_r0vm(&home, "3.1.0")
+    }
+
     #[test]
     fn bare_tool_triggers_needs_prover_download_resumes_plan_and_decline_rejects_plainly() {
         use sha2::{Digest, Sha256};
         use std::os::unix::fs::PermissionsExt;
 
-        let bare_script = "if [ \"$1\" = \"--version\" ]; then echo 'names 0.20.0 (LEZ v0.4.1)'; exit 0; fi\n\
-                           if [ \"$1\" = \"prover-status\" ]; then echo '{\"run\":false,\"prove\":false,\"bare\":true}'; exit 0; fi\n\
-                           exit 1\n";
-        let (mut names, dir) = with_fake_cli("prover-first-use", bare_script);
+        // Names 0.24.4: the names tool in use is bare until RISC Zero's prover is in the shared
+        // folder; then it proves (and reports token changes) with it.
+        let shared = fresh_shared_r0vm();
+        let (mut names, dir) = with_fake_cli("prover-first-use", "exit 1");
         names.net = Net::Lez04;
         let bin_dir = dir.join("bin");
         std::fs::create_dir_all(&bin_dir).unwrap();
         names.bin_dir = Some(bin_dir.clone());
+        // Bare for now: no r0vm anywhere.
+        std::fs::write(
+            dir.join("names"),
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'names 0.20.0 (LEZ v0.4.1)'; exit 0; fi\n\
+                 if [ \"$1\" = \"prover-status\" ]; then if [ -x '{}' ]; then echo '{{\"run\":true,\"prove\":true,\"bare\":false,\"token_report\":true}}'; else echo '{{\"run\":false,\"prove\":false,\"bare\":true}}'; fi; exit 0; fi\n\
+                 exit 1\n",
+                shared.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(dir.join("names"), std::fs::Permissions::from_mode(0o755)).unwrap();
         let setup = names.cli_setup().unwrap();
         std::fs::write(setup.wallet.join(cli::STORAGE_FILE), b"{}").unwrap();
 
@@ -29944,7 +30057,7 @@ mod tests {
         assert_eq!(second["value"]["check"], "needs_prover", "{second}");
         let req2 = second["value"]["request"].as_str().unwrap().to_owned();
 
-        // Prepare a full proving tool artifact on disk and pin its SHA-256 via PROVER_SPEC_TEST.
+        // The tool's script (written over the stand-in with_fake_cli made) and RISC Zero's archive.
         let report = json!({
             "report": {
                 "account": format!("Private/{PRIVATE}"),
@@ -29960,27 +30073,23 @@ mod tests {
                 "account_public": false
             }
         });
-        let full_src = dir.join("full-names-lez04");
-        let full_body = format!(
+        let tool_path = dir.join("names");
+        let tool_body = format!(
             "#!/bin/sh\n\
              if [ \"$1\" = \"--version\" ]; then echo 'names 0.20.0 (LEZ v0.4.1)'; exit 0; fi\n\
-             if [ \"$1\" = \"prover-status\" ]; then echo '{{\"run\":true,\"prove\":true,\"bare\":false}}'; exit 0; fi\n\
+             if [ \"$1\" = \"prover-status\" ]; then\n\
+               if [ -x '{shared}' ]; then echo '{{\"run\":true,\"prove\":true,\"bare\":false,\"token_report\":true}}'; else echo '{{\"run\":false,\"prove\":false,\"bare\":true}}'; fi\n\
+               exit 0\n\
+             fi\n\
              case \"$*\" in\n\
                *\"private-call plan\"*) cat > /dev/null; echo '{report}'; exit 0 ;;\n\
              esac\n\
-             exit 0\n"
+             exit 1\n",
+            shared = shared.display()
         );
-        std::fs::write(&full_src, &full_body).unwrap();
-        std::fs::set_permissions(&full_src, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let full_sha: String = Sha256::digest(full_body.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
-        PROVER_SPEC_TEST.with(|c| {
-            *c.borrow_mut() = Some(prover_download::ProverSpec {
-                platform: "macos-arm64".into(),
-                url: format!("file://{}", full_src.display()),
-                sha256: full_sha,
-                approx_mb: 100,
-            })
-        });
+        std::fs::write(&tool_path, &tool_body).unwrap();
+        std::fs::set_permissions(&tool_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        PROVER_SPEC_TEST.with(|c| *c.borrow_mut() = Some(r0vm_archive_spec(&dir, "3.1.0")));
 
         as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
         let install = parsed(&names.cli_install());
@@ -29996,7 +30105,10 @@ mod tests {
         }
         assert_eq!(job_done["value"]["state"], "done", "{job_done}");
         assert_eq!(job_done["value"]["prover"], true, "{job_done}");
-        assert_eq!(names.cli.as_deref(), bin_dir.join(LEZ04_TOOL_FILE).to_str());
+        // The tool in use stays in use: it proves with RISC Zero's prover in the shared folder.
+        assert_eq!(names.cli.as_deref(), tool_path.to_str());
+        assert!(prover_download::is_r0vm(&shared, "3.1.0"), "r0vm in the shared folder");
+        assert!(!bin_dir.join(LEZ04_TOOL_FILE).exists(), "no second names tool was downloaded");
 
         // Waiting request automatically resumed simulation and reached `ready` with its quote.
         as_caller(app("vesting_ui"));
@@ -30023,17 +30135,19 @@ mod tests {
 
         PROVER_SPEC_TEST.with(|c| *c.borrow_mut() = None);
         let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(prover_home().unwrap());
     }
 
     /// Round 6 (R6-1): a proving tool from before the token report (names-0.20.3's: it proves, but
-    /// says no `token_report` and isn't the pinned file) is not taken as the proving tool: a newer
-    /// bundled tool replaces it (with a backup), and the one-click install downloads the pinned
-    /// one again. One that reports token changes is kept against a bare bundled tool, and the
-    /// one-click install leaves it as it is.
+    /// says no `token_report` and isn't names-0.21.0's) is not taken as the proving tool: a newer
+    /// bundled tool replaces it (with a backup), and the one-click install puts RISC Zero's prover
+    /// in the shared folder (Names 0.24.4), with which that bundled tool proves. One that reports
+    /// token changes is kept against a bare bundled tool, and the one-click install leaves it as it is.
     #[test]
-    fn an_older_proving_tool_is_downloaded_again_and_a_current_one_is_kept() {
+    fn an_older_proving_tool_is_replaced_and_the_bundled_one_proves_with_the_shared_prover() {
         use sha2::{Digest, Sha256};
         use std::os::unix::fs::PermissionsExt;
+        let shared = fresh_shared_r0vm();
         let (mut names, dir) = with_fake_cli("prover-outdated", "exit 0");
         names.provider_path = Some(dir.join("provider.json"));
         names.net = Net::Lez04;
@@ -30049,35 +30163,32 @@ mod tests {
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
             Sha256::digest(body.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
         };
+        // A bundled tool: bare until RISC Zero's prover is in the shared folder, then it proves.
+        let with_shared = |version: &str| {
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = \"prover-status\" ]; then if [ -x '{}' ]; then echo '{{\"run\":true,\"prove\":true,\"bare\":false,\"token_report\":true}}'; else echo '{{\"run\":false,\"prove\":false,\"bare\":true,\"token_report\":true}}'; fi; exit 0; fi\necho 'names {version} (LEZ v0.4.1)'\n",
+                shared.display()
+            )
+        };
         // names-0.20.3's proving tool in the wallet's own folder, in use.
         let ours = bin.join(LEZ04_TOOL_FILE);
         put(&ours, &tool(r#"{"run":true,"prove":true,"bare":false}"#, "0.19.18"));
         names.cli = Some(ours.to_string_lossy().into_owned());
-        // The pinned download: the 0.21 proving tool, which reports token changes.
-        let full_src = dir.join("full-names-lez04");
-        let full_sha = put(&full_src, &tool(r#"{"run":true,"prove":true,"bare":false,"token_report":true}"#, "0.21.0"));
-        PROVER_SPEC_TEST.with(|c| {
-            *c.borrow_mut() = Some(prover_download::ProverSpec {
-                platform: "macos-arm64".into(),
-                url: format!("file://{}", full_src.display()),
-                sha256: full_sha,
-                approx_mb: 100,
-            })
-        });
-        assert!(!is_current_prover(&ours), "it proves, but has no token report and isn't the pinned file");
-        assert!(is_current_prover(&full_src), "the pinned file, which also reports token changes");
+        PROVER_SPEC_TEST.with(|c| *c.borrow_mut() = Some(r0vm_archive_spec(&dir, "3.1.0")));
+        assert!(!is_current_prover(&ours), "it proves, but has no token report and isn't names-0.21.0's");
 
         // A newer bundled tool (bare) replaces the older proving tool and keeps a backup.
         let shipped = dir.join("app");
         std::fs::create_dir_all(&shipped).unwrap();
         let bundled = shipped.join(LEZ04_TOOL_FILE);
-        let bare_sha = put(&bundled, &tool(r#"{"run":false,"prove":false,"bare":true,"token_report":true}"#, "0.21.0"));
+        let bare_sha = put(&bundled, &with_shared("0.21.0"));
         let replaced = parsed(&names.cli_install_bundled(bundled.to_string_lossy().into_owned(), bare_sha));
         assert_eq!((replaced["value"]["installed"].as_bool(), replaced["value"]["upgraded"].as_bool()), (Some(true), Some(true)), "{replaced}");
         assert!(bin.join(format!("{LEZ04_TOOL_FILE}.0.19.18-bak")).is_file(), "the older tool is backed up");
         assert!(!is_current_prover(&ours), "a bare tool is never the proving tool");
 
-        // The one-click install downloads the pinned proving tool and uses it.
+        // The one-click install downloads RISC Zero's prover into the shared folder, and the
+        // bundled tool now in use proves with it.
         let install = parsed(&names.cli_install());
         assert_eq!(install["value"]["installed"], false, "{install}");
         let job_id = install["value"]["job"]["id"].as_str().unwrap_or_else(|| panic!("a download job: {install}")).to_owned();
@@ -30092,6 +30203,9 @@ mod tests {
         assert_eq!((job_done["value"]["state"].as_str(), job_done["value"]["prover"].as_bool()), (Some("done"), Some(true)), "{job_done}");
         assert_eq!(names.cli.as_deref(), ours.to_str());
         assert!(is_current_prover(&ours));
+        assert!(prover_download::is_r0vm(&shared, "3.1.0"));
+        // names-0.21.0's proving tool (the old download) still counts as a current proving tool.
+        assert!(LEGACY_PROVING_TOOL_SHA256.len() == 64);
 
         // The current proving tool is kept against a newer bare bundled tool, and asked again the
         // one-click install leaves it as it is.
@@ -30144,6 +30258,74 @@ mod tests {
 
         PROVER_SPEC_TEST.with(|c| *c.borrow_mut() = None);
         let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(prover_home().unwrap());
+    }
+
+    /// Names 0.24.4: with a good r0vm already on this computer (Names' own folder here), the
+    /// proving tool card fills the shared folder from it at once, with no download, and the tool
+    /// in use proves. A names tool that still can't prove with it is said so plainly.
+    #[test]
+    fn the_proving_tool_card_fills_the_shared_folder_from_an_r0vm_already_here() {
+        use std::os::unix::fs::PermissionsExt;
+        let shared = fresh_shared_r0vm();
+        let (mut names, dir) = with_fake_cli("prover-adopt", "exit 0");
+        names.net = Net::Lez04;
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        names.bin_dir = Some(bin.clone());
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        // An r0vm beside the names tool in Names' own folder (as on the person's Mac today).
+        std::fs::write(bin.join("r0vm"), "#!/bin/sh\necho risc0-r0vm 3.1.0\n").unwrap();
+        std::fs::set_permissions(bin.join("r0vm"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        // A spec whose download would fail: nothing may be downloaded.
+        PROVER_SPEC_TEST.with(|c| {
+            *c.borrow_mut() = Some(prover_download::ProverSpec {
+                platform: "macos-arm64".into(),
+                url: format!("file://{}", dir.join("absent.tgz").display()),
+                sha256: "a".repeat(64),
+                approx_mb: 52,
+                r0vm_version: "3.1.0".into(),
+            })
+        });
+        // A names tool that never proves: said plainly, and the shared folder is filled anyway.
+        let tool = dir.join("names");
+        std::fs::write(&tool, "#!/bin/sh\nif [ \"$1\" = \"prover-status\" ]; then echo '{\"run\":false,\"prove\":false,\"bare\":true}'; exit 0; fi\necho 'names 0.24.3 (LEZ v0.4.1)'\n").unwrap();
+        // (The tool's version may still be being read at first: asked again meanwhile.)
+        let mut refused = Value::Null;
+        for _ in 0..200 {
+            refused = parsed(&names.cli_install());
+            if refused["error"].as_str().unwrap_or_default().contains("doesn't use it yet") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(refused["success"], false, "{refused}");
+        assert!(refused["error"].as_str().unwrap_or_default().contains("doesn't use it yet"), "{refused}");
+        assert!(std::fs::symlink_metadata(&shared).unwrap().file_type().is_file(), "copied from Names' own folder");
+        // A tool that proves with the shared r0vm: used at once, no job.
+        std::fs::write(
+            &tool,
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = \"prover-status\" ]; then if [ -x '{}' ]; then echo '{{\"run\":true,\"prove\":true,\"bare\":false,\"token_report\":true}}'; else echo '{{\"bare\":true}}'; fi; exit 0; fi\necho 'names 0.24.4 (LEZ v0.4.1)'\n",
+                shared.display()
+            ),
+        )
+        .unwrap();
+        let mut ready = Value::Null;
+        for _ in 0..200 {
+            ready = parsed(&names.cli_install());
+            if ready["success"] == true {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!((ready["value"]["installed"].as_bool(), ready["value"]["prover"].as_bool(), ready["value"]["job"].is_null()), (Some(true), Some(true), true), "{ready}");
+        assert_eq!(names.cli.as_deref(), tool.to_str());
+        assert!(no_jobs(&dir), "nothing was downloaded");
+
+        PROVER_SPEC_TEST.with(|c| *c.borrow_mut() = None);
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(prover_home().unwrap());
     }
 
     #[test]

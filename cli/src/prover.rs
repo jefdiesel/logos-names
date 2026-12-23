@@ -9,6 +9,11 @@
 //! instead, once: the `r0vm` found is handed to risc0 as `RISC0_SERVER_PATH`, which it then
 //! uses and nothing else, and every call that would run a program asks first and is refused
 //! in plain words, before anything is sent, when there is nothing to run it with.
+//!
+//! The shared prover (Names 0.24.4): RISC Zero's `r0vm` is the same file for every Logos app,
+//! so it lives once per version in `~/.config/logos-prover/risc0-<version>/r0vm`, which Names
+//! Wallet's proving tool card and Logos Pioneers fill. It is looked for first, after
+//! `RISC0_SERVER_PATH`; Names' own folder (`~/.config/logos-names/bin`) still counts.
 
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -22,13 +27,22 @@ pub enum Engine {
     External(PathBuf),
 }
 
+/// The shared prover folder under the home folder: one `risc0-<version>/r0vm` per version.
+pub const SHARED_PROVER_DIR: &str = ".config/logos-prover";
+/// Names Wallet's own folder, where older installs put `r0vm` beside the names tool.
+pub const NAMES_BIN_DIR: &str = ".config/logos-names/bin";
+
 /// Where an `r0vm` can be, in the order it is looked for.
 #[derive(Clone, Debug, Default)]
 pub struct Places {
     /// `RISC0_SERVER_PATH`, if set.
     pub server_path: Option<PathBuf>,
+    /// The shared prover folder's copies for this risc0 series, best first ([`shared`]).
+    pub shared: Vec<PathBuf>,
     /// Beside the `names` executable, where the installer puts the one it ships.
     pub beside: Option<PathBuf>,
+    /// Names Wallet's own folder (`~/.config/logos-names/bin/r0vm`), when names runs from elsewhere.
+    pub names_folder: Option<PathBuf>,
     /// The copies rzup installed for this risc0 version (`~/.risc0`).
     pub installed: Vec<PathBuf>,
     /// The first `r0vm` on `PATH`.
@@ -43,7 +57,9 @@ impl Places {
         let is_file = |path: &&PathBuf| path.is_file() && r0vm_matches(path);
         self.server_path
             .iter()
+            .chain(&self.shared)
             .chain(&self.beside)
+            .chain(&self.names_folder)
             .chain(&self.installed)
             .chain(&self.on_path)
             .find(is_file)
@@ -56,6 +72,7 @@ impl Places {
         if let Some(path) = &self.server_path {
             places.push(format!("in RISC0_SERVER_PATH ({})", path.display()));
         }
+        places.push("in ~/.config/logos-prover".to_owned());
         match self.beside.as_ref().and_then(|path| path.parent()) {
             Some(dir) => places.push(format!("beside names in {}", dir.display())),
             None => places.push("beside names".to_owned()),
@@ -76,7 +93,7 @@ pub fn settle(job: &str, asked: Option<&str>, in_process_built: bool, places: &P
     let external = || {
         places.r0vm().map(Engine::External).ok_or_else(|| {
             format!(
-                "no r0vm was found {}. Reinstall names with the r0vm that comes with it, or set RISC0_SERVER_PATH to an r0vm, then try again",
+                "no r0vm was found {}. Set up the proving tool in Names Wallet (it puts RISC Zero's prover in ~/.config/logos-prover), or set RISC0_SERVER_PATH to an r0vm, then try again",
                 places.searched()
             )
         })
@@ -132,6 +149,34 @@ fn installed() -> Vec<PathBuf> {
         .collect()
 }
 
+/// The shared folder's `r0vm` files a build of risc0 `major.minor.patch` can use, best first:
+/// `risc0-<major>.<minor>.<patch>` itself, then any other `risc0-<major>.<minor>.*` folder, newest
+/// patch first (an r0vm of the same series runs this build's programs). Each is still asked its
+/// version before use ([`r0vm_matches`]).
+pub fn shared(home: &std::path::Path, major: u64, minor: u64, patch: u64) -> Vec<PathBuf> {
+    let root = home.join(SHARED_PROVER_DIR);
+    let mut found: Vec<(u64, PathBuf)> = std::fs::read_dir(&root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            let mut parts = name.strip_prefix("risc0-")?.split('.');
+            let (ma, mi, pa) = (parts.next()?.parse::<u64>().ok()?, parts.next()?.parse::<u64>().ok()?, parts.next()?.parse::<u64>().ok()?);
+            if parts.next().is_some() || (ma, mi) != (major, minor) || pa == patch {
+                return None;
+            }
+            Some((pa, entry.path().join("r0vm")))
+        })
+        .collect();
+    found.sort_by(|a, b| b.0.cmp(&a.0));
+    std::iter::once(root.join(format!("risc0-{major}.{minor}.{patch}")).join("r0vm")).chain(found.into_iter().map(|(_, path)| path)).collect()
+}
+
+fn home() -> Option<PathBuf> {
+    std::env::var_os("HOME").filter(|home| !home.is_empty()).map(PathBuf::from)
+}
+
 fn on_path() -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?).map(|dir| dir.join("r0vm")).find(|path| path.is_file())
 }
@@ -143,12 +188,18 @@ fn env_text(name: &str) -> Option<String> {
 /// Settles both, and hands the `r0vm` found to risc0. Called first thing in `main`, before any
 /// other thread starts (it sets an environment variable).
 pub fn start() {
+    let home = home();
     let places = Places {
         server_path: std::env::var_os("RISC0_SERVER_PATH").map(PathBuf::from),
+        shared: match (&home, risc0_zkvm::get_version()) {
+            (Some(home), Ok(v)) => shared(home, v.major, v.minor, v.patch),
+            _ => Vec::new(),
+        },
         beside: std::env::current_exe()
             .ok()
             .and_then(|exe| exe.canonicalize().ok())
             .and_then(|exe| Some(exe.parent()?.join("r0vm"))),
+        names_folder: home.as_ref().map(|home| home.join(NAMES_BIN_DIR).join("r0vm")),
         installed: installed(),
         on_path: on_path(),
     };
@@ -261,7 +312,9 @@ mod tests {
         let empty = dir("none");
         let places = Places {
             server_path: None,
+            shared: vec![empty.join("shared/risc0-3.1.0/r0vm")],
             beside: Some(empty.join("r0vm")),
+            names_folder: None,
             installed: vec![empty.join("v3.1.0/r0vm")],
             on_path: None,
         };
@@ -269,7 +322,7 @@ mod tests {
         assert_eq!(
             reason,
             format!(
-                "no r0vm was found beside names in {}, in ~/.risc0 or on PATH. Reinstall names with the r0vm that comes with it, or set RISC0_SERVER_PATH to an r0vm, then try again",
+                "no r0vm was found in ~/.config/logos-prover, beside names in {}, in ~/.risc0 or on PATH. Set up the proving tool in Names Wallet (it puts RISC Zero's prover in ~/.config/logos-prover), or set RISC0_SERVER_PATH to an r0vm, then try again",
                 empty.display()
             )
         );
@@ -287,7 +340,7 @@ mod tests {
         let empty = dir("server");
         let places = Places { server_path: Some(PathBuf::from("/nonexistent/r0vm")), beside: Some(empty.join("r0vm")), ..Places::default() };
         let reason = settle("prover", Some("ipc"), false, &places).unwrap_err();
-        assert!(reason.starts_with("no r0vm was found in RISC0_SERVER_PATH (/nonexistent/r0vm), beside names in "), "{reason}");
+        assert!(reason.starts_with("no r0vm was found in RISC0_SERVER_PATH (/nonexistent/r0vm), in ~/.config/logos-prover, beside names in "), "{reason}");
     }
 
     #[test]
@@ -295,7 +348,7 @@ mod tests {
         let place = dir("found");
         let beside = file(&place, "r0vm");
         let installed = file(&place, "installed-r0vm");
-        let places = Places { server_path: Some(place.join("missing")), beside: Some(beside.clone()), installed: vec![installed.clone()], on_path: None };
+        let places = Places { server_path: Some(place.join("missing")), beside: Some(beside.clone()), installed: vec![installed.clone()], ..Places::default() };
         assert_eq!(settle("prover", None, false, &places), Ok(Engine::External(beside)));
         let places = Places { beside: Some(place.join("absent")), installed: vec![installed.clone()], ..Places::default() };
         assert_eq!(settle("executor", None, false, &places), Ok(Engine::External(installed)));
@@ -309,6 +362,71 @@ mod tests {
         assert_eq!(settle("executor", Some(""), true, &places), Ok(Engine::InProcess));
         // Asking it for r0vm still needs one.
         assert!(settle("prover", Some("ipc"), true, &places).unwrap_err().starts_with("no r0vm was found"));
+    }
+
+    /// Names 0.24.4: the shared prover folder comes first (after RISC0_SERVER_PATH), then the copy
+    /// beside names, then Names' own folder, then ~/.risc0.
+    #[test]
+    fn the_shared_prover_folder_is_looked_in_first() {
+        let place = dir("shared-first");
+        let shared_dir = place.join("home/.config/logos-prover/risc0-3.1.0");
+        std::fs::create_dir_all(&shared_dir).unwrap();
+        let shared_r0vm = file(&shared_dir, "r0vm");
+        let beside = file(&place, "r0vm");
+        let names_dir = place.join("home/.config/logos-names/bin");
+        std::fs::create_dir_all(&names_dir).unwrap();
+        let names_r0vm = file(&names_dir, "r0vm");
+        let installed = file(&place, "installed-r0vm");
+        let places = Places {
+            server_path: None,
+            shared: vec![shared_r0vm.clone()],
+            beside: Some(beside.clone()),
+            names_folder: Some(names_r0vm.clone()),
+            installed: vec![installed.clone()],
+            on_path: None,
+        };
+        assert_eq!(settle("prover", None, false, &places), Ok(Engine::External(shared_r0vm.clone())));
+        // Without the shared copy: beside names, then Names' own folder, then ~/.risc0.
+        std::fs::remove_file(&shared_r0vm).unwrap();
+        assert_eq!(settle("prover", None, false, &places), Ok(Engine::External(beside.clone())));
+        std::fs::remove_file(&beside).unwrap();
+        assert_eq!(settle("prover", None, false, &places), Ok(Engine::External(names_r0vm.clone())));
+        std::fs::remove_file(&names_r0vm).unwrap();
+        assert_eq!(settle("prover", None, false, &places), Ok(Engine::External(installed)));
+        // RISC0_SERVER_PATH, when it names a usable r0vm, still wins over everything.
+        let server = file(&place, "server-r0vm");
+        let places = Places { server_path: Some(server.clone()), shared: vec![file(&shared_dir, "r0vm")], ..Places::default() };
+        assert_eq!(settle("prover", None, false, &places), Ok(Engine::External(server)));
+    }
+
+    /// A shared copy of another series (3.0.5 in a risc0-3.0.5 folder, or a wrong file in this
+    /// version's folder) counts as missing; the next place is used.
+    #[test]
+    fn a_wrong_version_in_the_shared_folder_counts_as_missing() {
+        let place = dir("shared-wrong");
+        let shared_dir = place.join("risc0-3.1.0");
+        std::fs::create_dir_all(&shared_dir).unwrap();
+        let wrong = fake_r0vm(&shared_dir, "r0vm", "3.0.5");
+        let beside = file(&place, "r0vm");
+        let places = Places { shared: vec![wrong], beside: Some(beside.clone()), ..Places::default() };
+        assert_eq!(settle("prover", None, false, &places), Ok(Engine::External(beside)));
+    }
+
+    /// `shared` lists this version's folder first, then other patch levels of the same series
+    /// (newest first), and never another series' folder.
+    #[test]
+    fn shared_lists_this_version_then_the_same_series() {
+        let home = dir("shared-list");
+        let root = home.join(SHARED_PROVER_DIR);
+        for name in ["risc0-3.1.0", "risc0-3.1.2", "risc0-3.1.1", "risc0-3.0.5", "risc0-4.1.0", "risc0-3.1", "other"] {
+            std::fs::create_dir_all(root.join(name)).unwrap();
+        }
+        let got = shared(&home, 3, 1, 0);
+        let want: Vec<PathBuf> = ["risc0-3.1.0", "risc0-3.1.2", "risc0-3.1.1"].iter().map(|name| root.join(name).join("r0vm")).collect();
+        assert_eq!(got, want);
+        // With no folder at all, only this version's (absent) path, which counts as missing.
+        let empty = dir("shared-none");
+        assert_eq!(shared(&empty, 3, 1, 0), vec![empty.join(SHARED_PROVER_DIR).join("risc0-3.1.0/r0vm")]);
     }
 
     #[test]

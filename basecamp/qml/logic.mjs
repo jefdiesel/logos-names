@@ -3508,12 +3508,13 @@ export function handoverRows(names, status, sent) {
     return out
 }
 
-/// Whether the full LEZ 0.4.1 proving tool (SHA-256-pinned, about 80 MB) can be downloaded on
-/// first use into Names' own data folder. Enabled for apps' private claims on LEZ 0.4.1.
+/// Whether proving can be set up on first use: since Names 0.24.4, RISC Zero's prover (SHA-256-
+/// pinned, about 50 MB) into the folder Logos apps share (`~/.config/logos-prover`), with which
+/// the bundled LEZ 0.4.1 names tool proves. Enabled for apps' private claims on LEZ 0.4.1.
 export const FULL_TOOL_DOWNLOAD = true
 
 /// One-line plain explanation shown when a private claim needs the proving tool installed.
-export const PROVER_DOWNLOAD_REASON = "Private claims are proven on this computer; Names needs a one-time 80 MB tool for that."
+export const PROVER_DOWNLOAD_REASON = "Private claims are proven on this computer; Names needs RISC Zero's prover for that, a one-time download that other Logos apps share."
 
 /// Label for the private account row on a private_call sheet: when a public signer signs and pays
 /// the fee, the private account receives the claim rather than paying from it.
@@ -9506,17 +9507,19 @@ export function isTokenSetupWaitNotice(text) {
         || (/^Sending [0-9,]+ LEZ to your new account for /.test(s) && /then it is set up\.$/.test(s))
 }
 
-/// Built-in metadata for the one-time LEZ 0.4.1 proving tool download (mirrors
-/// `basecamp-module/rust-lib/src/prover_tool.json`, verified against it in `logic.test.mjs`).
+/// Built-in metadata for the one-time download of RISC Zero's prover, shared by Logos apps in
+/// `~/.config/logos-prover` (Names 0.24.4; mirrors `basecamp-module/rust-lib/src/prover_tool.json`,
+/// verified against it in `logic.test.mjs`).
 export const PROVER_TOOL = {
     lez_version: "0.4.1",
-    url: "https://github.com/jefdiesel/logos-names/releases/download/names-0.21.0/names-lez04-prove-macos-arm64",
-    sha256: "7b489718b9bce5e4b311877327f7fd48118f30f3abf27e42067bb4b296d117b9",
-    approx_mb: 78,
+    r0vm_version: "3.1.0",
+    url: "https://github.com/risc0/risc0/releases/download/v3.1.0/cargo-risczero-aarch64-apple-darwin.tgz",
+    sha256: "3b50b0393b8e4158e7129add4cfe0cbc536e994b5abc6a3a435e1e6b841c0990",
+    approx_mb: 52,
     verify_line: "Checked against the fingerprint built into this app before it is used."
 }
 
-export const PROVER_SETUP_LEAD = "One-time setup: download the proving tool (about 78 MB) so Names can preview what calls move and prove private transactions on this computer."
+export const PROVER_SETUP_LEAD = "One-time setup: download RISC Zero's prover (about 52 MB, shared with other Logos apps) so Names can preview what calls move and prove private transactions on this computer."
 
 /// True only when a platform prover entry has a real HTTPS URL and a 64-hex SHA-256 (not build
 /// placeholders like `@PROVER_URL_linux-x86_64@`).
@@ -9529,8 +9532,8 @@ export function proverEntryHasSource(entry) {
 }
 
 /// Built-in prover metadata per Qt.platform.os ("osx", "linux", ...). Mirrors
-/// `basecamp-module/rust-lib/src/prover_tool.json`: Linux keeps empty source while placeholders
-/// remain so Linux never displays macOS's URL or SHA-256 (0.24.2).
+/// `basecamp-module/rust-lib/src/prover_tool.json`: each OS shows only its own URL and SHA-256
+/// (0.24.2); since 0.24.4 Linux has RISC Zero's Linux archive.
 export const PROVER_TOOL_PLATFORMS = {
     osx: {
         url: PROVER_TOOL.url,
@@ -9538,9 +9541,9 @@ export const PROVER_TOOL_PLATFORMS = {
         approx_mb: PROVER_TOOL.approx_mb
     },
     linux: {
-        url: "",
-        sha256: "",
-        approx_mb: 80
+        url: "https://github.com/risc0/risc0/releases/download/v3.1.0/cargo-risczero-x86_64-unknown-linux-gnu.tgz",
+        sha256: "415ca205d4408f5d768b9e4d623f2aac6b869329a6cf965f0c57a88a6dbb5871",
+        approx_mb: 54
     }
 }
 
@@ -9568,7 +9571,7 @@ export function proverToolForPlatform(os, platforms) {
 
 export function proverSetupLead(os, platforms) {
     var info = proverToolForPlatform(os, platforms)
-    return "One-time setup: download the proving tool (about " + info.approx_mb + " MB) so Names can preview what calls move and prove private transactions on this computer."
+    return "One-time setup: download RISC Zero's prover (about " + info.approx_mb + " MB, shared with other Logos apps) so Names can preview what calls move and prove private transactions on this computer."
 }
 
 /// True on LEZ 0.4 when the wallet is set up and the active names tool cannot yet prove or

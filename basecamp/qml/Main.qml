@@ -6424,6 +6424,12 @@ Item {
     function installFullTool() {
         if (installJob !== null)
             return
+        // Names 0.24.4: proving comes from RISC Zero's prover in the folder Logos apps share, used
+        // by the names tool that comes with Names, so with no LEZ 0.4 tool yet that one goes in first.
+        if (namesNet === "0.4" && cliPath === "") {
+            installBundledTool(false)
+            return
+        }
         installProblem = ""
         installWarning = ""
         installJob = { id: "", started: Date.now(), line: namesNet === "0.4" ? "Downloading the proving tool…" : "Starting…" }
@@ -12908,7 +12914,7 @@ Item {
                     spacing: 10
                     Action {
                         visible: Logic.FULL_TOOL_DOWNLOAD
-                        label: tokenProverBox.proverBusy ? "Downloading…" : "Download proving tool (about 80 MB)"
+                        label: tokenProverBox.proverBusy ? "Downloading…" : "Download proving tool (about " + root.proverToolInfo.approx_mb + " MB)"
                         strong: true
                         enabledNow: !tokenProverBox.proverBusy && !root.appBusy
                         onPressed: root.installFullTool()
@@ -13093,7 +13099,7 @@ Item {
                     spacing: 10
                     Action {
                         visible: Logic.FULL_TOOL_DOWNLOAD
-                        label: privateCallBox.proverBusy ? "Downloading…" : "Download proving tool (about 80 MB)"
+                        label: privateCallBox.proverBusy ? "Downloading…" : "Download proving tool (about " + root.proverToolInfo.approx_mb + " MB)"
                         strong: true
                         enabledNow: !privateCallBox.proverBusy && !root.appBusy
                         onPressed: root.installFullTool()
@@ -14507,7 +14513,7 @@ Item {
                     }
                     Hint {
                         visible: root.cliPath === "" && root.namesNet === "0.4"
-                        text: Logic.FULL_TOOL_DOWNLOAD ? "LEZ 0.4 needs its own names tool. About 80 MB, checked against its SHA-256 before it runs." : "LEZ 0.4 needs its own names tool. It comes with Names: Install puts it in place."
+                        text: "LEZ 0.4 needs its own names tool. It comes with Names: Install puts it in place."
                     }
                     RowLayout {
                         visible: root.cliPath === ""

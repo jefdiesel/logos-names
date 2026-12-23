@@ -3295,8 +3295,9 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   check("FULL_TOOL_DOWNLOAD enabled for LEZ 0.4.1 proving tool", L.FULL_TOOL_DOWNLOAD, true);
   check("PROVER_DOWNLOAD_REASON is plain one-line text", [
     L.PROVER_DOWNLOAD_REASON.includes("Private claims are proven on this computer"),
-    L.PROVER_DOWNLOAD_REASON.includes("80 MB"),
-  ], [true, true]);
+    L.PROVER_DOWNLOAD_REASON.includes("a one-time download that other Logos apps share"),
+    L.PROVER_DOWNLOAD_REASON.includes("RISC Zero's prover"),
+  ], [true, true, true]);
 
   check("privateCallAccountLabel switches to Receives into when signer is set", [
     L.privateCallAccountLabel({ kind: "private_call", account: "Private/A" }),
@@ -3349,7 +3350,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes("Logic.privateCallAccountLabel(sheetBody.request)"),
     qml.includes("Logic.privateCallNeedsProver(sheetBody.request)"),
     qml.includes("Logic.proverInstallLine("),
-    qml.includes('"Download proving tool (about 80 MB)"'),
+    qml.includes('"Download proving tool (about " + root.proverToolInfo.approx_mb + " MB)"'),
     qml.includes('Logic.privateCallNeedsProver(sheetBody.request) ? "Decline" : "Reject"'),
   ], [true, true, true, true, true, true]);
 
@@ -3880,7 +3881,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes("up to two minutes"),
     qml.includes("about 100 MB"),
     JSON.parse(readFileSync(new URL("../basecamp-module/rust-lib/src/prover_tool.json", import.meta.url), "utf8")).platforms["macos-arm64"].approx_mb,
-  ], [true, true, true, true, false, false, 78]);
+  ], [true, true, true, true, false, false, 52]);
 }
 
 // Names 0.21.2: Add a token, the History's token moves, and round 8's sheet and page fixes.
@@ -6757,8 +6758,8 @@ console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
       L.proverEntryHasSource(allProverJson["linux-x86_64"]),
       linuxReal.hasSource,
       linuxReal.approx_mb,
-      L.proverSetupLead("osx").includes("about 78 MB"),
-      L.proverSetupLead("linux").includes("about 80 MB"),
+      L.proverSetupLead("osx").includes("about 52 MB"),
+      L.proverSetupLead("linux").includes("about 54 MB"),
       qml.includes("Logic.proverToolForPlatform(Qt.platform.os)"),
       qml.includes("visible: root.proverToolInfo.hasSource"),
       qml.includes("Logic.PROVER_TOOL.url"),
@@ -6768,13 +6769,13 @@ console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
       true,
       true,
       true,
-      78,
+      52,
+      true,
+      allProverJson["linux-x86_64"].url,
+      allProverJson["linux-x86_64"].sha256,
+      54,
       false,
-      "",
-      "",
-      80,
-      false,
-      false,
+      true,
       true,
       82,
       true,
@@ -6784,6 +6785,25 @@ console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
       false,
       false,
     ]);
+}
+
+// Names 0.24.4: one shared prover. The card downloads RISC Zero's own archive (pinned per OS in
+// prover_tool.json and mirrored here), and with no LEZ 0.4 tool yet the bundled one goes in first.
+{
+  const L = await import("./qml/logic.mjs");
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  const doc = JSON.parse(readFileSync(new URL("../basecamp-module/rust-lib/src/prover_tool.json", import.meta.url), "utf8"));
+  check("0.24.4: RISC Zero's archives for both OSes, mirrored, and the install routes to the bundled tool", [
+    doc.r0vm_version,
+    L.PROVER_TOOL.r0vm_version,
+    L.PROVER_TOOL_PLATFORMS.osx.url === doc.platforms["macos-arm64"].url && L.PROVER_TOOL_PLATFORMS.osx.sha256 === doc.platforms["macos-arm64"].sha256,
+    L.PROVER_TOOL_PLATFORMS.linux.url === doc.platforms["linux-x86_64"].url && L.PROVER_TOOL_PLATFORMS.linux.sha256 === doc.platforms["linux-x86_64"].sha256,
+    L.PROVER_TOOL_PLATFORMS.linux.approx_mb === doc.platforms["linux-x86_64"].approx_mb,
+    /^https:\/\/github\.com\/risc0\/risc0\/releases\/download\/v3\.1\.0\//.test(doc.platforms["macos-arm64"].url),
+    qml.includes('if (namesNet === "0.4" && cliPath === "") {\n            installBundledTool(false)'),
+    qml.includes("About 80 MB"),
+    qml.includes("(about 80 MB)"),
+  ], ["3.1.0", "3.1.0", true, true, true, true, true, false, false]);
 }
 
 process.exit(failures ? 1 : 0);
