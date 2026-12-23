@@ -6866,6 +6866,27 @@ console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
       { turnOn: true, setMain: true },
     ]);
 
+  // registerMsgLabel: discloses main-name side effect and network fee when wallet has no main name.
+  check("registerMsgLabel: quotes main-name cost when no main name, unchanged when wallet has one",
+    [
+      L.registerMsgLabel("satoshi", false, { base_fee_exec: "8" }),
+      L.registerMsgLabel("satoshi", false, null),
+      L.registerMsgLabel("", false, null),
+      L.registerMsgLabel("satoshi", true, { base_fee_exec: "8" }),
+      L.registerMsgLabel("satoshi", true, null),
+      L.registerMsgLabel("satoshi", "alice", { base_fee_exec: "8" }),
+      L.registerMsgLabel("satoshi", "   ", { base_fee_exec: 8 }),
+    ],
+    [
+      "Turn on messages (gets this computer a messaging pass; also makes satoshi your main name, may cost about 416,000)",
+      "Turn on messages (gets this computer a messaging pass; also makes satoshi your main name, may cost a network fee)",
+      "Turn on messages (gets this computer a messaging pass; also makes this name your main name, may cost a network fee)",
+      "Turn on messages (gets this computer a messaging pass)",
+      "Turn on messages (gets this computer a messaging pass)",
+      "Turn on messages (gets this computer a messaging pass)",
+      "Turn on messages (gets this computer a messaging pass; also makes satoshi your main name, may cost about 416,000)",
+    ]);
+
   // registerPassLine: unticked hides pass in every state; ticked agrees with msgRlnLine and starts with asking.
   const stAsking = { state: "online", rln: { state: "in_progress", phase: "asking", text: "Messaging pass: asking…" } };
   const stConfirming = { state: "online", rln: { state: "in_progress", phase: "confirming", text: "Messaging pass: confirming…" } };
@@ -6923,26 +6944,31 @@ console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
     ],
     ["satoshi", "", "", ""]);
 
-  check("registerPassPollingNeeded: polls while a passWanted result waits, stops when active or off or none wanted",
+  check("registerPassPollingNeeded: polls while checking/asking/in_progress/confirming, stops on needs_funds, refused, active, off or none wanted",
     [
       L.registerPassPollingNeeded(resMap, null),
+      L.registerPassPollingNeeded(resMap, { state: "online", rln: { state: "checking" } }),
+      L.registerPassPollingNeeded(resMap, { state: "online", rln: { state: "asking" } }),
       L.registerPassPollingNeeded(resMap, stAsking),
       L.registerPassPollingNeeded(resMap, stConfirming),
+      L.registerPassPollingNeeded(resMap, { state: "online", rln: { state: "confirming" } }),
       L.registerPassPollingNeeded(resMap, stFunds),
+      L.registerPassPollingNeeded(resMap, stRefused),
       L.registerPassPollingNeeded(resMap, stReady),
       L.registerPassPollingNeeded(resMap, { state: "online", rln: { state: "off" } }),
       L.registerPassPollingNeeded({ quiet: resMap.quiet }, stAsking),
     ],
-    [true, true, true, true, false, false, false]);
+    [true, true, true, true, true, true, false, false, false, false, false]);
 
   // Wiring checks in Main.qml and rln.rs.
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   const rlnRs = readFileSync(new URL("../basecamp-module/rust-lib/src/rln.rs", import.meta.url), "utf8");
-  check("register messaging pass wiring: checkbox ticked by default, reuses msgTurnOn and setMain, rln.rs reports confirming phase",
+  const msgLabelCalls = (qml.match(/Logic\.registerMsgLabel\(root\.missing,\s*root\.registerCurrentMain !== "",\s*root\.feeQuote\)/g) || []).length;
+  check("register messaging pass wiring: checkbox ticked by default, both checkboxes use registerMsgLabel with registerCurrentMain, reuses msgTurnOn and setMain, rln.rs reports confirming phase",
     [
       qml.includes("property bool turnOnMessagesOnRegister: true"),
-      qml.includes('text: "Turn on messages (gets this computer a messaging pass)"'),
-      qml.includes("Logic.registerMsgPlan("),
+      msgLabelCalls === 2,
+      qml.includes("Logic.registerMsgPlan(wantMsg, registerCurrentMain)"),
       qml.includes("Logic.registerPassLine("),
       qml.includes("msgTurnOn(name, {"),
       qml.includes("setMain(name)"),

@@ -2361,6 +2361,10 @@ SCENARIOS["register-msg-ticked"] = 'root.setWalletNet("0.4"); Qt.callLater(funct
 MOCKS["register-msg-ticked"] = {"names_network": "lez-0.4"}
 HEIGHTS["register-msg-ticked"] = 1800
 
+SCENARIOS["register-msg-ticked-with-main"] = 'root.setWalletNet("0.4"); Qt.callLater(function() { root.savedMain = "jef"; Qt.callLater(function() { root.show("satoshi") }) })'
+MOCKS["register-msg-ticked-with-main"] = {"names_network": "lez-0.4"}
+HEIGHTS["register-msg-ticked-with-main"] = 1800
+
 for _state_key, _rln_obj in _REG_PASS_RLN.items():
     _sc = "register-result-" + _state_key
     SCENARIOS[_sc] = (

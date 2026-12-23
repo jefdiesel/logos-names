@@ -6938,14 +6938,14 @@ Item {
             finishRegistrationMsg(name, String(value || "") === "yes")
         }, function() {}, 10000)
     }
+    readonly property string registerCurrentMain: mainName !== "" ? mainName : (cliKnown ? "" : savedMain)
     function finishRegistrationMsg(name, wantMsg) {
         if (registerMsgStarted[name])
             return
         var started = Object.assign({}, registerMsgStarted)
         started[name] = true
         registerMsgStarted = started
-        var currentMain = mainName !== "" ? mainName : (cliKnown ? "" : savedMain)
-        var plan = Logic.registerMsgPlan(wantMsg, currentMain)
+        var plan = Logic.registerMsgPlan(wantMsg, registerCurrentMain)
         if (!plan.turnOn) {
             if (registerResults[name] && registerResults[name].kind === "done")
                 setRegisterResult(name, registerResults[name].text, "done", false)
@@ -22556,7 +22556,7 @@ Item {
                         Tick {
                             id: registerPrivMsgTick
                             checked: root.turnOnMessagesOnRegister
-                            text: "Turn on messages (gets this computer a messaging pass)"
+                            text: Logic.registerMsgLabel(root.missing, root.registerCurrentMain !== "", root.feeQuote)
                             onToggled: root.turnOnMessagesOnRegister = !root.turnOnMessagesOnRegister
                         }
                         Action {
@@ -22652,7 +22652,7 @@ Item {
                         Tick {
                             id: registerPublicMsgTick
                             checked: root.turnOnMessagesOnRegister
-                            text: "Turn on messages (gets this computer a messaging pass)"
+                            text: Logic.registerMsgLabel(root.missing, root.registerCurrentMain !== "", root.feeQuote)
                             onToggled: root.turnOnMessagesOnRegister = !root.turnOnMessagesOnRegister
                         }
                         StatusLine {

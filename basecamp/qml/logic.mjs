@@ -6468,6 +6468,18 @@ export function registerMsgPlan(turnOn, mainName) {
     return { turnOn: true, setMain: clean(mainName || "").trim() === "" }
 }
 
+/// Label for the "Turn on messages" checkbox on the register sheet. When the wallet has no main
+/// name yet, turning messages on also makes the new name the main name (starting a paid `set_text`
+/// for the pay address), so the checkbox says so and quotes the same network fee as Make main.
+export function registerMsgLabel(name, hasMain, feeQuote) {
+    var base = "Turn on messages (gets this computer a messaging pass)"
+    var alreadyHasMain = typeof hasMain === "string" ? clean(hasMain).trim() !== "" : !!hasMain
+    if (alreadyHasMain)
+        return base
+    var who = clean(name || "").trim() || "this name"
+    return "Turn on messages (gets this computer a messaging pass; also makes " + who + " your main name, " + makeMainCostWords(feeQuote) + ")"
+}
+
 /// The messaging-pass line shown under a registration result, agreeing with `msgRlnLine`.
 /// Returns an empty line when the register checkbox was unticked (`passWanted !== true`) or
 /// when RLN is off on the node. While the node is starting right after turning messages on
@@ -6505,7 +6517,8 @@ export function registerResultNoticeName(notice, registerResults) {
 }
 
 /// Whether a landed registration is waiting on its messaging pass to finish, so the app polls
-/// `msg_status` at Messages cadence (5 s) until the pass is ready or RLN is off.
+/// `msg_status` at Messages cadence (5 s) until the pass is ready, off, or needs the user
+/// (`needs_funds` / `refused`).
 export function registerPassPollingNeeded(registerResults, msgStatus) {
     if (!registerResults || typeof registerResults !== "object")
         return false
@@ -6523,7 +6536,7 @@ export function registerPassPollingNeeded(registerResults, msgStatus) {
     var st = msgStatus && typeof msgStatus === "object" ? msgStatus : {}
     var r = st.rln && typeof st.rln === "object" ? st.rln : {}
     var state = String(r.state || "")
-    return state !== "active" && state !== "off"
+    return state !== "active" && state !== "off" && state !== "needs_funds" && state !== "refused"
 }
 
 /// Short readable fingerprint for a 64-hex messaging address ("abcd1234…ef567890").
@@ -7811,13 +7824,17 @@ export function payingIndex(wallet, address) {
     return -1
 }
 
+function makeMainCostWords(feeQuote) {
+    var base = feeQuote ? Number(feeQuote.base_fee_exec) : NaN
+    if (base > 0 && isFinite(base))
+        return "may cost about " + grouped(String(Math.ceil(CALL_CYCLES.change * base / 1000) * 1000))
+    return "may cost a network fee"
+}
+
 /// The Make main link, with the network fee it may cost said before the press (0.21.13: making a
 /// name main also records where to pay it, one network fee, and nothing said so beforehand).
 export function makeMainLabel(feeQuote) {
-    var base = feeQuote ? Number(feeQuote.base_fee_exec) : NaN
-    if (base > 0 && isFinite(base))
-        return "Make main (may cost about " + grouped(String(Math.ceil(CALL_CYCLES.change * base / 1000) * 1000)) + ")"
-    return "Make main (may cost a network fee)"
+    return "Make main (" + makeMainCostWords(feeQuote) + ")"
 }
 
 /// The fee to show on a call's sheet (0.21.14): the dry run with the account the person chose
