@@ -195,6 +195,13 @@ fn usable(m: &Value) -> bool {
     matches!(state_of(m), "active" | "grace_period")
 }
 
+/// rln_module reports a membership as `"pending"` from the start of provisioning, while it is
+/// still looking for an allocator or waiting for funds (seen with rln_module 0.20.3: "pending"
+/// during `allocating`, before anything went to the chain). These steps come before the chain.
+fn before_chain(m: &Value) -> bool {
+    matches!(step_of(m), "allocating" | "delegating" | "awaiting_funding" | "waiting_for_wallet")
+}
+
 impl Rln {
     /// Signing for `produce_auth`: the name and device slot of the request Names opened, if one is
     /// open and the name is the one asked for. Each signature counts against the arm.
@@ -249,7 +256,8 @@ impl Rln {
     /// The pass in plain words for the Messages page and registration result: `{state, phase?, text, …}`
     /// with state one of `off`, `checking`, `active`, `in_progress`, `needs_funds`, `refused`.
     /// When `state` is `in_progress`, `phase` is `"confirming"` once `rln_module` reports the
-    /// membership as `"pending"` (registration sent, waiting to become usable), and `"asking"` before.
+    /// membership as `"pending"` past the steps that come before the chain (registration sent,
+    /// waiting to become usable), and `"asking"` before.
     pub fn status_json(&self) -> Value {
         let node = self.node_state.as_deref().unwrap_or("");
         if node == "Disabled" {
@@ -272,7 +280,7 @@ impl Rln {
             return json!({ "state": "active", "phase": "ready", "rate_limit": rate,
                 "text": if rate > 0 { format!("Messaging pass: ready ({rate} messages per 10 minutes)") } else { "Messaging pass: ready".to_owned() } });
         }
-        if state_of(m) == "pending" {
+        if state_of(m) == "pending" && !before_chain(m) {
             return json!({ "state": "in_progress", "phase": "confirming", "text": "Messaging pass: confirming…" });
         }
         match &self.ours {
@@ -832,6 +840,22 @@ mod tests {
         assert_eq!(s["state"], "in_progress");
         assert_eq!(s["phase"], "confirming");
         assert_eq!(s["text"], "Messaging pass: confirming…");
+        r.membership = Some(json!({"state": "pending", "provisioning": {"step": "registering"}}));
+        assert_eq!(r.status_json()["phase"], "confirming");
+
+        // "pending" while rln_module still looks for an allocator (0.20.3 does this): still asking,
+        // nothing is on the chain yet.
+        for step in ["allocating", "delegating", "waiting_for_wallet"] {
+            r.membership = Some(json!({"state": "pending", "provisioning": {"step": step}}));
+            let s = r.status_json();
+            assert_eq!(s["state"], "in_progress", "{step}");
+            assert_eq!(s["phase"], "asking", "{step}");
+            assert_eq!(s["text"], "Messaging pass: asking…", "{step}");
+        }
+        // "pending" while it waits for funds: never confirming (needs funds, or asking ours when
+        // NAMES_RLN_ALLOCATOR is set, which other tests in this process may do).
+        r.membership = Some(json!({"state": "pending", "provisioning": {"step": "awaiting_funding", "required": "187800000"}}));
+        assert_ne!(r.status_json()["phase"], "confirming");
 
         // Usable pass with rate limit: ready (N messages per 10 minutes).
         r.membership = Some(json!({"state": "active", "rate_limit": 100}));
