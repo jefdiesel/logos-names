@@ -265,6 +265,23 @@ file per package per version, test the signed files, one GitHub release, the pac
   Live check on a test Basecamp: 5 skipped, a never-seen one handed out. Known limit: the app waits
   60 s for `token_new_account`; many skips on a slow wallet can outlast it.
 
+## Release 0.24.5
+
+- Names 0.24.5: build commit 236b474e (branch names-0245 on names-0244 @ 8b9eba9d; Linux packages CI run 51363121035;
+  Mac packages built on the mbp, `~/logos-build/names-0245/build.sh`, `MAC_LGX_DIR`; Mac builds never on GitHub),
+  signed on the Mini: names-0.24.5.lgx 086df548…, names_ui-0.24.5.lgx d8774855…; pre-release `names-0.24.5`, notes
+  CHANGES-0.24.5.md. The names tool stays 0.24.4 (cli/Cargo.toml unchanged).
+- The change: the register sheet's "Turn on messages" box (ticked by default; with no main name on this computer it also
+  sets the main name and shows that fee). When the name lands, `onRegistrationLanded` → `finishRegistrationMsg` →
+  `msgTurnOn(fromRegister)`; the pass line (`Logic.registerPassLine`) polls every 5 s while asking/confirming.
+  `rln.rs status_json`: phase confirming only when rln_module says pending past `before_chain` steps (allocating,
+  delegating, waiting_for_wallet, awaiting_funding); rln_module 0.20.3 says pending during allocating.
+- Tested (mbp, 2026-12-23, `~/logos-build/basecamp-kit/signed-0245`, runR.sh / runS.sh): test R public allocators only →
+  passcheck1223 registered + main + messages on → Needs funds 187.8M (public lookups timed out); test S with
+  `NAMES_RLN_ALLOCATOR=16Uiu2HAmScXJG1bri59NrKc3Z4RERt9q2zSsveedt1dhqrM7Ghf1@/ip4/<the Mini's home address>/tcp/30310` →
+  passcheck1223b ready (100/10 min, leaf 192; allocator payer 370.6M → 292.7M). Known limit: "confirming…" still showed
+  ~2 min early in test S (another rln_module step); our allocator still has no public address (`OUR_ALLOCATOR_ADDR`).
+
 ## Release 0.24.4
 
 - Names 0.24.4: build commit 4fbceaaa (branch names-0244; Linux packages CI run 51335097343; no Mac runner, so the Mac
