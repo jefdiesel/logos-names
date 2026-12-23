@@ -6416,23 +6416,33 @@ export function msgOfflineLine(status) {
     return "The messaging node isn't connected to the network yet. It keeps trying by itself; what you write waits and goes out once it's online."
 }
 
-/// This computer's messaging pass (RLN membership, 0.21.19) as one line for the Messages page:
-/// {state, kind, text, retry, funds}. state is "" (nothing to show: RLN off, or still offline),
-/// "active", "in_progress", "needs_funds", "refused" or "checking". funds carries the account to
-/// fund and the amounts (base units) only for "needs_funds", from the module's fields, never parsed
-/// from the sentence.
+/// This computer's messaging pass (RLN membership, 0.21.19) as one line for the Messages page
+/// and the registration result screen: {state, phase, kind, text, retry, funds}.
+/// state is "" (nothing to show: RLN off, or still offline), "active", "confirming", "in_progress",
+/// "needs_funds", "refused" or "checking". When the module reports state "in_progress" with
+/// phase "confirming" (rln_module state "pending"), kind is "waiting" (amber) and text is
+/// "Messaging pass: confirming…". funds carries the account to fund and the amounts (base units)
+/// only for "needs_funds", from the module's fields, never parsed from the sentence.
 export function msgRlnLine(status) {
     var st = status && typeof status === "object" ? status : {}
     var r = st.rln && typeof st.rln === "object" ? st.rln : {}
     var state = String(r.state || "")
-    var none = { state: "", kind: "", text: "", retry: false, funds: null }
+    var phase = String(r.phase || "")
+    var none = { state: "", phase: "", kind: "", text: "", retry: false, funds: null }
     if (state === "" || state === "off" || String(st.state || "") === "offline")
         return none
     var text = clean(r.text || "").trim()
-    if (state === "active")
-        return { state: state, kind: "done", text: text || "Messaging pass active.", retry: false, funds: null }
+    if (state === "active") {
+        var rate = Number(r.rate_limit) || 0
+        var readyText = rate > 0
+            ? "Messaging pass: ready (" + rate + " messages per 10 minutes)"
+            : (text || "Messaging pass: ready")
+        return { state: state, phase: "ready", kind: "done", text: readyText, retry: false, funds: null }
+    }
+    if (state === "confirming" || (state === "in_progress" && phase === "confirming"))
+        return { state: "confirming", phase: "confirming", kind: "waiting", text: text || "Messaging pass: confirming…", retry: false, funds: null }
     if (state === "in_progress" || state === "checking")
-        return { state: state, kind: "working", text: text || "Getting a messaging pass for this computer…", retry: false, funds: null }
+        return { state: state, phase: "asking", kind: "working", text: text || "Messaging pass: asking…", retry: false, funds: null }
     if (state === "needs_funds") {
         var payer = clean(r.payer || "").toLowerCase()
         var required = clean(r.required || "")
@@ -6441,11 +6451,79 @@ export function msgRlnLine(status) {
             : null
         if (funds)
             text += " Send " + grouped(funds.required) + " to " + funds.payer + (funds.balance !== "" ? " (it holds " + grouped(funds.balance) + ")." : ".")
-        return { state: state, kind: "waiting", text: text || "No free messaging pass yet.", retry: true, funds: funds }
+        return { state: state, phase: "needs_funds", kind: "waiting", text: text || "No free messaging pass yet.", retry: true, funds: funds }
     }
     if (state === "refused")
-        return { state: state, kind: "problem", text: text || "No messaging pass yet.", retry: r.retry !== false, funds: null }
+        return { state: state, phase: "refused", kind: "problem", text: text || "No messaging pass yet.", retry: r.retry !== false, funds: null }
     return none
+}
+
+/// What to do for messages once a registration lands:
+/// - When the register box was unticked (`turnOn !== true`), do nothing (keeps 0.21.18 privacy).
+/// - When ticked, turn messages on for the new name; if the wallet had no main name yet, also
+///   set the new name as main via `set_main_name` so the free-pass request can sign with it.
+export function registerMsgPlan(turnOn, mainName) {
+    if (turnOn !== true)
+        return { turnOn: false, setMain: false }
+    return { turnOn: true, setMain: clean(mainName || "").trim() === "" }
+}
+
+/// The messaging-pass line shown under a registration result, agreeing with `msgRlnLine`.
+/// Returns an empty line when the register checkbox was unticked (`passWanted !== true`) or
+/// when RLN is off on the node. While the node is starting right after turning messages on
+/// (before `msgStatus` turns online/connecting), shows "Messaging pass: asking…".
+export function registerPassLine(status, passWanted) {
+    var none = { state: "", phase: "", kind: "", text: "", retry: false, funds: null }
+    if (passWanted !== true)
+        return none
+    var line = msgRlnLine(status)
+    if (line.state !== "")
+        return line
+    var st = status && typeof status === "object" ? status : {}
+    var r = st.rln && typeof st.rln === "object" ? st.rln : {}
+    if (String(r.state || "") === "off")
+        return none
+    if (String(st.presence || "") === "down")
+        return { state: "offline", phase: "", kind: "problem", text: msgOfflineLine(st), retry: false, funds: null }
+    return { state: "asking", phase: "asking", kind: "working", text: "Messaging pass: asking…", retry: false, funds: null }
+}
+
+/// If the page notice is a finished registration result whose pass should show (`passWanted`),
+/// returns that name; otherwise "".
+export function registerResultNoticeName(notice, registerResults) {
+    var shown = clean(notice || "").trim()
+    if (shown === "" || !registerResults || typeof registerResults !== "object")
+        return ""
+    var keys = Object.keys(registerResults)
+    for (var i = 0; i < keys.length; i++) {
+        var name = keys[i]
+        var res = registerResults[name]
+        if (res && res.kind === "done" && res.passWanted === true && clean(res.text || "").trim() === shown)
+            return name
+    }
+    return ""
+}
+
+/// Whether a landed registration is waiting on its messaging pass to finish, so the app polls
+/// `msg_status` at Messages cadence (5 s) until the pass is ready or RLN is off.
+export function registerPassPollingNeeded(registerResults, msgStatus) {
+    if (!registerResults || typeof registerResults !== "object")
+        return false
+    var wanted = false
+    var keys = Object.keys(registerResults)
+    for (var i = 0; i < keys.length; i++) {
+        var res = registerResults[keys[i]]
+        if (res && res.kind === "done" && res.passWanted === true) {
+            wanted = true
+            break
+        }
+    }
+    if (!wanted)
+        return false
+    var st = msgStatus && typeof msgStatus === "object" ? msgStatus : {}
+    var r = st.rln && typeof st.rln === "object" ? st.rln : {}
+    var state = String(r.state || "")
+    return state !== "active" && state !== "off"
 }
 
 /// Short readable fingerprint for a 64-hex messaging address ("abcd1234…ef567890").

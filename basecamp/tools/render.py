@@ -2329,6 +2329,57 @@ if "approve-private-call" in MOCKS:
 if "approve-private-call" in HEIGHTS:
     HEIGHTS["approve-private-needs-prover"] = HEIGHTS["approve-private-call"]
 
+# Registration messaging pass (names-rlnreg): register sheet with box ticked by default, and the
+# registration result screen across asking, confirming, ready, needs-funds, and unticked states.
+_REG_MSG_BASE_STATUS = {
+    "state": "online",
+    "address": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+    "short_address": "d75a9801\u2026f707511a",
+    "share_address": "msg:d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+    "main_name": "turing",
+    "main_msg": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+    "main_checking": False,
+    "turned_on": True,
+    "unread_total": 0,
+    "cleared_main_name": None,
+    "error": None,
+}
+_REG_PASS_RLN = {
+    "asking": {"state": "in_progress", "phase": "asking", "text": "Messaging pass: asking\u2026"},
+    "confirming": {"state": "in_progress", "phase": "confirming", "text": "Messaging pass: confirming\u2026"},
+    "ready": {"state": "active", "phase": "ready", "rate_limit": 100, "text": "Messaging pass: ready (100 messages per 10 minutes)"},
+    "needs-funds": {
+        "state": "needs_funds",
+        "retry": True,
+        "payer": "ab" * 32,
+        "required": "182000000",
+        "balance": "5",
+        "text": "No free messaging pass (Names' free-pass service isn't reachable from here yet). This computer can pay for one itself: send the amount below to its messaging account.",
+    },
+}
+SCENARIOS["register-msg-ticked"] = 'root.setWalletNet("0.4"); Qt.callLater(function() { Qt.callLater(function() { root.show("satoshi") }) })'
+MOCKS["register-msg-ticked"] = {"names_network": "lez-0.4"}
+HEIGHTS["register-msg-ticked"] = 1800
+
+for _state_key, _rln_obj in _REG_PASS_RLN.items():
+    _sc = "register-result-" + _state_key
+    SCENARIOS[_sc] = (
+        'root.openWallet("names"); Qt.callLater(function() { root.setWalletNet("0.4"); '
+        'root.againAfter(200, function() { root.savedMain = "turing"; root.setRegisterResult("turing", "turing is yours.", "done", true); root.msgLoadStatus() }) })'
+    )
+    MOCKS[_sc] = {"names_network": "lez-0.4", "msg": {"status": dict(_REG_MSG_BASE_STATUS, rln=_rln_obj), "conversations": [], "messages": {}}}
+    HEIGHTS[_sc] = 1500
+
+SCENARIOS["register-result-unticked"] = (
+    'root.openWallet("names"); Qt.callLater(function() { root.setWalletNet("0.4"); '
+    'root.againAfter(200, function() { root.setRegisterResult("turing", "turing is yours.", "done", false); root.msgLoadStatus() }) })'
+)
+MOCKS["register-result-unticked"] = {"names_network": "lez-0.4", "msg": {"status": dict(_REG_MSG_BASE_STATUS, rln=_REG_PASS_RLN["ready"]), "conversations": [], "messages": {}}}
+HEIGHTS["register-result-unticked"] = 1500
+
+SCENARIOS["messages-pass-confirming"] = 'root.go("messages"); root.msgLoad(); root.msgOpen("d:ada")'
+MOCKS["messages-pass-confirming"] = {"msg": dict(MOCKS["messages"]["msg"], status=dict(MOCKS["messages"]["msg"]["status"], rln=_REG_PASS_RLN["confirming"]))}
+HEIGHTS["messages-pass-confirming"] = 1400
 
 def main():
     qml, out_dir = sys.argv[1], sys.argv[2]

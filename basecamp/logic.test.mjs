@@ -6806,6 +6806,153 @@ console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
   ], ["3.1.0", "3.1.0", true, true, true, true, true, false, false]);
 }
 
+// Registration messaging pass (names-rlnreg): checkbox ticked by default, asking/confirming/ready
+// wording shared with Messages, unticked keeps 0.21.18 privacy, and no-main-name uses setMain.
+{
+  const L = await import("./qml/logic.mjs");
+  const P = "ab".repeat(32);
+
+  // msgRlnLine: asking, confirming (amber), ready (with and without rate), needs_funds, refused.
+  const askingCheck = L.msgRlnLine({ state: "online", rln: { state: "checking", phase: "asking", text: "Messaging pass: asking…" } });
+  const askingProg = L.msgRlnLine({ state: "online", rln: { state: "in_progress", phase: "asking", text: "Messaging pass: asking…" } });
+  const confirming = L.msgRlnLine({ state: "online", rln: { state: "in_progress", phase: "confirming", text: "Messaging pass: confirming…" } });
+  const confirmingFallback = L.msgRlnLine({ state: "online", rln: { state: "in_progress", phase: "confirming" } });
+  const readyRated = L.msgRlnLine({ state: "online", rln: { state: "active", phase: "ready", rate_limit: 100, text: "Messaging pass: ready (100 messages per 10 minutes)" } });
+  const readyBare = L.msgRlnLine({ state: "online", rln: { state: "active", phase: "ready", rate_limit: 0, text: "Messaging pass: ready" } });
+  const needsFunds = L.msgRlnLine({ state: "online", rln: { state: "needs_funds", retry: true, text: "No free messaging pass (z).", payer: P, required: "182000000", balance: "5" } });
+  const refusedRetry = L.msgRlnLine({ state: "online", rln: { state: "refused", retry: true, text: "No messaging pass yet: x." } });
+  const refusedNoRetry = L.msgRlnLine({ state: "online", rln: { state: "refused", retry: false, text: "Update Basecamp." } });
+
+  check("msgRlnLine: asking, confirming (amber), ready, needs_funds and refused words and kinds",
+    [
+      [askingCheck.phase, askingCheck.kind, askingCheck.text, askingCheck.retry],
+      [askingProg.phase, askingProg.kind, askingProg.text, askingProg.retry],
+      [confirming.state, confirming.phase, confirming.kind, confirming.text, confirming.retry],
+      [confirmingFallback.state, confirmingFallback.kind, confirmingFallback.text],
+      [readyRated.phase, readyRated.kind, readyRated.text, readyRated.retry],
+      [readyBare.phase, readyBare.kind, readyBare.text],
+      [needsFunds.phase, needsFunds.kind, needsFunds.retry],
+      [refusedRetry.phase, refusedRetry.kind, refusedRetry.retry],
+      [refusedNoRetry.phase, refusedNoRetry.kind, refusedNoRetry.retry],
+    ],
+    [
+      ["asking", "working", "Messaging pass: asking…", false],
+      ["asking", "working", "Messaging pass: asking…", false],
+      ["confirming", "confirming", "waiting", "Messaging pass: confirming…", false],
+      ["confirming", "waiting", "Messaging pass: confirming…"],
+      ["ready", "done", "Messaging pass: ready (100 messages per 10 minutes)", false],
+      ["ready", "done", "Messaging pass: ready"],
+      ["needs_funds", "waiting", true],
+      ["refused", "problem", true],
+      ["refused", "problem", false],
+    ]);
+
+  // registerMsgPlan: unticked does nothing; ticked turns on and sets main only when none exists.
+  check("registerMsgPlan: unticked vs ticked with/without main name",
+    [
+      L.registerMsgPlan(false, ""),
+      L.registerMsgPlan(false, "alice"),
+      L.registerMsgPlan(undefined, ""),
+      L.registerMsgPlan(true, "alice"),
+      L.registerMsgPlan(true, ""),
+      L.registerMsgPlan(true, "   "),
+    ],
+    [
+      { turnOn: false, setMain: false },
+      { turnOn: false, setMain: false },
+      { turnOn: false, setMain: false },
+      { turnOn: true, setMain: false },
+      { turnOn: true, setMain: true },
+      { turnOn: true, setMain: true },
+    ]);
+
+  // registerPassLine: unticked hides pass in every state; ticked agrees with msgRlnLine and starts with asking.
+  const stAsking = { state: "online", rln: { state: "in_progress", phase: "asking", text: "Messaging pass: asking…" } };
+  const stConfirming = { state: "online", rln: { state: "in_progress", phase: "confirming", text: "Messaging pass: confirming…" } };
+  const stReady = { state: "online", rln: { state: "active", phase: "ready", rate_limit: 100, text: "Messaging pass: ready (100 messages per 10 minutes)" } };
+  const stFunds = { state: "online", rln: { state: "needs_funds", retry: true, text: "No free messaging pass (z).", payer: P, required: "182000000", balance: "5" } };
+  const stRefused = { state: "online", rln: { state: "refused", retry: true, text: "No messaging pass yet: x." } };
+
+  check("registerPassLine: unticked shows nothing in every RLN state",
+    [
+      L.registerPassLine(null, false).state,
+      L.registerPassLine(stAsking, false).state,
+      L.registerPassLine(stConfirming, false).state,
+      L.registerPassLine(stReady, false).state,
+      L.registerPassLine(stFunds, false).state,
+      L.registerPassLine(stRefused, false).state,
+    ],
+    ["", "", "", "", "", ""]);
+
+  check("registerPassLine: ticked matches msgRlnLine across all states, starts asking before status arrives, hides when RLN off",
+    [
+      L.registerPassLine(null, true).text,
+      L.registerPassLine({ state: "offline", rln: { state: "checking" } }, true).text,
+      L.registerPassLine({ state: "online", rln: { state: "off" } }, true).state,
+      L.registerPassLine({ state: "offline", presence: "down", rln: { state: "checking" } }, true).kind,
+      L.registerPassLine(stAsking, true),
+      L.registerPassLine(stConfirming, true),
+      L.registerPassLine(stReady, true),
+      L.registerPassLine(stFunds, true),
+      L.registerPassLine(stRefused, true),
+    ],
+    [
+      "Messaging pass: asking…",
+      "Messaging pass: asking…",
+      "",
+      "problem",
+      L.msgRlnLine(stAsking),
+      L.msgRlnLine(stConfirming),
+      L.msgRlnLine(stReady),
+      L.msgRlnLine(stFunds),
+      L.msgRlnLine(stRefused),
+    ]);
+
+  // registerResultNoticeName & registerPassPollingNeeded.
+  const resMap = {
+    satoshi: { text: "satoshi is yours.", kind: "done", passWanted: true },
+    quiet: { text: "quiet is yours.", kind: "done", passWanted: false },
+    bad: { text: "bad: failed", kind: "problem", passWanted: false },
+  };
+  check("registerResultNoticeName: matches only finished registrations with passWanted",
+    [
+      L.registerResultNoticeName("satoshi is yours.", resMap),
+      L.registerResultNoticeName("quiet is yours.", resMap),
+      L.registerResultNoticeName("bad: failed", resMap),
+      L.registerResultNoticeName("Something else.", resMap),
+    ],
+    ["satoshi", "", "", ""]);
+
+  check("registerPassPollingNeeded: polls while a passWanted result waits, stops when active or off or none wanted",
+    [
+      L.registerPassPollingNeeded(resMap, null),
+      L.registerPassPollingNeeded(resMap, stAsking),
+      L.registerPassPollingNeeded(resMap, stConfirming),
+      L.registerPassPollingNeeded(resMap, stFunds),
+      L.registerPassPollingNeeded(resMap, stReady),
+      L.registerPassPollingNeeded(resMap, { state: "online", rln: { state: "off" } }),
+      L.registerPassPollingNeeded({ quiet: resMap.quiet }, stAsking),
+    ],
+    [true, true, true, true, false, false, false]);
+
+  // Wiring checks in Main.qml and rln.rs.
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  const rlnRs = readFileSync(new URL("../basecamp-module/rust-lib/src/rln.rs", import.meta.url), "utf8");
+  check("register messaging pass wiring: checkbox ticked by default, reuses msgTurnOn and setMain, rln.rs reports confirming phase",
+    [
+      qml.includes("property bool turnOnMessagesOnRegister: true"),
+      qml.includes('text: "Turn on messages (gets this computer a messaging pass)"'),
+      qml.includes("Logic.registerMsgPlan("),
+      qml.includes("Logic.registerPassLine("),
+      qml.includes("msgTurnOn(name, {"),
+      qml.includes("setMain(name)"),
+      rlnRs.includes('"phase": "confirming"'),
+      rlnRs.includes('"Messaging pass: confirming…"'),
+      !/\b0n\b/.test(qml),
+    ],
+    [true, true, true, true, true, true, true, true, true]);
+}
+
 process.exit(failures ? 1 : 0);
 
 // 0.19.20 (Jef, 2026-12-05): names already on LEZ 0.4.1 are not listed for moving; versions, not "old chain".

@@ -86,6 +86,13 @@ Item {
     // it (the bridge page and `names pay` pay a name's published account). Ticked by default.
     property bool publishOnRegister: true
     property string publishAsk: ""         // the name whose account is being published ("Publishing…")
+    // Register sheet: turn messages on once the new name lands (starts the messaging node so this
+    // computer gets a messaging pass). Ticked by default; unticking keeps 0.21.18's behaviour.
+    property bool turnOnMessagesOnRegister: true
+    property var registerTurnOnMessages: ({})  // name → bool recorded when registering
+    property var registerMsgStarted: ({})      // name → true once post-registration turn-on ran
+    property var registerAwaitingMine: ({})    // name → true when reveal answered "registered" before myNames refreshed
+    property var registerMsgErrors: ({})       // name → plain error if post-registration turn-on failed
     // LEZ 0.4 LNS registry v8 state: terms, quotes, renewal, subnames, marketplace, NFT transfer, sites directory.
     property string registerTerm: "1y"     // 30d, 1y, 5y or permanent
     property var registerQuote: null       // quote_registration reply for `missing`
@@ -1006,11 +1013,22 @@ Item {
         }
         askLater("cli_mine", [], onNet(function(value, reply) {
             value = value || []
+            var beforeCliPending = cliPending
             // The last list kept while reading it again fails says so (cli-mine-stale-list-unmarked-during-outage).
             namesNote = Logic.readNote(reply)
             cliNames = Logic.walletOwnNames([], value)
             cliPending = value.filter(function(entry) { return entry && (entry.registering || entry.failed) })
             cliKnown = true
+            beforeCliPending.forEach(function(p) {
+                if (!p || !p.registering)
+                    return
+                if (cliPending.some(function(q) { return q.name === p.name }))
+                    return
+                if (cliNames.some(function(n) { return n.name === p.name })) {
+                    setRegisterResult(p.name, p.name + " is yours.", "done")
+                    onRegistrationLanded(p.name)
+                }
+            })
             // Each name's profile: its picture, and the npk that says which account it pays into.
             cliNames.forEach(function(entry) { boardLookUp(entry.name) })
             // The module checks each and sends only for one held by a public account that lacks
@@ -6743,12 +6761,21 @@ Item {
                     setRegisterResult(p.name, p.name + " is yours.", "done")
                     if (notice === "" || Logic.staleStep1NoticeFinished(notice, [p]) !== "")
                         say(p.name + " is yours.", false)
+                    onRegistrationLanded(p.name)
                     loadCliBalance()
                     if (walletNet === "0.4")
                         loadBridgeNet(true)
                     startAfterSendRereads()
                 } else if (!registerResults[p.name])
                     setRegisterResult(p.name, p.name + ": registration didn't land; register it again.", "problem")
+            })
+            Object.keys(registerAwaitingMine).forEach(function(name) {
+                if (myNames.some(function(n) { return n.name === name })) {
+                    var rest = Object.assign({}, registerAwaitingMine)
+                    delete rest[name]
+                    registerAwaitingMine = rest
+                    onRegistrationLanded(name)
+                }
             })
             var finishedNotice = Logic.staleStep1NoticeFinished(notice, myNames)
             if (finishedNotice !== "")
@@ -6823,6 +6850,9 @@ Item {
                 if (value && value.stage === "registered") {
                     setRegisterResult(item.name, item.name + " is yours.", "done")
                     say(item.name + " is yours.", false)
+                    var awaiting = Object.assign({}, registerAwaitingMine)
+                    awaiting[item.name] = true
+                    registerAwaitingMine = awaiting
                     if (root.namesNet === "0.4" && !root.addressRepair)
                         publishAfterRegister(item.name, item.owner)
                     loadMine()
@@ -6858,16 +6888,100 @@ Item {
         }
     }
     property real revealAskedAt: 0
-    property var registerResults: ({})   // name → { text, kind } after reveal lands or fails
+    property var registerResults: ({})   // name → { text, kind, passWanted } after reveal lands or fails
     property string walletTab: "assets"  // Wallet home tabs on LEZ 0.4: assets | bridge | watch | accounts
-    function setRegisterResult(name, text, kind) {
+    function setRegisterResult(name, text, kind, passWanted) {
+        var prev = registerResults[name] || null
+        var want = kind === "problem" ? false : (passWanted !== undefined ? !!passWanted : !!(prev && prev.passWanted))
         var next = Object.assign({}, registerResults)
-        next[name] = { text: text, kind: kind }
+        next[name] = { text: text, kind: kind, passWanted: want }
         registerResults = next
         // The page that offered to register it is read again: it is taken now (0.21.7: Profile
         // and Search kept showing "Available" for the name just registered).
         if (kind === "done" && (missing === name || (record !== null && record.name === name)))
             againAfter(2000, function() { read(name) })
+    }
+    function setRegisterMsgError(name, text) {
+        var next = Object.assign({}, registerMsgErrors)
+        if (text === "")
+            delete next[name]
+        else
+            next[name] = text
+        registerMsgErrors = next
+    }
+    /// Remembers whether "Turn on messages" was ticked when starting a registration of `name`.
+    function recordRegisterMsgChoice(name, want) {
+        var next = Object.assign({}, registerTurnOnMessages)
+        next[name] = !!want
+        registerTurnOnMessages = next
+        if (registerMsgStarted[name]) {
+            var cleared = Object.assign({}, registerMsgStarted)
+            delete cleared[name]
+            registerMsgStarted = cleared
+        }
+        setRegisterMsgError(name, "")
+        if (moduleFeatures.indexOf("app_note") >= 0)
+            askLater("app_note", ["msg_on_register:" + name, want ? "yes" : "no"], function() {}, function() {}, 10000)
+    }
+    /// Called once a newly registered name is held by this wallet: if the register box was ticked,
+    /// turns messages on via the existing Turn on messages flow (and sets main name if none yet).
+    function onRegistrationLanded(name) {
+        if (registerMsgStarted[name])
+            return
+        if (registerTurnOnMessages[name] !== undefined) {
+            finishRegistrationMsg(name, registerTurnOnMessages[name] === true)
+            return
+        }
+        if (moduleFeatures.indexOf("app_note") < 0)
+            return
+        askLater("app_note", ["msg_on_register:" + name, ""], function(value) {
+            finishRegistrationMsg(name, String(value || "") === "yes")
+        }, function() {}, 10000)
+    }
+    function finishRegistrationMsg(name, wantMsg) {
+        if (registerMsgStarted[name])
+            return
+        var started = Object.assign({}, registerMsgStarted)
+        started[name] = true
+        registerMsgStarted = started
+        var currentMain = mainName !== "" ? mainName : (cliKnown ? "" : savedMain)
+        var plan = Logic.registerMsgPlan(wantMsg, currentMain)
+        if (!plan.turnOn) {
+            if (registerResults[name] && registerResults[name].kind === "done")
+                setRegisterResult(name, registerResults[name].text, "done", false)
+            return
+        }
+        var resText = registerResults[name] && registerResults[name].text ? registerResults[name].text : (name + " is yours.")
+        setRegisterResult(name, resText, "done", true)
+        startRegisterMsgTurnOn(name, plan.setMain, 0)
+    }
+    function startRegisterMsgTurnOn(name, makeMain, tries) {
+        var n = tries || 0
+        if (msgTurningOn) {
+            if (msgTurnOnJob !== null && msgTurnOnJob.name === name)
+                return
+            if (n < 12)
+                againAfter(5000, function() { startRegisterMsgTurnOn(name, makeMain, n + 1) })
+            return
+        }
+        msgTurnOn(name, {
+            fromRegister: true,
+            afterStart: function() {
+                setRegisterMsgError(name, "")
+                if (makeMain && mainName === "" && savedMain === "") {
+                    setMain(name)
+                } else {
+                    msgLoadStatus()
+                }
+            },
+            onError: function(message) {
+                if (/not registered/i.test(String(message || "")) && n < 2) {
+                    againAfter(15000, function() { startRegisterMsgTurnOn(name, makeMain, n + 1) })
+                    return
+                }
+                setRegisterMsgError(name, "Couldn't turn on messages for " + name + ": " + sentence(Logic.clean(message)))
+            }
+        })
     }
 
     // ── A name is an address (Jef, 2026-11-21): no step to publish it ──────
@@ -7700,6 +7814,7 @@ Item {
         // The job ending is the answer: the commitment is made.
         var public_ = registerPublic
         var term = String(registerTerm || "1y")
+        recordRegisterMsgChoice(name, turnOnMessagesOnRegister)
         cliChange("register", [String(name), public_ ? "true" : "false", term], name, function() {
             return true
         }, "Committed privately (" + Logic.termLabel(term) + "). " + name + " finishes registering after the 15-minute wait, in the background"
@@ -7749,6 +7864,8 @@ Item {
         // receiving keys ("auto" would make a private account and publish its keys).
         if (namesNet === "0.4" && moduleFeatures.indexOf("app_note") >= 0 && !addressRepair)
             askLater("app_note", ["publish:" + name, publishOnRegister ? "yes" : "no"], function() {}, function() {}, 10000)
+        if (nameArg === undefined || registerTurnOnMessages[name] === undefined)
+            recordRegisterMsgChoice(name, turnOnMessagesOnRegister)
         // Registry v8: a paid term (30d, 1y, 5y, permanent) chosen on the Register panel.
         askLater("register_with_term", [String(name), String(owner), namesNet === "0.4" ? "" : "auto", term], function(value) {
             pending = null
@@ -8459,6 +8576,9 @@ Item {
                 pendingRetrying = ""
                 if (value && value.stage === "registered") {
                     setRegisterResult(target, target + " is yours.", "done")
+                    var awaitingRetry = Object.assign({}, registerAwaitingMine)
+                    awaitingRetry[target] = true
+                    registerAwaitingMine = awaitingRetry
                     pendingNote = target + " is yours."
                     pendingNoteKind = "done"
                 } else {
@@ -8902,21 +9022,33 @@ Item {
 
     /// Turns on messages for the EXACT `cardName` shown on the Messages card (never a fallback name).
     /// If that name is not held by this wallet, reports why and does nothing.
-    function msgTurnOn(cardName) {
+    /// Optional `opts` (`{ fromRegister, afterStart, onError }`) is used when a registration lands
+    /// with the "Turn on messages" box ticked: keeps the registration result line intact and lets the
+    /// caller set the new name as main when the wallet had none.
+    function msgTurnOn(cardName, opts) {
+        var o = opts && typeof opts === "object" ? opts : {}
+        var fromReg = o.fromRegister === true
         if (msgTurningOn)
             return
         var check = Logic.msgTurnOnCheck(cardName, heldOwnNames)
         if (!check.ok) {
-            say(check.reason, true)
+            if (typeof o.onError === "function")
+                o.onError(check.reason)
+            if (!fromReg)
+                say(check.reason, true)
             return
         }
         var name = check.name
         msgTurningOn = true
-        say("Working…", "working")
+        if (!fromReg)
+            say("Working…", "working")
         askLater("msg_turn_on", [String(name)], function(value) {
             if (value && value.already_on) {
                 msgTurningOn = false
-                say("Messages are already on for " + Logic.clean(value.name || name) + ".", false)
+                if (!fromReg)
+                    say("Messages are already on for " + Logic.clean(value.name || name) + ".", false)
+                if (typeof o.afterStart === "function")
+                    o.afterStart()
                 msgLoad()
                 return
             }
@@ -8925,17 +9057,29 @@ Item {
                     id: String(value.id),
                     name: String(value.name || name),
                     started: value.started || Date.now(),
-                    asking: false
+                    asking: false,
+                    fromRegister: fromReg
                 }
-                say("Turning on messages for " + Logic.clean(value.name || name) + "…", false)
+                if (!fromReg)
+                    say("Turning on messages for " + Logic.clean(value.name || name) + "…", false)
+                if (typeof o.afterStart === "function")
+                    o.afterStart()
+                else
+                    msgLoadStatus()
                 return
             }
             msgTurningOn = false
-            say("Messages are on for " + Logic.clean(name) + ".", false)
+            if (!fromReg)
+                say("Messages are on for " + Logic.clean(name) + ".", false)
+            if (typeof o.afterStart === "function")
+                o.afterStart()
             msgLoad()
         }, function(message) {
             msgTurningOn = false
-            say(Logic.clean(message), true)
+            if (typeof o.onError === "function")
+                o.onError(message)
+            if (!fromReg)
+                say(Logic.clean(message), true)
         }, 30000)
     }
 
@@ -8952,10 +9096,15 @@ Item {
             msgTurningOn = false
             if (value.state === "done") {
                 var paid = Logic.feePaid(value.fee)
-                say("Messages are on for " + Logic.clean(job.name) + "." + (paid !== "" ? " " + paid : ""), false)
+                if (!job.fromRegister)
+                    say("Messages are on for " + Logic.clean(job.name) + "." + (paid !== "" ? " " + paid : ""), false)
                 msgLoad()
             } else {
-                say(sentence(Logic.jobProblem(value, "Couldn't turn on messages")), true)
+                var errLine = sentence(Logic.jobProblem(value, "Couldn't turn on messages"))
+                if (job.fromRegister)
+                    setRegisterMsgError(job.name, errLine)
+                else
+                    say(errLine, true)
             }
         }, function() { job.asking = false })
     }
@@ -9110,7 +9259,7 @@ Item {
         onTriggered: root.msgCheckTurnOnJob()
     }
     Timer {
-        interval: 15000
+        interval: Logic.registerPassPollingNeeded(root.registerResults, root.msgStatus) ? 5000 : 15000
         repeat: true
         running: root.section !== "messages" && root.bridgeReady && !root.needsWelcome
         onTriggered: root.msgLoadStatus()
@@ -18626,6 +18775,26 @@ Item {
                                     kind: root.registerResults[myName.modelData.name] ? root.registerResults[myName.modelData.name].kind : "done"
                                     text: root.registerResults[myName.modelData.name] ? root.registerResults[myName.modelData.name].text : ""
                                 }
+                                // Messaging pass under the registration result when "Turn on messages" was ticked.
+                                StatusLine {
+                                    readonly property var regRes: root.registerResults[myName.modelData.name] || null
+                                    readonly property bool passWanted: !!(regRes && regRes.kind === "done" && regRes.passWanted === true)
+                                    readonly property var passLine: Logic.registerPassLine(root.msgStatus, passWanted)
+                                    visible: passWanted && passLine.state !== ""
+                                    Layout.fillWidth: true
+                                    kind: passLine.kind
+                                    text: passLine.text
+                                    actionLabel: passLine.retry ? (root.msgRlnRetrying ? "Checking…" : "Try again") : ""
+                                    actionEnabled: !root.msgRlnRetrying
+                                    onAct: root.msgRlnRetry()
+                                }
+                                StatusLine {
+                                    readonly property string msgErr: root.registerMsgErrors[myName.modelData.name] || ""
+                                    visible: msgErr !== ""
+                                    Layout.fillWidth: true
+                                    kind: "problem"
+                                    text: msgErr
+                                }
                                 // Its NFT (registry v8, LEZ 0.4): every name has its tied card; shown once read.
                                 // The card, then its note and link in their own column (0.21.7: at 700 the note
                                 // was one word a line and at 390 it ran over the link).
@@ -21953,6 +22122,25 @@ Item {
                     kind: root.noticeKind
                     text: root.notice
                 }
+                StatusLine {
+                    readonly property string regPassName: root.noticeAt === "" ? Logic.registerResultNoticeName(root.notice, root.registerResults) : ""
+                    readonly property var passLine: Logic.registerPassLine(root.msgStatus, regPassName !== "")
+                    visible: regPassName !== "" && passLine.state !== ""
+                    Layout.fillWidth: true
+                    kind: passLine.kind
+                    text: passLine.text
+                    actionLabel: passLine.retry ? (root.msgRlnRetrying ? "Checking…" : "Try again") : ""
+                    actionEnabled: !root.msgRlnRetrying
+                    onAct: root.msgRlnRetry()
+                }
+                StatusLine {
+                    readonly property string regPassName: root.noticeAt === "" ? Logic.registerResultNoticeName(root.notice, root.registerResults) : ""
+                    readonly property string msgErr: regPassName !== "" ? (root.registerMsgErrors[regPassName] || "") : ""
+                    visible: msgErr !== ""
+                    Layout.fillWidth: true
+                    kind: "problem"
+                    text: msgErr
+                }
 
                 // Nothing chosen yet.
                 ColumnLayout {
@@ -22365,6 +22553,12 @@ Item {
                             font.pixelSize: root.px(14)
                             text: Logic.actionFeeNote(root.feeQuote, root.toolNow, "register", true)
                         }
+                        Tick {
+                            id: registerPrivMsgTick
+                            checked: root.turnOnMessagesOnRegister
+                            text: "Turn on messages (gets this computer a messaging pass)"
+                            onToggled: root.turnOnMessagesOnRegister = !root.turnOnMessagesOnRegister
+                        }
                         Action {
                             Layout.topMargin: 6
                             label: root.busy ? "Starting…" : "Register " + root.missing + " (" + Logic.termLabel(root.registerTerm) + ")"
@@ -22454,6 +22648,12 @@ Item {
                                 text: "People can pay " + (root.missing || "the name") + " at your account " + Logic.idShort(root.wallet.length > root.fromIndex ? root.wallet[root.fromIndex].account : "") + "."
                                 MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.publishOnRegister = !root.publishOnRegister }
                             }
+                        }
+                        Tick {
+                            id: registerPublicMsgTick
+                            checked: root.turnOnMessagesOnRegister
+                            text: "Turn on messages (gets this computer a messaging pass)"
+                            onToggled: root.turnOnMessagesOnRegister = !root.turnOnMessagesOnRegister
                         }
                         StatusLine {
                             visible: !root.regShortfall.enough
