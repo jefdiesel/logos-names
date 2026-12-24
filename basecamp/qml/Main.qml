@@ -6264,6 +6264,11 @@ Item {
     }
     function openBackup(mode) {
         go("settings")
+        // As the menu does: a screen left open in this section would cover the backup.
+        registering = false
+        gettingTokens = false
+        record = null
+        missing = ""
         clearBackupPasswords()
         backupMode = mode
         backupError = ""

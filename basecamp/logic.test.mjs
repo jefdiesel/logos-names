@@ -1041,6 +1041,8 @@ import { inscribeTitle, inscribeChoice, inscribeFirstChoice, inscribeFee, inscri
   check("backup: a choice only with two wallets, else which one", [has(true, true), has(false, true), has(true, false), has(false, false)].map(backupWhat),
     [{ choice: true, text: "" }, { choice: false, text: "Your LEZ 0.4 wallet." }, { choice: false, text: "Your LEZ 0.3 wallet." }, { choice: false, text: "There is no wallet here to back up yet." }]);
   check("backup: not read or unclear, no choice and none left out", [null, {}, has(undefined, true)].map((s) => [backupWhat(s).choice, backupNetworks("both", "lez-0.4", s)]), Array(3).fill([false, "lez-0.3,lez-0.4"]));
+  check("Make a backup file closes a screen left open in Settings (Register a name), as the menu does", /function openBackup\(mode\) \{\n\s*go\("settings"\)\n(\s*\/\/.*\n)?\s*registering = false\n\s*gettingTokens = false\n\s*record = null\n\s*missing = ""\n/
+    .test(readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8")), true);
   check("backup: one said to have no wallet is left out", backupNetworks("both", "lez-0.4", has(false, true)), "lez-0.4");
   const page = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   check("Main.qml: which wallets there are is read again before a backup", /function makeBackup\(password\) \{[\s\S]{0,500}askLater\("backup_status"[\s\S]{0,400}makeBackupOf\(nets, password\)/.test(page), true);
