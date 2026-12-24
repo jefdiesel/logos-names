@@ -7268,6 +7268,46 @@ console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
   check("search: another registry's short length is never used", [/if \(readFrom !== registry \+ " " \+ sequencer\) \{\s+lockedUpTo = 0/.test(qml), /askLater\("settings", \[\], function\(value\) \{\s+if \(readFrom !== registry/.test(qml)], [true, true]);
 }
 
+// A free name with an empty wallet: no price, and no way to get LEZ (2026-12-24, second round).
+{
+  const L = await import("./qml/logic.mjs");
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  const call = (f, ...a) => L[f] ? L[f](...a) : "none";
+  const qp = { mode: "fee", base: "5000000", premium: "0", total: "5000000", label: "1 year" };
+  const feeQ = { base_fee_exec: 8, base_fee_stor: 8, next_base_fee_exec_ceiling: 9, next_base_fee_stor_ceiling: 9 };
+  check("register: a reply without a price is no price, never 0", [L.quotePrice({ mode: "fee", prices: {} }, "1y"), L.quotePrice({ mode: "deposit", deposit: null }, "1y"), L.registerPriceLine({ mode: "unconfigured", total: "0", label: "1 year" }, null, false)],
+    [null, null, "This registry isn't open for registrations yet."]);
+  check("register: what an empty account is short of", [call("registerNoFundsLine", qp, {}, feeQ), call("registerNoFundsLine", qp, {}, null), call("registerNoFundsLine", null, {}, feeQ)],
+    ["Your account has 0 LEZ — needs about 13,761,104 LEZ (13,761,104 LEZ short).", "Your account has 0 LEZ — needs 5,000,000 LEZ and the network fee.", ""]);
+  check("register: the site only on the public LEZ testnet", [call("registerSite", "0.4", "lez-0.4", true), call("registerSite", "0.4", "custom", true), call("registerSite", "0.3", "lez-0.3", true), call("registerSite", "0.4", "lez-0.4", false)],
+    ["https://nameswallet.app/lns", "", "", ""]);
+  const site = "https://nameswallet.app/lns";
+  check("register: the site is offered for this name only when its free LEZ covers it", [/registers satoshinakamoto to your account/.test(call("getLezLine", "satoshinakamoto", site)), /registers satoshi/.test(call("getLezLine", "satoshi", site)), call("getLezLine", "satoshinakamoto", "")],
+    [true, false, "Ask a friend to send you LEZ."]);
+  check("register: Register is off without a price, and says why", [L.registerDisabledReason({ deposit: { mode: "fee" }, priceUnread: true }), (qml.match(/enabledNow: [^\n]*!root\.quoteLoading && root\.regQuoted !== null/g) || []).length], ["Registering waits for the price.", 2]);
+
+  check("register: no price, so nothing is said to be needed or short", [/regQuoted !== null && wallet\.length > fromIndex \? wallet\[fromIndex\]\.balance : null, regQuoted !== null \? \{ deposit: regQuoted\.total, mode: regQuoted\.mode \} : null/.test(qml), qml.includes('visible: !registerPrivCard.visible && root.regQuoted !== null && balLine !== ""')], [true, true]);
+
+  const from = qml.indexOf("    function loadQuote("), text = qml.slice(from, qml.indexOf("\n    }\n", from) + 7).trim();
+  const w = { missing: "satoshi", registerTerm: "1y", registerQuote: null, quoteLoading: false, quoteFailed: false, quoteAsk: 0, depositPatience: 60000, now: 0, asks: [], later: [], Logic: L, console: { log() {} },
+    waitAgain: (m) => m === "busy", askLater(method, args, done, failed) { w.asks.push({ args, done, failed }) }, againAfter(ms, fn) { w.later.push(fn) } };
+  w.Date = { now: () => w.now };
+  w.loadQuote = new Function("w", `with (w) { return (${text}) }`)(w);
+  const seen = () => [w.quoteLoading, w.quoteFailed, w.registerQuote !== null];
+  w.loadQuote("satoshi", "1y"); w.asks[0].failed("busy");
+  const waiting = seen();
+  w.loadQuote("satoshi", "30d"); w.later.shift()(); w.asks[0].done({ mode: "fee", prices: { "1y": "1" } });
+  const old = seen();
+  w.now = 61000; w.asks[1].failed("busy");
+  const ended = seen();
+  w.loadQuote("satoshi", "30d"); w.asks[2].done({ mode: "fee", prices: { "30d": "5" } });
+  check("register: a busy price is asked again for a minute, then said; an earlier term's answer is dropped; Check again works", [waiting, old, ended, seen(), w.asks.length], [[true, false, false], [true, false, false], [false, true, false], [false, false, true], 3]);
+
+  const menu = (label) => qml.split("\n").filter((l) => new RegExp(`(Tab|Link) \\{.*(label|text): "${label}".*(current|color): `).test(l) && /root\.section === /.test(l));
+  check("Register a name lights up Names in both menus, not Settings", [menu("Names").map((l) => /\|\| root\.registerShown/.test(l)), menu("Settings").map((l) => /&& !root\.registerShown/.test(l)), qml.includes('readonly property bool registerShown: registering && section === "settings"')],
+    [[true, true], [true, true], true]);
+}
+
 process.exit(failures ? 1 : 0);
 
 // 0.19.20 (Jef, 2026-12-05): names already on LEZ 0.4.1 are not listed for moving; versions, not "old chain".
