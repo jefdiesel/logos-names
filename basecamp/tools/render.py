@@ -2510,6 +2510,22 @@ _search("search-nocli-checking", 'root.show("satoshi"); root.cliPath = ""', {"de
 _search("search-nocli-reserved", 'root.show("xz"); root.cliPath = ""', {})
 _search("search-busy-ends", 'root.depositPatience = 0; root.show("satoshi")', {"deposit": "busy"})
 
+# A backup with one wallet here, and one whose file has a long path (it must wrap, never widen Settings).
+_BACKUP_NETS = [{"id": "lez-0.3", "has_wallet": False, "accounts": [], "uncovered": 0}, {"id": "lez-0.4", "has_wallet": True, "accounts": [], "uncovered": 0}]
+_BACKUP_ONE = {"last": None, "in_use": "lez-0.4", "folder": "/Users/you/Names Wallet Backups", "min_password": 10, "networks": _BACKUP_NETS}
+_BACKUP_LONG = dict(_PHRASE_MADE["backup"]["backup_make"], file="/Users/somebody/logos-build/quorum/runs/headless-ui-runs/mbp-quorum-4/home/Names Wallet Backups/names-wallet-backup-20261224-0733.lnsbackup",
+    check={"opens": True, "networks": [{"id": "lez-0.4", "matches": True, "accounts": [{"account": "Public/CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk"}] * 4}]})
+_BACKUP_GO = 'root.openBackup("make"); root.againAfter(200, function() { root.makeBackup("correct horse battery") })'
+for _name, _js, _mock in (
+    ("backup-one-make", 'root.openBackup("make")', {"names_network": "lez-0.4", "backup": {"status": _BACKUP_ONE}}),
+    ("backup-one-made", _BACKUP_GO, {"names_network": "lez-0.4", "backup": {"status": _BACKUP_ONE, "backup_make": _BACKUP_LONG}}),
+    ("backup-unread-make", 'root.openBackup("make")', {"names_network": "lez-0.4", "busy": ["backup_status"]}),
+    ("backup-unread-refused", _BACKUP_GO, {"names_network": "lez-0.4", "busy": ["backup_status"], "backup": {"backup_make": _BACKUP_LONG}}),
+    ("backup-two-make", 'root.openBackup("make")', {"names_network": "lez-0.4"}),
+):
+    for _width, _tail in ((1280, ""), (390, "-390")):
+        SCENARIOS[_name + _tail], MOCKS[_name + _tail], WIDTHS[_name + _tail], HEIGHTS[_name + _tail] = _js, _mock, _width, 900
+
 def main():
     qml, out_dir = sys.argv[1], sys.argv[2]
     wanted = sys.argv[3:] or list(SCENARIOS)

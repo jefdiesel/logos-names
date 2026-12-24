@@ -6269,13 +6269,32 @@ Item {
             backupError = "This Basecamp has no save dialog here: the backup goes to the folder shown."
         }
     }
+    /// Which wallets there are is read again first, so one made since the page opened is never left
+    /// out. "This network's wallet" counts only when the choice was offered.
     function makeBackup(password) {
-        var nets = Logic.backupNetworks(backupWhich, namesNet === "0.4" ? "lez-0.4" : "lez-0.3", backupStatus)
-        if (backupBusy || nets === "")
+        if (backupBusy)
             return
+        var which = Logic.backupWhat(backupStatus).choice ? backupWhich : "both"
+        var inUse = namesNet === "0.4" ? "lez-0.4" : "lez-0.3"
         backupBusy = true
         backupError = ""
         backupMade = null
+        askLater("backup_status", [], function(status) {
+            backupStatus = status
+            var nets = Logic.backupNetworks(which, inUse, status)
+            if (nets === "") {
+                backupBusy = false
+                backupError = "There is no wallet here to back up yet."
+                return
+            }
+            makeBackupOf(nets, password)
+        }, function(message) {
+            console.log("names_ui: backup_status:", message)
+            backupBusy = false
+            backupError = "Names couldn't check which wallets are here, so nothing was backed up. Try again in a moment."
+        })
+    }
+    function makeBackupOf(nets, password) {
         askLater("backup_make", [nets, password, backupWhere], function(value) {
             backupBusy = false
             backupMade = value
@@ -22123,7 +22142,10 @@ Item {
                         Layout.fillWidth: true
                         spacing: 10
                         Hint { color: root.ink; text: "Step 1 of 3 · What to back up" }
+                        readonly property var what: Logic.backupWhat(root.backupStatus)
+                        Hint { visible: !parent.what.choice; font.pixelSize: root.px(15); text: parent.what.text }
                         Flow {
+                            visible: parent.what.choice
                             Layout.fillWidth: true
                             spacing: 8
                             Action { label: "Both wallets"; strong: root.backupWhich === "both"; onPressed: root.backupWhich = "both" }
@@ -22163,10 +22185,12 @@ Item {
                         readonly property var checked: Logic.backupCheckedLine(root.backupMade !== null ? root.backupMade.check : null)
                         Hint { color: parent.checked.ok ? root.good : root.ink; text: (parent.checked.ok ? "✓ " : "") + parent.checked.text }
                         Hint { textFormat: Text.PlainText; font.pixelSize: root.px(15); text: root.backupMade !== null ? Logic.backupFoldersLine(root.backupMade.folders) : "" }
+                        // The path wraps: on one line a long one made all of Settings wider than the window.
                         RowLayout {
+                            Layout.fillWidth: true
                             spacing: 14
-                            Hint { Layout.fillWidth: false; font.pixelSize: root.px(15); text: root.backupMade !== null ? root.backupMade.file : "" }
-                            Link { text: root.copiedWhat === "The path" ? "Copied" : "Copy"; font.pixelSize: root.px(15); onPressed: root.copy(root.backupMade.file, "The path") }
+                            Hint { Layout.minimumWidth: 0; font.pixelSize: root.px(15); text: root.backupMade !== null ? root.backupMade.file : "" }
+                            Link { Layout.alignment: Qt.AlignTop; text: root.copiedWhat === "The path" ? "Copied" : "Copy"; font.pixelSize: root.px(15); onPressed: root.copy(root.backupMade.file, "The path") }
                         }
                         Hint { font.pixelSize: root.px(15); text: "Keep it somewhere else too (a USB stick, another computer). Without the password it can't be opened." }
                         Link { text: root.backupDetails ? "Details ▾" : "Details ▸"; color: root.dim; font.pixelSize: root.px(15); onPressed: root.backupDetails = !root.backupDetails }
@@ -25065,7 +25089,7 @@ Item {
             }
             Hint {
                 color: root.ink
-                text: "Write this down on paper. It's the only way to get your wallet back if this computer is lost or breaks."
+                text: "Write this down on paper. Without it, or a backup file, you can't get your wallet back if this computer is lost or breaks."
             }
             Hint {
                 font.pixelSize: root.px(16)
