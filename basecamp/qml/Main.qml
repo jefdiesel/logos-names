@@ -11148,6 +11148,22 @@ Item {
     property string appErrorKind: "problem"   // "waiting" when appError is a busy / no-answer
     property var appGrants: []            // [{app, accounts, since}]
     readonly property var appRequest: appRequests.length > 0 ? appRequests[0] : null
+    // A new request may take the place of the one being read, just as Approve is clicked: for its
+    // first second on the sheet Approve is dim, and then it comes back by itself. By id, so the same
+    // request read again changes nothing.
+    readonly property string appRequestId: appRequest !== null ? String(appRequest.id || "") : ""
+    property string appSettledFor: ""
+    property int appSettleMs: 1000
+    readonly property bool appSettling: appRequestId !== "" && appRequestId !== appSettledFor
+    onAppRequestIdChanged: {
+        appSettledFor = ""
+        appSettleTimer.restart()
+    }
+    Timer {
+        id: appSettleTimer
+        interval: root.appSettleMs
+        onTriggered: root.appSettledFor = root.appRequestId
+    }
 
     // "Checking who publishes this app… about N s": when each sheet's publisher check was first
     // seen still going (by request id), and a clock that moves only while one is.
@@ -11306,6 +11322,11 @@ Item {
         }, 30000)
     }
     function remoteStart() {
+        // The next phone starts with both choices off, whatever id its request has.
+        remoteChosenFor = ""
+        remoteRead = false
+        remoteAsk = false
+        remoteChosen = []
         remoteChanging = ""
         remoteDropping = ""
         remoteDo("start", "remote_pair_start", [], function(value) {
@@ -11367,10 +11388,11 @@ Item {
         })
     }
     function remoteDrop(phone) {
+        var named = Logic.phoneNamed(phone, remoteStatus !== null ? remoteStatus.phones : [])
         remoteDo(phone.id, "remote_unpair", [phone.id], function(value) {
             remoteDropping = ""
             remoteTook(value)
-            say(Logic.phoneLabel(phone.name) + " is disconnected.", false)
+            say(named + " is disconnected.", false)
             loadAppRequests()
         })
     }
@@ -11425,7 +11447,7 @@ Item {
 
     /// Whether the sheet's request may be approved as it stands.
     function appCanApprove() {
-        return Logic.canApprove({ request: appRequest, busy: appBusy, chosen: appChosen, risky: appRequest !== null && appRequestRisky(appRequest), understood: appUnderstood, feeShort: appCallFeeShort(appRequest) })
+        return Logic.canApprove({ request: appRequest, busy: appBusy, chosen: appChosen, risky: appRequest !== null && appRequestRisky(appRequest), understood: appUnderstood, settling: appSettling, feeShort: appCallFeeShort(appRequest) })
     }
 
     /// A program call, or a token transfer, with warnings: its program's
@@ -11578,7 +11600,7 @@ Item {
 
     function answerAppRequest(approve) {
         var request = appRequest
-        if (request === null || appBusy)
+        if (request === null || appBusy || (approve && appSettling))
             return
         appBusy = true
         appError = ""
@@ -22051,7 +22073,7 @@ Item {
                             Layout.fillWidth: true
                             Layout.topMargin: 6
                             spacing: 6
-                            Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: Logic.clean(phoneRow.modelData.name); color: root.ink; font.family: root.sans; font.pixelSize: root.px(17); wrapMode: Text.Wrap }
+                            Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: Logic.phoneNamed(phoneRow.modelData, root.remoteStatus !== null ? root.remoteStatus.phones : []).replace(" (your phone)", ""); color: root.ink; font.family: root.sans; font.pixelSize: root.px(17); wrapMode: Text.Wrap }
                             Hint { font.pixelSize: root.px(15); text: Logic.phoneCanLine(phoneRow.modelData) + " Last heard from " + Logic.agoShown(phoneRow.modelData.last_seen, root.remoteNow) + "." }
                             PhoneChoices { visible: phoneRow.changing }
                             WhyLine { visible: phoneRow.changing && text !== ""; text: Logic.phoneChoiceWhy(root.remoteRead, root.remoteChosen) }

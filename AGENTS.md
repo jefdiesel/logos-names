@@ -243,7 +243,18 @@ last two need `../lez-nft` on the same LEZ tag), rebuild the `lez-tx.js` bundle,
   call thread (`remote_tick`, from `remote_status`, `pending_requests` and `msg_status`). So a phone is answered only
   while Names is running those polls. Outgoing frames share the messages' send pump.
 - A request's id is saved (`wallet-remote.json`, 0600, encrypted) before the payment is queued. Never swap the two:
-  that order is what stops a payment being queued twice. `failed` only when nothing can have been sent; else `unknown`.
+  that order is what stops a payment being queued twice.
+- `failed` tells the phone's person they may pay again, so it needs proof: `cli::never_sent` (the job's whole log ends
+  in one of a short list of the names CLI's own refusals before sending) or the chain says reverted (`tx_seen`). Every
+  other end is `unknown`, and becomes `done` when the chain shows it. If you change the words of a refusal in
+  `cli/src/main.rs` `pay` or `send_shortfall`, change `never_sent` too; missing one is safe, a wrong one isn't.
+- Pairing: the code needs the nonce in `pair.check`, made only after the phone's key is fixed. The same `pair.request`
+  again gets the same `pair.check`; nothing else does.
+- `msg.rs` keeps an arriving frame only if it opens with a key in use (`Messenger::set_remote_keys`, told after every
+  `with_remote`). A new key a phone may seal with must be added to `remote::Remote::keys`.
+- At most 120 answers an hour to one phone, then silence. A full outgoing queue drops from whoever has the most waiting.
+- The request sheet's Approve (apps too) is dim for a request's first second (`appSettling`). `render.py` sets that to
+  0 except in scenarios ending in `-settling`.
 - Tests: `cargo test --lib remote` in `basecamp-module/rust-lib`; `node basecamp/logic.test.mjs`; renders
   `phone-*` and `approve-phone*` in `basecamp/tools/render.py`.
 

@@ -553,7 +553,8 @@ export function noAccountLine(kind, walletHere) {
 }
 
 /// Whether the request sheet's Approve can be pressed. `s`: {request, busy, chosen (the ticked
-/// accounts), risky (the request needs the warning's tick), understood (that tick)}. An account
+/// accounts), risky (the request needs the warning's tick), understood (that tick), settling (the
+/// sheet shows this request for less than a second)}. An account
 /// must be ticked for every kind; when none could be ticked for the person, the short sheet shows
 /// the accounts (appNeedsChoice), so Approve is never dim with nothing to do on the screen.
 export function canApprove(s) {
@@ -563,6 +564,9 @@ export function canApprove(s) {
         return false
     // Asked for another zone than the one in use: the same account ID is another account there.
     if (request.zone_in_use === false)
+        return false
+    // Shown a moment ago, in the place of another one: a click meant for that one must not count.
+    if (st.settling === true)
         return false
     // The Program Registry is still being asked about it (the module refuses it too, M-2).
     if (request.checking === true)
@@ -796,13 +800,26 @@ export function phoneLabel(name) {
     return shown === "" ? "Your phone" : shown + " (your phone)"
 }
 
+/// The start of a phone's key, to tell two of the same name apart: "0123 4567".
+export function phoneKeyShort(id) {
+    var text = String(id || "").replace(/^phone:/, "")
+    return /^[0-9a-f]{16}$/.test(text) ? text.substr(0, 4) + " " + text.substr(4, 4) : ""
+}
+
+/// `phone` as named beside the others: with its short key when another has the same name.
+export function phoneNamed(phone, phones) {
+    var label = phoneLabel(phone ? phone.name : "")
+    var same = (Array.isArray(phones) ? phones : []).some(function(p) { return p && phone && p.id !== phone.id && phoneLabel(p.name).toLowerCase() === label.toLowerCase() })
+    return same ? label + ", key " + phoneKeyShort(phone.id) : label
+}
+
 /// `app` (a phone's identity) as shown: its name from the phones paired now, else from a request
 /// that carries it, else just "Your phone".
 export function phoneShown(app, phones, requests) {
     var id = String(app || "").replace(/^phone:/, "")
     var phone = (Array.isArray(phones) ? phones : []).filter(function(p) { return p && p.id === id })[0]
     if (phone)
-        return phoneLabel(phone.name)
+        return phoneNamed(phone, phones)
     var request = (Array.isArray(requests) ? requests : []).filter(function(r) { return r && r.app === app && r.phone_name })[0]
     return phoneLabel(request ? request.phone_name : "")
 }

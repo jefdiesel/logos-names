@@ -1655,7 +1655,8 @@ import { inscribeTitle, inscribeChoice, inscribeFirstChoice, inscribeFee, inscri
   // 0.23.9 adds one: followedSend timer (every 10 s while a send outlives the tool's wait, until settled).
   // 0.24.0 adds one: lezIntentPoll (every 3 s while an app's Basecamp intent is open; answers it by 9 minutes).
   // Names Remote adds one: Settings, Your phone (every 2 s while a phone is being connected, else 10 s; only on Settings).
-  check("wallet-next: no new timer", (qml.match(/^\s*Timer \{/gm) || []).length, 63);
+  // Names Remote review adds one: appSettleTimer (one-shot, 1 s, when the request sheet shows another request).
+  check("wallet-next: no new timer", (qml.match(/^\s*Timer \{/gm) || []).length, 64);
   check("address step: the box is always shown, nothing pre-filled", [/Field \{ id: sbCodeField; Layout\.fillWidth: true; size: 15; code: true;/.test(qml), /Send to " \+ root\.sbSaved/.test(qml), /\(used before\)/.test(qml)], [true, false, false]);
   check("address step: the button is the tick's", /Action \{ label: root\.sbAsking \? "Getting it ready…" : Logic\.ADDRESS_CONTINUE; strong: true; enabledNow: sbAddressStep\.a\.canContinue; onPressed: root\.sbContinue\(\) \}/.test(qml), true);
   check("address step: the plan refuses an unticked or other value, and says so", /if \(!sbTicked \|\| sbCheck\.key !== Logic\.addressBoxKey\(sbCodeInput\)\) \{\s*\n\s*sbError = /.test(qml), true);
@@ -6363,6 +6364,12 @@ check("poolAgreedText: add and remove carry the plan; bad or missing values ask 
   check("phone: its name from the paired phones, else from its request",
     [Logic.phoneShown(app, [{ id: "0123456789abcdef", name: "Pixel 8" }], []), Logic.phoneShown(app, [], [{ app, phone_name: "Old" }]), Logic.phoneShown(app, null, null)],
     ["Pixel 8 (your phone)", "Old (your phone)", "Your phone"])
+  {
+    const two = [{ id: "0123456789abcdef", name: "Pixel 8" }, { id: "fedcba9876543210", name: "pixel  8" }, { id: "aaaabbbbccccdddd", name: "Old" }]
+    check("phone: two of the same name show the start of their keys",
+      [two.map(p => Logic.phoneNamed(p, two)), Logic.phoneShown(app, two, []), Logic.phoneShown(app, two.slice(0, 1), [])],
+      [["Pixel 8 (your phone), key 0123 4567", "pixel 8 (your phone), key fedc ba98", "Old (your phone)"], "Pixel 8 (your phone), key 0123 4567", "Pixel 8 (your phone)"])
+  }
   check("phone: answering its request never goes back to an app", [Logic.returnApp({ app }, 0), Logic.returnApp({ app: "tips_ui" }, 0)], ["", "tips_ui"])
   check("phone: which part of Settings shows",
     [Logic.phonePart(null, null), Logic.phonePart({ messages_on: false, phones: [] }, null), Logic.phonePart({ messages_on: true, phones: [] }, null), Logic.phonePart({ messages_on: true, phones: [{}] }, null),
@@ -6386,6 +6393,19 @@ check("poolAgreedText: add and remove carry the plan; bad or missing values ask 
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   const calls = ["remote_status", "remote_pair_start", "remote_pair_cancel", "remote_pair_answer", "remote_set", "remote_unpair"]
   check("phone: the app calls each method", calls.map(m => qml.includes('"' + m + '"')), calls.map(() => true))
+  check("phone: a new code starts with both choices off and no account",
+    /function remoteStart\(\) \{[^}]*?remoteChosenFor = ""\s+remoteRead = false\s+remoteAsk = false\s+remoteChosen = \[\]/.test(qml), true)
+  {
+    const { canApprove, approveWhy } = Logic
+    const s = settling => ({ request: { id: "r1", kind: "transfer" }, busy: false, chosen: ["Public/A"], risky: false, understood: false, settling })
+    check("sheet: Approve waits while another request has just taken its place", [canApprove(s(true)), canApprove(s(false)), approveWhy(s(false))], [false, true, ""])
+    check("sheet: that wait is by request id, restarts for another, ends by itself, and stops the click too",
+      [/readonly property bool appSettling: appRequestId !== "" && appRequestId !== appSettledFor/.test(qml),
+       /onAppRequestIdChanged: \{\s+appSettledFor = ""\s+appSettleTimer\.restart\(\)/.test(qml),
+       /id: appSettleTimer\s+interval: root\.appSettleMs\s+onTriggered: root\.appSettledFor = root\.appRequestId/.test(qml),
+       /property int appSettleMs: 1000/.test(qml), /settling: appSettling/.test(qml), /\(approve && appSettling\)/.test(qml)],
+      [true, true, true, true, true, true])
+  }
   check("phone: leaving Settings ends the code", /if \(section !== "settings"\)\s+remoteLeft\(\)/.test(qml), true)
 }
 

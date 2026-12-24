@@ -367,7 +367,7 @@ BRIDGE = r"""
             return ok(null)
         }
     }
-    Timer { interval: 300; running: true; onTriggered: { %(scenario)s; shot.start() } }
+    Timer { interval: 300; running: true; onTriggered: { root.appSettleMs = %(settle)d; %(scenario)s; shot.start() } }
     Timer { id: shot; interval: 500; onTriggered: root.grabToImage(function(result) { result.saveToFile("%(out)s"); Qt.quit() }) }
 """
 
@@ -2429,6 +2429,11 @@ _PHONE_ASK = ('root.appRequests = [{ id: "r1", kind: "transfer", app: "phone:000
 SCENARIOS["approve-phone"] = _PHONE_ASK % ("jef", "name", "")
 SCENARIOS["approve-phone-key"] = _PHONE_ASK % ("00c3b6b9fdc006ef7f069b42b876fdea0dd30acfbc5d004097bf8606bc05c25392", "account", 'pays_account: "Public/FZMnBJ6aoMZnaJaoncSjxDeCU3HpK9ybDADmocthhj2V",')
 MOCKS["approve-phone"] = MOCKS["approve-phone-key"] = _remote({"phones": [_phone()]})
+# Its first second on the sheet: Approve dim. Two phones of one name: the start of the key says which.
+SCENARIOS["approve-phone-settling"], MOCKS["approve-phone-settling"] = SCENARIOS["approve-phone"], MOCKS["approve-phone"]
+_TWINS = [_phone(), dict(_phone(), id="fedcba9876543210", ask=False)]
+SCENARIOS["approve-phone-twins"], MOCKS["approve-phone-twins"] = SCENARIOS["approve-phone"] + "; root.remoteLoad()", _remote({"phones": _TWINS})
+_phone_scenario("phone-twins", "root.againAfter(60, function() { root.remoteNow = 1798000240000 })", _remote({"phones": _TWINS}))
 
 def main():
     qml, out_dir = sys.argv[1], sys.argv[2]
@@ -2455,6 +2460,8 @@ def main():
             "home_channel": HOME_CHANNEL, "shipped_build": SHIPPED_BUILD,
             "bridge_net": json.dumps(NET04),
             "width": WIDTHS.get(scenario, 1180),
+            # Approve waits a second when the sheet's request changes, longer than the shot does.
+            "settle": 1000 if scenario.endswith("-settling") else 0,
             "scenario": (SCENARIOS[scenario] % dict(filled, zone_request=zone_request(scenario == "approve-zone"))) if "%(zone" in SCENARIOS[scenario] else SCENARIOS[scenario], "out": out, "height": HEIGHTS[scenario] if scenario in HEIGHTS else 2700 if scenario in ("settings", "release", "page-all", "cli-settings", "cli-saving", "cli-failed", "cli-nowallet", "profile-tab", "start", "settings-tab", "register", "register-net04", "wallet-names-net04", "send-net04", "name", "settings-accounts", "settings-oldcli", "settings-account-new", "settings-network") or scenario.startswith("settings-zones") or scenario.startswith("settings-bridge") or scenario.startswith("backup") else 2000 if scenario.startswith("approve-private") or scenario.startswith("approve-relayed") else 1500 if scenario.startswith("card-sendback") or scenario.startswith("sendback-") else 1100 if scenario.startswith("approve-") and "zone" in scenario else 1500 if scenario.startswith("get-tokens") or scenario.startswith("wallet") or scenario.startswith("claim") or scenario.startswith("card-arriving") else 1100 if scenario.startswith("receive-") else 1700 if scenario.startswith("welcome") else 1000 if scenario.startswith("pay-account") else 1100 if scenario.startswith("inscribe") else 1300 if scenario in ("name", "profile", "source", "page-link", "page-text", "page-long", "nowallet") else 760,
         }
         # Beside Main.qml, so its relative imports (logic.mjs) resolve.
