@@ -4339,6 +4339,17 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
 {
   const L = await import("./qml/logic.mjs");
   check("makeMainLabel", [L.makeMainLabel({ base_fee_exec: "8" }), L.makeMainLabel(null)], ["Make main (may cost about 416,000)", "Make main (may cost a network fee)"]);
+  check("commitFailure: a read that ran out before the send sent nothing", [
+    L.commitFailure("could not reach the sequencer: it didn't answer within 92 s. Try again shortly; nothing was sent", "", ""),
+    L.commitFailure("could not reach the sequencer: it didn't answer within 92 s. Try again shortly", "", "")], ["fail", "follow"]);
+  check("the locked-name list has its own line", [L.listReadyLine(0), L.listReadyLine(42), L.unsentReason("No answer."), L.unsentReason("x; nothing was sent")],
+    ["Checking the name against the list of locked names…", "Getting the list of locked names (about 61 MB, only the first time)… 42 s. Nothing is sent yet.", "No answer; nothing was sent", "x; nothing was sent"]);
+  const main = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  check("Main.qml: Register gets the list ready before the send is asked for", [
+    main.includes("listReady(name, 0, function() { sendCommit(name, owner, term) })"),
+    main.split('askLater("register_with_term"').length, main.split("sendCommit(name, owner, term)").length,
+    main.includes('root.listGetting !== "" ? "Getting ready…" : "Sending step 1 of 2…"'),
+  ], [true, 2, 3, true]);
   check("commitFailure: stopped CLI is followed", L.commitFailure("The names CLI took more than 20 s and was stopped.", "", ""), "follow");
 }
 

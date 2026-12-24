@@ -2397,6 +2397,12 @@ impl Registry {
         Registry { sequencer: sequencer.to_owned(), program, deadline, chat: None }
     }
 
+    /// Its reads from here on have `READ_BUDGET` again: after a slow step that read nothing from
+    /// the sequencer (a run of the names tool, the locked-name list), whose time isn't theirs.
+    pub fn renew(&mut self) {
+        self.deadline = Deadline::after(READ_BUDGET);
+    }
+
     /// `program`'s state on `account`; empty when it has none. A reply that isn't a
     /// reading (an HTTP error, HTML, an error reply, no result) fails, never reads as empty.
     fn actor_state(&self, account: &AccountId, program: &AccountId) -> Result<Vec<u8>, String> {

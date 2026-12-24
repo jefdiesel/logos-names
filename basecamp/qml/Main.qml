@@ -7910,6 +7910,42 @@ Item {
             askLater("app_note", ["publish:" + name, publishOnRegister ? "yes" : "no"], function() {}, function() {}, 10000)
         if (nameArg === undefined || registerTurnOnMessages[name] === undefined)
             recordRegisterMsgChoice(name, turnOnMessagesOnRegister)
+        listReady(name, 0, function() { sendCommit(name, owner, term) })
+    }
+    /// The step before the commit: the proof that the name isn't on the locked-name list. The first
+    /// one on a computer downloads the list, which can take minutes, so it has its own line and none
+    /// of the send's time (0.24.5: the send ran out of time and was said to be handed over).
+    function listReady(name, fails, go) {
+        if (moduleFeatures.indexOf("register_ready") < 0) {
+            go()
+            return
+        }
+        askLater("register_ready", [String(name)], function(value) {
+            if (value && value.ready === true) {
+                listGetting = ""
+                say("Asking the wallet to sign…", "working")
+                go()
+                return
+            }
+            listGetting = Logic.listReadyLine(value ? value.seconds : 0)
+            say(listGetting, "working")
+            againAfter(1500, function() { listReady(name, 0, go) })
+        }, function(message) {
+            // Asking sends nothing, so an answer that didn't come is asked for again.
+            if (fails < 20 && Logic.commitFailure(message, moduleBusy, moduleNoAnswer) !== "fail") {
+                againAfter(1500, function() { listReady(name, fails + 1, go) })
+                return
+            }
+            listGetting = ""
+            pending = null
+            registerRetries = 0
+            registerWaiting = ""
+            var why = Logic.unsentReason(message)
+            say(why, true)
+            registerFailed = { name: name, text: Logic.commitFailedLine(name, why) }
+        })
+    }
+    function sendCommit(name, owner, term) {
         // Registry v8: a paid term (30d, 1y, 5y, permanent) chosen on the Register panel.
         askLater("register_with_term", [String(name), String(owner), namesNet === "0.4" ? "" : "auto", term], function(value) {
             pending = null
@@ -7983,6 +8019,7 @@ Item {
         }
     }
     property int registerRetries: 0
+    property string listGetting: ""    // the line while the locked-name list is got ready, before step 1 is sent
 
     /// Opens the settings of a name picked from "My names".
     function manage(name) {
@@ -18962,7 +18999,7 @@ Item {
                             Layout.fillWidth: true
                             spacing: 4
                             Text { textFormat: Text.PlainText; Layout.fillWidth: true; elide: Text.ElideRight; text: root.registerWaiting; color: root.ink; font.family: root.sans; font.pixelSize: root.px(22); font.weight: Font.Bold }
-                            StatusLine { kind: "working"; text: "Sending step 1 of 2 (it waits for the chain's next block, or for another change to finish). Keep Names open." }
+                            StatusLine { kind: "working"; text: root.listGetting !== "" ? root.listGetting : "Sending step 1 of 2 (it waits for the chain's next block, or for another change to finish). Keep Names open." }
                         }
                         // A commit the wallet didn't answer yet: looked for here until it shows (0.21.6).
                         ColumnLayout {
@@ -23039,7 +23076,7 @@ Item {
                             id: registerPublicAction
                             readonly property bool followed: root.commitFollow !== null && root.commitFollow.name === root.missing
                             readonly property bool sending: root.registerWaiting !== "" && root.registerWaiting === root.missing
-                            label: sending ? "Sending step 1 of 2…" : followed ? "Step 1 of 2 sent…" : "Register " + root.missing + " publicly (" + Logic.termLabel(root.registerTerm) + ")"
+                            label: sending ? (root.listGetting !== "" ? "Getting ready…" : "Sending step 1 of 2…") : followed ? "Step 1 of 2 sent…" : "Register " + root.missing + " publicly (" + Logic.termLabel(root.registerTerm) + ")"
                             strong: true
                             changes: true
                             enabledNow: !followed && !sending && !root.allMine.some(function(n) { return n.name === root.missing }) && !Logic.pendingCommitBlocksRegister(root.pendingNames, root.missing) && !root.quoteLoading && root.deposit !== null && root.deposit.tier !== "locked" && root.deposit.mode !== "unconfigured" && root.regShortfall.enough && !(root.registerQuote !== null && root.registerQuote.in_grace === true)

@@ -7390,6 +7390,10 @@ export function commitFailure(message, busy, noAnswer) {
     // got in first dropped the Register as "wasn't registered").
     if (m === busy || /\bbusy\b|still working|already pending|another change waiting for its block/i.test(m))
         return "retry"
+    // The module says so when it ended before the send, whatever ran out of time (0.24.5: a read
+    // that timed out was shown as handed to the wallet for 12 minutes).
+    if (/nothing was sent/i.test(m))
+        return "fail"
     // A call that timed out may still have been sent: looked for, never sent again (0.21.7:
     // "async callMethod timed out" was taken as a failure and the registration vanished).
     // The same for a sequencer that didn't answer in time ("Could not reach the sequencer: it
@@ -7397,6 +7401,20 @@ export function commitFailure(message, busy, noAnswer) {
     if (m === noAnswer || /timed out|no answer|didn't answer|did not answer|took more than \d+ s and was stopped/i.test(m))
         return "follow"
     return "fail"
+}
+
+/// The line while the locked-name list is got ready (`register_ready`), `seconds` in.
+export function listReadyLine(seconds) {
+    var spent = Math.floor(Number(seconds) || 0)
+    if (spent < 4)
+        return "Checking the name against the list of locked names…"
+    return "Getting the list of locked names (about 61 MB, only the first time)… " + spent + " s. Nothing is sent yet."
+}
+
+/// Why the step before a registration's send failed, with "nothing was sent" said once.
+export function unsentReason(message) {
+    var why = String(message || "").trim().replace(/[.!?]+$/, "")
+    return /nothing was sent/i.test(why) ? why : why + "; nothing was sent"
 }
 
 /// A registration whose step 1 never went out because the wallet stayed busy (catching up with

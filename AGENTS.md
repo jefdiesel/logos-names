@@ -235,6 +235,15 @@ last two need `../lez-nft` on the same LEZ tag), rebuild the `lez-tx.js` bundle,
   `reading` is false has the main public account read now, alone, through the book's `soon` path; then ask `wallet`.
   Only on the person's click. Never read all the accounts together for this.
 
+## Registering: the list first, and "nothing was sent" (branch names-remote, NOT released)
+
+- `register_ready(name)` until `ready`, then `register_with_term`: the first one on a computer downloads the locked-name
+  list (61 MB), on a thread of its own.
+- A `Registry`'s reads share one deadline from when it was made: call `renew()` after a slow step that isn't a read
+  (a run of the names tool, the list), or the next read fails unasked with "didn't answer".
+- `register_step` adds "; nothing was sent" to any failure before the names tool was asked to send
+  (`send_begun`). The app follows a step 1 as maybe sent only without those words.
+
 ## Names Remote v1: a phone paired by QR code (branch names-remote, NOT released)
 
 - The contract is `docs/remote/REMOTE-V1.md`; the phone app implements it too. Change the spec first, then

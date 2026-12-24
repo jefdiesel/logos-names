@@ -1230,6 +1230,11 @@ pub trait NamesModule: Send + 'static {
     /// whether the account was read, and `wallet` then answers with it. Names app only.
     fn wallet_check(&mut self, start: String) -> String;
 
+    /// The step before `register_with_term`: gets the proof that `name` isn't on the locked-name
+    /// list ready, in the background. The first one on a computer downloads the list (about 61 MB).
+    /// `{ready, seconds}`: asked again until `ready`. Sends nothing. Names app only.
+    fn register_ready(&mut self, name: String) -> String;
+
     /// Makes a new `kind` (`public` or `private`) account in the wallet, with
     /// the nickname `label` (empty for none, at most 40 characters), and gives
     /// it as a `cli_accounts` entry. Nothing is sent and nothing is paid. A
@@ -2175,6 +2180,9 @@ struct Names {
     acct_read: Option<(String, String, (u64, u64), u64)>,
     /// "Check the wallet again" under way.
     main_check: Option<MainCheck>,
+    /// Whether the registration step under way has asked the names tool to send. Until then its
+    /// failure, whatever its words, sent nothing.
+    send_begun: std::sync::atomic::AtomicBool,
 }
 
 /// How long a cached read about a name is used before it is read again.
@@ -2531,6 +2539,7 @@ impl Default for Names {
             lez_split: false,
             acct_read: None,
             main_check: None,
+            send_begun: std::sync::atomic::AtomicBool::new(false),
         };
         // Files saved by versions before 0.10 were readable by every account on the
         // machine; this closes them up once.
@@ -2587,10 +2596,21 @@ const JOB_RECORD_GONE: &str = "the job's record is gone; check the wallet";
 fn commit_may_have_landed(why: &str) -> bool {
     let why = why.to_ascii_lowercase();
     !why.contains("reverted")
+        && !why.contains("nothing was sent")
         && !why.contains("didn't take")
         && ["submitted", "did not finalize", "not finalize", "timed out", "didn't answer", "no answer", "took more than", "not seen"]
             .iter()
             .any(|sign| why.contains(sign))
+}
+
+/// `why` with "nothing was sent" said, for a step that ended before the names tool was asked to
+/// send: a read that timed out then can't be taken for a send that may have gone through.
+fn unsent_words(why: &str) -> String {
+    let said = why.to_ascii_lowercase();
+    if is_busy(why) || said.contains("nothing was sent") || said.contains("nothing more was sent") {
+        return why.to_owned();
+    }
+    format!("{}; nothing was sent", why.trim_end().trim_end_matches('.'))
 }
 
 /// Inserts thousands separators into an unsigned decimal digit string (`"562032"` → `"562,032"`).
@@ -2682,7 +2702,7 @@ const LOCAL_CLOCK_SLACK_MS: u64 = 24 * 60 * 60 * 1000;
 /// `calls` (0.23): `propose_calls` sends an ordered batch of program calls under one approval.
 /// `set_text` (0.23): `propose_set_text` sets an LNS text record (optionally registering a free name).
 /// `names_remote`: a phone paired by QR code (`remote_*`, docs/remote/REMOTE-V1.md); Names app only.
-const MODULE_FEATURES: [&str; 29] = ["reveal_name", "request_access_with", "file_sha256", "grant_add_account", "app_note", "app_settings", "bundled_tool", "registry_v8", "test_lez_faucet", "bridge_token_send", "burn_opening", "account_import", "network_custom", "call_reads_clock", "call_reaches_tokens", "address_repair", "app_name_reads", "show_name", "names_messages", "pending_dismiss", "private_call_signer", "sent_state", "add_token", "call_prefer", "swap", "capabilities", "calls", "set_text", "names_remote"];
+const MODULE_FEATURES: [&str; 30] = ["reveal_name", "register_ready", "request_access_with", "file_sha256", "grant_add_account", "app_note", "app_settings", "bundled_tool", "registry_v8", "test_lez_faucet", "bridge_token_send", "burn_opening", "account_import", "network_custom", "call_reads_clock", "call_reaches_tokens", "address_repair", "app_name_reads", "show_name", "names_messages", "pending_dismiss", "private_call_signer", "sent_state", "add_token", "call_prefer", "swap", "capabilities", "calls", "set_text", "names_remote"];
 
 /// What a call that says it is a burn answers when it isn't one to a bridge a burn may go to.
 const NOT_A_BURN_BRIDGE: &str = "the wallet signs a burn only to a bridge whose vault releases by proof (bridge v4 or v5), and this call isn't one to its token program";
@@ -6121,7 +6141,13 @@ impl Names {
                 registry::account_text(&change.signer)
             ));
         }
-        let balance = registry.balance(&change.signer)?;
+        // On time of its own: what came before (the tool's runs, the list) may have used up the
+        // registry's, and this read then failed at once, unasked.
+        let balance = {
+            let mut fresh = registry.clone();
+            fresh.renew();
+            fresh.balance(&change.signer)?
+        };
         if let Some(reveal_fee_max) = commit_reveal_fee_max {
             check_enough_to_finish(balance, change.needs, reveal_fee_max)?;
         } else if balance <= change.needs {
@@ -6135,7 +6161,9 @@ impl Names {
                 )
             });
         }
-        let mut sent = wallet::send_with_fee(&self.cli_setup()?, change)?;
+        let setup = self.cli_setup()?;
+        self.send_begun.store(true, std::sync::atomic::Ordering::SeqCst);
+        let mut sent = wallet::send_with_fee(&setup, change)?;
         if !sent.confirmed {
             // The CLI stopped waiting (or hit SEND timeout) after submitting. Check the chain
             // receipt once before answering: a reverted tx must never be returned as ok/done.
@@ -6421,12 +6449,28 @@ impl Names {
         }
     }
 
+    /// [`Self::register_step_begun`]; a Register that ended before anything was handed to the names
+    /// tool says that nothing was sent (0.24.5: a read that ran out of time was shown as "handed to
+    /// the wallet" and looked for on the chain for 12 minutes).
+    fn register_step(&mut self, typed: &str, owner: &str, private_account: &str, may_commit: bool, term: u8) -> Result<Value, String> {
+        self.send_begun.store(false, std::sync::atomic::Ordering::SeqCst);
+        let ended = self.register_step_begun(typed, owner, private_account, may_commit, term);
+        match ended {
+            Err(why) if may_commit && !self.send_was_begun() => Err(unsent_words(&why)),
+            ended => ended,
+        }
+    }
+
+    fn send_was_begun(&self) -> bool {
+        self.send_begun.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// One step of registering `name` for `owner`: commit, wait, reveal, or
     /// report that it is done. See [`NamesModule::register`].
-    fn register_step(&mut self, typed: &str, owner: &str, private_account: &str, may_commit: bool, term: u8) -> Result<Value, String> {
+    fn register_step_begun(&mut self, typed: &str, owner: &str, private_account: &str, may_commit: bool, term: u8) -> Result<Value, String> {
         let name = registry::parse_top_level_name(typed)?;
         self.names_here()?;
-        let registry = self.registry()?;
+        let mut registry = self.registry()?;
         let owner = registry::parse_account(owner)?;
         let mut commitments = pending()?;
         let saved = commitments.get(&registry.program, &name).filter(|saved| saved.owner == owner);
@@ -6444,6 +6488,8 @@ impl Names {
             ));
         }
         let derived = self.derived(&name);
+        // The tool's run and the name's derivation above aren't the sequencer's time.
+        registry.renew();
         // What `auto` already made for this name, kept if a new commitment
         // replaces this one, so it isn't left unused.
         let carried = saved.as_ref().and_then(|saved| saved.auto_account.clone());
@@ -6541,6 +6587,9 @@ impl Names {
                 } else {
                     Some(wallet::private_keys(&self.cli_setup()?, &choice)?)
                 };
+                // The list first: it can take long, and the reads and the time claimed come after it.
+                shortlist::length_proof(&derived.id)?;
+                registry.renew();
                 let change = match registry.reveal(&name, &derived, &owner, &saved.secret, saved.term, keys) {
                     Ok(change) => change,
                     // Waiting for the next block is not a failure: nothing was sent (0.19.5, #4).
@@ -6600,6 +6649,13 @@ impl Names {
                             commitments.save();
                             return Err(problem);
                         }
+                        if !self.send_was_begun() {
+                            // Nothing left this computer: the next attempt needn't wait it out.
+                            saved.revealed_at = None;
+                            commitments.put(&registry.program, &name, &saved);
+                            commitments.save();
+                            return Err(unsent_words(&why));
+                        }
                         return Err(format!("{why}; the reveal is not sent again for {}, in case it went through", reveal_cooldown_words(saved.window_ms())));
                     }
                 };
@@ -6654,6 +6710,10 @@ impl Names {
         }
 
         let secret: [u8; 32] = registry::fresh_bytes()?;
+        // The list first: it can take long (the first time it is downloaded), and the reads and the
+        // time the commit claims (good for a minute) come after it.
+        shortlist::length_proof(&derived.id)?;
+        registry.renew();
         let (change, made) = registry.commit(&name, &derived, &owner, &secret, term)?;
         let reveal_fee_max = self.cli_setup().ok().map_or(0, |setup| self.reveal_max_fee(&setup));
         let saved = Commitment {
@@ -6707,7 +6767,7 @@ impl Names {
                 // Nothing of it stands on the chain (refused, reverted, or never sent): the kept
                 // commitment goes. One that may have gone through (no answer) stays, for the next
                 // ask to look for.
-                if !commit_may_have_landed(&why) {
+                if !self.send_was_begun() || !commit_may_have_landed(&why) {
                     commitments.remove(&registry.program, &name);
                     commitments.save();
                 }
@@ -10656,6 +10716,22 @@ impl NamesModule for Names {
             return reply(Err(refused));
         }
         reply(self.main_check_step(start.trim() == "true"))
+    }
+
+    fn register_ready(&mut self, name: String) -> String {
+        if let Err(refused) = only_the_names_app() {
+            return reply(Err(refused));
+        }
+        shortlist::use_cli(self.names_setup().ok());
+        reply((|| {
+            let name = registry::parse_top_level_name(&name)?;
+            let id = self.derived(&name).id;
+            match shortlist::ready(&id) {
+                Ok(None) => Ok(json!({ "ready": true, "seconds": 0 })),
+                Ok(Some(spent)) => Ok(json!({ "ready": false, "seconds": spent.as_secs() })),
+                Err(why) => Err(unsent_words(&format!("couldn't get the list of locked names ({why})"))),
+            }
+        })())
     }
 
     fn cli_accounts(&mut self) -> String {
@@ -19047,6 +19123,7 @@ mod tests {
             lez_split: false,
             acct_read: None,
             main_check: None,
+            send_begun: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -27610,6 +27687,7 @@ mod tests {
             ("remote_pair_cancel", false, true, Box::new(|n: &mut Names| n.remote_pair_cancel())),
             ("remote_set", false, true, Box::new(|n: &mut Names| n.remote_set("00".into(), "{}".into()))),
             ("wallet_check", false, true, Box::new(|n: &mut Names| n.wallet_check("true".into()))),
+            ("register_ready", false, true, Box::new(|n: &mut Names| n.register_ready("readytable1".into()))),
             ("remote_unpair", false, true, Box::new(|n: &mut Names| n.remote_unpair("00".into()))),
             ("app_grants", false, false, Box::new(|n: &mut Names| n.app_grants())),
             ("token_sources", false, false, Box::new(|n: &mut Names| n.token_sources())),
@@ -32262,6 +32340,102 @@ mod tests {
         assert_eq!(row["hash"], tx, "{row}");
         assert_eq!(row["fee"]["paid"], "562032", "{row}");
         assert_eq!(row["problem"], err, "{row}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A wallet whose tool answers and whose sequencer has a clock and money for `PUBLIC`; `balance_ok`
+    /// false: the sequencer never answers for the balance. What the tool was asked is in `asked`.
+    fn registering(tag: &str, balance_ok: bool) -> (Names, std::path::PathBuf, std::path::PathBuf) {
+        let asked = std::env::temp_dir().join(format!("names-asked-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_file(&asked);
+        let script = format!(
+            "case \"$*\" in\n\
+             *\"module accounts\"*) echo '{{\"public\":[\"{PUBLIC}\"],\"private\":[]}}' ;;\n\
+             *\"module send\"*) echo send >> '{}'; echo 'submitted {}'; echo 'applied in block 9' ;;\n\
+             esac",
+            asked.display(),
+            "ab".repeat(32)
+        );
+        let (mut names, dir) = with_wallet(tag, &script);
+        names.program = Some([7; 32]);
+        let owner_text = registry::account_text(&registry::parse_account(PUBLIC).unwrap());
+        let native_text = registry::account_text(&registry::NATIVE_TOKEN);
+        let clock_text = registry::account_text(registry::CLOCK_ACCOUNT);
+        let clock_prog_text = registry::account_text(&registry::clock_program());
+        names.sequencer = registry::stub_rpc(move |request| {
+            let account = request["params"][0]["account_id"].as_str().unwrap_or_default();
+            if account == clock_text {
+                let mut data = vec![64_u8, 65, 1, 0, 0, 0, 0, 0];
+                data.extend_from_slice(&registry::local_now().to_le_bytes());
+                return registry::rpc_ok(json!({ "nonce": 0, "data": { "shards": { &clock_prog_text: data } } }));
+            }
+            if account == owner_text {
+                if !balance_ok {
+                    std::thread::sleep(registry::READ_BUDGET + std::time::Duration::from_secs(1));
+                }
+                return registry::rpc_ok(json!({ "nonce": 1, "data": { "shards": { &native_text: 50_000_000u128.to_le_bytes().to_vec() } } }));
+            }
+            registry::rpc_ok(json!({ "nonce": 0, "data": { "shards": {} } }))
+        });
+        let _ = shortlist::length_proof(&[1; 32]);
+        (names, dir, asked)
+    }
+
+    /// Found live in 0.24.5: the first registration on a computer downloads the locked-name list,
+    /// which used up the 15 s the step's reads share; the balance read before the send then failed
+    /// unasked, nothing was sent, and the app said step 1 was handed to the wallet.
+    #[test]
+    fn a_slow_locked_name_list_leaves_the_commit_its_time() {
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let (mut names, dir, asked) = registering("slow-list", true);
+        let id = names.derived("slowlist01").id;
+        shortlist::SLOW.lock().unwrap().push((id, registry::READ_BUDGET + std::time::Duration::from_secs(1)));
+        let answer = parsed(&names.register_with_term("slowlist01".into(), PUBLIC.into(), String::new(), "30d".into()));
+        assert_eq!(answer["success"], true, "{answer}");
+        assert_eq!(answer["value"]["stage"], "committed", "{answer}");
+        assert_eq!(std::fs::read_to_string(&asked).unwrap_or_default(), "send\n");
+        let _ = std::fs::remove_file(asked);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The list is a step of its own: it holds no other call, and the registration after it doesn't
+    /// make the proof again.
+    #[test]
+    fn register_ready_gets_the_list_in_the_background() {
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let (mut names, dir, asked) = registering("list-ready", true);
+        let id = names.derived("listready1").id;
+        shortlist::SLOW.lock().unwrap().push((id, std::time::Duration::from_secs(2)));
+        let began = std::time::Instant::now();
+        let mut said = parsed(&names.register_ready("listready1".into()));
+        assert!(began.elapsed() < std::time::Duration::from_secs(1), "it waited for the list");
+        assert_eq!(said["value"]["ready"], false, "{said}");
+        while said["value"]["ready"] == false && began.elapsed() < std::time::Duration::from_secs(60) {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            said = parsed(&names.register_ready("listready1".into()));
+        }
+        assert_eq!(said["value"]["ready"], true, "{said}");
+        assert!(!asked.exists(), "nothing is sent by it");
+        let began = std::time::Instant::now();
+        let _ = shortlist::length_proof(&id).unwrap();
+        assert!(began.elapsed() < std::time::Duration::from_secs(1), "the proof was made again");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A read that runs out of time before the send says nothing was sent, and keeps no commitment;
+    /// a send the tool was asked for and didn't confirm still may have landed.
+    #[test]
+    fn a_register_that_never_reached_the_send_says_so() {
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let (mut names, dir, asked) = registering("never-sent", false);
+        names.derived("neversent1");
+        let answer = parsed(&names.register_with_term("neversent1".into(), PUBLIC.into(), String::new(), "30d".into()));
+        let error = answer["error"].as_str().unwrap_or_default();
+        assert!(error.contains("didn't answer within") && error.ends_with("; nothing was sent"), "{answer}");
+        assert!(!asked.exists());
+        assert_eq!(pending().unwrap().get(&[7; 32], "neversent1"), None);
+        assert!(!commit_may_have_landed(error));
+        assert!(commit_may_have_landed("the names CLI took more than 300 s and was stopped"));
         let _ = std::fs::remove_dir_all(dir);
     }
 

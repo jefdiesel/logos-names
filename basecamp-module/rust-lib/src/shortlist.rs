@@ -362,11 +362,82 @@ pub fn proof_from_json(v: &serde_json::Value) -> Result<LengthProof, String> {
     }
 }
 
-/// The proof of where `id` sits relative to the locked-name list, and its tier: made by the
+/// The proofs made last, by id (they say nothing a name's own registration doesn't): the step that
+/// gets one ready ([`ready`]) hands it to the registration, and both of its steps use the same one.
+static MADE: std::sync::Mutex<Vec<([u8; 32], LengthProof, u8)>> = std::sync::Mutex::new(Vec::new());
+const MADE_KEPT: usize = 16;
+
+/// Where getting a name's proof ready stands: since when, and once it ended how.
+struct Getting {
+    id: [u8; 32],
+    since: std::time::Instant,
+    failed: Option<String>,
+}
+static GETTING: std::sync::Mutex<Vec<Getting>> = std::sync::Mutex::new(Vec::new());
+
+fn made(id: &[u8; 32]) -> Option<(LengthProof, u8)> {
+    let made = MADE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    made.iter().find(|(known, _, _)| known == id).map(|(_, proof, tier)| (proof.clone(), *tier))
+}
+
+/// The proof of where `id` sits relative to the locked-name list, and its tier. The first one on a
+/// computer downloads the list (about 61 MB), so it can take minutes.
+pub fn length_proof(id: &[u8; 32]) -> Result<(LengthProof, u8), String> {
+    if let Some(found) = made(id) {
+        return Ok(found);
+    }
+    let (proof, tier) = make_proof(id)?;
+    let mut made = MADE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    made.retain(|(known, _, _)| known != id);
+    if made.len() >= MADE_KEPT {
+        made.remove(0);
+    }
+    made.push((*id, proof.clone(), tier));
+    Ok((proof, tier))
+}
+
+/// Gets `id`'s proof ready on a thread of its own, so a download holds up no other call: `None`
+/// once it is ready, else for how long it has been under way. A failure is told once; the next
+/// ask starts again.
+pub fn ready(id: &[u8; 32]) -> Result<Option<std::time::Duration>, String> {
+    if made(id).is_some() {
+        return Ok(None);
+    }
+    let mut getting = GETTING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(at) = getting.iter().position(|one| one.id == *id) {
+        if let Some(why) = getting[at].failed.clone() {
+            getting.remove(at);
+            return Err(why);
+        }
+        return Ok(Some(getting[at].since.elapsed()));
+    }
+    getting.push(Getting { id: *id, since: std::time::Instant::now(), failed: None });
+    drop(getting);
+    let id = *id;
+    std::thread::spawn(move || {
+        let ended = std::panic::catch_unwind(|| length_proof(&id)).unwrap_or_else(|_| Err("reading the list of locked names stopped".to_owned()));
+        let mut getting = GETTING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        match ended {
+            Ok(_) => getting.retain(|one| one.id != id),
+            Err(why) => {
+                if let Some(one) = getting.iter_mut().find(|one| one.id == id) {
+                    one.failed = Some(why);
+                }
+            }
+        }
+    });
+    Ok(Some(std::time::Duration::ZERO))
+}
+
+/// How long making a proof takes for an id, in tests: the first download on a computer.
+#[cfg(test)]
+pub static SLOW: std::sync::Mutex<Vec<([u8; 32], std::time::Duration)>> = std::sync::Mutex::new(Vec::new());
+
+/// Makes [`length_proof`]'s proof: by the
 /// names CLI, which carries the list, and checked here against the program's root before use,
 /// so a CLI with another list can't make this module send a proof the program refuses.
 #[cfg(not(test))]
-pub fn length_proof(id: &[u8; 32]) -> Result<(LengthProof, u8), String> {
+fn make_proof(id: &[u8; 32]) -> Result<(LengthProof, u8), String> {
     let setup = PROVER.lock().ok().and_then(|p| p.clone()).ok_or("the names CLI isn't installed, and it holds the list of locked names a registration needs: install Names first")?;
     let proof = proof_from_json(&crate::cli::run_length_proof(&setup, id)?)?;
     let tier = verify(&SHORTLIST_ROOT, id, &proof).map_err(|reason| format!("the names CLI's list doesn't match the registry program's ({reason}); update the names CLI"))?;
@@ -375,7 +446,11 @@ pub fn length_proof(id: &[u8; 32]) -> Result<(LengthProof, u8), String> {
 
 /// In tests: the proof from the repository's list, checked the same way.
 #[cfg(test)]
-pub fn length_proof(id: &[u8; 32]) -> Result<(LengthProof, u8), String> {
+fn make_proof(id: &[u8; 32]) -> Result<(LengthProof, u8), String> {
+    let slow = SLOW.lock().unwrap().iter().find(|(known, _)| known == id).map(|(_, wait)| *wait);
+    if let Some(wait) = slow {
+        std::thread::sleep(wait);
+    }
     let proof = ShortList::from_repo()?.prove(id).map_err(|reason| format!("no length proof: {reason}"))?;
     let tier = verify(&SHORTLIST_ROOT, id, &proof).map_err(|reason| format!("the length proof does not hold: {reason}"))?;
     Ok((proof, tier))
