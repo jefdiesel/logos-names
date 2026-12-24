@@ -1005,7 +1005,7 @@ import { inscribeTitle, inscribeChoice, inscribeFirstChoice, inscribeFee, inscri
   const kept = L.phrasePendingWith({}, home, 1000);
   check("phrase pending: kept as the folder and the time, nothing else", L.phrasePendingText(kept), JSON.stringify({ [home]: 1000 }));
   check("phrase pending: read back; damaged or missing text is none", [L.phrasePendingRead(L.phrasePendingText(kept)), L.phrasePendingRead(""), L.phrasePendingRead(undefined), L.phrasePendingRead("{x"), L.phrasePendingRead("[1]")], [kept, {}, {}, {}, {}]);
-  check("phrase pending: pressed again keeps the first time; a second wallet is beside it", [L.phrasePendingWith(kept, home, 5), L.phrasePendingWith(kept, other, 5)], [kept, { [home]: 1000, [other]: 5 }]);
+  check("phrase pending: pressed again takes the new time; a second wallet is beside it", [L.phrasePendingWith(kept, home, 5), L.phrasePendingWith(kept, other, 5)], [{ [home]: 5 }, { [home]: 1000, [other]: 5 }]);
   check("phrase pending: one settled leaves the other; the last one removes the setting", [L.phrasePendingWithout({ [home]: 1, [other]: 2 }, [home]), L.phrasePendingText(L.phrasePendingWithout(kept, [home]))], [{ [other]: 2 }, ""]);
   const here = { wallet: true, wallet_dir: home };
   check("phrase notice: the wallet in use, kept: said, with a backup", [L.phraseNotice(kept, here, true).backup, /can't show it again/.test(L.phraseNotice(kept, here, true).text)], [true, true]);
@@ -1020,6 +1020,8 @@ import { inscribeTitle, inscribeChoice, inscribeFirstChoice, inscribeFee, inscri
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   const create = qml.slice(qml.indexOf("function createWallet() {"), qml.indexOf("function createWalletNow("));
   check("Main.qml: the wallet is made only once the note is kept", [create.includes('"cli_create_wallet"'), /keepPhrasePending\([\s\S]*?phrasePendingWith[\s\S]*?function\(had\) \{\s*createWalletNow\(dir, !had\[dir\]\)/.test(create), (qml.match(/askLater\("cli_create_wallet"/g) || []).length], [false, true, 1]);
+  const now = qml.slice(qml.indexOf("function createWalletNow("), qml.indexOf("function restoreWallet("));
+  check("Main.qml: making it drops the note only when the module says a wallet was there already", [(now.match(/phraseSettled\(/g) || []).length, /if \(fresh && \/\^there is a wallet in \.\* already\/\.test\(String\(message\)\)\)\s*phraseSettled\(\[dir\]\)/.test(now)], [1, true]);
   check("Main.qml: no note kept, no wallet made", /\}, function\(message\) \{\s*walletBusy = false\s*walletError = "[^"]*no wallet was made/.test(create), true);
   check("Main.qml: settled by the button, a phrase file, a checked backup and both restores",
     ["root.phraseWritten(root.phraseFor)", "phraseSettled(Logic.backupHolds(value))", "phraseSettled([value && value.folder"].map((t) => qml.includes(t)).concat([

@@ -4395,10 +4395,10 @@ export function phrasePendingText(all) {
     return Object.keys(all).length > 0 ? JSON.stringify(all) : ""
 }
 
-/// `all` with folder `dir` added (`at` its time; one already there keeps its own).
+/// `all` with folder `dir` added, `at` its time: the last press, so a second try gets its full time.
 export function phrasePendingWith(all, dir, at) {
     var out = Object.assign({}, all)
-    if (dir && !out[dir])
+    if (dir)
         out[dir] = Number(at)
     return out
 }

@@ -6642,8 +6642,6 @@ Item {
             if (value && value.phrase) {
                 phraseFor = dir
                 recoveryPhrase = value.phrase
-            } else if (fresh) {
-                phraseSettled([dir])
             }
             if (value && value.problem)
                 walletError = sentence(value.problem)
