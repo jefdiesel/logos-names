@@ -333,6 +333,10 @@ file per package per version, test the signed files, one GitHub release, the pac
   nothing carried over and no `NAMES_RLN_ALLOCATOR`: list downloaded in 7 s, phonelink1225 registered, pass ready 2 min
   after messages turned on, free (600 per 10 min, from the public allocators; on 0.24.5 their lookups timed out, so this
   can come and go).
+- 2026-12-24: signed Mac-only files of build 052206f (names 1a04d3a2…, names_ui e0401fae…, on the Mini in
+  `/Volumes/exos162/logos/neon-build-pc/names-remote/signed-0250/`), tested with the real Android app on a Pixel 8 and
+  as an upgrade from signed 0.24.5, then installed on the real Basecamps for Jef's camera test. Not published. The published 0.25.0
+  adds Linux, so its bytes differ: install the published files on both Macs again.
 - Known limit: the phone's node has no messaging pass (RLN off). The network takes its messages today; if it starts to
   require proofs, a paired phone goes silent until the app has a pass.
 
