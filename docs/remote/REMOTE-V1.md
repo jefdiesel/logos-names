@@ -120,6 +120,7 @@ limit setting in v1. Unpairing or pausing rejects that phone's waiting requests.
    `exp` + 2 minutes, across restarts, and answers the same id with the same refusal, so it never reaches the approval sheet.
 16. The phone shows balances with the time it asked for them, by its own clock, and drops an `accounts` answer that comes after
    that question's `exp`.
+17. The phone asks for balances at most once a minute and 20 times an hour, so payments keep room in the 30 of item 6.
 
 ## Module methods (Names app only; every argument is a string)
 
