@@ -43,7 +43,7 @@ phone's `link` **and** `senderPub` is that phone's key. A phone pairing again re
 ## Requests
 
     req = {v:1, t:"req", id:<32 hex>, iat:<ms>, exp:<ms>, op, args}
-    res = {v:1, t:"res", re:<id>, ok, state, value?, error?}
+    res = {v:1, t:"res", re:<id>, at:<ms>, ok, state, value?, error?}
 
 - `exp - iat` ≤ 15 min, `iat` ≤ now + 2 min, `exp` > now; otherwise `error: "expired"` or `"clock"`.
 - The id is saved to disk **before** anything is queued, and kept until 24 h after `exp`. The same id with the
@@ -65,6 +65,27 @@ messages or any other module method.
 `send` goes into the same approval queue as an app's transfer, as `phone:<first 16 hex of the phone's key>`, an id no
 Basecamp app can have. The sheet says "Your phone (<name>) asks to send". It never auto-approves and there is no
 limit setting in v1. Unpairing or pausing rejects that phone's waiting requests.
+
+## Details both halves share
+
+1. Fields: `pair.accept = {v,t,re,name,perms}`, `pair.refuse = {v,t,re}`, `unpair = {v,t}`,
+   `perms = {v,t,at:<ms>,perms:{read,ask},paused:bool}`. The phone ignores a `perms` whose `at` is not newer than the
+   last one it took. `perms` are the person's choices; `paused` is separate.
+2. `res` carries `at:<ms>`, set by the computer and always increasing for one request id. The phone ignores a `res` whose
+   `at` is not newer than the last for that id, so a late `pending` never replaces `done`.
+3. `ok` is true only for `pending`, `running`, `done`. Refused before anything was queued: `ok:false, state:"refused"`,
+   `error` one of `expired`, `clock`, `not_allowed`, `too_many`, `bad_request` (unknown op or field, wrong type, same id
+   with another body). Refused by the wallet's own checks (bad name or amount): `state:"failed"`, `error` one plain sentence.
+4. `accounts` answers `state:"done"`. `network` is the wallet's network id, `account` is `Public/<base58>`, `label` may be
+   empty, `balance` is decimal text, or null when not read yet (ask again).
+5. A `send` id already saved is answered with its state before the time, pause and permission checks, so a retry never
+   reads `not_allowed` for a payment that went out. (The same-body check still comes first.)
+6. New `send` and `accounts` ids share 30 an hour; `status` has its own 60 an hour. Beyond that: `too_many`.
+7. A queued payment expires at the earlier of the request's `exp` and the wallet's usual 10 minutes. `status` for an id
+   the computer doesn't have: `state:"unknown"`.
+8. `failed` only when nothing can have been sent. When it was submitted but not seen in a block in time, or its job record
+   is gone: `unknown`, with `value:{tx}` when known. `unknown` may still become `done` later. The phone never offers
+   "Try again" on `unknown`, only "Check on your computer".
 
 ## Module methods (Names app only; every argument is a string)
 
