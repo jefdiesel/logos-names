@@ -32,13 +32,16 @@ Check value: secret = 32×0x11, computerPub = 32×0x22, phonePub = 32×0x33, che
 2. The phone scans, shows the computer's short key (no code yet), and after the person taps Connect
    sends `pair.request` with `psk = secret`: `{v:1, t:"pair.request", id, iat, exp, name}`.
 3. The first valid `pair.request` uses the offer up and fixes the phone's key. Only then does the computer make a random
-   `checkNonce` and send, with `psk = link`, `{v:1, t:"pair.check", re:<request id>, nonce:<64 hex>}`. Both sides now have
+   `checkNonce` and send, with `psk = link`, `{v:1, t:"pair.check", re:<request id>, nonce:<64 lowercase hex>}`. Both sides now have
    the code. The phone takes only the first valid `pair.check` for its request; until it comes it shows "Waiting for your
    computer" and no code. The same `pair.request` arriving again (same key and id) gets the same `pair.check` again; any other
    phone's request is dropped. So nobody can search for a key that gives the real phone's code. The computer shows the phone's name and the
    same code, and two choices, both **off**: *See balances* (and which public accounts) and *Ask to
    send*. The person allows or refuses.
 4. The computer sends, with `psk = link`, `{v:1, t:"pair.accept", re, name, perms}` or `pair.refuse`.
+   If `pair.accept` comes before the code was on the phone's screen, the phone doesn't connect by itself: once it has the
+   check it shows the code and connects only when the person taps "It's the same code"; Cancel sends `unpair`. While it
+   waits for that tap it doesn't give up (an exception to item 12). If the check never comes, it gives up as usual.
 5. `unpair` from either side ends it at once locally, whether or not the frame arrives.
 
 At most 5 phones. A paired phone is pinned by its key: a frame counts only if it opens with that
