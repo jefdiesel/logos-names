@@ -318,7 +318,7 @@ file per package per version, test the signed files, one GitHub release, the pac
   Live check on a test Basecamp: 5 skipped, a never-seen one handed out. Known limit: the app waits
   60 s for `token_new_account`; many skips on a slow wallet can outlast it.
 
-## Release 0.25.1 (NOT released yet)
+## Release 0.25.1 (release candidate, published 2026-12-24)
 
 - Names 0.25.0: branch names-remote on d504c43c (0.24.5). App and module together; the names tool stays 0.24.4. Notes:
   CHANGES-0.25.0.md. The change: Names Remote v1 (a phone paired by QR), the registration fixes and the Activity rows above.
@@ -338,7 +338,8 @@ file per package per version, test the signed files, one GitHub release, the pac
   2026-12-24). `msg.rs`: `starting_until` / `next_subscribe`. Never call `start` twice within `START_GRACE`.
 - Signed Mac-only 0.25.1 files (names 56c6077c…, names_ui f590d006…): on the Mini in
   `/Volumes/exos162/logos/neon-build-pc/names-remote/signed-0251/`. Camera pairing on the real Pixel and MacBook worked with
-  0.25.0. Not published. The published 0.25.1 adds Linux, so its bytes differ: install the published files on both Macs again.
+  0.25.0. Published as `names-0.25.1` (Mac + Linux: names 1dca23e7…, names_ui 29f16ba1…) and in
+  the package repository; Android 0.5.70 (`android-v0.5.70`) went out with it. The Mac half is byte-identical to the Mac-only files.
 - Known limit: the phone's node has no messaging pass (RLN off). The network takes its messages today; if it starts to
   require proofs, a paired phone goes silent until the app has a pass.
 
