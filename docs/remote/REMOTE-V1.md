@@ -39,9 +39,9 @@ Check value: secret = 32×0x11, computerPub = 32×0x22, phonePub = 32×0x33, che
    same code, and two choices, both **off**: *See balances* (and which public accounts) and *Ask to
    send*. The person allows or refuses.
 4. The computer sends, with `psk = link`, `{v:1, t:"pair.accept", re, name, perms}` or `pair.refuse`.
-   If `pair.accept` comes before the code was on the phone's screen, the phone doesn't connect by itself: once it has the
-   check it shows the code and connects only when the person taps "It's the same code"; Cancel sends `unpair`. While it
-   waits for that tap it doesn't give up (an exception to item 12). If the check never comes, it gives up as usual.
+   The phone never connects by itself: it shows the code and connects only when the person taps "It's the same code",
+   whichever of the tap and `pair.accept` comes first; Cancel sends `unpair`. Once it has `pair.accept` it doesn't give up
+   while it waits for that tap (an exception to item 12). If the check never comes, it gives up as usual.
 5. `unpair` from either side ends it at once locally, whether or not the frame arrives.
 
 At most 5 phones. A paired phone is pinned by its key: a frame counts only if it opens with that
@@ -112,6 +112,14 @@ limit setting in v1. Unpairing or pausing rejects that phone's waiting requests.
 12. A `pair.request`'s `exp` is the offer's `exp` + 2 minutes. The computer judges it by its own offer and clock: it counts until
    2 minutes after the offer's `exp`, if the offer wasn't cancelled or used. The QR is hidden at the offer's `exp`. The phone
    gives up 1 minute after the request's `exp`.
+14. The phone saves the computer's key with each `send`. It asks for `status`, and takes answers for that payment, only while
+   that same computer is linked; a payment asked of another computer keeps its last state. Pairing with the first computer
+   again continues it.
+15. The phone takes `state:"refused"` for a payment only while it has had no answer for it at all: a replayed request that is
+   refused never replaces `pending`, `running` or `unknown`. The computer saves a `send` id it refused until the request's
+   `exp` + 2 minutes, across restarts, and answers the same id with the same refusal, so it never reaches the approval sheet.
+16. The phone shows balances with the time it asked for them, by its own clock, and drops an `accounts` answer that comes after
+   that question's `exp`.
 
 ## Module methods (Names app only; every argument is a string)
 
