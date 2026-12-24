@@ -13641,7 +13641,7 @@ impl remote::Desk for Names {
 
     fn reject_waiting(&mut self, app: &str) {
         let store = self.store();
-        if store.reject_waiting(app, "the phone was paused or disconnected before this was approved", provider::now_ms()) {
+        if store.reject_waiting(app, "the phone was paused, disconnected or may not ask any more", provider::now_ms()) {
             store.save();
         }
     }
@@ -29750,7 +29750,10 @@ mod tests {
         let now = provider::now_ms();
         phone.deliver(&secret, &json!({ "v": 1, "t": "pair.request", "id": "aa".repeat(16), "iat": now, "exp": now + 600_000, "name": "Pixel 8" }));
         let shown = parsed(&names.remote_status());
-        assert_eq!(shown["value"]["waiting"], json!({ "id": "aa".repeat(16), "name": "Pixel 8", "code": remote_crypto::pair_code(&secret, &computer, phone.id.public()) }), "{shown}");
+        let check = phone.heard().last().unwrap_or_else(|| panic!("{shown}")).clone();
+        assert_eq!((check["t"].as_str(), check["re"].as_str()), (Some("pair.check"), Some("aa".repeat(16).as_str())));
+        let nonce = msg_crypto::parse_hex32(check["nonce"].as_str().unwrap()).unwrap();
+        assert_eq!(shown["value"]["waiting"], json!({ "id": "aa".repeat(16), "name": "Pixel 8", "code": remote_crypto::pair_code(&secret, &nonce, &computer, phone.id.public()) }), "{shown}");
         assert!(!shown.to_string().contains(&registry::hex(&phone.link)));
         let paired = parsed(&names.remote_pair_answer("aa".repeat(16), "true".into(), options.to_string()));
         assert_eq!(paired["value"]["phones"].as_array().map(Vec::len), Some(1), "{paired}");

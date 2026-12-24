@@ -42,6 +42,8 @@ const HOUR_MS: u64 = 60 * 60 * 1000;
 /// `send` and `accounts` together, and `status`, in an hour for each phone.
 pub const MAX_ASKS_PER_HOUR: usize = 30;
 pub const MAX_STATUS_PER_HOUR: usize = 60;
+/// Answers to one phone in an hour, whatever it sends; beyond that, silence (and nothing is written).
+pub const MAX_ANSWERS_PER_HOUR: usize = 120;
 const MAX_ACCOUNTS: usize = 8;
 const MAX_NAME: usize = 40;
 /// Frames already read, so the network handing one over twice does nothing.
@@ -97,7 +99,11 @@ struct Waiting {
     id: String,
     name: String,
     key: Key,
+    /// The QR's secret: the same request may arrive again, sealed with it.
+    secret: Key,
     link: Key,
+    /// The computer's part of the code (`pair.check`).
+    nonce: Key,
     code: String,
     expires: u64,
 }
@@ -175,7 +181,11 @@ pub struct Remote {
     ledger: Vec<Entry>,
     looks: Vec<Look>,
     seen: VecDeque<Key>,
+    /// Whom a frame was answered in the last hour, and when.
+    answered: Vec<(Key, u64)>,
     out: Vec<(Key, Vec<u8>)>,
+    /// The last save failed: what is on disk is older than this (`save_again`).
+    unsaved: bool,
 }
 
 fn text_of(value: &Value) -> &str {
@@ -189,6 +199,18 @@ fn is_id(text: &str) -> bool {
 /// Whether `body` has exactly these fields.
 fn only(body: &Value, fields: &[&str]) -> bool {
     body.as_object().is_some_and(|map| map.len() == fields.len() && fields.iter().all(|field| map.contains_key(*field)))
+}
+
+/// Whether `body` is a whole `pair.request`.
+fn pair_request_ok(body: &Value) -> bool {
+    only(body, &["v", "t", "id", "iat", "exp", "name"])
+        && body["v"] == 1
+        && body["t"] == "pair.request"
+        && is_id(text_of(&body["id"]))
+        && body["name"].is_string()
+        // Its time is judged by this computer's own offer and clock (`lapse`), not by these.
+        && body["iat"].is_u64()
+        && body["exp"].is_u64()
 }
 
 /// Whether a request made at `iat` and good until `exp` may be taken now.
@@ -315,7 +337,21 @@ impl Remote {
         Ok(())
     }
 
-    fn save(&self) -> Result<(), String> {
+    fn save(&mut self) -> Result<(), String> {
+        let saved = self.write();
+        self.unsaved = saved.is_err();
+        saved
+    }
+
+    /// Saves what the last save couldn't. Until it does, a restart would bring back what was on disk
+    /// before: a phone disconnected since, for one.
+    pub fn save_again(&mut self) {
+        if self.unsaved {
+            let _ = self.save();
+        }
+    }
+
+    fn write(&self) -> Result<(), String> {
         let dir = self.dir.as_ref().ok_or("no folder to keep phones in")?;
         let phones: Vec<Value> = self
             .phones
@@ -338,7 +374,16 @@ impl Remote {
 
     /// Whether anything may come from a phone, or is still owed to one.
     pub fn active(&self) -> bool {
-        self.offer.is_some() || self.waiting.is_some() || !self.phones.is_empty() || !self.out.is_empty()
+        self.offer.is_some() || self.waiting.is_some() || !self.phones.is_empty() || !self.out.is_empty() || self.unsaved
+    }
+
+    /// Every key a frame for this computer can be sealed with now, or None before `load`. Only what
+    /// opens with one of them is worth keeping (`Messenger::set_remote_keys`).
+    pub fn keys(&self) -> Option<Vec<Key>> {
+        self.dir.as_ref()?;
+        let offer = self.offer.iter().map(|offer| offer.secret);
+        let waiting = self.waiting.iter().flat_map(|waiting| [waiting.secret, waiting.link]);
+        Some(offer.chain(waiting).chain(self.phones.iter().map(|phone| phone.link)).collect())
     }
 
     /// Whether a phone's payment may still change (the queue is then read again).
@@ -493,7 +538,7 @@ impl Remote {
             self.phones[at] = before;
             return Err(why);
         }
-        if phone.paused && !before.paused {
+        if phone.paused && !before.paused || !phone.ask && before.ask {
             desk.reject_waiting(&phone.app());
         }
         self.push(phone.key, &phone.link, &json!({ "v": 1, "t": "perms", "at": phone.perms_at, "perms": phone.perms(), "paused": phone.paused }));
@@ -512,7 +557,7 @@ impl Remote {
     fn forget(&mut self, at: usize, desk: &mut dyn Desk) -> Result<(), String> {
         let phone = self.phones.remove(at);
         desk.reject_waiting(&phone.app());
-        self.save()
+        self.save().map_err(|_| "The phone is disconnected, but that couldn't be saved yet. Names keeps trying: leave it open.".to_owned())
     }
 
     /// One frame off the network. Anything not from a pinned phone, or for the QR shown now, does
@@ -525,6 +570,16 @@ impl Remote {
         if let Some(offer) = &self.offer {
             if let Some(opened) = crypto::open(&self.me, &offer.secret, frame) {
                 self.pair_request(&opened, now);
+                return;
+            }
+        }
+        // The same request again (its answer may have been lost): the same `pair.check` again. The
+        // offer is used up, so a request from any other phone, or another request, does nothing.
+        if let Some(waiting) = &self.waiting {
+            if let Some(opened) = crypto::open(&self.me, &waiting.secret, frame) {
+                if opened.from == waiting.key && pair_request_ok(&opened.body) && opened.body["id"] == waiting.id.as_str() {
+                    self.pair_check(now);
+                }
                 return;
             }
         }
@@ -544,6 +599,12 @@ impl Remote {
             .find_map(|(at, phone)| crypto::open(&self.me, &phone.link, frame).filter(|opened| opened.from == phone.key).map(|opened| (at, opened)));
         let Some((at, opened)) = found else { return };
         if self.seen.contains(&opened.id) {
+            return;
+        }
+        // Over the hour's answers: nothing is read, saved or said. The frame isn't remembered either,
+        // so the same one is good again once there is room.
+        let answers = opened.body["v"] == 1 && opened.body["t"] == "req" && is_id(text_of(&opened.body["id"]));
+        if answers && !self.may_answer(&opened.from, now) {
             return;
         }
         self.seen.push_back(opened.id);
@@ -571,17 +632,11 @@ impl Remote {
 
     fn pair_request(&mut self, opened: &crypto::Opened, now: u64) {
         let body = &opened.body;
-        let good = only(body, &["v", "t", "id", "iat", "exp", "name"])
-            && body["v"] == 1
-            && body["t"] == "pair.request"
-            && is_id(text_of(&body["id"]))
-            && body["name"].is_string()
-            // Its time is judged by this computer's own offer and clock (`lapse`), not by these.
-            && body["iat"].is_u64()
-            && body["exp"].is_u64();
-        if !good {
+        if !pair_request_ok(body) {
             return;
         }
+        // Made now, with the phone's key already fixed by this frame.
+        let Ok(nonce) = registry::fresh_bytes::<32>() else { return };
         // The first good one uses the code up.
         let Some(offer) = self.offer.take() else { return };
         let computer = public_key_of(&self.me);
@@ -590,10 +645,31 @@ impl Remote {
             id: text_of(&body["id"]).to_owned(),
             name: if name.trim().is_empty() { "Phone".to_owned() } else { name },
             key: opened.from,
+            secret: offer.secret,
             link: crypto::link_key(&offer.secret, &computer, &opened.from),
-            code: crypto::pair_code(&offer.secret, &computer, &opened.from),
+            nonce,
+            code: crypto::pair_code(&offer.secret, &nonce, &computer, &opened.from),
             expires: now + OFFER_MS,
         });
+        self.pair_check(now);
+    }
+
+    /// Sends the waiting phone what it needs to show the code.
+    fn pair_check(&mut self, now: u64) {
+        let Some((key, link, id, nonce)) = self.waiting.as_ref().map(|w| (w.key, w.link, w.id.clone(), w.nonce)) else { return };
+        if self.may_answer(&key, now) {
+            self.push(key, &link, &json!({ "v": 1, "t": "pair.check", "re": id, "nonce": registry::hex(&nonce) }));
+        }
+    }
+
+    /// Counts an answer to `phone`, if this hour has room for one more.
+    fn may_answer(&mut self, phone: &Key, now: u64) -> bool {
+        self.answered.retain(|(_, at)| at.saturating_add(HOUR_MS) > now);
+        if self.answered.iter().filter(|(key, _)| key == phone).count() >= MAX_ANSWERS_PER_HOUR {
+            return false;
+        }
+        self.answered.push((*phone, now));
+        true
     }
 
     /// `at` for an answer about `id`: now, and always after the last one.
@@ -900,12 +976,22 @@ mod tests {
         json!({ "v": 1, "t": "pair.request", "id": hex_id(99), "iat": now, "exp": now + OFFER_MS, "name": name })
     }
 
+    /// The code `phone` shows: from the `pair.check` it got, never from the computer's own screen.
+    fn code_heard(remote: &mut Remote, phone: &Key, secret: &Key, re: &str) -> String {
+        let link = crypto::link_key(secret, &public_key_of(&ME), &public_key_of(phone));
+        let check = one(heard(remote, phone, &link));
+        let nonce = check["nonce"].as_str().unwrap_or_else(|| panic!("{check}"));
+        assert_eq!(check, json!({ "v": 1, "t": "pair.check", "re": re, "nonce": nonce }));
+        crypto::pair_code(secret, &msg_crypto::parse_hex32(nonce).unwrap(), &public_key_of(&ME), &public_key_of(phone))
+    }
+
     /// Pairs `phone` and answers with its link.
     fn pair(remote: &mut Remote, desk: &mut Fake, phone: &Key, options: Options, now: u64) -> Key {
         let started = remote.pair_start(now).unwrap();
         let secret = scan(started["qr"].as_str().unwrap());
         remote.frame(&sealed(phone, &secret, &pair_body("Pixel 8", now)), now, desk);
         let link = crypto::link_key(&secret, &public_key_of(&ME), &public_key_of(phone));
+        code_heard(remote, phone, &secret, &hex_id(99));
         remote.pair_answer(&hex_id(99), true, &options, "alice", now, desk).unwrap();
         let got = heard(remote, phone, &link);
         // First of all; what a phone paired again asked before may follow, with how it ended.
@@ -951,7 +1037,7 @@ mod tests {
         remote.frame(&sealed(&PHONE, &secret, &pair_body("Pixel\u{202E} 8\n", NOW)), NOW, &mut desk);
         let shown = remote.status(true, NOW);
         let phone_pub = public_key_of(&PHONE);
-        assert_eq!(shown["waiting"], json!({ "id": hex_id(99), "name": "Pixel 8", "code": crypto::pair_code(&secret, &public_key_of(&ME), &phone_pub) }));
+        assert_eq!(shown["waiting"], json!({ "id": hex_id(99), "name": "Pixel 8", "code": code_heard(&mut remote, &PHONE, &secret, &hex_id(99)) }));
         assert!(shown["offer"].is_null() && shown["phones"].as_array().unwrap().is_empty(), "{shown}");
         assert!(!Remote::kept(&dir), "nothing is kept before the person allows it");
         remote.pair_answer(&hex_id(99), true, &options("{}").unwrap(), "alice", NOW, &mut desk).unwrap();
@@ -983,6 +1069,7 @@ mod tests {
         remote.frame(&sealed(&[3; 32], &secret, &pair_body("Two", NOW)), NOW, &mut desk);
         assert_eq!(remote.status(true, NOW)["waiting"]["name"], "One", "the first scan uses the code up");
         // Closing the screen refuses it.
+        remote.take_out();
         remote.pair_cancel();
         let link = crypto::link_key(&secret, &public_key_of(&ME), &public_key_of(&PHONE));
         assert_eq!(one(heard(&mut remote, &PHONE, &link)), json!({ "v": 1, "t": "pair.refuse", "re": hex_id(99) }));
@@ -1024,6 +1111,7 @@ mod tests {
         assert!(remote.status(true, NOW)["waiting"].is_null() && !remote.status(true, NOW)["offer"].is_null());
         // Refused, and a phone nobody answered in time.
         remote.frame(&sealed(&PHONE, &secret, &pair_body("Pixel 8", NOW)), NOW, &mut desk);
+        remote.take_out();
         remote.pair_answer(&hex_id(99), false, &Options::default(), "", NOW, &mut desk).unwrap();
         let link = crypto::link_key(&secret, &public_key_of(&ME), &public_key_of(&PHONE));
         assert_eq!(one(heard(&mut remote, &PHONE, &link))["t"], "pair.refuse");
@@ -1071,6 +1159,7 @@ mod tests {
         remote.frame(&sealed(&PHONE, &secret, &pair_body("Six", NOW)), NOW, &mut desk);
         let why = remote.pair_answer(&hex_id(99), true, &all(), "", NOW, &mut desk).unwrap_err();
         assert!(why.contains("5 phones"), "{why}");
+        remote.take_out();
         assert_eq!(remote.phones.len(), MAX_PHONES);
         assert!(!remote.status(true, NOW)["waiting"].is_null(), "still there to refuse, or to allow after disconnecting one");
         // One of the five again: replaced, with only what is chosen now; its old link is dead.
@@ -1333,6 +1422,139 @@ mod tests {
         let link = pair(&mut remote, &mut desk, &PHONE, all(), NOW + 4);
         assert_eq!(ask(&mut remote, &mut desk, &link, &send_body(1, NOW), NOW + 5)[0]["state"], "rejected");
         assert_eq!(desk.sends.len(), 2);
+    }
+
+    /// The code needs a nonce this computer makes only once the phone's key is fixed, new for each
+    /// pairing, and the same request arriving again gets the same one again.
+    #[test]
+    fn remote_the_code_needs_a_nonce_sent_once_the_phones_key_is_fixed() {
+        let (mut remote, mut desk, _) = fresh("check");
+        let mut codes = Vec::new();
+        for _ in 0..2 {
+            let secret = scan(remote.pair_start(NOW).unwrap()["qr"].as_str().unwrap());
+            assert!(remote.take_out().iter().all(|(_, frame)| crypto::open(&PHONE, &secret, frame).is_none()), "nothing of it before a phone asks");
+            let link = crypto::link_key(&secret, &public_key_of(&ME), &public_key_of(&PHONE));
+            let body = pair_body("Pixel 8", NOW);
+            remote.frame(&sealed(&PHONE, &secret, &body), NOW, &mut desk);
+            let first = remote.take_out();
+            let read = |out: &[(Key, Vec<u8>)]| one(out.iter().filter_map(|(_, frame)| crypto::open(&PHONE, &link, frame)).map(|o| o.body).collect());
+            let check = read(&first);
+            assert_eq!((check["t"].as_str(), check["re"].as_str()), (Some("pair.check"), Some(hex_id(99).as_str())));
+            let nonce = msg_crypto::parse_hex32(check["nonce"].as_str().unwrap()).unwrap();
+            let code = crypto::pair_code(&secret, &nonce, &public_key_of(&ME), &public_key_of(&PHONE));
+            assert_eq!(remote.status(true, NOW)["waiting"]["code"], code.as_str());
+            // The same request again, a minute later: the same nonce.
+            remote.frame(&sealed(&PHONE, &secret, &body), NOW + 60_000, &mut desk);
+            assert_eq!(read(&remote.take_out()), check);
+            // Another phone, another request of this one, or a changed one: nothing, and nothing changes.
+            let mut other_id = body.clone();
+            other_id["id"] = json!(hex_id(98));
+            let mut more = body.clone();
+            more["more"] = json!(1);
+            for (who, body) in [([3; 32], &body), (PHONE, &other_id), (PHONE, &more)] {
+                remote.frame(&sealed(&who, &secret, body), NOW, &mut desk);
+                assert!(remote.take_out().is_empty(), "{body}");
+            }
+            assert_eq!(remote.status(true, NOW)["waiting"]["code"], code.as_str());
+            codes.push(nonce);
+            // Answered: the request again does nothing.
+            remote.pair_answer(&hex_id(99), false, &Options::default(), "", NOW, &mut desk).unwrap();
+            remote.take_out();
+            remote.frame(&sealed(&PHONE, &secret, &body), NOW, &mut desk);
+            assert!(remote.take_out().is_empty());
+        }
+        assert_ne!(codes[0], codes[1]);
+    }
+
+    #[test]
+    fn remote_a_phone_gets_120_answers_an_hour_then_silence() {
+        let (mut remote, mut desk, dir) = fresh("silence");
+        let link = pair(&mut remote, &mut desk, &PHONE, all(), NOW);
+        let other = pair(&mut remote, &mut desk, &[4; 32], all(), NOW);
+        // The pairing's own check was the first. Bad requests, refusals and repeats all count.
+        assert_eq!(one(ask(&mut remote, &mut desk, &link, &send_body(1, NOW), NOW))["state"], "pending");
+        for n in 0..MAX_ANSWERS_PER_HOUR as u64 - 2 {
+            let body = if n % 2 == 0 { send_body(1, NOW) } else { op_body(1000 + n, NOW, "nothing", json!({})) };
+            assert_eq!(ask(&mut remote, &mut desk, &link, &body, NOW).len(), 1, "{n}");
+        }
+        let saved = std::fs::read(dir.join(STORE_FILE)).unwrap();
+        let extra = sealed(&PHONE, &link, &send_body(2, NOW));
+        for frame in [&extra, &sealed(&PHONE, &link, &send_body(1, NOW)), &sealed(&PHONE, &link, &op_body(3, NOW, "status", json!({ "id": hex_id(1) })))] {
+            remote.frame(frame, NOW, &mut desk);
+        }
+        assert!(remote.take_out().is_empty());
+        assert_eq!(desk.sends.len(), 1, "nor is anything queued");
+        assert_eq!(std::fs::read(dir.join(STORE_FILE)).unwrap(), saved, "nor written");
+        // Another phone isn't held up, how a payment ends is still told, and unpair still works.
+        remote.frame(&sealed(&[4; 32], &other, &op_body(1, NOW, "accounts", json!({}))), NOW, &mut desk);
+        assert_eq!(one(heard(&mut remote, &[4; 32], &other))["state"], "done");
+        desk.queue.values_mut().next().unwrap().state = "done";
+        remote.refresh(NOW, &mut desk);
+        assert_eq!(one(heard(&mut remote, &PHONE, &link))["state"], "done");
+        // The very frame that got no answer is good once the hour has room.
+        remote.answered.iter_mut().for_each(|(_, at)| *at -= HOUR_MS);
+        remote.frame(&extra, NOW + 1, &mut desk);
+        assert_eq!(one(heard(&mut remote, &PHONE, &link))["state"], "pending");
+        remote.frame(&sealed(&PHONE, &link, &json!({ "v": 1, "t": "unpair" })), NOW, &mut desk);
+        assert_eq!(remote.phones.len(), 1);
+    }
+
+    /// A disk that fails for a moment can't bring a disconnected phone back.
+    #[test]
+    fn remote_a_disconnect_that_couldnt_be_saved_is_saved_later() {
+        let (mut remote, mut desk, dir) = fresh("unsaved");
+        pair(&mut remote, &mut desk, &PHONE, all(), NOW);
+        let id = remote.phones[0].id();
+        let kept = std::fs::read(dir.join(STORE_FILE)).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::write(&dir, b"in the way").unwrap();
+        assert!(remote.unpair(&id, &mut desk).unwrap_err().contains("couldn't be saved yet"));
+        assert!(remote.phones.is_empty() && remote.active(), "gone here, and still to be written");
+        remote.take_out();
+        remote.save_again();
+        assert!(remote.active(), "it still can't");
+        std::fs::remove_file(&dir).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(STORE_FILE), kept).unwrap();
+        let after_a_restart = || {
+            let mut again = Remote::default();
+            again.load(&dir, &ME).unwrap();
+            again.phones.len()
+        };
+        assert_eq!(after_a_restart(), 1);
+        remote.save_again();
+        assert_eq!(after_a_restart(), 0);
+        assert!(!remote.active());
+    }
+
+    #[test]
+    fn remote_turning_asking_off_rejects_what_waits() {
+        let (mut remote, mut desk, _) = fresh("ask-off");
+        let link = pair(&mut remote, &mut desk, &PHONE, all(), NOW);
+        let id = remote.phones[0].id();
+        ask(&mut remote, &mut desk, &link, &send_body(1, NOW), NOW);
+        remote.set(&id, &options(r#"{"read":false}"#).unwrap(), NOW + 1, &mut desk).unwrap();
+        assert_eq!(desk.queue.values().next().unwrap().state, "pending", "balances have nothing to do with it");
+        remote.set(&id, &options(r#"{"ask":false}"#).unwrap(), NOW + 2, &mut desk).unwrap();
+        assert_eq!(heard(&mut remote, &PHONE, &link).last().unwrap()["state"], "rejected");
+    }
+
+    /// What `Messenger` filters arriving frames with: nothing usable is ever missing from it.
+    #[test]
+    fn remote_keys_are_those_of_the_offer_the_waiting_phone_and_the_phones() {
+        assert_eq!(Remote::default().keys(), None, "not known before the store is read");
+        let (mut remote, mut desk, _) = fresh("keys");
+        assert_eq!(remote.keys(), Some(vec![]));
+        let link = pair(&mut remote, &mut desk, &PHONE, all(), NOW);
+        let secret = scan(remote.pair_start(NOW).unwrap()["qr"].as_str().unwrap());
+        // Hidden, and still good for a phone up to two minutes late.
+        remote.status(true, NOW + OFFER_MS + 60_000);
+        assert_eq!(remote.keys(), Some(vec![secret, link]));
+        remote.frame(&sealed(&[4; 32], &secret, &pair_body("Two", NOW)), NOW, &mut desk);
+        let waiting = crypto::link_key(&secret, &public_key_of(&ME), &public_key_of(&[4; 32]));
+        assert_eq!(remote.keys(), Some(vec![secret, waiting, link]));
+        remote.pair_cancel();
+        assert_eq!(remote.keys(), Some(vec![link]), "a cancelled pairing's are gone at once");
     }
 
     #[test]

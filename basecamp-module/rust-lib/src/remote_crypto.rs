@@ -117,10 +117,11 @@ pub fn link_key(secret: &Key, computer: &Key, phone: &Key) -> Key {
     hkdf_sha256(secret, &[&computer[..], &phone[..]].concat(), b"names/remote/v1/link")
 }
 
-/// The six digits both screens show, which the person compares.
-pub fn pair_code(secret: &Key, computer: &Key, phone: &Key) -> String {
+/// The six digits both screens show, which the person compares. `nonce` is the computer's, made once
+/// the phone's key is fixed: nobody can search beforehand for a key that gives the same digits.
+pub fn pair_code(secret: &Key, nonce: &Key, computer: &Key, phone: &Key) -> String {
     // HKDF's first 8 bytes don't depend on how many are asked for.
-    let derived = hkdf_sha256(secret, &[&computer[..], &phone[..]].concat(), b"names/remote/v1/code");
+    let derived = hkdf_sha256(&[&secret[..], &nonce[..]].concat(), &[&computer[..], &phone[..]].concat(), b"names/remote/v1/code");
     let number = u64::from_be_bytes(derived[..8].try_into().expect("8 bytes"));
     format!("{:06}", number % 1_000_000)
 }
@@ -145,14 +146,21 @@ mod tests {
         assert_eq!(public_key_of(&key(&v["phone_secret"])), phone);
         assert_eq!(encode_offer(&computer, &secret, v["exp"].as_u64().unwrap()), v["qr"]);
         assert_eq!(registry::hex(&link_key(&secret, &computer, &phone)), v["link"]);
-        assert_eq!(pair_code(&secret, &computer, &phone), v["code"]);
+        assert_eq!(pair_code(&secret, &key(&v["check_nonce"]), &computer, &phone), v["code"]);
+    }
+
+    /// The check value in docs/remote/REMOTE-V1.md, Pairing.
+    #[test]
+    fn remote_pair_code_is_the_specs_check_value() {
+        assert_eq!(pair_code(&[0x11; 32], &[0x44; 32], &[0x22; 32], &[0x33; 32]), "192325");
+        assert_ne!(pair_code(&[0x11; 32], &[0x45; 32], &[0x22; 32], &[0x33; 32]), "192325", "the nonce counts");
     }
 
     #[test]
     fn remote_vectors_good_frames_seal_and_open_byte_for_byte() {
         let v = vectors();
         let frames = v["frames"].as_array().unwrap();
-        assert_eq!(frames.len(), 4);
+        assert_eq!(frames.len(), 5);
         for f in frames {
             let what = f["name"].as_str().unwrap();
             let body = f["body"].as_str().unwrap();
