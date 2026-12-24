@@ -1,7 +1,7 @@
 {
  "schemaVersion": 2,
  "repositoryName": "logos-names",
- "generatedAt": "2026-12-24T09:12:31Z",
+ "generatedAt": "2026-12-24T09:41:18Z",
  "packages": [
   {
    "name": "names",
@@ -469,117 +469,6 @@
    ]
   },
   {
-   "name": "logos_pioneers_core",
-   "versions": [
-    {
-     "releasedAt": "2026-12-23T15:44:17Z",
-     "publisherRef": "pioneers-0.7.0",
-     "url": "https://github.com/jefdiesel/lp0001-nft-gate/releases/download/pioneers-0.7.0/logos_pioneers_core-0.5.0.lgx",
-     "urls": [
-      "https://github.com/jefdiesel/lp0001-nft-gate/releases/download/pioneers-0.7.0/logos_pioneers_core-0.5.0.lgx"
-     ],
-     "size": 18042675,
-     "sha256": "0a5017c74a1c3b94e0ad48f09f53ae4817f2c52a16b5def1b2ce8f2eb7f62e7c",
-     "rootHash": "db900ee6fda21e31eed16950b038aae2ee66ca1614e0b8f4ebcd455cd18288ef",
-     "manifest": {
-      "author": "lns:nameswallet",
-      "category": "wallet",
-      "dependencies": [],
-      "description": "Built-in LEZ wallet implementing the Names Wallet SDK 1.1 (including LP-0001 NFT and on-chain membership proof APIs), plus faucet and read-only sequencer proxy for Logos Pioneers",
-      "display_name": "Logos Pioneers Wallet",
-      "hashes": {
-       "assets": "5f232c1df0a3b0acfa5942d299ef005619b3da917c63256df57f7bbc9e1c7460",
-       "root": "db900ee6fda21e31eed16950b038aae2ee66ca1614e0b8f4ebcd455cd18288ef",
-       "variants": "89a72f72611f4dc8e062fb8044c727368bfcc9396974f7dd0f86ea84c261bc55",
-       "variants/darwin-arm64": "305e51a011caed032f9a35ecc53f2d9f297b324824ffa9081d2ee7ed9a0c9697",
-       "variants/linux-amd64": "64a59a49dbcea22d69ae7f2b86f775b01f8ffcb5fbb3e1d80abf59afeb1d6011"
-      },
-      "icon": "",
-      "main": {
-       "darwin-arm64": "logos_pioneers_core_plugin.dylib",
-       "linux-amd64": "logos_pioneers_core_plugin.so"
-      },
-      "manifestVersion": "0.6.0",
-      "name": "logos_pioneers_core",
-      "type": "core",
-      "version": "0.5.0"
-     },
-     "signature": {
-      "algorithm": "ed25519",
-      "did": "did:jwk:eyJjcnYiOiJFZDI1NTE5Iiwia3R5IjoiT0tQIiwieCI6IndubmsyemJEWTI3VGxMZmpWbWhyYUlqR0FscHNkbF9DY0VUTUt3Yk5xbXMifQ",
-      "linkedDids": [],
-      "signature": "1UZq9qY3AOoeOR9us4fIfGig+GEbg+r7utcoZGWYwROez0x7OqItSuJOkoelXYLnbH6gstqK/2RCMIMfByr9Ag==",
-      "signer": {
-       "name": "LNS",
-       "url": "https://github.com/jefdiesel/lp0001-nft-gate"
-      },
-      "version": 1
-     }
-    }
-   ]
-  },
-  {
-   "name": "logos_pioneers",
-   "versions": [
-    {
-     "releasedAt": "2026-12-23T15:44:17Z",
-     "publisherRef": "pioneers-0.7.0",
-     "url": "https://github.com/jefdiesel/lp0001-nft-gate/releases/download/pioneers-0.7.0/logos_pioneers-0.7.0.lgx",
-     "urls": [
-      "https://github.com/jefdiesel/lp0001-nft-gate/releases/download/pioneers-0.7.0/logos_pioneers-0.7.0.lgx"
-     ],
-     "size": 14731571,
-     "sha256": "840ac43a4105a1017588458f832041c01cb11ffae83e18d69b8be03826c39f6d",
-     "rootHash": "e30db0dc73aa693b26373500c21e2cda9ba491d34a8806237fb71fc023259d6e",
-     "manifest": {
-      "author": "lns:nameswallet",
-      "category": "social",
-      "dependencies": [
-       {
-        "name": "logos_pioneers_core",
-        "version": ">=0.5.0"
-       }
-      ],
-      "description": "Claim a free Logos Pioneers NFT into your private account, prove membership privately, enter the Logos Pioneers room, and claim or add collections",
-      "display_name": "Logos Pioneers",
-      "hashes": {
-       "assets": "104ca19bd1d87b7761b3ca17a0a356f14a05a6e39c138995e570f949f5f318fe",
-       "root": "e30db0dc73aa693b26373500c21e2cda9ba491d34a8806237fb71fc023259d6e",
-       "variants": "54cf2b5f071e557d95ee026294dc7a4104cf37d5bbe62ccfee363790a0b4fc34",
-       "variants/darwin-arm64": "2c0d9f0ca4fa739ff77e0516aefa87408893d5da2f41ae05297e6ac366e63349",
-       "variants/linux-amd64": "0a21aa8e7c8ae950c36ef7b3a68b39bf41f933311b58ac21f472ce4739117c5d"
-      },
-      "icon": "assets/icon.png",
-      "main": {},
-      "manifestVersion": "0.6.0",
-      "name": "logos_pioneers",
-      "optional_dependencies": [
-       "names"
-      ],
-      "type": "ui_qml",
-      "version": "0.7.0",
-      "view": "qml/Main.qml"
-     },
-     "signature": {
-      "algorithm": "ed25519",
-      "did": "did:jwk:eyJjcnYiOiJFZDI1NTE5Iiwia3R5IjoiT0tQIiwieCI6IndubmsyemJEWTI3VGxMZmpWbWhyYUlqR0FscHNkbF9DY0VUTUt3Yk5xbXMifQ",
-      "linkedDids": [],
-      "signature": "nBztnlsa1dxEKYUzWy+cn3wCZToL8ksbpYcnGiM8phNFEnPSbR7vh0Rf6rDlI9PmRcw9EcstjRK6CXWqgJFDBw==",
-      "signer": {
-       "name": "LNS",
-       "url": "https://github.com/jefdiesel/lp0001-nft-gate"
-      },
-      "version": 1
-     },
-     "icon": {
-      "path": "f52ecbdfd9b11888ab4beed22c2e812f0a3623fabc220d1b704d97d7f76f2cce.png",
-      "sha256": "f52ecbdfd9b11888ab4beed22c2e812f0a3623fabc220d1b704d97d7f76f2cce",
-      "size": 57195
-     }
-    }
-   ]
-  },
-  {
    "name": "lns_browser_core",
    "versions": [
     {
@@ -695,6 +584,117 @@
       "path": "1e3d8571db1cdfe947b3c77264b80fc4ba45048f5799ae60ea3fb78688add41a.png",
       "sha256": "1e3d8571db1cdfe947b3c77264b80fc4ba45048f5799ae60ea3fb78688add41a",
       "size": 11443
+     }
+    }
+   ]
+  },
+  {
+   "name": "logos_pioneers_core",
+   "versions": [
+    {
+     "releasedAt": "2026-12-24T09:41:18Z",
+     "publisherRef": "pioneers-0.7.1",
+     "url": "https://github.com/jefdiesel/lp0001-nft-gate/releases/download/pioneers-0.7.1/logos_pioneers_core-0.5.1.lgx",
+     "urls": [
+      "https://github.com/jefdiesel/lp0001-nft-gate/releases/download/pioneers-0.7.1/logos_pioneers_core-0.5.1.lgx"
+     ],
+     "size": 18257894,
+     "sha256": "65ad5c7dab779d32c11ed9a5a316101d6d61d89814dd861b3f32f15794484651",
+     "rootHash": "9bbd1df8d34aad286070cacf06e509e06cbd2ab27c80d87e62cd46b27d08d130",
+     "manifest": {
+      "author": "lns:nameswallet",
+      "category": "wallet",
+      "dependencies": [],
+      "description": "Built-in LEZ wallet implementing the Names Wallet SDK 1.1 (including LP-0001 NFT and on-chain membership proof APIs), plus faucet and read-only sequencer proxy for Logos Pioneers",
+      "display_name": "Logos Pioneers Wallet",
+      "hashes": {
+       "assets": "fd56d88bda41f2fe023adad7b2cb86e9b76bde361a1c40444a6b3e44e57171b7",
+       "root": "9bbd1df8d34aad286070cacf06e509e06cbd2ab27c80d87e62cd46b27d08d130",
+       "variants": "8e1769d36bb69982ef7418bdac46d32ab7dfdec3fc3e4113376288ea5bad00f4",
+       "variants/darwin-arm64": "9aff95fc5712d6e049be0c9d6e16ce3840675a06135d076a32805cd465ec7d02",
+       "variants/linux-amd64": "0033baa2e3316376cdc68f2d37c3e084044e9eaa0a7b50203249d15019541b99"
+      },
+      "icon": "",
+      "main": {
+       "darwin-arm64": "logos_pioneers_core_plugin.dylib",
+       "linux-amd64": "logos_pioneers_core_plugin.so"
+      },
+      "manifestVersion": "0.6.0",
+      "name": "logos_pioneers_core",
+      "type": "core",
+      "version": "0.5.1"
+     },
+     "signature": {
+      "algorithm": "ed25519",
+      "did": "did:jwk:eyJjcnYiOiJFZDI1NTE5Iiwia3R5IjoiT0tQIiwieCI6IndubmsyemJEWTI3VGxMZmpWbWhyYUlqR0FscHNkbF9DY0VUTUt3Yk5xbXMifQ",
+      "linkedDids": [],
+      "signature": "PDWaHQbArJaIoEt/ZVk1iHxxE9OFdkIBGaXOYD+/I1Om7xyzqPjWHrYWSMxu8PaERpS1o+V4PafP+e5sH5bABg==",
+      "signer": {
+       "name": "LNS",
+       "url": "https://github.com/jefdiesel/lp0001-nft-gate"
+      },
+      "version": 1
+     }
+    }
+   ]
+  },
+  {
+   "name": "logos_pioneers",
+   "versions": [
+    {
+     "releasedAt": "2026-12-24T09:41:18Z",
+     "publisherRef": "pioneers-0.7.1",
+     "url": "https://github.com/jefdiesel/lp0001-nft-gate/releases/download/pioneers-0.7.1/logos_pioneers-0.7.1.lgx",
+     "urls": [
+      "https://github.com/jefdiesel/lp0001-nft-gate/releases/download/pioneers-0.7.1/logos_pioneers-0.7.1.lgx"
+     ],
+     "size": 14785695,
+     "sha256": "c64a70431a3ea27a3cbf1c6603b57d68d30ea303b6e7c539e1c9b3d509bd57a6",
+     "rootHash": "d815557ea739975fccbf69ed271197be09ab388a98838faaa0ce3237aecddc8d",
+     "manifest": {
+      "author": "lns:nameswallet",
+      "category": "social",
+      "dependencies": [
+       {
+        "name": "logos_pioneers_core",
+        "version": ">=0.5.1"
+       }
+      ],
+      "description": "Claim a free Logos Pioneers NFT into your private account, prove membership privately, enter the Logos Pioneers room, and claim or add collections",
+      "display_name": "Logos Pioneers",
+      "hashes": {
+       "assets": "a1135948cdee828b06633f83ef904bbad4683a0736d2ef2c41d56ead44214f1c",
+       "root": "d815557ea739975fccbf69ed271197be09ab388a98838faaa0ce3237aecddc8d",
+       "variants": "f20d8e23323bc11cbe5e2ed749fe36083d751fa0b74c93998b839747d169b695",
+       "variants/darwin-arm64": "0cc757228233667936047df9674fd7ece8803c695bd1d7831190daf51cad5aea",
+       "variants/linux-amd64": "c4d52c5d62abf6ccfa735889bd41553a7c46850974b09bf5fd725864dfb84e55"
+      },
+      "icon": "assets/icon.png",
+      "main": {},
+      "manifestVersion": "0.6.0",
+      "name": "logos_pioneers",
+      "optional_dependencies": [
+       "names"
+      ],
+      "type": "ui_qml",
+      "version": "0.7.1",
+      "view": "qml/Main.qml"
+     },
+     "signature": {
+      "algorithm": "ed25519",
+      "did": "did:jwk:eyJjcnYiOiJFZDI1NTE5Iiwia3R5IjoiT0tQIiwieCI6IndubmsyemJEWTI3VGxMZmpWbWhyYUlqR0FscHNkbF9DY0VUTUt3Yk5xbXMifQ",
+      "linkedDids": [],
+      "signature": "eLKY5Jk2UWASyZfR0kKd1R1b9uG5FPJP7rHfMQS4QLFev62wdhM/aJa8vnwVqmvztU+DeXZ9YysGSk0D7glKDQ==",
+      "signer": {
+       "name": "LNS",
+       "url": "https://github.com/jefdiesel/lp0001-nft-gate"
+      },
+      "version": 1
+     },
+     "icon": {
+      "path": "f52ecbdfd9b11888ab4beed22c2e812f0a3623fabc220d1b704d97d7f76f2cce.png",
+      "sha256": "f52ecbdfd9b11888ab4beed22c2e812f0a3623fabc220d1b704d97d7f76f2cce",
+      "size": 57195
      }
     }
    ]
