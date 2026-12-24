@@ -136,7 +136,7 @@ BRIDGE = r"""
             // hopper.lez and ada.lez are held privately by the names CLI's wallet.
             if (method === "cli_mine" && (%(mock)s).noNames) return ok([])
             if (method === "cli_mine") return ok(["hopper", "ada"].map(function(name) {
-                return { name: name, display: name + ".lez", signer: "cli", state: "held by a deposit (no expiry)", lapsed: false, registering: false, failed: false, private: true } }).concat(
+                return { name: name, display: name + ".lez", signer: "cli", state: "held by a deposit (no expiry)", lapsed: false, registering: false, failed: false, "private": true } }).concat(
                 [{ name: "knuth", display: "knuth.lez", signer: "cli", state: "registering, the last step starts in about 9 minutes", lapsed: false, registering: true, failed: false }]))
             if (method === "cli_set_text" || method === "cli_profile" || method === "cli_set_page" || method === "cli_register")
                 return ok({ id: args[0] + "-1792000000000", name: args[0], kind: method.substr(4), state: "running", started: Date.now() - 125000 })
@@ -151,8 +151,8 @@ BRIDGE = r"""
             }
             if (method === "cli_balance") {
                 if (mock.balance === null) return JSON.stringify({ success: false, value: null, error: "there is no wallet in /Users/you/.lee/wallet yet" })
-                return ok({ account: "yGrPEbP3Go89i1Cy5EDMqtXxUFjKbe6FuA5VNiRfe4Z", balance: mock.private !== undefined ? mock.private : root.missing === "pauper" ? "5000" : "250000000",
-                    public: { account: mock.publicAccount || "CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk", balance: mock.public !== undefined ? mock.public : "1250000" },
+                return ok({ account: "yGrPEbP3Go89i1Cy5EDMqtXxUFjKbe6FuA5VNiRfe4Z", balance: mock["private"] !== undefined ? mock["private"] : root.missing === "pauper" ? "5000" : "250000000",
+                    "public": { account: mock.publicAccount || "CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk", balance: mock["public"] !== undefined ? mock["public"] : "1250000" },
                     waiting: mock.waiting || null })
             }
             // The app's view settings (app_settings / app_setting): the mock's `settings`, then what
@@ -166,7 +166,7 @@ BRIDGE = r"""
                 return ok("")
             }
             // The bridge test network (LEZ 0.4), as bridge_net_balances answers from its last read.
-            if (method === "bridge_net_balances") return ok(mock.bridgeNet || %(bridge_net)s)
+            if (method === "bridge_net_balances") return ok((root.mockCalls.__paid && mock.bridgeNetPaid) || mock.bridgeNet || %(bridge_net)s)
             // The LEZ 0.4 test-LEZ faucet (faucet_info / faucet_claim), when a scenario gives it.
             if (method === "faucet_info" && mock.faucet) return ok(mock.faucet.info)
             if (method === "faucet_claim" && mock.faucet) return ok(mock.faucet.claim)
@@ -194,10 +194,10 @@ BRIDGE = r"""
             if (method === "cli_receive") return ok({ id: "-wallet-1792000000009", name: "-wallet", kind: "receive", state: "running", started: Date.now() - 60000 })
             // Getting started. Stand-ins only: nothing is installed, no wallet is made.
             if (method === "cli_status") return ok(Object.assign({ cli: "/Users/you/.config/logos-names/bin/names", prover: true, installing: null, wallet_dir: "/Users/you/.lee/wallet",
-                wallet: true, public: "CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk", private: "yGrPEbP3Go89i1Cy5EDMqtXxUFjKbe6FuA5VNiRfe4Z", busy: null }, mock.status || {}))
+                wallet: true, "public": "CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk", "private": "yGrPEbP3Go89i1Cy5EDMqtXxUFjKbe6FuA5VNiRfe4Z", busy: null }, mock.status || {}))
             if (method === "cli_install") return ok({ installed: false, path: "/Users/you/.config/logos-names/bin/names", version: null, prover: false,
                 job: { id: "-install-1792000000000", name: "-install", kind: "install", state: "running", started: Date.now() - 20000 } })
-            if (method === "cli_create_wallet") return ok({ public: "CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk", private: "yGrPEbP3Go89i1Cy5EDMqtXxUFjKbe6FuA5VNiRfe4Z",
+            if (method === "cli_create_wallet") return ok({ "public": "CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk", "private": "yGrPEbP3Go89i1Cy5EDMqtXxUFjKbe6FuA5VNiRfe4Z",
                 phrase: "abandon ability able about above absent absorb abstract absurd abuse access accident account accuse achieve acid acoustic acquire across act action actor actress actual" })
             if (method === "cli_faucet") return mock.faucetError ? JSON.stringify({ success: false, value: null, error: mock.faucetError })
                 : ok({ account: "CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk", amount: "2000000", tx: "9fbe58a895319b88093420471af36f67e34d61a730a8cfc0e64d27b15c01de16" })
@@ -2439,6 +2439,28 @@ SCENARIOS["approve-phone-settling"], MOCKS["approve-phone-settling"] = SCENARIOS
 _TWINS = [_phone(), dict(_phone(), id="fedcba9876543210", ask=False)]
 SCENARIOS["approve-phone-twins"], MOCKS["approve-phone-twins"] = SCENARIOS["approve-phone"] + "; root.remoteLoad()", _remote({"phones": _TWINS})
 _phone_scenario("phone-twins", "root.againAfter(60, function() { root.remoteNow = 1798000240000 })", _remote({"phones": _TWINS}))
+
+# Receive on LEZ 0.4 (Logic.receiveOffer): an account known to be new, one used, one not read yet, and a new one
+# whose key the wallet hasn't given; "-paid": the first payment is read while the page is open.
+_RECV_ACC, _RECV_KEY = "Public/N2k68narJVM21VGmt8V6nM5o9E38ASXxAwvLZzt7XjE", "00" + "07" * 32
+def _recv_mock(row, key=_RECV_KEY):
+    return {"names_network": "lez-0.4", "accounts": [{"account": _RECV_ACC, "kind": "public", "label": None, "balance": "0", "default": True, "public_key": key}],
+            "bridgeNet": dict(NET04, read=dict(NET04_READ, accounts=[dict({"account": _RECV_ACC, "native": "0", "tokens": net04_held("0", "0"), "other_tokens": 0}, **row)]))}
+_RECV_GO = 'root.openWallet("home"); Qt.callLater(function() { root.setWalletNet("0.4"); Qt.callLater(function() { root.openReceive04(""); root.againAfter(200, function() { %s }) }) })'
+_RECV_TOKEN = {"definition": "9ANdXnWBPygeh3mJEDqAtk2AHG6uzZATeyUNyfvZBRVJ", "symbol": "NAMES", "name": "NAMES", "address": "7wx3U7qMRWopjKXH67t9WpuNiNyB12pXUhB6CNA1LznR", "account": "Public/7wx3U7qMRWopjKXH67t9WpuNiNyB12pXUhB6CNA1LznR", "state": "ready"}
+for _name, _js, _mock in [("new", "", _recv_mock({"found": False})), ("new-copied", 'root.copy(root.receiveGives.main, "Initial key")', _recv_mock({"found": False})),
+                          ("used", "", _recv_mock({"found": True, "native": "1000"})), ("unknown", "", _recv_mock({"found": False, "unread": True})),
+                          ("unknown-copied", 'root.copy(root.receiveGives.main, "Your account")', _recv_mock({"found": False, "unread": True})),
+                          ("new-nokey", "", _recv_mock({"found": False}, None)),
+                          ("paid", "root.mockCalls.__paid = true; root.tickCliBalance()", dict(_recv_mock({"found": False}), bridgeNetPaid=_recv_mock({"found": True, "native": "1000"})["bridgeNet"])),
+                          ("token", 'root.addedTokens = [%s]; root.receive04Token = "%s"' % (json.dumps(_RECV_TOKEN), _RECV_TOKEN["definition"]), _recv_mock({"found": False}))]:
+    for _w in ("", "-390"):
+        _s = "wallet-receive04-" + _name + _w
+        SCENARIOS[_s], MOCKS[_s], HEIGHTS[_s], WIDTHS[_s] = _RECV_GO % _js, _mock, 1400 if _w == "" else 1700, 1280 if _w == "" else 390
+# Send given a new account's code (the account and its key), and a token's code by mistake.
+for _name, _to in (("pair", _RECV_ACC + " " + _RECV_KEY), ("tokencode", "lez:7wx3U7qMRWopjKXH67t9WpuNiNyB12pXUhB6CNA1LznR?token=" + _RECV_TOKEN["definition"])):
+    SCENARIOS["wallet-send-" + _name] = ('root.openWallet("home"); Qt.callLater(function() { root.setWalletNet("0.4"); Qt.callLater(function() { root.openSend({ id: "lez-public", kind: "lez", title: "LEZ", definition: "", fromPrivate: false }, "%s"); sendAmount.text = "1000"; root.sendReview() }) })' % _to)
+    MOCKS["wallet-send-" + _name] = {"names_network": "lez-0.4"}
 
 def main():
     qml, out_dir = sys.argv[1], sys.argv[2]

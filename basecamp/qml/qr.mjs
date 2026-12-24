@@ -2,7 +2,7 @@
 // library, and the names module has none either). Byte mode, error correction M, the smallest
 // version that fits (1-40), the mask with the lowest penalty: the algorithm of Project Nayuki's
 // QR Code generator (MIT), written for QML's JavaScript (no BigInt, no typed arrays needed).
-// Names 0.21.6: the Receive screen's code for a LEZ account (`lez:<account id>`).
+// Names 0.21.6: the Receive screen's code (Logic.receiveOffer says what it holds).
 
 var ECC_M_PER_BLOCK = [-1, 10, 16, 26, 18, 24, 16, 18, 22, 22, 26, 30, 22, 22, 24, 24, 28, 28, 26, 26, 26, 26, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28]
 var ECC_M_BLOCKS = [-1, 1, 1, 1, 2, 2, 4, 4, 4, 5, 5, 5, 8, 9, 9, 10, 10, 11, 13, 14, 16, 17, 17, 18, 20, 21, 23, 25, 26, 28, 29, 31, 33, 35, 37, 38, 40, 43, 45, 47, 49]
@@ -330,14 +330,4 @@ function penalty(modules, size) {
     var k = Math.ceil(Math.abs(dark * 20 - total * 10) / total) - 1
     result += k * 10
     return result
-}
-
-/// What a LEZ account's QR code says: `lez:<account id>`, and for a token added with "Add a
-/// token" `lez:<account id>?token=<definition>`. "" for an account that isn't one.
-export function receiveText(account, token) {
-    var id = String(account || "").trim().replace(/^Public\//, "")
-    if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(id))
-        return ""
-    var def = String(token || "").trim()
-    return "lez:" + id + (/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(def) ? "?token=" + def : "")
 }

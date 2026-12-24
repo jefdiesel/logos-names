@@ -4827,6 +4827,9 @@ Item {
     // are known (wallet-1121).
     readonly property bool bridgeNetOnView: configKnown && walletNet === "0.4" && section === "wallet" && walletView === "home" && Qt.application.state === Qt.ApplicationActive
     onBridgeNetOnViewChanged: if (bridgeNetOnView) { loadBridgeNet(); loadFaucetInfo(); loadFee() }
+    /// Receive on LEZ 0.4 follows the same reads: they say whether the account is new there.
+    readonly property bool receive04OnView: configKnown && walletNet === "0.4" && section === "wallet" && walletView === "receive" && receiveKind !== "chain" && Qt.application.state === Qt.ApplicationActive
+    onReceive04OnViewChanged: if (receive04OnView) loadBridgeNet()
     // A read under way: ask again shortly for its result (the module answers from memory).
     Timer { id: bridgeNetSoon; interval: 3000; onTriggered: root.loadBridgeNet() }
     property string namesNote: ""     // the same for the names list: kept from before, and why
@@ -5364,7 +5367,7 @@ Item {
             balanceNote = Logic.readNote(reply)
         }), function() {})
         // The LEZ 0.4 balance list: the module reads one account per ask at most there too.
-        if (walletNet === "0.4" && bridgeNetOnView)
+        if (walletNet === "0.4" && (bridgeNetOnView || receive04OnView))
             askLater("bridge_net_balances", [JSON.stringify(bridgeNetAccounts)], onNet(function(value) {
                 if (value)
                     bridgeNet = value
@@ -5489,7 +5492,7 @@ Item {
     }
 
     /// LEZ 0.4: Receive for the public account, or for a token added with "Add a token"
-    /// (`definition`): the account in full, Copy, and a QR code of `lez:<id>` (`?token=<definition>`).
+    /// (`definition`): the account in full, Copy, and a QR code (Logic.receiveOffer says what each holds).
     property string receive04Token: ""
     function openReceive04(definition) {
         receive04Token = String(definition || "")
@@ -5502,8 +5505,9 @@ Item {
     readonly property var receiveTokens: Logic.receiveTabs(addedTokens, assetRowsNow, myPublic, knownTokens)
     readonly property var receiveTokenRow: receiveTokens.filter(function(t) { return t.definition === receive04Token })[0] || null
     readonly property string receiveAccount04: receiveTokenRow !== null ? "Public/" + String(receiveTokenRow.address).replace(/^Public\//, "") : walletAddress
-    readonly property string receiveQrText: Qr.receiveText(receiveAccount04, receiveTokenRow !== null ? receiveTokenRow.definition : "")
-    readonly property var receiveQr: receiveQrText !== "" ? Qr.qrRows(receiveQrText) : null
+    /// What the page gives out: it follows the account's own reads, so it changes once the first payment is seen.
+    readonly property var receiveGives: Logic.receiveOffer(receiveAccount04, walletReceive.publicKey, bridgeNet && bridgeNet.read ? bridgeNet.read.accounts : null, receiveTokenRow !== null ? receiveTokenRow.definition : "")
+    readonly property var receiveQr: receiveGives.qr !== "" ? Qr.qrRows(receiveGives.qr) : null
 
     property bool sendFromOpen: false      // Send's From list is open
 
@@ -8739,10 +8743,11 @@ Item {
     property bool payingPublicly: false  // the payment under way goes from the public account (one block, no proof)
 
     /// Whether the Pay field holds an account (`Public/<id>`), a bare initial key (66 hex),
-    /// or a legacy `lezpay:` address rather than a name.
+    /// a legacy `lezpay:` address, a Receive code or an account with a key after it, rather than a name.
     function payIsAccount(to) {
         var text = String(to === null || to === undefined ? "" : to).trim()
         return /^Public\//.test(text) || text.indexOf(Logic.PAY_ADDRESS_PREFIX) === 0 || /^[0-9a-fA-F]{66}$/.test(text)
+            || text.indexOf(Logic.RECEIVE_CODE_PREFIX) === 0 || /^[1-9A-HJ-NP-Za-km-z]{32,44}\s/.test(text)
     }
 
     /// Why the account or initial key in the Pay field can't be paid, or "" if it checks out.
@@ -18561,6 +18566,7 @@ Item {
                     // LEZ 0.4: the public account (or a token's account) in full, Copy, and a QR code.
                     Card {
                         id: receive04
+                        readonly property string mainWhat: root.receiveGives.mainIsKey ? "Initial key" : "Your account"
                         visible: root.receiveKind !== "chain" && root.walletNet === "0.4" && root.receiveAccount04 !== ""
                         Layout.fillWidth: true
                         Flow {
@@ -18573,7 +18579,8 @@ Item {
                                 Tab { required property var modelData; label: Logic.tokenShown(modelData.symbol || modelData.name); current: root.receive04Token === modelData.definition; onPressed: root.receive04Token = modelData.definition }
                             }
                         }
-                        Part { Layout.topMargin: 0; text: root.receiveTokenRow !== null ? "Your " + Logic.tokenShown(root.receiveTokenRow.symbol || root.receiveTokenRow.name) + " receive address" : "Your account" }
+                        // The main Copy: the address, or for an account known to be new its initial key.
+                        Part { Layout.topMargin: 0; text: root.receiveTokenRow !== null ? "Your " + Logic.tokenShown(root.receiveTokenRow.symbol || root.receiveTokenRow.name) + " receive address" : root.receiveGives.mainIsKey ? "Your initial key" : "Your account" }
                         TextEdit {
                             Layout.fillWidth: true
                             Layout.minimumWidth: 0
@@ -18581,7 +18588,7 @@ Item {
                             selectByMouse: true
                             textFormat: TextEdit.PlainText
                             wrapMode: TextEdit.WrapAnywhere
-                            text: root.receiveAccount04
+                            text: root.receiveGives.main
                             color: root.ink
                             selectionColor: root.brass
                             selectedTextColor: root.slate
@@ -18591,10 +18598,20 @@ Item {
                         Flow {
                             Layout.fillWidth: true
                             spacing: 14
-                            Action { label: root.copiedWhat === "Your account" ? "Copied" : "Copy"; strong: true; onPressed: root.copy(root.receiveAccount04, "Your account") }
-                            Action { visible: root.receiveQrText !== ""; label: root.copiedWhat === "The payment code" ? "Copied" : "Copy the code"; onPressed: root.copy(root.receiveQrText, "The payment code") }
+                            Action { label: root.copiedWhat === receive04.mainWhat ? "Copied" : "Copy"; strong: root.receiveGives.line === "" || root.receiveGives.mainIsKey; onPressed: root.copy(root.receiveGives.main, receive04.mainWhat) }
+                            Action { visible: root.receiveTokenRow !== null; label: root.copiedWhat === "The payment code" ? "Copied" : "Copy the code"; onPressed: root.copy(root.receiveGives.qr, "The payment code") }
                         }
-                        Hint { visible: root.copiedWhat === "Your account" || root.copiedWhat === "The payment code"; color: root.good; font.pixelSize: root.px(15); text: "Copied. Paste it where you're asked for your address." }
+                        Hint { visible: root.copiedWhat === receive04.mainWhat || root.copiedWhat === "The payment code"; color: root.good; font.pixelSize: root.px(15); text: root.receiveGives.copied }
+                        Hint { visible: root.receiveGives.line !== ""; color: root.ink; text: root.receiveGives.line }
+                        // Not known yet whether the account is new: its key beside the address, neither put first.
+                        ColumnLayout {
+                            visible: root.receiveGives.state === "unknown" && root.receiveGives.key !== ""
+                            Layout.fillWidth: true
+                            spacing: 6
+                            Part { Layout.topMargin: 6; text: "Your initial key" }
+                            Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: root.receiveGives.key; color: root.ink; font.family: root.mono; font.pixelSize: root.px(16); wrapMode: Text.WrapAnywhere }
+                            Action { label: root.copiedWhat === "Initial key" ? "Copied" : "Copy"; onPressed: root.copy(root.receiveGives.key, "Initial key") }
+                        }
                         QrCode {
                             visible: root.receiveQr !== null
                             Layout.topMargin: 4
@@ -18604,16 +18621,26 @@ Item {
                         Hint {
                             font.pixelSize: root.px(15)
                             text: root.receiveTokenRow !== null
-                                ? "The code says " + root.receiveQrText + ": this account, for " + Logic.tokenShown(root.receiveTokenRow.name) + " only. It's set up to receive it; anyone can see what it receives."
-                                : "The code says " + root.receiveQrText + ". Anyone can pay this account LEZ, and anyone can see what it receives."
+                                ? "The code says " + root.receiveGives.qr + ": this account, for " + Logic.tokenShown(root.receiveTokenRow.name) + " only. It's set up to receive it; anyone can see what it receives."
+                                : root.receiveGives.state === "used" ? "The code is this address. Anyone can pay this account LEZ, and anyone can see what it receives."
+                                : (root.receiveGives.qr !== "" ? "The code holds both your address and your initial key, for the Names app on a phone. " : "") + "Anyone can see what this account receives."
                         }
                         ColumnLayout {
-                            visible: root.receiveTokenRow === null && root.walletReceive.publicKey !== ""
+                            visible: root.receiveGives.mainIsKey
+                            Layout.fillWidth: true
+                            spacing: 4
+                            Part { Layout.topMargin: 6; text: "Your account" }
+                            Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: root.receiveAccount04; color: root.ink; font.family: root.mono; font.pixelSize: root.px(14); wrapMode: Text.WrapAnywhere }
+                            Link { text: root.copiedWhat === "Your account" ? "Copied" : "Copy"; onPressed: root.copy(root.receiveAccount04, "Your account") }
+                            Hint { font.pixelSize: root.px(15); text: "This is the address of the same account. Use it for tokens, and for every payment after the first." }
+                        }
+                        ColumnLayout {
+                            visible: root.receiveGives.state === "used" && root.receiveGives.key !== ""
                             Layout.fillWidth: true
                             spacing: 4
                             Part { Layout.topMargin: 6; text: "Initial key (only for the first payment to a new account)" }
-                            Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: root.walletReceive.publicKey; color: root.ink; font.family: root.mono; font.pixelSize: root.px(14); wrapMode: Text.WrapAnywhere }
-                            Link { text: root.copiedWhat === "Initial key" ? "Copied" : "Copy"; onPressed: root.copy(root.walletReceive.publicKey, "Initial key") }
+                            Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: root.receiveGives.key; color: root.ink; font.family: root.mono; font.pixelSize: root.px(14); wrapMode: Text.WrapAnywhere }
+                            Link { text: root.copiedWhat === "Initial key" ? "Copied" : "Copy"; onPressed: root.copy(root.receiveGives.key, "Initial key") }
                         }
                     }
 

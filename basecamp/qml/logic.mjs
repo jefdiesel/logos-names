@@ -6552,6 +6552,45 @@ export function receiveAddressInfo(walletAddress, cliAccounts, cliStatus) {
     return { shortAddress: shortAddress, paymentAddress: paymentAddress, publicKey: publicKey }
 }
 
+/// What Receive hands out for `account` on LEZ 0.4. `key`: its initial key (checked here against
+/// the account); `rows`: the Assets read's accounts; `token`: the token's definition on a token's
+/// tab. Returns `{ state, key, main, mainIsKey, line, copied, qr }` (`copied`: said after the main Copy):
+///  - state "used", "new", "unknown" (not read yet, or the read failed), or "token";
+///  - `main`, what the main Copy gives: the initial key only for an account known to be new, whose
+///    first payment is refused without it. Send takes that key after the first payment too;
+///  - `qr`: the phone app's scanner takes `Public/<id>`, alone or with the key after a space, and
+///    not a bare key. A token's code keeps `lez:…?token=`, which no scanner takes for a LEZ account.
+export function receiveOffer(account, key, rows, token) {
+    var bare = String(account || "").trim().replace(/^Public\//, "")
+    var none = { state: "unknown", key: "", main: "", mainIsKey: false, line: "", copied: "Copied.", qr: "" }
+    var asAddress = "Copied. Paste it where you're asked for your address."
+    if (!decodeBase58_32(bare))
+        return none
+    var address = "Public/" + bare
+    if (token)
+        return { state: "token", key: "", main: address, mainIsKey: false, line: "", copied: asAddress, qr: decodeBase58_32(String(token)) ? RECEIVE_CODE_PREFIX + bare + "?token=" + String(token) : "" }
+    var read = parseInitialKey(key)
+    var own = read.ok && read.account === bare ? read.key : ""
+    var found = accountFound(rows, bare)
+    if (found === true)
+        return { state: "used", key: own, main: address, mainIsKey: false, line: "", copied: asAddress, qr: address }
+    var isNew = found === false
+    var noKey = "Names doesn't have that key from your wallet yet."
+    return {
+        state: isNew ? "new" : "unknown",
+        key: own,
+        main: isNew && own !== "" ? own : address,
+        mainIsKey: isNew && own !== "",
+        line: isNew
+            ? (own !== "" ? "Your account is new on LEZ, so its first payment needs this key. Give it to whoever pays you first. It's safe to share."
+                          : "Your account is new on LEZ. Its first payment needs its initial key, and the address alone won't do. " + noKey)
+            : "Names can't tell yet whether this account is new on LEZ. If it is, its first payment needs its initial key. After that, the address is enough."
+                + (own !== "" ? "" : " " + noKey),
+        copied: isNew && own !== "" ? "Copied. Give it to whoever pays you first." : "Copied.",
+        qr: own !== "" ? address + " " + own : ""
+    }
+}
+
 // ── Names Messages v1 ────────────────────────────────────────────────────
 
 /// Delivery network state for the Messages header. Never says "unknown": maps any
