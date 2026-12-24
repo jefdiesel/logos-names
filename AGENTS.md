@@ -318,6 +318,20 @@ file per package per version, test the signed files, one GitHub release, the pac
   Live check on a test Basecamp: 5 skipped, a never-seen one handed out. Known limit: the app waits
   60 s for `token_new_account`; many skips on a slow wallet can outlast it.
 
+## 0.25.2: fixes from the four-tester quorum (branch quorum-fixes on bdffc7e)
+
+- App changes only; module and app carry the version. Notes: CHANGES-0.25.2.md.
+- `phrase_not_confirmed` in the app settings = {wallet folder: ms}, written before `cli_create_wallet`, removed when the phrase
+  is confirmed or a backup is made. Never put the phrase in it.
+- Search state comes from `Logic.missingState`; never test `root.deposit` for null. No price read = no Register.
+- Receive and its QR are decided by `Logic.receiveOffer` (`Public/<id>`, or `Public/<id> <initial key>` while new or unknown,
+  `lez:<id>?token=<definition>` for a token).
+- A Copy of the person's own LEZ account goes through `root.copyOwn(account, what, at)` with an `OwnCopyLine { at }` beside it
+  (or `Fact.ownAt`), never `root.copy`. Token rows and other people's accounts use `root.copy`.
+- `go("settings")` alone leaves an open Register page on top: reset `registering`, `gettingTokens`, `record`, `missing` too, as
+  `openBackup` does.
+- nameswallet.app/lns registers a name with its own free LEZ; it does not fund this wallet. Don't call it a faucet.
+
 ## Release 0.25.1 (release candidate, published 2026-12-24)
 
 - Names 0.25.0: branch names-remote on d504c43c (0.24.5). App and module together; the names tool stays 0.24.4. Notes:
