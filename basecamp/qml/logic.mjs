@@ -4269,9 +4269,9 @@ export function bridgeSetupState(s) {
 
 // ── What's new: three lines at the top of Settings after an update (change them with each build) ──
 export const WHATS_NEW = [
-    "Registering never stalls: step 2 goes out by itself, whichever page is open.",
-    "Receive shows your account with a QR code; Copy says Copied.",
-    "Send sheets show the real network fee; Activity keeps every send's transaction.",
+    "Connect your phone in Settings: see balances there and ask for payments you approve here.",
+    "Registering says plainly when nothing was sent, and step 2 goes out sooner on a slow network.",
+    "Activity lists the fees for turning on messages and for profile, record and page changes.",
 ]
 
 /// Receive from Ethereum, the deposit step: what to do, in order (owner, 2026-11-16: "this page

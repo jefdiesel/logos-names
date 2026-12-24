@@ -1,0 +1,31 @@
+# Names 0.25.0 (app and module): connect your phone
+
+Built on Names 0.24.5 (`d504c43c`). The names tool inside stays 0.24.4 (unchanged). Install the app and the module
+together.
+
+## New
+- **Settings > Your phone > Connect a phone.** Names Wallet on Android scans a QR code; both show the same six digits;
+  you choose what the phone may do. Both choices start off:
+  - see the balances of the accounts you pick;
+  - ask for payments. Each one opens the usual approval sheet on this computer. The phone never gets a key and can't
+    send anything by itself.
+- **Change, Pause, Resume or Disconnect** a phone at any time. Pausing or disconnecting rejects what it still waits for.
+- A payment that was approved is followed across a restart, and the phone hears how it ended.
+- It runs over Logos Messaging, so this computer needs a name with messages on, and Names open. Protocol:
+  `docs/remote/REMOTE-V1.md`.
+
+## Fixed
+- **Register could end without sending anything and say it was handed to the wallet.** The first registration on a
+  computer downloads a 61 MB list; that used up the time for the send. The list is now its own step, and a registration
+  that ended before the send says that nothing was sent.
+- **Step 2 on a slow network.** It is asked for again within seconds instead of every 30, and the line says what it waits
+  for (it said "the wallet is busy").
+- **"Check the wallet again" on the register page** reads the chain, not a balance saved up to 10 minutes ago.
+- **Activity** has a row for turning on messages and for profile, text record and page changes. They cost a fee and
+  weren't listed.
+
+## Known limits
+- Names must be open on the computer; an answer takes a few seconds, or longer when the messaging network is slow.
+- One phone app connects to one computer.
+- On a slow or stalled network, step 2 of a registration waits for a fresh block.
+- Board posts, likes and hides still have no row in Activity.
