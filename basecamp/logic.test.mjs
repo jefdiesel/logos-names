@@ -995,7 +995,7 @@ import { inscribeTitle, inscribeChoice, inscribeFirstChoice, inscribeFee, inscri
   const st = { networks: [{ id: "lez-0.3", has_wallet: true }, { id: "lez-0.4", has_wallet: true }] };
   check("backupNetworks", [backupNetworks("this", "lez-0.4", st), backupNetworks("both", "lez-0.4", st), backupNetworks("both", "lez-0.4", { networks: [{ id: "lez-0.4", has_wallet: true }] })], ["lez-0.4", "lez-0.3,lez-0.4", "lez-0.4"]);
   check("backupCheckedLine", [backupCheckedLine({ opens: true, networks: [{ matches: true, accounts: [1, 2, 3] }, { matches: true, accounts: [4, 5] }] }).text, backupCheckedLine({ opens: true, networks: [{ matches: false, accounts: [] }] }).ok],
-    ["Backup checked: it opens with your password and holds these 5 accounts.", false]);
+    ["Backup checked: it opens with your password and holds both your wallets, with their 5 accounts.", false]);
 }
 
 // A new wallet's phrase, not confirmed as written down: what is kept, and when the Wallet says so.
@@ -1034,6 +1034,17 @@ import { inscribeTitle, inscribeChoice, inscribeFirstChoice, inscribeFee, inscri
   check("no networks is not checked", backupCheckedLine({ opens: true, networks: [] }).ok, false);
   check("couldn't compare", backupCheckedLine({ opens: true, networks: [{ checked: false, matches: false, accounts: [] }] }).text,
     "The backup opens, but it couldn't be compared with the wallet here. Make another one to be sure.");
+  const { backupWhat, backupNetworks } = await import("./qml/logic.mjs");
+  const has = (a, b) => ({ networks: [{ id: "lez-0.3", has_wallet: a }, { id: "lez-0.4", has_wallet: b }] });
+  check("one wallet backed up: the wallet first, then its accounts", [4, 1].map((n) => backupCheckedLine({ opens: true, networks: [{ id: "lez-0.4", matches: true, accounts: Array(n).fill({}) }] }).text),
+    ["Backup checked: it opens with your password and holds your LEZ 0.4 wallet, with its 4 accounts.", "Backup checked: it opens with your password and holds your LEZ 0.4 wallet, with its one account."]);
+  check("backup: a choice only with two wallets, else which one", [has(true, true), has(false, true), has(true, false), has(false, false)].map(backupWhat),
+    [{ choice: true, text: "" }, { choice: false, text: "Your LEZ 0.4 wallet." }, { choice: false, text: "Your LEZ 0.3 wallet." }, { choice: false, text: "There is no wallet here to back up yet." }]);
+  check("backup: not read or unclear, no choice and none left out", [null, {}, has(undefined, true)].map((s) => [backupWhat(s).choice, backupNetworks("both", "lez-0.4", s)]), Array(3).fill([false, "lez-0.3,lez-0.4"]));
+  check("backup: one said to have no wallet is left out", backupNetworks("both", "lez-0.4", has(false, true)), "lez-0.4");
+  const page = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  check("Main.qml: which wallets there are is read again before a backup", /function makeBackup\(password\) \{[\s\S]{0,500}askLater\("backup_status"[\s\S]{0,400}makeBackupOf\(nets, password\)/.test(page), true);
+  check("Main.qml: the backup's path never sets the page's width", /Layout\.fillWidth: false[^\n]*backupMade\.file/.test(page), false);
   check("folders line", backupFoldersLine([{ id: "lez-0.3", folder: "/Users/you/.lee/wallet" }, { id: "lez-0.4", folder: "/Users/you/.config/logos-names/lez-0.4/wallet" }]),
     "From /Users/you/.lee/wallet (LEZ 0.3) and /Users/you/.config/logos-names/lez-0.4/wallet (LEZ 0.4).");
   check("dialog path with spaces", dialogPath("file:///Users/you/Names%20Wallet%20Backups/b.lnsbackup"), "/Users/you/Names Wallet Backups/b.lnsbackup");

@@ -4479,14 +4479,32 @@ export function backupPasswordHint(first, second, min) {
     return { text: a.length >= 16 ? "Strong. If you forget it, the backup can't be opened." : "OK; longer is stronger. If you forget it, the backup can't be opened.", ok: true }
 }
 
-/// The networks to back up: "this" (the one in use) or "both", as the module takes them.
+/// The networks to back up: "this" (the one in use) or "both", as the module takes them. Not
+/// read yet, or unclear whether there is a wallet: it goes in.
 export function backupNetworks(which, inUse, status) {
-    var have = (status && Array.isArray(status.networks) ? status.networks : []).filter(function(n) { return n.has_wallet }).map(function(n) { return n.id })
+    var nets = status && Array.isArray(status.networks) ? status.networks : []
+    var may = nets.filter(function(n) { return n.has_wallet !== false }).map(function(n) { return n.id })
     var want = which === "both" ? ["lez-0.3", "lez-0.4"] : [inUse]
-    return want.filter(function(id) { return have.indexOf(id) >= 0 }).join(",")
+    return want.filter(function(id) { return nets.length === 0 || may.indexOf(id) >= 0 }).join(",")
 }
 
-/// After a backup: "Backup checked: it opens with your password and holds these 5 accounts."
+/// What Step 1 of a backup says: {choice, text}. The choice only when there are two wallets; with
+/// one, which it is; until that is read, that every one found goes in.
+export function backupWhat(status) {
+    var nets = status && Array.isArray(status.networks) ? status.networks : []
+    var have = nets.filter(function(n) { return n.has_wallet === true }).map(function(n) { return n.id })
+    if (have.length >= 2)
+        return { choice: true, text: "" }
+    if (nets.length === 0 || nets.some(function(n) { return typeof n.has_wallet !== "boolean" }))
+        return { choice: false, text: "Your LEZ 0.3 and LEZ 0.4 wallets both go in, if you have both." }
+    return { choice: false, text: have.length === 1 ? "Your " + backupNetName(have[0]) + " wallet." : "There is no wallet here to back up yet." }
+}
+function backupNetName(id) {
+    return id === "lez-0.4" ? "LEZ 0.4" : "LEZ 0.3"
+}
+
+/// After a backup: "Backup checked: it opens with your password and holds your LEZ 0.4 wallet, with
+/// its 4 accounts." (a new wallet has several, so the wallet is said first).
 export function backupCheckedLine(check) {
     var nets = check && Array.isArray(check.networks) ? check.networks : []
     var n = nets.reduce(function(sum, x) { return sum + (Array.isArray(x.accounts) ? x.accounts.length : 0) }, 0)
@@ -4497,7 +4515,7 @@ export function backupCheckedLine(check) {
         return { text: "The backup opens, but it couldn't be compared with the wallet here. Make another one to be sure.", ok: false }
     if (!same)
         return { text: "The backup opens, but its files differ from the wallet now (it keeps syncing). Make another one to be sure.", ok: false }
-    return { text: "Backup checked: it opens with your password and holds " + (n === 1 ? "this account." : "these " + n + " accounts."), ok: true }
+    return { text: "Backup checked: it opens with your password and holds " + (nets.length > 1 ? "both your wallets, with their " + n + " accounts." : "your " + backupNetName(nets[0].id) + " wallet, with its " + (n === 1 ? "one account." : n + " accounts.")), ok: true }
 }
 
 // ── Send back to Ethereum (rfp-022 modules/NAMES-SEND-BACK.md): wrapped tokens in a public
