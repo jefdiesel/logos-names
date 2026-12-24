@@ -32,6 +32,9 @@ together.
 ## Known limits
 - Names must be open on the computer; an answer takes a few seconds, or longer when the messaging network is slow.
 - One phone app connects to one computer.
+- Not tested yet: restarting the phone, or losing Wi-Fi, while it is connected.
+- On Linux we tested that both packages install and that the module loads. We haven't seen the wallet itself open there: our test PC's
+  processor is too old for Logos's messaging-pass module.
 - The computer needs a messaging pass. In our test on 2026-12-23 a brand-new wallet got one free from Logos's public
   service in about 2 minutes; earlier that day the same service didn't answer, so it may not always be there.
 - The phone app sends without a messaging pass. The network accepts that today; if it starts to require one, the phone needs an
