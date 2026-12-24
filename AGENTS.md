@@ -329,6 +329,10 @@ file per package per version, test the signed files, one GitHub release, the pac
 - The Activity page reads itself again every 30 s while a row is moving, as the Wallet page does.
 - Live tests: test Basecamp copies on the Mini with a stand-in phone (`tools/remote-peer.mjs` of the Android repo, its node
   set as the app's: v0.40.0-rc.3, Core, shard 7, no RLN). Not yet tested with the real Android app.
+- Tested 2026-12-23 on build 052206f (module suite on 323b770, module unchanged since: 831/0). A brand-new wallet with
+  nothing carried over and no `NAMES_RLN_ALLOCATOR`: list downloaded in 7 s, phonelink1225 registered, pass ready 2 min
+  after messages turned on, free (600 per 10 min, from the public allocators; on 0.24.5 their lookups timed out, so this
+  can come and go).
 - Known limit: the phone's node has no messaging pass (RLN off). The network takes its messages today; if it starts to
   require proofs, a paired phone goes silent until the app has a pass.
 
