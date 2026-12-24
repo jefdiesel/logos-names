@@ -342,6 +342,8 @@ BRIDGE = r"""
             if (method === "page_preview") { var drafts = %(pages)s; return ok(drafts["jef"]) }
             if (method === "page_view" || method === "page") { var pages = %(pages)s; return ok(pages[args[0]] || null) }
             // LNS v8 (LEZ 0.4): a fee-mode quote, the sites directory, the market (stand-ins).
+            if (method === "quote_registration" && (%(mock)s).quote === "error") return JSON.stringify({ success: false, value: null, error: "the sequencer didn't answer" })
+            if (method === "quote_registration" && (%(mock)s).quote === "busy") return JSON.stringify({ busy: true, error: "still reading" })
             if (method === "quote_registration") return ok({ name: String(args[0]), display: String(args[0]), tier: "normal", price_tier: 1, term: String(args[1] || "1y"),
                 mode: "fee", deposit: "0", base_price: "5000000", rerelease_premium: (%(mock)s).premium || "0", total_price: "5000000", in_grace: false, grace_ends: null,
                 premium_ends: null, claims_until: null, prices: { "30d": "500000", "1y": "5000000", "5y": "20000000", "permanent": "100000000" } })
@@ -2459,6 +2461,18 @@ _search("search-next-name", 'root.show("satoshi"); root.againAfter(150, function
 _search("search-nocli-checking", 'root.show("satoshi"); root.cliPath = ""', {"deposit": "busy"})
 _search("search-nocli-reserved", 'root.show("xz"); root.cliPath = ""', {})
 _search("search-busy-ends", 'root.depositPatience = 0; root.show("satoshi")', {"deposit": "busy"})
+
+# A free name with no LEZ: its price and term, what is missing, and how to get LEZ.
+_NO_LEZ = 'root.show("%s"); root.againAfter(350, function() { root.wallet = []; root.walletProblem = Logic.WALLET_NO_FUNDS%s })'
+for _n, _name, _more, _mock in (("empty", "satoshinakamoto", "", {}), ("empty-short-name", "satoshi", "", {}), ("empty-price-failed", "satoshinakamoto", "", {"quote": "error"}),
+                                ("empty-price-busy", "satoshinakamoto", "", {"quote": "busy"}), ("empty-custom", "satoshinakamoto", '; root.networkChoice = "custom"', {})):
+    _search("search-" + _n, _NO_LEZ % (_name, _more), _mock)
+    HEIGHTS["search-" + _n] = HEIGHTS["search-" + _n + "-390"] = 1100
+_search("search-price-failed", 'root.show("satoshi")', {"quote": "error"})
+_search("search-poor", 'root.show("satoshinakamoto"); root.againAfter(350, function() { root.wallet = [Object.assign({}, root.wallet[0], { balance: "2000000" })] })', {})
+HEIGHTS["search-price-failed"] = HEIGHTS["search-price-failed-390"] = HEIGHTS["search-poor"] = 1100
+HEIGHTS["search-poor-390"] = 1400
+SCENARIOS["register-new-390"], WIDTHS["register-new-390"] = SCENARIOS["register-new"], 390
 
 def main():
     qml, out_dir = sys.argv[1], sys.argv[2]

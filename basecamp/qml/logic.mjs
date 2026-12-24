@@ -6084,11 +6084,17 @@ export function quotePrice(quote, term) {
         return null
     var chosen = String(term || quote.term || "1y")
     if (quote.mode === "deposit") {
-        var dep = quote.deposit !== null && quote.deposit !== undefined ? String(quote.deposit) : "0"
+        if (quote.deposit === null || quote.deposit === undefined)
+            return null
+        var dep = String(quote.deposit)
         return { mode: "deposit", base: dep, premium: "0", total: dep, label: termLabel(chosen) }
     }
     var prices = quote.prices && typeof quote.prices === "object" ? quote.prices : {}
-    var base = prices[chosen] !== undefined && prices[chosen] !== null ? String(prices[chosen]) : String(quote.base_price || "0")
+    // No price in the reply is no price, never 0.
+    var given = prices[chosen] !== undefined && prices[chosen] !== null ? prices[chosen] : quote.base_price
+    if (given === undefined || given === null || given === "")
+        return null
+    var base = String(given)
     var premium = String(quote.rerelease_premium || "0")
     var total = addDigits(base, premium) || base
     return { mode: String(quote.mode || "fee"), base: base, premium: premium, total: total, label: termLabel(chosen) }
@@ -9516,7 +9522,9 @@ export function registerEmptyState(opts) {
             title: faucetOn ? "Get test LEZ to register" : "Add LEZ to register",
             text: faucetOn
                 ? "Your public account has no LEZ yet. Claim free test LEZ from the faucet below, or open your Wallet."
-                : "Your public account has no LEZ yet. Add LEZ to it in your Wallet first.",
+                : "Your public account has no LEZ yet.",
+            unfunded: true,
+            getLez: !faucetOn,
             actionLabel: "Open Wallet",
             faucetAccount: faucetOn ? pub : "",
             faucetLabel: faucetOn ? "Get " + grouped(amt) + " test LEZ" : ""
@@ -9550,6 +9558,8 @@ export function registerFeeAbout(feeQuote, fromPrivate) {
 export function registerPriceLine(qp, feeQuote, fromPrivate) {
     if (!qp || typeof qp !== "object")
         return ""
+    if (qp.mode === "unconfigured")
+        return "This registry isn't open for registrations yet."
     var fee = registerFeeAbout(feeQuote, fromPrivate)
     if (qp.mode === "deposit") {
         return "Deposit " + grouped(qp.total) + " LEZ, refunded in full when you release it"
@@ -9576,6 +9586,33 @@ export function registerBalanceLine(balance, shortfall) {
         return "Your account has " + grouped(bal) + " LEZ — needs about " + grouped(needed) + " LEZ (" + grouped(shortAmt) + " LEZ short)."
     }
     return "Your account has " + grouped(bal) + " LEZ (needs about " + grouped(needed) + " LEZ including fee hold)."
+}
+
+/// What an account with no LEZ is short of for the price read (`qp`); "" without a price.
+export function registerNoFundsLine(qp, tool, feeQuote) {
+    if (!qp || qp.mode === "unconfigured")
+        return ""
+    if (registerHold(tool, feeQuote) !== null)
+        return registerBalanceLine("0", registerShortfall("0", { deposit: qp.total, mode: qp.mode }, tool, feeQuote))
+    return "Your account has 0 LEZ — needs " + grouped(qp.total) + " LEZ and the network fee."
+}
+
+/// The page that registers a name in the browser, paid from its own free test LEZ. It runs on the
+/// public LEZ testnet only: "" on LEZ 0.3, a custom network or another zone.
+export const REGISTER_SITE = "https://nameswallet.app/lns"
+export function registerSite(net, choice, zoneHome) {
+    return net === "0.4" && choice === "lez-0.4" && zoneHome !== false ? REGISTER_SITE : ""
+}
+
+/// How to get a name without LEZ. The site's free LEZ goes to the page's own address and pays for
+/// the name (8 or more characters, up to a year: its words), so it isn't said to fill this wallet.
+export function getLezLine(name, site) {
+    if (!site)
+        return "Ask a friend to send you LEZ."
+    var at = String(site).replace(/^https:\/\//, "")
+    if (String(name || "").length >= 8)
+        return "Short of LEZ? " + at + " registers " + name + " to your account with free test LEZ, for up to a year. It runs in your web browser, takes about 30 minutes, and asks for your account's initial key: Receive shows it. Or ask a friend to send you LEZ."
+    return "Ask a friend to send you LEZ. Or pick a name of 8 or more characters: " + at + " registers one to your account with free test LEZ, in your web browser."
 }
 
 /// When the chosen term doesn't fit `balance`, returns the longest shorter term that fits
@@ -9638,6 +9675,8 @@ export function registerDisabledReason(opts) {
         return "Reserved names can't be registered here."
     if (o.deposit.mode === "unconfigured")
         return "This registry isn't open for registrations yet."
+    if (o.priceUnread)
+        return "Registering waits for the price."
     return ""
 }
 

@@ -36,8 +36,9 @@ Item {
     /// Whether the public account holds the deposit plus both registration fees (Register panel).
     /// Registry v8: what the chosen term costs (the quote), else the registry's deposit or fee.
     readonly property var regQuoted: Logic.quotePrice(registerQuote, registerTerm)
+    // Without a price nothing is said to be short (or enough): Register waits for the price.
     readonly property var regShortfall: Logic.registerShortfall(
-        wallet.length > fromIndex ? wallet[fromIndex].balance : null, regQuoted !== null ? { deposit: regQuoted.total } : deposit, toolNow, feeQuote)
+        regQuoted !== null && wallet.length > fromIndex ? wallet[fromIndex].balance : null, regQuoted !== null ? { deposit: regQuoted.total, mode: regQuoted.mode } : null, toolNow, feeQuote)
     // The account that pays for a free name is, at first, one that can afford it (0.21.6: the
     // first account was picked though it held 831,016 for a 1,000,000 price). Once per name; a
     // pick the person makes stays.
@@ -82,6 +83,8 @@ Item {
     property string editTab: "profile"   // the Edit screen's tab: profile, page, subnames, sell or giveup
     property bool publicRegisterOpen: false
     property bool registering: false       // the "Register a name" screen is open
+    // That screen is on show: it sits in Settings' section, and belongs to Names in the menu.
+    readonly property bool registerShown: registering && section === "settings"
     // LEZ 0.4: a name registered from a public account publishes that account, so people can pay
     // it (the bridge page and `names pay` pay a name's published account). Ticked by default.
     property bool publishOnRegister: true
@@ -942,22 +945,40 @@ Item {
         loadQuote(name, registerTerm)
     }
 
-    /// Reads the on-chain v8 price table and any re-release premium for `name` + `term`.
+    /// Reads the on-chain v8 price table and any re-release premium for `name` + `term`. Without it
+    /// there is no price to show and no registering: a busy module is asked again for
+    /// `depositPatience`, then the price says it couldn't be read.
+    property bool quoteFailed: false
+    property int quoteAsk: 0
     function loadQuote(name, term) {
         if (!name || name === "")
             return
         quoteLoading = true
+        quoteFailed = false
         registerQuote = null
-        askLater("quote_registration", [String(name), String(term || registerTerm)], function(value) {
-            if (missing === name) {
-                registerQuote = value
-                quoteLoading = false
-            }
-        }, function(message) {
-            if (missing === name)
-                quoteLoading = false
-            console.log("names_ui: quote_registration:", message)
-        })
+        var mine = ++quoteAsk
+        var since = Date.now()
+        function current() { return mine === quoteAsk && missing === name }
+        function end(value) {
+            registerQuote = value
+            quoteLoading = false
+            quoteFailed = Logic.quotePrice(value, term || registerTerm) === null
+        }
+        function look() {
+            askLater("quote_registration", [String(name), String(term || registerTerm)], function(value) {
+                if (current())
+                    end(value || null)
+            }, function(message) {
+                console.log("names_ui: quote_registration:", message)
+                if (!current())
+                    return
+                if (waitAgain(message) && Date.now() - since < depositPatience)
+                    againAfter(5000, function() { if (current()) look() })
+                else
+                    end(null)
+            })
+        }
+        look()
     }
 
     /// Reads the on-chain v8 renewal price for `name` + `term`.
@@ -14222,6 +14243,57 @@ Item {
         }
     }
 
+    // The term and its price, wherever a free name is offered (the price as read, or why there is none).
+    component TermPrice: ColumnLayout {
+        Layout.fillWidth: true
+        spacing: 12
+        Text { textFormat: Text.PlainText; Layout.topMargin: 4; text: "Term"; color: root.faint; font.family: root.sans; font.pixelSize: root.px(15) }
+        Flow {
+            Layout.fillWidth: true
+            spacing: 6
+            Repeater {
+                model: ["30d", "1y", "5y", "permanent"]
+                Tab {
+                    required property string modelData
+                    label: Logic.termLabel(modelData)
+                    current: root.registerTerm === modelData
+                    onPressed: { root.registerTerm = modelData; root.loadQuote(root.missing, modelData) }
+                }
+            }
+        }
+        Hint {
+            visible: !root.quoteFailed
+            color: root.ink
+            text: root.quoteLoading ? "Checking the price…" : Logic.registerPriceLine(root.regQuoted, root.feeQuote, false)
+        }
+        PriceProblem {}
+    }
+    component PriceProblem: StatusLine {
+        visible: root.quoteFailed
+        kind: "problem"
+        text: "Couldn't read the price."
+        actionLabel: "Check again"
+        onAct: root.loadQuote(root.missing, root.registerTerm)
+    }
+    // Ways to LEZ for an account without enough: the registering site (its link copied: Basecamp opens
+    // no web page), only on the network it works on, and a friend.
+    readonly property string registerSite: Logic.registerSite(namesNet, networkChoice, zoneHome)
+    component GetLez: ColumnLayout {
+        Layout.fillWidth: true
+        spacing: 10
+        Hint { color: root.ink; text: Logic.getLezLine(root.missing, root.registerSite) }
+        Flow {
+            Layout.fillWidth: true
+            spacing: 10
+            Action {
+                visible: root.registerSite !== ""
+                label: root.copiedText === root.registerSite ? "Copied" : "Copy the site's link"
+                onPressed: root.copy(root.registerSite, "The site's link")
+            }
+            Action { label: "Receive from a friend"; onPressed: root.openReceive04("") }
+        }
+    }
+
     /// A status line: one of four kinds (Logic.STATUS_KINDS), one colour, one mark, one size,
     /// directly under the control or step it belongs to. `kind` "" draws a plain line (no mark,
     /// no colour) for a note that is none of the four. A problem offers its one next action as a
@@ -14843,11 +14915,11 @@ Item {
                 Link { text: "Wallet"; font.pixelSize: root.px(15); color: root.section === "wallet" && root.walletView !== "names" ? root.brass : root.ink; onPressed: root.openWallet("home") }
                 Link { text: "Activity"; font.pixelSize: root.px(15); color: root.section === "activity" ? root.brass : root.ink; onPressed: { root.go("activity"); root.loadActivity() } }
                 Link { visible: root.namesNet === "0.4"; text: root.nftAppRequests.length > 0 ? "Collectibles (" + root.nftAppRequests.length + ")" : "Collectibles"; font.pixelSize: root.px(15); color: root.section === "collectibles" ? root.brass : root.ink; onPressed: root.openCollectibles() }
-                Link { text: "Names"; font.pixelSize: root.px(15); color: root.section === "wallet" && root.walletView === "names" ? root.brass : root.ink; onPressed: { root.openWallet("names"); root.loadCliMine() } }
+                Link { text: "Names"; font.pixelSize: root.px(15); color: (root.section === "wallet" && root.walletView === "names") || root.registerShown ? root.brass : root.ink; onPressed: { root.openWallet("names"); root.loadCliMine() } }
                 Link { text: root.msgStatus && root.msgStatus.unread_total > 0 ? "Messages (" + root.msgStatus.unread_total + ")" : "Messages"; font.pixelSize: root.px(15); color: root.section === "messages" ? root.brass : root.ink; onPressed: { root.go("messages"); root.msgLoad() } }
                 Link { text: "Profile"; font.pixelSize: root.px(15); color: root.section === "profile" ? root.brass : root.ink; onPressed: { root.say("", false); root.openProfile() } }
                 Link { text: "Search"; font.pixelSize: root.px(15); color: root.section === "search" ? root.brass : root.ink; onPressed: { root.go("search"); searchField.forceActiveFocus(); if (!root.sitesLoaded) root.loadSites() } }
-                Link { text: "Settings"; font.pixelSize: root.px(15); color: root.section === "settings" ? root.brass : root.ink; onPressed: { root.go("settings"); root.registering = false; root.gettingTokens = false; root.record = null; root.missing = ""; root.loadAccounts(); root.loadBridges() } }
+                Link { text: "Settings"; font.pixelSize: root.px(15); color: root.section === "settings" && !root.registerShown ? root.brass : root.ink; onPressed: { root.go("settings"); root.registering = false; root.gettingTokens = false; root.record = null; root.missing = ""; root.loadAccounts(); root.loadBridges() } }
             }
         }
         Rectangle {
@@ -14931,11 +15003,11 @@ Item {
                 Tab { Layout.fillWidth: true; alignLeft: true; label: "Wallet"; current: root.section === "wallet" && root.walletView !== "names"; onPressed: root.openWallet("home") }
                 Tab { Layout.fillWidth: true; alignLeft: true; label: "Activity"; current: root.section === "activity"; onPressed: { root.go("activity"); root.loadActivity() } }
                 Tab { visible: root.namesNet === "0.4"; Layout.fillWidth: true; alignLeft: true; label: root.nftAppRequests.length > 0 ? "Collectibles · " + root.nftAppRequests.length + " waiting" : "Collectibles"; current: root.section === "collectibles"; onPressed: root.openCollectibles() }
-                Tab { Layout.fillWidth: true; alignLeft: true; label: "Names"; current: root.section === "wallet" && root.walletView === "names"; onPressed: { root.openWallet("names"); root.loadCliMine() } }
+                Tab { Layout.fillWidth: true; alignLeft: true; label: "Names"; current: (root.section === "wallet" && root.walletView === "names") || root.registerShown; onPressed: { root.openWallet("names"); root.loadCliMine() } }
                 Tab { Layout.fillWidth: true; alignLeft: true; label: "Messages"; badge: root.msgStatus && root.msgStatus.unread_total > 0 ? String(root.msgStatus.unread_total) : ""; current: root.section === "messages"; onPressed: { root.go("messages"); root.msgLoad() } }
                 Tab { Layout.fillWidth: true; alignLeft: true; label: "Profile"; current: root.section === "profile"; onPressed: { root.say("", false); root.openProfile() } }
                 Tab { Layout.fillWidth: true; alignLeft: true; label: "Search"; current: root.section === "search"; onPressed: { root.go("search"); searchField.forceActiveFocus(); if (!root.sitesLoaded) root.loadSites() } }
-                Tab { Layout.fillWidth: true; alignLeft: true; label: "Settings"; current: root.section === "settings"; onPressed: { root.go("settings"); root.registering = false; root.gettingTokens = false; root.record = null; root.missing = ""; root.loadAccounts(); root.loadBridges() } }
+                Tab { Layout.fillWidth: true; alignLeft: true; label: "Settings"; current: root.section === "settings" && !root.registerShown; onPressed: { root.go("settings"); root.registering = false; root.gettingTokens = false; root.record = null; root.missing = ""; root.loadAccounts(); root.loadBridges() } }
 
                 Item { Layout.fillHeight: true }
 
@@ -22801,7 +22873,7 @@ Item {
                         id: stoppedLine
                         readonly property var stopped: root.cliPendingFor(root.missing)
                         // Stopped for funds, and the account holds enough now: said so, not the old error.
-                        readonly property bool fundedSince: stopped !== null && root.regShortfall.enough
+                        readonly property bool fundedSince: stopped !== null && root.regQuoted !== null && root.regShortfall.enough
                             && /holds [0-9]+; this takes/.test(String(stopped.state || "") + " " + String(stopped.failed || ""))
                         visible: stopped !== null && !!stopped.failed
                         kind: fundedSince ? "working" : "problem"
@@ -22907,9 +22979,7 @@ Item {
                                 label: registerPrivCard.qp !== null && registerPrivCard.qp.mode === "deposit" ? "Deposit" : "Price (" + Logic.termLabel(root.registerTerm) + ")"
                                 value: root.quoteLoading ? "Checking price…"
                                     : registerPrivCard.qp !== null ? root.grouped(registerPrivCard.qp.total) + " LEZ"
-                                    : root.deposit === null ? "…"
-                                    : root.deposit.deposit !== null && root.deposit.deposit !== undefined ? root.grouped(root.deposit.deposit) + " LEZ"
-                                    : root.deposit.fee ? root.grouped(root.deposit.fee) + " LEZ" : "Not set up"
+                                    : "Not read"
                                 note: registerPrivCard.qp !== null && registerPrivCard.qp.mode === "deposit" ? "Refunded in full when you release it"
                                     : registerPrivCard.qp !== null && Logic.someAmount(registerPrivCard.qp.premium)
                                         ? "Base " + root.grouped(registerPrivCard.qp.base) + " LEZ + re-release premium " + root.grouped(registerPrivCard.qp.premium) + " LEZ"
@@ -22923,6 +22993,7 @@ Item {
                                 note: "Private commit-reveal (~20 min total). Keep this computer awake until it's done."
                             }
                         }
+                        PriceProblem {}
                         Hint {
                             visible: root.registerQuote !== null && root.registerQuote.in_grace === true
                             color: root.alarm
@@ -22995,7 +23066,7 @@ Item {
                             label: root.busy ? "Starting…" : "Register " + root.missing + " (" + Logic.termLabel(root.registerTerm) + ")"
                             strong: true
                             changes: true
-                            enabledNow: !root.allMine.some(function(n) { return n.name === root.missing }) && !root.quoteLoading && root.deposit !== null && root.deposit.tier !== "locked" && root.deposit.mode !== "unconfigured" && root.cliBalance !== null && root.cliBalance !== undefined && root.cliCanPay() && !(root.registerQuote !== null && root.registerQuote.in_grace === true)
+                            enabledNow: !root.allMine.some(function(n) { return n.name === root.missing }) && !root.quoteLoading && root.regQuoted !== null && root.deposit !== null && root.deposit.tier !== "locked" && root.deposit.mode !== "unconfigured" && root.cliBalance !== null && root.cliBalance !== undefined && root.cliCanPay() && !(root.registerQuote !== null && root.registerQuote.in_grace === true)
                             onPressed: { root.noticeAt = "register"; root.registerPrivately() }
                         }
                         StatusLine { visible: root.notice !== "" && root.noticeAt === "register" && root.cliPath !== "" && !root.publicRegisterOpen && root.namesNet !== "0.4"; kind: root.noticeKind; text: root.notice }
@@ -23034,25 +23105,10 @@ Item {
                         }
                         // Registry v8: the term and its price, here too when the private card is hidden
                         // (LEZ 0.4, or no names CLI).
-                        Text { textFormat: Text.PlainText; visible: !registerPrivCard.visible; Layout.topMargin: 4; text: "Term"; color: root.faint; font.family: root.sans; font.pixelSize: root.px(15) }
-                        Flow {
-                            visible: !registerPrivCard.visible
-                            Layout.fillWidth: true
-                            spacing: 6
-                            Tab { label: "30 days"; current: root.registerTerm === "30d"; onPressed: { root.registerTerm = "30d"; root.loadQuote(root.missing, "30d") } }
-                            Tab { label: "1 year"; current: root.registerTerm === "1y"; onPressed: { root.registerTerm = "1y"; root.loadQuote(root.missing, "1y") } }
-                            Tab { label: "5 years"; current: root.registerTerm === "5y"; onPressed: { root.registerTerm = "5y"; root.loadQuote(root.missing, "5y") } }
-                            Tab { label: "Permanent"; current: root.registerTerm === "permanent"; onPressed: { root.registerTerm = "permanent"; root.loadQuote(root.missing, "permanent") } }
-                        }
-                        Hint {
-                            readonly property var qp: Logic.quotePrice(root.registerQuote, root.registerTerm)
-                            visible: !registerPrivCard.visible
-                            color: root.ink
-                            text: root.quoteLoading ? "Checking the price…" : Logic.registerPriceLine(qp, root.feeQuote, false)
-                        }
+                        TermPrice { visible: !registerPrivCard.visible }
                         Hint {
                             readonly property string balLine: Logic.registerBalanceLine(registerPublicPanel.chosenBalance, root.regShortfall)
-                            visible: !registerPrivCard.visible && balLine !== ""
+                            visible: !registerPrivCard.visible && root.regQuoted !== null && balLine !== ""
                             color: root.regShortfall.enough ? root.dim : root.ink
                             font.pixelSize: root.px(15)
                             text: balLine
@@ -23116,6 +23172,7 @@ Item {
                                 }
                             }
                         }
+                        GetLez { visible: !root.regShortfall.enough && !root.faucetOffered && root.namesNet === "0.4" }
                         StatusLine {
                             readonly property var st: registerPublicPanel.chosenPublicAcct !== "" ? (root.faucetState[registerPublicPanel.chosenPublicAcct] || null) : null
                             visible: !root.regShortfall.enough && st !== null && st.line !== ""
@@ -23132,7 +23189,7 @@ Item {
                             label: sending ? (root.listGetting !== "" ? "Getting ready…" : "Sending step 1 of 2…") : followed ? "Step 1 of 2 sent…" : "Register " + root.missing + " publicly (" + Logic.termLabel(root.registerTerm) + ")"
                             strong: true
                             changes: true
-                            enabledNow: !followed && !sending && !root.allMine.some(function(n) { return n.name === root.missing }) && !Logic.pendingCommitBlocksRegister(root.pendingNames, root.missing) && !root.quoteLoading && root.deposit !== null && root.deposit.tier !== "locked" && root.deposit.mode !== "unconfigured" && root.regShortfall.enough && !(root.registerQuote !== null && root.registerQuote.in_grace === true)
+                            enabledNow: !followed && !sending && !root.allMine.some(function(n) { return n.name === root.missing }) && !Logic.pendingCommitBlocksRegister(root.pendingNames, root.missing) && !root.quoteLoading && root.regQuoted !== null && root.deposit !== null && root.deposit.tier !== "locked" && root.deposit.mode !== "unconfigured" && root.regShortfall.enough && !(root.registerQuote !== null && root.registerQuote.in_grace === true)
                             onPressed: { root.noticeAt = "register"; root.registerName() }
                         }
                         Hint {
@@ -23144,6 +23201,7 @@ Item {
                                 quoteLoading: root.quoteLoading,
                                 deposit: root.deposit,
                                 inGrace: root.registerQuote !== null && root.registerQuote.in_grace === true,
+                                priceUnread: root.regQuoted === null,
                                 shortfallEnough: root.regShortfall.enough
                             })
                             visible: whyOff !== ""
@@ -23176,10 +23234,18 @@ Item {
                         })
                         visible: root.missingState === "free" && root.wallet.length === 0 && (root.cliPath === "" || root.publicRegisterOpen || root.namesNet === "0.4") && emptyState !== null
                         title: emptyState !== null ? emptyState.title : ""
+                        readonly property bool getLez: emptyState !== null && emptyState.getLez === true && root.namesNet === "0.4"
+                        // Only a wallet read as empty has 0 LEZ; one not read yet says nothing of its balance.
+                        readonly property string balanceLine: emptyState !== null && emptyState.unfunded === true && root.walletProblem === Logic.WALLET_NO_FUNDS && !root.quoteLoading
+                            ? Logic.registerNoFundsLine(root.regQuoted, root.toolNow, root.feeQuote) : ""
                         Hint {
                             color: root.ink
+                            visible: !registerEmptyPanel.getLez || registerEmptyPanel.balanceLine === ""
                             text: registerEmptyPanel.emptyState !== null ? registerEmptyPanel.emptyState.text : ""
                         }
+                        TermPrice {}
+                        Hint { visible: registerEmptyPanel.balanceLine !== ""; color: root.ink; text: registerEmptyPanel.balanceLine }
+                        GetLez { visible: registerEmptyPanel.getLez }
                         Flow {
                             Layout.fillWidth: true
                             spacing: 10
@@ -23194,7 +23260,7 @@ Item {
                             }
                             Action {
                                 label: registerEmptyPanel.emptyState !== null ? registerEmptyPanel.emptyState.actionLabel : "Open Wallet"
-                                strong: registerEmptyPanel.emptyState === null || registerEmptyPanel.emptyState.faucetAccount === ""
+                                strong: registerEmptyPanel.emptyState === null || (registerEmptyPanel.emptyState.faucetAccount === "" && !registerEmptyPanel.getLez)
                                 onPressed: root.openWallet("home")
                             }
                         }
