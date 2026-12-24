@@ -774,9 +774,116 @@ export function appLabel(app) {
     // The wallet's own requests say "Names Wallet", not its module id (0.23.1, Jef: "wtf is names_ui").
     if (id === "names_ui")
         return "Names Wallet"
+    if (isPhoneApp(id))
+        return phoneLabel("")
     if (id.length > 40)
         id = id.substr(0, 39) + "…"
     return id
+}
+
+// ── Names Remote: a phone paired by QR code (docs/remote/REMOTE-V1.md) ──
+
+/// Whether a request's `app` is a paired phone ("phone:" and 16 hex), not a Basecamp app.
+export function isPhoneApp(app) {
+    return /^phone:[0-9a-f]{16}$/.test(String(app || ""))
+}
+
+/// A phone as the wallet names it: always marked as a phone, since it chose its own name.
+export function phoneLabel(name) {
+    var shown = clean(String(name || "").replace(/[\r\n\u000B\u000C\u0085\u2028\u2029]+/g, " ")).replace(/\s+/g, " ").trim()
+    if (shown.length > 40)
+        shown = shown.substr(0, 39) + "…"
+    return shown === "" ? "Your phone" : shown + " (your phone)"
+}
+
+/// `app` (a phone's identity) as shown: its name from the phones paired now, else from a request
+/// that carries it, else just "Your phone".
+export function phoneShown(app, phones, requests) {
+    var id = String(app || "").replace(/^phone:/, "")
+    var phone = (Array.isArray(phones) ? phones : []).filter(function(p) { return p && p.id === id })[0]
+    if (phone)
+        return phoneLabel(phone.name)
+    var request = (Array.isArray(requests) ? requests : []).filter(function(r) { return r && r.app === app && r.phone_name })[0]
+    return phoneLabel(request ? request.phone_name : "")
+}
+
+/// Which part of Settings, Your phone shows: "off" (messages are off), "waiting" (a phone scanned
+/// the code), "code", "phones" (some are connected) or "none"; "reading" before the first answer.
+export function phonePart(status, code) {
+    if (!status || typeof status !== "object")
+        return "reading"
+    if (status.waiting)
+        return "waiting"
+    if (status.offer && code)
+        return "code"
+    if (status.messages_on !== true)
+        return "off"
+    return Array.isArray(status.phones) && status.phones.length > 0 ? "phones" : "none"
+}
+
+/// How long the code still works: "Works for 9 more minutes, for one phone."
+export function phoneCodeLine(expires, now) {
+    var left = Number(expires) - Number(now)
+    if (!(left > 0))
+        return "This code has ended. Make a new one."
+    var minutes = Math.ceil(left / 60000)
+    return "Works for " + (minutes === 1 ? "1 more minute" : minutes + " more minutes") + ", for one phone."
+}
+
+/// The six digits in two halves, easier to compare: "493 201".
+export function phoneDigits(code) {
+    var text = String(code || "")
+    return /^\d{6}$/.test(text) ? text.substr(0, 3) + " " + text.substr(3) : ""
+}
+
+/// The answer to the phone waiting, or a changed phone, as the module takes it (options_json).
+export function phoneOptions(read, ask, accounts) {
+    return JSON.stringify({ read: read === true, ask: ask === true, accounts: read === true ? (accounts || []) : [] })
+}
+
+/// `account` ticked or not in `chosen` (a new list), at most 8 as the module allows.
+export function phoneAccountToggled(chosen, account) {
+    var list = (chosen || []).slice()
+    var at = list.indexOf(account)
+    if (at >= 0)
+        list.splice(at, 1)
+    else if (list.length < 8)
+        list.push(account)
+    return list
+}
+
+/// Why the choices for a phone can't be saved yet, or "".
+export function phoneChoiceWhy(read, accounts) {
+    return read === true && !(accounts && accounts.length > 0) ? "Choose at least one account it may see." : ""
+}
+
+/// What a connected phone may do, in one line.
+export function phoneCanLine(phone) {
+    if (!phone)
+        return ""
+    if (phone.paused)
+        return "Paused: nothing it asks is answered."
+    var count = (phone.accounts || []).length
+    var sees = phone.read ? "sees the balance of " + (count === 1 ? "1 account" : count + " accounts") : ""
+    var asks = phone.ask ? "asks for payments you approve here" : ""
+    if (sees === "" && asks === "")
+        return "Connected; allowed nothing yet."
+    var line = sees !== "" && asks !== "" ? sees + ", and " + asks : sees + asks
+    return line.charAt(0).toUpperCase() + line.substr(1) + "."
+}
+
+/// Whom a payment request pays, as its sheet says it: a bare initial key as the account it is of
+/// (`pays_account`, worked out by the module), so a person can compare it.
+export function paysTo(request) {
+    if (!request)
+        return ""
+    return String(request.pays_account || request.destination || "")
+}
+
+/// Said under "To" when a payment names an initial key instead of an account.
+export function paysKeyLine(request) {
+    var key = request && request.pays_account ? String(request.destination || "").replace(/^.*\+/, "") : ""
+    return /^[0-9a-f]{66}$/i.test(key) ? "Asked for by its initial key " + key.substr(0, 8) + "…" + key.substr(58) + ", as for an account new on LEZ. The key belongs to the account above." : ""
 }
 
 // What to do once an approve or reject of an app's request has an outcome: `outcome` is
@@ -3579,7 +3686,7 @@ export function returnApp(request, others) {
     if (!request || others !== 0)
         return ""
     var app = String(request.app || "")
-    if (app === "" || app === "names_ui" || app === "host" || app === "lez_bridge" || app === "names")
+    if (app === "" || app === "names_ui" || app === "host" || app === "lez_bridge" || app === "names" || isPhoneApp(app))
         return ""
     return app
 }

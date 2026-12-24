@@ -127,7 +127,7 @@ BRIDGE = r"""
             }
             // The names network: set_names_network moves it, get_config says it.
             if (method === "set_names_network") { root.mockNet = String(args[0]); method = "get_config"; var wrapNet = true }
-            if (method === "get_config") return (function(c) { return wrapNet ? ok(c) : JSON.stringify(c) })({ features: ["reveal_name", "request_access_with", "file_sha256", "grant_add_account", "app_note", "test_lez_faucet"].concat((%(mock)s).noSettings ? [] : ["app_settings"]).concat((%(mock)s).addToken ? ["add_token"] : []).concat((%(mock)s).swap ? ["swap"] : []), bridge_programs: ["JECKBkvoc2e3dC18Wm6zZJEC2BGMwUwLsdZiQzYTnUx7", "4eaeK3yiqATXhpCEYEFMMtjUn1bS7HLxPwfrH31mXCvr", "BKXe3q5JcKeiSrKv9FUBjZw3AowbvYgyHZ3SYPgDxJBf", "CuV1ctZ2qJG4wQcXP4TBudVGKzNmdoYT3DpP1veHnDMA"], names_network: { id: root.mockNet || (%(mock)s).names_network || "lez-0.3" }, network_choice: (%(mock)s).network_choice || null, custom_network: (%(mock)s).custom_network || null, custom_network_last: (%(mock)s).custom_network_last || null, lez04_chain: "2da7f7dfb6e51a28c942ea80391aa518253ec515e98d28cb4d83cc9e16ff5374", network_reset_at: (%(mock)s).network_reset_at || 0, zone: (%(mock)s).zone || { id: "home", name: "Home", channel: "%(home_channel)s", home: true }, names_sequencer: "http://127.0.0.1:3040", registry: %(registry)s, sequencer: (%(mock)s).zone ? "http://127.0.0.1:3041" : "http://127.0.0.1:3040", wallet_config: "/Users/you/wallet/wallet_config.json", wallet_storage: "/Users/you/wallet/storage.json", cli: "/Users/you/.local/bin/names", cli_wallet: "/Users/you/.lee/wallet", bridge_key: "%(bridge_key)s", bridge_node: null, module_version: root.neededModule, tokens: (%(mock)s).tokens || [], wrapped_native: (%(mock)s).wrapped_native || null })
+            if (method === "get_config") return (function(c) { return wrapNet ? ok(c) : JSON.stringify(c) })({ features: ((%(mock)s).remote ? ["names_remote"] : []).concat(["reveal_name", "request_access_with", "file_sha256", "grant_add_account", "app_note", "test_lez_faucet"]).concat((%(mock)s).noSettings ? [] : ["app_settings"]).concat((%(mock)s).addToken ? ["add_token"] : []).concat((%(mock)s).swap ? ["swap"] : []), bridge_programs: ["JECKBkvoc2e3dC18Wm6zZJEC2BGMwUwLsdZiQzYTnUx7", "4eaeK3yiqATXhpCEYEFMMtjUn1bS7HLxPwfrH31mXCvr", "BKXe3q5JcKeiSrKv9FUBjZw3AowbvYgyHZ3SYPgDxJBf", "CuV1ctZ2qJG4wQcXP4TBudVGKzNmdoYT3DpP1veHnDMA"], names_network: { id: root.mockNet || (%(mock)s).names_network || "lez-0.3" }, network_choice: (%(mock)s).network_choice || null, custom_network: (%(mock)s).custom_network || null, custom_network_last: (%(mock)s).custom_network_last || null, lez04_chain: "2da7f7dfb6e51a28c942ea80391aa518253ec515e98d28cb4d83cc9e16ff5374", network_reset_at: (%(mock)s).network_reset_at || 0, zone: (%(mock)s).zone || { id: "home", name: "Home", channel: "%(home_channel)s", home: true }, names_sequencer: "http://127.0.0.1:3040", registry: %(registry)s, sequencer: (%(mock)s).zone ? "http://127.0.0.1:3041" : "http://127.0.0.1:3040", wallet_config: "/Users/you/wallet/wallet_config.json", wallet_storage: "/Users/you/wallet/storage.json", cli: "/Users/you/.local/bin/names", cli_wallet: "/Users/you/.lee/wallet", bridge_key: "%(bridge_key)s", bridge_node: null, module_version: root.neededModule, tokens: (%(mock)s).tokens || [], wrapped_native: (%(mock)s).wrapped_native || null })
             if (method === "normalize") return String(args[0]).toLowerCase().replace(/\.lez$/, "")
             if (method === "mine") return ok({ names: names.filter(function(entry) { return !(%(mock)s).noNames && entry.owner === "%(alice)s" }).map(function(entry) {
                 return { name: entry.name, display: entry.name + ".lez", owner: entry.owner, expires: null, never: true, lapsed: false } }).concat((%(mock)s).extraMine || []), pending: ((%(mock)s).pending || []).map(function(p) {
@@ -253,6 +253,11 @@ BRIDGE = r"""
                 hash: args[2] ? "cd".repeat(32) : null, fee: args[2] ? "2018" : null })
             if (method === "chain_send") return ok({ from: args[0], to: "8e3b0f4a2c71d95e6a0b4c8d2f1e7a3954c6b0d8e2f4a6c8b0d2e4f6a8c0b2d4", name: args[1] === "hopper" ? "hopper" : null,
                 forwarded_from: null, amount: String(args[2]).replace(/,/g, ""), balance: "1191220464", hash: args[3] ? "cd".repeat(32) : null })
+            // Names Remote (remote_*), when a scenario gives `remote`: {method: its answer, or {__error}}.
+            if (mock.remote && method.indexOf("remote_") === 0) {
+                var rm = mock.remote[method]
+                return rm && rm.__error ? JSON.stringify({ success: false, value: null, error: rm.__error }) : ok(rm === undefined ? mock.remote.remote_status : rm)
+            }
             if (method === "cli_accounts" && mock.accountsError) return JSON.stringify({ success: false, value: null, error: mock.accountsError })
             if (method === "cli_accounts") return ok(mock.accounts || [
                 { account: "Public/CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk", kind: "public", label: null, balance: "1250000", "default": true, public_key: "ab".repeat(32) },
@@ -2384,6 +2389,46 @@ HEIGHTS["register-result-unticked"] = 1500
 SCENARIOS["messages-pass-confirming"] = 'root.go("messages"); root.msgLoad(); root.msgOpen("d:ada")'
 MOCKS["messages-pass-confirming"] = {"msg": dict(MOCKS["messages"]["msg"], status=dict(MOCKS["messages"]["msg"]["status"], rln=_REG_PASS_RLN["confirming"]))}
 HEIGHTS["messages-pass-confirming"] = 1400
+
+# Names Remote (docs/remote/REMOTE-V1.md): Settings, Your phone, in each of its states, and the sheet of
+# a payment a phone asks for.
+_PHONE_PUB = "Public/CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk"
+_PHONE_SHOP = "Public/7wx3U7qMRWopjKXH67t9WpuNiNyB12pXUhB6CNA1LznR"
+def _phone(name="Pixel 8", n=1, **more):
+    return dict({"id": "%016x" % n, "name": name, "paired": 1798000000000, "last_seen": 1798000000000, "read": True, "ask": True, "paused": False, "accounts": [_PHONE_PUB]}, **more)
+def _remote(status=None, **answers):
+    return {"names_network": "lez-0.4", "remote": dict({"remote_status": dict({"messages_on": True, "offer": None, "waiting": None, "phones": []}, **(status or {}))}, **answers)}
+_PHONE_QR = {"qr": "names-pair:1:" + "Zm9vYmFyYmF6" * 8, "expires": 4102444800000}
+_PHONE_GO = 'root.go("settings"); root.againAfter(60, function() { root.remoteLoad(); %s })'
+_PHONE_WAIT = {"waiting": {"id": "aa" * 16, "name": "Pixel 8", "code": "493201"}}
+def _phone_scenario(name, js, mock, height=3100):
+    SCENARIOS[name] = _PHONE_GO % js
+    MOCKS[name] = mock
+    HEIGHTS[name] = height
+_phone_scenario("phone-none", "", _remote())
+_phone_scenario("phone-messages-off", "", _remote({"messages_on": False}))
+# The code: started by the button; the clock is held so "10 more minutes" doesn't depend on the day.
+_phone_scenario("phone-code", "root.againAfter(60, function() { root.remoteStart(); root.againAfter(80, function() { root.remoteNow = 4102444800000 - 540000 }) })",
+                _remote({"offer": {"expires": 4102444800000}}, remote_pair_start=_PHONE_QR))
+_phone_scenario("phone-start-refused", "root.againAfter(60, function() { root.remoteStart() })", _remote(remote_pair_start={"__error": "Messages are off. Turn them on first: the phone reaches this computer through them."}))
+_phone_scenario("phone-waiting", "", _remote(_PHONE_WAIT))
+_phone_scenario("phone-waiting-read", "root.againAfter(80, function() { root.remoteRead = true })", _remote(_PHONE_WAIT))
+_phone_scenario("phone-waiting-chosen", 'root.againAfter(80, function() { root.remoteRead = true; root.remoteAsk = true; root.remoteChosen = ["%s"] })' % _PHONE_SHOP, _remote(_PHONE_WAIT))
+_phone_scenario("phone-allowing", 'root.againAfter(80, function() { root.remoteAsk = true; root.remoteBusy = "allow" })', _remote(_PHONE_WAIT))
+_phone_scenario("phone-allow-refused", 'root.againAfter(80, function() { root.remoteAsk = true; root.remoteAnswer(true) })', _remote(_PHONE_WAIT, remote_pair_answer={"__error": "5 phones are connected already; disconnect one first"}))
+_PHONES = [_phone(), _phone("Work phone", 2, paused=True), _phone("Tablet", 3, read=False, ask=False, accounts=[])]
+_phone_scenario("phone-list", "root.againAfter(60, function() { root.remoteNow = 1798000240000 })", _remote({"phones": _PHONES}))
+_phone_scenario("phone-change", "root.againAfter(60, function() { root.remoteNow = 1798000240000; root.remoteChange(root.remoteStatus.phones[0]) })", _remote({"phones": _PHONES[:1]}))
+_phone_scenario("phone-disconnect", "root.againAfter(60, function() { root.remoteNow = 1798000240000; root.remoteDropping = root.remoteStatus.phones[0].id })", _remote({"phones": _PHONES[:1]}))
+_phone_scenario("phone-five", "root.againAfter(60, function() { root.remoteNow = 1798000240000 })", _remote({"phones": [_phone("Phone %d" % n, n) for n in range(1, 6)]}))
+for _narrow in ("phone-waiting-chosen", "phone-code", "phone-list"):
+    SCENARIOS[_narrow + "-390"], MOCKS[_narrow + "-390"], HEIGHTS[_narrow + "-390"], WIDTHS[_narrow + "-390"] = SCENARIOS[_narrow], MOCKS[_narrow], 4200, 390
+_PHONE_ASK = ('root.appRequests = [{ id: "r1", kind: "transfer", app: "phone:0000000000000001", via: "phone", phone_name: "Pixel 8", reason: "", created: Date.now(), expires: Date.now() + 540000, asset: "LEZ", asset_kind: "native", amount: "1000", '
+              'destination: "%s", destination_kind: "%s", %s choices: [{ account: "Public/CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk", account_kind: "public", pays: true, label: "Names wallet, main public account" }] }]; '
+              'root.appChosen = ["Public/CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk"]; root.appChosenFor = "r1"')
+SCENARIOS["approve-phone"] = _PHONE_ASK % ("jef", "name", "")
+SCENARIOS["approve-phone-key"] = _PHONE_ASK % ("00c3b6b9fdc006ef7f069b42b876fdea0dd30acfbc5d004097bf8606bc05c25392", "account", 'pays_account: "Public/FZMnBJ6aoMZnaJaoncSjxDeCU3HpK9ybDADmocthhj2V",')
+MOCKS["approve-phone"] = MOCKS["approve-phone-key"] = _remote({"phones": [_phone()]})
 
 def main():
     qml, out_dir = sys.argv[1], sys.argv[2]

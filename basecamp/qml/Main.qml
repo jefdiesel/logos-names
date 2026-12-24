@@ -609,7 +609,14 @@ Item {
     // Which control the notice belongs to ("register", "profile", "page", "release",
     // "publish:<name>"): shown under it, not at the top of the page (STYLE.md). "": a page notice.
     property string noticeAt: ""
-    onSectionChanged: noticeAt = ""
+    onSectionChanged: {
+        noticeAt = ""
+        // Your phone's code is for the screen it is on: leaving Settings ends it.
+        if (section !== "settings")
+            remoteLeft()
+        else
+            remoteLoad()
+    }
 
     // ── Reading ─────────────────────────────────────────────────────────
 
@@ -11239,7 +11246,144 @@ Item {
         }, 20000)
     }
 
+    // ── Your phone (Names Remote, docs/remote/REMOTE-V1.md) ──
+    readonly property bool remoteCan: moduleFeatures.indexOf("names_remote") >= 0
+    property var remoteStatus: null       // {messages_on, offer, waiting, phones}, or null before the first read
+    property var remoteCode: null         // {qr, expires}: the code on screen
+    readonly property var remoteCodeRows: remoteCode !== null ? Qr.qrRows(remoteCode.qr) : null
+    property string remoteBusy: ""        // what is being done: "start", "allow", "refuse", "cancel", or a phone's ID
+    property string remoteError: ""
+    property real remoteNow: Date.now()
+    // What the person ticks for the phone waiting, or for the connected phone being changed.
+    property bool remoteRead: false
+    property bool remoteAsk: false
+    property var remoteChosen: []
+    property string remoteChosenFor: ""   // the waiting request, or phone, those ticks are for
+    property string remoteChanging: ""    // the connected phone being changed
+    property string remoteDropping: ""    // the connected phone whose Disconnect waits for a yes
+    readonly property string remotePart: Logic.phonePart(remoteStatus, remoteCode)
+    /// The wallet's public accounts, the ones a phone may be shown.
+    readonly property var remoteAccounts: (cliAccounts || []).filter(function(a) { return a && a.kind === "public" })
+
+    function remoteTook(value) {
+        remoteStatus = value || null
+        remoteNow = Date.now()
+        var waiting = value && value.waiting ? String(value.waiting.id) : ""
+        // Another phone, another set of ticks: both off, no account.
+        if (waiting !== "" && remoteChosenFor !== waiting) {
+            remoteChosenFor = waiting
+            remoteChanging = ""
+            remoteRead = false
+            remoteAsk = false
+            remoteChosen = []
+            remoteError = ""
+            if (cliAccounts === null)
+                loadAccounts()
+        }
+        if (!value || !value.offer)
+            remoteCode = null
+    }
+    function remoteLoad() {
+        if (!remoteCan)
+            return
+        askLater("remote_status", [], remoteTook, function(message) { console.log("names_ui: remote_status:", message) })
+    }
+    /// One change, its button busy from the click until the answer.
+    function remoteDo(what, method, args, done) {
+        if (remoteBusy !== "")
+            return
+        remoteBusy = what
+        remoteError = ""
+        askLater(method, args, function(value) {
+            remoteBusy = ""
+            if (done)
+                done(value)
+        }, function(message) {
+            remoteBusy = ""
+            remoteError = message
+            remoteLoad()
+        }, 30000)
+    }
+    function remoteStart() {
+        remoteChanging = ""
+        remoteDropping = ""
+        remoteDo("start", "remote_pair_start", [], function(value) {
+            // Left meanwhile: a code nobody sees must not work.
+            if (section !== "settings") {
+                askLater("remote_pair_cancel", [], remoteTook, function() {})
+                return
+            }
+            remoteCode = value
+            remoteStatus = Object.assign({}, remoteStatus || {}, { offer: { expires: value.expires }, waiting: null })
+            remoteNow = Date.now()
+        })
+    }
+    function remoteCancel() {
+        remoteDo("cancel", "remote_pair_cancel", [], remoteTook)
+    }
+    function remoteLeft() {
+        remoteChanging = ""
+        remoteDropping = ""
+        remoteError = ""
+        if (remoteCode === null && !(remoteStatus !== null && (remoteStatus.offer || remoteStatus.waiting)))
+            return
+        remoteCode = null
+        askLater("remote_pair_cancel", [], remoteTook, function(message) { console.log("names_ui: remote_pair_cancel:", message) })
+    }
+    function remoteAnswer(allow) {
+        var waiting = remoteStatus !== null ? remoteStatus.waiting : null
+        if (!waiting)
+            return
+        remoteDo(allow ? "allow" : "refuse", "remote_pair_answer", [waiting.id, allow ? "true" : "false", allow ? Logic.phoneOptions(remoteRead, remoteAsk, remoteChosen) : "{}"], function(value) {
+            remoteTook(value)
+            say(allow ? Logic.phoneLabel(waiting.name) + " is connected." : "Refused. That phone isn't connected.", false)
+        })
+    }
+    function remoteChange(phone) {
+        remoteDropping = ""
+        remoteError = ""
+        remoteChanging = phone.id
+        remoteChosenFor = phone.id
+        remoteRead = phone.read === true
+        remoteAsk = phone.ask === true
+        remoteChosen = (phone.accounts || []).slice()
+        if (cliAccounts === null)
+            loadAccounts()
+    }
+    function remoteSave(phone) {
+        remoteDo(phone.id, "remote_set", [phone.id, Logic.phoneOptions(remoteRead, remoteAsk, remoteChosen)], function(value) {
+            remoteChanging = ""
+            remoteTook(value)
+        })
+    }
+    function remotePause(phone) {
+        remoteDo(phone.id, "remote_set", [phone.id, JSON.stringify({ paused: phone.paused !== true })], function(value) {
+            remoteTook(value)
+            loadAppRequests()
+        })
+    }
+    function remoteDrop(phone) {
+        remoteDo(phone.id, "remote_unpair", [phone.id], function(value) {
+            remoteDropping = ""
+            remoteTook(value)
+            say(Logic.phoneLabel(phone.name) + " is disconnected.", false)
+            loadAppRequests()
+        })
+    }
+    Timer {
+        // Quick while a phone is being connected, slow while the page only lists them.
+        interval: root.remotePart === "code" || root.remotePart === "waiting" ? 2000 : 10000
+        repeat: true
+        running: root.remoteCan && root.section === "settings"
+        onTriggered: {
+            root.remoteNow = Date.now()
+            if (root.remoteBusy === "")
+                root.remoteLoad()
+        }
+    }
+
     function loadAppGrants() {
+        remoteLoad()
         if (namesNet === "0.4")
             loadNftGrants()
         askLater("app_grants", [], function(value) {
@@ -11340,7 +11484,7 @@ Item {
         if (!appIsToken(request))
             return ""
         var from = appChosen.length > 0 ? accountShort(appChosen[0]) : "the account you choose below"
-        return "Send " + appSends(request) + " from " + from + " to " + (request.destination_kind === "name" ? request.destination : accountShown(request.destination))
+        return "Send " + appSends(request) + " from " + from + " to " + (request.destination_kind === "name" ? request.destination : accountShown(Logic.paysTo(request)))
     }
 
     // ── Back to the app that asked ──
@@ -11355,11 +11499,13 @@ Item {
 
     /// The name to show for the app with module name `app` (Logic.appLabel).
     function appShown(app) {
-        return Logic.appLabel(app)
+        return Logic.isPhoneApp(app) ? Logic.phoneShown(app, remoteStatus !== null ? remoteStatus.phones : [], appRequests) : Logic.appLabel(app)
     }
     /// Who asked, for the line that says so: “Vest” (vesting_ui), or “app” when they're the same.
     function appWho(app) {
         var shown = appShown(app)
+        if (Logic.isPhoneApp(app))
+            return shown
         var id = Logic.clean(app)
         return shown === id ? "“" + id + "”" : "“" + shown + "” (" + id + ")"
     }
@@ -11508,10 +11654,10 @@ Item {
                     say("Not approved. Nothing was sent.", false)
                 }
             } else if (approve && appIsToken(request))
-                say("Sending " + appSends(request) + " to " + request.destination + " for " + root.appShown(request.app) + ". "
+                say("Sending " + appSends(request) + " to " + (request.pays_account ? accountShown(request.pays_account) : request.destination) + " for " + root.appShown(request.app) + ". "
                     + (Logic.tokenSendProves(/^Private\//.test(chosen[0] || ""), request.destination) ? "It's proven on this computer first: 7-12 minutes." : (namesNet === "0.4" ? "One block, about 60 seconds." : "One block, about 30 seconds.")), "waiting")
             else if (approve && request.kind === "transfer")
-                say("Sending " + grouped(request.amount) + " " + request.asset + " to " + request.destination + " for " + root.appShown(request.app) + ". It takes a few minutes.", "waiting")
+                say("Sending " + grouped(request.amount) + " " + request.asset + " to " + (request.pays_account ? accountShown(request.pays_account) : request.destination) + " for " + root.appShown(request.app) + ". It takes a few minutes.", "waiting")
             else if (approve && request.kind === "call") {
                 if (value && value.state === "sent") {
                     say("Sent for " + root.appShown(request.app) + (value.tx ? " (" + root.shorten(String(value.tx)) + ")" : "") + "; waiting for its block…", "waiting")
@@ -11698,7 +11844,7 @@ Item {
     function readRequestNames(request) {
         if (request === null || request === undefined)
             return
-        var text = JSON.stringify([(request.choices || []).map(function(c) { return c.account }), request.account || "", request.signer || "", request.destination_kind === "account" ? request.destination : "", request.effects || [], request.warnings || [], request.token_trial && request.token_trial.signer ? request.token_trial.signer : ""])
+        var text = JSON.stringify([(request.choices || []).map(function(c) { return c.account }), request.account || "", request.signer || "", request.destination_kind === "account" ? Logic.paysTo(request) : "", request.effects || [], request.warnings || [], request.token_trial && request.token_trial.signer ? request.token_trial.signer : ""])
         readAccountNames(Logic.accountIdsIn(text))
     }
     function readAccountNames(ids) {
@@ -12799,6 +12945,7 @@ Item {
             font.pixelSize: root.px(15)
             text: sheetBody.request === null ? "" : (root.appIsOwn(sheetBody.request)
                 ? ((sheetBody.request.own === "wrap" || sheetBody.request.own === "unwrap") ? "Asked here, in Names Wallet (Swap). " : "Asked here, in Names Wallet (Add a token). ")
+                : Logic.isPhoneApp(sheetBody.request.app) ? "Asked from " + root.appWho(sheetBody.request.app) + ", connected in Settings. Approve it only if you asked for it yourself. "
                 : "Asked by the app " + root.appWho(sheetBody.request.app) + (sheetBody.request.via === "intent" ? " through Basecamp, as Basecamp names it; it sees no account until you approve. " : ", as Basecamp names it. "))
                 + root.appExpiresIn(sheetBody.request) + (root.appRequests.length > 1 ? " " + (root.appRequests.length - 1) + " more waiting." : "")
         }
@@ -12912,8 +13059,13 @@ Item {
                 label: "To"
                 code: sheetBody.kind === "transfer" && sheetBody.request.destination_kind === "account"
                 value: sheetBody.kind !== "transfer" ? "" : root.appIsOwn(sheetBody.request) && sheetBody.request.for_account ? "Your new account " + root.accountShort(String(sheetBody.request.for_account)) + " (for " + Logic.clean(String(sheetBody.request.for_token_name || "the token")) + (sheetBody.request.for_token_lns ? " · " + Logic.clean(String(sheetBody.request.for_token_lns)) : (root.tokenLnsFor(sheetBody.request.for_token) !== "" ? " · " + root.tokenLnsFor(sheetBody.request.for_token) : "")) + ")"
-                    : sheetBody.request.destination_kind === "name" ? sheetBody.request.destination + " (a name)" : (Logic.namedAccount(sheetBody.request.destination, root.shownAccountNames) || sheetBody.request.destination)
-                full: sheetBody.kind !== "transfer" ? "" : root.appIsOwn(sheetBody.request) && sheetBody.request.for_account ? String(sheetBody.request.for_account) : sheetBody.request.destination
+                    : sheetBody.request.destination_kind === "name" ? sheetBody.request.destination + " (a name)" : (Logic.namedAccount(Logic.paysTo(sheetBody.request), root.shownAccountNames) || Logic.paysTo(sheetBody.request))
+                full: sheetBody.kind !== "transfer" ? "" : root.appIsOwn(sheetBody.request) && sheetBody.request.for_account ? String(sheetBody.request.for_account) : Logic.paysTo(sheetBody.request)
+            }
+            Hint {
+                visible: sheetBody.kind === "transfer" && text !== ""
+                font.pixelSize: root.px(15)
+                text: sheetBody.kind === "transfer" ? Logic.paysKeyLine(sheetBody.request) : ""
             }
             Fact {
                 label: "Network fee"
@@ -14216,6 +14368,39 @@ Item {
             lineHeight: 1.25
             wrapMode: Text.Wrap
             MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: tick.toggled() }
+        }
+    }
+
+    /// What a phone may do: the two choices, and the accounts it sees when the first is ticked.
+    component PhoneChoices: ColumnLayout {
+        Layout.fillWidth: true
+        spacing: 8
+        Tick {
+            checked: root.remoteRead
+            text: "See balances of the accounts you choose"
+            onToggled: root.remoteRead = !root.remoteRead
+        }
+        ColumnLayout {
+            visible: root.remoteRead
+            Layout.fillWidth: true
+            Layout.leftMargin: root.px(30)
+            spacing: 8
+            WhyLine { visible: root.cliAccounts === null; text: "Reading your accounts…" }
+            WhyLine { visible: root.cliAccounts !== null && root.remoteAccounts.length === 0; text: "This wallet has no public account to show yet." }
+            Repeater {
+                model: root.remoteAccounts
+                Tick {
+                    required property var modelData
+                    checked: root.remoteChosen.indexOf(modelData.account) >= 0
+                    text: (modelData.label ? Logic.clean(String(modelData.label)) + " · " : "") + root.accountShown(modelData.account)
+                    onToggled: root.remoteChosen = Logic.phoneAccountToggled(root.remoteChosen, modelData.account)
+                }
+            }
+        }
+        Tick {
+            checked: root.remoteAsk
+            text: "Ask for payments. Each one waits for your approval on this computer"
+            onToggled: root.remoteAsk = !root.remoteAsk
         }
     }
 
@@ -21793,6 +21978,102 @@ Item {
                         enabledNow: root.cliPath !== ""
                         onPressed: root.openGetTokens()
                     }
+                    // ── Your phone: pair Names Wallet on a phone by QR code, and what each may do.
+                    Part { visible: root.remoteCan; text: "Your phone" }
+                    Hint {
+                        visible: root.remoteCan && root.remotePart !== "code" && root.remotePart !== "waiting"
+                        text: "Connect Names Wallet on your phone to this computer. You choose what the phone may do. It can never send anything by itself: you approve each payment here."
+                    }
+                    WhyLine { visible: root.remoteCan && root.remotePart === "reading"; text: "Reading your phones…" }
+                    // Messages off: phones reach this computer through them.
+                    StatusLine {
+                        visible: root.remoteCan && root.remotePart === "off"
+                        kind: "caution"
+                        text: "Messages are off. The phone reaches this computer through Names messages, so turn them on first."
+                        actionLabel: "Go to Messages"
+                        actionStrong: true
+                        onAct: root.go("messages")
+                    }
+                    // The code.
+                    ColumnLayout {
+                        visible: root.remoteCan && root.remotePart === "code"
+                        Layout.fillWidth: true
+                        spacing: 8
+                        Hint { color: root.ink; text: "In Names Wallet on your phone, choose Connect to computer and scan this code." }
+                        QrCode {
+                            rows: root.remoteCodeRows !== null ? root.remoteCodeRows.rows : []
+                            side: root.px(260)
+                        }
+                        WhyLine { text: root.remoteCode !== null ? Logic.phoneCodeLine(root.remoteCode.expires, root.remoteNow) + " Don't share a picture of it." : "" }
+                        Action { label: root.remoteBusy === "cancel" ? "Cancelling…" : "Cancel"; enabledNow: root.remoteBusy === ""; onPressed: root.remoteCancel() }
+                    }
+                    // A phone scanned it: the six digits, then what it may do.
+                    ColumnLayout {
+                        id: remoteWaiting
+                        readonly property var phone: root.remoteStatus !== null && root.remoteStatus.waiting ? root.remoteStatus.waiting : { id: "", name: "", code: "" }
+                        visible: root.remoteCan && root.remotePart === "waiting"
+                        Layout.fillWidth: true
+                        spacing: 10
+                        Hint { color: root.ink; text: "Connect " + Logic.phoneLabel(remoteWaiting.phone.name) + "?" }
+                        Hint { text: "Your phone shows six digits. Allow it only if they are the same as these:" }
+                        Text {
+                            Layout.fillWidth: true
+                            textFormat: Text.PlainText
+                            text: Logic.phoneDigits(remoteWaiting.phone.code)
+                            color: root.ink
+                            font.family: root.mono
+                            font.pixelSize: root.px(34)
+                            font.weight: Font.DemiBold
+                        }
+                        Hint { text: "What may it do?" }
+                        PhoneChoices {}
+                        WhyLine { text: Logic.phoneChoiceWhy(root.remoteRead, root.remoteChosen) }
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: 14
+                            Action { label: root.remoteBusy === "allow" ? "Allowing…" : "Allow"; strong: true; enabledNow: root.remoteBusy === "" && Logic.phoneChoiceWhy(root.remoteRead, root.remoteChosen) === ""; onPressed: root.remoteAnswer(true) }
+                            Action { label: root.remoteBusy === "refuse" ? "Refusing…" : "Refuse"; enabledNow: root.remoteBusy === ""; onPressed: root.remoteAnswer(false) }
+                        }
+                    }
+                    // The phones connected now.
+                    Repeater {
+                        model: root.remoteCan && root.remoteStatus !== null && root.remotePart !== "code" && root.remotePart !== "waiting" ? (root.remoteStatus.phones || []) : []
+                        ColumnLayout {
+                            id: phoneRow
+                            required property var modelData
+                            readonly property bool changing: root.remoteChanging === modelData.id
+                            readonly property bool dropping: root.remoteDropping === modelData.id
+                            readonly property bool working: root.remoteBusy === modelData.id
+                            Layout.fillWidth: true
+                            Layout.topMargin: 6
+                            spacing: 6
+                            Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: Logic.clean(phoneRow.modelData.name); color: root.ink; font.family: root.sans; font.pixelSize: root.px(17); wrapMode: Text.Wrap }
+                            Hint { font.pixelSize: root.px(15); text: Logic.phoneCanLine(phoneRow.modelData) + " Last heard from " + Logic.agoShown(phoneRow.modelData.last_seen, root.remoteNow) + "." }
+                            PhoneChoices { visible: phoneRow.changing }
+                            WhyLine { visible: phoneRow.changing && text !== ""; text: Logic.phoneChoiceWhy(root.remoteRead, root.remoteChosen) }
+                            Hint { visible: phoneRow.dropping; color: root.ink; text: "Disconnect this phone? What it asked and you haven't approved is rejected. To use it again, scan a new code." }
+                            Flow {
+                                Layout.fillWidth: true
+                                spacing: 14
+                                Action { visible: phoneRow.changing; label: phoneRow.working ? "Saving…" : "Save"; strong: true; enabledNow: root.remoteBusy === "" && Logic.phoneChoiceWhy(root.remoteRead, root.remoteChosen) === ""; onPressed: root.remoteSave(phoneRow.modelData) }
+                                Action { visible: phoneRow.dropping; label: phoneRow.working ? "Disconnecting…" : "Disconnect"; grave: true; enabledNow: root.remoteBusy === ""; onPressed: root.remoteDrop(phoneRow.modelData) }
+                                Action { visible: phoneRow.changing || phoneRow.dropping; label: phoneRow.dropping ? "Keep it" : "Cancel"; enabledNow: root.remoteBusy === ""; onPressed: { root.remoteChanging = ""; root.remoteDropping = "" } }
+                                Action { visible: !phoneRow.changing && !phoneRow.dropping; label: "Change"; enabledNow: root.remoteBusy === ""; onPressed: root.remoteChange(phoneRow.modelData) }
+                                Action { visible: !phoneRow.changing && !phoneRow.dropping; label: phoneRow.working ? (phoneRow.modelData.paused ? "Resuming…" : "Pausing…") : phoneRow.modelData.paused ? "Resume" : "Pause"; enabledNow: root.remoteBusy === ""; onPressed: root.remotePause(phoneRow.modelData) }
+                                Action { visible: !phoneRow.changing && !phoneRow.dropping; label: "Disconnect"; enabledNow: root.remoteBusy === ""; onPressed: { root.remoteChanging = ""; root.remoteDropping = phoneRow.modelData.id } }
+                            }
+                        }
+                    }
+                    Action {
+                        visible: root.remoteCan && (root.remotePart === "none" || root.remotePart === "phones")
+                        label: root.remoteBusy === "start" ? "Making a code…" : root.remotePart === "phones" ? "Connect another phone" : "Connect a phone"
+                        strong: root.remotePart === "none"
+                        enabledNow: root.remoteBusy === "" && !(root.remoteStatus !== null && (root.remoteStatus.phones || []).length >= 5)
+                        onPressed: root.remoteStart()
+                    }
+                    WhyLine { visible: root.remoteCan && root.remotePart === "phones" && (root.remoteStatus.phones || []).length >= 5; text: "5 phones are connected, the most there can be. Disconnect one to connect another." }
+                    StatusLine { visible: root.remoteCan && root.remoteError !== ""; kind: Logic.noticeKind(root.remoteError, true); text: root.remoteError }
+
                     Part { text: "Connected apps" }
                     Hint { text: root.appGrants.length === 0 ? "Other apps can't see your accounts unless you share them here: when one asks, you choose which accounts it sees, and approve each payment it asks for." + (root.namesNet === "0.4" && !root.ethBridgeHere ? " On LEZ 0.4.1, relayed calls are off; apps can still ask for private calls, which you approve here." : "") + " (An app installed under the Names app's own package name could, so install apps only from sources you trust.)" : "These apps can see the accounts listed and ask you to approve payments. They can't send anything without you." + (root.namesNet === "0.4" && !root.ethBridgeHere ? " On LEZ 0.4.1, relayed calls are off; apps can still ask for private calls, which you approve here." : "") }
                     Repeater {

@@ -1654,7 +1654,8 @@ import { inscribeTitle, inscribeChoice, inscribeFirstChoice, inscribeFee, inscri
   // 0.23.8 adds one: afterSendRereadTimer (one-shot burst at 5 s, 15 s, 40 s after a token send ends).
   // 0.23.9 adds one: followedSend timer (every 10 s while a send outlives the tool's wait, until settled).
   // 0.24.0 adds one: lezIntentPoll (every 3 s while an app's Basecamp intent is open; answers it by 9 minutes).
-  check("wallet-next: no new timer", (qml.match(/^\s*Timer \{/gm) || []).length, 62);
+  // Names Remote adds one: Settings, Your phone (every 2 s while a phone is being connected, else 10 s; only on Settings).
+  check("wallet-next: no new timer", (qml.match(/^\s*Timer \{/gm) || []).length, 63);
   check("address step: the box is always shown, nothing pre-filled", [/Field \{ id: sbCodeField; Layout\.fillWidth: true; size: 15; code: true;/.test(qml), /Send to " \+ root\.sbSaved/.test(qml), /\(used before\)/.test(qml)], [true, false, false]);
   check("address step: the button is the tick's", /Action \{ label: root\.sbAsking \? "Getting it ready…" : Logic\.ADDRESS_CONTINUE; strong: true; enabledNow: sbAddressStep\.a\.canContinue; onPressed: root\.sbContinue\(\) \}/.test(qml), true);
   check("address step: the plan refuses an unticked or other value, and says so", /if \(!sbTicked \|\| sbCheck\.key !== Logic\.addressBoxKey\(sbCodeInput\)\) \{\s*\n\s*sbError = /.test(qml), true);
@@ -6349,6 +6350,43 @@ check("poolAgreedText: add and remove carry the plan; bad or missing values ask 
       tokLine.includes("Layout.maximumWidth: root.narrowContent ? Math.max(0, tokLine.width - (tokRow.hasGear ? 148 : 108)) : tokLine.width * 0.5"),
     ],
     [true, true, true, true, true]);
+}
+
+// Names Remote: a phone paired by QR code (docs/remote/REMOTE-V1.md).
+{
+  const Logic = await import("./qml/logic.mjs");
+  const app = "phone:0123456789abcdef"
+  check("phone: only phone:<16 hex> is a phone", [app, "phone:", "phone:0123", "names_ui", "phone:0123456789ABCDEF", app + "\n"].map(Logic.isPhoneApp), [true, false, false, false, false, false])
+  check("phone: named, and always marked as a phone",
+    [Logic.phoneLabel("Pixel 8"), Logic.phoneLabel(""), Logic.phoneLabel("Names\nWallet"), Logic.phoneLabel("x".repeat(60)).length, Logic.appLabel(app)],
+    ["Pixel 8 (your phone)", "Your phone", "Names Wallet (your phone)", 53, "Your phone"])
+  check("phone: its name from the paired phones, else from its request",
+    [Logic.phoneShown(app, [{ id: "0123456789abcdef", name: "Pixel 8" }], []), Logic.phoneShown(app, [], [{ app, phone_name: "Old" }]), Logic.phoneShown(app, null, null)],
+    ["Pixel 8 (your phone)", "Old (your phone)", "Your phone"])
+  check("phone: answering its request never goes back to an app", [Logic.returnApp({ app }, 0), Logic.returnApp({ app: "tips_ui" }, 0)], ["", "tips_ui"])
+  check("phone: which part of Settings shows",
+    [Logic.phonePart(null, null), Logic.phonePart({ messages_on: false, phones: [] }, null), Logic.phonePart({ messages_on: true, phones: [] }, null), Logic.phonePart({ messages_on: true, phones: [{}] }, null),
+     Logic.phonePart({ messages_on: true, offer: { expires: 1 }, phones: [] }, { qr: "x" }), Logic.phonePart({ messages_on: true, offer: { expires: 1 }, phones: [] }, null), Logic.phonePart({ messages_on: true, waiting: { id: "a" }, phones: [{}] }, null)],
+    ["reading", "off", "none", "phones", "code", "none", "waiting"])
+  check("phone: how long the code works", [Logic.phoneCodeLine(600000, 0), Logic.phoneCodeLine(30000, 0), Logic.phoneCodeLine(1, 5)],
+    ["Works for 10 more minutes, for one phone.", "Works for 1 more minute, for one phone.", "This code has ended. Make a new one."])
+  check("phone: the six digits, zeros kept", [Logic.phoneDigits("004201"), Logic.phoneDigits("4201"), Logic.phoneDigits(null)], ["004 201", "", ""])
+  check("phone: accounts go only with See balances", [JSON.parse(Logic.phoneOptions(false, true, ["Public/a"])), JSON.parse(Logic.phoneOptions(true, false, ["Public/a"]))],
+    [{ read: false, ask: true, accounts: [] }, { read: true, ask: false, accounts: ["Public/a"] }])
+  check("phone: at most 8 accounts, a tick taken back", [Logic.phoneAccountToggled(["a"], "a"), Logic.phoneAccountToggled("abcdefgh".split(""), "z").length, Logic.phoneAccountToggled([], "a")], [[], 8, ["a"]])
+  check("phone: See balances needs an account", [Logic.phoneChoiceWhy(true, []), Logic.phoneChoiceWhy(true, ["a"]), Logic.phoneChoiceWhy(false, [])], ["Choose at least one account it may see.", "", ""])
+  check("phone: what it may do, in a line",
+    [{ read: true, ask: true, accounts: ["a"] }, { read: true, accounts: ["a", "b"] }, { ask: true }, {}, { paused: true, ask: true }].map(Logic.phoneCanLine),
+    ["Sees the balance of 1 account, and asks for payments you approve here.", "Sees the balance of 2 accounts.", "Asks for payments you approve here.", "Connected; allowed nothing yet.", "Paused: nothing it asks is answered."])
+  const key = "00c3b6b9fdc006ef7f069b42b876fdea0dd30acfbc5d004097bf8606bc05c25392"
+  check("a payment by initial key shows the account it pays",
+    [Logic.paysTo({ destination: key, pays_account: "Public/abc" }), Logic.paysTo({ destination: "jef" }), Logic.paysKeyLine({ destination: key, pays_account: "Public/abc" }).includes("00c3b6b9…05c25392"), Logic.paysKeyLine({ destination: "jef" })],
+    ["Public/abc", "jef", true, ""])
+  const { readFileSync } = await import("node:fs");
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  const calls = ["remote_status", "remote_pair_start", "remote_pair_cancel", "remote_pair_answer", "remote_set", "remote_unpair"]
+  check("phone: the app calls each method", calls.map(m => qml.includes('"' + m + '"')), calls.map(() => true))
+  check("phone: leaving Settings ends the code", /if \(section !== "settings"\)\s+remoteLeft\(\)/.test(qml), true)
 }
 
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
