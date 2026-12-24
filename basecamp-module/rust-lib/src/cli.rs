@@ -2532,6 +2532,48 @@ pub fn wallet_changed(wallet: &Path) -> bool {
     }
 }
 
+/// Whether a payment's whole job log proves that nothing was sent: its one `Error:` line is, word for
+/// word, one the names CLI or the LEZ wallet stops with before it sends. Everything else is false:
+/// a reply lost on the way back ("the sequencer did not accept the transfer"), words of a chain or
+/// of a later tool, a log cut short, or one that names a transaction. `to` is what was to be paid.
+pub fn never_sent(log: &str, to: &str) -> bool {
+    // `whole_log` keeps the end of a longer one: its start, where a hash may be, isn't known.
+    if log.len() as u64 >= FEE_LOG_BYTES {
+        return false;
+    }
+    let lines: Vec<&str> = log.lines().map(str::trim).collect();
+    if lines.iter().any(|line| line.starts_with("submitted ") || line.starts_with("Transaction ")) {
+        return false;
+    }
+    let mut errors = lines.iter().filter_map(|line| line.strip_prefix("Error:"));
+    let (Some(error), None) = (errors.next(), errors.next()) else { return false };
+    let error = error.trim();
+    if error == crate::pay_address::UNSEEN_ACCOUNT_MSG || error == "this wallet is encrypted; set LEE_WALLET_PASSWORD or run in a terminal to unlock it" {
+        return true;
+    }
+    // The name asked for, and no other text: a name can't fake one of these.
+    if let Some(name) = error.strip_suffix(" is not registered").or_else(|| error.strip_suffix(" has no public account set")) {
+        return registry::normalize_name(name) == registry::normalize_name(to);
+    }
+    // `Public/<account> holds 5; sending 7 needs …`, with its numbers as `#`.
+    let Some((account, rest)) = error.strip_prefix("Public/").and_then(|rest| rest.split_once(" holds ")) else { return false };
+    let mut shape = String::new();
+    for c in rest.chars() {
+        match c {
+            '0'..='9' | ',' if shape.ends_with('#') => {}
+            '0'..='9' | ',' => shape.push('#'),
+            _ => shape.push(c),
+        }
+    }
+    registry::parse_account(account).is_ok()
+        && [
+            "#; sending # needs about # more for the fee",
+            "# less than #. Nothing was sent.",
+            "#; sending # also needs up to # held for the fee while it runs. Send a little less. Nothing was sent.",
+        ]
+        .contains(&shape.as_str())
+}
+
 /// The last line of `text` that says something.
 pub fn last_line(text: &str) -> &str {
     text.lines().rev().map(str::trim).find(|line| !line.is_empty()).unwrap_or("")
@@ -3645,10 +3687,16 @@ fn alive(pid: u64) -> bool {
 
 /// How a job that ended while no one watched it (the module restarted) went, from its
 /// log: `done` when the CLI or the wallet printed that its change is in a block, else
-/// `unknown` (it may have landed after the log stopped). With the reason.
+/// `unknown` (it may have landed after the log stopped). With the reason. The LEZ wallet says which
+/// block its transfer is in before it reads whether it reverted there, so an error after that
+/// isn't a payment made.
 pub fn ended_unwatched(log: &str) -> (&'static str, &'static str) {
+    let failed = log.lines().any(|line| line.trim().starts_with("Error:"));
     let landed = log.lines().map(str::trim).any(|line| {
-        line.starts_with("applied in block ") || line.starts_with("Transaction is included in block ") || line.starts_with("ready: ")
+        line.starts_with("applied in block ")
+            || line.starts_with("paid in block ")
+            || line.starts_with("Transaction is included in block ") && !failed
+            || line.starts_with("ready: ")
     });
     if landed {
         ("done", "the names module restarted while this ran; its log says it went through")
@@ -4248,6 +4296,60 @@ mod tests {
         assert!(!not_seen_yet("Error: insufficient balance\n"));
         assert!(not_seen_yet("submitted ab\nError: the transfer was not applied\n\nCaused by:\n    ab was not applied: it was not in a block after 120 s.\n"), "an older tool's words");
         assert!(!not_seen_yet("submitted ab\nError: the transfer was not applied\n\nCaused by:\n    ab was included in block 9 but reverted: its fee was charged\n"));
+    }
+
+    /// "Nothing was sent" is said only of the exact ways the tools stop before sending.
+    #[test]
+    fn remote_never_sent_is_only_a_known_refusal_before_sending() {
+        let who = "Public/7wx3U7qMRWopjKXH67t9WpuNiNyB12pXUhB6CNA1LznR";
+        let hash = "ab".repeat(32);
+        for (log, to) in [
+            (format!("paying 7 to jef.lez (x)\nfee: about 5, at most 7 (a public transfer)\nError: {who} holds 5; sending 7 needs about 128000 more for the fee\n"), "jef"),
+            (format!("Error: {who} holds 1,200, less than 7,000,000. Nothing was sent."), "jef"),
+            (format!("Error: {who} holds 1,200; sending 1,100 also needs up to 64,000 held for the fee while it runs. Send a little less. Nothing was sent."), "x"),
+            (format!("Error: {}\n", crate::pay_address::UNSEEN_ACCOUNT_MSG), "Public/x"),
+            ("Error: jef is not registered\n".to_owned(), "Jef"),
+            ("Error: jef has no public account set\n".to_owned(), "jef"),
+            ("Error: this wallet is encrypted; set LEE_WALLET_PASSWORD or run in a terminal to unlock it".to_owned(), "jef"),
+        ] {
+            assert!(never_sent(&log, to), "{log}");
+            assert!(!never_sent(&format!("submitted {hash}\n{log}"), to), "it was sent: {log}");
+            assert!(!never_sent(&format!("Transaction hash is {hash}\n{log}"), to), "it was sent: {log}");
+            assert!(!never_sent(&format!("{log}\nError: another"), to), "{log}");
+            assert!(!never_sent(&format!("{}\n{log}", "x".repeat(FEE_LOG_BYTES as usize)), to), "the start of the log is gone");
+        }
+        for log in [
+            "",
+            "paying 7 to jef.lez (x)",
+            // The reply was lost, or the sequencer refused: only the chain knows.
+            "Error: the sequencer did not accept the transfer\n\nCaused by:\n    0: error sending request\n    1: Connection refused (os error 61)",
+            "Error: the sequencer did not accept the transfer\n\nCaused by:\n    jef is not registered",
+            "Error: Connection refused (os error 61)",
+            "Error: nothing was sent: the transfer of 7 was included in a block but did not run, since the payer could not hold it and the fee together; its fee was still taken",
+            // Words in another's name, or around the known ones.
+            "Error: reverted is not registered",
+            "Error: bob is not registered",
+            "Error: transfer x was included in block 5 but jef was not credited",
+            "Error: Public/me holds 5; sending 7 needs about 1 more for the fee",
+            "Error: it reverted",
+            "Nothing was sent.",
+        ] {
+            assert!(!never_sent(log, "jef"), "{log}");
+        }
+    }
+
+    #[test]
+    fn remote_a_payment_nobody_watched_is_read_from_its_log() {
+        let hash = "ab".repeat(32);
+        for (log, says) in [
+            (format!("paying 7 to jef.lez (x)\nsubmitted {hash}\npaid in block 9\nfee paid: 5\n"), "done"),
+            (format!("Transaction hash is {hash}\nTransaction is included in block 9\n"), "done"),
+            (format!("Transaction hash is {hash}\nTransaction is included in block 9\nError: {hash} was included in block 9 but reverted"), "unknown"),
+            (format!("submitted {hash}\n"), "unknown"),
+            ("paying 7 to jef.lez (paid in block 9)\n".to_owned(), "unknown"),
+        ] {
+            assert_eq!(ended_unwatched(&log).0, says, "{log}");
+        }
     }
 
     #[test]

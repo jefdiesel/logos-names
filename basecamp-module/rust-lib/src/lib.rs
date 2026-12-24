@@ -13623,12 +13623,12 @@ impl remote::Desk for Names {
             Some("expired") => stand("expired", None),
             Some("rejected" | "cancelled") => stand("rejected", error),
             _ => {
-                let problem = request["problem"].as_str().unwrap_or_default();
-                let reverted = problem.to_ascii_lowercase().contains("reverted");
-                if reverted || (tx.is_none() && problem != JOB_RECORD_GONE && !commit_may_have_landed(problem)) {
+                // Known never to have been sent (`provider_refresh` read its whole log).
+                if request["unsent"] == true {
                     return stand("failed", error);
                 }
-                // It was sent, or may have been: only the chain can say it failed.
+                // It was sent, or may have been: a phone told "failed" may pay again, so only the
+                // chain can say that, never the words of an error.
                 let here = request["zone"].as_str() == Some(self.zones.current_id().as_str());
                 match tx.as_deref().filter(|_| here).and_then(|tx| self.tx_seen(tx)).as_deref() {
                     Some("applied") => stand("done", None),
@@ -15607,6 +15607,9 @@ impl Names {
             let ended = match &state {
                 None => Some((false, JOB_RECORD_GONE.to_owned())),
                 Some(state) if state["state"] == "done" => Some((true, String::new())),
+                // Names restarted while a payment ran and its log doesn't say how it ended: nothing
+                // will ever tell more, so it isn't "running" for ever.
+                Some(state) if state["state"] == "unknown" && kind == provider::TRANSFER => Some((false, JOB_RECORD_GONE.to_owned())),
                 Some(state) if state["state"] == "failed" => {
                     let log = state["log_tail"].as_str().unwrap_or_default();
                     Some((false, crate::text::clean_remote(&cli::failure_cause(log), 300)))
@@ -15717,6 +15720,11 @@ impl Names {
                     let whole = job_id.as_deref().and_then(|job| jobs.as_ref().map(|j| j.whole_log(job))).unwrap_or_default();
                     if let Some(tx) = cli::job_tx_hash(&whole) {
                         request["tx"] = json!(tx);
+                    }
+                    // Kept here, since the log may be gone when the phone asks again.
+                    let failed = !done && state.as_ref().is_some_and(|state| state["state"] == "failed");
+                    if failed && remote::is_phone(request["app"].as_str().unwrap_or_default()) {
+                        request["unsent"] = json!(cli::never_sent(&whole, request["destination"].as_str().unwrap_or_default()));
                     }
                 }
                 request["state"] = json!(if done { "done" } else { "failed" });
@@ -29858,8 +29866,12 @@ mod tests {
         // How a payment ended, as a phone reads it: failed only when nothing can have been sent.
         let tx = "ef".repeat(32);
         let cases = [
-            (json!({ "state": "failed", "error": "the payment didn't go through", "problem": "Error: it holds 3" }), "failed"),
-            (json!({ "state": "failed", "error": "the payment didn't go through", "problem": "it reverted", "tx": tx }), "failed"),
+            (json!({ "state": "failed", "error": "the payment didn't go through", "problem": "it holds 3", "unsent": true }), "failed"),
+            // An error's words prove nothing: a name can be "reverted", a lost reply reads as refused.
+            (json!({ "state": "failed", "error": "the payment didn't go through", "problem": "it holds 3" }), "unknown"),
+            (json!({ "state": "failed", "error": "the payment didn't go through", "problem": "the sequencer did not accept the transfer", "unsent": false }), "unknown"),
+            (json!({ "state": "failed", "error": "the payment didn't go through", "problem": "it reverted", "tx": tx }), "unknown"),
+            (json!({ "state": "failed", "error": "the payment didn't go through", "problem": "reverted is not registered" }), "unknown"),
             (json!({ "state": "failed", "error": "the payment didn't go through", "problem": "not seen yet", "tx": tx }), "unknown"),
             (json!({ "state": "failed", "error": "the payment didn't go through", "problem": "the sequencer timed out" }), "unknown"),
             (json!({ "state": "failed", "error": "the payment didn't go through", "problem": JOB_RECORD_GONE }), "unknown"),
@@ -29889,6 +29901,119 @@ mod tests {
         names.store().get_mut(&waiting).unwrap()["state"] = json!("pending");
         assert!(approve(&mut names, &waiting, &account)["error"].as_str().unwrap().contains("isn't connected"));
         assert!(!dir.join("jobs").exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A payment whose reply was lost is never "failed": the phone's person would pay twice. One the
+    /// tool refused before sending is. Whichever way it was addressed.
+    #[test]
+    fn remote_a_lost_reply_is_unknown_and_a_refusal_before_sending_failed() {
+        let lost = "Error: the sequencer did not accept the transfer\n\nCaused by:\n    0: client error (SendRequest)\n    1: Connection refused (os error 61)";
+        let short = format!("Error: Public/{PUBLIC} holds 5, less than 7. Nothing was sent.");
+        let key = "00c3b6b9fdc006ef7f069b42b876fdea0dd30acfbc5d004097bf8606bc05c25392";
+        let account = format!("Public/{OTHER}");
+        for (n, to) in ["jef", key, account.as_str()].into_iter().enumerate() {
+            for (m, (log, says)) in [(lost, "unknown"), (short.as_str(), "failed")].into_iter().enumerate() {
+                let tail = format!("case \"$*\" in *pay*|*auth-transfer*) cat <<'END' >&2\n{log}\nEND\nexit 1 ;; esac");
+                let (mut names, dir) = with_wallet(&format!("remote-lost-{n}{m}"), &tail);
+                let mut phone = with_phone(&mut names, &dir, json!({ "ask": true }));
+                phone.req(&"01".repeat(16), "send", json!({ "to": to, "amount": "7", "asset": "LEZ" }));
+                let pending = parsed(&names.pending_requests())["value"].clone();
+                let started = approve(&mut names, pending[0]["id"].as_str().unwrap(), &format!("Public/{PUBLIC}"));
+                assert_eq!(started["value"]["state"], "running", "{to}: {started}");
+                job_end(&mut names, started["value"]["job"].as_str().unwrap());
+                names.remote_status();
+                let last = phone.heard().last().unwrap().clone();
+                assert_eq!((last["state"].as_str(), last["ok"].as_bool()), (Some(says), Some(false)), "{to}: {last}");
+                // The verdict stays when the log is gone.
+                let _ = std::fs::remove_dir_all(dir.join("jobs"));
+                phone.req(&"02".repeat(16), "status", json!({ "id": "01".repeat(16) }));
+                names.remote_status();
+                assert_eq!(phone.heard().last().unwrap()["state"], says);
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+    }
+
+    /// Names restarted while a payment ran: it ends, with its transaction, and the chain settles it.
+    #[test]
+    fn remote_a_payment_cut_by_a_restart_ends_unknown_then_done() {
+        let hash = "ce".repeat(32);
+        let (mut names, dir) = with_wallet("remote-restart", "exit 0");
+        let phone = with_phone(&mut names, &dir, json!({ "ask": true }));
+        let app_id = format!("phone:{}", &phone.id.public_hex()[..16]);
+        let jobs = names.jobs().unwrap();
+        std::fs::create_dir_all(&jobs.dir).unwrap();
+        let logs = [
+            (format!("paying 7 to jef.lez (x)\nsubmitted {hash}\n"), "unknown", true),
+            ("paying 7 to jef.lez (x)\n".to_owned(), "unknown", false),
+            (format!("submitted {hash}\npaid in block 9\n"), "done", true),
+        ];
+        for (n, (log, says, has_tx)) in logs.iter().enumerate() {
+            let job = format!("jef-cut{n}");
+            // As the module leaves it when it stops: running, by a process that is gone.
+            std::fs::write(jobs.dir.join(format!("{job}.json")), json!({ "id": job, "name": "jef", "kind": "pay", "started": 1, "pid": null, "state": "running" }).to_string()).unwrap();
+            std::fs::write(jobs.dir.join(format!("{job}.log")), log).unwrap();
+            let zone = names.zones.current_id().to_string();
+            for (app, id) in [(app_id.as_str(), format!("p{n}")), ("some_ui", format!("a{n}"))] {
+                names.store().requests.push(json!({ "id": id, "app": app, "kind": "transfer", "destination": "jef", "remote_id": format!("{n:032x}"), "zone": zone, "job": job, "state": "running", "decided": provider::now_ms() }));
+            }
+            names.provider_refresh();
+            assert!(names.store().requests.iter().all(|r| r["state"] != "running"), "{log}");
+            let stand = remote::Desk::state(&mut names, &app_id, &format!("{n:032x}")).unwrap();
+            assert_eq!((stand.state, stand.tx.as_deref()), (*says, has_tx.then_some(hash.as_str())), "{log}");
+        }
+        // The chain says it went through after all.
+        use registry::TxStatus;
+        let ends = [(TxStatus::Pending, "unknown"), (TxStatus::Reverted { block: Some(9), fee: None }, "failed"), (TxStatus::Applied { block: Some(9) }, "done")];
+        for (seen, says) in ends {
+            registry::TX_STATUS.with(|map| map.borrow_mut().insert(hash.clone(), Ok(seen)));
+            assert_eq!(remote::Desk::state(&mut names, &app_id, &format!("{:032x}", 0)).unwrap().state, says);
+        }
+        registry::TX_STATUS.with(|map| map.borrow_mut().clear());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An account the wallet no longer holds isn't shown, and with messages off a phone gets nothing.
+    #[test]
+    fn remote_accounts_gone_from_the_wallet_and_messages_off_serve_nothing() {
+        let list = format!("case \"$*\" in *\"module accounts\"*) echo '{{\"public\":[\"{PUBLIC}\",\"{OTHER}\"],\"private\":[]}}' ;; esac");
+        let (mut names, dir) = with_wallet("remote-gone", &list);
+        let (main, other) = (format!("Public/{PUBLIC}"), format!("Public/{OTHER}"));
+        let mut phone = with_phone(&mut names, &dir, json!({ "read": true, "ask": true, "accounts": [main, other] }));
+        let shown = |names: &mut Names| -> Vec<String> {
+            let value = remote::Desk::accounts(names, &[main.clone(), other.clone()]);
+            value["accounts"].as_array().unwrap().iter().map(|row| row["account"].as_str().unwrap().to_owned()).collect()
+        };
+        for _ in 0..200 {
+            if names.publics_read().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(shown(&mut names), [main.as_str(), other.as_str()]);
+        // The wallet read again, without it.
+        let key = names.zone_key("provider:publics");
+        names.board_reads.lock().unwrap().remove(&key);
+        for _ in 0..200 {
+            let read = names.read_in_background(key.clone(), std::time::Duration::from_secs(30), || Ok(json!([PUBLIC])));
+            if read["value"].is_array() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(shown(&mut names), [main.as_str()]);
+
+        // Messages turned off (the main name points at another device).
+        let before = phone.heard().len();
+        let elsewhere = msg_crypto::new_identity().unwrap().public_hex();
+        let _ = names.msg.status(&dir, Some("jef"), Some(&elsewhere), true, false).unwrap();
+        assert!(!names.msg.messages_on());
+        phone.req(&"01".repeat(16), "send", json!({ "to": "jef", "amount": "1", "asset": "LEZ" }));
+        phone.req(&"02".repeat(16), "accounts", json!({}));
+        names.remote_status();
+        assert_eq!(phone.heard().len(), before);
+        assert!(names.store().requests.is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
 
