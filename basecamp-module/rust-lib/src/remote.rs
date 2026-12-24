@@ -44,6 +44,11 @@ pub const MAX_ASKS_PER_HOUR: usize = 30;
 pub const MAX_STATUS_PER_HOUR: usize = 60;
 /// Answers to one phone in an hour, whatever it sends; beyond that, silence (and nothing is written).
 pub const MAX_ANSWERS_PER_HOUR: usize = 120;
+/// Refused `send`s kept for one phone: as many as it can be answered in an hour. With no room for
+/// another the phone gets no answer, so it is never told of a refusal that isn't kept.
+const MAX_REFUSALS: usize = MAX_ANSWERS_PER_HOUR;
+/// How long after a refused `send`'s `exp` its id is kept.
+const REFUSED_LATE_MS: u64 = 2 * 60 * 1000;
 const MAX_ACCOUNTS: usize = 8;
 const MAX_NAME: usize = 40;
 /// Frames already read, so the network handing one over twice does nothing.
@@ -160,6 +165,20 @@ impl Entry {
     }
 }
 
+/// A `send` that was refused. Its frame can come again while its time lasts, when what refused it
+/// (a pause, a limit) may be over: by then the phone has said that nothing was sent, so the id gets
+/// the same refusal until `until`, across restarts. Kept apart from the payments' ledger, so neither
+/// takes the other's room.
+#[derive(Clone)]
+struct Refusal {
+    app: String,
+    id: String,
+    code: String,
+    until: u64,
+    /// The `at` of its last answer.
+    at: u64,
+}
+
 /// An `accounts` or `status` request: nothing of it needs to outlive a restart.
 struct Look {
     app: String,
@@ -179,6 +198,7 @@ pub struct Remote {
     waiting: Option<Waiting>,
     phones: Vec<Phone>,
     ledger: Vec<Entry>,
+    refusals: Vec<Refusal>,
     looks: Vec<Look>,
     seen: VecDeque<Key>,
     /// Whom a frame was answered in the last hour, and when.
@@ -334,6 +354,18 @@ impl Remote {
                 at: number(&entry["at"]),
             });
         }
+        for refusal in saved["refusals"].as_array().into_iter().flatten() {
+            if !is_phone(text_of(&refusal["app"])) || !is_id(text_of(&refusal["id"])) {
+                continue;
+            }
+            self.refusals.push(Refusal {
+                app: text_of(&refusal["app"]).to_owned(),
+                id: text_of(&refusal["id"]).to_owned(),
+                code: text_of(&refusal["code"]).to_owned(),
+                until: number(&refusal["until"]),
+                at: number(&refusal["at"]),
+            });
+        }
         Ok(())
     }
 
@@ -368,7 +400,8 @@ impl Remote {
             .iter()
             .map(|e| json!({ "app": e.app, "id": e.id, "digest": e.digest, "exp": e.exp, "made": e.made, "state": e.state, "tx": e.tx, "error": e.error, "at": e.at }))
             .collect();
-        let blob = msg_crypto::encrypt_blob(&msg_crypto::store_key(&self.me), STORE_KIND, &json!({ "phones": phones, "ledger": ledger }))?;
+        let refusals: Vec<Value> = self.refusals.iter().map(|r| json!({ "app": r.app, "id": r.id, "code": r.code, "until": r.until, "at": r.at })).collect();
+        let blob = msg_crypto::encrypt_blob(&msg_crypto::store_key(&self.me), STORE_KIND, &json!({ "phones": phones, "ledger": ledger, "refusals": refusals }))?;
         cli::write_private(&dir.join(STORE_FILE), json!({ "version": 1, "blob": blob }).to_string().as_bytes()).map_err(|_| "couldn't save the list of paired phones".to_owned())
     }
 
@@ -438,6 +471,7 @@ impl Remote {
         }
         self.ledger.retain(|entry| entry.exp.max(entry.made).saturating_add(KEEP_MS) > now);
         self.looks.retain(|look| look.made.saturating_add(HOUR_MS) > now);
+        self.refusals.retain(|refusal| refusal.until > now);
     }
 
     fn refuse_waiting(&mut self) {
@@ -556,6 +590,8 @@ impl Remote {
 
     fn forget(&mut self, at: usize, desk: &mut dyn Desk) -> Result<(), String> {
         let phone = self.phones.remove(at);
+        // Its frames open with a link that is gone.
+        self.refusals.retain(|refusal| refusal.app != phone.app());
         desk.reject_waiting(&phone.app());
         self.save().map_err(|_| "The phone is disconnected, but that couldn't be saved yet. Names keeps trying: leave it open.".to_owned())
     }
@@ -694,6 +730,25 @@ impl Remote {
         self.respond(phone, &entry.id, entry.at, state_said(&entry), tx_value(&entry), entry.error.as_deref());
     }
 
+    /// Refuses request `body`. A `send`'s refusal is kept first ([`Refusal`]), and told only if it is
+    /// on disk: a phone told nothing keeps the payment as unanswered.
+    fn refuse(&mut self, phone: &Phone, body: &Value, at: u64, now: u64, code: &str) {
+        let id = text_of(&body["id"]);
+        // Without a time it is never a request that could be taken later.
+        let until = body["exp"].as_u64().map_or(0, |exp| exp.saturating_add(REFUSED_LATE_MS));
+        if body["op"] == "send" && until > now {
+            let app = phone.app();
+            if self.refusals.iter().filter(|refusal| refusal.app == app).count() >= MAX_REFUSALS {
+                return;
+            }
+            self.refusals.push(Refusal { app, id: id.to_owned(), code: code.to_owned(), until, at });
+            if self.save().is_err() {
+                return;
+            }
+        }
+        self.respond(phone, id, at, "refused", Value::Null, Some(code));
+    }
+
     fn request(&mut self, at: usize, body: &Value, now: u64, desk: &mut dyn Desk) {
         let phone = self.phones[at].clone();
         let app = phone.app();
@@ -718,6 +773,15 @@ impl Remote {
             }
             return;
         }
+        self.refusals.retain(|refusal| refusal.until > now);
+        if let Some(refusal) = self.refusals.iter_mut().find(|refusal| refusal.app == app && refusal.id == id) {
+            refusal.at = now.max(refusal.at + 1);
+            let refusal = refusal.clone();
+            if self.save().is_ok() {
+                self.respond(&phone, &id, refusal.at, "refused", Value::Null, Some(&refusal.code));
+            }
+            return;
+        }
         let looked = self.looks.iter().position(|look| look.app == app && look.id == id);
         let when = looked.map_or(now, |n| now.max(self.looks[n].at + 1));
         if let Some(n) = looked {
@@ -732,10 +796,10 @@ impl Remote {
         });
         let ask = match checked {
             Ok(ask) => ask,
-            Err(code) => return self.respond(&phone, &id, when, "refused", Value::Null, Some(code)),
+            Err(code) => return self.refuse(&phone, body, when, now, code),
         };
         if looked.is_none() && !self.room(&app, matches!(ask, Ask::Status(_)), now) {
-            return self.respond(&phone, &id, when, "refused", Value::Null, Some("too_many"));
+            return self.refuse(&phone, body, when, now, "too_many");
         }
         let is_status = matches!(ask, Ask::Status(_));
         if looked.is_none() && !matches!(ask, Ask::Send { .. }) {
@@ -761,15 +825,19 @@ impl Remote {
             }
             Ask::Send { to, amount, exp } => {
                 if !desk.room(&app) {
-                    return self.respond(&phone, &id, when, "refused", Value::Null, Some("too_many"));
+                    return self.refuse(&phone, body, when, now, "too_many");
                 }
                 // The id is on disk before anything is queued: whatever happens next, this request
                 // is never queued a second time.
                 self.ledger.push(Entry { app: app.clone(), id: id.clone(), digest, exp, made: now, state: String::new(), tx: None, error: None, at: 0 });
                 let n = self.ledger.len() - 1;
                 if self.save().is_err() {
-                    self.ledger.pop();
-                    return self.respond(&phone, &id, when, "failed", Value::Null, Some("The computer couldn't save the request, so nothing was asked."));
+                    // Said, so it stays so: the same request again isn't queued either (`save_again`
+                    // puts it on disk once that works).
+                    let entry = &mut self.ledger[n];
+                    entry.state = "failed".to_owned();
+                    entry.error = Some("The computer couldn't save the request, so nothing was asked.".to_owned());
+                    return self.respond_entry(&phone, n, now);
                 }
                 let queued = desk.send(&Payment { app: &app, phone_name: &phone.name, id: &id, to: &to, amount: &amount, exp });
                 let entry = &mut self.ledger[n];
@@ -1332,7 +1400,8 @@ mod tests {
         let (mut remote, mut desk, _) = fresh("limits");
         let link = pair(&mut remote, &mut desk, &PHONE, all(), NOW);
         desk.full = true;
-        assert_eq!(one(ask(&mut remote, &mut desk, &link, &send_body(1, NOW), NOW))["error"], "too_many");
+        // An id of its own: a refused one stays refused.
+        assert_eq!(one(ask(&mut remote, &mut desk, &link, &send_body(900, NOW), NOW))["error"], "too_many");
         assert!(remote.ledger.is_empty());
         desk.full = false;
         for n in 0..MAX_ASKS_PER_HOUR as u64 {
@@ -1500,6 +1569,102 @@ mod tests {
     }
 
     /// A disk that fails for a moment can't bring a disconnected phone back.
+    /// The phone said "Nothing was sent": the same request again, after a restart and with what
+    /// refused it over, never reaches the sheet.
+    #[test]
+    fn remote_a_refused_send_stays_refused_after_a_restart() {
+        for why in ["paused", "ask", "full", "hour", "clock"] {
+            let (mut remote, mut desk, dir) = fresh(&format!("refused-{why}"));
+            let link = pair(&mut remote, &mut desk, &PHONE, all(), NOW);
+            let id = remote.phones[0].id();
+            let mut body = send_body(500, NOW);
+            let code = match why {
+                "paused" | "ask" => {
+                    let off = if why == "paused" { r#"{"paused":true}"# } else { r#"{"ask":false}"# };
+                    remote.set(&id, &options(off).unwrap(), NOW, &mut desk).unwrap();
+                    "not_allowed"
+                }
+                "full" => {
+                    desk.full = true;
+                    "too_many"
+                }
+                "hour" => {
+                    for n in 0..MAX_ASKS_PER_HOUR as u64 {
+                        ask(&mut remote, &mut desk, &link, &op_body(n, NOW, "accounts", json!({})), NOW);
+                    }
+                    "too_many"
+                }
+                _ => {
+                    body["iat"] = json!(NOW + SKEW_MS + 1);
+                    "clock"
+                }
+            };
+            remote.take_out();
+            let first = one(ask(&mut remote, &mut desk, &link, &body, NOW));
+            assert_eq!((first["state"].as_str(), first["error"].as_str()), (Some("refused"), Some(code)), "{why}");
+            // Names restarts, and nothing stands in the way any more.
+            let mut remote = Remote::default();
+            remote.load(&dir, &ME).unwrap();
+            desk.full = false;
+            remote.set(&id, &options(r#"{"paused":false,"ask":true}"#).unwrap(), NOW, &mut desk).unwrap();
+            remote.take_out();
+            let exp = body["exp"].as_u64().unwrap();
+            for at in [NOW, NOW + SKEW_MS + 2, exp - 1, exp + REFUSED_LATE_MS - 1] {
+                let again = one(ask(&mut remote, &mut desk, &link, &body, at));
+                assert_eq!((again["state"].as_str(), again["error"].as_str()), (Some("refused"), Some(code)), "{why} {at}");
+                assert!(again["at"].as_u64() > first["at"].as_u64(), "{why}");
+            }
+            assert!(desk.sends.is_empty(), "{why}: it reached the sheet");
+            // Kept no longer than that; a new request is taken as ever.
+            assert_eq!(one(ask(&mut remote, &mut desk, &link, &body, exp + REFUSED_LATE_MS))["error"], "expired");
+            assert!(remote.refusals.is_empty());
+            assert_eq!(one(ask(&mut remote, &mut desk, &link, &send_body(501, exp), exp))["state"], "pending", "{why}");
+        }
+    }
+
+    /// A phone can't grow the list without limit, nor push out a refusal or a payment with it.
+    #[test]
+    fn remote_refusals_are_bounded_and_told_only_when_kept() {
+        let (mut remote, mut desk, dir) = fresh("refusals");
+        let link = pair(&mut remote, &mut desk, &PHONE, all(), NOW);
+        let app = remote.phones[0].app();
+        assert_eq!(one(ask(&mut remote, &mut desk, &link, &send_body(1, NOW), NOW))["state"], "pending");
+        desk.full = true;
+        let far = |n: u64| {
+            let mut body = send_body(n, NOW);
+            body["exp"] = json!(u64::MAX);
+            body
+        };
+        for n in 0..MAX_REFUSALS as u64 {
+            remote.answered.clear();
+            assert_eq!(one(ask(&mut remote, &mut desk, &link, &far(1000 + n), NOW))["state"], "refused");
+        }
+        remote.answered.clear();
+        assert!(ask(&mut remote, &mut desk, &link, &send_body(2, NOW), NOW).is_empty(), "told of a refusal that isn't kept");
+        assert_eq!(remote.refusals.len(), MAX_REFUSALS);
+        assert_eq!(remote.refusals[0].id, hex_id(1000), "the first one is still there");
+        assert_eq!(remote.ledger.len(), 1);
+        // Payments go on with the list full, and it goes with the phone.
+        desk.full = false;
+        assert_eq!(one(ask(&mut remote, &mut desk, &link, &send_body(3, NOW), NOW))["state"], "pending");
+        remote.unpair(&app[APP_PREFIX.len()..], &mut desk).unwrap();
+        assert!(remote.refusals.is_empty());
+        // Not saved, not told; told once it is. A payment that couldn't be saved failed for good.
+        let link = pair(&mut remote, &mut desk, &PHONE, all(), NOW);
+        remote.answered.clear();
+        desk.full = true;
+        remote.dir = Some(dir.join("gone").join("deeper"));
+        std::fs::write(dir.join("gone"), "a file, so nothing can be saved under it").unwrap();
+        assert!(ask(&mut remote, &mut desk, &link, &send_body(9, NOW), NOW).is_empty());
+        desk.full = false;
+        let sent = desk.sends.len();
+        assert_eq!(one(ask(&mut remote, &mut desk, &link, &send_body(10, NOW), NOW))["state"], "failed");
+        remote.dir = Some(dir.clone());
+        assert_eq!(one(ask(&mut remote, &mut desk, &link, &send_body(10, NOW), NOW))["state"], "failed");
+        assert_eq!(desk.sends.len(), sent);
+        assert_eq!(one(ask(&mut remote, &mut desk, &link, &send_body(9, NOW), NOW))["error"], "too_many");
+    }
+
     #[test]
     fn remote_a_disconnect_that_couldnt_be_saved_is_saved_later() {
         let (mut remote, mut desk, dir) = fresh("unsaved");

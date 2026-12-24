@@ -265,6 +265,9 @@ last two need `../lez-nft` on the same LEZ tag), rebuild the `lez-tx.js` bundle,
   while Names is running those polls. Outgoing frames share the messages' send pump.
 - A request's id is saved (`wallet-remote.json`, 0600, encrypted) before the payment is queued. Never swap the two:
   that order is what stops a payment being queued twice.
+- A refused `send` is saved too (`refusals`, apart from the payments' ledger) until its `exp` + 2 minutes, and the same id
+  gets the same refusal, also after a restart. At most 120 a phone; when full, or when it can't be saved, the phone gets
+  no answer: never tell a refusal that isn't kept.
 - `failed` tells the phone's person they may pay again, so it needs proof: `cli::never_sent` (the job's whole log ends
   in one of a short list of the names CLI's own refusals before sending) or the chain says reverted (`tx_seen`). Every
   other end is `unknown`, and becomes `done` when the chain shows it. If you change the words of a refusal in
