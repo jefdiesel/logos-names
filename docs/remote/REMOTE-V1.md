@@ -23,13 +23,19 @@ low-order public key. `testdata/remote_vectors.json` pins all of it (good and ba
 
     QR   = "names-pair:1:" ‖ base64url(computerPub(32) ‖ secret(32) ‖ exp(u64 BE, unix seconds))
     link = HKDF-SHA256(secret, salt = computerPub ‖ phonePub, info = "names/remote/v1/link", 32)
-    code = first 8 bytes BE of HKDF-SHA256(secret, same salt, info = "names/remote/v1/code", 8), mod 1,000,000, six digits
+    code = first 8 bytes BE of HKDF-SHA256(secret ‖ checkNonce(32), same salt, info = "names/remote/v1/code", 8), mod 1,000,000, six digits
+
+Check value: secret = 32×0x11, computerPub = 32×0x22, phonePub = 32×0x33, checkNonce = 32×0x44 gives code `192325`.
 
 1. The computer makes a random secret, held in memory only, one offer at a time, valid 10 minutes.
    Closing the screen cancels it.
-2. The phone scans, shows the computer's short key and the code, and after the person taps Connect
+2. The phone scans, shows the computer's short key (no code yet), and after the person taps Connect
    sends `pair.request` with `psk = secret`: `{v:1, t:"pair.request", id, iat, exp, name}`.
-3. The first valid `pair.request` uses the offer up. The computer shows the phone's name and the
+3. The first valid `pair.request` uses the offer up and fixes the phone's key. Only then does the computer make a random
+   `checkNonce` and send, with `psk = link`, `{v:1, t:"pair.check", re:<request id>, nonce:<64 hex>}`. Both sides now have
+   the code. The phone takes only the first valid `pair.check` for its request; until it comes it shows "Waiting for your
+   computer" and no code. The same `pair.request` arriving again (same key and id) gets the same `pair.check` again; any other
+   phone's request is dropped. So nobody can search for a key that gives the real phone's code. The computer shows the phone's name and the
    same code, and two choices, both **off**: *See balances* (and which public accounts) and *Ask to
    send*. The person allows or refuses.
 4. The computer sends, with `psk = link`, `{v:1, t:"pair.accept", re, name, perms}` or `pair.refuse`.
@@ -83,7 +89,8 @@ limit setting in v1. Unpairing or pausing rejects that phone's waiting requests.
 6. New `send` and `accounts` ids share 30 an hour; `status` has its own 60 an hour. Beyond that: `too_many`.
 7. A queued payment expires at the earlier of the request's `exp` and the wallet's usual 10 minutes. `status` for an id
    the computer doesn't have: `state:"unknown"`.
-8. `failed` only when nothing can have been sent. When it was submitted but not seen in a block in time, or its job record
+8. `failed` only when nothing can have been sent: a cause known to come before sending, or a revert the chain confirms.
+   Every cause not on that list is `unknown`. When it was submitted but not seen in a block in time, or its job record
    is gone: `unknown`, with `value:{tx}` when known. `unknown` may still become `done` later. The phone never offers
    "Try again" on `unknown`, only "Check on your computer".
 
@@ -97,6 +104,8 @@ limit setting in v1. Unpairing or pausing rejects that phone's waiting requests.
 11. `to` is an LNS name, `Public/<base58>`, or a 66-hex initial key from a scanned Receive code. `amount` is plain digits in
    base units.
 
+13. Whatever a phone sends, the computer answers it at most 120 times an hour; beyond that it is silent. Turning `ask` off rejects
+   that phone's waiting requests, as pausing does.
 12. A `pair.request`'s `exp` is the offer's `exp` + 2 minutes. The computer judges it by its own offer and clock: it counts until
    2 minutes after the offer's `exp`, if the offer wasn't cancelled or used. The QR is hidden at the offer's `exp`. The phone
    gives up 1 minute after the request's `exp`.
@@ -110,6 +119,6 @@ limit setting in v1. Unpairing or pausing rejects that phone's waiting requests.
 ## Known limits (v1)
 
 Names must be open on the computer. Requests wait for the messaging network, which can take a minute or more.
-One phone app pairs with one computer. Someone who photographs the QR can race the phone, which the six-digit
-code shows.
+One phone app pairs with one computer. Someone who photographs the QR can race the phone: the real phone then shows no
+code, so the person must refuse on the computer.
 A scanned Receive code sends only its 66-hex key; sending the account beside it for the computer to check is for v1.1.
