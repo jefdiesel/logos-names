@@ -1068,6 +1068,9 @@ enum Command {
     /// Store, retrieve, and verify files on LEZ (`lez-chunk`, `lezchunk:<hex>`).
     #[command(subcommand)]
     Chunk(chunk::ChunkCommand),
+    /// Share, list, and hide levels in the Level Builder public directory.
+    #[command(subcommand)]
+    Level(levels::LevelCommand),
     /// What the Basecamp module asks of this wallet: it keeps no keys and has no prover.
     #[command(subcommand, hide = true)]
     Module(module::Request),
@@ -1090,6 +1093,7 @@ mod chunk;
 mod claims;
 mod chain;
 mod chain_fee;
+mod levels;
 /// The deposit encoding, one file shared with the Basecamp module so both send the same bytes.
 #[path = "../../basecamp-module/rust-lib/src/deposit.rs"]
 #[allow(dead_code)] // the receipt and op id parts are the module's (the CLI's tests check them)
@@ -5671,6 +5675,10 @@ async fn run() -> Result<()> {
                     | Command::Wrap(wrap::WrapArgs { dry_run: true, .. })
                     | Command::Unwrap(wrap::UnwrapArgs { dry_run: true, .. })
                     | Command::Nft(nft::NftCommand::Info { .. })
+                    | Command::Level(
+                        levels::LevelCommand::List { .. }
+                            | levels::LevelCommand::Share(levels::ShareArgs { dry_run: true, .. }),
+                    )
                     | Command::Module(
                         module::Request::AccountNew { .. }
                             | module::Request::AccountLabel { .. }
@@ -6491,6 +6499,7 @@ async fn run() -> Result<()> {
             }
         }
         Command::Thread { post, blocks, json } => board::print_posts(&client.thread(post, blocks).await?, json),
+        Command::Level(command) => client.level(command, &net).await,
         Command::Address { .. }
         | Command::ClaimsRoot { .. }
         | Command::AccountLogEntry { .. }

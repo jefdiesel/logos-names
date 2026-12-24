@@ -27,6 +27,7 @@ lez_chunk_core = { workspace = true, features = ["zstd"] }
 wlez_core.workspace = true
 chunktech_core.workspace = true
 board_core.workspace = true
+level_directory_core.workspace = true
 lee_core.workspace = true
 program_loader_core.workspace = true
 lee.workspace = true

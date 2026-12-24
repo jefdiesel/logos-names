@@ -6160,6 +6160,7 @@ dependencies = [
  "jsonrpsee",
  "lee",
  "lee_core",
+ "level_directory_core",
  "lez_chunk_core",
  "libc",
  "names_accountlog",
