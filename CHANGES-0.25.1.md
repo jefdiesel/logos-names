@@ -1,4 +1,4 @@
-# Names 0.25.0 (app and module): connect your phone
+# Names 0.25.1 (app and module): connect your phone
 
 Built on Names 0.24.5 (`d504c43c`). The names tool inside stays 0.24.4 (unchanged). Install the app and the module
 together.
@@ -15,6 +15,8 @@ together.
   `docs/remote/REMOTE-V1.md`.
 
 ## Fixed
+- **Messages could stay on "connecting" for good.** While the messaging node was still starting, Names asked it to start
+  again, and that made it stop. Names now waits for the start to finish. (0.25.0, never published, and older versions have this.)
 - **Register could end without sending anything and say it was handed to the wallet.** The first registration on a
   computer downloads a 61 MB list; that used up the time for the send. The list is now its own step, and a registration
   that ended before the send says that nothing was sent.

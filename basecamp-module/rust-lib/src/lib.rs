@@ -2572,7 +2572,7 @@ const WALLET_SDK_VERSION: &str = "1.1";
 /// `get_config` reports it so the Names app can refuse a module from another
 /// release (the app's own metadata asks for at least this at install, but an
 /// older module can still be the one loaded).
-const MODULE_VERSION: &str = "0.25.0";
+const MODULE_VERSION: &str = "0.25.1";
 
 /// A payment whose job left no record (a restart, a folder cleaned): how it ended isn't known.
 /// How long "Check the wallet again" waits for the main account's read.

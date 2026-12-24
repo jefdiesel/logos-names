@@ -51,6 +51,16 @@ const DELIVERY_EVENTS: [&str; 6] = [
 const DELIVERY_QUICK: Duration = Duration::from_secs(10);
 const DELIVERY_SEND_TIMEOUT: Duration = Duration::from_secs(30);
 const STATUS_REFRESH_EVERY: Duration = Duration::from_secs(10);
+/// `start` answers before the node is up, and a second `start` meanwhile is refused AND makes
+/// `delivery_module` stop the node. So after asking, "not started" means "still starting" this long,
+const START_GRACE: Duration = Duration::from_secs(60);
+/// and this long when a start was refused as busy, or when the node is one Names didn't start.
+const START_BUSY_GRACE: Duration = Duration::from_secs(12);
+/// Between two tries of `subscribe` while the node starts.
+#[cfg(not(test))]
+const START_POLL: Duration = Duration::from_secs(2);
+#[cfg(test)]
+const START_POLL: Duration = Duration::ZERO;
 const SEND_WAIT_MS: u64 = 150_000;
 
 /// Names Remote frames (first byte 0x10, remote.rs) waiting to be read, and to be sent: in memory
@@ -557,6 +567,10 @@ struct SharedState {
     subscribed_topic: Option<String>,
     last_error: Option<String>,
     last_status_poll: Option<Instant>,
+    /// Until then a node that says "not started" is still starting: it isn't asked to start again.
+    starting_until: Option<Instant>,
+    /// The next `subscribe` try while the node starts.
+    next_subscribe: Option<Instant>,
     last_send_at: Option<Instant>,
     in_flight_msg_id: Option<String>,
     /// Names Remote frames read off the inbox, for the call thread (`take_remote_frames`).
@@ -592,6 +606,8 @@ impl Default for SharedState {
             subscribed_topic: None,
             last_error: None,
             last_status_poll: None,
+            starting_until: None,
+            next_subscribe: None,
             last_send_at: None,
             in_flight_msg_id: None,
             control_in: VecDeque::new(),
@@ -655,14 +671,18 @@ impl SharedState {
             "nodeStarted" => {
                 let ok = ev_bool(&ev.data, 0, "success").unwrap_or(true);
                 let msg = ev_str(&ev.data, 1, "message").unwrap_or_default();
-                if ok {
+                if !ok && start_busy_msg(&msg) {
+                    // Not a failed node: `start`'s own answer says to wait.
+                } else if ok {
                     self.last_error = None;
+                    self.next_subscribe = None;
                     if matches!(self.phase, TransportPhase::Starting | TransportPhase::NeedStart) {
                         self.phase = TransportPhase::NeedSubscribe;
                     }
                 } else {
                     self.last_error = Some(text::clean_remote(&msg, 240));
                     self.conn = ConnState::Disconnected;
+                    self.starting_until = None;
                     self.phase = TransportPhase::Idle;
                 }
             }
@@ -1034,6 +1054,8 @@ impl Messenger {
         if presence == Presence::Down {
             let mut st = self.lock_state();
             st.conn = ConnState::Disconnected;
+            st.starting_until = None;
+            st.next_subscribe = None;
             if !matches!(st.phase, TransportPhase::Idle) {
                 st.phase = TransportPhase::Idle;
                 st.subscribed_topic = None;
@@ -1134,10 +1156,11 @@ impl Messenger {
                 }
                 TransportPhase::NeedStart => {
                     st.phase = TransportPhase::Starting;
+                    st.starting_until = Some(Instant::now() + START_GRACE);
                     Some("start")
                 }
                 TransportPhase::NeedSubscribe => {
-                    if topic.is_empty() {
+                    if topic.is_empty() || st.next_subscribe.is_some_and(|t| Instant::now() < t) {
                         None
                     } else {
                         st.phase = TransportPhase::Subscribing;
@@ -1237,6 +1260,12 @@ impl Messenger {
                                 st.last_error = None;
                                 st.phase = TransportPhase::NeedSubscribe;
                             }
+                            Err(Failure::Refused(why)) if start_busy_msg(&why) => {
+                                st.last_error = None;
+                                st.starting_until = Some(Instant::now() + START_BUSY_GRACE);
+                                st.next_subscribe = Some(Instant::now() + START_POLL);
+                                st.phase = TransportPhase::NeedSubscribe;
+                            }
                             Err(err) => {
                                 st.last_error = Some(failure_text(&err));
                                 st.phase = TransportPhase::Idle;
@@ -1258,14 +1287,24 @@ impl Messenger {
                             Ok(_) => {
                                 st.subscribed_topic = Some(topic_clone);
                                 st.last_error = None;
+                                st.starting_until = None;
+                                st.next_subscribe = None;
                                 st.phase = TransportPhase::Ready;
                             }
                             Err(Failure::Refused(why))
                                 if why.to_ascii_lowercase().contains("not started")
                                     || why.to_ascii_lowercase().contains("not running") =>
                             {
-                                st.last_error = Some(text::clean_remote(&why, 240));
-                                st.phase = TransportPhase::NeedStart;
+                                let now = Instant::now();
+                                let until = *st.starting_until.get_or_insert(now + START_BUSY_GRACE);
+                                if now < until {
+                                    st.next_subscribe = Some(now + START_POLL);
+                                    st.phase = TransportPhase::NeedSubscribe;
+                                } else {
+                                    st.last_error = Some(text::clean_remote(&why, 240));
+                                    st.starting_until = None;
+                                    st.phase = TransportPhase::NeedStart;
+                                }
                             }
                             Err(err) => {
                                 st.last_error = Some(failure_text(&err));
@@ -2345,6 +2384,12 @@ fn already_exists_msg(why: &str) -> bool {
     lower.contains("already") && (lower.contains("exist") || lower.contains("created") || lower.contains("started") || lower.contains("running"))
 }
 
+/// `start` refused because the node is still starting or still stopping.
+fn start_busy_msg(why: &str) -> bool {
+    let lower = why.to_ascii_lowercase();
+    lower.contains("start is in progress") || lower.contains("before a stop completes")
+}
+
 fn failure_text(f: &Failure) -> String {
     match f {
         Failure::NotLoaded => "Messaging network module is not running.".to_owned(),
@@ -2405,6 +2450,9 @@ pub mod test_stand_in {
     pub struct MockDelivery {
         pub node_created: bool,
         pub node_started: bool,
+        /// How many `subscribe` tries a start takes; a `start` meanwhile is refused and stops the node.
+        pub start_takes: u32,
+        pub starting: Option<u32>,
         pub connection: String,
         pub subscribed: Vec<String>,
         pub sent: Vec<(String, Vec<u8>)>,
@@ -2421,6 +2469,8 @@ pub mod test_stand_in {
             Self {
                 node_created: false,
                 node_started: false,
+                start_takes: 0,
+                starting: None,
                 connection: "Connected".to_owned(),
                 subscribed: Vec::new(),
                 sent: Vec::new(),
@@ -2499,12 +2549,29 @@ pub mod test_stand_in {
                 // RLN off unless a test says otherwise (rln.rs).
                 "rlnState" => Ok(mock.rln_state.clone().unwrap_or_else(|| json!({"state": "Disabled", "message": ""}))),
                 "start" => {
+                    if mock.starting.take().is_some() {
+                        let why = "cannot start while a start is in progress";
+                        mock.emit("nodeStarted", json!([false, why, 1]));
+                        return Err(Failure::Refused(why.to_owned()));
+                    }
+                    if mock.start_takes > 0 {
+                        mock.starting = Some(mock.start_takes);
+                        return Ok(json!("ok"));
+                    }
                     mock.node_started = true;
                     mock.emit("nodeStarted", json!([true, "started", 1]));
                     mock.emit("connectionStateChanged", json!([mock.connection.clone(), 2]));
                     Ok(json!("ok"))
                 }
                 "subscribe" => {
+                    if let Some(left) = mock.starting {
+                        mock.starting = (left > 1).then_some(left - 1);
+                        mock.node_started = left <= 1;
+                        return Err(Failure::Refused("Subscribe failed: node is not started".to_owned()));
+                    }
+                    if !mock.node_started {
+                        return Err(Failure::Refused("Subscribe failed: node is not started".to_owned()));
+                    }
                     if let Some(topic) = args.get(0).and_then(Value::as_str) {
                         mock.subscribed.push(topic.to_owned());
                     }
@@ -2654,6 +2721,63 @@ mod tests {
         let st2 = m2.status(&dir, Some("bob"), None, false, false).unwrap();
         assert_eq!(st2["state"], "online");
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 0.25.1: a node that takes a while to start is asked to start once. Asking again made
+    /// `delivery_module` stop it, so messages never came on (Jef's MacBook, 2026-12-24).
+    #[test]
+    fn a_slow_start_is_waited_for_and_never_asked_twice() {
+        let dir = temp_dir("slowstart");
+        let starts = || test_stand_in::with(|d| d.calls.iter().filter(|c| *c == "start").count());
+        test_stand_in::reset(false);
+        test_stand_in::with(|d| d.start_takes = 4);
+        let m = Messenger::new();
+        m.want_transport();
+        for _ in 0..12 {
+            let _ = m.status(&dir, Some("bob"), None, false, false).unwrap();
+        }
+        assert_eq!(starts(), 1);
+        assert_eq!(m.status(&dir, Some("bob"), None, false, false).unwrap()["state"], "online");
+
+        // Another app's node, still starting: left to finish.
+        test_stand_in::reset(false);
+        test_stand_in::with(|d| (d.node_created, d.starting) = (true, Some(4)));
+        let m = Messenger::new();
+        m.want_transport();
+        for _ in 0..12 {
+            let _ = m.status(&dir, Some("bob"), None, false, false).unwrap();
+        }
+        assert_eq!(starts(), 0);
+        assert_eq!(m.status(&dir, Some("bob"), None, false, false).unwrap()["state"], "online");
+
+        // A node that stays stopped is started, but only once the wait is over.
+        test_stand_in::reset(false);
+        test_stand_in::with(|d| d.node_created = true);
+        let m = Messenger::new();
+        m.want_transport();
+        for _ in 0..8 {
+            let _ = m.status(&dir, Some("bob"), None, false, false).unwrap();
+        }
+        assert_eq!(starts(), 0);
+        m.lock_state().starting_until = Some(Instant::now());
+        for _ in 0..4 {
+            let _ = m.status(&dir, Some("bob"), None, false, false).unwrap();
+        }
+        assert_eq!(starts(), 1);
+        assert_eq!(m.status(&dir, Some("bob"), None, false, false).unwrap()["state"], "online");
+
+        // A refused start is waited out, not repeated.
+        test_stand_in::reset(false);
+        test_stand_in::with(|d| (d.node_created, d.starting) = (true, Some(99)));
+        let m = Messenger::new();
+        m.want_transport();
+        m.lock_state().phase = TransportPhase::NeedStart;
+        for _ in 0..8 {
+            let _ = m.status(&dir, Some("bob"), None, false, false).unwrap();
+        }
+        assert_eq!(starts(), 1);
+        assert_eq!(m.lock_state().phase, TransportPhase::NeedSubscribe);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
