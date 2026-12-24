@@ -23,6 +23,7 @@ together.
 - **"Check the wallet again" on the register page** reads the chain, not a balance saved up to 10 minutes ago.
 - **Activity** has a row for turning on messages and for profile, text record and page changes. They cost a fee and
   weren't listed.
+- **An open Activity page updates by itself.** A payment stayed on "Sending…" there until Refresh was pressed.
 
 ## Known limits
 - Names must be open on the computer; an answer takes a few seconds, or longer when the messaging network is slow.

@@ -5313,7 +5313,7 @@ Item {
     Timer {
         interval: 30000
         repeat: true
-        running: root.section === "wallet" && root.activityMoving
+        running: (root.section === "wallet" || root.section === "activity") && root.activityMoving
         onTriggered: { root.loadActivity(); root.loadCliBalance() }
     }
 

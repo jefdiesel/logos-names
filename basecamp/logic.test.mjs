@@ -7069,6 +7069,14 @@ console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
      /id: revealTimer\s+interval: root\.revealBusy \? 6000 : 30000/.test(qml)], [true, true, true]);
 }
 
+// A payment approved from the phone lands on Activity: "Sending…" stayed there until Refresh, since
+// the page was read again only while the Wallet page was open (2026-12-23).
+{
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  check("Activity reads itself again while something is on its way, like the Wallet page",
+    /running: \(root\.section === "wallet" \|\| root\.section === "activity"\) && root\.activityMoving\s+onTriggered: \{ root\.loadActivity\(\)/.test(qml), true);
+}
+
 process.exit(failures ? 1 : 0);
 
 // 0.19.20 (Jef, 2026-12-05): names already on LEZ 0.4.1 are not listed for moving; versions, not "old chain".
