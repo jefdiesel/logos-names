@@ -244,6 +244,12 @@ last two need `../lez-nft` on the same LEZ tag), rebuild the `lez-tx.js` bundle,
 - `register_step` adds "; nothing was sent" to any failure before the names tool was asked to send
   (`send_begun`). The app follows a step 1 as maybe sent only without those words.
 
+## Activity: every paid change has a row
+
+- A method that starts a job which pays a fee calls `log_started(&out, row)` with its answer: the row settles with the
+  job's fee and hash. Turning on messages had none until this branch. The board, `make_public`/`make_anon`, the names
+  tool's own registration (`cli_register*`) and `cli_claim` still have none.
+
 ## Names Remote v1: a phone paired by QR code (branch names-remote, NOT released)
 
 - The contract is `docs/remote/REMOTE-V1.md`; the phone app implements it too. Change the spec first, then

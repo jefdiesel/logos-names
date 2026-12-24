@@ -879,7 +879,7 @@ export function phoneCanLine(phone) {
     if (!phone)
         return ""
     if (phone.paused)
-        return "Paused: nothing it asks is answered."
+        return "Paused: everything it asks is refused."
     var count = (phone.accounts || []).length
     var sees = phone.read ? "sees the balance of " + (count === 1 ? "1 account" : count + " accounts") : ""
     var asks = phone.ask ? "asks for payments you approve here" : ""
@@ -1513,9 +1513,11 @@ export function activityLine(entry, now, account, labelOf, asItWas, finalityHour
     case "name_page":
         // The "pay" entry is the account people pay the name at, written when it is made main (0.21.7).
         var payEntry = kind === "name_text" && e.key === "pay"
+        var msgEntry = kind === "name_text" && e.key === "msg"
         title = payEntry ? "Recorded where to pay " + (e.name || "a name")
+            : msgEntry ? "Turned on messages for " + (e.name || "a name")
             : (kind === "name_profile" ? "Saved the profile of " : kind === "name_page" ? "Published the page of " : "Saved an entry on ") + (e.name || "a name")
-        sub = "on LEZ" + (payEntry ? ", so people can pay it by name" : kind === "name_text" && e.key ? ", " + clean(e.key) : "") + (e.from ? " · from " + whoShown(e.from) : "")
+        sub = "on LEZ" + (payEntry ? ", so people can pay it by name" : msgEntry ? ", so people can message it by name" : kind === "name_text" && e.key ? ", " + clean(e.key) : "") + (e.from ? " · from " + whoShown(e.from) : "")
         var saveFee = e.fee && typeof e.fee === "object" ? e.fee.paid : e.fee
         amount = saveFee ? grouped(saveFee) : ""
         sign = saveFee ? "-" : ""

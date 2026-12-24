@@ -9175,7 +9175,9 @@ impl NamesModule for Names {
             Ok(made) => made,
             Err(error) => return reply(Err(error)),
         };
-        self.cli_job(&name, "profile", |_, _, _| Ok((made.args, None, json!({ "skipped": made.skipped }))))
+        let out = self.cli_job(&name, "profile", |_, _, _| Ok((made.args, None, json!({ "skipped": made.skipped }))));
+        self.log_started(&out, json!({ "kind": "name_profile", "chain": "lez", "name": registry::normalize_name(&name), "state": "sending" }));
+        out
     }
 
     fn cli_set_page(&mut self, name: String, content_type: String, body: String) -> String {
@@ -9189,7 +9191,7 @@ impl NamesModule for Names {
         if let Err(error) = cli::page_text(&content_type, &body) {
             return reply(Err(error));
         }
-        self.cli_job(&name, "set_page", |jobs, name, id| {
+        let out = self.cli_job(&name, "set_page", |jobs, name, id| {
             if body.is_empty() {
                 return Ok((cli::set_page_args(name, &content_type, None)?, None, Value::Null));
             }
@@ -9202,7 +9204,9 @@ impl NamesModule for Names {
                     Err(error)
                 }
             }
-        })
+        });
+        self.log_started(&out, json!({ "kind": "name_page", "chain": "lez", "name": registry::normalize_name(&name), "state": "sending" }));
+        out
     }
 
     fn cli_transfer(&mut self, name: String, new_owner: String) -> String {
@@ -9259,7 +9263,9 @@ impl NamesModule for Names {
             Ok(command) => command,
             Err(error) => return reply(Err(error)),
         };
-        self.cli_job(&name, "set_text", |_, _, _| Ok((command, None, Value::Null)))
+        let out = self.cli_job(&name, "set_text", |_, _, _| Ok((command, None, Value::Null)));
+        self.log_started(&out, json!({ "kind": "name_text", "chain": "lez", "name": registry::normalize_name(&name), "key": key.trim(), "state": "sending" }));
+        out
     }
 
     fn cli_balance(&mut self) -> String {
@@ -13304,13 +13310,13 @@ impl NamesModule for Names {
             Ok(n) => n,
             Err(why) => return reply(Err(why)),
         };
-        match self.check_held_by_wallet(&target) {
-            HoldCheck::Held(_) => {}
+        let holder = match self.check_held_by_wallet(&target) {
+            HoldCheck::Held(holder) => holder,
             HoldCheck::NotHeld(why) => return reply(Err(why)),
             HoldCheck::Unchecked(why) => {
                 return reply(Err(format!("couldn't verify that this wallet holds {target}: {why}")));
             }
-        }
+        };
         let dir = match self.msg_dir() {
             Ok(d) => d,
             Err(why) => return reply(Err(why)),
@@ -13359,6 +13365,13 @@ impl NamesModule for Names {
                 json!({ "address": extra_addr, "already_on": false }),
             ))
         });
+        // It pays a network fee: kept in the Activity with its job, like the "pay" entry's.
+        let mut row = json!({ "kind": "name_text", "chain": "lez", "name": target, "key": msg_crypto::MSG_TEXT_KEY, "state": "sending" });
+        if self.net == Net::Lez04 {
+            // Names are public there: the holder signs and pays.
+            row["from"] = json!(format!("Public/{}", registry::account_text(&holder)));
+        }
+        self.log_started(&out, row);
         self.forget_reads(&target);
         if let Some(key) = entry_key {
             self.served.forget(&key);
@@ -30369,6 +30382,37 @@ mod tests {
         let mut wrong_pq = entries.clone();
         wrong_pq[4].1 = "A".repeat(394);
         assert!(!msg_crypto::profile_has_all_msg_entries(&wrong_pq, &id));
+    }
+
+    /// Found live: turning messages on paid a fee that Activity didn't show. Every change to a name's
+    /// profile, entries or page that runs as a job has its row, tied to the job.
+    #[test]
+    fn a_names_paid_changes_all_have_an_activity_row() {
+        let script = format!("case \"$*\" in *\"module accounts\"*) echo '{{\"public\":[\"{PUBLIC}\"],\"private\":[]}}' ;; esac");
+        let (mut names, dir) = with_fake_cli("paid-rows", &script);
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let owner = registry::parse_account(PUBLIC).unwrap();
+        let held = registry::derive("rowsname");
+        let tag = registry::owner_tag(&registry::slot_id("rowsname", &held.id), &owner);
+        registry::RECORDS.with(|records| *records.borrow_mut() = vec![(held.id, registry::Resolved::simple(tag, registry::NEVER, registry::Profile::default(), false))]);
+        let calls: [(&str, Value, Box<dyn Fn(&mut Names) -> String>); 4] = [
+            ("name_text", json!("msg"), Box::new(|n| n.msg_turn_on("rowsname".into()))),
+            ("name_text", json!("url"), Box::new(|n| n.cli_set_text("rowsname".into(), "url".into(), "https://example.org".into()))),
+            ("name_profile", Value::Null, Box::new(|n| n.cli_profile("rowsname".into(), "{\"bio\":\"hello\"}".into(), false))),
+            ("name_page", Value::Null, Box::new(|n| n.cli_set_page("rowsname".into(), "text/plain".into(), "hello".into()))),
+        ];
+        for (kind, key, call) in calls {
+            let started = parsed(&call(&mut names));
+            assert_eq!(started["success"], true, "{kind} {key}: {started}");
+            let job = started["value"]["id"].clone();
+            assert!(job.is_string(), "{started}");
+            let rows = activity::all(&config_dir().unwrap());
+            let row = rows.iter().find(|row| row["job"] == job).unwrap_or_else(|| panic!("no Activity row for {kind} {key}"));
+            assert_eq!((&row["kind"], &row["key"], &row["name"]), (&json!(kind), &key, &json!("rowsname")), "{row}");
+            job_end(&mut names, job.as_str().unwrap());
+        }
+        registry::RECORDS.with(|records| records.borrow_mut().clear());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

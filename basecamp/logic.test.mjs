@@ -4238,6 +4238,10 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
 {
   const L = await import("./qml/logic.mjs");
   const row = L.activityLine({ kind: "name_text", chain: "lez", name: "nt38851", key: "pay", fee: "337968", state: "done", at: 1 }, Date.now(), "", undefined, false, 12);
+  {
+    const on = L.activityLine({ kind: "name_text", chain: "lez", name: "nt38851", key: "msg", from: "Public/A", fee: { paid: "416000" }, state: "done" });
+    check("activityLine: messages turned on", [on.title, on.sub.includes(", so people can message it by name"), on.amount], ["Turned on messages for nt38851", true, "416,000"]);
+  }
   check("activityLine: pay entry", [row.title, row.sub.includes(", so people can pay it by name"), row.amount], ["Recorded where to pay nt38851", true, "337,968"]);
 }
 
@@ -6402,7 +6406,7 @@ check("poolAgreedText: add and remove carry the plan; bad or missing values ask 
   check("phone: See balances needs an account", [Logic.phoneChoiceWhy(true, []), Logic.phoneChoiceWhy(true, ["a"]), Logic.phoneChoiceWhy(false, [])], ["Choose at least one account it may see.", "", ""])
   check("phone: what it may do, in a line",
     [{ read: true, ask: true, accounts: ["a"] }, { read: true, accounts: ["a", "b"] }, { ask: true }, {}, { paused: true, ask: true }].map(Logic.phoneCanLine),
-    ["Sees the balance of 1 account, and asks for payments you approve here.", "Sees the balance of 2 accounts.", "Asks for payments you approve here.", "Connected; allowed nothing yet.", "Paused: nothing it asks is answered."])
+    ["Sees the balance of 1 account, and asks for payments you approve here.", "Sees the balance of 2 accounts.", "Asks for payments you approve here.", "Connected; allowed nothing yet.", "Paused: everything it asks is refused."])
   const key = "00c3b6b9fdc006ef7f069b42b876fdea0dd30acfbc5d004097bf8606bc05c25392"
   check("a payment by initial key shows the account it pays",
     [Logic.paysTo({ destination: key, pays_account: "Public/abc" }), Logic.paysTo({ destination: "jef" }), Logic.paysKeyLine({ destination: key, pays_account: "Public/abc" }).includes("00c3b6b9…05c25392"), Logic.paysKeyLine({ destination: "jef" })],
