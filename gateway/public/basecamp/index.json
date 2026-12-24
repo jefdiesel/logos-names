@@ -1,7 +1,7 @@
 {
  "schemaVersion": 2,
  "repositoryName": "logos-names",
- "generatedAt": "2026-12-24T15:38:08Z",
+ "generatedAt": "2026-12-24T17:30:02Z",
  "packages": [
   {
    "name": "names",
@@ -635,15 +635,15 @@
    "name": "lns_browser",
    "versions": [
     {
-     "releasedAt": "2026-12-24T15:38:08Z",
-     "publisherRef": "lns-browser-0.6.7",
-     "url": "https://github.com/jefdiesel/LNS_Browser/releases/download/lns-browser-0.6.7/lns_browser-0.6.7.lgx",
+     "releasedAt": "2026-12-24T17:30:02Z",
+     "publisherRef": "lns-browser-0.6.8",
+     "url": "https://github.com/jefdiesel/LNS_Browser/releases/download/lns-browser-0.6.8/lns_browser-0.6.8.lgx",
      "urls": [
-      "https://github.com/jefdiesel/LNS_Browser/releases/download/lns-browser-0.6.7/lns_browser-0.6.7.lgx"
+      "https://github.com/jefdiesel/LNS_Browser/releases/download/lns-browser-0.6.8/lns_browser-0.6.8.lgx"
      ],
-     "size": 1018812,
-     "sha256": "07e675dc14dd8b840bee84c9c1efefdbaf6d75b4cf7bf1e9200fc38b4e74b163",
-     "rootHash": "3a6b2c7d354cc69667a8a90e261f209c3601db6fbf389bfed2614cb5fd0cab27",
+     "size": 1050535,
+     "sha256": "d961ede85a785a878c81f86a0bdf5c5c4754884a5ff944c200603bf7ebaed872",
+     "rootHash": "1faa74f023d5ec91b87bb630884de65a0a37340926a9268aa98aca7da42f4b43",
      "manifest": {
       "author": "",
       "category": "web",
@@ -657,34 +657,37 @@
         "version": ">=0.4.11"
        }
       ],
-      "description": "Native in-Basecamp browser for LNS sites. Pages cannot make internet requests, load trackers, or fetch arbitrary files; the browser only looks names up through the Names app, on the network chosen in Settings, and makes Logos Storage fetches (your node does not advertise what it fetched), including from the built-in seed peer (found by a DNS lookup of seed.lnsweb.online) unless turned off or replaced in Settings.",
+      "description": "Native in-Basecamp browser for LNS sites. Pages cannot make internet requests, load trackers, or fetch arbitrary files; the browser only looks names up through the Names app, on the network chosen in Settings, asks Logos Map (when installed) whether a name with no site is a place on its map, and makes Logos Storage fetches (your node does not advertise what it fetched), including from the built-in seed peer (found by a DNS lookup of seed.lnsweb.online) unless turned off or replaced in Settings.",
       "display_name": "LNS Browser",
       "hashes": {
-       "assets": "c84acb6f9f45f0a2a32356bcbe4dc03cb41089fa5f4519cb8c1dafc2ff73eae4",
-       "root": "3a6b2c7d354cc69667a8a90e261f209c3601db6fbf389bfed2614cb5fd0cab27",
-       "variants": "8b3056b8c83f62d46aa11b38faa9e01ea71d87c7029002a69933cd0dd446fb67",
-       "variants/darwin-arm64": "4a1c4cb09e8f2d7d8645c7275c5547a8c7cd3a6047ef42159d0bf8aeef6d6f67",
-       "variants/linux-amd64": "4a1c4cb09e8f2d7d8645c7275c5547a8c7cd3a6047ef42159d0bf8aeef6d6f67",
-       "variants/linux-arm64": "4a1c4cb09e8f2d7d8645c7275c5547a8c7cd3a6047ef42159d0bf8aeef6d6f67"
+       "assets": "a79c071ee6f71bcb649a3e022976f2ac28ec0506666a53320f64e893f3cd6ec9",
+       "root": "1faa74f023d5ec91b87bb630884de65a0a37340926a9268aa98aca7da42f4b43",
+       "variants": "d2b7cca4e936b23e096dd252415c79c7aab5d7509ac99d87c6ed20d611f19b29",
+       "variants/darwin-arm64": "ae78a4bfa03dbcb14130b96669ac985c89f6052aac6fbd6d15026f7425f536de",
+       "variants/linux-amd64": "ae78a4bfa03dbcb14130b96669ac985c89f6052aac6fbd6d15026f7425f536de",
+       "variants/linux-arm64": "ae78a4bfa03dbcb14130b96669ac985c89f6052aac6fbd6d15026f7425f536de"
       },
       "icon": "assets/icon.png",
       "main": {},
       "manifestVersion": "0.6.0",
       "name": "lns_browser",
+      "optional_dependencies": [
+       "logos_map_core"
+      ],
       "provides": [
        {
         "intent": "lns.browse"
        }
       ],
       "type": "ui_qml",
-      "version": "0.6.7",
+      "version": "0.6.8",
       "view": "qml/Main.qml"
      },
      "signature": {
       "algorithm": "ed25519",
       "did": "did:jwk:eyJjcnYiOiJFZDI1NTE5Iiwia3R5IjoiT0tQIiwieCI6IndubmsyemJEWTI3VGxMZmpWbWhyYUlqR0FscHNkbF9DY0VUTUt3Yk5xbXMifQ",
       "linkedDids": [],
-      "signature": "8KtxVhYIw10YYytw96MVFAsOwY9V94f4t/vM6zlqiU6OVsPwvxnrU3lfx+/Zw09AUGaB5+I0kf9sMKoMBjYfAQ==",
+      "signature": "6RNizpYsKgUZ2QMgCIkz7h7W+cwi/djK/PiiF7tsr1tv+doqa4W4kw4car8Rx3Oq+p5LKZlzLmIb/5KEhoZUAQ==",
       "signer": {
        "name": "LNS",
        "url": "https://github.com/jefdiesel/LNS_Browser"
