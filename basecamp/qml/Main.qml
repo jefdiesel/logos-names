@@ -192,7 +192,14 @@ Item {
     property string sequencer: ""
     property string walletConfig: ""   // the wallet files the names module opens by itself
     property string walletStorage: ""
-    property var deposit: null         // what the typed name would lock: {name, tier, deposit, mode}
+    property var deposit: null         // what the typed name would lock: {name, tier, deposit, mode}; null: not read
+    property bool depositFailed: false // it couldn't be read: said so, with "Check again"
+    property int depositAsk: 0         // the check under way; an earlier one's answer is dropped
+    property int depositPatience: 60000 // how long a busy module is asked again before saying so (ms)
+    // What Search says of `missing`: "underway", "reserved", "free", "checking" or "failed". Only
+    // "free" is Available: a deposit not read yet is "checking", never free.
+    readonly property string missingState: Logic.missingState({ name: missing, underway: registerStepOf(missing) > 0,
+        deposit: deposit, failed: depositFailed, lockedUpTo: lockedUpTo })
     property var profileDraft: ({})    // the Profile fields as typed, by key
     property string notice: ""
     property bool noticeIsError: false
@@ -674,8 +681,15 @@ Item {
             // A reset the module already knew of was read again before this answer.
             if (networkResetAt > resetSeenAt)
                 resetSeenAt = networkResetAt
+            var readFrom = registry + " " + sequencer
             registry = config.registry ? config.registry : ""
             sequencer = config.sequencer ? config.sequencer : ""
+            // Another registry has its own short names and reserved list: the free name on screen is read again.
+            if (readFrom !== registry + " " + sequencer) {
+                lockedUpTo = 0
+                if (missing !== "")
+                    Qt.callLater(function() { if (missing !== "") read(missing) })
+            }
             zoneId = config.zone && config.zone.id ? config.zone.id : "home"
             zoneName = config.zone && config.zone.name ? config.zone.name : ""
             zoneHome = !config.zone || config.zone.home !== false
@@ -898,17 +912,33 @@ Item {
         return name + (channel ? " · channel " + Logic.keyShown(channel) : "")
     }
 
-    /// Reads the deposit and v8 term prices a name would cost. Until known, registering waits.
+    /// Reads the deposit and v8 term prices a name would cost. Until known, registering waits and
+    /// the name isn't called available. A busy module is asked again for `depositPatience`.
     function loadDeposit(name) {
         deposit = null
-        askLater("deposit", [name], function(value) {
-            if (missing === name)
-                deposit = value
-        }, function(message) {
-            console.log("names_ui: deposit:", message)
-            if (waitAgain(message) && missing === name)
-                againWhenFree("deposit", function() { if (missing === name) loadDeposit(name) })
-        })
+        depositFailed = false
+        var mine = ++depositAsk
+        var since = Date.now()
+        function current() { return mine === depositAsk && missing === name }
+        function look() {
+            askLater("deposit", [name], function(value) {
+                if (!current())
+                    return
+                if (value && value.tier)
+                    deposit = value
+                else
+                    depositFailed = true
+            }, function(message) {
+                console.log("names_ui: deposit:", message)
+                if (!current())
+                    return
+                if (waitAgain(message) && Date.now() - since < depositPatience)
+                    againAfter(5000, function() { if (current()) look() })
+                else
+                    depositFailed = true
+            })
+        }
+        look()
         loadQuote(name, registerTerm)
     }
 
@@ -6688,7 +6718,10 @@ Item {
 
     /// Learns whether names from the earlier chain can still be claimed.
     function loadClaims() {
+        var readFrom = registry + " " + sequencer
         askLater("settings", [], function(value) {
+            if (readFrom !== registry + " " + sequencer)
+                return
             claimsUntil = value && value.claims_until !== undefined ? value.claims_until : null
             lockedUpTo = value && value.locked_up_to ? Number(value.locked_up_to) : 0
         }, function(message) {
@@ -7547,6 +7580,9 @@ Item {
             if (wallet.length > 0 && !remembers(found.name))
                 keepName(found.name)
         } catch (error) {
+            // The name asked for before doesn't stay up as the answer for this one.
+            if (missing !== name)
+                missing = ""
             // The module reads a name on its own thread: busy until the first read is back, and
             // it is read again in a moment.
             if (waitAgain(error.message)) {
@@ -22868,21 +22904,30 @@ Item {
                         wrapMode: Text.WrapAnywhere
                     }
                     RowLayout {
+                        visible: root.missingState !== "checking" && root.missingState !== "failed"
                         Layout.fillWidth: true
                         spacing: 10
-                        readonly property bool reserved: root.deposit !== null && root.deposit.tier === "locked"
-                        readonly property bool underway: root.registerStepOf(root.missing) > 0
+                        readonly property bool reserved: root.missingState === "reserved"
+                        readonly property bool underway: root.missingState === "underway"
                         Rectangle { Layout.alignment: Qt.AlignTop; Layout.topMargin: root.px(7); width: 10; height: 10; radius: 5; color: parent.reserved ? root.dim : parent.underway ? root.waitTone : root.good }
                         Text {
                             textFormat: Text.PlainText
                             Layout.fillWidth: true
                             Layout.minimumWidth: 0
                             wrapMode: Text.WordWrap
-                            text: parent.underway ? "Registering privately for you" : parent.reserved ? "Reserved: names of one to four characters and the reserved list are placed by the registry's admin" : "Available"
+                            text: parent.underway ? "Registering privately for you" : parent.reserved ? Logic.reservedLine(root.lockedUpTo) : "Available"
                             color: parent.underway ? root.waitTone : root.ink
                             font.family: root.sans
                             font.pixelSize: root.px(19)
                         }
+                    }
+                    // Not known yet, or it couldn't be read: never "Available".
+                    StatusLine {
+                        visible: root.missingState === "checking" || root.missingState === "failed"
+                        kind: root.missingState === "failed" ? "problem" : "working"
+                        text: root.missingState === "failed" ? "Couldn't check whether " + root.missing + " is available." : "Checking…"
+                        actionLabel: root.missingState === "failed" ? "Check again" : ""
+                        onAct: root.loadDeposit(root.missing)
                     }
                     // A private registration through the names CLI, under way or stopped.
                     StatusLine {
@@ -22930,14 +22975,14 @@ Item {
                         Layout.fillWidth: true
                         spacing: 22
                     ColumnLayout {
-                        visible: root.cliPath === ""
+                        visible: root.cliPath === "" && (root.missingState === "free" || root.missingState === "reserved")
                         Layout.fillWidth: true
                         spacing: 10
                         Part { text: root.namesNet === "0.4" ? "Price" : "Deposit" }
                         Hint {
                             font.pixelSize: root.px(20)
                             color: root.ink
-                            text: root.deposit === null ? (root.namesNet === "0.4" ? "Checking the price." : "Checking the deposit.") : root.deposit.tier === "locked" ? (root.namesNet === "0.4" ? "Short and reserved names can't be registered here." : "One- and two-character names are reserved.") : root.deposit.deposit === null || root.deposit.deposit === undefined ? (root.deposit.fee ? root.grouped(root.deposit.fee) + " to register" : "The registry is not set up for registering yet.") : root.grouped(root.deposit.deposit)
+                            text: root.missingState === "reserved" ? "Short and reserved names can't be registered here." : root.deposit === null ? "" : root.deposit.deposit === null || root.deposit.deposit === undefined ? (root.deposit.fee ? root.grouped(root.deposit.fee) + " to register" : "The registry is not set up for registering yet.") : root.grouped(root.deposit.deposit)
                         }
                         Hint {
                             visible: root.deposit !== null && root.deposit.tier !== "locked" && root.deposit.mode === "deposit"
@@ -22957,13 +23002,13 @@ Item {
                         Hint { textFormat: Text.PlainText; visible: root.claimLine !== ""; text: root.claimLine }
                     }
                     Hint {
-                        visible: root.namesNet === "0.4"
+                        visible: root.namesNet === "0.4" && root.missingState === "free"
                         color: root.ink
                         text: "Private names are off on LEZ 0.4.1. Register from a public account below."
                     }
                     Card {
                         id: registerPrivCard
-                        visible: root.namesNet === "0.3" && root.cliPath !== "" && !(root.deposit !== null && root.deposit.tier === "locked")
+                        visible: root.namesNet === "0.3" && root.cliPath !== "" && root.missingState === "free"
                         Layout.fillWidth: true
                         readonly property var qp: Logic.quotePrice(root.registerQuote, root.registerTerm)
                         Text {
@@ -23098,7 +23143,7 @@ Item {
                         }
                     }
                     Link {
-                        visible: root.namesNet === "0.3" && root.cliPath !== "" && root.wallet.length > 0 && !(root.deposit !== null && root.deposit.tier === "locked")
+                        visible: root.namesNet === "0.3" && root.cliPath !== "" && root.wallet.length > 0 && root.missingState === "free"
                         text: root.publicRegisterOpen ? "Hide the public option" : "Register from a public account instead"
                         color: root.faint
                         font.pixelSize: root.px(16)
@@ -23110,7 +23155,10 @@ Item {
                         readonly property string chosenBalance: chosenRow !== null && chosenRow.balance !== undefined && chosenRow.balance !== null ? String(chosenRow.balance) : ""
                         readonly property string chosenPublicAcct: chosenRow !== null && chosenRow.account ? "Public/" + String(chosenRow.account).replace(/^Public\//, "") : ""
                         readonly property var shorterTerm: !root.regShortfall.enough ? Logic.registerShorterTerm(root.registerQuote, root.registerTerm, chosenBalance, root.toolNow, root.feeQuote) : null
-                        visible: root.wallet.length > 0 && (root.cliPath === "" || root.publicRegisterOpen || root.namesNet === "0.4")
+                        // Its first step sent or on the chain: its lines stay up whatever the check says.
+                        readonly property bool underway: root.registerWaiting === root.missing || (root.commitFollow !== null && root.commitFollow.name === root.missing)
+                            || Logic.pendingCommitBlocksRegister(root.pendingNames, root.missing) || Logic.pendingCommitLanded(root.pendingNames, root.missing)
+                        visible: (root.missingState === "free" || underway) && root.wallet.length > 0 && (root.cliPath === "" || root.publicRegisterOpen || root.namesNet === "0.4")
                         title: root.cliPath !== "" ? "From a public account (5-min commit wait)" : "Register it to"
                         Accounts {}
                         Hint {
@@ -23252,14 +23300,14 @@ Item {
                     Panel {
                         id: registerEmptyPanel
                         readonly property var emptyState: Logic.registerEmptyState({
-                            locked: root.deposit !== null && root.deposit.tier === "locked",
+                            locked: root.missingState === "reserved",
                             hasWallet: root.hasCliWallet,
                             publicAccount: root.myPublic !== "" ? root.myPublic : (root.bridgeNetAccounts.length > 0 ? root.bridgeNetAccounts[0] : ""),
                             namesNet: root.namesNet,
                             faucetOffered: root.faucetOffered,
                             faucetAmount: root.faucetInfo !== null && root.faucetInfo.amount ? root.faucetInfo.amount : "0"
                         })
-                        visible: root.wallet.length === 0 && (root.cliPath === "" || root.publicRegisterOpen || root.namesNet === "0.4") && emptyState !== null
+                        visible: root.missingState === "free" && root.wallet.length === 0 && (root.cliPath === "" || root.publicRegisterOpen || root.namesNet === "0.4") && emptyState !== null
                         title: emptyState !== null ? emptyState.title : ""
                         Hint {
                             color: root.ink

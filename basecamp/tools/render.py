@@ -328,8 +328,13 @@ BRIDGE = r"""
             }
             if (method === "job") return ok(%(job)s)
             if (method === "set_cli" || method === "set_cli_wallet") return true
-            if (method === "settings") return ok({ mode: "deposit", deposits: { normal: "100000000", three: "2000000000" }, admin: "%(bob)s", treasury: "%(bob)s", prices: null })
+            if (method === "settings") return ok({ mode: "deposit", deposits: { normal: "100000000", three: "2000000000" }, admin: "%(bob)s", treasury: "%(bob)s", prices: null, locked_up_to: (%(mock)s).locked_up_to })
             if (method === "deposit") {
+                // `deposit`: "busy" (the module's own busy answer), "error", or per name.
+                var dm = (%(mock)s).deposit
+                if (dm && typeof dm === "object") dm = dm[args[0]]
+                if (dm === "busy") return JSON.stringify({ busy: true, error: "still reading this name" })
+                if (dm === "error") return JSON.stringify({ success: false, value: null, error: "the sequencer didn't answer" })
                 var typed = String(args[0]).toLowerCase().replace(/\.lez$/, "")
                 var tier = typed.length <= 2 ? "locked" : typed.length === 3 ? "three" : "normal"
                 return ok({ name: typed, display: typed + ".lez", tier: tier, deposit: tier === "locked" ? null : tier === "three" ? "2000000000" : "100000000", mode: "deposit" })
@@ -2490,6 +2495,20 @@ for _name, _js, _mock in [("new", "", _recv_mock({"found": False})), ("new-copie
 for _name, _to in (("pair", _RECV_ACC + " " + _RECV_KEY), ("tokencode", "lez:7wx3U7qMRWopjKXH67t9WpuNiNyB12pXUhB6CNA1LznR?token=" + _RECV_TOKEN["definition"])):
     SCENARIOS["wallet-send-" + _name] = ('root.openWallet("home"); Qt.callLater(function() { root.setWalletNet("0.4"); Qt.callLater(function() { root.openSend({ id: "lez-public", kind: "lez", title: "LEZ", definition: "", fromPrivate: false }, "%s"); sendAmount.text = "1000"; root.sendReview() }) })' % _to)
     MOCKS["wallet-send-" + _name] = {"names_network": "lez-0.4"}
+# Search on a free or reserved name before its tier is read: Checking, never Available.
+_AT_04 = 'root.setWalletNet("0.4"); Qt.callLater(function() { Qt.callLater(function() { %s }) })'
+def _search(name, js, mock):
+    SCENARIOS[name], MOCKS[name], HEIGHTS[name] = _AT_04 % js, mock, 760
+    SCENARIOS[name + "-390"], MOCKS[name + "-390"], HEIGHTS[name + "-390"], WIDTHS[name + "-390"] = SCENARIOS[name], mock, 760, 390
+_search("search-checking", 'root.show("satoshi")', {"deposit": "busy"})
+_search("search-failed", 'root.show("satoshi")', {"deposit": "error"})
+_search("search-reserved", 'root.show("xz")', {})
+# The registry said how short is reserved: at once, with the name's own read still out.
+_search("search-short", 'root.againAfter(100, function() { root.show("lily") })', {"deposit": "busy", "locked_up_to": 4})
+_search("search-next-name", 'root.show("satoshi"); root.againAfter(150, function() { root.show("margaret") })', {"deposit": {"margaret": "busy"}})
+_search("search-nocli-checking", 'root.show("satoshi"); root.cliPath = ""', {"deposit": "busy"})
+_search("search-nocli-reserved", 'root.show("xz"); root.cliPath = ""', {})
+_search("search-busy-ends", 'root.depositPatience = 0; root.show("satoshi")', {"deposit": "busy"})
 
 def main():
     qml, out_dir = sys.argv[1], sys.argv[2]
