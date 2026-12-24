@@ -1,0 +1,75 @@
+# Reproducible (Docker) guest build of the Level Builder public directory (logos_level_directory),
+# twice on two fresh runners, then a compare job: both builds must give the same image id and ELF
+# sha256. Output: expected-image-ids.txt content, SHA256SUMS, and logos_level_directory.bin as
+# artifacts.
+name: Levels reproducible guest image
+
+on:
+  push:
+    branches: ['repro-levels/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Docker guest build ${{ matrix.build }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        build: [a, b]
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Runner
+        run: |
+          echo "CPUs $(nproc), memory $(awk '/MemTotal/ {print int($2 / 1048576)}' /proc/meminfo) GB"
+          docker version --format 'docker {{.Server.Version}}'
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h / | tail -1
+      - name: Rust toolchain (rust-toolchain.toml)
+        run: |
+          rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
+          rustc --version
+      - name: RISC Zero Rust toolchain (rzup 0.5.0, rust 1.97.0)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          cargo install rzup --version 0.5.0 --locked
+          rzup install rust 1.97.0
+          rzup show
+      - name: Build level directory guest in Docker
+        run: |
+          start=$(date +%s)
+          bash deploy/repro-build-levels.sh --out "$RUNNER_TEMP/out" --jobs "$(nproc)"
+          echo "build took $(( $(date +%s) - start )) s"
+          cat "$RUNNER_TEMP/out/SHA256SUMS"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: levels-guest-${{ matrix.build }}
+          path: ${{ runner.temp }}/out
+          if-no-files-found: error
+
+  compare:
+    name: Build a equals build b
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/builds
+      - name: Same image id and ELF sha256
+        run: |
+          cd "$RUNNER_TEMP/builds"
+          grep -v '^#' levels-guest-a/expected-image-ids.txt > a.txt
+          grep -v '^#' levels-guest-b/expected-image-ids.txt > b.txt
+          diff -u a.txt b.txt
+          diff -u levels-guest-a/SHA256SUMS levels-guest-b/SHA256SUMS
+          cmp levels-guest-a/logos_level_directory.bin levels-guest-b/logos_level_directory.bin
+          cat levels-guest-a/expected-image-ids.txt
