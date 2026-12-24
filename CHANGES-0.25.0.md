@@ -24,6 +24,8 @@ together.
 - **Activity** has a row for turning on messages and for profile, text record and page changes. They cost a fee and
   weren't listed.
 - **An open Activity page updates by itself.** A payment stayed on "Sending…" there until Refresh was pressed.
+- **Paying an account that is new on LEZ** from an app's or the phone's request now says what to do: its first payment
+  needs its initial key. (The sheet said to paste a key, with nowhere to paste it.)
 
 ## Known limits
 - Names must be open on the computer; an answer takes a few seconds, or longer when the messaging network is slow.

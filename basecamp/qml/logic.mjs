@@ -787,6 +787,16 @@ export function appLabel(app) {
 
 // ── Names Remote: a phone paired by QR code (docs/remote/REMOTE-V1.md) ──
 
+/// Why an approval didn't go through, for the approval sheet. A send to an account that is new on LEZ
+/// needs that account's initial key, and the sheet has nowhere to paste one: it says where to instead.
+export function approvalRefusedWords(message, app) {
+    var text = String(message || "")
+    if (text.indexOf(UNSEEN_ACCOUNT_MSG) < 0)
+        return text
+    return "Nothing was sent: this account is new on LEZ, and its first payment needs its initial key (shown on its owner's Receive page). Reject this, then "
+        + (isPhoneApp(app) ? "ask again from your phone with that key as the address." : "send it from Wallet > Send with that key.")
+}
+
 /// Whether a request's `app` is a paired phone ("phone:" and 16 hex), not a Basecamp app.
 export function isPhoneApp(app) {
     return /^phone:[0-9a-f]{16}$/.test(String(app || ""))

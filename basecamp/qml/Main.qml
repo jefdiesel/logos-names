@@ -11821,7 +11821,7 @@ Item {
             appBusy = false
             if (!next.settled) {
                 // Still pending: the answer didn't take. Said on the sheet, as before.
-                appError = sentence(f.message)
+                appError = sentence(Logic.approvalRefusedWords(f.message, f.request.app))
                 appErrorKind = Logic.noticeKind(appError, true)
                 console.log("names_ui: request " + f.request.id + " still waits")
                 loadAppRequests()

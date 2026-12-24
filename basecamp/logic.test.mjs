@@ -7077,6 +7077,16 @@ console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
     /running: \(root\.section === "wallet" \|\| root\.section === "activity"\) && root\.activityMoving\s+onTriggered: \{ root\.loadActivity\(\)/.test(qml), true);
 }
 
+// A phone asked to pay an account new on LEZ: the sheet said "paste that instead", with nowhere to paste (2026-12-23).
+{
+  const L = await import("./qml/logic.mjs");
+  const phone = L.approvalRefusedWords(L.UNSEEN_ACCOUNT_MSG, "phone:0123456789abcdef"), app = L.approvalRefusedWords("x " + L.UNSEEN_ACCOUNT_MSG, "some_app");
+  check("approval sheet: a new account's first payment says what to do, for a phone and for an app",
+    [/^Nothing was sent:/.test(phone), /from your phone with that key/.test(phone), /Wallet > Send/.test(app), /paste/.test(phone + app), L.approvalRefusedWords("other", "phone:0123456789abcdef")],
+    [true, true, true, false, "other"]);
+  check("approval sheet: Main.qml uses those words", readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8").includes("sentence(Logic.approvalRefusedWords(f.message, f.request.app))"), true);
+}
+
 process.exit(failures ? 1 : 0);
 
 // 0.19.20 (Jef, 2026-12-05): names already on LEZ 0.4.1 are not listed for moving; versions, not "old chain".
