@@ -318,7 +318,7 @@ file per package per version, test the signed files, one GitHub release, the pac
   Live check on a test Basecamp: 5 skipped, a never-seen one handed out. Known limit: the app waits
   60 s for `token_new_account`; many skips on a slow wallet can outlast it.
 
-## Release 0.25.0 (NOT released yet)
+## Release 0.25.1 (NOT released yet)
 
 - Names 0.25.0: branch names-remote on d504c43c (0.24.5). App and module together; the names tool stays 0.24.4. Notes:
   CHANGES-0.25.0.md. The change: Names Remote v1 (a phone paired by QR), the registration fixes and the Activity rows above.
@@ -333,10 +333,12 @@ file per package per version, test the signed files, one GitHub release, the pac
   nothing carried over and no `NAMES_RLN_ALLOCATOR`: list downloaded in 7 s, phonelink1225 registered, pass ready 2 min
   after messages turned on, free (600 per 10 min, from the public allocators; on 0.24.5 their lookups timed out, so this
   can come and go).
-- 2026-12-24: signed Mac-only files of build 052206f (names 1a04d3a2…, names_ui e0401fae…, on the Mini in
-  `/Volumes/exos162/logos/neon-build-pc/names-remote/signed-0250/`), tested with the real Android app on a Pixel 8 and
-  as an upgrade from signed 0.24.5, then installed on the real Basecamps for Jef's camera test. Not published. The published 0.25.0
-  adds Linux, so its bytes differ: install the published files on both Macs again.
+- 0.25.1 (6b5df591) replaces 0.25.0, which was never published: Names asked `delivery_module` to `start` again while the first
+  start was still running; that is refused and stops the node, so messages could stay off for minutes (seen on the MacBook,
+  2026-12-24). `msg.rs`: `starting_until` / `next_subscribe`. Never call `start` twice within `START_GRACE`.
+- Signed Mac-only 0.25.1 files (names 56c6077c…, names_ui f590d006…): on the Mini in
+  `/Volumes/exos162/logos/neon-build-pc/names-remote/signed-0251/`. Camera pairing on the real Pixel and MacBook worked with
+  0.25.0. Not published. The published 0.25.1 adds Linux, so its bytes differ: install the published files on both Macs again.
 - Known limit: the phone's node has no messaging pass (RLN off). The network takes its messages today; if it starts to
   require proofs, a paired phone goes silent until the app has a pass.
 
