@@ -30,5 +30,7 @@ together.
 ## Known limits
 - Names must be open on the computer; an answer takes a few seconds, or longer when the messaging network is slow.
 - One phone app connects to one computer.
+- The phone app sends without a messaging pass. The network accepts that today; if it starts to require one, the phone needs an
+  update.
 - On a slow or stalled network, step 2 of a registration waits for a fresh block.
 - Board posts, likes and hides still have no row in Activity.

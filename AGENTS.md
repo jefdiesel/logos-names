@@ -318,6 +318,20 @@ file per package per version, test the signed files, one GitHub release, the pac
   Live check on a test Basecamp: 5 skipped, a never-seen one handed out. Known limit: the app waits
   60 s for `token_new_account`; many skips on a slow wallet can outlast it.
 
+## Release 0.25.0 (NOT released yet)
+
+- Names 0.25.0: branch names-remote on d504c43c (0.24.5). App and module together; the names tool stays 0.24.4. Notes:
+  CHANGES-0.25.0.md. The change: Names Remote v1 (a phone paired by QR), the registration fixes and the Activity rows above.
+- Step 2 of a registration is sent only while the last block is under 40 s old (`public_claim_time`: later, the call could
+  land outside its window and still cost its fee). The module answers busy meanwhile, and the app shows every busy as "The
+  wallet is busy": read `run.log` or `reveal_name` before blaming the wallet. After a busy answer `revealTimer` asks every
+  6 s instead of 30 (`revealBusy`). Don't add a Timer for such things: logic.test.mjs counts them.
+- The Activity page reads itself again every 30 s while a row is moving, as the Wallet page does.
+- Live tests: test Basecamp copies on the Mini with a stand-in phone (`tools/remote-peer.mjs` of the Android repo, its node
+  set as the app's: v0.40.0-rc.3, Core, shard 7, no RLN). Not yet tested with the real Android app.
+- Known limit: the phone's node has no messaging pass (RLN off). The network takes its messages today; if it starts to
+  require proofs, a paired phone goes silent until the app has a pass.
+
 ## Release 0.24.5
 
 - Names 0.24.5: build commit 236b474e (branch names-0245 on names-0244 @ 8b9eba9d; Linux packages CI run 51363121035;
