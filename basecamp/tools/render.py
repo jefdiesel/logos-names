@@ -626,6 +626,9 @@ SCENARIOS = {
     "register-net04-rules": 'root.openRegister(); Qt.callLater(function() { root.setWalletNet("0.4") })',
     "send-net04": 'root.setWalletNet("0.4"); Qt.callLater(function() { root.payTo("ada") })',
     "register-pending": 'root.show("knuth")',
+    # A new wallet's first money: "Check the wallet again", and while it reads the chain.
+    "register-no-funds": 'root.openWallet("home"); Qt.callLater(function() { root.setWalletNet("0.4"); Qt.callLater(function() { root.show("satoshi"); root.againAfter(350, function() { root.wallet = []; root.walletProblem = Logic.WALLET_NO_FUNDS; }) }) })',
+    "register-checking": 'root.openWallet("home"); Qt.callLater(function() { root.setWalletNet("0.4"); Qt.callLater(function() { root.show("satoshi"); root.againAfter(350, function() { root.wallet = []; root.walletProblem = Logic.WALLET_NO_FUNDS; root.walletChecking = true }) }) })',
     "register-nocli": 'root.show("satoshi"); root.cliPath = ""',
     "three": 'root.show("qkz")',
     "locked": 'root.show("xz")',
@@ -2392,6 +2395,7 @@ HEIGHTS["messages-pass-confirming"] = 1400
 
 # Names Remote (docs/remote/REMOTE-V1.md): Settings, Your phone, in each of its states, and the sheet of
 # a payment a phone asks for.
+HEIGHTS["register-no-funds"] = HEIGHTS["register-checking"] = 1300
 _PHONE_PUB = "Public/CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk"
 _PHONE_SHOP = "Public/7wx3U7qMRWopjKXH67t9WpuNiNyB12pXUhB6CNA1LznR"
 def _phone(name="Pixel 8", n=1, **more):

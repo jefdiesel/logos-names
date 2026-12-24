@@ -5033,6 +5033,13 @@ check("poolAgreedText: add and remove carry the plan; bad or missing values ask 
     qml.includes("if (wallet.length === 0 && walletProblem === Logic.WALLET_NO_FUNDS && Logic.balanceShowsFunds(value))"),
     qml.includes("interval: /not running/.test(root.walletProblem) ? 30000 : 6000"),
   ], [true, true, true, true, false]);
+  // 0.24.5, found live: new money showed on the register page only after up to 10 minutes.
+  check("Main.qml: Check the wallet again reads the main account, says Checking until the answer, then the result", [
+    qml.includes('text: root.walletChecking ? "Checking…" : "Check the wallet again"') && qml.includes("onPressed: root.checkWallet()"),
+    /askLater\("wallet_check", \[start\], function\(value\) \{\s+if \(value && value\.reading === true\)/.test(qml),
+    /if \(value && value\.fresh === true\) \{\s+loadWallet\(false\)\s+return/.test(qml),
+    /if \(!\(reply && reply\.updating === true\)\)\s+walletChecked\(/.test(qml),
+  ], [true, true, true, true]);
   // The unread-count timer stays at 15 s: msg_status reads the main name only on the module's
   // slow plan (5-8 min, lib.rs main_reread_after) and joins Waku only when messages are on.
   const lib = readFileSync(new URL("../basecamp-module/rust-lib/src/lib.rs", import.meta.url), "utf8");

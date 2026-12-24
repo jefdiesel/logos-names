@@ -976,6 +976,40 @@ Item {
         loadWallet(true)
     }
 
+    /// "Check the wallet again": the chain is asked about the main account first (the wallet's own
+    /// answer is what was read before, up to 10 minutes ago), then the wallet, which then knows.
+    property bool walletChecking: false
+    function checkWallet() {
+        if (walletChecking)
+            return
+        walletChecking = true
+        walletCheckStep("true")
+    }
+    function walletCheckStep(start) {
+        askLater("wallet_check", [start], function(value) {
+            if (value && value.reading === true) {
+                againAfter(1500, function() { walletCheckStep("") })
+                return
+            }
+            if (value && value.fresh === true) {
+                loadWallet(false)
+                return
+            }
+            walletChecking = false
+            say("The network didn't answer. Try again in a moment.", true)
+        }, function(message) {
+            walletChecking = false
+            say(sentence(message), true)
+        })
+    }
+    /// The wallet's answer after a check is in: the button is itself again, and it is said.
+    function walletChecked(text, isError) {
+        if (!walletChecking)
+            return
+        walletChecking = false
+        say(text, isError)
+    }
+
     /// Names the wallet the names module should open by itself.
     function saveWalletFiles(configPath, storagePath) {
         try {
@@ -7155,6 +7189,8 @@ Item {
             loadMine()
             if (announce)
                 say(funded.length > 0 ? "Wallet connected." : walletProblem, funded.length === 0)
+            if (!(reply && reply.updating === true))
+                walletChecked(funded.length > 0 ? "Your wallet has funds." : walletProblem, false)
         }), function(message) {
             if (waitAgain(message)) {
                 // Busy is not "no wallet": keep what was read, and ask again soon.
@@ -7170,6 +7206,7 @@ Item {
             console.log("names_ui: no wallet:", message)
             if (announce)
                 say(walletProblem, true)
+            walletChecked(walletProblem, true)
         })
     }
 
@@ -23080,10 +23117,10 @@ Item {
                         }
                         Link {
                             visible: root.walletProblem !== ""
-                            text: "Check the wallet again"
+                            text: root.walletChecking ? "Checking…" : "Check the wallet again"
                             color: root.dim
                             font.pixelSize: root.px(15)
-                            onPressed: root.connectWallet()
+                            onPressed: root.checkWallet()
                         }
                     }
                     }

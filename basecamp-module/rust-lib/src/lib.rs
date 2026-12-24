@@ -1224,6 +1224,12 @@ pub trait NamesModule: Send + 'static {
     /// first: seconds to a minute or two, so ask with a long timeout.
     fn cli_accounts(&mut self) -> String;
 
+    /// The person asks whether money came in ("Check the wallet again"): the main public account
+    /// alone is read now, as after a send, never the others with it. `start` "true" asks for the
+    /// read, anything else how it goes. `{reading, fresh}`: once `reading` is false, `fresh` says
+    /// whether the account was read, and `wallet` then answers with it. Names app only.
+    fn wallet_check(&mut self, start: String) -> String;
+
     /// Makes a new `kind` (`public` or `private`) account in the wallet, with
     /// the nickname `label` (empty for none, at most 40 characters), and gives
     /// it as a `cli_accounts` entry. Nothing is sent and nothing is paid. A
@@ -2167,6 +2173,8 @@ struct Names {
     /// The one public account read under way: its served key, account, the wallet's read
     /// generation when it began (a read begun before a send is dropped), and its plan's time.
     acct_read: Option<(String, String, (u64, u64), u64)>,
+    /// "Check the wallet again" under way.
+    main_check: Option<MainCheck>,
 }
 
 /// How long a cached read about a name is used before it is read again.
@@ -2522,6 +2530,7 @@ impl Default for Names {
             remote: remote::Remote::default(),
             lez_split: false,
             acct_read: None,
+            main_check: None,
         };
         // Files saved by versions before 0.10 were readable by every account on the
         // machine; this closes them up once.
@@ -2557,6 +2566,19 @@ const WALLET_SDK_VERSION: &str = "1.1";
 const MODULE_VERSION: &str = "0.24.5";
 
 /// A payment whose job left no record (a restart, a folder cleaned): how it ended isn't known.
+/// How long "Check the wallet again" waits for the main account's read.
+const MAIN_CHECK_PATIENCE: std::time::Duration = std::time::Duration::from_secs(40);
+
+/// The person's own look at the main account (`wallet_check`).
+struct MainCheck {
+    scope: String,
+    account: String,
+    since: std::time::Instant,
+    /// Its read began, and how it ended: true when what it read was kept.
+    begun: bool,
+    ended: Option<bool>,
+}
+
 const JOB_RECORD_GONE: &str = "the job's record is gone; check the wallet";
 
 /// Whether a commit's failed send may still have reached the chain (no answer in time, submitted
@@ -7068,6 +7090,10 @@ impl Names {
         let at = plan.at;
         self.served.forget_key(&key);
         self.acct_read = Some((key.clone(), account.clone(), cli::balance_gen(&setup.wallet), at));
+        // Only a read begun after the person asked answers them.
+        if let Some(check) = self.main_check.as_mut().filter(|check| check.scope == scope && check.account == account) {
+            check.begun = true;
+        }
         let account = account.clone();
         let sequencer = setup.sequencer.clone();
         let generation = cli::balance_gen(&setup.wallet);
@@ -7095,6 +7121,39 @@ impl Names {
         }
     }
 
+    /// `wallet_check`: one step of the person's own look at the main account. It goes through the
+    /// balance book like every other read of an account: alone, on its plan, dropped if a send
+    /// started meanwhile.
+    fn main_check_step(&mut self, start: bool) -> Result<Value, String> {
+        let setup = self.cli_setup()?;
+        let forget = self.served_key("wallet", "");
+        // Not read one by one (an older names tool): `wallet` itself reads the chain.
+        if !self.lez_split {
+            self.served.forget(&forget);
+            return Ok(json!({ "reading": false, "fresh": true }));
+        }
+        let main = cli::default_public(&setup)?;
+        let main = format!("Public/{}", main.trim_start_matches("Public/"));
+        let scope = balance_book::scope_of(&setup.wallet, &setup.sequencer);
+        if start || self.main_check.as_ref().is_none_or(|check| check.scope != scope || check.account != main) {
+            balance_book::first(&scope, &main);
+            self.read_soon(std::slice::from_ref(&main));
+            self.main_check = Some(MainCheck { scope: scope.clone(), account: main.clone(), since: std::time::Instant::now(), begun: false, ended: None });
+        }
+        let mut rows: Vec<Value> = balance_book::planned(&scope).iter().filter(|account| **account != main).map(|account| json!({ "account": account, "kind": "public" })).collect();
+        rows.push(json!({ "account": main, "kind": "public", "default": true }));
+        self.lez_account_tick(&setup, &json!({ "accounts": rows }));
+        let check = self.main_check.as_ref().ok_or("the check was lost")?;
+        let fresh = match check.ended {
+            Some(ok) => ok,
+            None if check.since.elapsed() >= MAIN_CHECK_PATIENCE => false,
+            None => return Ok(json!({ "reading": true, "fresh": false })),
+        };
+        self.main_check = None;
+        self.served.forget(&forget);
+        Ok(json!({ "reading": false, "fresh": fresh }))
+    }
+
     /// One public account's read ended (`snap`): its History work on this thread and its balance
     /// kept, unless the wallet changed since it began (`generation`: a send started), when nothing
     /// of it is kept or noted and the account is read again soon. Returns whether it was kept.
@@ -7111,6 +7170,9 @@ impl Names {
             }
         }
         balance_book::done(scope, account, ok);
+        if let Some(check) = self.main_check.as_mut().filter(|check| check.begun && check.scope == scope && check.account == account) {
+            check.ended = Some(ok);
+        }
         ok
     }
 
@@ -10587,6 +10649,13 @@ impl NamesModule for Names {
                 Ok(cli::token_receive_args(&program))
             })
         })())
+    }
+
+    fn wallet_check(&mut self, start: String) -> String {
+        if let Err(refused) = only_the_names_app() {
+            return reply(Err(refused));
+        }
+        reply(self.main_check_step(start.trim() == "true"))
     }
 
     fn cli_accounts(&mut self) -> String {
@@ -18977,6 +19046,7 @@ mod tests {
             remote: remote::Remote::default(),
             lez_split: false,
             acct_read: None,
+            main_check: None,
         }
     }
 
@@ -22260,6 +22330,68 @@ mod tests {
         let current = cli::balance_gen(&setup.wallet);
         assert!(names.account_read_ended(&config, &setup.wallet, &scope, &account, current, now(), &stale));
         assert_eq!(balance_book::known(&config, &scope)[&account].balance, "99");
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(config);
+    }
+
+    /// Found live in 0.24.5: a new wallet's first money, and the register page still said none of its
+    /// accounts has funds, since "Check the wallet again" only asked the balance book.
+    #[test]
+    fn wallet_check_reads_the_main_account_so_new_money_shows() {
+        let tail = format!(
+            "case \"$*\" in\n*no-public*) echo 'public accounts (seen on chain):'; echo '  Public/{PUBLIC}  not-read  (default)'; echo '  Public/{OTHER}  not-read'; echo 'private accounts (only this wallet sees them):' ;;\n*\"module accounts\"*) echo '{{\"public\":[\"{PUBLIC}\",\"{OTHER}\"],\"private\":[]}}' ;;\nesac"
+        );
+        let (mut names, dir) = with_fake_cli("wallet-check", &tail);
+        names.program = None;
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let config = config_dir().unwrap();
+        let _ = std::fs::remove_dir_all(&config);
+        std::fs::create_dir_all(&config).unwrap();
+        let setup = names.public_setup().unwrap();
+        std::fs::write(setup.wallet.join("names.json"), format!("{{\"public\":\"{PUBLIC}\"}}")).unwrap();
+        let scope = balance_book::scope_of(&setup.wallet, &setup.sequencer);
+        let hold = |main: u128, other: u128| {
+            registry::BALANCES.with(|held| {
+                *held.borrow_mut() = vec![(registry::parse_account(PUBLIC).unwrap(), main), (registry::parse_account(OTHER).unwrap(), other)];
+            });
+        };
+        hold(0, 0);
+        names.cli_balance();
+        assert!(names.lez_split);
+        let accounts = [format!("Public/{PUBLIC}"), format!("Public/{OTHER}")];
+        balance_book::keep(&config, &scope, &accounts[1], 0, None, 1);
+        balance_book::past_first_reads(&scope, &accounts);
+        assert_eq!(balance_book::known(&config, &scope)[&accounts[0]].balance, "0");
+        // The money arrives. Asking the wallet alone still says nothing: the book is what it reads.
+        hold(150_000_000, 7);
+        let funded = |names: &mut Names| -> Value {
+            let mut said = Value::Null;
+            for _ in 0..200 {
+                // `wallet` needs a registry; the accounts' own reads here are the balance alone.
+                names.program = Some([7; 32]);
+                said = parsed(&names.wallet());
+                names.program = None;
+                if said["success"] == true && said["updating"] != true {
+                    return said["value"]["accounts"].as_array().unwrap().iter().find(|row| row["account"] == PUBLIC).unwrap()["funded"].clone();
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            panic!("the wallet never answered: {said}");
+        };
+        assert_eq!(funded(&mut names), false);
+        let mut step = parsed(&names.wallet_check("true".into()));
+        for _ in 0..400 {
+            if step["value"]["reading"] != true {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            step = parsed(&names.wallet_check("".into()));
+        }
+        assert_eq!(step["value"], json!({ "reading": false, "fresh": true }), "{step}");
+        assert_eq!(funded(&mut names), true);
+        // One account, never the other with it; and the other is still on the plan.
+        assert_eq!(balance_book::known(&config, &scope)[&accounts[1]].balance, "0");
+        assert!(balance_book::planned(&scope).contains(&accounts[1]));
         let _ = std::fs::remove_dir_all(dir);
         let _ = std::fs::remove_dir_all(config);
     }
@@ -27477,6 +27609,7 @@ mod tests {
             ("remote_pair_answer", false, true, Box::new(|n: &mut Names| n.remote_pair_answer("00".into(), "true".into(), "{}".into()))),
             ("remote_pair_cancel", false, true, Box::new(|n: &mut Names| n.remote_pair_cancel())),
             ("remote_set", false, true, Box::new(|n: &mut Names| n.remote_set("00".into(), "{}".into()))),
+            ("wallet_check", false, true, Box::new(|n: &mut Names| n.wallet_check("true".into()))),
             ("remote_unpair", false, true, Box::new(|n: &mut Names| n.remote_unpair("00".into()))),
             ("app_grants", false, false, Box::new(|n: &mut Names| n.app_grants())),
             ("token_sources", false, false, Box::new(|n: &mut Names| n.token_sources())),

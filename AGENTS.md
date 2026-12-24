@@ -229,6 +229,12 @@ last two need `../lez-nft` on the same LEZ tag), rebuild the `lez-tx.js` bundle,
 - `Messenger::pump_sends` holds queued sends while RLN is on and the pass isn't usable (`holds_sends`).
 - `rln::plain_send_error` turns RLN send failures into plain words.
 
+## "Check the wallet again" on the register page (branch names-remote, NOT released)
+
+- `wallet` answers from the balance book, up to 10 minutes old. `wallet_check("true")` then `wallet_check("")` until
+  `reading` is false has the main public account read now, alone, through the book's `soon` path; then ask `wallet`.
+  Only on the person's click. Never read all the accounts together for this.
+
 ## Names Remote v1: a phone paired by QR code (branch names-remote, NOT released)
 
 - The contract is `docs/remote/REMOTE-V1.md`; the phone app implements it too. Change the spec first, then

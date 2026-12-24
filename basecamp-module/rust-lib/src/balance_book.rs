@@ -224,6 +224,11 @@ pub fn first(scope: &str, account: &str) {
     plans().entry(scope.to_owned()).or_default().first(account, Instant::now());
 }
 
+/// Every account `scope` plans to read, so that asking for one doesn't drop the others (`Scope::plan`).
+pub fn planned(scope: &str) -> Vec<String> {
+    plans().get(scope).map(|plan| plan.next.keys().cloned().collect()).unwrap_or_default()
+}
+
 /// `soon` in every scope of `wallet` (the zone in use may read it from another sequencer).
 pub fn soon_in_wallet(wallet: &Path, accounts: &[String]) {
     let prefix = format!("{}|", wallet.display());
