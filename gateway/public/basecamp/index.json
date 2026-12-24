@@ -1,7 +1,7 @@
 {
  "schemaVersion": 2,
  "repositoryName": "logos-names",
- "generatedAt": "2026-12-23T23:19:39Z",
+ "generatedAt": "2026-12-24T04:19:28Z",
  "packages": [
   {
    "name": "names",
@@ -635,15 +635,15 @@
    "name": "lns_browser",
    "versions": [
     {
-     "releasedAt": "2026-12-23T23:19:39Z",
-     "publisherRef": "lns-browser-0.6.1",
-     "url": "https://github.com/jefdiesel/LNS_Browser/releases/download/lns-browser-0.6.1/lns_browser-0.6.1.lgx",
+     "releasedAt": "2026-12-24T04:19:28Z",
+     "publisherRef": "lns-browser-0.6.2",
+     "url": "https://github.com/jefdiesel/LNS_Browser/releases/download/lns-browser-0.6.2/lns_browser-0.6.2.lgx",
      "urls": [
-      "https://github.com/jefdiesel/LNS_Browser/releases/download/lns-browser-0.6.1/lns_browser-0.6.1.lgx"
+      "https://github.com/jefdiesel/LNS_Browser/releases/download/lns-browser-0.6.2/lns_browser-0.6.2.lgx"
      ],
-     "size": 945146,
-     "sha256": "746095eb7a4eadae1b05f0c2aab3b0898b5d93dcf04b444b63110404f66c13bc",
-     "rootHash": "14f94df1ce8eb4282f7026dd083c537e861f07274730c9ebd1c0855b38805338",
+     "size": 946267,
+     "sha256": "c4f57c074139ad74b4af82ced5068b7c894741f41dec094bd0faa4e35973dbf1",
+     "rootHash": "c2381f8f7569ec62949690af5a0d9d40a401337b47a1ba1ed174f3c5f4f3a6a1",
      "manifest": {
       "author": "",
       "category": "web",
@@ -661,11 +661,11 @@
       "display_name": "LNS Browser",
       "hashes": {
        "assets": "c84acb6f9f45f0a2a32356bcbe4dc03cb41089fa5f4519cb8c1dafc2ff73eae4",
-       "root": "14f94df1ce8eb4282f7026dd083c537e861f07274730c9ebd1c0855b38805338",
-       "variants": "a1cb2111c169b77ba2c095ac190d292d3c44a43e07c2cfa5b84ebab1517a4841",
-       "variants/darwin-arm64": "2918fe9b9a779b3024dae8e9d54e63a4f4671750ea50fb604ba33e9f60c83624",
-       "variants/linux-amd64": "2918fe9b9a779b3024dae8e9d54e63a4f4671750ea50fb604ba33e9f60c83624",
-       "variants/linux-arm64": "2918fe9b9a779b3024dae8e9d54e63a4f4671750ea50fb604ba33e9f60c83624"
+       "root": "c2381f8f7569ec62949690af5a0d9d40a401337b47a1ba1ed174f3c5f4f3a6a1",
+       "variants": "23161cb8f38295fb92c165c2483e09fb63187a1d078143cef01a65e64f08572f",
+       "variants/darwin-arm64": "a0ec605b0771d1a7bc514eed0b2a0618d4ff1a3097e9e4673fe9ccf368f5ec97",
+       "variants/linux-amd64": "a0ec605b0771d1a7bc514eed0b2a0618d4ff1a3097e9e4673fe9ccf368f5ec97",
+       "variants/linux-arm64": "a0ec605b0771d1a7bc514eed0b2a0618d4ff1a3097e9e4673fe9ccf368f5ec97"
       },
       "icon": "assets/icon.png",
       "main": {},
@@ -677,14 +677,14 @@
        }
       ],
       "type": "ui_qml",
-      "version": "0.6.1",
+      "version": "0.6.2",
       "view": "qml/Main.qml"
      },
      "signature": {
       "algorithm": "ed25519",
       "did": "did:jwk:eyJjcnYiOiJFZDI1NTE5Iiwia3R5IjoiT0tQIiwieCI6IndubmsyemJEWTI3VGxMZmpWbWhyYUlqR0FscHNkbF9DY0VUTUt3Yk5xbXMifQ",
       "linkedDids": [],
-      "signature": "mofy/mUNwq8BINAQADgPbLm5/Rr1tqr42eMNUbXy2FtF8Y+eN+0S1ATsOcWi2gZNbg+wgU60YoB5+Xo5Z2pSDg==",
+      "signature": "40VYEQ245bocIx/pd08O6C+OiOObH+HB8N2R5PJH4Ga6z5pkHS7HWWVgxhXK7pp20skYjV7Tjxv98mLO8GVgCg==",
       "signer": {
        "name": "LNS",
        "url": "https://github.com/jefdiesel/LNS_Browser"
