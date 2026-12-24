@@ -4053,6 +4053,30 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     [true, true, true, true]);
 }
 
+// Send reads what Receive (here and in the phone app) gives out: an account with its initial key after it,
+// and Receive's `lez:` codes. A key of another account, or another token's code, is refused, never paid by the address.
+{
+  const L = await import("./qml/logic.mjs");
+  const key = "00" + "07".repeat(32), other = "00" + "08".repeat(32), id = L.keyAccountId(key);
+  const def = "9ANdXnWBPygeh3mJEDqAtk2AHG6uzZATeyUNyfvZBRVJ", def2 = "DbPGo6FeRLp7NaUWxQGC1WXpJkSQe1jbAqYVMQkCuuPw";
+  const want = { kind: "initial_key", account: id, publicAccount: "Public/" + id, key };
+  check("Send: Public/<id> <its initial key> is that account's initial key",
+    ["Public/" + id + " " + key, "  Public/" + id + "\n" + key.toUpperCase() + " ", id + " " + key].map((t) => L.parseRecipient(t)), [want, want, want]);
+  check("Send: an account with another account's key, a 64-hex key, another key type or two keys is refused",
+    [other, "07".repeat(32), "01" + "07".repeat(32), key + " " + key].map((k) => L.parseRecipient("Public/" + id + " " + k, { acceptBarePublic: true }).kind), ["invalid", "invalid", "invalid", "invalid"]);
+  check("Send: the mismatch is said", L.parseRecipient("Public/" + id + " " + other).error, "That initial key belongs to another account than the one before it. Ask for them again.");
+  check("Send: Receive's own codes", [L.parseRecipient("lez:" + id), L.parseRecipient("lez:" + id + "?token=" + def, { token: def })].map((p) => p.publicAccount), ["Public/" + id, "Public/" + id]);
+  check("Send: a token's code is refused for LEZ and for another token, a broken one too",
+    [L.parseRecipient("lez:" + id + "?token=" + def), L.parseRecipient("lez:" + id + "?token=" + def, { token: def2 }), L.parseRecipient("lez:" + id + "?token="), L.parseRecipient("lez:nope")].map((p) => p.error),
+    ["That code is for receiving a token, not LEZ.", "That code is for receiving a different token.", "That receive code isn't complete. Copy it again.", "That receive code isn't complete. Copy it again."]);
+  check("Send a token: its own code goes; an initial key says to ask for the address",
+    [L.tokenToProblem("lez:" + id + "?token=" + def, def), L.tokenToProblem("lez:" + id + "?token=" + def, def2) !== "", ...[key, "Public/" + id + " " + key].map((t) => L.tokenToProblem(t, def))],
+    ["", true, ...Array(2).fill("An initial key is only for LEZ. To send a token, ask for the address: Public/ and the account ID.")]);
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  check("Main.qml: Send reads To for the token it sends, and another From reads To again as it was typed",
+    [(qml.match(/token: (root\.)?sendKind === "token" \? (root\.)?sendDefinition : ""/g) || []).length, qml.includes("Logic.tokenToProblem(sendTo.text, definition)"), qml.includes("root.openSend(modelData, sendTo.text.trim())")], [2, true, true]);
+}
+
 // 0.21.6 #6: Receive on LEZ 0.4 has the account in full, Copy that says "Copied", and a QR code
 // made in the app (qr.mjs, checked module for module against qrcode-generator 2.0.4 when written).
 {

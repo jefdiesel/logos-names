@@ -5532,7 +5532,7 @@ Item {
         var to = sendTo.text.trim()
         if (sendKind === "chain" || to === "")
             return to
-        var parsed = Logic.parseRecipient(to, { acceptBarePublic: true })
+        var parsed = Logic.parseRecipient(to, { acceptBarePublic: true, token: sendKind === "token" ? sendDefinition : "" })
         if (parsed.kind === "initial_key")
             return parsed.key
         if (parsed.kind === "pay_address")
@@ -9873,7 +9873,7 @@ Item {
         var amount = sendKnown !== null ? Logic.wholeAmountProblem(sendAmount.text, sendKnown.decimals) : Logic.amountProblem(sendAmount.text)
         if (amount !== "")
             return amount
-        var toProb = Logic.tokenToProblem(sendTo.text)
+        var toProb = Logic.tokenToProblem(sendTo.text, definition)
         if (toProb !== "")
             return toProb
         if (namesNet === "0.4" && sendUsesPublic()) {
@@ -18255,7 +18255,7 @@ Item {
                                     ? (root.walletHidden ? "••••••" : root.walletPublicBalance === null ? "Checking…" : root.grouped(root.walletPublicBalance))
                                     : (modelData.amountShown ? (root.walletHidden ? "••••••" : modelData.amountShown) : root.amountShown(modelData.balance))
                                 current: root.sendRowIsCurrent(modelData)
-                                onPressed: { root.sendFromOpen = false; root.openSend(modelData, root.sendToResolved()) }
+                                onPressed: { root.sendFromOpen = false; root.openSend(modelData, sendTo.text.trim()) }
                             }
                         }
                     }
@@ -18319,7 +18319,7 @@ Item {
                             label: "To"
                             value: root.sendKind === "chain" && root.chainPlan !== null
                                 ? (root.chainPlan.name ? root.chainPlan.name + " · " : "") + Logic.keyShown(root.chainPlan.to)
-                                : Logic.recipientReviewLabel(sendTo.text, { acceptBarePublic: true })
+                                : Logic.recipientReviewLabel(sendTo.text, { acceptBarePublic: true, token: root.sendKind === "token" ? root.sendDefinition : "" })
                         }
                         // A name: the account it pays, read from the name (0.21.6; F22 for tokens).
                         Fact {
