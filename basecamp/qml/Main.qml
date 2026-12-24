@@ -6888,6 +6888,7 @@ Item {
             // Reveal only: never a new commitment (the module refuses one that isn't kept here).
             askLater("reveal_name", [item.name, item.owner, root.namesNet === "0.4" ? "" : "auto"], function(value) {
                 revealing = false
+                revealBusy = false
                 if (value && value.stage === "registered") {
                     setRegisterResult(item.name, item.name + " is yours.", "done")
                     say(item.name + " is yours.", false)
@@ -6915,6 +6916,9 @@ Item {
             }, function(message) {
                 revealing = false
                 console.log("names_ui: reveal:", message)
+                // Busy is mostly the wait for a new block: a call is sent only while the last one is under
+                // 40 s old, and on a slow network that is a few seconds. Asked again sooner than every 30 s.
+                revealBusy = message === moduleBusy
                 // Refused (not busy, not unanswered): this one waits, the others go ahead (SF-A).
                 // No answer from the network is not a refusal: asked again at the next check (0.21.8).
                 if (!waitAgain(message) && !Logic.revealRetrySoon(message)) {
@@ -6929,6 +6933,7 @@ Item {
         }
     }
     property real revealAskedAt: 0
+    property bool revealBusy: false      // the last ask for a step 2 was answered busy
     property var registerResults: ({})   // name → { text, kind, passWanted } after reveal lands or fails
     property string walletTab: "assets"  // Wallet home tabs on LEZ 0.4: assets | bridge | watch | accounts
     function setRegisterResult(name, text, kind, passWanted) {
@@ -7130,7 +7135,7 @@ Item {
 
     Timer {
         id: revealTimer
-        interval: 30000
+        interval: root.revealBusy ? 6000 : 30000
         repeat: true
         running: root.pendingNames.length > 0
         onTriggered: root.revealDue()

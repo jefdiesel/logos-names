@@ -7059,6 +7059,16 @@ console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
     [true, true, true, true, true, true, true, true, true]);
 }
 
+// Step 2 is sent only while the last block is under 40 s old: on a slow network an ask every 30 s
+// missed it for 16 minutes (2026-12-23). A busy answer is followed by a sooner ask.
+{
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  const driver = qml.slice(qml.indexOf("function revealDue()"), qml.indexOf("property real revealAskedAt"));
+  check("step 2: after a busy answer it is asked again within 10 s, by the same timer",
+    [/revealBusy = message === moduleBusy/.test(driver), /revealing = false\s+revealBusy = false/.test(driver),
+     /id: revealTimer\s+interval: root\.revealBusy \? 6000 : 30000/.test(qml)], [true, true, true]);
+}
+
 process.exit(failures ? 1 : 0);
 
 // 0.19.20 (Jef, 2026-12-05): names already on LEZ 0.4.1 are not listed for moving; versions, not "old chain".
