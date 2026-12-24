@@ -561,6 +561,8 @@ struct SharedState {
     in_flight_msg_id: Option<String>,
     /// Names Remote frames read off the inbox, for the call thread (`take_remote_frames`).
     control_in: VecDeque<Vec<u8>>,
+    /// What an arriving Names Remote frame can be sealed with (`set_remote_keys`); None until told.
+    remote_keys: Option<Vec<[u8; 32]>>,
     control_out: VecDeque<Control>,
     next_control: u64,
     /// The last send was a control frame: a message waiting goes next.
@@ -593,6 +595,7 @@ impl Default for SharedState {
             last_send_at: None,
             in_flight_msg_id: None,
             control_in: VecDeque::new(),
+            remote_keys: None,
             control_out: VecDeque::new(),
             next_control: 0,
             control_last: false,
@@ -743,6 +746,26 @@ impl SharedState {
         self.control_out.retain(|c| c.tries < CONTROL_TRIES);
     }
 
+    /// Whether a Names Remote frame opens with a key in use. Before the keys are known, whether it
+    /// is whole: `remote::Remote::frame` decides in any case.
+    fn remote_opens(&self, frame: &[u8]) -> bool {
+        let (Some(keys), Some(identity)) = (&self.remote_keys, &self.identity) else { return remote_crypto::looks_whole(frame) };
+        remote_crypto::looks_whole(frame) && keys.iter().any(|key| remote_crypto::open(identity.secret(), key, frame).is_some())
+    }
+
+    /// Makes room for one more frame to `topic`: the oldest one for whoever has the most waiting,
+    /// the new one counted, so one phone's answers never push out another's.
+    fn room_for_control(&mut self, topic: &str) {
+        while self.control_out.len() >= MAX_CONTROL {
+            let count = |of: &str| self.control_out.iter().filter(|c| c.topic == of).count() + usize::from(of == topic);
+            let Some(most) = self.control_out.iter().map(|c| c.topic.as_str()).max_by_key(|of| count(of)).map(str::to_owned) else { return };
+            // One the network has already is on its way: a waiting one first.
+            let at = self.control_out.iter().position(|c| c.topic == most && c.request_id.is_none()).or_else(|| self.control_out.iter().position(|c| c.topic == most));
+            let Some(at) = at else { return };
+            self.control_out.remove(at);
+        }
+    }
+
     fn ingest_received(&mut self, data: &Value) -> bool {
         let Some(identity) = self.identity.clone() else {
             return false;
@@ -760,7 +783,9 @@ impl SharedState {
         // A Names Remote frame is never a message: kept (in memory) for the call thread to read, and
         // nothing of it reaches the chat store, its counts or its lists. This may be the events thread.
         if payload_bytes.first() == Some(&remote_crypto::FRAME) {
-            if remote_crypto::looks_whole(&payload_bytes) && self.control_in.len() < MAX_CONTROL && !self.control_in.contains(&payload_bytes) {
+            // Anyone can post to the inbox: only what opens for a phone (or the QR shown now) takes a
+            // place, so noise can't fill it before a real request comes.
+            if self.control_in.len() < MAX_CONTROL && !self.control_in.contains(&payload_bytes) && self.remote_opens(&payload_bytes) {
                 self.control_in.push_back(payload_bytes);
             }
             return false;
@@ -939,6 +964,19 @@ impl Messenger {
         self.lock_state().store.messages_on
     }
 
+    /// What a Names Remote frame may be sealed with from now on (`remote::Remote::keys`). Nothing else
+    /// is kept, and what was kept before the keys were known is looked at again.
+    pub fn set_remote_keys(&self, keys: Vec<[u8; 32]>) {
+        let mut st = self.lock_state();
+        if st.remote_keys.as_ref() == Some(&keys) {
+            return;
+        }
+        st.remote_keys = Some(keys);
+        let mut kept = std::mem::take(&mut st.control_in);
+        kept.retain(|frame| st.remote_opens(frame));
+        st.control_in = kept;
+    }
+
     /// The Names Remote frames that arrived since the last call.
     pub fn take_remote_frames(&self) -> Vec<Vec<u8>> {
         self.lock_state().control_in.drain(..).collect()
@@ -949,12 +987,11 @@ impl Messenger {
     pub fn send_control(&self, to: &[u8; 32], payload: Vec<u8>) {
         {
             let mut st = self.lock_state();
-            if st.control_out.len() >= MAX_CONTROL {
-                st.control_out.pop_front();
-            }
+            let topic = msg_crypto::inbox_topic(to);
+            st.room_for_control(&topic);
             st.next_control += 1;
             let id = format!("control-{}", st.next_control);
-            st.control_out.push_back(Control { id, topic: msg_crypto::inbox_topic(to), payload, made: now_ms(), tries: 0, request_id: None, dispatched_at: 0 });
+            st.control_out.push_back(Control { id, topic, payload, made: now_ms(), tries: 0, request_id: None, dispatched_at: 0 });
         }
         self.pump_sends();
         self.drain_events();
@@ -2916,6 +2953,66 @@ mod tests {
         assert_eq!(m.lock_state().control_out.len(), 1);
         let chat = std::fs::read_to_string(dir.join("wallet-messages.json")).unwrap_or_default();
         assert!(!chat.contains("control-"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Frames anyone can post don't keep a phone's request out, and only the keys in use count.
+    #[test]
+    fn remote_noise_never_fills_the_inbox_before_a_real_frame() {
+        let dir = temp_dir("remote-noise");
+        test_stand_in::reset(true);
+        let m = Messenger::new();
+        let me = m.ensure_identity(&dir).unwrap();
+        for _ in 0..6 {
+            let _ = m.status(&dir, Some("bob"), Some(&me.public_hex()), true, false).unwrap();
+        }
+        let from = msg_crypto::new_identity().unwrap();
+        let frame = |psk: u8| remote_crypto::seal(me.public(), from.secret(), &[psk; 32], r#"{"v":1,"t":"unpair"}"#).unwrap();
+        let mut n = 0;
+        let mut arrive = |wire: &[u8]| {
+            n += 1;
+            test_stand_in::emit("messageReceived", json!([format!("n{n}"), me.topic(), logos_rust_sdk::bytes::encode(wire), "live", 10]));
+        };
+        // Before the keys are known a whole frame is kept, and looked at again once they are.
+        let (early, noise) = (frame(5), frame(9));
+        arrive(&noise);
+        arrive(&early);
+        m.pump(&dir);
+        m.set_remote_keys(vec![[4; 32], [5; 32]]);
+        assert_eq!(m.take_remote_frames(), [early]);
+        for _ in 0..MAX_CONTROL + 10 {
+            arrive(&frame(9));
+        }
+        let (one, two) = (frame(5), frame(4));
+        arrive(&one);
+        arrive(&two);
+        m.pump(&dir);
+        assert_eq!(m.take_remote_frames(), [one, two]);
+        // A pairing cancelled, a phone gone: its key opens nothing any more.
+        m.set_remote_keys(vec![[4; 32]]);
+        arrive(&frame(5));
+        m.pump(&dir);
+        assert!(m.take_remote_frames().is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn remote_one_phones_answers_dont_push_out_anothers() {
+        let dir = temp_dir("remote-evict");
+        test_stand_in::reset(true);
+        let m = Messenger::new();
+        m.ensure_identity(&dir).unwrap();
+        let (quiet, busy) = ([8; 32], [9; 32]);
+        m.send_control(&quiet, vec![1]);
+        for n in 0..200u8 {
+            m.send_control(&busy, vec![2, n]);
+        }
+        m.send_control(&quiet, vec![3]);
+        let queued = |to: &[u8; 32]| m.lock_state().control_out.iter().filter(|c| c.topic == msg_crypto::inbox_topic(to)).map(|c| c.payload.clone()).collect::<Vec<_>>();
+        assert_eq!(queued(&quiet), [vec![1], vec![3]]);
+        let kept = queued(&busy);
+        assert_eq!(kept.len(), MAX_CONTROL - 2);
+        assert_eq!(kept.last().unwrap(), &vec![2, 199], "the oldest go first");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

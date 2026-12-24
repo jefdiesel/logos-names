@@ -13589,9 +13589,18 @@ impl remote::Desk for Names {
             _ => Default::default(),
         };
         let labels = setup.as_ref().map(|setup| cli::account_labels(&setup.wallet)).unwrap_or_default();
+        // Checked each time: the wallet may be another one since the person chose. The list is read in
+        // the background; until it is, an account that may be gone says no balance.
+        let publics = self.publics_read();
+        let held = self.wallet_choices(publics.as_deref().unwrap_or_default());
+        let holds = |account: &str| held.iter().any(|choice| choice["account"] == account);
         let rows: Vec<Value> = accounts
             .iter()
+            .filter(|account| publics.is_none() || holds(account))
             .map(|account| {
+                if !holds(account) {
+                    return json!({ "account": account, "label": "", "balance": null });
+                }
                 let book = known.get(account);
                 // One not read yet is read now, in the background: null until then, never 0.
                 let balance = book.map_or_else(|| self.granted_balance(account)["balance"].clone(), |row| json!(row.balance));
@@ -13685,7 +13694,15 @@ impl Names {
             self.msg.send_control(&to, frame);
         }
         self.remote = remote;
+        self.tell_remote_keys();
         done.map(|()| status)
+    }
+
+    /// Names Messages keeps only the frames that open with a key in use now.
+    fn tell_remote_keys(&self) {
+        if let Some(keys) = self.remote.keys() {
+            self.msg.set_remote_keys(keys);
+        }
     }
 
     /// Reads what phones sent and tells them what changed. Part of the calls the Names app makes
@@ -13694,11 +13711,24 @@ impl Names {
     fn remote_tick(&mut self) {
         let Ok(dir) = self.msg_dir() else { return };
         if !self.remote.active() && !remote::Remote::kept(&dir) {
+            self.msg.set_remote_keys(Vec::new());
             drop(self.msg.take_remote_frames());
             return;
         }
+        // The keys first, so that no noise is kept in place of a phone's frame.
+        if self.remote.keys().is_none() {
+            if let Ok(identity) = self.msg.ensure_identity(&dir) {
+                let _ = self.remote.load(&dir, identity.secret());
+            }
+            self.tell_remote_keys();
+        }
         self.msg.pump(&dir);
         let frames = self.msg.take_remote_frames();
+        self.remote.save_again();
+        // Messages off is off for phones too: nothing is read, queued or answered.
+        if !self.msg.messages_on() {
+            return;
+        }
         if self.remote.has_open(provider::now_ms()) {
             self.provider_refresh();
         }
@@ -14603,17 +14633,17 @@ impl Names {
     /// The wallet's public accounts as last read in the background (see
     /// `pending_requests`); empty until the first read ends.
     fn publics_read_lately(&self) -> Vec<AccountId> {
-        let Ok(setup) = self.cli_setup() else { return Vec::new() };
+        self.publics_read().unwrap_or_default()
+    }
+
+    /// The same, or None while they haven't been read.
+    fn publics_read(&self) -> Option<Vec<AccountId>> {
+        let setup = self.cli_setup().ok()?;
         let read = self.read_in_background(self.zone_key("provider:publics"), std::time::Duration::from_secs(30), move || {
             wallet::accounts(&setup).map(|held| json!(held.public.iter().map(registry::account_text).collect::<Vec<_>>()))
         });
-        read["value"]
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|id| registry::parse_account(id.as_str()?).ok())
-            .collect()
+        let ids = read["value"].as_array()?;
+        Some(ids.iter().filter_map(|id| registry::parse_account(id.as_str()?).ok()).collect())
     }
 
     /// Approves a pending request with the account(s) the person chose.
