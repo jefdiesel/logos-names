@@ -2455,7 +2455,7 @@ _search("search-failed", 'root.show("satoshi")', {"deposit": "error"})
 _search("search-reserved", 'root.show("xz")', {})
 # The registry said how short is reserved: at once, with the name's own read still out.
 _search("search-short", 'root.againAfter(100, function() { root.show("lily") })', {"deposit": "busy", "locked_up_to": 4})
-_search("search-next-name", 'root.show("satoshi"); root.againAfter(150, function() { root.show("penisface") })', {"deposit": {"penisface": "busy"}})
+_search("search-next-name", 'root.show("satoshi"); root.againAfter(150, function() { root.show("margaret") })', {"deposit": {"margaret": "busy"}})
 _search("search-nocli-checking", 'root.show("satoshi"); root.cliPath = ""', {"deposit": "busy"})
 _search("search-nocli-reserved", 'root.show("xz"); root.cliPath = ""', {})
 _search("search-busy-ends", 'root.depositPatience = 0; root.show("satoshi")', {"deposit": "busy"})
