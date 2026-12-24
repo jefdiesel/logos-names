@@ -4228,7 +4228,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     L.registerProgressLine(item, () => "14:21", null, 1000000 - 1000),
     L.registerProgressLine(item, () => "14:21", null),
   ], [
-    "Step 1 of 2 sent. Step 2 is due: the wallet is busy and keeps trying by itself. Keep Names open.",
+    "Step 1 of 2 sent. Step 2 goes out by itself: it waits for the network's next block, or for the wallet to finish something else. Keep Names open.",
     "Step 1 of 2 sent. Finishing at 14:21. Keep Names open.",
     "Step 1 of 2 sent. Finishing at 14:21. Keep Names open.",
   ]);
@@ -4283,7 +4283,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   const e = { name: "rfour", ready_at: 1000000 };
   const clock = () => "03:02";
   check("pendingRowSummary: due, then overdue", [L.pendingRowSummary(e, { clock, nowMs: 1000000 + 30000 }).line, L.pendingRowSummary(e, { clock, nowMs: 1000000 + 61000 }).line],
-    ["Step 1 of 2 sent. Finishing at 03:02. Keep Names open.", "Step 1 of 2 sent. Step 2 is due: the wallet is busy and keeps trying by itself. Keep Names open."]);
+    ["Step 1 of 2 sent. Finishing at 03:02. Keep Names open.", "Step 1 of 2 sent. Step 2 goes out by itself: it waits for the network's next block, or for the wallet to finish something else. Keep Names open."]);
 }
 
 // 0.21.8: a reveal the network didn't answer is asked again soon, a refusal waits.
