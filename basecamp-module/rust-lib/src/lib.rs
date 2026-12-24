@@ -72,6 +72,8 @@ mod spell;
 mod swap;
 mod text;
 mod registry;
+mod remote;
+mod remote_crypto;
 mod rln;
 mod served;
 mod shortlist;
@@ -1994,6 +1996,31 @@ pub trait NamesModule: Send + 'static {
     /// `{name, dismissed: true}`. Names app only.
     fn pending_dismiss(&mut self, name: String) -> String;
 
+    /// Names Remote v1 (docs/remote/REMOTE-V1.md): whether messages are on, the QR shown now, the
+    /// phone waiting for an answer, and the paired phones: `{messages_on, offer: {expires}|null,
+    /// waiting: {id, name, code}|null, phones: [{id, name, paired, last_seen, read, ask, paused,
+    /// accounts}]}`. Names app only, as every `remote_` method.
+    fn remote_status(&mut self) -> String;
+
+    /// Makes a new one-time QR code for a phone, good for 10 minutes: `{qr, expires}`. The one
+    /// before stops working. Refused while messages are off. Names app only.
+    fn remote_pair_start(&mut self) -> String;
+
+    /// Stops the QR code and refuses a phone still waiting (the screen was closed). Names app only.
+    fn remote_pair_cancel(&mut self) -> String;
+
+    /// The person's answer to the phone waiting as `id`: `allow` is `"true"` or `"false"`,
+    /// `options_json` `{"read": bool, "ask": bool, "accounts": ["Public/<id>", ...]}` (both off
+    /// when left out). Names app only.
+    fn remote_pair_answer(&mut self, id: String, allow: String, options_json: String) -> String;
+
+    /// Changes a paired phone: any of `{"read", "ask", "paused", "accounts"}`. Pausing rejects what
+    /// it still waits on. Names app only.
+    fn remote_set(&mut self, id: String, options_json: String) -> String;
+
+    /// Disconnects a paired phone at once and rejects what it still waits on. Names app only.
+    fn remote_unpair(&mut self, id: String) -> String;
+
     /// Called once the module is wired to the host.
     fn on_context_ready(&mut self, _ctx: &RustModuleContext) {}
 }
@@ -2132,6 +2159,8 @@ struct Names {
     /// When Messages last asked for its list (`msg_conversations`): a list asked after a gap is
     /// Messages being opened, which reads the main name again.
     msg_list_at: Option<std::time::Instant>,
+    /// The paired phones and what they asked (Names Remote v1, remote.rs); kept beside the messages.
+    remote: remote::Remote,
     /// Whether the last LEZ balance read left the public accounts to the balance book (0.21.18):
     /// each is then read on its own, spaced (`lez_account_tick`).
     lez_split: bool,
@@ -2490,6 +2519,7 @@ impl Default for Names {
             msg_turn_on_job: None,
             main_reads: SlowReads::default(),
             msg_list_at: None,
+            remote: remote::Remote::default(),
             lez_split: false,
             acct_read: None,
         };
@@ -2525,6 +2555,9 @@ const WALLET_SDK_VERSION: &str = "1.1";
 /// release (the app's own metadata asks for at least this at install, but an
 /// older module can still be the one loaded).
 const MODULE_VERSION: &str = "0.24.5";
+
+/// A payment whose job left no record (a restart, a folder cleaned): how it ended isn't known.
+const JOB_RECORD_GONE: &str = "the job's record is gone; check the wallet";
 
 /// Whether a commit's failed send may still have reached the chain (no answer in time, submitted
 /// but not seen final): its kept commitment then stays for the next ask to look for. A refusal,
@@ -2626,7 +2659,8 @@ const LOCAL_CLOCK_SLACK_MS: u64 = 24 * 60 * 60 * 1000;
 /// `capabilities` (0.23): `capabilities()` returns `{"api": 1, "kinds": [...], "fields": {...}}`.
 /// `calls` (0.23): `propose_calls` sends an ordered batch of program calls under one approval.
 /// `set_text` (0.23): `propose_set_text` sets an LNS text record (optionally registering a free name).
-const MODULE_FEATURES: [&str; 28] = ["reveal_name", "request_access_with", "file_sha256", "grant_add_account", "app_note", "app_settings", "bundled_tool", "registry_v8", "test_lez_faucet", "bridge_token_send", "burn_opening", "account_import", "network_custom", "call_reads_clock", "call_reaches_tokens", "address_repair", "app_name_reads", "show_name", "names_messages", "pending_dismiss", "private_call_signer", "sent_state", "add_token", "call_prefer", "swap", "capabilities", "calls", "set_text"];
+/// `names_remote`: a phone paired by QR code (`remote_*`, docs/remote/REMOTE-V1.md); Names app only.
+const MODULE_FEATURES: [&str; 29] = ["reveal_name", "request_access_with", "file_sha256", "grant_add_account", "app_note", "app_settings", "bundled_tool", "registry_v8", "test_lez_faucet", "bridge_token_send", "burn_opening", "account_import", "network_custom", "call_reads_clock", "call_reaches_tokens", "address_repair", "app_name_reads", "show_name", "names_messages", "pending_dismiss", "private_call_signer", "sent_state", "add_token", "call_prefer", "swap", "capabilities", "calls", "set_text", "names_remote"];
 
 /// What a call that says it is a burn answers when it isn't one to a bridge a burn may go to.
 const NOT_A_BURN_BRIDGE: &str = "the wallet signs a burn only to a bridge whose vault releases by proof (bridge v4 or v5), and this call isn't one to its token program";
@@ -11816,6 +11850,7 @@ impl NamesModule for Names {
         if let Err(refused) = only_the_names_app() {
             return reply(Err(refused));
         }
+        self.remote_tick();
         self.provider_refresh();
         // An inscription is paid from a chain account, not one of these: it has its own
         // list and approval (`pending_inscriptions`, `approve_inscription`).
@@ -12168,6 +12203,9 @@ impl NamesModule for Names {
     fn revoke_app(&mut self, app: String) -> String {
         if let Err(refused) = only_the_names_app() {
             return reply(Err(refused));
+        }
+        if remote::is_phone(app.trim()) {
+            return reply(Err("that is a phone: disconnect it in Settings, Your phone".to_owned()));
         }
         let store = self.store();
         let revoked = store.revoke(app.trim());
@@ -13105,6 +13143,7 @@ impl NamesModule for Names {
                 main_checking,
             )?;
             status["cleared_main_name"] = json!(self.cleared_main_name);
+            self.remote_tick();
             Ok(status)
         })())
     }
@@ -13320,6 +13359,80 @@ impl NamesModule for Names {
         })())
     }
 
+    fn remote_status(&mut self) -> String {
+        if let Err(refused) = only_the_names_app() {
+            return reply(Err(refused));
+        }
+        self.remote_tick();
+        reply(self.with_remote(|_, _, _| Ok(())))
+    }
+
+    fn remote_pair_start(&mut self) -> String {
+        if let Err(refused) = only_the_names_app() {
+            return reply(Err(refused));
+        }
+        reply((|| {
+            let dir = self.msg_dir()?;
+            self.msg.ensure_identity(&dir)?;
+            if !self.msg.messages_on() {
+                return Err("Messages are off. Turn them on first: the phone reaches this computer through them.".to_owned());
+            }
+            let mut offer = Value::Null;
+            self.with_remote(|remote, _, now| {
+                offer = remote.pair_start(now)?;
+                Ok(())
+            })?;
+            Ok(offer)
+        })())
+    }
+
+    fn remote_pair_cancel(&mut self) -> String {
+        if let Err(refused) = only_the_names_app() {
+            return reply(Err(refused));
+        }
+        reply(self.with_remote(|remote, _, _| {
+            remote.pair_cancel();
+            Ok(())
+        }))
+    }
+
+    fn remote_pair_answer(&mut self, id: String, allow: String, options_json: String) -> String {
+        if let Err(refused) = only_the_names_app() {
+            return reply(Err(refused));
+        }
+        reply((|| {
+            let allow = match allow.trim() {
+                "true" => true,
+                "false" => false,
+                _ => return Err("allow is \"true\" or \"false\"".to_owned()),
+            };
+            let options = remote::options(&options_json)?;
+            if allow {
+                self.phone_accounts_held(&options)?;
+            }
+            let my_name = self.main_name.clone().unwrap_or_else(|| "Basecamp".to_owned());
+            self.with_remote(|remote, desk, now| remote.pair_answer(id.trim(), allow, &options, &my_name, now, desk))
+        })())
+    }
+
+    fn remote_set(&mut self, id: String, options_json: String) -> String {
+        if let Err(refused) = only_the_names_app() {
+            return reply(Err(refused));
+        }
+        reply((|| {
+            let options = remote::options(&options_json)?;
+            self.phone_accounts_held(&options)?;
+            self.with_remote(|remote, desk, now| remote.set(id.trim(), &options, now, desk))
+        })())
+    }
+
+    fn remote_unpair(&mut self, id: String) -> String {
+        if let Err(refused) = only_the_names_app() {
+            return reply(Err(refused));
+        }
+        reply(self.with_remote(|remote, desk, _| remote.unpair(id.trim(), desk)))
+    }
+
     fn pending_dismiss(&mut self, name: String) -> String {
         if let Err(refused) = only_the_names_app() {
             return reply(Err(refused));
@@ -13462,7 +13575,142 @@ fn resolve_msg_entry_json(registry: &Registry, name: &str, derived: &Derived) ->
     })
 }
 
+/// What a paired phone reaches of the wallet (remote.rs): its accounts' balances, and the ordinary
+/// approval queue as `phone:<16 hex>`. Nothing else of the module is within its reach.
+impl remote::Desk for Names {
+    fn room(&mut self, app: &str) -> bool {
+        self.store().room_for(app, provider::now_ms()).is_ok()
+    }
+
+    fn accounts(&mut self, accounts: &[String]) -> Value {
+        let setup = self.public_setup().ok();
+        let known = match (&setup, config_dir()) {
+            (Some(setup), Some(dir)) => balance_book::known(&dir, &balance_book::scope_of(&setup.wallet, &setup.sequencer)),
+            _ => Default::default(),
+        };
+        let labels = setup.as_ref().map(|setup| cli::account_labels(&setup.wallet)).unwrap_or_default();
+        let rows: Vec<Value> = accounts
+            .iter()
+            .map(|account| {
+                let book = known.get(account);
+                // One not read yet is read now, in the background: null until then, never 0.
+                let balance = book.map_or_else(|| self.granted_balance(account)["balance"].clone(), |row| json!(row.balance));
+                let label = labels.get(account).cloned().or_else(|| book.and_then(|row| row.name.as_str().map(str::to_owned))).unwrap_or_default();
+                json!({ "account": account, "label": provider::clean_text(&label, 40), "balance": balance })
+            })
+            .collect();
+        json!({ "network": self.net.id(), "accounts": rows })
+    }
+
+    fn send(&mut self, payment: &remote::Payment) -> Result<(), String> {
+        let mut extra = Map::new();
+        extra.insert("via".into(), json!("phone"));
+        extra.insert("phone_name".into(), json!(payment.phone_name));
+        extra.insert("remote_id".into(), json!(payment.id));
+        extra.insert("expires".into(), json!(payment.exp.min(provider::now_ms() + provider::PENDING_FOR_MS)));
+        self.file_transfer(payment.app, provider::ASSET, payment.amount, payment.to, false, &extra).map(|_| ())
+    }
+
+    fn state(&mut self, app: &str, id: &str) -> Option<remote::Stand> {
+        let request = self.store().requests.iter().filter(|r| r["app"] == app && r["remote_id"] == id).max_by_key(|r| r["created"].as_u64()).cloned()?;
+        let tx = request["tx"].as_str().filter(|tx| !tx.is_empty()).map(str::to_owned);
+        let error = request["error"].as_str().map(str::to_owned);
+        let stand = |state, error| Some(remote::Stand { state, tx: tx.clone(), error });
+        match request["state"].as_str() {
+            Some("pending") => stand("pending", None),
+            Some("running" | "sent") => stand("running", None),
+            Some("done") => stand("done", None),
+            Some("expired") => stand("expired", None),
+            Some("rejected" | "cancelled") => stand("rejected", error),
+            _ => {
+                let problem = request["problem"].as_str().unwrap_or_default();
+                let reverted = problem.to_ascii_lowercase().contains("reverted");
+                if reverted || (tx.is_none() && problem != JOB_RECORD_GONE && !commit_may_have_landed(problem)) {
+                    return stand("failed", error);
+                }
+                // It was sent, or may have been: only the chain can say it failed.
+                let here = request["zone"].as_str() == Some(self.zones.current_id().as_str());
+                match tx.as_deref().filter(|_| here).and_then(|tx| self.tx_seen(tx)).as_deref() {
+                    Some("applied") => stand("done", None),
+                    Some("reverted") => stand("failed", Some("the chain refused the payment; only its fee was charged".to_owned())),
+                    _ => stand("unknown", None),
+                }
+            }
+        }
+    }
+
+    fn reject_waiting(&mut self, app: &str) {
+        let store = self.store();
+        if store.reject_waiting(app, "the phone was paused or disconnected before this was approved", provider::now_ms()) {
+            store.save();
+        }
+    }
+}
+
 impl Names {
+    /// `applied`, `reverted` or `pending`, as last read in the background (at most once a minute).
+    fn tx_seen(&mut self, tx: &str) -> Option<String> {
+        let sequencer = self.sequencer.clone();
+        let (url, hash) = (sequencer.clone(), tx.to_owned());
+        let snap = self.served.read(&format!("phone:tx:{sequencer}:{tx}"), std::time::Duration::from_secs(60), served::Lane::Host(sequencer), move || {
+            Ok(json!(match registry::tx_status(&url, &hash, registry::Deadline::after(std::time::Duration::from_secs(10)))? {
+                registry::TxStatus::Pending => "pending",
+                registry::TxStatus::Applied { .. } => "applied",
+                registry::TxStatus::Reverted { .. } => "reverted",
+            }))
+        });
+        snap.value.as_ref().and_then(Value::as_str).map(str::to_owned)
+    }
+
+    /// The accounts a phone is given are this wallet's own.
+    fn phone_accounts_held(&self, options: &remote::Options) -> Result<(), String> {
+        for account in options.accounts.iter().flatten() {
+            if !self.wallet_holds(account)? {
+                return Err(format!("this wallet doesn't hold {account}"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Runs `f` on the paired phones with the wallet as their desk, sends what it has to say to
+    /// them, and answers with the new `remote_status`. On the module's call thread only.
+    fn with_remote(&mut self, f: impl FnOnce(&mut remote::Remote, &mut Names, u64) -> Result<(), String>) -> Result<Value, String> {
+        let dir = self.msg_dir()?;
+        let identity = self.msg.ensure_identity(&dir)?;
+        let mut remote = std::mem::take(&mut self.remote);
+        let now = provider::now_ms();
+        let done = remote.load(&dir, identity.secret()).and_then(|()| f(&mut remote, self, now));
+        let status = remote.status(self.msg.messages_on(), now);
+        for (to, frame) in remote.take_out() {
+            self.msg.send_control(&to, frame);
+        }
+        self.remote = remote;
+        done.map(|()| status)
+    }
+
+    /// Reads what phones sent and tells them what changed. Part of the calls the Names app makes
+    /// all the time (`pending_requests`, `msg_status`, `remote_status`); with no phone ever paired
+    /// and no code shown it does nothing, not even make a messaging key.
+    fn remote_tick(&mut self) {
+        let Ok(dir) = self.msg_dir() else { return };
+        if !self.remote.active() && !remote::Remote::kept(&dir) {
+            drop(self.msg.take_remote_frames());
+            return;
+        }
+        self.msg.pump(&dir);
+        let frames = self.msg.take_remote_frames();
+        if self.remote.has_open(provider::now_ms()) {
+            self.provider_refresh();
+        }
+        let _ = self.with_remote(|remote, desk, now| {
+            for frame in &frames {
+                remote.frame(frame, now, desk);
+            }
+            remote.refresh(now, desk);
+            Ok(())
+        });
+    }
+
     fn msg_dir(&self) -> Result<std::path::PathBuf, String> {
         self.msg_dir
             .clone()
@@ -13814,7 +14062,8 @@ impl Names {
     /// asked, or null for Basecamp itself. An answer is kept for a minute per app.
     fn publisher_of(&mut self, app: &str) -> Value {
         // The host, and the Names app's own requests (Add a token): nobody to check.
-        if app == "host" || app == NAMES_APP {
+        // Nor is a paired phone an app anyone publishes.
+        if app == "host" || app == NAMES_APP || remote::is_phone(app) {
             return Value::Null;
         }
         let now = now();
@@ -14200,6 +14449,11 @@ impl Names {
                 .or_else(|| provider::profile_token_label(&program, self.call_token_program().as_ref()));
             provider::add_token(&mut request, info["name"].as_str(), &program, label.as_ref());
         }
+        // A bare initial key is what is paid with; the account it belongs to is what a person can
+        // compare, so the sheet names it (`pays_account`).
+        if let Ok(cli::PayTo::InitialKey { account, .. } | cli::PayTo::PayAddress { account, .. }) = cli::pay_to(request["destination"].as_str().unwrap_or_default()) {
+            request["pays_account"] = json!(format!("Public/{account}"));
+        }
         for (key, value) in extra {
             request[key.as_str()] = value.clone();
         }
@@ -14371,6 +14625,12 @@ impl Names {
         let request = self.store().get(id).cloned().ok_or("there is no such request")?;
         if request["state"] != "pending" {
             return Err(format!("that request is {} already", request["state"].as_str().unwrap_or("decided")));
+        }
+        // A phone disconnected since it asked can't be paid for (its waiting requests are rejected
+        // when it goes; this is the same rule at the last moment).
+        let phone = request["app"].as_str().filter(|app| remote::is_phone(app)).map(str::to_owned);
+        if phone.is_some_and(|app| self.with_remote(|_, _, _| Ok(())).is_err() || !self.remote.paired(&app)) {
+            return Err("that phone isn't connected any more, so nothing was sent".to_owned());
         }
         if let Some(what) = self.still_checking(&request) {
             return Err(format!("still checking {what} with the Program Registry; try again in a few seconds"));
@@ -15345,7 +15605,7 @@ impl Names {
             }
 
             let ended = match &state {
-                None => Some((false, "the job's record is gone; check the wallet".to_owned())),
+                None => Some((false, JOB_RECORD_GONE.to_owned())),
                 Some(state) if state["state"] == "done" => Some((true, String::new())),
                 Some(state) if state["state"] == "failed" => {
                     let log = state["log_tail"].as_str().unwrap_or_default();
@@ -18676,6 +18936,7 @@ mod tests {
             msg_turn_on_job: None,
             main_reads: SlowReads::default(),
             msg_list_at: None,
+            remote: remote::Remote::default(),
             lez_split: false,
             acct_read: None,
         }
@@ -27173,6 +27434,12 @@ mod tests {
             ("file_sha256", false, false, Box::new(move |n: &mut Names| n.file_sha256(lgx.clone()))),
             ("faucet_info", false, false, Box::new(|n: &mut Names| n.faucet_info())),
             ("pending_requests", false, false, Box::new(|n: &mut Names| n.pending_requests())),
+            ("remote_status", false, false, Box::new(|n: &mut Names| n.remote_status())),
+            ("remote_pair_start", false, true, Box::new(|n: &mut Names| n.remote_pair_start())),
+            ("remote_pair_answer", false, true, Box::new(|n: &mut Names| n.remote_pair_answer("00".into(), "true".into(), "{}".into()))),
+            ("remote_pair_cancel", false, true, Box::new(|n: &mut Names| n.remote_pair_cancel())),
+            ("remote_set", false, true, Box::new(|n: &mut Names| n.remote_set("00".into(), "{}".into()))),
+            ("remote_unpair", false, true, Box::new(|n: &mut Names| n.remote_unpair("00".into()))),
             ("app_grants", false, false, Box::new(|n: &mut Names| n.app_grants())),
             ("token_sources", false, false, Box::new(|n: &mut Names| n.token_sources())),
             ("secret_grants", false, false, Box::new(|n: &mut Names| n.secret_grants())),
@@ -29390,6 +29657,235 @@ mod tests {
         let marked = parsed(&names.msg_mark_read(cid));
         assert_eq!(marked["success"], true, "{marked}");
 
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn remote_methods_are_the_names_apps_only_and_need_messages_on() {
+        let (mut names, dir) = with_wallet("remote-guard", "exit 0");
+        names.msg_dir = Some(dir.clone());
+        msg::test_stand_in::reset(true);
+        assert!(parsed(&names.get_config())["features"].as_array().unwrap().iter().any(|f| f == "names_remote"));
+        for who in ["evil_ui", "phone:0123456789abcdef"] {
+            as_caller(app(who));
+            for answer in [
+                names.remote_status(),
+                names.remote_pair_start(),
+                names.remote_pair_cancel(),
+                names.remote_pair_answer("x".into(), "true".into(), "{}".into()),
+                names.remote_set("x".into(), "{}".into()),
+                names.remote_unpair("x".into()),
+            ] {
+                assert_eq!(parsed(&answer)["success"], false, "{who}: {answer}");
+            }
+            assert!(!dir.join(remote::STORE_FILE).exists());
+        }
+        // A caller calling itself a phone gets nothing a phone's request would.
+        as_caller(app("phone:0123456789abcdef"));
+        for answer in [
+            names.propose_transfer("LEZ".into(), "5".into(), "jef".into()),
+            names.request_access("x".into()),
+            names.request_status("x".into()),
+            names.granted_accounts(),
+        ] {
+            assert_eq!(parsed(&answer)["success"], false, "{answer}");
+        }
+        assert!(names.store().requests.is_empty());
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        // With no phone ever paired the status joins no network and makes no store.
+        let status = parsed(&names.remote_status());
+        assert_eq!(status["value"], json!({ "messages_on": false, "offer": null, "waiting": null, "phones": [] }));
+        assert_eq!(msg::test_stand_in::with(|d| d.calls.clone()), Vec::<String>::new());
+        let refused = parsed(&names.remote_pair_start());
+        assert!(refused["error"].as_str().unwrap().contains("Messages are off"), "{refused}");
+        assert_eq!(parsed(&names.remote_pair_answer("x".into(), "yes".into(), "{}".into()))["success"], false);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A phone's side of the tests: its key, and its link once paired.
+    struct TestPhone {
+        id: msg_crypto::Identity,
+        computer: [u8; 32],
+        link: [u8; 32],
+        n: u64,
+    }
+
+    impl TestPhone {
+        fn deliver(&mut self, psk: &[u8; 32], body: &Value) {
+            self.n += 1;
+            let wire = remote_crypto::seal(&self.computer, self.id.secret(), psk, &body.to_string()).unwrap();
+            msg::test_stand_in::emit("messageReceived", json!([format!("h-{}", self.n), msg_crypto::inbox_topic(&self.computer), logos_rust_sdk::bytes::encode(&wire), "live", 10]));
+        }
+
+        fn req(&mut self, id: &str, op: &str, args: Value) {
+            let now = provider::now_ms();
+            let link = self.link;
+            self.deliver(&link, &json!({ "v": 1, "t": "req", "id": id, "iat": now, "exp": now + 300_000, "op": op, "args": args }));
+        }
+
+        /// Every frame sent to this phone so far, opened with its link.
+        fn heard(&self) -> Vec<Value> {
+            let topic = self.id.topic();
+            msg::test_stand_in::with(|d| d.sent.clone()).iter().filter(|(to, _)| *to == topic).filter_map(|(_, wire)| remote_crypto::open(self.id.secret(), &self.link, wire)).map(|o| o.body).collect()
+        }
+    }
+
+    /// Messages on, and a phone paired through the real inbox with `options`.
+    fn with_phone(names: &mut Names, dir: &std::path::Path, options: Value) -> TestPhone {
+        use base64::Engine as _;
+        names.msg_dir = Some(dir.to_path_buf());
+        msg::test_stand_in::reset(true);
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let me = names.msg.ensure_identity(dir).unwrap();
+        for _ in 0..6 {
+            let _ = names.msg.status(dir, Some("jef"), Some(&me.public_hex()), true, false).unwrap();
+        }
+        let started = parsed(&names.remote_pair_start());
+        let qr = started["value"]["qr"].as_str().unwrap_or_else(|| panic!("{started}")).to_owned();
+        let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(qr.strip_prefix(remote_crypto::QR_PREFIX).unwrap()).unwrap();
+        let (computer, secret): ([u8; 32], [u8; 32]) = (raw[..32].try_into().unwrap(), raw[32..64].try_into().unwrap());
+        let id = msg_crypto::new_identity().unwrap();
+        let link = remote_crypto::link_key(&secret, &computer, id.public());
+        let mut phone = TestPhone { id, computer, link, n: 0 };
+        let now = provider::now_ms();
+        phone.deliver(&secret, &json!({ "v": 1, "t": "pair.request", "id": "aa".repeat(16), "iat": now, "exp": now + 600_000, "name": "Pixel 8" }));
+        let shown = parsed(&names.remote_status());
+        assert_eq!(shown["value"]["waiting"], json!({ "id": "aa".repeat(16), "name": "Pixel 8", "code": remote_crypto::pair_code(&secret, &computer, phone.id.public()) }), "{shown}");
+        assert!(!shown.to_string().contains(&registry::hex(&phone.link)));
+        let paired = parsed(&names.remote_pair_answer("aa".repeat(16), "true".into(), options.to_string()));
+        assert_eq!(paired["value"]["phones"].as_array().map(Vec::len), Some(1), "{paired}");
+        assert_eq!(phone.heard().last().unwrap()["t"], "pair.accept");
+        phone
+    }
+
+    /// The whole way of a payment: from the phone's frame, through the ordinary approval sheet, to
+    /// the answers the phone gets. Nothing of it is a message.
+    #[test]
+    fn remote_a_phones_payment_waits_on_the_sheet_and_runs_only_when_approved() {
+        let hash = "cd".repeat(32);
+        let (mut names, dir) = with_wallet("remote-send", &format!("echo 'submitted {hash}'; exit 0"));
+        let account = format!("Public/{PUBLIC}");
+        let mut phone = with_phone(&mut names, &dir, json!({ "read": true, "ask": true, "accounts": [account] }));
+        let phone_app = format!("phone:{}", &phone.id.public_hex()[..16]);
+        let first = "01".repeat(16);
+        phone.req(&first, "send", json!({ "to": "jef", "amount": "1000", "asset": "LEZ" }));
+        let pending = parsed(&names.pending_requests())["value"].clone();
+        let shown = pending.as_array().unwrap().iter().find(|r| r["app"] == phone_app.as_str()).unwrap_or_else(|| panic!("{pending}")).clone();
+        assert_eq!((shown["kind"].as_str(), shown["via"].as_str(), shown["phone_name"].as_str()), (Some("transfer"), Some("phone"), Some("Pixel 8")), "{shown}");
+        assert!(shown["publisher"].is_null(), "no app publishes a phone: {shown}");
+        assert!(shown["expires"].as_u64().unwrap() <= provider::now_ms() + 300_000, "the phone's own limit is earlier");
+        assert_eq!(phone.heard().last().unwrap()["state"], "pending");
+        assert!(!dir.join("jobs").exists(), "nothing ran");
+        // Kept over a restart of the module: the phone's request is still a request.
+        let again = provider::Store::load(Some(dir.join("provider.json")));
+        assert!(again.requests.iter().any(|r| r["app"] == phone_app.as_str()));
+        // No app can see, take or end it.
+        as_caller(app("evil_ui"));
+        assert_eq!(parsed(&names.request_status(shown["id"].as_str().unwrap().into()))["success"], false);
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        assert_eq!(parsed(&names.revoke_app(phone_app.clone()))["success"], false);
+
+        let started = approve(&mut names, shown["id"].as_str().unwrap(), &account);
+        assert_eq!(started["value"]["state"], "running", "{started}");
+        job_end(&mut names, started["value"]["job"].as_str().unwrap());
+        names.remote_status();
+        let last = phone.heard().last().unwrap().clone();
+        assert_eq!((last["re"].as_str(), last["state"].as_str(), last["value"]["tx"].as_str()), (Some(first.as_str()), Some("done"), Some(hash.as_str())), "{last}");
+        // Asked again: the same answer, and no second payment.
+        phone.req(&"02".repeat(16), "status", json!({ "id": first }));
+        names.remote_status();
+        assert_eq!(phone.heard().last().unwrap()["state"], "done");
+        assert_eq!(names.store().requests.iter().filter(|r| r["app"] == phone_app.as_str()).count(), 1);
+
+        // Its accounts, and only those; nothing else is an op.
+        phone.req(&"03".repeat(16), "accounts", json!({}));
+        phone.req(&"04".repeat(16), "approve_request", json!({}));
+        names.remote_status();
+        let heard = phone.heard();
+        let of = |id: &str| heard.iter().find(|b| b["re"] == id.repeat(16).as_str()).cloned().unwrap_or_else(|| panic!("{heard:?}"));
+        assert_eq!(of("03")["value"]["accounts"][0]["account"], account.as_str());
+        assert_eq!(of("03")["value"]["accounts"].as_array().unwrap().len(), 1);
+        assert_eq!(of("03")["value"]["network"], names.net.id());
+        assert_eq!((of("04")["state"].as_str(), of("04")["error"].as_str()), (Some("refused"), Some("bad_request")));
+
+        // Not one frame, in or out, is a message.
+        assert_eq!(parsed(&names.msg_conversations())["value"], json!([]));
+        assert_eq!(parsed(&names.msg_status())["value"]["unread"].as_u64().unwrap_or(0), 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn remote_an_initial_key_shows_the_account_it_pays_and_the_wallet_refuses_with_a_sentence() {
+        let (mut names, dir) = with_wallet("remote-key", "exit 0");
+        let mut phone = with_phone(&mut names, &dir, json!({ "ask": true }));
+        let key = "00c3b6b9fdc006ef7f069b42b876fdea0dd30acfbc5d004097bf8606bc05c25392";
+        phone.req(&"01".repeat(16), "send", json!({ "to": key, "amount": "7", "asset": "LEZ" }));
+        let pending = parsed(&names.pending_requests())["value"].clone();
+        let pays = format!("Public/{}", registry::account_text(&pay_address::parse_initial_key(key).unwrap().account));
+        assert_eq!((pending[0]["destination"].as_str(), pending[0]["pays_account"].as_str()), (Some(key), Some(pays.as_str())), "{pending}");
+        for (n, to, amount) in [("02", "jef", "0"), ("03", "$(id)", "5"), ("04", "jef", "1.5")] {
+            phone.req(&n.repeat(16), "send", json!({ "to": to, "amount": amount, "asset": "LEZ" }));
+            names.remote_status();
+            let last = phone.heard().last().unwrap().clone();
+            assert_eq!((last["re"].as_str(), last["state"].as_str()), (Some(n.repeat(16).as_str()), Some("failed")), "{last}");
+            assert!(last["error"].as_str().is_some_and(|e| e.ends_with('.')), "{last}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn remote_pause_disconnect_and_revert_and_unseen_payments() {
+        let (mut names, dir) = with_wallet("remote-end", "exit 0");
+        let account = format!("Public/{PUBLIC}");
+        let mut phone = with_phone(&mut names, &dir, json!({ "ask": true }));
+        let id = phone.id.public_hex()[..16].to_owned();
+        let app_id = format!("phone:{id}");
+        // An account this wallet doesn't hold can't be shown to a phone.
+        let refused = parsed(&names.remote_set(id.clone(), json!({ "read": true, "accounts": [format!("Public/{OTHER}")] }).to_string()));
+        assert_eq!(refused["success"], false, "{refused}");
+        assert_eq!(parsed(&names.remote_status())["value"]["phones"][0]["read"], false);
+
+        phone.req(&"01".repeat(16), "send", json!({ "to": "jef", "amount": "1", "asset": "LEZ" }));
+        names.remote_status();
+        assert_eq!(parsed(&names.remote_set(id.clone(), json!({ "paused": true }).to_string()))["value"]["phones"][0]["paused"], true);
+        assert_eq!(phone.heard().last().unwrap()["state"], "rejected");
+        assert_eq!(names.store().requests[0]["state"], "rejected");
+        parsed(&names.remote_set(id.clone(), json!({ "paused": false }).to_string()));
+
+        // How a payment ended, as a phone reads it: failed only when nothing can have been sent.
+        let tx = "ef".repeat(32);
+        let cases = [
+            (json!({ "state": "failed", "error": "the payment didn't go through", "problem": "Error: it holds 3" }), "failed"),
+            (json!({ "state": "failed", "error": "the payment didn't go through", "problem": "it reverted", "tx": tx }), "failed"),
+            (json!({ "state": "failed", "error": "the payment didn't go through", "problem": "not seen yet", "tx": tx }), "unknown"),
+            (json!({ "state": "failed", "error": "the payment didn't go through", "problem": "the sequencer timed out" }), "unknown"),
+            (json!({ "state": "failed", "error": "the payment didn't go through", "problem": JOB_RECORD_GONE }), "unknown"),
+            (json!({ "state": "expired" }), "expired"),
+            (json!({ "state": "cancelled" }), "rejected"),
+        ];
+        for (n, (fields, says)) in cases.into_iter().enumerate() {
+            let rid = format!("{:032x}", n + 100);
+            let mut request = json!({ "id": format!("r{n}"), "app": app_id, "kind": "transfer", "remote_id": rid, "zone": "another" });
+            for (key, value) in fields.as_object().unwrap() {
+                request[key.as_str()] = value.clone();
+            }
+            names.store().requests.push(request.clone());
+            let stand = remote::Desk::state(&mut names, &app_id, &rid).unwrap();
+            assert_eq!(stand.state, says, "{request}");
+            assert_eq!(stand.tx.is_some(), request["tx"].is_string());
+        }
+
+        // Disconnected while a payment waits: gone from the sheet, and it can't be approved.
+        phone.req(&"05".repeat(16), "send", json!({ "to": "jef", "amount": "1", "asset": "LEZ" }));
+        let pending = parsed(&names.pending_requests())["value"].clone();
+        let waiting = pending[0]["id"].as_str().unwrap_or_else(|| panic!("{pending}")).to_owned();
+        assert_eq!(parsed(&names.remote_unpair(id))["value"]["phones"], json!([]));
+        assert_eq!(phone.heard().last().unwrap(), &json!({ "v": 1, "t": "unpair" }));
+        assert_eq!(approve(&mut names, &waiting, &account)["success"], false);
+        // Even if it were still waiting.
+        names.store().get_mut(&waiting).unwrap()["state"] = json!("pending");
+        assert!(approve(&mut names, &waiting, &account)["error"].as_str().unwrap().contains("isn't connected"));
+        assert!(!dir.join("jobs").exists());
         let _ = std::fs::remove_dir_all(dir);
     }
 

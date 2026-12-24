@@ -1052,6 +1052,13 @@ pub fn saved_account(wallet: &Path, which: &str) -> Option<String> {
         .map(|account| registry::account_text(&account))
 }
 
+/// What the person calls the wallet's accounts (`names.json` `labels`), by `Public/<id>`.
+pub fn account_labels(wallet: &Path) -> std::collections::BTreeMap<String, String> {
+    let saved: Value = std::fs::read_to_string(wallet.join("names.json")).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or(Value::Null);
+    let labels = saved["labels"].as_object().cloned().unwrap_or_default();
+    labels.into_iter().filter_map(|(account, label)| Some((account, account_label(label.as_str()?).ok()?))).collect()
+}
+
 /// The wallet's per-token public accounts saved in `names.json` (`token_accounts`), checked:
 /// `{ "<definition>": "Public/<account>" }`. Empty when none are recorded.
 pub fn token_accounts(wallet: &Path) -> serde_json::Map<String, Value> {

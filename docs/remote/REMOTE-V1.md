@@ -87,6 +87,16 @@ limit setting in v1. Unpairing or pausing rejects that phone's waiting requests.
    is gone: `unknown`, with `value:{tx}` when known. `unknown` may still become `done` later. The phone never offers
    "Try again" on `unknown`, only "Check on your computer".
 
+9. The `res` to a `status` request has `re` = the status request's own id. Its `state` and `value` are the asked
+   payment's; its `at` = the computer's clock, or the payment's last `at` + 1 if that is later. `state:"refused"` here means the
+   status request itself was refused (for example `too_many`); the phone never applies it to the payment. `status` for a
+   `send` that was refused answers `unknown`.
+10. If the person cancels on the phone while waiting, or the phone gives up after `pair.request`'s `exp`, it sends `unpair`
+   with `psk = link`. The computer drops the waiting request, or the phone if it was already allowed. Frames can arrive out
+   of order, so the phone keeps that `link` for 1 hour more and answers a late `pair.accept` with `unpair` again.
+11. `to` is an LNS name, `Public/<base58>`, or a 66-hex initial key from a scanned Receive code. `amount` is plain digits in
+   base units.
+
 ## Module methods (Names app only; every argument is a string)
 
 `remote_status()` → `{messages_on, offer:{expires}|null, waiting:{id,name,code}|null, phones:[{id,name,paired,last_seen,read,ask,paused,accounts}]}`

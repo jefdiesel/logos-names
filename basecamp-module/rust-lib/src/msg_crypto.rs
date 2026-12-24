@@ -432,7 +432,7 @@ pub fn pad_class(bare: usize) -> Option<usize> {
 }
 
 /// X25519 Diffie-Hellman refusing the all-zero output of low-order keys.
-fn dh(secret: &[u8; 32], public: &[u8; 32]) -> Result<[u8; 32], String> {
+pub(crate) fn dh(secret: &[u8; 32], public: &[u8; 32]) -> Result<[u8; 32], String> {
     let shared = StaticSecret::from(*secret)
         .diffie_hellman(&PublicKey::from(*public))
         .to_bytes();
@@ -442,7 +442,7 @@ fn dh(secret: &[u8; 32], public: &[u8; 32]) -> Result<[u8; 32], String> {
     Ok(shared)
 }
 
-fn hkdf_sha256(ikm: &[u8], salt: &[u8], info: &[u8]) -> [u8; 32] {
+pub(crate) fn hkdf_sha256(ikm: &[u8], salt: &[u8], info: &[u8]) -> [u8; 32] {
     let hk = Hkdf::<Sha256>::new(Some(salt), ikm);
     let mut okm = [0u8; 32];
     hk.expand(info, &mut okm).expect("32-byte HKDF-SHA256 output");
@@ -478,7 +478,7 @@ fn auth_tag(
     mac.finalize().into_bytes().into()
 }
 
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }

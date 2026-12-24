@@ -12,6 +12,7 @@ use crate::cli;
 use crate::msg_crypto::{self, Identity};
 use crate::peer::{self, Failure, Presence};
 use crate::registry;
+use crate::remote_crypto;
 use crate::rln;
 use crate::text;
 
@@ -51,6 +52,13 @@ const DELIVERY_QUICK: Duration = Duration::from_secs(10);
 const DELIVERY_SEND_TIMEOUT: Duration = Duration::from_secs(30);
 const STATUS_REFRESH_EVERY: Duration = Duration::from_secs(10);
 const SEND_WAIT_MS: u64 = 150_000;
+
+/// Names Remote frames (first byte 0x10, remote.rs) waiting to be read, and to be sent: in memory
+/// only. One not sent within `CONTROL_KEEP_MS` is of no use any more (a request lives 15 minutes),
+/// and one the network refuses is tried `CONTROL_TRIES` times.
+const MAX_CONTROL: usize = 64;
+const CONTROL_KEEP_MS: u64 = 15 * 60 * 1000;
+const CONTROL_TRIES: u8 = 3;
 
 #[cfg(not(test))]
 const SEND_GAP: Duration = Duration::from_secs(1);
@@ -527,6 +535,18 @@ impl ConnState {
     }
 }
 
+/// A Names Remote frame on its way out. It goes through the same send pump as the messages.
+struct Control {
+    id: String,
+    topic: String,
+    payload: Vec<u8>,
+    made: u64,
+    tries: u8,
+    /// Set while the delivery node has it, until it says sent or failed.
+    request_id: Option<String>,
+    dispatched_at: u64,
+}
+
 struct SharedState {
     dir: Option<PathBuf>,
     identity: Option<Identity>,
@@ -539,6 +559,12 @@ struct SharedState {
     last_status_poll: Option<Instant>,
     last_send_at: Option<Instant>,
     in_flight_msg_id: Option<String>,
+    /// Names Remote frames read off the inbox, for the call thread (`take_remote_frames`).
+    control_in: VecDeque<Vec<u8>>,
+    control_out: VecDeque<Control>,
+    next_control: u64,
+    /// The last send was a control frame: a message waiting goes next.
+    control_last: bool,
     /// True once event subscriptions to `delivery_module` have been installed on the call thread.
     events_wired: bool,
     /// Whether this session may join the delivery network (0.21.18). Joining sends this computer's
@@ -566,6 +592,10 @@ impl Default for SharedState {
             last_status_poll: None,
             last_send_at: None,
             in_flight_msg_id: None,
+            control_in: VecDeque::new(),
+            control_out: VecDeque::new(),
+            next_control: 0,
+            control_last: false,
             events_wired: false,
             transport_wanted: false,
             main_name: None,
@@ -648,6 +678,7 @@ impl SharedState {
             "messageSent" | "messagePropagated" => {
                 let req_id = ev_str(&ev.data, 0, "requestId").unwrap_or_default();
                 let hash = ev_str(&ev.data, 1, "messageHash").unwrap_or_default();
+                self.control_ended(&req_id, true);
                 for msg in &mut self.store.messages {
                     let matches_req = !req_id.is_empty() && msg.request_id.as_deref() == Some(req_id.as_str());
                     let matches_hash = !hash.is_empty() && msg.message_hash.as_deref() == Some(hash.as_str());
@@ -670,6 +701,7 @@ impl SharedState {
                 let hash = ev_str(&ev.data, 1, "messageHash").unwrap_or_default();
                 let err_raw = ev_str(&ev.data, 2, "error").unwrap_or_else(|| "delivery failed".to_owned());
                 let err = text::clean_remote(&err_raw, 240);
+                self.control_ended(&req_id, false);
                 for msg in &mut self.store.messages {
                     let matches_req = !req_id.is_empty() && msg.request_id.as_deref() == Some(req_id.as_str());
                     let matches_hash = !hash.is_empty() && msg.message_hash.as_deref() == Some(hash.as_str());
@@ -698,6 +730,19 @@ impl SharedState {
         }
     }
 
+    /// The delivery node said how a control frame it had went: gone when sent, tried again (a few
+    /// times) when not.
+    fn control_ended(&mut self, req_id: &str, sent: bool) {
+        if req_id.is_empty() {
+            return;
+        }
+        for control in self.control_out.iter_mut().filter(|c| c.request_id.as_deref() == Some(req_id)) {
+            control.request_id = None;
+            control.tries = if sent { CONTROL_TRIES } else { control.tries + 1 };
+        }
+        self.control_out.retain(|c| c.tries < CONTROL_TRIES);
+    }
+
     fn ingest_received(&mut self, data: &Value) -> bool {
         let Some(identity) = self.identity.clone() else {
             return false;
@@ -712,6 +757,14 @@ impl SharedState {
         let Some(payload_bytes) = decode_delivery_payload(payload_val) else {
             return false;
         };
+        // A Names Remote frame is never a message: kept (in memory) for the call thread to read, and
+        // nothing of it reaches the chat store, its counts or its lists. This may be the events thread.
+        if payload_bytes.first() == Some(&remote_crypto::FRAME) {
+            if remote_crypto::looks_whole(&payload_bytes) && self.control_in.len() < MAX_CONTROL && !self.control_in.contains(&payload_bytes) {
+                self.control_in.push_back(payload_bytes);
+            }
+            return false;
+        }
         let source = ev_str(data, 3, "source").unwrap_or_else(|| "live".to_owned());
         let Some(opened) = msg_crypto::open(&identity, &payload_bytes) else {
             return false;
@@ -799,6 +852,12 @@ impl SharedState {
     }
 }
 
+/// What the send pump sends next: `(id, topic, payload)`.
+enum Outgoing {
+    Control((String, String, Vec<u8>)),
+    Message((String, String, String)),
+}
+
 /// Top-level Names Messages manager held on `Names`.
 pub struct Messenger {
     state: Arc<Mutex<SharedState>>,
@@ -873,6 +932,32 @@ impl Messenger {
     /// Whether this session may join the delivery network (`want_transport`, or messages on).
     pub fn transport_wanted(&self) -> bool {
         self.lock_state().transport_wanted
+    }
+
+    /// Whether messages are on for this device, as last seen (`note_messages_on`).
+    pub fn messages_on(&self) -> bool {
+        self.lock_state().store.messages_on
+    }
+
+    /// The Names Remote frames that arrived since the last call.
+    pub fn take_remote_frames(&self) -> Vec<Vec<u8>> {
+        self.lock_state().control_in.drain(..).collect()
+    }
+
+    /// Queues a Names Remote frame for `to`'s inbox, through the same pump and gap as the messages.
+    /// It never enters the message store.
+    pub fn send_control(&self, to: &[u8; 32], payload: Vec<u8>) {
+        {
+            let mut st = self.lock_state();
+            if st.control_out.len() >= MAX_CONTROL {
+                st.control_out.pop_front();
+            }
+            st.next_control += 1;
+            let id = format!("control-{}", st.next_control);
+            st.control_out.push_back(Control { id, topic: msg_crypto::inbox_topic(to), payload, made: now_ms(), tries: 0, request_id: None, dispatched_at: 0 });
+        }
+        self.pump_sends();
+        self.drain_events();
     }
 
     /// Drains all buffered events from `delivery_module` subscriptions without touching the SDK.
@@ -1197,6 +1282,9 @@ impl Messenger {
             if timed_out {
                 st.save_store();
             }
+            st.control_out.retain(|c| {
+                now.saturating_sub(c.made) < CONTROL_KEEP_MS && (c.request_id.is_none() || now.saturating_sub(c.dispatched_at) < SEND_WAIT_MS)
+            });
 
             // Not gated on the connection status: liblogosdelivery reports "Disconnected" while it has relay peers and
             // its messages propagate (seen 2026-12-04 on the Mini and the phone), so a reply sat waiting for ever. A send
@@ -1211,7 +1299,8 @@ impl Messenger {
             if st.last_send_at.is_some_and(|t| t.elapsed() < SEND_GAP) {
                 return;
             }
-            let found = st
+            let control = st.control_out.iter().find(|c| c.request_id.is_none()).map(|c| (c.id.clone(), c.topic.clone(), c.payload.clone()));
+            let message = st
                 .store
                 .messages
                 .iter()
@@ -1223,15 +1312,27 @@ impl Messenger {
                         && m.payload_b64.is_some()
                 })
                 .map(|m| (m.id.clone(), m.to_topic.clone().unwrap(), m.payload_b64.clone().unwrap()));
-            if let Some((ref id, _, _)) = found {
+            // One at a time and in turns, so neither keeps the other waiting.
+            let next = match (control, message) {
+                (Some(control), message) if message.is_none() || !st.control_last => Some(Outgoing::Control(control)),
+                (_, message) => message.map(Outgoing::Message),
+            };
+            if let Some(next) = &next {
+                let id = match next {
+                    Outgoing::Control((id, _, _)) => id,
+                    Outgoing::Message((id, _, _)) => id,
+                };
                 st.in_flight_msg_id = Some(id.clone());
                 st.last_send_at = Some(Instant::now());
+                st.control_last = matches!(next, Outgoing::Control(_));
             }
-            found
+            next
         };
 
-        let Some((msg_id, topic, payload_b64)) = next_send else {
-            return;
+        let (msg_id, topic, payload_b64) = match next_send {
+            Some(Outgoing::Message(message)) => message,
+            Some(Outgoing::Control((id, topic, payload))) => return self.dispatch_control(id, topic, payload),
+            None => return,
         };
         let Ok(payload_bytes) = BASE64.decode(&payload_b64) else {
             let mut st = self.lock_state();
@@ -1288,6 +1389,40 @@ impl Messenger {
                 }
                 if dirty {
                     st.save_store();
+                }
+            }),
+        );
+    }
+
+    fn dispatch_control(&self, id: String, topic: String, payload: Vec<u8>) {
+        let state = Arc::clone(&self.state);
+        peer::ask(
+            DELIVERY_MODULE,
+            "send",
+            &json!([topic, logos_rust_sdk::bytes::encode(&payload)]),
+            DELIVERY_SEND_TIMEOUT,
+            Box::new(move |answer| {
+                let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+                st.in_flight_msg_id = None;
+                let Some(at) = st.control_out.iter().position(|c| c.id == id) else { return };
+                match answer.and_then(|v| unwrap_delivery_result(&v).map_err(Failure::Refused)) {
+                    Ok(val) => match extract_request_id(&val) {
+                        Some(req_id) => {
+                            st.control_out[at].request_id = Some(req_id);
+                            st.control_out[at].dispatched_at = now_ms();
+                        }
+                        None => {
+                            st.control_out.remove(at);
+                        }
+                    },
+                    Err(Failure::Refused(_)) => {
+                        st.control_out[at].tries += 1;
+                        if st.control_out[at].tries >= CONTROL_TRIES {
+                            st.control_out.remove(at);
+                        }
+                    }
+                    // No answer: kept, and tried again once the network is back.
+                    Err(_) => {}
                 }
             }),
         );
@@ -2206,11 +2341,11 @@ fn decode_delivery_payload(val: &Value) -> Option<Vec<u8>> {
     }
     if let Some(s) = val.as_str() {
         if let Ok(b) = BASE64.decode(s.trim()) {
-            if matches!(b.first(), Some(&msg_crypto::MSG_VERSION | &msg_crypto::MSG_VERSION_V2)) {
+            if matches!(b.first(), Some(&msg_crypto::MSG_VERSION | &msg_crypto::MSG_VERSION_V2 | &remote_crypto::FRAME)) {
                 return Some(b);
             }
         }
-        if s.len() >= 146 && s.len() % 2 == 0 && (s.starts_with("01") || s.starts_with("02")) {
+        if s.len() >= 146 && s.len() % 2 == 0 && (s.starts_with("01") || s.starts_with("02") || s.starts_with("10")) {
             if let Ok(b) = registry::unhex(s) {
                 return Some(b);
             }
@@ -2732,5 +2867,55 @@ mod tests {
         assert_eq!(opened.version, msg_crypto::MSG_VERSION_V2);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Names Remote frames never touch the chats, whatever they hold, and go out through the same
+    /// pump as the messages, in turns with them.
+    #[test]
+    fn remote_frames_stay_out_of_the_chats_and_share_the_pump() {
+        let dir = temp_dir("remote-frames");
+        test_stand_in::reset(true);
+        let m = Messenger::new();
+        let me = m.ensure_identity(&dir).unwrap();
+        for _ in 0..6 {
+            let _ = m.status(&dir, Some("bob"), Some(&me.public_hex()), true, false).unwrap();
+        }
+        let from = msg_crypto::new_identity().unwrap();
+        let good = remote_crypto::seal(me.public(), from.secret(), &[5; 32], r#"{"v":1,"t":"unpair"}"#).unwrap();
+        let mut cut = good.clone();
+        cut.truncate(200);
+        for (hash, wire) in [("h1", &good), ("h1", &good), ("h2", &cut), ("h3", &vec![remote_crypto::FRAME])] {
+            test_stand_in::emit("messageReceived", json!([hash, me.topic(), logos_rust_sdk::bytes::encode(wire), "live", 10]));
+        }
+        m.pump(&dir);
+        assert_eq!(m.conversations(&dir).unwrap(), json!([]));
+        assert_eq!(m.take_remote_frames(), [good.clone()], "whole ones, once");
+        assert!(m.take_remote_frames().is_empty());
+
+        // Two frames and a message waiting: one frame, the message, the other frame.
+        test_stand_in::with(|d| d.auto_ack_send = false);
+        let peer = msg_crypto::new_identity().unwrap();
+        m.lock_state().in_flight_msg_id = Some("held".into());
+        m.send_control(peer.public(), good.clone());
+        m.send_control(peer.public(), good.clone());
+        let _ = m.send(&dir, &format!("msg:{}", peer.public_hex()), "hi", None, |_| Err("no lookup".to_owned()));
+        m.lock_state().in_flight_msg_id = None;
+        for _ in 0..6 {
+            m.pump(&dir);
+        }
+        let sent: Vec<u8> = test_stand_in::with(|d| d.sent.iter().map(|(_, wire)| wire[0]).collect());
+        assert_eq!(sent.len(), 3, "{sent:?}");
+        assert_eq!((sent[0], sent[2]), (remote_crypto::FRAME, remote_crypto::FRAME));
+        assert_ne!(sent[1], remote_crypto::FRAME);
+        // One failed by the network is sent again; one sent is forgotten.
+        test_stand_in::emit("messageError", json!(["req-1", "h", "no peers"]));
+        test_stand_in::emit("messageSent", json!(["req-3", "h3", 3]));
+        m.pump(&dir);
+        m.pump(&dir);
+        assert_eq!(test_stand_in::with(|d| d.sent.len()), 4);
+        assert_eq!(m.lock_state().control_out.len(), 1);
+        let chat = std::fs::read_to_string(dir.join("wallet-messages.json")).unwrap_or_default();
+        assert!(!chat.contains("control-"));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

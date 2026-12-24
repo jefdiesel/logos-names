@@ -1651,7 +1651,8 @@ impl Store {
             .iter()
             .filter(|request| {
                 ok_text(&request["id"], 64)
-                    && request["app"].as_str().is_some_and(|app| app_name(app).is_ok())
+                    // A phone's payment is the one request whose asker isn't an app (remote.rs).
+                    && request["app"].as_str().is_some_and(|app| app_name(app).is_ok() || crate::remote::is_phone(app) && request["kind"] == TRANSFER)
                     && matches!(
                         request["kind"].as_str(),
                         Some(CONNECT | TRANSFER | CALL | CALLS | SET_TEXT | INSCRIBE | PRIVATE_CALL | SECRET | TOKEN_SOURCE)
@@ -1866,14 +1867,22 @@ impl Store {
         let now = now_ms();
         // "Remove access" ends what the app still waits on too (deep review A3): a payment, call,
         // secret or declaration it asked for before can no longer be approved.
-        for request in self.requests.iter_mut().filter(|request| request["app"] == app && request["state"] == "pending") {
-            request["state"] = json!("rejected");
-            request["decided"] = json!(now);
-            request["error"] = json!(ACCESS_TAKEN_BACK);
-        }
+        self.reject_waiting(app, ACCESS_TAKEN_BACK, now);
         // A disconnected app's relayed calls can't be signed again: their bytes go now.
         self.scrub(now);
         revoked
+    }
+
+    /// Rejects every request `app` still waits on, saying `why`. Returns whether there was any.
+    pub fn reject_waiting(&mut self, app: &str, why: &str, now: u64) -> bool {
+        let mut any = false;
+        for request in self.requests.iter_mut().filter(|request| request["app"] == app && request["state"] == "pending") {
+            request["state"] = json!("rejected");
+            request["decided"] = json!(now);
+            request["error"] = json!(why);
+            any = true;
+        }
+        any
     }
 }
 
