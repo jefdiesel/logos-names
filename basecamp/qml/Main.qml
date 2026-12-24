@@ -1270,9 +1270,12 @@ Item {
             foldArriving = Tidy.settingOn(v.wallet_fold_arriving)
             foldBridging = Tidy.settingOn(v.wallet_fold_bridging)
             sbHidden = Tidy.hiddenRead(v.wallet_hidden_send_backs)
+            phrasePending = Logic.phrasePendingRead(v[Logic.PHRASE_PENDING_KEY])
         }, function(message) {
             appSettingsAsked = false
             console.log("names_ui: app_settings:", message)
+            if (waitAgain(message))
+                againWhenFree("app_settings", loadAppSettings)
         }, 10000)
     }
     /// Keeps one view setting; `failed` is told when it couldn't be kept.
@@ -6102,6 +6105,52 @@ Item {
     property string phraseNote: ""          // what Copy / Save to file last did (never the phrase)
     property bool phraseSaving: false
     property string phraseOnClipboard: ""   // what Copy put there, to clear it after 60 s if it's still there
+    // Wallet folders whose new phrase nobody has confirmed writing down (Logic.phrasePendingRead):
+    // kept in the app settings from before the wallet is made until "I've written it down", a phrase
+    // file or a checked backup. Only the folder and the time, never the phrase.
+    property var phrasePending: ({})
+    property string phraseFor: ""           // the wallet folder recoveryPhrase belongs to
+    property bool phraseConfirming: false
+    property string phraseConfirmProblem: ""
+    readonly property var phraseNotice: recoveryPhrase === "" ? Logic.phraseNotice(phrasePending, cliStatus, zoneHome) : null
+    /// Changes what is kept: `change` gets the folders as the module has them now, so another
+    /// network's or window's is never lost. `kept` gets the folders from before.
+    function keepPhrasePending(change, kept, failed) {
+        askLater("app_settings", [], function(value) {
+            var had = Logic.phrasePendingRead(value ? value[Logic.PHRASE_PENDING_KEY] : "")
+            var next = change(had)
+            var text = Logic.phrasePendingText(next)
+            function done() {
+                phrasePending = next
+                if (kept) kept(had)
+            }
+            if (text === Logic.phrasePendingText(had))
+                done()
+            else
+                keepSetting(Logic.PHRASE_PENDING_KEY, text, done, failed)
+        }, function(message) {
+            console.log("names_ui: app_settings:", message)
+            if (failed) failed(message)
+        }, 10000)
+    }
+    /// The wallets in `dirs` have their phrase or a backup now: the notice goes.
+    function phraseSettled(dirs, kept, failed) {
+        var known = dirs.filter(function(dir) { return !!dir })
+        if (known.length > 0)
+            keepPhrasePending(function(had) { return Logic.phrasePendingWithout(had, known) }, kept, failed)
+        else if (kept)
+            kept()
+    }
+    /// "I've written it down", on the phrase itself or on the Wallet's notice. When that can't be
+    /// kept, the notice stays and says so.
+    function phraseWritten(dir) {
+        phraseConfirming = true
+        phraseConfirmProblem = ""
+        phraseSettled([dir], function() { phraseConfirming = false }, function() {
+            phraseConfirming = false
+            phraseConfirmProblem = "Names couldn't save that. Try again in a moment."
+        })
+    }
     property var shieldJob: null        // the move to private under way: {id, started}
     property string shieldProblem: ""
     property bool shieldMoved: false
@@ -6168,6 +6217,12 @@ Item {
         restoreResult = null
         backupDetails = false
         loadBackupStatus()
+        // Backup is far down Settings: brought into view once the page is laid out.
+        againAfter(150, function() {
+            var top = backupHead.mapToItem(plateFlick.contentItem, 0, 0).y
+            if (top > 0)
+                plateFlick.contentY = Math.max(0, Math.min(top - root.px(20), plateFlick.contentHeight - plateFlick.height))
+        })
     }
     function chooseBackupWhere() {
         try {
@@ -6190,6 +6245,7 @@ Item {
         askLater("backup_make", [nets, password, backupWhere], function(value) {
             backupBusy = false
             backupMade = value
+            phraseSettled(Logic.backupHolds(value))
             loadBackupStatus()
         }, function(message) {
             backupBusy = false
@@ -6229,6 +6285,7 @@ Item {
             backupBusy = false
             restoreResult = value
             restoreInside = null
+            phraseSettled([value && value.folder ? String(value.folder) : ""])
             loadBackupStatus()
             loadConfig()
         }, function(message) {
@@ -6409,6 +6466,8 @@ Item {
                 return
             var before = cliStatus
             cliStatus = Logic.mergeCliStatus(cliStatus, Logic.onNet(value, net))
+            if (!walletBusy)
+                phraseSettled([Logic.phraseNeverMade(phrasePending, value, Date.now())])
             if (value && value.tool && !Logic.proverSetupNeeded(net, true, value.tool, String(value.cli || cliPath || "")))
                 installProblem = ""
             if (before && before.wallet && !(cliStatus && cliStatus.wallet))
@@ -6550,16 +6609,42 @@ Item {
     }
 
     /// Makes the wallet and its two accounts. A new wallet's recovery phrase
-    /// comes back once, to show.
+    /// comes back once, to show. That it isn't confirmed yet is kept first, so nothing that
+    /// happens after (quitting, a crash, no answer in time) loses the phrase silently.
     function createWallet() {
         if (walletBusy)
             return
-        walletBusy = true
         walletError = ""
+        if (cliStatus === null) {
+            walletError = "Names is still reading your wallet. Try again in a moment."
+            loadCliStatus()
+            return
+        }
+        walletBusy = true
+        // A wallet that is there already is refused by the module: nothing is kept about it.
+        var dir = Logic.noWalletSaid(cliStatus) && cliStatus.wallet_dir ? String(cliStatus.wallet_dir) : ""
+        if (dir === "") {
+            createWalletNow("", false)
+            return
+        }
+        keepPhrasePending(function(had) { return Logic.phrasePendingWith(had, dir, Date.now()) }, function(had) {
+            createWalletNow(dir, !had[dir])
+        }, function(message) {
+            walletBusy = false
+            walletError = "Names couldn't save its settings, so no wallet was made. Try again in a moment."
+        })
+    }
+    /// `fresh`: this press is the first to keep `dir`. When the module then says a wallet was there
+    /// already, it isn't one whose phrase was lost here, so nothing stays kept about it.
+    function createWalletNow(dir, fresh) {
         askLater("cli_create_wallet", [], function(value) {
             walletBusy = false
-            if (value && value.phrase)
+            if (value && value.phrase) {
+                phraseFor = dir
                 recoveryPhrase = value.phrase
+            } else if (fresh) {
+                phraseSettled([dir])
+            }
             if (value && value.problem)
                 walletError = sentence(value.problem)
             loadCliStatus()
@@ -6568,6 +6653,10 @@ Item {
         }, function(message) {
             walletBusy = false
             walletError = sentence(message)
+            if (fresh && /^there is a wallet in .* already/.test(String(message)))
+                phraseSettled([dir])
+            // It may have been made all the same (no answer in time): the page shows what is there.
+            loadCliStatus()
         }, 200000)
     }
 
@@ -6578,8 +6667,10 @@ Item {
             return
         restoreBusy = true
         restoreError = ""
+        var dir = cliStatus !== null && cliStatus.wallet_dir ? String(cliStatus.wallet_dir) : ""
         askLater("cli_restore_wallet", [phrase], function(value) {
             restoreBusy = false
+            phraseSettled([dir])
             restoreOpen = false
             restoreDone = oldWallet
                 ? (namesNet === "0.4" ? "Your new LEZ 0.4.1 wallet is ready. The old files were kept beside it; your recovery phrase gives new account IDs here, and old names come over via Move my names." : "Your wallet is back. The old files were kept beside it.")
@@ -8230,10 +8321,12 @@ Item {
         }
         d.accepted.connect(function() {
             var where = Logic.dialogPath(d.selectedFile)
+            var dir = phraseFor
             d.destroy()
             phraseNote = "Saving…"
             askLater("save_recovery_phrase", [where, recoveryPhrase], function(value) {
                 phraseSaving = false
+                phraseSettled([dir])
                 phraseNote = "Saved to " + (value && value.path ? value.path : where) + " (only you can read it). Keep that file offline."
             }, function(message) {
                 phraseSaving = false
@@ -16441,6 +16534,21 @@ Item {
                             }
                         }
                     }
+                    // A new wallet whose phrase nobody confirmed writing down (Names was closed while it
+                    // showed, or the answer never came), until it is confirmed or backed up.
+                    Card {
+                        visible: root.phraseNotice !== null
+                        Layout.fillWidth: true
+                        StatusLine { kind: "problem"; text: root.phraseNotice !== null ? root.phraseNotice.title : "" }
+                        Hint { color: root.ink; text: root.phraseNotice !== null ? root.phraseNotice.text : "" }
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: 14
+                            Action { visible: root.phraseNotice !== null && root.phraseNotice.backup; label: "Make a backup file"; onPressed: root.openBackup("make") }
+                            Link { height: 38; verticalAlignment: Text.AlignVCenter; text: root.phraseConfirming ? "Saving…" : "I've written it down"; color: root.dim; font.pixelSize: root.px(15); onPressed: if (!root.phraseConfirming) root.phraseWritten(String(root.cliStatus.wallet_dir)) }
+                        }
+                        StatusLine { visible: root.phraseConfirmProblem !== ""; kind: "problem"; text: root.phraseConfirmProblem }
+                    }
                     // 0.20.3: compact public account summary with folded Details (full account ID and initial key)
                     // and primary Send + quiet Get LEZ link (promoting Get LEZ only when short of a send fee).
                     ColumnLayout {
@@ -21937,7 +22045,7 @@ Item {
                             }
                         }
                     }
-                    Part { text: "Backup" }
+                    Part { id: backupHead; text: "Backup" }
                     Hint { textFormat: Text.PlainText; color: root.ink; text: Logic.backupLastLine(root.backupStatus !== null ? root.backupStatus.last : null, root.backupWhen) }
                     Hint { textFormat: Text.PlainText; visible: Logic.backupUncoveredLine(root.backupStatus) !== ""; color: root.ink; text: Logic.backupUncoveredLine(root.backupStatus) }
                     Flow {
@@ -24946,7 +25054,7 @@ Item {
                 Layout.topMargin: 8
                 label: "I've written it down"
                 strong: true
-                onPressed: { root.clearPhraseClipboard(); root.recoveryPhrase = ""; root.phraseNote = "" }
+                onPressed: { root.clearPhraseClipboard(); root.recoveryPhrase = ""; root.phraseNote = ""; root.phraseWritten(root.phraseFor) }
             }
         }
     }

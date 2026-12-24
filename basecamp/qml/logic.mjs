@@ -4370,6 +4370,76 @@ export function compareDigitsDetail(compare) {
     return compare && Array.isArray(compare.words) && compare.words.length > 0 && compare.first ? "Commitment starts " + compare.first + " and ends " + compare.last + "." : ""
 }
 
+// ── A new wallet's recovery phrase, not confirmed as written down ──
+// Kept in the app settings as {wallet folder: when it was made, in ms}: never the phrase, nor
+// anything made from it. Written before the wallet is made, so quitting (or a crash, or an answer
+// that never came) while the phrase shows is still known when Names opens again.
+
+export const PHRASE_PENDING_KEY = "phrase_not_confirmed"
+/// How long a wallet can take to be made (the module stops it after 3 minutes), with room.
+export const PHRASE_MAKING_MS = 600000
+
+/// The folders kept, from the setting's text; none when there is none or it doesn't read.
+export function phrasePendingRead(text) {
+    var out = {}
+    try {
+        var all = JSON.parse(String(text || "{}"))
+        if (all && typeof all === "object" && !Array.isArray(all))
+            Object.keys(all).forEach(function(dir) { if (dir !== "" && Number(all[dir]) > 0) out[dir] = Number(all[dir]) })
+    } catch (e) {}
+    return out
+}
+
+/// The setting's text ("" removes it, when no folder is left).
+export function phrasePendingText(all) {
+    return Object.keys(all).length > 0 ? JSON.stringify(all) : ""
+}
+
+/// `all` with folder `dir` added (`at` its time; one already there keeps its own).
+export function phrasePendingWith(all, dir, at) {
+    var out = Object.assign({}, all)
+    if (dir && !out[dir])
+        out[dir] = Number(at)
+    return out
+}
+
+/// `all` without the folders `dirs`.
+export function phrasePendingWithout(all, dirs) {
+    var out = {}
+    Object.keys(all).forEach(function(dir) { if (dirs.indexOf(dir) < 0) out[dir] = all[dir] })
+    return out
+}
+
+/// The folder `status` (cli_status) says has no wallet although one was being made there, or "":
+/// making it failed, so a wallet that comes there later must not be told it is unconfirmed. Not
+/// while it may still be being made.
+export function phraseNeverMade(all, status, now) {
+    var dir = noWalletSaid(status) && status.wallet_dir ? String(status.wallet_dir) : ""
+    return dir !== "" && all[dir] && now - all[dir] > PHRASE_MAKING_MS ? dir : ""
+}
+
+/// The wallet folders a backup just made (backup_make) holds for sure: it opened again with the
+/// password and that folder's files are the wallet's own.
+export function backupHolds(made) {
+    var check = made && made.check && made.check.opens === true && Array.isArray(made.check.networks) ? made.check.networks : []
+    var good = check.filter(function(n) { return n.matches === true && n.checked !== false && Array.isArray(n.accounts) && n.accounts.length > 0 }).map(function(n) { return n.id })
+    return (made && Array.isArray(made.folders) ? made.folders : []).filter(function(f) { return f.folder && good.indexOf(f.id) >= 0 }).map(function(f) { return String(f.folder) })
+}
+
+/// The Wallet's notice for the wallet in use: {title, text, backup}, or null when its phrase was
+/// confirmed, or nothing is known of it (a wallet from before this was kept, or not made here).
+/// `home`: a backup file takes in Home's wallets only, so another zone's isn't offered one.
+export function phraseNotice(all, status, home) {
+    if (!status || status.wallet !== true || status.old_wallet === true || !status.wallet_dir || !all[String(status.wallet_dir)])
+        return null
+    var once = "The phrase is shown only once, when a wallet is made. Names doesn't keep it and can't show it again. "
+    return home
+        ? { title: "You haven't confirmed that you wrote down this wallet's recovery phrase.", backup: true,
+            text: once + "If you don't have it, make a backup file now and keep a copy off this computer. The file and its password bring this wallet back, on another computer too. With neither, losing this computer means losing this wallet." }
+        : { title: "You haven't confirmed that you wrote down this zone's recovery phrase.", backup: false,
+            text: once + "A backup file doesn't hold this zone's wallet. If you don't have the phrase, losing this computer means losing this wallet, so don't keep anything in it that you can't lose." }
+}
+
 /// Which wallet folders went into a backup, in one line: "From /Users/you/.lee/wallet (LEZ 0.3)".
 export function backupFoldersLine(folders) {
     var list = Array.isArray(folders) ? folders : []

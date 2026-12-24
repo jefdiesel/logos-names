@@ -136,7 +136,7 @@ BRIDGE = r"""
             // hopper.lez and ada.lez are held privately by the names CLI's wallet.
             if (method === "cli_mine" && (%(mock)s).noNames) return ok([])
             if (method === "cli_mine") return ok(["hopper", "ada"].map(function(name) {
-                return { name: name, display: name + ".lez", signer: "cli", state: "held by a deposit (no expiry)", lapsed: false, registering: false, failed: false, private: true } }).concat(
+                return { name: name, display: name + ".lez", signer: "cli", state: "held by a deposit (no expiry)", lapsed: false, registering: false, failed: false, "private": true } }).concat(
                 [{ name: "knuth", display: "knuth.lez", signer: "cli", state: "registering, the last step starts in about 9 minutes", lapsed: false, registering: true, failed: false }]))
             if (method === "cli_set_text" || method === "cli_profile" || method === "cli_set_page" || method === "cli_register")
                 return ok({ id: args[0] + "-1792000000000", name: args[0], kind: method.substr(4), state: "running", started: Date.now() - 125000 })
@@ -151,8 +151,8 @@ BRIDGE = r"""
             }
             if (method === "cli_balance") {
                 if (mock.balance === null) return JSON.stringify({ success: false, value: null, error: "there is no wallet in /Users/you/.lee/wallet yet" })
-                return ok({ account: "yGrPEbP3Go89i1Cy5EDMqtXxUFjKbe6FuA5VNiRfe4Z", balance: mock.private !== undefined ? mock.private : root.missing === "pauper" ? "5000" : "250000000",
-                    public: { account: mock.publicAccount || "CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk", balance: mock.public !== undefined ? mock.public : "1250000" },
+                return ok({ account: "yGrPEbP3Go89i1Cy5EDMqtXxUFjKbe6FuA5VNiRfe4Z", balance: mock["private"] !== undefined ? mock["private"] : root.missing === "pauper" ? "5000" : "250000000",
+                    "public": { account: mock.publicAccount || "CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk", balance: mock["public"] !== undefined ? mock["public"] : "1250000" },
                     waiting: mock.waiting || null })
             }
             // The app's view settings (app_settings / app_setting): the mock's `settings`, then what
@@ -194,10 +194,11 @@ BRIDGE = r"""
             if (method === "cli_receive") return ok({ id: "-wallet-1792000000009", name: "-wallet", kind: "receive", state: "running", started: Date.now() - 60000 })
             // Getting started. Stand-ins only: nothing is installed, no wallet is made.
             if (method === "cli_status") return ok(Object.assign({ cli: "/Users/you/.config/logos-names/bin/names", prover: true, installing: null, wallet_dir: "/Users/you/.lee/wallet",
-                wallet: true, public: "CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk", private: "yGrPEbP3Go89i1Cy5EDMqtXxUFjKbe6FuA5VNiRfe4Z", busy: null }, mock.status || {}))
+                wallet: true, "public": "CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk", "private": "yGrPEbP3Go89i1Cy5EDMqtXxUFjKbe6FuA5VNiRfe4Z", busy: null }, mock.status || {}))
             if (method === "cli_install") return ok({ installed: false, path: "/Users/you/.config/logos-names/bin/names", version: null, prover: false,
                 job: { id: "-install-1792000000000", name: "-install", kind: "install", state: "running", started: Date.now() - 20000 } })
-            if (method === "cli_create_wallet") return ok({ public: "CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk", private: "yGrPEbP3Go89i1Cy5EDMqtXxUFjKbe6FuA5VNiRfe4Z",
+            if (method === "cli_create_wallet" && mock.createError) return JSON.stringify({ success: false, value: null, error: mock.createError })
+            if (method === "cli_create_wallet") return ok({ "public": "CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk", "private": "yGrPEbP3Go89i1Cy5EDMqtXxUFjKbe6FuA5VNiRfe4Z",
                 phrase: "abandon ability able about above absent absorb abstract absurd abuse access accident account accuse achieve acid acoustic acquire across act action actor actress actual" })
             if (method === "cli_faucet") return mock.faucetError ? JSON.stringify({ success: false, value: null, error: mock.faucetError })
                 : ok({ account: "CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk", amount: "2000000", tx: "9fbe58a895319b88093420471af36f67e34d61a730a8cfc0e64d27b15c01de16" })
@@ -2439,6 +2440,35 @@ SCENARIOS["approve-phone-settling"], MOCKS["approve-phone-settling"] = SCENARIOS
 _TWINS = [_phone(), dict(_phone(), id="fedcba9876543210", ask=False)]
 SCENARIOS["approve-phone-twins"], MOCKS["approve-phone-twins"] = SCENARIOS["approve-phone"] + "; root.remoteLoad()", _remote({"phones": _TWINS})
 _phone_scenario("phone-twins", "root.againAfter(60, function() { root.remoteNow = 1798000240000 })", _remote({"phones": _TWINS}))
+
+# A new wallet's phrase that nobody confirmed writing down: Names opened again after it was closed.
+_PHRASE_DIR = "/Users/you/.config/logos-names/lez-0.4/wallet"
+def _phrase(**more):
+    return dict({"names_network": "lez-0.4", "settings": {"phrase_not_confirmed": json.dumps({_PHRASE_DIR: 1798000000000})}, "status": {"wallet_dir": _PHRASE_DIR}}, **more)
+_PHRASE_MADE = {"backup": {"backup_make": {"file": "/Users/you/Names Wallet Backups/names-wallet-backup-20261224-1200.lnsbackup", "networks": ["lez-0.4"], "folders": [{"id": "lez-0.4", "folder": _PHRASE_DIR}], "created": 1798000000,
+    "check": {"opens": True, "networks": [{"id": "lez-0.4", "matches": True, "accounts": [{"account": "Public/CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk"}]}]}}}}
+_PHRASE_HOME = 'root.openWallet("home")'
+_PHRASE_NEW = {"names_network": "lez-0.4", "status": dict(NO_WALLET["status"], wallet_dir=_PHRASE_DIR), "balance": None}
+_PHRASE_AGAIN = ('root.againAfter(100, function() { root.createWallet(); root.againAfter(150, function() { root.recoveryPhrase = ""; root.walletError = ""; '
+                 'root.cliStatus = Object.assign({}, root.cliStatus, { wallet: true, "public": "CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk" }); '
+                 'root.phrasePending = ({}); root.appSettingsAsked = false; root.loadAppSettings(); root.openWallet("home") }) })')
+for _name, _js, _mock in (
+    ("phrase-notice", _PHRASE_HOME, _phrase()),
+    ("phrase-notice-none", _PHRASE_HOME, _phrase(settings={})),
+    ("phrase-notice-zone", _PHRASE_HOME, _phrase(names_network="lez-0.3", zones=zones(ZONE_B), zone=ON_B)),
+    ("phrase-notice-written", _PHRASE_HOME + '; root.againAfter(100, function() { root.phraseWritten("%s") })' % _PHRASE_DIR, _phrase()),
+    ("phrase-notice-refused", _PHRASE_HOME + '; root.againAfter(100, function() { root.phraseWritten("%s") })' % _PHRASE_DIR, _phrase(settingFails=True)),
+    ("phrase-notice-backup", _PHRASE_HOME + '; root.againAfter(100, function() { root.openBackup("make") })', _phrase()),
+    ("phrase-notice-backed-up", _PHRASE_HOME + '; root.againAfter(100, function() { root.makeBackup("correct horse battery") })', _phrase(**_PHRASE_MADE)),
+    ("phrase-create-not-kept", "root.againAfter(100, function() { root.createWallet() })", dict(_PHRASE_NEW, settingFails=True)),
+    # Pressed, then the page as it is when Names opens again with a wallet there: the phrase was
+    # showing; the answer never came; the module said a wallet was there already (no notice then).
+    ("phrase-create-interrupted", _PHRASE_AGAIN, _PHRASE_NEW),
+    ("phrase-create-no-answer", _PHRASE_AGAIN, dict(_PHRASE_NEW, createError="the names CLI made the wallet but didn't say its accounts; open the wallet again in a moment")),
+    ("phrase-create-already", _PHRASE_AGAIN, dict(_PHRASE_NEW, createError="there is a wallet in " + _PHRASE_DIR + " already, so nothing was made or changed.")),
+):
+    for _width, _tail in ((1280, ""), (390, "-390")):
+        SCENARIOS[_name + _tail], MOCKS[_name + _tail], WIDTHS[_name + _tail], HEIGHTS[_name + _tail] = _js, _mock, _width, 1100
 
 def main():
     qml, out_dir = sys.argv[1], sys.argv[2]

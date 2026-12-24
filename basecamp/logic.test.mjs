@@ -998,6 +998,35 @@ import { inscribeTitle, inscribeChoice, inscribeFirstChoice, inscribeFee, inscri
     ["Backup checked: it opens with your password and holds these 5 accounts.", false]);
 }
 
+// A new wallet's phrase, not confirmed as written down: what is kept, and when the Wallet says so.
+{
+  const L = await import("./qml/logic.mjs");
+  const home = "/Users/you/.config/logos-names/lez-0.4/wallet", other = "/Users/you/.lee/wallet";
+  const kept = L.phrasePendingWith({}, home, 1000);
+  check("phrase pending: kept as the folder and the time, nothing else", L.phrasePendingText(kept), JSON.stringify({ [home]: 1000 }));
+  check("phrase pending: read back; damaged or missing text is none", [L.phrasePendingRead(L.phrasePendingText(kept)), L.phrasePendingRead(""), L.phrasePendingRead(undefined), L.phrasePendingRead("{x"), L.phrasePendingRead("[1]")], [kept, {}, {}, {}, {}]);
+  check("phrase pending: pressed again keeps the first time; a second wallet is beside it", [L.phrasePendingWith(kept, home, 5), L.phrasePendingWith(kept, other, 5)], [kept, { [home]: 1000, [other]: 5 }]);
+  check("phrase pending: one settled leaves the other; the last one removes the setting", [L.phrasePendingWithout({ [home]: 1, [other]: 2 }, [home]), L.phrasePendingText(L.phrasePendingWithout(kept, [home]))], [{ [other]: 2 }, ""]);
+  const here = { wallet: true, wallet_dir: home };
+  check("phrase notice: the wallet in use, kept: said, with a backup", [L.phraseNotice(kept, here, true).backup, /can't show it again/.test(L.phraseNotice(kept, here, true).text)], [true, true]);
+  check("phrase notice: a zone's wallet isn't offered a backup file (it holds Home's)", [L.phraseNotice(kept, here, false).backup, /doesn't hold this zone's wallet/.test(L.phraseNotice(kept, here, false).text)], [false, true]);
+  check("phrase notice: none for a wallet nothing is kept of, another folder, no wallet, one that no longer opens, nothing read yet",
+    [L.phraseNotice({}, here, true), L.phraseNotice({ [other]: 1 }, here, true), L.phraseNotice(kept, { wallet: false, wallet_dir: home }, true), L.phraseNotice(kept, { ...here, old_wallet: true }, true), L.phraseNotice(kept, null, true)], [null, null, null, null, null]);
+  const none = { wallet: false, wallet_dir: home }, late = 1000 + L.PHRASE_MAKING_MS + 1;
+  check("phrase pending: dropped when no wallet came of it, never while it may still be being made", [L.phraseNeverMade(kept, none, late), L.phraseNeverMade(kept, none, 200000), L.phraseNeverMade(kept, here, late), L.phraseNeverMade({}, none, late), L.phraseNeverMade(kept, { unavailable: "x", wallet: null }, late)], [home, "", "", "", ""]);
+  const made = (more, top) => ({ folders: [{ id: "lez-0.3", folder: other }, { id: "lez-0.4", folder: home }], check: { opens: true, networks: [{ id: "lez-0.4", matches: true, accounts: [1], ...more }], ...top } });
+  check("a backup settles only the folders it holds for sure", [L.backupHolds(made()), L.backupHolds(made({ matches: false })), L.backupHolds(made({ checked: false })), L.backupHolds(made({ accounts: [] })), L.backupHolds(made({}, { opens: false })), L.backupHolds(null)], [[home], [], [], [], [], []]);
+
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  const create = qml.slice(qml.indexOf("function createWallet() {"), qml.indexOf("function createWalletNow("));
+  check("Main.qml: the wallet is made only once the note is kept", [create.includes('"cli_create_wallet"'), /keepPhrasePending\([\s\S]*?phrasePendingWith[\s\S]*?function\(had\) \{\s*createWalletNow\(dir, !had\[dir\]\)/.test(create), (qml.match(/askLater\("cli_create_wallet"/g) || []).length], [false, true, 1]);
+  check("Main.qml: no note kept, no wallet made", /\}, function\(message\) \{\s*walletBusy = false\s*walletError = "[^"]*no wallet was made/.test(create), true);
+  check("Main.qml: settled by the button, a phrase file, a checked backup and both restores",
+    ["root.phraseWritten(root.phraseFor)", "phraseSettled(Logic.backupHolds(value))", "phraseSettled([value && value.folder"].map((t) => qml.includes(t)).concat([
+      /askLater\("save_recovery_phrase"[\s\S]{0,120}phraseSettled\(\[dir\]\)/.test(qml), /askLater\("cli_restore_wallet"[\s\S]{0,120}phraseSettled\(\[dir\]\)/.test(qml)]), [true, true, true, true, true]);
+  check("Main.qml: the phrase itself goes to no setting, note or log", [...qml.matchAll(/(?:keepSetting|keepPhrasePending|app_note|app_setting|console\.log)[^\n]*(?:recoveryPhrase|value\.phrase|phraseOnClipboard)/g)].length, 0);
+}
+
 {
   const { backupCheckedLine, backupFoldersLine, dialogPath } = await import("./qml/logic.mjs");
   check("no networks is not checked", backupCheckedLine({ opens: true, networks: [] }).ok, false);
