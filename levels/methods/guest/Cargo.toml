@@ -1,0 +1,10 @@
+[package]
+name = "logos_level_directory"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+level_directory_core.workspace = true
+lee_core.workspace = true
+risc0-zkvm.workspace = true

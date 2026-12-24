@@ -3,7 +3,7 @@ resolver = "3"
 # The engine test runs the registry with lez_nft v3 from a sibling checkout (../lez-nft),
 # so it is its own workspace and the rest builds without that checkout.
 exclude = ["tools/engine-test", "apps/chunktech/core/rust-lib"]
-members = ["core", "seal", "accountlog", "lez_chunk_core", "vendor/wlez_core", "apps/chunktech/core", "methods", "methods/guest", "cli", "tools/shortlist", "board/core", "board/methods", "board/methods/guest", "testimonial/core", "testimonial/methods", "testimonial/methods/guest", "testimonial/engine-test", "testimonial/engine-test/forwarder", "testimonial/engine-test/forwarder/guest", "testimonial/client"]
+members = ["core", "seal", "accountlog", "lez_chunk_core", "vendor/wlez_core", "apps/chunktech/core", "methods", "methods/guest", "cli", "tools/shortlist", "board/core", "board/methods", "board/methods/guest", "levels/core", "levels/methods", "levels/methods/guest", "testimonial/core", "testimonial/methods", "testimonial/methods/guest", "testimonial/engine-test", "testimonial/engine-test/forwarder", "testimonial/engine-test/forwarder/guest", "testimonial/client"]
 
 [workspace.package]
 version = "0.1.0"
@@ -18,6 +18,7 @@ lez_chunk_core = { path = "lez_chunk_core" }
 wlez_core = { path = "vendor/wlez_core" }
 chunktech_core = { path = "apps/chunktech/core" }
 board_core = { path = "board/core" }
+level_directory_core = { path = "levels/core" }
 testimonial_core = { path = "testimonial/core" }
 
 # Pinned to LEZ v0.4.1 (scripts/lez-tag.sh keeps every manifest on networks/lez-versions.json "build").
