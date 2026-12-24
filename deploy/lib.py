@@ -1306,7 +1306,7 @@ def network_profile(name: str, rpc_url: str, lez_version: str, channel: str, zon
         "rpc": rpc_url,
         "channel_id": channel,
         "zone_id": zone,
-        "programs": {"registry": registry, "nft": nft, "board": "", "token": "", "retired_registries": []},
+        "programs": {"registry": registry, "nft": nft, "board": "", "levels": "", "token": "", "retired_registries": []},
     }
 
 

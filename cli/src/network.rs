@@ -62,6 +62,7 @@ pub struct Network {
     pub zone_from_env: bool,
     pub registry: Option<String>,
     pub nft: Option<String>,
+    pub levels: Option<String>,
     pub token: Option<String>,
     /// Legacy token programs still readable alongside the official token program (e.g. DtFUN7).
     pub legacy_tokens: Vec<String>,
@@ -196,6 +197,7 @@ impl Network {
             zone_from_env: false,
             registry: text_of(&programs["registry"]),
             nft: text_of(&programs["nft"]),
+            levels: text_of(&programs["levels"]),
             token: text_of(&programs["token"]),
             legacy_tokens: id_list(&programs["legacy_tokens"]),
             ata: text_of(&programs["ata"]),
@@ -401,6 +403,7 @@ mod tests {
         assert_eq!(testnet.amm_config.as_deref(), Some("6JjeoMb4F6kcNZtNv5TjNaf5aBgYG889w2jpMWE7Bjxr"));
         assert_eq!(testnet.faucet.as_deref(), Some("5xNv1AqdHaU7JyFSazAajNmT11RRXAuY6Ea4MieZetDx"));
         assert_eq!(testnet.twap_oracle.as_deref(), Some("8fLumb9URzazXdU4ytRzCcgzyZD9pecB36QgxwLyMqd9"));
+        assert_eq!(testnet.levels, None);
         // The Basecamp module's bundled profile stays identical to networks/lez-testnet.json.
         assert_eq!(BUILT_IN[0].1, include_str!("../../basecamp-module/rust-lib/network.json"));
     }

@@ -11,7 +11,7 @@ new LEZ release is a settings change there, not a code change.
 |---|---|
 | `networks/lez-versions.json` | The LEZ version table. One entry per release: its git `tag` and `commit`, whether signatures cover the zone (`signs_zone`), the RPC method that names the zone (`zone_rpc`), and every domain prefix we write by hand. `build` is the version the Rust crates are built against. |
 | `networks/index.json` | The profile names and the `default` one. |
-| `networks/<name>.json` | A network profile: `name`, `lez_version` (empty = not published; asked of the sequencer), `rpc`, `channel_id`, `zone_id` (empty = not pinned), `programs` (`registry`, `nft`, `board`, `token`, `lez_chunk`, `retired_registries`), and for the web app `web` (`rpc`, `label`, `note`, `faucet`). `lez_chunk` is a list: ChunkTech files are written to the first program and read from any. |
+| `networks/<name>.json` | A network profile: `name`, `lez_version` (empty = not published; asked of the sequencer), `rpc`, `channel_id`, `zone_id` (empty = not pinned), `programs` (`registry`, `nft`, `board`, `levels`, `token`, `lez_chunk`, `retired_registries`), and for the web app `web` (`rpc`, `label`, `note`, `faucet`). `lez_chunk` is a list: ChunkTech files are written to the first program and read from any. |
 
 Committed `build` on this branch (`wallet-019`, merged from `lns-041-v041`): **0.4.1**, the version the pinned image ids
 in `deploy/expected-image-ids.txt` were built with (branch `lns-041-netcfg` keeps the 0.4.0
