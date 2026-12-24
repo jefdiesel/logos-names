@@ -31,6 +31,8 @@ pub const APP_PREFIX: &str = "phone:";
 pub const MAX_PHONES: usize = 5;
 /// How long a QR code may be used, and a phone waits for the person's answer.
 pub const OFFER_MS: u64 = 10 * 60 * 1000;
+/// How long after the code left the screen a phone that scanned it in time may still arrive.
+const OFFER_LATE_MS: u64 = 2 * 60 * 1000;
 /// A request's `exp - iat` at most, and how far ahead of this computer's clock `iat` may be.
 const WINDOW_MS: u64 = 15 * 60 * 1000;
 const SKEW_MS: u64 = 2 * 60 * 1000;
@@ -87,6 +89,7 @@ pub trait Desk {
 
 struct Offer {
     secret: Key,
+    /// When the QR leaves the screen; the secret is kept `OFFER_LATE_MS` longer.
     expires: u64,
 }
 
@@ -374,7 +377,7 @@ impl Remote {
             .collect();
         json!({
             "messages_on": messages_on,
-            "offer": self.offer.as_ref().map(|offer| json!({ "expires": offer.expires })),
+            "offer": self.offer.as_ref().filter(|offer| offer.expires > now).map(|offer| json!({ "expires": offer.expires })),
             "waiting": self.waiting.as_ref().map(|w| json!({ "id": w.id, "name": w.name, "code": w.code })),
             "phones": phones,
         })
@@ -382,7 +385,7 @@ impl Remote {
 
     /// Drops an offer or a waiting phone whose time is over, and ids kept long enough.
     fn lapse(&mut self, now: u64) {
-        if self.offer.as_ref().is_some_and(|offer| offer.expires <= now) {
+        if self.offer.as_ref().is_some_and(|offer| offer.expires + OFFER_LATE_MS <= now) {
             self.offer = None;
         }
         if self.waiting.as_ref().is_some_and(|waiting| waiting.expires <= now) {
@@ -573,7 +576,9 @@ impl Remote {
             && body["t"] == "pair.request"
             && is_id(text_of(&body["id"]))
             && body["name"].is_string()
-            && matches!((body["iat"].as_u64(), body["exp"].as_u64()), (Some(iat), Some(exp)) if timely(iat, exp, now).is_ok());
+            // Its time is judged by this computer's own offer and clock (`lapse`), not by these.
+            && body["iat"].is_u64()
+            && body["exp"].is_u64();
         if !good {
             return;
         }
@@ -983,11 +988,22 @@ mod tests {
         assert_eq!(one(heard(&mut remote, &PHONE, &link)), json!({ "v": 1, "t": "pair.refuse", "re": hex_id(99) }));
         remote.frame(&sealed(&PHONE, &secret, &pair_body("One", NOW)), NOW, &mut desk);
         assert!(remote.status(true, NOW)["waiting"].is_null());
-        // Expired, replaced by a newer code, cancelled.
-        let secret = scan(remote.pair_start(NOW).unwrap()["qr"].as_str().unwrap());
-        let late = NOW + OFFER_MS;
-        remote.frame(&sealed(&PHONE, &secret, &pair_body("Late", late)), late, &mut desk);
-        assert!(remote.status(true, late)["waiting"].is_null() && remote.status(true, late)["offer"].is_null());
+        // The code leaves the screen after ten minutes. A phone a minute late still counts, whatever
+        // its own clock says; three minutes late, or late to a cancelled code, it doesn't.
+        let minute = 60_000;
+        for (after, cancelled, counts) in [(minute, false, true), (3 * minute, false, false), (minute, true, false)] {
+            let secret = scan(remote.pair_start(NOW).unwrap()["qr"].as_str().unwrap());
+            let late = NOW + OFFER_MS + after;
+            assert!(remote.status(true, NOW + OFFER_MS)["offer"].is_null(), "hidden at its time");
+            if cancelled {
+                remote.pair_cancel();
+            }
+            remote.frame(&sealed(&PHONE, &secret, &pair_body("Late", NOW - HOUR_MS)), late, &mut desk);
+            assert_eq!(remote.status(true, late)["waiting"]["name"] == "Late", counts, "{after} {cancelled}");
+            remote.pair_cancel();
+            remote.take_out();
+        }
+        // Replaced by a newer code, cancelled.
         let old = scan(remote.pair_start(NOW).unwrap()["qr"].as_str().unwrap());
         let _ = remote.pair_start(NOW).unwrap();
         remote.frame(&sealed(&PHONE, &old, &pair_body("Old", NOW)), NOW, &mut desk);
@@ -1000,7 +1016,9 @@ mod tests {
         let secret = scan(remote.pair_start(NOW).unwrap()["qr"].as_str().unwrap());
         let mut extra = pair_body("Extra", NOW);
         extra["more"] = json!(1);
-        for bad in [extra, pair_body("Old", NOW - OFFER_MS - 1), json!({ "v": 1, "t": "unpair" })] {
+        let mut untimed = pair_body("Untimed", NOW);
+        untimed["exp"] = json!("soon");
+        for bad in [extra, untimed, json!({ "v": 1, "t": "unpair" })] {
             remote.frame(&sealed(&PHONE, &secret, &bad), NOW, &mut desk);
         }
         assert!(remote.status(true, NOW)["waiting"].is_null() && !remote.status(true, NOW)["offer"].is_null());

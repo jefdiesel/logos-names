@@ -229,6 +229,24 @@ last two need `../lez-nft` on the same LEZ tag), rebuild the `lez-tx.js` bundle,
 - `Messenger::pump_sends` holds queued sends while RLN is on and the pass isn't usable (`holds_sends`).
 - `rln::plain_send_error` turns RLN send failures into plain words.
 
+## Names Remote v1: a phone paired by QR code (branch names-remote, NOT released)
+
+- The contract is `docs/remote/REMOTE-V1.md`; the phone app implements it too. Change the spec first, then
+  both halves. `basecamp-module/rust-lib/testdata/remote_vectors.json` pins the crypto byte for byte.
+- `remote_crypto.rs`: frames, link key, six digits. `remote.rs`: offers, phones, permissions, limits, the
+  request-id ledger; no network in it, the wallet is reached only through `trait Desk` (implemented by `Names`).
+- A phone can do three things: `accounts`, `send`, `status`. `send` goes into the ordinary approval queue as app
+  `phone:<16 hex>` through `file_transfer`. No Basecamp app can have that name (`provider::app_name` refuses the
+  colon), and it is never in the grants list. A new check on "which app asked" must also handle a phone
+  (`remote::is_phone`, `Logic.isPhoneApp`).
+- Frames (first byte 0x10) are taken out in `msg.rs` `ingest_received` before any chat code, and read only on the
+  call thread (`remote_tick`, from `remote_status`, `pending_requests` and `msg_status`). So a phone is answered only
+  while Names is running those polls. Outgoing frames share the messages' send pump.
+- A request's id is saved (`wallet-remote.json`, 0600, encrypted) before the payment is queued. Never swap the two:
+  that order is what stops a payment being queued twice. `failed` only when nothing can have been sent; else `unknown`.
+- Tests: `cargo test --lib remote` in `basecamp-module/rust-lib`; `node basecamp/logic.test.mjs`; renders
+  `phone-*` and `approve-phone*` in `basecamp/tools/render.py`.
+
 ## Publishing a release
 
 Every release (Names, ChunkTech, Vest, any Basecamp package) follows `PUBLISHING.md`: one signed

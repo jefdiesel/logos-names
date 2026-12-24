@@ -29865,7 +29865,7 @@ mod tests {
         ];
         for (n, (fields, says)) in cases.into_iter().enumerate() {
             let rid = format!("{:032x}", n + 100);
-            let mut request = json!({ "id": format!("r{n}"), "app": app_id, "kind": "transfer", "remote_id": rid, "zone": "another" });
+            let mut request = json!({ "id": format!("r{n}"), "app": app_id, "kind": "transfer", "remote_id": rid, "zone": "another", "decided": provider::now_ms() });
             for (key, value) in fields.as_object().unwrap() {
                 request[key.as_str()] = value.clone();
             }

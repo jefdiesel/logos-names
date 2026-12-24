@@ -97,6 +97,10 @@ limit setting in v1. Unpairing or pausing rejects that phone's waiting requests.
 11. `to` is an LNS name, `Public/<base58>`, or a 66-hex initial key from a scanned Receive code. `amount` is plain digits in
    base units.
 
+12. A `pair.request`'s `exp` is the offer's `exp` + 2 minutes. The computer judges it by its own offer and clock: it counts until
+   2 minutes after the offer's `exp`, if the offer wasn't cancelled or used. The QR is hidden at the offer's `exp`. The phone
+   gives up 1 minute after the request's `exp`.
+
 ## Module methods (Names app only; every argument is a string)
 
 `remote_status()` → `{messages_on, offer:{expires}|null, waiting:{id,name,code}|null, phones:[{id,name,paired,last_seen,read,ask,paused,accounts}]}`
@@ -108,3 +112,4 @@ limit setting in v1. Unpairing or pausing rejects that phone's waiting requests.
 Names must be open on the computer. Requests wait for the messaging network, which can take a minute or more.
 One phone app pairs with one computer. Someone who photographs the QR can race the phone, which the six-digit
 code shows.
+A scanned Receive code sends only its 66-hex key; sending the account beside it for the computer to check is for v1.1.

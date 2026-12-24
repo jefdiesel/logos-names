@@ -11250,6 +11250,7 @@ Item {
     readonly property bool remoteCan: moduleFeatures.indexOf("names_remote") >= 0
     property var remoteStatus: null       // {messages_on, offer, waiting, phones}, or null before the first read
     property var remoteCode: null         // {qr, expires}: the code on screen
+    property real remoteCodeUntil: 0      // the module takes a late phone for 2 minutes after the code is hidden
     readonly property var remoteCodeRows: remoteCode !== null ? Qr.qrRows(remoteCode.qr) : null
     property string remoteBusy: ""        // what is being done: "start", "allow", "refuse", "cancel", or a phone's ID
     property string remoteError: ""
@@ -11314,20 +11315,23 @@ Item {
                 return
             }
             remoteCode = value
+            remoteCodeUntil = Number(value.expires) + 120000
             remoteStatus = Object.assign({}, remoteStatus || {}, { offer: { expires: value.expires }, waiting: null })
             remoteNow = Date.now()
         })
     }
     function remoteCancel() {
+        remoteCodeUntil = 0
         remoteDo("cancel", "remote_pair_cancel", [], remoteTook)
     }
     function remoteLeft() {
         remoteChanging = ""
         remoteDropping = ""
         remoteError = ""
-        if (remoteCode === null && !(remoteStatus !== null && (remoteStatus.offer || remoteStatus.waiting)))
+        if (remoteCode === null && Date.now() >= remoteCodeUntil && !(remoteStatus !== null && (remoteStatus.offer || remoteStatus.waiting)))
             return
         remoteCode = null
+        remoteCodeUntil = 0
         askLater("remote_pair_cancel", [], remoteTook, function(message) { console.log("names_ui: remote_pair_cancel:", message) })
     }
     function remoteAnswer(allow) {
@@ -21999,7 +22003,7 @@ Item {
                         visible: root.remoteCan && root.remotePart === "code"
                         Layout.fillWidth: true
                         spacing: 8
-                        Hint { color: root.ink; text: "In Names Wallet on your phone, choose Connect to computer and scan this code." }
+                        Hint { color: root.ink; text: "In Names Wallet on your phone, open Settings, Your computer, and scan this code." }
                         QrCode {
                             rows: root.remoteCodeRows !== null ? root.remoteCodeRows.rows : []
                             side: root.px(260)
