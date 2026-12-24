@@ -6591,6 +6591,29 @@ export function receiveOffer(account, key, rows, token) {
     }
 }
 
+/// What a Copy beside one of the person's own accounts gives, everywhere but Receive. On LEZ 0.4 it is what
+/// Receive's main Copy gives (`receiveOffer`): the initial key for an account known to be new. `line` says what
+/// was copied and why; it is "" where the account itself is copied and that is all there is to say (a used
+/// account, one that holds LEZ, a private one, LEZ 0.3). `rows`: the Assets read's accounts.
+export function ownAccountCopy(account, cliAccounts, cliStatus, rows, net) {
+    var text = String(account || "")
+    var plain = { text: text, isKey: false, line: "" }
+    if (net !== "0.4" || /^Private\//.test(text))
+        return plain
+    var offer = receiveOffer(text, receiveAddressInfo(text, cliAccounts, cliStatus).publicKey, rows, "")
+    if (offer.main === "" || offer.state === "used")
+        return plain
+    if (offer.mainIsKey)
+        return { text: offer.main, isKey: true, line: "Copied your initial key, not your address. This account is new on LEZ, so its first payment needs the key. Give it to whoever pays you first." }
+    if (offer.state === "new")
+        return { text: text, isKey: false, line: "Copied your address, but it can't take the first LEZ payment. This account is new on LEZ, so that payment needs its initial key, and Names doesn't have that key from your wallet yet." }
+    var bare = text.replace(/^Public\//, "")
+    var holds = (Array.isArray(cliAccounts) ? cliAccounts : []).some(function(a) { return a && String(a.account || "").replace(/^Public\//, "") === bare && amountHolds(String(a.balance || "")) })
+    if (holds)
+        return plain
+    return { text: text, isKey: false, line: "Copied your address. Names can't tell yet whether this account is new on LEZ. If it is, its first payment needs its initial key" + (offer.key !== "" ? ": Wallet > Accounts, Copy initial key." : ".") }
+}
+
 // ── Names Messages v1 ────────────────────────────────────────────────────
 
 /// Delivery network state for the Messages header. Never says "unknown": maps any

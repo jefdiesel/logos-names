@@ -8179,8 +8179,20 @@ Item {
         // The Copy link pressed says "Copied" for a moment, where the person is looking (0.21.6).
         copiedWhat = what
         copiedText = String(text)
+        copiedOwn = null
         copiedClear.restart()
     }
+    /// Copies one of the person's own accounts, pressed at `at` (a place's key): what Receive gives for it
+    /// (Logic.ownAccountCopy), so a new account's initial key. The why is said there (OwnCopyLine).
+    function copyOwn(account, what, at) {
+        var give = Logic.ownAccountCopy(account, cliAccounts, cliStatus, bridgeNet && bridgeNet.read ? bridgeNet.read.accounts : null, namesNet)
+        copy(give.text, give.isKey ? "Initial key" : what)
+        var now = { at: at, line: give.line }
+        copiedOwn = now
+        againAfter(20000, function() { if (root.copiedOwn === now) root.copiedOwn = null })
+    }
+    function ownCopied(at) { return copiedOwn !== null && copiedOwn.at === at && copiedWhat !== "" }
+    property var copiedOwn: null   // {at, line}: the own account copied last, for its place's line
     property string copiedWhat: ""   // what was copied last, for its Copy link's "Copied" (a moment)
     property string copiedText: ""   // and its text, where several rows share a label
     Timer {
@@ -14526,6 +14538,15 @@ Item {
         wrapMode: Text.Wrap
     }
 
+    /// Under a Copy of an own account: what was copied and why, when it isn't plainly the address (copyOwn).
+    component OwnCopyLine: Hint {
+        property string at: ""
+        visible: root.copiedOwn !== null && root.copiedOwn.at === at && root.copiedOwn.line !== ""
+        color: root.ink
+        font.pixelSize: root.px(15)
+        text: visible ? root.copiedOwn.line : ""
+    }
+
     /// One numbered thing to do, in order ("1. Copy the link …"): ink, a size above a hint.
     component NumberLine: Text {
         textFormat: Text.PlainText
@@ -14641,6 +14662,8 @@ Item {
         property string value: ""
         property string full: ""
         property bool code: false
+        /// `full` is the person's own account: Copy gives what Receive gives (copyOwn), its line at this key (opt-in).
+        property string ownAt: ""
         /// A "Show" link beside Copy that writes `full` out in place of `value` (opt-in).
         property bool showable: false
         property bool opened: false
@@ -14696,8 +14719,8 @@ Item {
             Link {
                 visible: fact.full !== ""
                 Layout.alignment: Qt.AlignTop
-                text: root.copiedWhat === fact.label ? "Copied" : "Copy"
-                onPressed: root.copy(fact.full, fact.label)
+                text: (fact.ownAt !== "" ? root.ownCopied(fact.ownAt) : root.copiedWhat === fact.label) ? "Copied" : "Copy"
+                onPressed: if (fact.ownAt !== "") root.copyOwn(fact.full, fact.label, fact.ownAt); else root.copy(fact.full, fact.label)
             }
         }
     }
@@ -15092,7 +15115,9 @@ Item {
                         code: true
                         value: root.myPublic
                         full: root.myPublic !== "" ? "Public/" + root.myPublic : ""
+                        ownAt: "start"
                     }
+                    OwnCopyLine { at: "start" }
                     Fact {
                         visible: root.hasCliWallet && root.cliPublic !== null
                         label: "Holds"
@@ -16490,7 +16515,7 @@ Item {
                                 columnSpacing: 10
                                 rowSpacing: 4
                                 Text { textFormat: Text.PlainText; Layout.fillWidth: true; Layout.minimumWidth: 0; text: "Your account"; color: root.dim; font.family: root.sans; font.pixelSize: root.px(15); wrapMode: Text.WordWrap }
-                                Link { text: root.copiedWhat === "Your account" ? "Copied" : "Copy"; font.pixelSize: root.px(15); onPressed: root.copy(root.walletAddress, "Your account") }
+                                Link { text: root.ownCopied("details") ? "Copied" : "Copy"; font.pixelSize: root.px(15); onPressed: root.copyOwn(root.walletAddress, "Your account", "details") }
                             }
                             TextEdit {
                                 Layout.fillWidth: true
@@ -16507,6 +16532,7 @@ Item {
                                 font.pixelSize: root.px(14)
                                 Accessible.name: "Your account"
                             }
+                            OwnCopyLine { at: "details" }
                             ColumnLayout {
                                 visible: root.walletReceive.publicKey !== ""
                                 Layout.fillWidth: true
@@ -17010,6 +17036,14 @@ Item {
                                 readonly property var lezRow: root.assetLezRow(modelData)
                                 readonly property var sendRow: root.assetSendRow(modelData)
                                 readonly property bool canReceive: root.assetCanReceive(modelData)
+                                /// Copies its account: LEZ as Receive gives it, a token's (or a watched account's) address as it is.
+                                function copyAccount() {
+                                    var what = "Address of your " + modelData.symbol + " account"
+                                    if (modelData.lez && !modelData.watched && !modelData.viewOnly)
+                                        root.copyOwn(modelData.account, what, "asset:" + modelData.key)
+                                    else
+                                        root.copy(modelData.account, what)
+                                }
                                 readonly property bool hasGear: !modelData.lez || modelData.watched
                                 readonly property bool gearOpen: hasGear && root.assetGear === modelData.key
                                 Layout.fillWidth: true
@@ -17109,7 +17143,7 @@ Item {
                                                 IconButton {
                                                     visible: tokRow.modelData.copyable
                                                     kind: "copy"
-                                                    onPressed: root.copy(tokRow.modelData.account, "Address of your " + tokRow.modelData.symbol + " account")
+                                                    onPressed: tokRow.copyAccount()
                                                 }
                                             }
                                         }
@@ -17129,6 +17163,7 @@ Item {
                                         }
                                     }
                                 }
+                                OwnCopyLine { at: "asset:" + tokRow.modelData.key; Layout.leftMargin: 58; Layout.bottomMargin: 10 }
                                 // The gear, opened.
                                 ColumnLayout {
                                     visible: tokRow.gearOpen
@@ -17204,7 +17239,7 @@ Item {
                                         Action {
                                             visible: root.narrowContent && tokRow.modelData.copyable
                                             label: "Copy address"
-                                            onPressed: root.copy(tokRow.modelData.account, "Address of your " + tokRow.modelData.symbol + " account")
+                                            onPressed: tokRow.copyAccount()
                                         }
                                         Action {
                                             visible: tokRow.lezRow !== null
@@ -17875,9 +17910,10 @@ Item {
                                         Layout.fillWidth: true
                                         spacing: 10
                                         Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: (walletAcctRow.modelData.label ? walletAcctRow.modelData.label + " · " : "") + walletAcctRow.modelData.account; color: root.ink; font.family: root.mono; font.pixelSize: root.px(14); elide: Text.ElideMiddle }
-                                        Link { visible: !walletAcctRow.isPriv; text: root.copiedWhat === "Your account" && root.copiedText === walletAcctRow.modelData.account ? "Copied" : "Copy"; color: root.ink; font.pixelSize: root.px(14); onPressed: root.copy(walletAcctRow.modelData.account, "Your account") }
+                                        Link { visible: !walletAcctRow.isPriv; text: root.ownCopied("account:" + walletAcctRow.modelData.account) ? "Copied" : "Copy"; color: root.ink; font.pixelSize: root.px(14); onPressed: root.copyOwn(walletAcctRow.modelData.account, "Your account", "account:" + walletAcctRow.modelData.account) }
                                         Link { visible: walletAcctRow.initKey !== ""; text: "Copy initial key"; color: root.dim; font.pixelSize: root.px(14); onPressed: root.copy(walletAcctRow.initKey, "Initial key") }
                                     }
+                                    OwnCopyLine { at: "account:" + walletAcctRow.modelData.account }
                                     RowLayout {
                                         visible: walletAcctRow.recvKey !== ""
                                         Layout.fillWidth: true
@@ -18632,7 +18668,8 @@ Item {
                             Part { Layout.topMargin: 6; text: "Your account" }
                             Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: root.receiveAccount04; color: root.ink; font.family: root.mono; font.pixelSize: root.px(14); wrapMode: Text.WrapAnywhere }
                             Link { text: root.copiedWhat === "Your account" ? "Copied" : "Copy"; onPressed: root.copy(root.receiveAccount04, "Your account") }
-                            Hint { font.pixelSize: root.px(15); text: "This is the address of the same account. Use it for tokens, and for every payment after the first." }
+                            Hint { font.pixelSize: root.px(15); text: "This is the address of the same account. Don't give it for your first LEZ payment: that one needs the key above. "
+                                + (root.ethBridgeHere ? "After that, use it for LEZ and every other token." : "Other tokens, such as NAMES, can come to this address already. After the first payment, LEZ can too.") }
                         }
                         ColumnLayout {
                             visible: root.receiveGives.state === "used" && root.receiveGives.key !== ""
@@ -20479,7 +20516,9 @@ Item {
                         code: true
                         value: accountPage.row ? Logic.keyShown(accountPage.row.address) : ""
                         full: accountPage.row ? accountPage.row.address : ""
+                        ownAt: accountPage.row !== null && accountPage.row.kind === "lez" ? "page:" + accountPage.row.address : ""
                     }
+                    OwnCopyLine { at: accountPage.row ? "page:" + accountPage.row.address : "" }
                     Fact {
                         id: accountInitialKey
                         readonly property string initKey: accountPage.row !== null && accountPage.row.kind === "lez" && !accountPage.row.fromPrivate && !accountPage.row.later
@@ -21717,7 +21756,7 @@ Item {
                                     color: root.dim
                                     font.family: root.mono
                                     font.pixelSize: root.px(14)
-                                    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.copy(accountRow.modelData.account, "Account") }
+                                    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.copyOwn(accountRow.modelData.account, "Account", "setting:" + accountRow.modelData.account) }
                                 }
                                 Text {
                                     textFormat: Text.PlainText
@@ -21729,7 +21768,7 @@ Item {
                                 Text { textFormat: Text.PlainText; visible: accountRow.chosen; text: "Pays"; color: root.brass; font.family: root.sans; font.weight: Font.DemiBold; font.pixelSize: root.px(15) }
                                 Item { Layout.fillWidth: true }
                                 // The full ID, as `Public/<id>` (shown shortened beside it).
-                                Link { text: root.copiedWhat === "The full account ID" ? "Copied" : "Copy"; color: root.dim; font.pixelSize: root.px(14); onPressed: root.copy(accountRow.modelData.account, "The full account ID") }
+                                Link { text: root.ownCopied("setting:" + accountRow.modelData.account) ? "Copied" : "Copy"; color: root.dim; font.pixelSize: root.px(14); onPressed: root.copyOwn(accountRow.modelData.account, "The full account ID", "setting:" + accountRow.modelData.account) }
                                 Action {
                                     // Choosing and naming accounts need the names program's 0.4 update.
                                     visible: !accountRow.chosen && !root.cliOutdated
@@ -21748,6 +21787,7 @@ Item {
                                     }
                                 }
                             }
+                            OwnCopyLine { at: "setting:" + accountRow.modelData.account }
                             RowLayout {
                                 visible: root.accountRenaming === accountRow.modelData.account
                                 Layout.fillWidth: true
@@ -21800,7 +21840,9 @@ Item {
                         code: true
                         value: root.cliPublic !== null ? root.shorten(root.cliPublic.account) + "   " + root.grouped(root.cliPublic.balance) : ""
                         full: root.cliPublic !== null ? "Public/" + root.cliPublic.account : ""
+                        ownAt: "oldpublic"
                     }
+                    OwnCopyLine { at: "oldpublic" }
                     Hint {
                         visible: root.cliOld
                         font.pixelSize: root.px(15)

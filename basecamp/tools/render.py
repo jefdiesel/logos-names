@@ -2457,6 +2457,22 @@ for _name, _js, _mock in [("new", "", _recv_mock({"found": False})), ("new-copie
     for _w in ("", "-390"):
         _s = "wallet-receive04-" + _name + _w
         SCENARIOS[_s], MOCKS[_s], HEIGHTS[_s], WIDTHS[_s] = _RECV_GO % _js, _mock, 1400 if _w == "" else 1700, 1280 if _w == "" else 390
+# The other Copies of the same account, pressed: the line says what was copied and why (Logic.ownAccountCopy).
+_OWN_NEW, _OWN_USED, _OWN_UNKNOWN = [dict(_recv_mock(_r), publicAccount=_RECV_ACC[7:], public="0", status={"public": _RECV_ACC[7:]}) for _r in ({"found": False}, {"found": True, "native": "1000"}, {"found": False, "unread": True})]
+_OWN_ROW = '(root.walletRows || []).filter(function(r) { return r.kind === "lez" && !r.fromPrivate })[0]'
+for _name, _js, _mock in [("assets-new", 'root.copyOwn("%s", "Address of your LEZ account", "asset:%s|LEZ")' % (_RECV_ACC, _RECV_ACC), _OWN_NEW),
+                          ("assets-open-new", 'root.assetOpen = "%s|LEZ"; root.copyOwn("%s", "Address of your LEZ account", "asset:%s|LEZ")' % ((_RECV_ACC,) * 3), _OWN_NEW),
+                          ("assets-used", 'root.copyOwn("%s", "Address of your LEZ account", "asset:%s|LEZ")' % (_RECV_ACC, _RECV_ACC), _OWN_USED),
+                          ("assets-unknown", 'root.copyOwn("%s", "Address of your LEZ account", "asset:%s|LEZ")' % (_RECV_ACC, _RECV_ACC), _OWN_UNKNOWN),
+                          ("details-new", 'root.homeAccountDetailsOpen = true; root.copyOwn("%s", "Your account", "details")' % _RECV_ACC, _OWN_NEW),
+                          ("accounts-new", 'root.walletTab = "accounts"; root.copyOwn("%s", "Your account", "account:%s")' % (_RECV_ACC, _RECV_ACC), _OWN_NEW),
+                          ("page-new", 'root.openAccount(%s); root.copyOwn("%s", "Address", "page:%s")' % (_OWN_ROW, _RECV_ACC, _RECV_ACC), _OWN_NEW),
+                          ("settings-new", 'root.section = "settings"; root.copyOwn("%s", "The full account ID", "setting:%s")' % (_RECV_ACC, _RECV_ACC), _OWN_NEW),
+                          ("start-new", 'root.cliPath = ""; root.copyOwn("%s", "Public account", "start")' % _RECV_ACC, _OWN_NEW)]:
+    for _w in ("", "-390"):
+        _s = "own-copy-" + _name + _w
+        SCENARIOS[_s] = 'root.openWallet("home"); Qt.callLater(function() { root.setWalletNet("0.4"); root.againAfter(400, function() { %s }) })' % _js
+        MOCKS[_s], HEIGHTS[_s], WIDTHS[_s] = _mock, 3200 if "settings" in _name else 1300, 1280 if _w == "" else 390
 # Send given a new account's code (the account and its key), and a token's code by mistake.
 for _name, _to in (("pair", _RECV_ACC + " " + _RECV_KEY), ("tokencode", "lez:7wx3U7qMRWopjKXH67t9WpuNiNyB12pXUhB6CNA1LznR?token=" + _RECV_TOKEN["definition"])):
     SCENARIOS["wallet-send-" + _name] = ('root.openWallet("home"); Qt.callLater(function() { root.setWalletNet("0.4"); Qt.callLater(function() { root.openSend({ id: "lez-public", kind: "lez", title: "LEZ", definition: "", fromPrivate: false }, "%s"); sendAmount.text = "1000"; root.sendReview() }) })' % _to)

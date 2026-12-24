@@ -4104,7 +4104,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   check("Main.qml #6/#9: Receive reachable from the Wallet home with a QR; Copy says Copied; Get LEZ named for what it is; node down in neutral",
     [qml.includes('import "qr.mjs" as Qr'), qml.includes('label: "Receive"\n                                onPressed: root.openReceive04("")'),
-     qml.includes("rows: root.receiveQr !== null ? root.receiveQr.rows : []"), qml.includes('text: root.copiedWhat === fact.label ? "Copied" : "Copy"'),
+     qml.includes("rows: root.receiveQr !== null ? root.receiveQr.rows : []"), qml.includes('text: (fact.ownAt !== "" ? root.ownCopied(fact.ownAt) : root.copiedWhat === fact.label) ? "Copied" : "Copy"'),
      /label: "Get LEZ"|text: "Get LEZ"/.test(qml), qml.includes('kind: Logic.chainNodeDown(root.chainError) ? "" : "problem"')],
     [true, true, true, true, false, true]);
 }
@@ -6104,6 +6104,28 @@ check("poolAgreedText: add and remove carry the plan; bad or missing values ask 
     [(card.match(/root\.copy\([^)]*\)/g) || []).filter((c) => !/heldReceive|modelData/.test(c)),
      qml.includes("Qr.qrRows(receiveGives.qr)"), qml.includes("onReceive04OnViewChanged: if (receive04OnView) loadBridgeNet()"), qml.includes('walletNet === "0.4" && (bridgeNetOnView || receive04OnView)')],
     [["root.copy(root.receiveGives.main, receive04.mainWhat)", 'root.copy(root.receiveGives.qr, "The payment code")', 'root.copy(root.receiveGives.key, "Initial key")', 'root.copy(root.receiveAccount04, "Your account")', 'root.copy(root.receiveGives.key, "Initial key")'], true, true, true]);
+  // Every other Copy of the person's own account gives what Receive's main Copy gives, and says why.
+  const other = "Public/" + L.keyAccountId(otherKey), mine = [{ account: ACC, kind: "public", balance: "0", public_key: key }, { account: other, kind: "public", balance: "0", public_key: otherKey }];
+  const own = (r, a, list, net) => L.ownAccountCopy(a || ACC, list === undefined ? mine : list, null, rows[r], net || "0.4");
+  const differs = [];
+  for (const r of Object.keys(rows)) for (const list of [mine, null]) {
+    const o = own(r, ACC, list), main = offer(r, list ? key : "").main, p = L.parseRecipient(o.text, { acceptBarePublic: true });
+    if (o.text !== main || p.publicAccount !== ACC || p.error || (r === "used") !== (o.line === "")) differs.push([r, list, o]);
+  }
+  check("Copy of an own account: the same as Receive's main Copy, said unless the account is used", differs, []);
+  check("Copy of an own account: a new one's line says it's the key, and one with no key that the address won't do",
+    [/^Copied your initial key, not your address\..*first payment needs the key/.test(own("new").line), /can't take the first LEZ payment/.test(own("new", ACC, null).line), /can't tell yet.*Copy initial key\.$/.test(own("none").line), /Copy initial key/.test(own("none", ACC, null).line)], [true, true, true, false]);
+  check("Copy of an own account: another account of the wallet gets its own key",
+    L.ownAccountCopy(other, mine, null, [{ account: other, found: false }], "0.4").text, otherKey);
+  check("Copy of an own account: as before for a used one, one that holds LEZ before the read is in, a private one and LEZ 0.3",
+    [own("used"), own("none", ACC, [Object.assign({}, mine[0], { balance: "5" })]), own("new", "Private/x"), own("new", ACC, mine, "0.3")].map((o) => [o.text, o.line]),
+    [[ACC, ""], [ACC, ""], ["Private/x", ""], [ACC, ""]]);
+  const bare = qml.split("\n").filter((l) => /root\.copy\((root\.walletAddress|tokRow\.modelData\.account|walletAcctRow\.modelData\.account|accountRow\.modelData\.account),/.test(l)).length;
+  check("Main.qml: no Copy gives the plain address of an own account past copyOwn, and each says it where it was pressed",
+    [bare, (qml.match(/root\.copyOwn\(/g) || []).length, [...qml.matchAll(/OwnCopyLine \{ at: "([a-z]+)/g)].map((m) => m[1]).sort(), (qml.match(/^ +ownAt: /gm) || []).length, qml.includes("if (modelData.lez && !modelData.watched && !modelData.viewOnly)"), qml.includes("OwnCopyLine { at: accountPage.row")],
+    [0, 6, ["account", "asset", "details", "oldpublic", "setting", "start"], 3, true, true]);
+  check("Receive: the address beside the key is told apart from the key: LEZ after the first payment, other tokens already (not on a bridge's network, whose tokens are refused there)",
+    [/Use it for tokens/.test(card), card.includes('root.ethBridgeHere ? "After that, use it for LEZ and every other token." : "Other tokens, such as NAMES, can come to this address already. After the first payment, LEZ can too."')], [false, true]);
 }
 
 // 0.23.9 HL round 1, Group G (F5): narrow Assets rows hide chip, keep gear, add Copy address in opened row.
