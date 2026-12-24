@@ -9599,6 +9599,30 @@ export function registerShorterTerm(quote, currentTerm, balance, tool, feeQuote)
     return null
 }
 
+/// What Search says of a name nobody holds: "underway" (this wallet is registering it privately),
+/// "reserved", "free", "failed" (its price and tier couldn't be read) or "checking". Only a tier that
+/// was read makes a name free. `lockedUpTo` is the active registry's own setting (0: not known): a
+/// name that short is reserved without waiting; the registry's answer for the name wins over it.
+export function missingState(opts) {
+    var o = opts || {}
+    if (o.underway)
+        return "underway"
+    if (o.deposit)
+        return o.deposit.tier === "locked" ? "reserved" : "free"
+    var name = String(o.name || "")
+    if (name !== "" && name.indexOf(".") < 0 && name.length <= (Number(o.lockedUpTo) || 0))
+        return "reserved"
+    return o.failed ? "failed" : "checking"
+}
+
+/// Why a reserved name can't be registered, with the registry's own length when it is known.
+export function reservedLine(lockedUpTo) {
+    var n = Number(lockedUpTo) || 0
+    var words = ["", "one", "two", "three", "four", "five", "six"]
+    var short_ = n <= 0 ? "some short names" : n === 1 ? "names of one character" : "names of one to " + (words[n] || n) + " characters"
+    return "Reserved: " + short_ + " and the reserved list are placed by the registry's admin"
+}
+
 /// Plain-English reason when the public Register button is disabled and no other notice explains why.
 export function registerDisabledReason(opts) {
     var o = opts || {}

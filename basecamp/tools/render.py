@@ -136,7 +136,7 @@ BRIDGE = r"""
             // hopper.lez and ada.lez are held privately by the names CLI's wallet.
             if (method === "cli_mine" && (%(mock)s).noNames) return ok([])
             if (method === "cli_mine") return ok(["hopper", "ada"].map(function(name) {
-                return { name: name, display: name + ".lez", signer: "cli", state: "held by a deposit (no expiry)", lapsed: false, registering: false, failed: false, private: true } }).concat(
+                return { name: name, display: name + ".lez", signer: "cli", state: "held by a deposit (no expiry)", lapsed: false, registering: false, failed: false, "private": true } }).concat(
                 [{ name: "knuth", display: "knuth.lez", signer: "cli", state: "registering, the last step starts in about 9 minutes", lapsed: false, registering: true, failed: false }]))
             if (method === "cli_set_text" || method === "cli_profile" || method === "cli_set_page" || method === "cli_register")
                 return ok({ id: args[0] + "-1792000000000", name: args[0], kind: method.substr(4), state: "running", started: Date.now() - 125000 })
@@ -151,8 +151,8 @@ BRIDGE = r"""
             }
             if (method === "cli_balance") {
                 if (mock.balance === null) return JSON.stringify({ success: false, value: null, error: "there is no wallet in /Users/you/.lee/wallet yet" })
-                return ok({ account: "yGrPEbP3Go89i1Cy5EDMqtXxUFjKbe6FuA5VNiRfe4Z", balance: mock.private !== undefined ? mock.private : root.missing === "pauper" ? "5000" : "250000000",
-                    public: { account: mock.publicAccount || "CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk", balance: mock.public !== undefined ? mock.public : "1250000" },
+                return ok({ account: "yGrPEbP3Go89i1Cy5EDMqtXxUFjKbe6FuA5VNiRfe4Z", balance: mock["private"] !== undefined ? mock["private"] : root.missing === "pauper" ? "5000" : "250000000",
+                    "public": { account: mock.publicAccount || "CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk", balance: mock["public"] !== undefined ? mock["public"] : "1250000" },
                     waiting: mock.waiting || null })
             }
             // The app's view settings (app_settings / app_setting): the mock's `settings`, then what
@@ -194,10 +194,10 @@ BRIDGE = r"""
             if (method === "cli_receive") return ok({ id: "-wallet-1792000000009", name: "-wallet", kind: "receive", state: "running", started: Date.now() - 60000 })
             // Getting started. Stand-ins only: nothing is installed, no wallet is made.
             if (method === "cli_status") return ok(Object.assign({ cli: "/Users/you/.config/logos-names/bin/names", prover: true, installing: null, wallet_dir: "/Users/you/.lee/wallet",
-                wallet: true, public: "CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk", private: "yGrPEbP3Go89i1Cy5EDMqtXxUFjKbe6FuA5VNiRfe4Z", busy: null }, mock.status || {}))
+                wallet: true, "public": "CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk", "private": "yGrPEbP3Go89i1Cy5EDMqtXxUFjKbe6FuA5VNiRfe4Z", busy: null }, mock.status || {}))
             if (method === "cli_install") return ok({ installed: false, path: "/Users/you/.config/logos-names/bin/names", version: null, prover: false,
                 job: { id: "-install-1792000000000", name: "-install", kind: "install", state: "running", started: Date.now() - 20000 } })
-            if (method === "cli_create_wallet") return ok({ public: "CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk", private: "yGrPEbP3Go89i1Cy5EDMqtXxUFjKbe6FuA5VNiRfe4Z",
+            if (method === "cli_create_wallet") return ok({ "public": "CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk", "private": "yGrPEbP3Go89i1Cy5EDMqtXxUFjKbe6FuA5VNiRfe4Z",
                 phrase: "abandon ability able about above absent absorb abstract absurd abuse access accident account accuse achieve acid acoustic acquire across act action actor actress actual" })
             if (method === "cli_faucet") return mock.faucetError ? JSON.stringify({ success: false, value: null, error: mock.faucetError })
                 : ok({ account: "CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk", amount: "2000000", tx: "9fbe58a895319b88093420471af36f67e34d61a730a8cfc0e64d27b15c01de16" })
@@ -327,8 +327,13 @@ BRIDGE = r"""
             }
             if (method === "job") return ok(%(job)s)
             if (method === "set_cli" || method === "set_cli_wallet") return true
-            if (method === "settings") return ok({ mode: "deposit", deposits: { normal: "100000000", three: "2000000000" }, admin: "%(bob)s", treasury: "%(bob)s", prices: null })
+            if (method === "settings") return ok({ mode: "deposit", deposits: { normal: "100000000", three: "2000000000" }, admin: "%(bob)s", treasury: "%(bob)s", prices: null, locked_up_to: (%(mock)s).locked_up_to })
             if (method === "deposit") {
+                // `deposit`: "busy" (the module's own busy answer), "error", or per name.
+                var dm = (%(mock)s).deposit
+                if (dm && typeof dm === "object") dm = dm[args[0]]
+                if (dm === "busy") return JSON.stringify({ busy: true, error: "still reading this name" })
+                if (dm === "error") return JSON.stringify({ success: false, value: null, error: "the sequencer didn't answer" })
                 var typed = String(args[0]).toLowerCase().replace(/\.lez$/, "")
                 var tier = typed.length <= 2 ? "locked" : typed.length === 3 ? "three" : "normal"
                 return ok({ name: typed, display: typed + ".lez", tier: tier, deposit: tier === "locked" ? null : tier === "three" ? "2000000000" : "100000000", mode: "deposit" })
@@ -2439,6 +2444,21 @@ SCENARIOS["approve-phone-settling"], MOCKS["approve-phone-settling"] = SCENARIOS
 _TWINS = [_phone(), dict(_phone(), id="fedcba9876543210", ask=False)]
 SCENARIOS["approve-phone-twins"], MOCKS["approve-phone-twins"] = SCENARIOS["approve-phone"] + "; root.remoteLoad()", _remote({"phones": _TWINS})
 _phone_scenario("phone-twins", "root.againAfter(60, function() { root.remoteNow = 1798000240000 })", _remote({"phones": _TWINS}))
+
+# Search on a free or reserved name before its tier is read: Checking, never Available.
+_AT_04 = 'root.setWalletNet("0.4"); Qt.callLater(function() { Qt.callLater(function() { %s }) })'
+def _search(name, js, mock):
+    SCENARIOS[name], MOCKS[name], HEIGHTS[name] = _AT_04 % js, mock, 760
+    SCENARIOS[name + "-390"], MOCKS[name + "-390"], HEIGHTS[name + "-390"], WIDTHS[name + "-390"] = SCENARIOS[name], mock, 760, 390
+_search("search-checking", 'root.show("satoshi")', {"deposit": "busy"})
+_search("search-failed", 'root.show("satoshi")', {"deposit": "error"})
+_search("search-reserved", 'root.show("xz")', {})
+# The registry said how short is reserved: at once, with the name's own read still out.
+_search("search-short", 'root.againAfter(100, function() { root.show("lily") })', {"deposit": "busy", "locked_up_to": 4})
+_search("search-next-name", 'root.show("satoshi"); root.againAfter(150, function() { root.show("penisface") })', {"deposit": {"penisface": "busy"}})
+_search("search-nocli-checking", 'root.show("satoshi"); root.cliPath = ""', {"deposit": "busy"})
+_search("search-nocli-reserved", 'root.show("xz"); root.cliPath = ""', {})
+_search("search-busy-ends", 'root.depositPatience = 0; root.show("satoshi")', {"deposit": "busy"})
 
 def main():
     qml, out_dir = sys.argv[1], sys.argv[2]

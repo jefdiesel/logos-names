@@ -7087,6 +7087,71 @@ console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
   check("approval sheet: Main.qml uses those words", readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8").includes("sentence(Logic.approvalRefusedWords(f.message, f.request.app))"), true);
 }
 
+// Searching a reserved name said "Available" for 9 to 20 seconds, until its tier was read (2026-12-24).
+{
+  const L = await import("./qml/logic.mjs");
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  const locked = { tier: "locked" }, normal = { tier: "normal" };
+  const state = (o) => L.missingState ? L.missingState(o) : "none";
+  check("search: a name is free only once its tier is read",
+    [state({ name: "satoshi", deposit: null }), state({ name: "satoshi", deposit: null, failed: true }), state({ name: "satoshi", deposit: normal }), state({ name: "rose", deposit: locked }), state({ name: "satoshi", deposit: null, underway: true })],
+    ["checking", "failed", "free", "reserved", "underway"]);
+  check("search: a short name is reserved at once by the registry's own length, never by a fixed one; its own answer wins",
+    [state({ name: "lily", deposit: null, lockedUpTo: 4 }), state({ name: "lily", deposit: null, lockedUpTo: 0 }), state({ name: "lily", deposit: null, lockedUpTo: 2 }), state({ name: "a.b", deposit: null, lockedUpTo: 4 }), state({ name: "lily", deposit: normal, lockedUpTo: 4 }), state({ name: "lily", deposit: null, lockedUpTo: 4, failed: true })],
+    ["reserved", "checking", "checking", "checking", "free", "reserved"]);
+  check("search: the reserved line follows the registry's length", L.reservedLine ? [L.reservedLine(4), L.reservedLine(2), L.reservedLine(0)] : [],
+    ["Reserved: names of one to four characters and the reserved list are placed by the registry's admin", "Reserved: names of one to two characters and the reserved list are placed by the registry's admin", "Reserved: some short names and the reserved list are placed by the registry's admin"]);
+
+  // Main.qml's own functions, run against a stand-in for the module.
+  const body = (name) => { const from = qml.indexOf(`    function ${name}(`); return qml.slice(from, qml.indexOf("\n    }\n", from) + 7); };
+  const world = (more) => {
+    const w = Object.assign({ missing: "", deposit: null, depositFailed: false, depositAsk: 0, depositPatience: 60000, registerTerm: "1y", record: null, page: null, tool: "", notice: "", noticeKind: "", feeQuote: {}, moduleBusy: "busy",
+      asks: [], later: [], now: 0, console: { log() {} }, Logic: L, said: [],
+      loadQuote() {}, loadCliBalance() {}, sentence: (x) => x, say(t) { w.said.push(t) }, sayRead(t) { w.said.push(t) },
+      normalized: (n) => n, waitAgain: (m) => m === "busy", askLater(method, args, done, failed) { w.asks.push({ name: args[0], done, failed }) },
+      againAfter(ms, fn) { w.later.push(fn) }, againWhenFree(key, fn) { w.later.push(fn) } }, more);
+    w.Date = { now: () => w.now };
+    w.loadDeposit = new Function("w", `with (w) { return (${body("loadDeposit").trim()}) }`)(w);
+    w.read = new Function("w", `with (w) { return (${body("read").trim()}) }`)(w);
+    w.state = () => state({ name: w.missing, deposit: w.deposit, failed: w.depositFailed, lockedUpTo: 0 });
+    return w;
+  };
+  let w = world({ missing: "alpha" });
+  w.loadDeposit("alpha"); w.missing = "lilyx"; w.loadDeposit("lilyx");
+  w.asks[0].done(normal);
+  const afterOld = w.state();
+  w.asks[1].done(locked);
+  w.missing = "alpha"; w.loadDeposit("alpha"); w.missing = "lilyx"; w.loadDeposit("lilyx"); w.missing = "alpha"; w.loadDeposit("alpha");
+  w.asks[2].failed("no route");
+  check("search: an answer for an earlier name, or an earlier check of this one, is dropped", [afterOld, w.state()], ["checking", "checking"]);
+
+  w = world({ missing: "satoshi" });
+  w.loadDeposit("satoshi");
+  const states = [];
+  for (let i = 0; i < 30 && w.state() === "checking"; i++) { w.now += 10000; w.asks[w.asks.length - 1].failed("busy"); states.push(w.state()); if (w.later.length) w.later.shift()(); }
+  check("search: a busy module is asked again for a minute, then it is said; never free, never for good", [states.length, new Set(states.slice(0, -1)).size, states[states.length - 1]], [6, 1, "failed"]);
+  w.loadDeposit("satoshi");
+  const again = w.state();
+  w.asks[w.asks.length - 1].done(normal);
+  check("search: Check again starts a new check, and its answer shows", [again, w.state()], ["checking", "free"]);
+  w = world({ missing: "satoshi" }); w.loadDeposit("satoshi"); w.asks[0].failed("the sequencer didn't answer");
+  const refused = w.state();
+  w.loadDeposit("satoshi"); w.asks[1].done(null);
+  check("search: a failed read, or an empty answer, is said at once", [refused, w.state()], ["failed", "failed"]);
+
+  w = world({ missing: "satoshi", deposit: normal, askWithReply() { throw new Error("busy") } });
+  w.read("lily");
+  const left = w.missing;
+  w.missing = "lily"; w.read("lily");
+  check("search: the last name's Available goes while the new name is read; the same name read again stays", [left, w.missing], ["", "lily"]);
+
+  check("search: Main.qml has no place left that takes an unread deposit for a free name",
+    [/!\(root\.deposit !== null && root\.deposit\.tier === "locked"\)/.test(qml), qml.includes('visible: root.namesNet === "0.4" && root.missingState === "free"\n                        color: root.ink\n                        text: "Private names are off'),
+      qml.includes("visible: (root.missingState === \"free\" || underway) && root.wallet.length > 0"), qml.includes("visible: root.missingState === \"free\" && root.wallet.length === 0"), qml.includes('actionLabel: root.missingState === "failed" ? "Check again" : ""')],
+    [false, true, true, true, true]);
+  check("search: another registry's short length is never used", [/if \(readFrom !== registry \+ " " \+ sequencer\) \{\s+lockedUpTo = 0/.test(qml), /askLater\("settings", \[\], function\(value\) \{\s+if \(readFrom !== registry/.test(qml)], [true, true]);
+}
+
 process.exit(failures ? 1 : 0);
 
 // 0.19.20 (Jef, 2026-12-05): names already on LEZ 0.4.1 are not listed for moving; versions, not "old chain".
