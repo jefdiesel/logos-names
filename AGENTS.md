@@ -318,7 +318,15 @@ file per package per version, test the signed files, one GitHub release, the pac
   Live check on a test Basecamp: 5 skipped, a never-seen one handed out. Known limit: the app waits
   60 s for `token_new_account`; many skips on a slow wallet can outlast it.
 
-## 0.25.2: fixes from the four-tester quorum (branch quorum-fixes on bdffc7e)
+## Release 0.25.2 (release candidate, published 2026-12-24)
+
+- Build commit 22b8579, GitHub pre-release `names-0.25.2`, package repository and site updated. names-0.25.2.lgx sha256
+  abd125bc…, names_ui-0.25.2.lgx 53a0f9ab…; names tool unchanged at 0.24.4 (no new command-line release).
+- Tested with the signed files on a Mac (Basecamp 0.4.2 test copies): fresh install, and upgrade from 0.25.1 keeping its wallet.
+  Not tested: the app on Linux, restoring a backup elsewhere, the new QR code with a phone.
+- Stable: not before 2026-12-26 and only with the owner's yes.
+
+## 0.25.2: what changed (fixes from the four-tester quorum)
 
 - App changes only; module and app carry the version. Notes: CHANGES-0.25.2.md.
 - `phrase_not_confirmed` in the app settings = {wallet folder: ms}, written before `cli_create_wallet`, removed when the phrase
