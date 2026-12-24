@@ -1,7 +1,7 @@
 {
  "schemaVersion": 2,
  "repositoryName": "logos-names",
- "generatedAt": "2026-12-24T15:02:30Z",
+ "generatedAt": "2026-12-24T15:38:08Z",
  "packages": [
   {
    "name": "names",
@@ -570,74 +570,6 @@
    ]
   },
   {
-   "name": "lns_browser",
-   "versions": [
-    {
-     "releasedAt": "2026-12-24T12:39:32Z",
-     "publisherRef": "lns-browser-0.6.5",
-     "url": "https://github.com/jefdiesel/LNS_Browser/releases/download/lns-browser-0.6.5/lns_browser-0.6.5.lgx",
-     "urls": [
-      "https://github.com/jefdiesel/LNS_Browser/releases/download/lns-browser-0.6.5/lns_browser-0.6.5.lgx"
-     ],
-     "size": 998030,
-     "sha256": "383a816ea9a3963371ac2870c7f873095256406f4ce631d767b862233d5c7c4d",
-     "rootHash": "080c6c2a89a62f75e552b00725358913858b0374463d96b4c153302d219122b5",
-     "manifest": {
-      "author": "",
-      "category": "web",
-      "dependencies": [
-       {
-        "name": "names",
-        "version": ">=0.10.0"
-       },
-       {
-        "name": "lns_browser_core",
-        "version": ">=0.4.11"
-       }
-      ],
-      "description": "Native in-Basecamp browser for LNS sites. Pages cannot make internet requests, load trackers, or fetch arbitrary files; the browser only looks names up through the Names app, on the network chosen in Settings, and makes Logos Storage fetches (your node does not advertise what it fetched), including from the built-in seed peer (found by a DNS lookup of seed.lnsweb.online) unless turned off or replaced in Settings.",
-      "display_name": "LNS Browser",
-      "hashes": {
-       "assets": "c84acb6f9f45f0a2a32356bcbe4dc03cb41089fa5f4519cb8c1dafc2ff73eae4",
-       "root": "080c6c2a89a62f75e552b00725358913858b0374463d96b4c153302d219122b5",
-       "variants": "a83515231eaab52fbb4c2c02466f8ee5be2675a21be0ee25da53874e402bf2fb",
-       "variants/darwin-arm64": "1c00bc3e40781ea493d1a791a0f8d32ca0b32710ec75e178bc6cf8dc66f86641",
-       "variants/linux-amd64": "1c00bc3e40781ea493d1a791a0f8d32ca0b32710ec75e178bc6cf8dc66f86641",
-       "variants/linux-arm64": "1c00bc3e40781ea493d1a791a0f8d32ca0b32710ec75e178bc6cf8dc66f86641"
-      },
-      "icon": "assets/icon.png",
-      "main": {},
-      "manifestVersion": "0.6.0",
-      "name": "lns_browser",
-      "provides": [
-       {
-        "intent": "lns.browse"
-       }
-      ],
-      "type": "ui_qml",
-      "version": "0.6.5",
-      "view": "qml/Main.qml"
-     },
-     "signature": {
-      "algorithm": "ed25519",
-      "did": "did:jwk:eyJjcnYiOiJFZDI1NTE5Iiwia3R5IjoiT0tQIiwieCI6IndubmsyemJEWTI3VGxMZmpWbWhyYUlqR0FscHNkbF9DY0VUTUt3Yk5xbXMifQ",
-      "linkedDids": [],
-      "signature": "IzTSyaPXrsmp/3Ht7m9Afw4Y6bEd4nm0D/MXCrmvd8qbTDug40OFRilEFAQxmfCkUopZeK4yhE0z8vROy09FAg==",
-      "signer": {
-       "name": "LNS",
-       "url": "https://github.com/jefdiesel/LNS_Browser"
-      },
-      "version": 1
-     },
-     "icon": {
-      "path": "1e3d8571db1cdfe947b3c77264b80fc4ba45048f5799ae60ea3fb78688add41a.png",
-      "sha256": "1e3d8571db1cdfe947b3c77264b80fc4ba45048f5799ae60ea3fb78688add41a",
-      "size": 11443
-     }
-    }
-   ]
-  },
-  {
    "name": "vesting_ui",
    "versions": [
     {
@@ -695,6 +627,74 @@
       "path": "6cdfed6adcf57038793e8b013fa55b44ec2f8250701c5744522f2ecafcc49677.png",
       "sha256": "6cdfed6adcf57038793e8b013fa55b44ec2f8250701c5744522f2ecafcc49677",
       "size": 10042
+     }
+    }
+   ]
+  },
+  {
+   "name": "lns_browser",
+   "versions": [
+    {
+     "releasedAt": "2026-12-24T15:38:08Z",
+     "publisherRef": "lns-browser-0.6.7",
+     "url": "https://github.com/jefdiesel/LNS_Browser/releases/download/lns-browser-0.6.7/lns_browser-0.6.7.lgx",
+     "urls": [
+      "https://github.com/jefdiesel/LNS_Browser/releases/download/lns-browser-0.6.7/lns_browser-0.6.7.lgx"
+     ],
+     "size": 1018812,
+     "sha256": "07e675dc14dd8b840bee84c9c1efefdbaf6d75b4cf7bf1e9200fc38b4e74b163",
+     "rootHash": "3a6b2c7d354cc69667a8a90e261f209c3601db6fbf389bfed2614cb5fd0cab27",
+     "manifest": {
+      "author": "",
+      "category": "web",
+      "dependencies": [
+       {
+        "name": "names",
+        "version": ">=0.10.0"
+       },
+       {
+        "name": "lns_browser_core",
+        "version": ">=0.4.11"
+       }
+      ],
+      "description": "Native in-Basecamp browser for LNS sites. Pages cannot make internet requests, load trackers, or fetch arbitrary files; the browser only looks names up through the Names app, on the network chosen in Settings, and makes Logos Storage fetches (your node does not advertise what it fetched), including from the built-in seed peer (found by a DNS lookup of seed.lnsweb.online) unless turned off or replaced in Settings.",
+      "display_name": "LNS Browser",
+      "hashes": {
+       "assets": "c84acb6f9f45f0a2a32356bcbe4dc03cb41089fa5f4519cb8c1dafc2ff73eae4",
+       "root": "3a6b2c7d354cc69667a8a90e261f209c3601db6fbf389bfed2614cb5fd0cab27",
+       "variants": "8b3056b8c83f62d46aa11b38faa9e01ea71d87c7029002a69933cd0dd446fb67",
+       "variants/darwin-arm64": "4a1c4cb09e8f2d7d8645c7275c5547a8c7cd3a6047ef42159d0bf8aeef6d6f67",
+       "variants/linux-amd64": "4a1c4cb09e8f2d7d8645c7275c5547a8c7cd3a6047ef42159d0bf8aeef6d6f67",
+       "variants/linux-arm64": "4a1c4cb09e8f2d7d8645c7275c5547a8c7cd3a6047ef42159d0bf8aeef6d6f67"
+      },
+      "icon": "assets/icon.png",
+      "main": {},
+      "manifestVersion": "0.6.0",
+      "name": "lns_browser",
+      "provides": [
+       {
+        "intent": "lns.browse"
+       }
+      ],
+      "type": "ui_qml",
+      "version": "0.6.7",
+      "view": "qml/Main.qml"
+     },
+     "signature": {
+      "algorithm": "ed25519",
+      "did": "did:jwk:eyJjcnYiOiJFZDI1NTE5Iiwia3R5IjoiT0tQIiwieCI6IndubmsyemJEWTI3VGxMZmpWbWhyYUlqR0FscHNkbF9DY0VUTUt3Yk5xbXMifQ",
+      "linkedDids": [],
+      "signature": "8KtxVhYIw10YYytw96MVFAsOwY9V94f4t/vM6zlqiU6OVsPwvxnrU3lfx+/Zw09AUGaB5+I0kf9sMKoMBjYfAQ==",
+      "signer": {
+       "name": "LNS",
+       "url": "https://github.com/jefdiesel/LNS_Browser"
+      },
+      "version": 1
+     },
+     "icon": {
+      "path": "1e3d8571db1cdfe947b3c77264b80fc4ba45048f5799ae60ea3fb78688add41a.png",
+      "sha256": "1e3d8571db1cdfe947b3c77264b80fc4ba45048f5799ae60ea3fb78688add41a",
+      "size": 11443
      }
     }
    ]
