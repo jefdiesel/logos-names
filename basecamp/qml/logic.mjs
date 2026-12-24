@@ -172,11 +172,16 @@ export function amountDigits(text, max) {
 
 /// Why `text` can't be where a token goes (a name, `Public/<id>` or one of
 /// this wallet's `Private/<id>`), or "" if it looks right. The module checks
-/// it again.
-export function tokenToProblem(text) {
+/// it again. `definition`: the token being sent, for a Receive code made for one token.
+export function tokenToProblem(text, definition) {
     var to = String(text === null || text === undefined ? "" : text).trim()
     if (to === "")
         return "Enter a name, or Public/ and an account ID."
+    var read = parseRecipient(to, { token: definition })
+    if (to.indexOf(RECEIVE_CODE_PREFIX) === 0)
+        return read.error || ""
+    if (read.kind === "initial_key" || read.kind === "pay_address")
+        return "An initial key is only for LEZ. To send a token, ask for the address: Public/ and the account ID."
     if (/^(Public|Private)\//.test(to))
         return /^(Public|Private)\/[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(to) ? "" : "That isn't an account. It's Public/ (or Private/) and then the account ID, letters and digits."
     if (/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(to))
@@ -6228,6 +6233,7 @@ export function listingPriceProblem(text) {
 // and future 0.19.3 Send LEZ screens share one self-checking implementation.
 
 export const PAY_ADDRESS_PREFIX = "lezpay:"
+export const RECEIVE_CODE_PREFIX = "lez:"
 export const PAY_TEXT_KEY = "pay"
 export const UNSEEN_ACCOUNT_MSG =
     "This account is new on LEZ: ask for its initial key (66 characters starting 00) and paste that instead."
@@ -6479,7 +6485,10 @@ export function recipientReviewLabel(text, opts) {
 
 /// Shared recipient parser for Send screens (and 0.19.3 Send LEZ).
 /// Accepts a bare 66-hex initial key (first byte 00), legacy `lezpay:<id>+<key>`, `Public/<id>`
-/// (or bare mixed-case ID when `opts.acceptBarePublic` is true), or an LNS name
+/// (or bare mixed-case ID when `opts.acceptBarePublic` is true), `Public/<id> <initial key>` (what
+/// Receive's QR code and the phone app's Receive say; refused unless the key is that account's),
+/// `lez:<id>` and `lez:<id>?token=<definition>` (Receive's codes; the second only when
+/// `opts.token` is that token), or an LNS name
 /// (`alice`, `@alice`, `alice.lez`, `lns:alice`, `blog.alice`).
 export function parseRecipient(text, opts) {
     var raw = String(text === null || text === undefined ? "" : text).trim()
@@ -6490,6 +6499,24 @@ export function parseRecipient(text, opts) {
         if (!addr.ok)
             return { kind: "invalid", error: addr.error }
         return { kind: "pay_address", account: addr.account, publicAccount: addr.publicAccount, key: addr.key, encoded: addr.encoded }
+    }
+    if (raw.indexOf(RECEIVE_CODE_PREFIX) === 0) {
+        var code = /^lez:([1-9A-HJ-NP-Za-km-z]{32,44})(?:\?token=([1-9A-HJ-NP-Za-km-z]{32,44}))?$/.exec(raw)
+        if (!code || !decodeBase58_32(code[1]))
+            return { kind: "invalid", error: "That receive code isn't complete. Copy it again." }
+        // A token's account is no place for LEZ or for another token.
+        if (code[2] && code[2] !== String((opts && opts.token) || ""))
+            return { kind: "invalid", error: opts && opts.token ? "That code is for receiving a different token." : "That code is for receiving a token, not LEZ." }
+        return { kind: "public", account: code[1], publicAccount: "Public/" + code[1] }
+    }
+    var pair = /^(?:Public\/)?([1-9A-HJ-NP-Za-km-z]{32,44})\s+([0-9a-fA-F]+)$/.exec(raw)
+    if (pair) {
+        var pairKey = parseInitialKey(pair[2])
+        if (!pairKey.ok)
+            return { kind: "invalid", error: "The key after that account isn't an initial key. Ask for it again: 66 characters starting 00." }
+        if (pairKey.account !== pair[1])
+            return { kind: "invalid", error: "That initial key belongs to another account than the one before it. Ask for them again." }
+        return { kind: "initial_key", account: pairKey.account, publicAccount: pairKey.publicAccount, key: pairKey.key }
     }
     if (raw.indexOf("Public/") === 0) {
         var pubId = raw.substr(7)
@@ -6593,6 +6620,45 @@ export function receiveAddressInfo(walletAddress, cliAccounts, cliStatus) {
         }
     }
     return { shortAddress: shortAddress, paymentAddress: paymentAddress, publicKey: publicKey }
+}
+
+/// What Receive hands out for `account` on LEZ 0.4. `key`: its initial key (checked here against
+/// the account); `rows`: the Assets read's accounts; `token`: the token's definition on a token's
+/// tab. Returns `{ state, key, main, mainIsKey, line, copied, qr }` (`copied`: said after the main Copy):
+///  - state "used", "new", "unknown" (not read yet, or the read failed), or "token";
+///  - `main`, what the main Copy gives: the initial key only for an account known to be new, whose
+///    first payment is refused without it. Send takes that key after the first payment too;
+///  - `qr`: the phone app's scanner takes `Public/<id>`, alone or with the key after a space, and
+///    not a bare key. A token's code keeps `lez:…?token=`, which no scanner takes for a LEZ account.
+export function receiveOffer(account, key, rows, token) {
+    var bare = String(account || "").trim().replace(/^Public\//, "")
+    var none = { state: "unknown", key: "", main: "", mainIsKey: false, line: "", copied: "Copied.", qr: "" }
+    var asAddress = "Copied. Paste it where you're asked for your address."
+    if (!decodeBase58_32(bare))
+        return none
+    var address = "Public/" + bare
+    if (token)
+        return { state: "token", key: "", main: address, mainIsKey: false, line: "", copied: asAddress, qr: decodeBase58_32(String(token)) ? RECEIVE_CODE_PREFIX + bare + "?token=" + String(token) : "" }
+    var read = parseInitialKey(key)
+    var own = read.ok && read.account === bare ? read.key : ""
+    var found = accountFound(rows, bare)
+    if (found === true)
+        return { state: "used", key: own, main: address, mainIsKey: false, line: "", copied: asAddress, qr: address }
+    var isNew = found === false
+    var noKey = "Names doesn't have that key from your wallet yet."
+    return {
+        state: isNew ? "new" : "unknown",
+        key: own,
+        main: isNew && own !== "" ? own : address,
+        mainIsKey: isNew && own !== "",
+        line: isNew
+            ? (own !== "" ? "Your account is new on LEZ, so its first payment needs this key. Give it to whoever pays you first. It's safe to share."
+                          : "Your account is new on LEZ. Its first payment needs its initial key, and the address alone won't do. " + noKey)
+            : "Names can't tell yet whether this account is new on LEZ. If it is, its first payment needs its initial key. After that, the address is enough."
+                + (own !== "" ? "" : " " + noKey),
+        copied: isNew && own !== "" ? "Copied. Give it to whoever pays you first." : "Copied.",
+        qr: own !== "" ? address + " " + own : ""
+    }
 }
 
 // ── Names Messages v1 ────────────────────────────────────────────────────

@@ -4084,15 +4084,39 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     [true, true, true, true]);
 }
 
+// Send reads what Receive (here and in the phone app) gives out: an account with its initial key after it,
+// and Receive's `lez:` codes. A key of another account, or another token's code, is refused, never paid by the address.
+{
+  const L = await import("./qml/logic.mjs");
+  const key = "00" + "07".repeat(32), other = "00" + "08".repeat(32), id = L.keyAccountId(key);
+  const def = "9ANdXnWBPygeh3mJEDqAtk2AHG6uzZATeyUNyfvZBRVJ", def2 = "DbPGo6FeRLp7NaUWxQGC1WXpJkSQe1jbAqYVMQkCuuPw";
+  const want = { kind: "initial_key", account: id, publicAccount: "Public/" + id, key };
+  check("Send: Public/<id> <its initial key> is that account's initial key",
+    ["Public/" + id + " " + key, "  Public/" + id + "\n" + key.toUpperCase() + " ", id + " " + key].map((t) => L.parseRecipient(t)), [want, want, want]);
+  check("Send: an account with another account's key, a 64-hex key, another key type or two keys is refused",
+    [other, "07".repeat(32), "01" + "07".repeat(32), key + " " + key].map((k) => L.parseRecipient("Public/" + id + " " + k, { acceptBarePublic: true }).kind), ["invalid", "invalid", "invalid", "invalid"]);
+  check("Send: the mismatch is said", L.parseRecipient("Public/" + id + " " + other).error, "That initial key belongs to another account than the one before it. Ask for them again.");
+  check("Send: Receive's own codes", [L.parseRecipient("lez:" + id), L.parseRecipient("lez:" + id + "?token=" + def, { token: def })].map((p) => p.publicAccount), ["Public/" + id, "Public/" + id]);
+  check("Send: a token's code is refused for LEZ and for another token, a broken one too",
+    [L.parseRecipient("lez:" + id + "?token=" + def), L.parseRecipient("lez:" + id + "?token=" + def, { token: def2 }), L.parseRecipient("lez:" + id + "?token="), L.parseRecipient("lez:nope")].map((p) => p.error),
+    ["That code is for receiving a token, not LEZ.", "That code is for receiving a different token.", "That receive code isn't complete. Copy it again.", "That receive code isn't complete. Copy it again."]);
+  check("Send a token: its own code goes; an initial key says to ask for the address",
+    [L.tokenToProblem("lez:" + id + "?token=" + def, def), L.tokenToProblem("lez:" + id + "?token=" + def, def2) !== "", ...[key, "Public/" + id + " " + key].map((t) => L.tokenToProblem(t, def))],
+    ["", true, ...Array(2).fill("An initial key is only for LEZ. To send a token, ask for the address: Public/ and the account ID.")]);
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  const isAccount = new Function("Logic", "return " + qml.slice(qml.indexOf("function payIsAccount(to)"), qml.indexOf("/// Why the account or initial key in the Pay field")))(L);
+  check("Main.qml: a code or a pair that can't be paid is said as that, never looked up as a name",
+    ["lez:" + id + "?token=" + def, "Public/" + id + " " + other, id + " " + other, "jef", "blog.alice"].map(isAccount), [true, true, true, false, false]);
+  check("Main.qml: Send reads To for the token it sends, and another From reads To again as it was typed",
+    [(qml.match(/token: (root\.)?sendKind === "token" \? (root\.)?sendDefinition : ""/g) || []).length, qml.includes("Logic.tokenToProblem(sendTo.text, definition)"), qml.includes("root.openSend(modelData, sendTo.text.trim())")], [2, true, true]);
+}
+
 // 0.21.6 #6: Receive on LEZ 0.4 has the account in full, Copy that says "Copied", and a QR code
 // made in the app (qr.mjs, checked module for module against qrcode-generator 2.0.4 when written).
 {
   const Q = await import("./qml/qr.mjs");
   const { createHash } = await import("node:crypto");
-  const id = "4gqTipjNAXS9yS7HBzAHwDwNYK9zmShAFDnfuvdFxwND", def = "DtFUN7joXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX8BzD";
-  check("receiveText: lez:<account id>, ?token=<definition> for an added token, nothing for a non-account",
-    [Q.receiveText("Public/" + id, ""), Q.receiveText(id, def), Q.receiveText("Private/x", ""), Q.receiveText(id, "nope")],
-    ["lez:" + id, "lez:" + id + "?token=" + def, "", "lez:" + id]);
+  const id = "4gqTipjNAXS9yS7HBzAHwDwNYK9zmShAFDnfuvdFxwND";
   const q = Q.qrRows("lez:" + id);
   const finder = ["1111111", "1000001", "1011101", "1011101", "1011101", "1000001", "1111111"];
   check("qrRows: version 4 (33 modules), square, the three finder patterns",
@@ -6058,9 +6082,59 @@ check("poolAgreedText: add and remove carry the plan; bad or missing values ask 
       Logic.publicReceivingKey(accts, ACC, "0"),
     ],
     ["", "", KEY, KEY]);
+  // (Receive on LEZ 0.4 asks it inside Logic.receiveOffer.)
   check("0.23.9-F (F3): Main.qml wires Logic.accountFound in all three callers",
     (qml.match(/Logic\.accountFound\(/g) || []).length,
     3);
+}
+
+// Receive on LEZ 0.4 gives a new account's initial key, whose first payment the address can't take: every
+// string its main Copy and its QR code can hold is read by Send as that same account.
+{
+  const L = await import("./qml/logic.mjs");
+  const Q = await import("./qml/qr.mjs");
+  const key = "00" + "07".repeat(32), otherKey = "00" + "08".repeat(32), id = L.keyAccountId(key), ACC = "Public/" + id;
+  const def = "9ANdXnWBPygeh3mJEDqAtk2AHG6uzZATeyUNyfvZBRVJ";
+  const rows = { used: [{ account: ACC, found: true }], new: [{ account: ACC, found: false }], unread: [{ account: ACC, found: false, unread: true }], unlisted: [{ account: "Public/" + def, found: true }], none: null };
+  const offer = (r, k, t) => L.receiveOffer(ACC, k, rows[r], t || "");
+  check("Receive: new gives the key, used and not known give the address; the code holds what the phone app reads",
+    ["new", "used", "unread", "unlisted", "none"].map((r) => { const o = offer(r, key); return [o.state, o.main, o.mainIsKey, o.qr]; }),
+    [["new", key, true, ACC + " " + key], ["used", ACC, false, ACC], ...Array(3).fill(["unknown", ACC, false, ACC + " " + key])]);
+  check("Receive: no key, or another account's, is never given out, and the page says the address alone won't do",
+    ["", otherKey, "ab".repeat(32)].map((k) => { const o = offer("new", k); return [o.main, o.mainIsKey, o.key, o.qr, o.line.includes("the address alone won't do")]; }), Array(3).fill([ACC, false, "", "", true]));
+  check("Receive: a used account has no line to read; not known says so, not that it is new",
+    [offer("used", key).line, /can't tell yet/.test(offer("none", key).line), /is new on LEZ,/.test(offer("none", key).line)], ["", true, false]);
+  check("Receive: only a used account's address is said to do wherever an address is asked for",
+    [offer("new", key), offer("new", ""), offer("none", key), offer("used", key), offer("new", key, def)].map((o) => o.copied),
+    ["Copied. Give it to whoever pays you first.", "Copied.", "Copied.", ...Array(2).fill("Copied. Paste it where you're asked for your address.")]);
+  check("Receive: the first payment read turns the page to the address", [offer("new", key).main, offer("used", key).main], [key, ACC]);
+  check("Receive: nothing for a private or empty account", ["", "Private/" + id + "x", "Public/nope"].map((a) => { const o = L.receiveOffer(a, key, rows.new, ""); return o.main + o.qr; }), ["", "", ""]);
+  // The phone app's scanner (its app/index.html, parseScan, 0.5.70).
+  const phone = /^(?:Public\/)?([1-9A-HJ-NP-Za-km-z]{32,44})(?: ([0-9a-fA-F]{64}|[0-9a-fA-F]{66}))?$/;
+  const wrong = [], seen = new Set();
+  for (const r of Object.keys(rows)) for (const k of [key, key.toUpperCase(), "", otherKey, "ab".repeat(32)]) {
+    const o = offer(r, k);
+    for (const t of [o.main, o.qr].filter(Boolean)) {
+      seen.add(t);
+      const p = L.parseRecipient(t, { acceptBarePublic: true });
+      if (p.publicAccount !== ACC || p.error) wrong.push(["Send", r, k, t]);
+    }
+    if (o.main === "" || (o.qr !== "" && (phone.exec(o.qr) || [])[1] !== id)) wrong.push(["phone", r, k, o.qr]);
+    if (o.qr !== "" && Q.qrRows(o.qr) === null) wrong.push(["code", r, k, o.qr]);
+    // The address is given as enough only for an account the chain has.
+    if (r !== "used" && o.line === "") wrong.push(["said", r, k]);
+  }
+  check("Receive: every main Copy and code is read by Send, and every code by the phone, as this account", [wrong, seen.size], [[], 3]);
+  const tok = offer("new", key, def);
+  check("Receive a token: its address and its own code, both read by a send of that token; the code is not for LEZ",
+    [tok.main, tok.qr, tok.key, L.tokenToProblem(tok.main, def), L.tokenToProblem(tok.qr, def), L.parseRecipient(tok.qr, { token: def }).publicAccount, L.parseRecipient(tok.qr).kind, phone.test(tok.qr)],
+    [ACC, "lez:" + id + "?token=" + def, "", "", "", ACC, "invalid", false]);
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  const card = qml.slice(qml.indexOf("id: receive04\n"), qml.indexOf("id: receivePublicCard"));
+  check("Main.qml: the card gives out only what receiveOffer says, and reads on by the tick that is there",
+    [(card.match(/root\.copy\([^)]*\)/g) || []).filter((c) => !/heldReceive|modelData/.test(c)),
+     qml.includes("Qr.qrRows(receiveGives.qr)"), qml.includes("onReceive04OnViewChanged: if (receive04OnView) loadBridgeNet()"), qml.includes('walletNet === "0.4" && (bridgeNetOnView || receive04OnView)')],
+    [["root.copy(root.receiveGives.main, receive04.mainWhat)", 'root.copy(root.receiveGives.qr, "The payment code")', 'root.copy(root.receiveGives.key, "Initial key")', 'root.copy(root.receiveAccount04, "Your account")', 'root.copy(root.receiveGives.key, "Initial key")'], true, true, true]);
 }
 
 // 0.23.9 HL round 1, Group G (F5): narrow Assets rows hide chip, keep gear, add Copy address in opened row.
