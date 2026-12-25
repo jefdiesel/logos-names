@@ -1,7 +1,7 @@
 {
  "schemaVersion": 2,
  "repositoryName": "logos-names",
- "generatedAt": "2026-12-24T23:28:15Z",
+ "generatedAt": "2026-12-25T04:46:00Z",
  "packages": [
   {
    "name": "names",
@@ -570,68 +570,6 @@
    ]
   },
   {
-   "name": "vesting_ui",
-   "versions": [
-    {
-     "releasedAt": "2026-12-24T15:02:30Z",
-     "publisherRef": "vest-0.11.4",
-     "url": "https://github.com/jefdiesel/vest/releases/download/vest-0.11.4/vesting_ui-0.11.4.lgx",
-     "urls": [
-      "https://github.com/jefdiesel/vest/releases/download/vest-0.11.4/vesting_ui-0.11.4.lgx"
-     ],
-     "size": 658128,
-     "sha256": "9d1c4d2acec6b316a14726fbee143a06c69f2ef1929a7d28a33e8a62d5fb0cce",
-     "rootHash": "9319e1c987c291fa4a6aac9d44a83fa1e101fe15d211eda7a5a2b9e29ee35bfd",
-     "manifest": {
-      "author": "lns:vest",
-      "category": "finance",
-      "dependencies": [
-       {
-        "name": "vesting",
-        "version": ">=0.10.1"
-       }
-      ],
-      "description": "Pay tokens out over time, or claim what has vested to you; opens read-only without a wallet, and signs through Names Wallet or a LEZ wallet folder",
-      "display_name": "Vest",
-      "hashes": {
-       "assets": "49f3c886ec3c31aa8d00f41c123d037fb5cd0a0b3a4e5f97398525cdcaa89aa1",
-       "root": "9319e1c987c291fa4a6aac9d44a83fa1e101fe15d211eda7a5a2b9e29ee35bfd",
-       "variants": "39a1d951e42891918b08591ea9d06b7260b37954af827fde6fd0f4c7652b7d72",
-       "variants/darwin-arm64": "3d2d1591439e78ed1392ca5b560c1f3523741f757ed43c8576387b93ee62c6b5",
-       "variants/linux-amd64": "3d2d1591439e78ed1392ca5b560c1f3523741f757ed43c8576387b93ee62c6b5",
-       "variants/linux-arm64": "3d2d1591439e78ed1392ca5b560c1f3523741f757ed43c8576387b93ee62c6b5"
-      },
-      "icon": "assets/icon.png",
-      "main": {},
-      "manifestVersion": "0.6.0",
-      "name": "vesting_ui",
-      "optional_dependencies": [
-       "names"
-      ],
-      "type": "ui_qml",
-      "version": "0.11.4",
-      "view": "qml/Main.qml"
-     },
-     "signature": {
-      "algorithm": "ed25519",
-      "did": "did:jwk:eyJjcnYiOiJFZDI1NTE5Iiwia3R5IjoiT0tQIiwieCI6IndubmsyemJEWTI3VGxMZmpWbWhyYUlqR0FscHNkbF9DY0VUTUt3Yk5xbXMifQ",
-      "linkedDids": [],
-      "signature": "CqhfeSsSJVJnxvDPnHww2s7TfOpluWDC0qfaJrCKaZdWU3fJ4gtpYVsmY6BUO8xzf9XEHnr36sitLKMe3gdTCg==",
-      "signer": {
-       "name": "LNS",
-       "url": "https://github.com/jefdiesel/logos-names"
-      },
-      "version": 1
-     },
-     "icon": {
-      "path": "6cdfed6adcf57038793e8b013fa55b44ec2f8250701c5744522f2ecafcc49677.png",
-      "sha256": "6cdfed6adcf57038793e8b013fa55b44ec2f8250701c5744522f2ecafcc49677",
-      "size": 10042
-     }
-    }
-   ]
-  },
-  {
    "name": "lns_browser",
    "versions": [
     {
@@ -751,6 +689,68 @@
        "url": "https://github.com/jefdiesel/logos-game-audio"
       },
       "version": 1
+     }
+    }
+   ]
+  },
+  {
+   "name": "vesting_ui",
+   "versions": [
+    {
+     "releasedAt": "2026-12-25T04:46:00Z",
+     "publisherRef": "vest-0.11.5",
+     "url": "https://github.com/jefdiesel/vest/releases/download/vest-0.11.5/vesting_ui-0.11.5.lgx",
+     "urls": [
+      "https://github.com/jefdiesel/vest/releases/download/vest-0.11.5/vesting_ui-0.11.5.lgx"
+     ],
+     "size": 660057,
+     "sha256": "37ee93eb5df50b1a540c294413671ccfd9194e73e36b5a13a124a5da086116a1",
+     "rootHash": "ac78259033a61acb58448c983c07fd3f4111a1a7054268e4fe9a159c84027855",
+     "manifest": {
+      "author": "lns:vest",
+      "category": "finance",
+      "dependencies": [
+       {
+        "name": "vesting",
+        "version": ">=0.10.1"
+       }
+      ],
+      "description": "Pay tokens out over time, or claim what has vested to you; opens read-only without a wallet, and signs through Names Wallet or a LEZ wallet folder",
+      "display_name": "Vest",
+      "hashes": {
+       "assets": "49f3c886ec3c31aa8d00f41c123d037fb5cd0a0b3a4e5f97398525cdcaa89aa1",
+       "root": "ac78259033a61acb58448c983c07fd3f4111a1a7054268e4fe9a159c84027855",
+       "variants": "515e8e5ef59c784258ed5e276692d902fc17554099e5fb3e0bcdae3b1948f288",
+       "variants/darwin-arm64": "c426a6a3648e83ffc73ffa22590154d1d09ae2ddfd7c8979a491bd956169b604",
+       "variants/linux-amd64": "c426a6a3648e83ffc73ffa22590154d1d09ae2ddfd7c8979a491bd956169b604",
+       "variants/linux-arm64": "c426a6a3648e83ffc73ffa22590154d1d09ae2ddfd7c8979a491bd956169b604"
+      },
+      "icon": "assets/icon.png",
+      "main": {},
+      "manifestVersion": "0.6.0",
+      "name": "vesting_ui",
+      "optional_dependencies": [
+       "names"
+      ],
+      "type": "ui_qml",
+      "version": "0.11.5",
+      "view": "qml/Main.qml"
+     },
+     "signature": {
+      "algorithm": "ed25519",
+      "did": "did:jwk:eyJjcnYiOiJFZDI1NTE5Iiwia3R5IjoiT0tQIiwieCI6IndubmsyemJEWTI3VGxMZmpWbWhyYUlqR0FscHNkbF9DY0VUTUt3Yk5xbXMifQ",
+      "linkedDids": [],
+      "signature": "/4D7Zp+Sp6cfcOI9oWslFmSeJpsmra0uBCk2IvNuzol1dQs3HIC0fxECg9YUbU72yJcZzoXu3/S0Z1A/H3SfAQ==",
+      "signer": {
+       "name": "LNS",
+       "url": "https://github.com/jefdiesel/logos-names"
+      },
+      "version": 1
+     },
+     "icon": {
+      "path": "6cdfed6adcf57038793e8b013fa55b44ec2f8250701c5744522f2ecafcc49677.png",
+      "sha256": "6cdfed6adcf57038793e8b013fa55b44ec2f8250701c5744522f2ecafcc49677",
+      "size": 10042
      }
     }
    ]
