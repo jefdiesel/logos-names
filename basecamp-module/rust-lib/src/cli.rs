@@ -968,7 +968,11 @@ pub fn run_restore_wallet(setup: &Setup, phrase: &str) -> Result<Value, String> 
         return Err("a recovery phrase is 12 to 24 words".to_owned());
     }
     let output = run_with_input(setup, vec!["module".to_owned(), "restore".to_owned()], &format!("{phrase}\n"), SETUP_PATIENCE)?;
-    serde_json::from_str(last_line(&output)).map_err(|_| "the names CLI restored the wallet but didn't say its accounts".to_owned())
+    // The tool's prompt ("Input recovery phrase: ") has no line end, so its answer follows on the
+    // same line.
+    let line = last_line(&output);
+    let answer = line.find('{').map_or(line, |at| &line[at..]);
+    serde_json::from_str(answer).map_err(|_| "the names CLI restored the wallet but didn't say its accounts".to_owned())
 }
 
 pub fn run_create_wallet(setup: &Setup) -> Result<Value, String> {

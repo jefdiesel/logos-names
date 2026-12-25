@@ -9066,10 +9066,11 @@ impl NamesModule for Names {
             let part = payload["networks"].as_array().and_then(|list| list.iter().find(|n| n["id"] == net.id())).ok_or("this backup holds no wallet for that network")?;
             let files = backup::files_of(part)?;
             let dir = self.wallet_dir_of(net).ok_or("there is no wallet folder for that network here")?;
-            let written = backup::restore_into(&dir, &files)?;
+            let restored = backup::restore_into(&dir, &files)?;
             drop(files);
             self.forget_mine();
-            Ok(json!({ "network": net.id(), "folder": dir.display().to_string(), "files": written, "accounts": part["accounts"] }))
+            Ok(json!({ "network": net.id(), "folder": dir.display().to_string(), "files": restored.files, "accounts": part["accounts"],
+                       "kept": restored.kept.map(|kept| kept.display().to_string()) }))
         })())
     }
 
@@ -21977,6 +21978,69 @@ mod tests {
         as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
         assert_eq!(stamp(1_794_700_200), "20261114-2350");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The names tool writes its default settings file on any wallet read, so one tap on Wallet in
+    /// a blank Basecamp left a `wallet_config.json` with no wallet, and a backup file could never
+    /// be restored there (0.25.2). Now the settings file is moved aside and the wallet comes back.
+    #[test]
+    fn a_backup_restores_where_only_a_settings_file_is() {
+        let (mut names, dir) = with_fake_cli("backup-config", "true");
+        let wallet = dir.join("wallet");
+        std::fs::write(wallet.join(cli::STORAGE_FILE), json!({ "key_chain": { "accounts": [
+            { "Public": { "account_id": "CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk", "data": {} } } ] } }).to_string()).unwrap();
+        std::fs::write(wallet.join("wallet_config.json"), r#"{"from":"the backup"}"#).unwrap();
+        let store = std::fs::read(wallet.join(cli::STORAGE_FILE)).unwrap();
+        let file = dir.join("out").join("b.lnsbackup").to_string_lossy().into_owned();
+        assert_eq!(parsed(&names.backup_make("lez-0.3".into(), "a long password".into(), file.clone()))["success"], true);
+        // What the tool (0.24.4) writes in a blank folder, then settings a person changed.
+        let default = r#"{"fee_headroom_blocks":5,"gas_limit":10000000,"public_gas_margin_percent":25,"seq_block_poll_max_amount":20,"seq_poll_max_retries":5,"seq_poll_timeout":"12s","seq_tx_poll_max_blocks":5,"sequencer":{"sequencer_addr":"https://testnet.lez.logos.co/"}}"#;
+        let changed = r#"{"sequencer":{"sequencer_addr":"http://127.0.0.1:3040/"},"gas_limit":7}"#;
+        for (there, kept) in [(default, "wallet_config.json.before-restore"), (changed, "wallet_config.json.before-restore.1")] {
+            std::fs::remove_file(wallet.join(cli::STORAGE_FILE)).unwrap();
+            std::fs::write(wallet.join("wallet_config.json"), there).unwrap();
+            let restored = parsed(&names.backup_restore(file.clone(), "a long password".into(), "lez-0.3".into()));
+            assert_eq!(restored["success"], true, "{restored}");
+            assert_eq!(std::fs::read(wallet.join(cli::STORAGE_FILE)).unwrap(), store);
+            assert_eq!(std::fs::read_to_string(wallet.join("wallet_config.json")).unwrap(), r#"{"from":"the backup"}"#);
+            assert_eq!(std::fs::read_to_string(wallet.join(kept)).unwrap(), there, "what was there is kept beside it");
+            assert_eq!(restored["value"]["kept"], wallet.join(kept).display().to_string(), "and said");
+        }
+        // The file kept aside is no part of the next backup.
+        assert!(backup::wallet_files(&wallet).unwrap().iter().all(|(name, _)| !name.contains("before-restore")));
+        // A file that may hold more than settings still stops it, and nothing is moved.
+        std::fs::remove_file(wallet.join(cli::STORAGE_FILE)).unwrap();
+        std::fs::write(wallet.join("names.json"), "{}").unwrap();
+        std::fs::write(wallet.join("wallet_config.json"), changed).unwrap();
+        let with_names = dir.join("out").join("n.lnsbackup");
+        let part = backup::Part { network: "lez-0.3".into(), files: vec![(cli::STORAGE_FILE.into(), store.clone()), ("names.json".into(), b"[]".to_vec()), ("wallet_config.json".into(), b"{}".to_vec())] };
+        backup::write_file(&with_names, &backup::seal(&[part], "a long password", 1).unwrap()).unwrap();
+        let refused = parsed(&names.backup_restore(with_names.to_string_lossy().into_owned(), "a long password".into(), "lez-0.3".into()));
+        assert!(refused["error"].as_str().unwrap_or_default().contains("names.json is in"), "{refused}");
+        assert_eq!(std::fs::read_to_string(wallet.join("names.json")).unwrap(), "{}");
+        assert_eq!(std::fs::read_to_string(wallet.join("wallet_config.json")).unwrap(), changed);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The names tool (every version so far) prints its prompt and its answer on one line, so a
+    /// phrase restore that worked was said to have failed (0.25.2). An answer on a line of its own
+    /// is read too, and one without accounts is still said to be that.
+    #[test]
+    fn a_phrase_restore_reads_the_answer_after_the_tools_prompt() {
+        for (label, prompt) in [("prompt", "Input recovery phrase: "), ("line", "Input recovery phrase: \\n"), ("bare", "")] {
+            let tail = format!("cat > /dev/null; printf '{prompt}'; echo '{{\"moved\":[],\"private\":\"P1\",\"public\":[\"A1\",\"A2\"]}}'");
+            let (mut names, dir) = with_fake_cli(&format!("restore-{label}"), &tail);
+            std::fs::remove_file(dir.join("wallet").join(cli::STORAGE_FILE)).unwrap();
+            let restored = parsed(&names.cli_restore_wallet("abandon ".repeat(23) + "art"));
+            assert_eq!(restored["success"], true, "{label}: {restored}");
+            assert_eq!(restored["value"]["public"], json!(["A1", "A2"]), "{label}");
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        let (mut names, dir) = with_fake_cli("restore-silent", "cat > /dev/null; printf 'Input recovery phrase: '");
+        std::fs::remove_file(dir.join("wallet").join(cli::STORAGE_FILE)).unwrap();
+        let silent = parsed(&names.cli_restore_wallet("abandon ".repeat(23) + "art"));
+        assert!(silent["error"].as_str().unwrap_or_default().contains("didn't say its accounts"), "{silent}");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

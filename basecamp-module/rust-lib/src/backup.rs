@@ -44,6 +44,11 @@ pub const KDF_P_RANGE: std::ops::RangeInclusive<u32> = 1..=4;
 /// Left in a wallet folder while a restore writes it; a restore that died midway is recognised
 /// by it, and the files it lists (its own) are removed before trying again.
 pub const RESTORE_MARKER: &str = ".names-restore-in-progress";
+/// The names tool's settings file. It writes one with its defaults on any wallet read, also where
+/// no wallet is, and it holds no key: a restore moves it aside instead of stopping at it.
+pub const SETTINGS_FILE: &str = "wallet_config.json";
+/// What a settings file moved aside is called (numbered if taken); `wanted` leaves it out.
+const KEPT_SUFFIX: &str = ".before-restore";
 /// The most files and bytes one wallet folder may put in a backup.
 const MAX_WALLET_FILES: usize = 32;
 const MAX_WALLET_BYTES: u64 = 16 << 20;
@@ -306,9 +311,37 @@ pub fn write_file(path: &Path, sealed: &[u8]) -> Result<(), String> {
     result
 }
 
+/// What a restore did: the files it wrote, and where the settings file that was there is kept.
+#[derive(Debug)]
+pub struct Restored {
+    pub files: Vec<String>,
+    pub kept: Option<PathBuf>,
+}
+
+/// Moves the settings file in `dir`, if there is one, to a name of its own beside it.
+fn set_settings_aside(dir: &Path) -> Result<Option<PathBuf>, String> {
+    let path = dir.join(SETTINGS_FILE);
+    // Only a plain file: a link or a folder there was put there by hand, and stops the restore.
+    if !path.symlink_metadata().is_ok_and(|meta| meta.is_file()) {
+        return Ok(None);
+    }
+    let kept = (0u32..)
+        .map(|n| dir.join(if n == 0 { format!("{SETTINGS_FILE}{KEPT_SUFFIX}") } else { format!("{SETTINGS_FILE}{KEPT_SUFFIX}.{n}") }))
+        .find(|kept| kept.symlink_metadata().is_err())
+        .ok_or("no free name for the old settings file")?;
+    std::fs::rename(&path, &kept).map_err(|_| format!("{SETTINGS_FILE} in {} can't be moved aside, so nothing was restored or changed", dir.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(Some(kept))
+}
+
 /// Puts a backup's wallet files into `dir`, which must hold no wallet: the folder is made (700)
-/// if missing, and each file is written new (600), never over one that is there.
-pub fn restore_into(dir: &Path, files: &[(String, Vec<u8>)]) -> Result<Vec<String>, String> {
+/// if missing, and each file is written new (600), never over one that is there. A settings file
+/// with no wallet beside it (`SETTINGS_FILE`) is moved aside; any other file there stops it.
+pub fn restore_into(dir: &Path, files: &[(String, Vec<u8>)]) -> Result<Restored, String> {
     let marker = dir.join(RESTORE_MARKER);
     if dir.join("storage.json").exists() {
         return Err(format!("there is a wallet in {} already, so nothing was restored or changed", dir.display()));
@@ -317,11 +350,17 @@ pub fn restore_into(dir: &Path, files: &[(String, Vec<u8>)]) -> Result<Vec<Strin
     // (the store, written last, isn't among them), so they go before this one starts.
     if let Ok(text) = std::fs::read_to_string(&marker) {
         for name in text.lines().filter(|name| wanted(name)) {
+            // The settings file may be the tool's or the person's by now: only the backup's own goes.
+            if name == SETTINGS_FILE && !files.iter().any(|(n, bytes)| n == name && std::fs::read(dir.join(name)).is_ok_and(|there| there == *bytes)) {
+                continue;
+            }
             let _ = std::fs::remove_file(dir.join(name));
         }
         let _ = std::fs::remove_file(&marker);
     }
-    if let Some((name, _)) = files.iter().find(|(name, _)| dir.join(name).exists()) {
+    let settings = files.iter().any(|(name, _)| name == SETTINGS_FILE);
+    let movable = |name: &str| name == SETTINGS_FILE && dir.join(name).symlink_metadata().is_ok_and(|meta| meta.is_file());
+    if let Some((name, _)) = files.iter().find(|(name, _)| dir.join(name).exists() && !movable(name)) {
         return Err(format!("{name} is in {} already, so nothing was restored or changed", dir.display()));
     }
     private_dir(dir).map_err(|_| format!("the wallet folder {} can't be made", dir.display()))?;
@@ -330,10 +369,14 @@ pub fn restore_into(dir: &Path, files: &[(String, Vec<u8>)]) -> Result<Vec<Strin
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
     }
+    // Before the marker is written: what the marker lists is the restore's own.
+    let kept = if settings { set_settings_aside(dir)? } else { None };
     let names: String = files.iter().map(|(name, _)| format!("{name}\n")).collect();
-    let mut note = private_file(&marker).map_err(|_| format!("the wallet folder {} can't be written", dir.display()))?;
-    note.write_all(names.as_bytes()).and_then(|_| note.sync_all()).map_err(|_| format!("the wallet folder {} can't be written", dir.display()))?;
-    drop(note);
+    let noted = private_file(&marker).and_then(|mut note| note.write_all(names.as_bytes()).and_then(|_| note.sync_all()));
+    if noted.is_err() {
+        undo(dir, &[], kept.as_deref());
+        return Err(format!("the wallet folder {} can't be written", dir.display()));
+    }
     let mut written = Vec::new();
     // The store last: a folder without storage.json is no wallet, so a half-done restore
     // never looks like one.
@@ -344,24 +387,29 @@ pub fn restore_into(dir: &Path, files: &[(String, Vec<u8>)]) -> Result<Vec<Strin
         let mut file = match private_file(&path) {
             Ok(file) => file,
             Err(_) => {
-                undo(dir, &written);
+                undo(dir, &written, kept.as_deref());
                 return Err(format!("{name} can't be written in {}; nothing was restored", dir.display()));
             }
         };
         if file.write_all(bytes).and_then(|_| file.sync_all()).is_err() {
             written.push(name.clone());
-            undo(dir, &written);
+            undo(dir, &written, kept.as_deref());
             return Err(format!("{name} couldn't be written in {}; nothing was restored", dir.display()));
         }
         written.push(name.clone());
     }
     let _ = std::fs::remove_file(&marker);
-    Ok(written)
+    Ok(Restored { files: written, kept })
 }
 
-fn undo(dir: &Path, written: &[String]) {
+/// Takes back a restore that failed: its own files, its marker, and the settings back in place.
+fn undo(dir: &Path, written: &[String], kept: Option<&Path>) {
     for name in written {
         let _ = std::fs::remove_file(dir.join(name));
+    }
+    let settings = dir.join(SETTINGS_FILE);
+    if let Some(kept) = kept.filter(|_| settings.symlink_metadata().is_err()) {
+        let _ = std::fs::rename(kept, settings);
     }
     let _ = std::fs::remove_file(dir.join(RESTORE_MARKER));
 }
@@ -444,7 +492,7 @@ mod tests {
         // Restored into an empty tree: byte for byte.
         let target = home.join("restored").join("lez-0.4").join("wallet");
         let written = restore_into(&target, &files_of(net).unwrap()).unwrap();
-        assert_eq!(written.len(), 4);
+        assert_eq!((written.files.len(), written.kept), (4, None));
         for (name, bytes) in &files {
             assert_eq!(&std::fs::read(target.join(name)).unwrap(), bytes, "{name}");
         }
@@ -553,7 +601,7 @@ mod tests {
         std::fs::write(target.join("names.json"), b"half").unwrap();
         std::fs::write(target.join(RESTORE_MARKER), "names.json\nstorage.nullifiers\nwallet_config.json\nstorage.json\n").unwrap();
         let written = restore_into(&target, &files).unwrap();
-        assert_eq!(written.len(), files.len());
+        assert_eq!(written.files.len(), files.len());
         assert_eq!(std::fs::read(target.join("names.json")).unwrap(), b"{\"names\":[]}");
         assert!(!target.join(RESTORE_MARKER).exists());
         // Without a marker, a file that is there is never touched.
@@ -562,6 +610,40 @@ mod tests {
         std::fs::write(other.join("names.json"), b"someone's").unwrap();
         assert!(restore_into(&other, &files).unwrap_err().contains("already"));
         assert_eq!(std::fs::read(other.join("names.json")).unwrap(), b"someone's");
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    /// Settings a person changed after a restore died midway are kept, though the marker lists that
+    /// file; a restore that fails puts the settings back where they were.
+    #[test]
+    fn settings_are_never_lost_by_a_restore_that_fails() {
+        let home = scratch("settings");
+        let live = home.join("w");
+        wallet(&live);
+        let files = wallet_files(&live).unwrap();
+        let target = home.join("t");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join(RESTORE_MARKER), "names.json\nwallet_config.json\nstorage.json\n").unwrap();
+        std::fs::write(target.join("wallet_config.json"), b"{\"mine\":1}").unwrap();
+        restore_into(&target, &files).unwrap();
+        assert_eq!(std::fs::read(target.join("wallet_config.json.before-restore")).unwrap(), b"{\"mine\":1}");
+        assert_eq!(std::fs::read(target.join("wallet_config.json")).unwrap(), b"{\"sequencer\":{}}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(target.join("wallet_config.json.before-restore")).unwrap().permissions().mode() & 0o777, 0o600);
+            // names.json can't be written (a link to nowhere is in its place): all undone.
+            let other = home.join("o");
+            std::fs::create_dir_all(&other).unwrap();
+            std::fs::write(other.join("wallet_config.json"), b"{\"mine\":2}").unwrap();
+            std::os::unix::fs::symlink(home.join("nowhere"), other.join("names.json")).unwrap();
+            let failed = restore_into(&other, &files).err().unwrap();
+            assert!(failed.contains("nothing was restored"), "{failed}");
+            assert_eq!(std::fs::read(other.join("wallet_config.json")).unwrap(), b"{\"mine\":2}", "put back");
+            let mut left: Vec<String> = std::fs::read_dir(&other).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+            left.sort();
+            assert_eq!(left, ["names.json", "wallet_config.json"], "nothing else left behind");
+        }
         std::fs::remove_dir_all(&home).unwrap();
     }
 
