@@ -6751,7 +6751,7 @@ Item {
             restoreOpen = false
             restoreDone = oldWallet
                 ? (namesNet === "0.4" ? "Your new LEZ 0.4.1 wallet is ready. The old files were kept beside it; your recovery phrase gives new account IDs here, and old names come over via Move my names." : "Your wallet is back. The old files were kept beside it.")
-                : (namesNet === "0.4" ? "Your wallet is restored on LEZ 0.4.1. An old rc3 recovery phrase gives new account IDs here; old names come over via Move my names." : "Your wallet is restored: the same public accounts as the wallet this phrase made.")
+                : Logic.phraseRestoredLine(namesNet)
             loadCliStatus()
             loadCliBalance()
             loadCliMine()
@@ -7328,8 +7328,11 @@ Item {
         onTriggered: {
             var waiting = root.missing !== "" && root.cliPendingFor(root.missing) !== null ? root.missing : ""
             root.loadCliMine()
-            if (waiting !== "")
+            // Shown only where it is already on screen: never a jump from another tab.
+            if (waiting !== "" && root.section === "search")
                 root.show(waiting)
+            else if (waiting !== "")
+                root.read(waiting)
         }
     }
 
@@ -7394,10 +7397,15 @@ Item {
     }
 
     /// Shows what was typed: a name, or the name an account ID goes by.
-    function find(typed) {
+    function find(typed, again) {
         var text = String(typed).trim()
         if (text === "")
             return
+        // A late answer never opens Search over the page the person went to meanwhile.
+        if (again === true && section !== "search") {
+            busyDone("find")
+            return
+        }
         say("", false)
         try {
             var looksLikeAccount = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(text) && !/\.lez$/i.test(text) && /[A-Z0-9]/.test(text)
@@ -7416,7 +7424,7 @@ Item {
             busyDone("find")
         } catch (error) {
             // The account's name is read on the module's own thread: asked again by itself.
-            if (againWhileBusy("find", error.message, function() { find(typed) })) {
+            if (againWhileBusy("find", error.message, function() { find(typed, true) })) {
                 say("Reading the account's name…", "working")
                 return
             }
@@ -7436,11 +7444,15 @@ Item {
         missing = ""
         tool = ""
         settingsOpen = false
-        registerTaken = ""
-        if (!registerChecking)
+        // A check still running, or one that ended while another tab was open, is kept.
+        var kept = registerChecking || registerFree !== "" || registerAway ? registerAsked : ""
+        if (!registerAway)
+            registerTaken = ""
+        if (!registerChecking && !registerAway)
             registerWait = ""
+        registerAway = false
         registering = true
-        registerField.text = ""
+        registerField.text = kept
         registerField.forceActiveFocus()
     }
 
@@ -7450,6 +7462,9 @@ Item {
     /// said in amber under it and asked again by itself once, and the answer ends it.
     property bool registerChecking: false
     property string registerWait: ""       // amber, under Check: the wallet is busy, or didn't answer
+    property string registerAsked: ""      // what the last check was asked
+    property string registerFree: ""       // its name is free, found while another page was open
+    property bool registerAway: false      // that check ended while another page was open
     function checkRegister(typed, again) {
         var text = String(typed).trim()
         if (text === "" || (registerChecking && again !== true))
@@ -7457,15 +7472,24 @@ Item {
         say("", false)
         registerTaken = ""
         registerChecking = true
+        registerAsked = text
+        registerFree = ""
+        registerAway = false
         if (again !== true)
             registerWait = ""
+        // The check is over: true when this page is still up, false when the person went elsewhere.
+        var landed = function() {
+            registerChecking = false
+            registerAway = !registerShown
+            return registerShown
+        }
         var failed = function(message, notTaken) {
             if ((message === moduleBusy || message === moduleNoAnswer) && again !== true) {
                 registerWait = "The wallet is busy with another task. Checking again in a moment…"
                 againAfter(4000, function() { checkRegister(text, true) })
                 return
             }
-            registerChecking = false
+            landed()
             registerWait = message === moduleBusy || message === moduleNoAnswer
                 ? "The wallet is still busy with another task. Press Check again in a minute."
                 : readFailed(message)
@@ -7485,13 +7509,17 @@ Item {
                     failed(reply && reply.warning ? reply.warning : "Couldn't read that name just now. Try again.")
                     return
                 }
-                registerChecking = false
+                var here = landed()
                 registerWait = ""
                 if (record !== null && record !== undefined) {
                     registerTaken = name
                     return
                 }
-                show(name)
+                // Another tab is open: the answer waits on this page, and never opens Search.
+                if (here)
+                    show(name)
+                else
+                    registerFree = name
             }, failed, 30000)
         }
         if (!bridgeReady || !logos.callModuleAsync) {
@@ -7511,7 +7539,7 @@ Item {
             }
             // A subname (label.parent) is made by its parent's holder, not registered here (v8).
             if (answer.value === "" || String(answer.value).indexOf(".") >= 0) {
-                registerChecking = false
+                landed()
                 registerWait = "A name is 1 to 32 characters of a-z, 0-9 or a hyphen, such as jef."
                 return
             }
@@ -7530,6 +7558,7 @@ Item {
         searchField.text = name
         section = "search"
         registering = false
+        registerFree = ""
         gettingTokens = false
         tool = ""
         pageSourceOpen = false
@@ -8725,6 +8754,8 @@ Item {
     readonly property bool needsWelcome: configKnown && registry !== "" && (cliPath === "" || Logic.noWalletSaid(cliStatus))
     /// The "pick a name" card on the Wallet was put away for this run.
     property bool nameCardAway: false
+    /// The one name held while there is no main name, or "".
+    readonly property string onlyName: Logic.onlyNameNotMain(mainName, heldOwnNames, cliKnown)
     // The Welcome screen stands in for every section but Settings (where
     // Register is) and Search (where a name checked there opens to register).
     readonly property bool welcomeCovers: needsWelcome && section !== "settings" && section !== "search" && !(section === "wallet" && walletView === "bridge")
@@ -15287,10 +15318,10 @@ Item {
                             : "Your LEZ 0.3 wallet was made for an earlier version of that network and no longer opens. Enter its recovery phrase to bring its accounts back. The old files are kept. Tokens don't carry over."
                     }
                     // No wallet here yet: making a new one, or the same accounts as a wallet you have
-                    // (on LEZ v0.4.1 one recovery phrase gives NEW public accounts: account IDs are derived differently).
+                    // (a phrase from before LEZ v0.4.1 gives new public accounts: account IDs were derived differently).
                     Hint {
                         visible: !root.hasCliWallet && !root.oldWallet && root.cliPath !== ""
-                        text: root.namesNet === "0.4" ? "Create a new wallet, or restore one from its recovery phrase. On LEZ v0.4.1 a phrase gives NEW account IDs (not your old ones); your old names come over with Names → Move my names to the LEZ testnet." : "Restore if you already have a wallet on LEZ 0.3 and want the same accounts here. Create a new one if you don't."
+                        text: Logic.welcomeRestoreLine(root.namesNet)
                     }
                     Link {
                         visible: !root.hasCliWallet && !root.oldWallet && root.cliPath !== "" && !root.restoreOpen
@@ -16868,6 +16899,24 @@ Item {
                                 Action { label: "Pick a name"; onPressed: root.openWallet("names") }
                                 Link { height: 38; verticalAlignment: Text.AlignVCenter; text: "Not now"; color: root.dim; font.pixelSize: root.px(15); onPressed: root.nameCardAway = true }
                             }
+                        }
+                    }
+
+                    // One name and no main name, as after a restore: offered, set only by the press.
+                    Card {
+                        visible: root.onlyName !== "" && root.mainNameClearedNotice === "" && root.cliPending.length === 0 && root.pendingNames.length === 0 && !root.nameCardAway && root.zoneHome
+                        Layout.fillWidth: true
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 10
+                            Hint { Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.preferredWidth: 0; wrapMode: Text.WordWrap; color: root.ink; text: Logic.onlyNameLine(root.onlyName, root.feeQuote) }
+                            Flow {
+                                Layout.fillWidth: true
+                                spacing: 14
+                                Action { label: root.mainNameSetting !== "" ? "Working…" : "Make main"; enabledNow: root.mainNameSetting === ""; onPressed: root.setMain(root.onlyName) }
+                                Link { height: 38; verticalAlignment: Text.AlignVCenter; text: "Not now"; color: root.dim; font.pixelSize: root.px(15); onPressed: root.nameCardAway = true }
+                            }
+                            StatusLine { visible: root.mainNameNote !== ""; kind: root.mainNameNoteKind; text: root.mainNameNote }
                         }
                     }
 
@@ -22386,6 +22435,7 @@ Item {
                         color: root.good
                         text: root.restoreResult !== null ? "✓ Restored: " + (root.restoreResult.accounts || []).length + " accounts into " + root.restoreResult.folder + "." : ""
                     }
+                    Hint { visible: root.backupMode === "restore" && text !== ""; font.pixelSize: root.px(15); text: Logic.restoreKeptLine(root.restoreResult) }
                     StatusLine { visible: root.backupError !== ""; kind: Logic.noticeKind(root.backupError, true); text: root.backupError }
 
                     Part { text: "Logos Blockchain bridge" }
@@ -23005,6 +23055,14 @@ Item {
                         }
                     }
                     Hint { visible: root.registerWait !== ""; color: root.waitTone; text: root.registerWait }
+                    // Not said to be available here: its own page reads the price and the reserved names.
+                    StatusLine {
+                        visible: root.registerFree !== ""
+                        kind: "done"
+                        text: "Nobody holds " + root.registerFree + "."
+                        actionLabel: "Continue"
+                        onAct: root.show(root.registerFree)
+                    }
                     RowLayout {
                         visible: root.registerTaken !== ""
                         spacing: 12

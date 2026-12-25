@@ -2555,6 +2555,22 @@ HEIGHTS["search-price-failed"] = HEIGHTS["search-price-failed-390"] = HEIGHTS["s
 HEIGHTS["search-poor-390"] = 1400
 SCENARIOS["register-new-390"], WIDTHS["register-new-390"] = SCENARIOS["register-new"], 390
 
+# Restoring a wallet, and a name check that ends while another tab is open (2026-12-24). A line starting
+# with "CHECK FAILED" makes the scenario FAILED (see main).
+_CHECK_AWAY = 'root.openRegister(); root.checkRegister("satoshi"); root.go("%s"); '
+_STAYS = 'root.againAfter(400, function() { if (root.section !== "%s") console.warn("CHECK FAILED: pulled to " + root.section)%s })'
+SCENARIOS["register-answer-elsewhere"] = _CHECK_AWAY % "messages" + _STAYS % ("messages", "")
+SCENARIOS["register-answer-back"] = _CHECK_AWAY % "messages" + _STAYS % ("messages", '; root.openRegister(); if (!root.registerShown || root.registerFree !== "satoshi") console.warn("CHECK FAILED: the answer is not there")')
+_ONE_NAME = 'root.savedMain = ""; root.myNames = [root.myNames[0]]; root.cliNames = []; root.cliPending = []; root.pendingNames = []; root.openWallet("home")'
+SCENARIOS["one-name-no-main"] = 'root.againAfter(300, function() { ' + _ONE_NAME + '; if (!root.onlyName) console.warn("CHECK FAILED: no name offered") })'
+SCENARIOS["one-name-no-main-390"] = SCENARIOS["one-name-no-main"]
+WIDTHS["one-name-no-main-390"] = 390
+SCENARIOS["welcome-net04-restore"] = 'root.setWalletNet("0.4"); Qt.callLater(function() { root.openWallet("home") })'
+MOCKS["welcome-net04-restore"] = dict(NO_WALLET, noNames=True)
+SCENARIOS["backup-restored-kept"] = SCENARIOS["backup-restored"]
+MOCKS["backup-restored-kept"] = {"backup": {"backup_restore": dict(MOCKS["backup-restored"]["backup"]["backup_restore"], kept="/Users/you/.config/logos-names/lez-0.4.1/wallet/wallet_config.json.before-restore")}}
+
+
 def main():
     qml, out_dir = sys.argv[1], sys.argv[2]
     wanted = sys.argv[3:] or list(SCENARIOS)
@@ -2601,6 +2617,6 @@ def main():
         finally:
             os.unlink(handle.name)  # never leave it beside Main.qml: the package build copies qml/ whole
         problems = [line for line in result.stderr.splitlines() if "qt.qpa.fonts" not in line and line.strip()]
-        print(shown, "ok" if os.path.exists(out) else "FAILED", *problems[:6], sep="\n  " if problems else " ")
+        print(shown, "ok" if os.path.exists(out) and "CHECK FAILED" not in result.stderr else "FAILED", *problems[:6], sep="\n  " if problems else " ")
 
 main()

@@ -7332,6 +7332,72 @@ console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
     [[true, true], [true, true], true]);
 }
 
+// Restoring a wallet, and a name check that pulled the person to Search (2026-12-24, the journeys round).
+{
+  const L = await import("./qml/logic.mjs");
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  const call = (f, ...a) => L[f] ? L[f](...a) : "none";
+
+  // Welcome: a phrase made on LEZ 0.4.1 gives the same account IDs; only an earlier LEZ's gives new ones.
+  const welcome = call("welcomeRestoreLine", "0.4"), done = call("phraseRestoredLine", "0.4");
+  check("restore: Welcome says which phrases give the same account IDs, and which give new ones",
+    [/made on LEZ v0\.4\.1 comes back with the same account IDs/.test(welcome), /A phrase from an earlier LEZ \([^)]*\) gives new account IDs/.test(welcome), /NEW account IDs/.test(qml)], [true, true, false]);
+  check("restore: the line after it says the same", [/made on LEZ 0\.4\.1[^.]*same account IDs/.test(done), /earlier LEZ gives new account IDs/.test(done)], [true, true]);
+  check("restore: LEZ 0.3 keeps its own words", [/LEZ 0\.3/.test(call("welcomeRestoreLine", "0.3")), /same public accounts/.test(call("phraseRestoredLine", "0.3"))], [true, true]);
+  check("restore: Main.qml shows both lines", [qml.includes("Logic.welcomeRestoreLine(root.namesNet)"), qml.includes("Logic.phraseRestoredLine(namesNet)")], [true, true]);
+  check("restore: settings kept aside are said", [call("restoreKeptLine", { kept: "/w/wallet_config.json.before-restore" }), call("restoreKeptLine", { kept: null }), call("restoreKeptLine", null)],
+    ["The settings file that was in the wallet folder is kept as wallet_config.json.before-restore.", "", ""]);
+
+  // One name held and no main name: offered, never made by itself (it can cost a fee).
+  const one = [{ name: "satoshi" }], two = [{ name: "satoshi" }, { name: "lily" }];
+  check("main name: offered for the only name held, once the names are read", [call("onlyNameNotMain", "", one, true), call("onlyNameNotMain", "", two, true), call("onlyNameNotMain", "satoshi", one, true), call("onlyNameNotMain", "", one, false), call("onlyNameNotMain", "", [], true)],
+    ["satoshi", "", "", "", ""]);
+  check("main name: the offer says its fee before the press", /may cost about 416,000/.test(call("onlyNameLine", "satoshi", { base_fee_exec: "8" })), true);
+  const restores = ["restoreWallet", "restoreFromBackup"].map((f) => { const at = qml.indexOf(`    function ${f}(`); return qml.slice(at, qml.indexOf("\n    }\n", at)) });
+  check("main name: set only by a press, never by a restore", [restores.some((t) => /setMain|set_main_name/.test(t)), /label: root\.mainNameSetting !== "" \? "Working…" : "Make main"; [^\n]*onPressed: root\.setMain\(root\.onlyName\)/.test(qml)], [false, true]);
+
+  // The answer of a check lands where the person is: Search opens only while the register page is up.
+  const body = (name) => { const at = qml.indexOf(`    function ${name}(`); return qml.slice(at, qml.indexOf("\n    }\n", at) + 7).trim() };
+  const page = (more) => {
+    const w = Object.assign({ section: "settings", registering: true, registerChecking: false, registerWait: "", registerTaken: "", registerFree: "", registerAsked: "", record: null, page: null, missing: "", tool: "", settingsOpen: false, gettingTokens: false,
+      moduleBusy: "busy", moduleNoAnswer: "none", moduleMissing: "missing", bridgeReady: true, asks: [], later: [], shown: [], registerField: { text: "", forceActiveFocus() {} }, searchField: { text: "" }, L,
+      logos: { callModuleAsync(m, f, a, done) { done(a[0]) } }, Logic: Object.assign({}, L, { normalizedReply: (raw) => ({ kind: "ok", value: raw }) }), console: { log() {} }, shownReply: () => "", readFailed: (m) => m, sayRead(m) { w.said = m }, say(m) { w.said = m },
+      askLater(method, args, ok, failed) { w.asks.push({ method, args, ok, failed }) }, againAfter(ms, fn) { w.later.push(fn) }, busyDone() {},
+      againWhileBusy(key, message, fn) { if (message !== "busy") return false; w.later.push(fn); return true },
+      show(name) { w.shown.push(name); w.section = "search"; w.registering = false } }, more);
+    Object.defineProperty(w, "registerShown", { get: () => w.registering && w.section === "settings", configurable: true });
+    for (const f of ["checkRegister", "openRegister", "find"])
+      w[f] = new Function("w", `with (w) { return (${body(f)}) }`)(w);
+    return w;
+  };
+  let w = page();
+  w.registerField.text = "satoshi"; w.checkRegister("satoshi"); w.asks[0].ok(null);
+  check("register: a free name opens its registration while the page is up", [w.section, w.shown], ["search", ["satoshi"]]);
+  w = page();
+  w.registerField.text = "satoshi"; w.checkRegister("satoshi"); w.section = "messages"; w.asks[0].ok(null);
+  const stayed = [w.section, w.shown, w.registerChecking];
+  w.openRegister();
+  check("register: the answer lands without changing tab, and is there on coming back", [stayed, w.registerFree, w.registerField.text], [["messages", [], false], "satoshi", "satoshi"]);
+  w.registerField.text = "lily"; w.checkRegister("lily");
+  check("register: a new check drops the last answer", w.registerFree, "");
+  w = page();
+  w.checkRegister("jef"); w.section = "messages"; w.asks[0].ok({ name: "jef" }); w.openRegister();
+  check("register: a taken name is still said on coming back", [w.registerTaken, w.shown], ["jef", []]);
+  w = page();
+  w.checkRegister("jef"); w.section = "messages"; w.openRegister(); w.asks[0].ok(null);
+  check("register: gone and back before the answer keeps what was typed", [w.registerField.text, w.shown], ["jef", ["jef"]]);
+  w = page({ section: "messages", registering: false });
+  w.registerTaken = "old"; w.openRegister(); w.openRegister();
+  check("register: otherwise the page opens empty", [w.registerTaken, w.registerField.text], ["", ""]);
+  const account = "CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk";
+  w = page({ section: "search", registering: false, ask() { if (w.busy) throw new Error("busy"); return { name: "jef" } } });
+  w.busy = true; w.find(account); w.section = "messages"; w.busy = false; w.later.shift()();
+  const away = [w.section, w.shown.length];
+  w.section = "search"; w.find(account);
+  check("search: an account's name that comes late doesn't pull either", [away, w.shown], [["messages", 0], ["jef"]]);
+  check("search: nor does a registration finishing", /if \(waiting !== "" && root\.section === "search"\)\s+root\.show\(waiting\)/.test(qml), true);
+}
+
 process.exit(failures ? 1 : 0);
 
 // 0.19.20 (Jef, 2026-12-05): names already on LEZ 0.4.1 are not listed for moving; versions, not "old chain".

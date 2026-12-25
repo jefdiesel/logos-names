@@ -318,6 +318,19 @@ file per package per version, test the signed files, one GitHub release, the pac
   Live check on a test Basecamp: 5 skipped, a never-seen one handed out. Known limit: the app waits
   60 s for `token_new_account`; many skips on a slow wallet can outlast it.
 
+## Restoring a wallet (branch names-restore-fix, NOT released)
+
+- The names tool writes `wallet_config.json` with its defaults on any wallet read, also where no wallet is
+  (`write_default_wallet_files`). It holds no key, so `backup::restore_into` moves one with no `storage.json` beside it to
+  `wallet_config.json.before-restore` (`.1`, `.2`, …), before the marker is written, and `backup_restore` answers its path as `kept`.
+  Any other file of the backup already there still stops the restore. Never delete the settings file or gate this on what the
+  defaults are: they differ between tool versions.
+- `names module restore` prints its prompt and its JSON on one line; `cli::run_restore_wallet` reads from the first `{`.
+- The app offers "Make main" on the Wallet when exactly one name is held and none is main (`Logic.onlyNameNotMain`). Only the
+  press calls `setMain`: it can send a paid change.
+- A deferred answer never calls `show()` from another tab: `checkRegister` keeps it on the register page
+  (`registerFree`, `registerAway`), `find`'s retry and the pending-registration timer check `section` first.
+
 ## Release 0.25.2 (release candidate, published 2026-12-24)
 
 - Build commit 22b8579, GitHub pre-release `names-0.25.2`, package repository and site updated. names-0.25.2.lgx sha256

@@ -8168,6 +8168,38 @@ function makeMainCostWords(feeQuote) {
     return "may cost a network fee"
 }
 
+/// Welcome, before there is a wallet: what restoring brings back. LEZ 0.4.1 makes the same account
+/// IDs from a phrase each time; an earlier LEZ made other IDs from it.
+export function welcomeRestoreLine(net) {
+    return net === "0.4"
+        ? "Create a new wallet, or restore the one you have. A wallet made on LEZ v0.4.1 comes back with the same account IDs, from its recovery phrase or a backup file. A phrase from an earlier LEZ (0.3, or a 0.4 release candidate) gives new account IDs here; its old names come over with Names → Move my names to the LEZ testnet."
+        : "Restore if you already have a wallet on LEZ 0.3 and want the same accounts here. Create a new one if you don't."
+}
+
+/// The same, once a phrase restore is done.
+export function phraseRestoredLine(net) {
+    return net === "0.4"
+        ? "Your wallet is restored on LEZ 0.4.1. If it was made on LEZ 0.4.1, it has the same account IDs as before. A phrase from an earlier LEZ gives new account IDs here; old names come over via Move my names."
+        : "Your wallet is restored: the same public accounts as the wallet this phrase made."
+}
+
+/// After a file restore: where the settings file that was in the folder went, or nothing.
+export function restoreKeptLine(result) {
+    var kept = result && typeof result.kept === "string" ? result.kept.split("/").pop() : ""
+    return kept === "" ? "" : "The settings file that was in the wallet folder is kept as " + kept + "."
+}
+
+/// The one name this wallet holds while it has no main name (a restored wallet: the main name is a
+/// setting of the computer it was on), or nothing. Only offered: making it main can cost a fee.
+export function onlyNameNotMain(mainName, heldNames, known) {
+    var held = heldNameStrings(heldNames)
+    return known && mainName === "" && held.length === 1 ? held[0] : ""
+}
+
+export function onlyNameLine(name, feeQuote) {
+    return "You hold " + name + ", and it isn't your main name on this computer yet. Your main name is the one Names shows for you and uses for messages. Making it main " + makeMainCostWords(feeQuote) + "."
+}
+
 /// The Make main link, with the network fee it may cost said before the press (0.21.13: making a
 /// name main also records where to pay it, one network fee, and nothing said so beforehand).
 export function makeMainLabel(feeQuote) {
