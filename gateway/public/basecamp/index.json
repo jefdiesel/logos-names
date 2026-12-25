@@ -1,7 +1,7 @@
 {
  "schemaVersion": 2,
  "repositoryName": "logos-names",
- "generatedAt": "2026-12-25T11:54:28Z",
+ "generatedAt": "2026-12-25T12:32:57Z",
  "packages": [
   {
    "name": "names",
@@ -459,58 +459,6 @@
    ]
   },
   {
-   "name": "game_audio",
-   "versions": [
-    {
-     "releasedAt": "2026-12-24T23:28:15Z",
-     "publisherRef": "game_audio-0.1.0",
-     "url": "https://github.com/jefdiesel/logos-game-audio/releases/download/game_audio-0.1.0/game_audio-0.1.0.lgx",
-     "urls": [
-      "https://github.com/jefdiesel/logos-game-audio/releases/download/game_audio-0.1.0/game_audio-0.1.0.lgx"
-     ],
-     "size": 15183518,
-     "sha256": "440718b3ca24a9c61d8c710008c11aa57e74fee6f04075ddbd5f84cb161e7f4f",
-     "rootHash": "2d469a70808e6b2054fcd75c2cd1e5529ff777ecbc6aca02ffb718a49bd2d03f",
-     "manifest": {
-      "author": "lns:names",
-      "category": "games",
-      "dependencies": [],
-      "description": "Sound for game pages in Basecamp: upload short mono PCM16 sounds, play effects and a looping song per client, mixed on one audio device (Core Audio, PulseAudio or ALSA, through miniaudio)",
-      "display_name": "Game Audio",
-      "hashes": {
-       "assets": "8760be2fa731e6fd16061035e02c41a643de570011529845921db19ca41b2cc0",
-       "root": "2d469a70808e6b2054fcd75c2cd1e5529ff777ecbc6aca02ffb718a49bd2d03f",
-       "variants": "0b690475654793eab56de08d951e993ed2b01a1ddb8256f085f39243dda74978",
-       "variants/darwin-arm64": "7fbdaecf0682380785b44e700a68eec52e1a63efb636d78eeef9afa4373c34c2",
-       "variants/linux-amd64": "75720096ea89e3db72999561370bebb4a95d1f9e5ae26371097752b8ed5ddb99",
-       "variants/linux-arm64": "92cf2f0de52e521d14cfe087fc290a68507b25d6413d07d5b9904bb5e2554f0b"
-      },
-      "icon": "",
-      "main": {
-       "darwin-arm64": "game_audio_plugin.dylib",
-       "linux-amd64": "game_audio_plugin.so",
-       "linux-arm64": "game_audio_plugin.so"
-      },
-      "manifestVersion": "0.6.0",
-      "name": "game_audio",
-      "type": "core",
-      "version": "0.1.0"
-     },
-     "signature": {
-      "algorithm": "ed25519",
-      "did": "did:jwk:eyJjcnYiOiJFZDI1NTE5Iiwia3R5IjoiT0tQIiwieCI6IndubmsyemJEWTI3VGxMZmpWbWhyYUlqR0FscHNkbF9DY0VUTUt3Yk5xbXMifQ",
-      "linkedDids": [],
-      "signature": "96kNxS1YIDNTJKb6Gd3YZYgkImUMCfMb1V/Nxsf4G/ugqQ5o5CuXCs8Gr/XAHbSKpJk2pEmwWKDWJA7QxmrLDA==",
-      "signer": {
-       "name": "LNS",
-       "url": "https://github.com/jefdiesel/logos-game-audio"
-      },
-      "version": 1
-     }
-    }
-   ]
-  },
-  {
    "name": "vesting_ui",
    "versions": [
     {
@@ -756,6 +704,58 @@
       "path": "f52ecbdfd9b11888ab4beed22c2e812f0a3623fabc220d1b704d97d7f76f2cce.png",
       "sha256": "f52ecbdfd9b11888ab4beed22c2e812f0a3623fabc220d1b704d97d7f76f2cce",
       "size": 57195
+     }
+    }
+   ]
+  },
+  {
+   "name": "game_audio",
+   "versions": [
+    {
+     "releasedAt": "2026-12-25T12:32:57Z",
+     "publisherRef": "game_audio-0.2.0",
+     "url": "https://github.com/jefdiesel/logos-game-audio/releases/download/game_audio-0.2.0/game_audio-0.2.0.lgx",
+     "urls": [
+      "https://github.com/jefdiesel/logos-game-audio/releases/download/game_audio-0.2.0/game_audio-0.2.0.lgx"
+     ],
+     "size": 15813737,
+     "sha256": "81d987cbf96cf85299445ec96263d6c82dad4d497c69c492fff007450d43d6b9",
+     "rootHash": "b2bc4ee69749eb10241f09e78a8867059e98249a8ba1f8ee7f351d6b22219087",
+     "manifest": {
+      "author": "lns:names",
+      "category": "games",
+      "dependencies": [],
+      "description": "Audio for any Basecamp app: upload PCM (s16/s24/f32, mono or stereo, 8-192 kHz) or WAV, FLAC, MP3 and Ogg Vorbis files, and play effects, a looping song and a seekable track per client, mixed at the output's native rate with a sinc resampler on one device (Core Audio, PulseAudio or ALSA, through miniaudio)",
+      "display_name": "Game Audio",
+      "hashes": {
+       "assets": "52796b79a3392747eb352a41ef96001a4eb73ed9800f4740a72a58f566f5e29e",
+       "root": "b2bc4ee69749eb10241f09e78a8867059e98249a8ba1f8ee7f351d6b22219087",
+       "variants": "a9242d38e2b74e4ce9f92bd8a9b28101f9739dbf0d1e01e8f97ea7c38808a809",
+       "variants/darwin-arm64": "5f0c7c388a0b16d2cfadfeeec875acc05bd97eb13beb1d00313f8cd984c3d6ff",
+       "variants/linux-amd64": "b48f739fd38f71a5a959efa10f1690bfca7366320ff00c9625db5bac70378089",
+       "variants/linux-arm64": "c665917b1441ece77a316248adf62ab52e9cb1c352f99556bed31fca31c4a426"
+      },
+      "icon": "",
+      "main": {
+       "darwin-arm64": "game_audio_plugin.dylib",
+       "linux-amd64": "game_audio_plugin.so",
+       "linux-arm64": "game_audio_plugin.so"
+      },
+      "manifestVersion": "0.6.0",
+      "name": "game_audio",
+      "type": "core",
+      "version": "0.2.0"
+     },
+     "signature": {
+      "algorithm": "ed25519",
+      "did": "did:jwk:eyJjcnYiOiJFZDI1NTE5Iiwia3R5IjoiT0tQIiwieCI6IndubmsyemJEWTI3VGxMZmpWbWhyYUlqR0FscHNkbF9DY0VUTUt3Yk5xbXMifQ",
+      "linkedDids": [],
+      "signature": "qg2PpCNxcAvRT4XFA+7NCuyx/gwjigArp4xKUhN+fBnfPqQGgY4NHaPBjVxBU/REK6rbkjbrYguKaiZYofU6Bw==",
+      "signer": {
+       "name": "LNS",
+       "url": "https://github.com/jefdiesel/logos-game-audio"
+      },
+      "version": 1
      }
     }
    ]
