@@ -876,6 +876,7 @@ impl Mesh {
             return;
         };
         inner.looking = true;
+        let ours = inner.ours;
         let waku_port = inner.waku.port;
         drop(inner);
         let (shared, world) = (Arc::clone(&self.shared), Arc::clone(&self.world));
@@ -886,8 +887,14 @@ impl Mesh {
                 if facts.peer_id == peer_id && facts.port == config.port {
                     let chain = world.node_get(&config.api, "/cryptarchia/info");
                     facts.serving = chain.is_some_and(|c| c["cryptarchia_info"]["state"] == "Online");
-                    found = Evidence::Is(config.which, facts);
-                    break;
+                    // Two files can give the same address: the one Names started it with, if it is among them.
+                    let is_ours = ours == Some(config.which);
+                    if is_ours || found == Evidence::Nothing {
+                        found = Evidence::Is(config.which, facts);
+                    }
+                    if is_ours {
+                        break;
+                    }
                 }
             }
             let own: Vec<Ipv4Addr> = world.ifaces().iter().map(|iface| iface.ip).collect();
@@ -896,8 +903,11 @@ impl Mesh {
             inner.looking = false;
             if inner.run == Run::Running {
                 // Its own file: a node Names started, also when Names itself was started again since.
-                if let Evidence::Is(which @ (Which::Local | Which::ShareFile), _) = found {
-                    inner.ours = Some(which);
+                // The app's file while ours is another: somebody stopped ours and started that. Not ours to stop.
+                match found {
+                    Evidence::Is(which @ (Which::Local | Which::ShareFile), _) => inner.ours = Some(which),
+                    Evidence::Is(Which::Online, _) if inner.ours != Some(Which::Online) => inner.ours = None,
+                    _ => {}
                 }
                 inner.evidence = found;
                 inner.evidence_at = Some(Instant::now());
@@ -1116,7 +1126,9 @@ impl Mesh {
                     Ok(Err(why)) | Err(Failure::Refused(why)) => inner.failed(format!("The Logos Blockchain node didn't start: {}", text::clean_remote(&why, 200))),
                     // Still replaying the chain's stored blocks, which can take longer than the wait. It is the
                     // node Names started all the same (another one refuses at once): Off has to stop it.
-                    Err(_) => inner.ours = Some(which),
+                    Err(Failure::NoAnswer(_)) => inner.ours = Some(which),
+                    // Never sent: nothing of ours runs.
+                    Err(_) => {}
                 }
             }),
         );
@@ -1955,6 +1967,38 @@ mod tests {
             assert_eq!(bench.set(Mode::Off, "")["chain"]["state"], "off");
             assert!(bench.node.lock().unwrap().running.is_none(), "Off stops the node Names started");
         }
+    }
+
+    #[test]
+    fn a_start_that_was_never_sent_makes_nothing_ours() {
+        let mut bench = Bench::new("unsent", true);
+        let (theirs, web) = (Arc::clone(&bench.node), bench.world.clone());
+        crate::node::NODE.with(|n| {
+            *n.borrow_mut() = Some(Box::new(move |method, args| match method {
+                "start" => Err(Failure::Held),
+                _ => Ok(theirs.lock().unwrap().answer(method, args, &web)),
+            }));
+        });
+        bench.set(Mode::Local, "");
+        assert_eq!(lock(&bench.mesh.shared).ours, None);
+    }
+
+    #[test]
+    fn their_node_started_in_place_of_ours_is_not_ours_to_stop() {
+        let mut bench = Bench::new("replaced", true);
+        assert_eq!(bench.set(Mode::Local, "")["chain"]["state"], "running");
+        assert_eq!(lock(&bench.mesh.shared).ours, Some(Which::Local));
+        // Stopped and started again in the Blockchain app, between two looks.
+        let web = bench.world.clone();
+        let theirs = bench.node.lock().unwrap().dir.join("user_config.yaml");
+        web.with(|s| s.http.clear());
+        bench.node.lock().unwrap().run(&theirs, &web);
+        lock(&bench.mesh.shared).evidence_at = None;
+        assert_eq!(bench.status()["chain"]["state"], "needs_stop");
+        assert_eq!(lock(&bench.mesh.shared).ours, None);
+        assert_eq!(bench.set(Mode::Off, "")["chain"]["state"], "off");
+        assert_eq!(bench.node.lock().unwrap().running.as_deref(), Some(theirs.as_path()));
+        assert_eq!(bench.calls("stop"), 0);
     }
 
     #[test]
