@@ -805,6 +805,10 @@ impl Mesh {
                 _ => return,
             };
             inner.reached = true;
+            // Started since, in the Blockchain app: what was said about it having stopped is over.
+            if run == Run::Running && inner.run == Run::Stopped {
+                inner.error = None;
+            }
             // Up at last, after a long replay: its address has the grace from now.
             if run == Run::Running && inner.run != Run::Running && inner.ours.is_some() {
                 inner.started_at = Some(Instant::now());
@@ -1998,6 +2002,23 @@ mod tests {
         assert_eq!(lock(&bench.mesh.shared).ours, None);
         assert_eq!(bench.set(Mode::Off, "")["chain"]["state"], "off");
         assert_eq!(bench.node.lock().unwrap().running.as_deref(), Some(theirs.as_path()));
+        assert_eq!(bench.calls("stop"), 0);
+    }
+
+    #[test]
+    fn a_node_started_again_elsewhere_is_no_longer_said_to_have_stopped() {
+        let mut bench = Bench::new("again", true);
+        bench.set(Mode::Local, "");
+        let web = bench.world.clone();
+        web.with(|s| s.http.clear());
+        bench.node.lock().unwrap().running = None;
+        lock(&bench.mesh.shared).read_at = None;
+        assert_eq!(bench.status()["chain"]["state"], "failed");
+        let theirs = bench.node.lock().unwrap().dir.join("user_config.yaml");
+        bench.node.lock().unwrap().run(&theirs, &web);
+        lock(&bench.mesh.shared).read_at = None;
+        let shown = bench.status();
+        assert_eq!((shown["chain"]["state"].as_str(), shown["chain"]["runs"].as_str()), (Some("needs_stop"), Some("online")), "{shown}");
         assert_eq!(bench.calls("stop"), 0);
     }
 
