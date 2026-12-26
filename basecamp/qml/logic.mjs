@@ -4400,9 +4400,9 @@ export function bridgeSetupState(s) {
 
 // ── What's new: three lines at the top of Settings after an update (change them with each build) ──
 export const WHATS_NEW = [
-    "Connect your phone in Settings: see balances there and ask for payments you approve here.",
-    "Registering says plainly when nothing was sent, and step 2 goes out sooner on a slow network.",
-    "Activity lists the fees for turning on messages and for profile, record and page changes.",
+    "Nearby phones, in Settings: phones on your Wi-Fi can use this computer as their Logos node.",
+    "A backup file restores on a computer where Names was already opened.",
+    "A wallet with one name and no main name offers to make it the main one.",
 ]
 
 /// Receive from Ethereum, the deposit step: what to do, in order (owner, 2026-11-16: "this page
