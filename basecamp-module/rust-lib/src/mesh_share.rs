@@ -57,10 +57,12 @@ const START_WAIT: Duration = Duration::from_secs(180);
 const SLOW_ASK: Duration = Duration::from_millis(500);
 /// The node's HTTP address comes up some seconds after `start` answers.
 const START_GRACE: Duration = Duration::from_secs(45);
-/// A stopped node's ports may stay taken this long.
 /// A module replaying the chain inside `start` takes no connections, and is then seen as not loaded:
 /// for this long after a start it is taken as starting. 21,007 blocks took over 5 minutes on a slow disk.
+/// 63,936 took longer than this (seen live 2026-12-26), so from half of it on the node's own address is
+/// asked, and each answer gives the start this long again.
 const LONG_START: Duration = Duration::from_secs(30 * 60);
+/// A stopped node's ports may stay taken this long.
 const PORT_GRACE: Duration = Duration::from_secs(10);
 /// The oldest reading shown as what runs now.
 const FRESH: Duration = Duration::from_secs(45);
@@ -829,7 +831,33 @@ impl Mesh {
         ask("rlnState", json!([]), |waku, value| waku.rln = value.as_ref().and_then(|v| v["state"].as_str()).map(str::to_owned));
     }
 
+    /// A start near its limit goes on while the node Names started answers on its own address: it does
+    /// that long before its module takes calls again.
+    fn still_starting(&self) {
+        let ours = {
+            let inner = lock(&self.shared);
+            let near = inner.started_at.is_some_and(|t| t.elapsed() >= LONG_START / 2);
+            if !near || inner.busy == Some("start") || !inner.starting() || inner.looking || inner.evidence_at.is_some_and(|t| t.elapsed() < READ_EVERY.0) {
+                return;
+            }
+            inner.ours
+        };
+        let Some(config) = self.configs().into_iter().find(|config| Some(config.which) == ours) else { return };
+        lock(&self.shared).looking = true;
+        let (shared, world) = (Arc::clone(&self.shared), Arc::clone(&self.world));
+        self.world.aside(Box::new(move || {
+            let up = world.node_get(&config.api, "/network/info").as_ref().and_then(net_facts).is_some_and(|facts| facts.port == config.port);
+            let mut inner = lock(&shared);
+            inner.looking = false;
+            inner.evidence_at = Some(Instant::now());
+            if up && inner.run == Run::Unknown && inner.ours == ours {
+                inner.started_at = Some(Instant::now());
+            }
+        }));
+    }
+
     fn tick_chain(&self) {
+        self.still_starting();
         if peer::presence(chain::MODULE) == Presence::Down {
             let mut inner = lock(&self.shared);
             if inner.starting() {
@@ -2226,6 +2254,42 @@ mod tests {
         bench.set(Mode::Off, "");
         assert!(bench.node.lock().unwrap().running.is_none());
         assert_eq!(bench.calls("start"), 1);
+    }
+
+    #[test]
+    fn a_start_longer_than_its_limit_goes_on_while_the_node_answers_on_its_address() {
+        let mut bench = Bench::new("replay", true);
+        bench.node.lock().unwrap().slow = true;
+        bench.msg.ensure_identity(&bench.config).unwrap();
+        bench.mesh.set(&bench.config.clone(), Mode::Share, "").unwrap();
+        while bench.calls("start") == 0 {
+            bench.tick();
+        }
+        peer::stand_in::set_down(chain::MODULE, true);
+        std::thread::sleep(peer::PRESENCE_KEEP + Duration::from_millis(100));
+        assert_eq!(bench.status()["chain"]["state"], "starting");
+        let long_ago = |by: Duration| Instant::now().checked_sub(by);
+        // Hours of replay: each answer of its address gives it the whole time again.
+        for _ in 0..3 {
+            lock(&bench.mesh.shared).started_at = long_ago(LONG_START - Duration::from_secs(5));
+            assert_eq!(bench.status()["chain"]["state"], "starting");
+            let started = lock(&bench.mesh.shared).started_at.unwrap();
+            assert!(started.elapsed() < Duration::from_secs(5), "the start has its time again");
+        }
+        // Still Names's own: Off stops it once its module takes calls.
+        assert_eq!(lock(&bench.mesh.shared).ours, Some(Which::Online));
+        // Its address is gone too: no more time, and it is said.
+        let http = bench.world.with(|s| std::mem::take(&mut s.http));
+        lock(&bench.mesh.shared).started_at = long_ago(LONG_START - Duration::from_secs(5));
+        assert_eq!(bench.status()["chain"]["state"], "starting");
+        lock(&bench.mesh.shared).started_at = long_ago(LONG_START + Duration::from_secs(1));
+        assert_eq!(bench.status()["chain"]["state"], "no_module");
+        // It takes calls again after all: found, and its code is there.
+        bench.world.with(|s| s.http = http);
+        peer::stand_in::set_down(chain::MODULE, false);
+        std::thread::sleep(peer::PRESENCE_KEEP + Duration::from_millis(100));
+        assert_eq!(bench.status()["chain"]["state"], "running");
+        bench.qr().unwrap();
     }
 
     #[test]
