@@ -66,6 +66,8 @@ const PORT_GRACE: Duration = Duration::from_secs(10);
 const FRESH: Duration = Duration::from_secs(45);
 #[cfg(not(test))]
 const READ_EVERY: (Duration, Duration) = (Duration::from_secs(2), Duration::from_secs(8));
+/// Looks in a row that must miss the node, while its module takes no calls, before it is gone.
+const GONE_AFTER: u8 = 3;
 #[cfg(test)]
 const READ_EVERY: (Duration, Duration) = (Duration::ZERO, Duration::ZERO);
 
@@ -544,6 +546,8 @@ struct Inner {
     evidence: Evidence,
     evidence_at: Option<Instant>,
     looking: bool,
+    /// Looks in a row, while the module took no calls, that didn't find the node.
+    missed: u8,
     peer_id: Option<String>,
     phones: Option<usize>,
     waku: WakuFacts,
@@ -568,6 +572,7 @@ impl Default for Inner {
             evidence: Evidence::None,
             evidence_at: None,
             looking: false,
+            missed: 0,
             peer_id: None,
             phones: None,
             waku: WakuFacts::default(),
@@ -581,6 +586,7 @@ impl Inner {
         self.read_at = None;
         self.evidence = Evidence::None;
         self.evidence_at = None;
+        self.missed = 0;
         self.phones = None;
     }
 
@@ -605,6 +611,11 @@ impl Inner {
             Evidence::Is(which, facts) if self.run == Run::Running && self.evidence_at.is_some_and(|t| t.elapsed() < FRESH) => Some((*which, facts)),
             _ => None,
         }
+    }
+
+    /// The running node answered as itself at the last look, however long ago that was.
+    fn found_node(&self) -> bool {
+        self.run == Run::Running && matches!(self.evidence, Evidence::Is(..))
     }
 
     /// The mode the messaging node really runs in: the one Names made it in, or, for a node Names
@@ -769,6 +780,14 @@ impl Mesh {
             if inner.starting() {
                 return;
             }
+            // A node catching up on blocks can be too busy to take a call, which looks the same as a
+            // module that is gone (seen live 2026-12-26). Its own address tells: while it answers there
+            // as this node, what is known of it stands, the code included.
+            if inner.found_node() && inner.missed < GONE_AFTER {
+                drop(inner);
+                self.look(true);
+                return;
+            }
             inner.forget_node();
             // What was said of a node before the gap needn't hold after it.
             inner.error = None;
@@ -777,8 +796,9 @@ impl Mesh {
             inner.peer_id = None;
             return;
         }
+        lock(&self.shared).missed = 0;
         self.read_node();
-        self.look();
+        self.look(false);
         self.act();
     }
 
@@ -841,11 +861,12 @@ impl Mesh {
     }
 
     /// Finds which config the running node has: the one whose HTTP address answers with this node's
-    /// peer id and that config's port. Local only is claimed on nothing less.
-    fn look(&self) {
+    /// peer id and that config's port. Local only is claimed on nothing less. `down`: the module takes
+    /// no calls just now, so a look that finds nothing only counts towards the node being gone.
+    fn look(&self, down: bool) {
         {
             let inner = lock(&self.shared);
-            let every = if inner.settled() { READ_EVERY.1 } else { READ_EVERY.0 };
+            let every = if inner.settled() && !down { READ_EVERY.1 } else { READ_EVERY.0 };
             if inner.run != Run::Running || inner.looking || inner.busy.is_some() || inner.evidence_at.is_some_and(|t| t.elapsed() < every) {
                 return;
             }
@@ -907,6 +928,14 @@ impl Mesh {
             let phones = waku_port.map(|port| nearby_connections(&world.connections(), port, &own).len());
             let mut inner = lock(&shared);
             inner.looking = false;
+            if down && inner.run == Run::Running {
+                if found == Evidence::Nothing {
+                    inner.missed = inner.missed.saturating_add(1);
+                    inner.evidence_at = Some(Instant::now());
+                    return;
+                }
+                inner.missed = 0;
+            }
             if inner.run == Run::Running {
                 // Its own file: a node Names started, also when Names itself was started again since.
                 // The app's file while ours is another: somebody stopped ours and started that. Not ours to stop.
@@ -1187,7 +1216,7 @@ impl Mesh {
                 true => "stopping",
                 false => "off",
             }
-        } else if presence.0 == Presence::Down && !inner.starting() {
+        } else if presence.0 == Presence::Down && !inner.starting() && !inner.found_node() {
             "no_module"
         } else if inner.error.is_some() {
             "failed"
@@ -1195,6 +1224,8 @@ impl Mesh {
             "stopping"
         } else if fits {
             "running"
+        } else if presence.0 == Presence::Down && facts.is_none() && inner.found_node() {
+            "reading"
         } else {
             match inner.run {
                 Run::Unknown if inner.starting() => "starting",
@@ -2031,6 +2062,34 @@ mod tests {
         std::thread::sleep(peer::PRESENCE_KEEP + Duration::from_millis(100));
         assert_eq!(bench.status()["chain"]["state"], "needs_stop");
         assert_eq!(bench.calls("stop"), 0);
+    }
+
+    #[test]
+    fn a_node_too_busy_to_take_calls_keeps_its_code_until_it_is_really_gone() {
+        let mut bench = Bench::new("catching", true);
+        assert_eq!(bench.set(Mode::Share, "")["chain"]["state"], "running");
+        let code = bench.qr().unwrap();
+        // Catching up on blocks: no calls taken, its own address still answers.
+        peer::stand_in::set_down(chain::MODULE, true);
+        std::thread::sleep(peer::PRESENCE_KEEP + Duration::from_millis(100));
+        for _ in 0..GONE_AFTER + 2 {
+            lock(&bench.mesh.shared).evidence_at = None;
+            let shown = bench.status();
+            assert_eq!((shown["chain"]["state"].as_str(), shown["qr"].as_bool(), shown["announced"].as_bool()), (Some("running"), Some(true), Some(true)), "{shown}");
+        }
+        assert_eq!(bench.qr().unwrap(), code);
+        // Really gone: a miss or two isn't enough, then it is said.
+        bench.world.clone().with(|s| s.http.clear());
+        lock(&bench.mesh.shared).evidence_at = None;
+        bench.mesh.tick(&bench.config.clone(), bench.msg.mesh_node());
+        assert_eq!(lock(&bench.mesh.shared).missed, 1);
+        for _ in 0..GONE_AFTER + 1 {
+            lock(&bench.mesh.shared).evidence_at = None;
+            bench.status();
+        }
+        let shown = bench.status();
+        assert_eq!((shown["chain"]["state"].as_str(), shown["qr"].as_bool(), shown["announced"].as_bool()), (Some("no_module"), Some(false), Some(false)), "{shown}");
+        peer::stand_in::set_down(chain::MODULE, false);
     }
 
     #[test]
