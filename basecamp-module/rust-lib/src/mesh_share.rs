@@ -597,6 +597,8 @@ struct Inner {
     /// Looks in a row, while the module took no calls, that didn't find the node.
     missed: u8,
     peer_id: Option<String>,
+    /// The peer id was asked for ahead of this start.
+    id_asked: bool,
     phones: Option<usize>,
     waku: WakuFacts,
 }
@@ -622,6 +624,7 @@ impl Default for Inner {
             looking: false,
             missed: 0,
             peer_id: None,
+            id_asked: false,
             phones: None,
             waku: WakuFacts::default(),
         }
@@ -876,7 +879,7 @@ impl Mesh {
             inner.error = None;
             inner.reached = false;
             inner.ours = None;
-            inner.peer_id = None;
+            inner.id_asked = false;
             return;
         }
         lock(&self.shared).missed = 0;
@@ -943,6 +946,32 @@ impl Mesh {
         }
     }
 
+    /// Asks for the node's peer id. The keystore is the folder's, so every config there gives the same.
+    fn ask_id(&self, config: &Path) {
+        lock(&self.shared).busy = Some("id");
+        let shared = Arc::clone(&self.shared);
+        peer::ask(
+            chain::MODULE,
+            "get_peer_id",
+            &json!([config.to_string_lossy()]),
+            READ_WAIT,
+            Box::new(move |answer| {
+                // Too busy to answer (catching up on blocks) isn't a no: it is asked again.
+                let silent = answer.as_ref().is_err_and(|why| !matches!(why, Failure::Refused(_)));
+                let id = answer.ok().and_then(|v| chain::unwrap("get_peer_id", v).ok()).and_then(|v| v.as_str().filter(|id| is_peer_id(id)).map(str::to_owned));
+                let mut inner = lock(&shared);
+                inner.busy = None;
+                if id.is_none() {
+                    if !silent {
+                        inner.evidence = Evidence::Nothing;
+                    }
+                    inner.evidence_at = Some(Instant::now());
+                }
+                inner.peer_id = id;
+            }),
+        );
+    }
+
     /// Finds which config the running node has: the one whose HTTP address answers with this node's
     /// peer id and that config's port. Local only is claimed on nothing less. `down`: the module takes
     /// no calls just now, so a look that finds nothing only counts towards the node being gone.
@@ -962,27 +991,9 @@ impl Mesh {
             return;
         };
         let Some(peer_id) = inner.peer_id.clone() else {
-            // The keystore is the folder's, so every config there gives the same peer id.
-            inner.busy = Some("id");
-            let path = first.path.to_string_lossy().into_owned();
+            let path = first.path.clone();
             drop(inner);
-            let shared = Arc::clone(&self.shared);
-            peer::ask(
-                chain::MODULE,
-                "get_peer_id",
-                &json!([path]),
-                READ_WAIT,
-                Box::new(move |answer| {
-                    let id = answer.ok().and_then(|v| chain::unwrap("get_peer_id", v).ok()).and_then(|v| v.as_str().map(str::to_owned));
-                    let mut inner = lock(&shared);
-                    inner.busy = None;
-                    if id.is_none() {
-                        inner.evidence = Evidence::Nothing;
-                        inner.evidence_at = Some(Instant::now());
-                    }
-                    inner.peer_id = id.filter(|id| is_peer_id(id));
-                }),
-            );
+            self.ask_id(&path);
             return;
         };
         inner.looking = true;
@@ -992,8 +1003,10 @@ impl Mesh {
         let (shared, world) = (Arc::clone(&self.shared), Arc::clone(&self.world));
         self.world.aside(Box::new(move || {
             let mut found = Evidence::Nothing;
+            let mut another = false;
             for config in &configs {
                 let Some(mut facts) = world.node_get(&config.api, "/network/info").as_ref().and_then(net_facts) else { continue };
+                another |= facts.peer_id != peer_id;
                 if facts.peer_id == peer_id && facts.port == config.port {
                     let chain = world.node_get(&config.api, "/cryptarchia/info");
                     facts.serving = chain.is_some_and(|c| c["cryptarchia_info"]["state"] == "Online");
@@ -1011,6 +1024,10 @@ impl Mesh {
             let phones = waku_port.map(|port| nearby_connections(&world.connections(), port, &own).len());
             let mut inner = lock(&shared);
             inner.looking = false;
+            // Another peer id than the one kept: the keystore may have changed since, so it is asked anew.
+            if another && found == Evidence::Nothing && !down {
+                inner.peer_id = None;
+            }
             if down && inner.run == Run::Running {
                 if found == Evidence::Nothing {
                     inner.missed = inner.missed.saturating_add(1);
@@ -1124,6 +1141,8 @@ impl Mesh {
     /// Starts the node for `mode`, making Names' own config file first when it is needed.
     fn start(&self, mode: Mode) {
         match self.prepare(mode) {
+            // Its peer id first: once started, the module can be too busy to tell it for an hour.
+            Ok(Some(config)) if { let mut inner = lock(&self.shared); inner.peer_id.is_none() && !std::mem::replace(&mut inner.id_asked, true) } => self.ask_id(&config.path),
             Ok(Some(config)) => self.start_node(&config),
             Ok(None) => {}
             Err(why) => lock(&self.shared).failed(why),
@@ -1221,6 +1240,7 @@ impl Mesh {
         {
             let mut inner = lock(&self.shared);
             inner.busy = Some("start");
+            inner.id_asked = false;
             inner.started_at = Some(Instant::now());
         }
         let (shared, which) = (Arc::clone(&self.shared), config.which);
@@ -1571,6 +1591,8 @@ mod tests {
         dies: bool,
         /// `start` outlasts the wait for its answer (a long replay), and the node runs in the end.
         slow: bool,
+        /// Once it runs, it is too busy to tell its peer id.
+        busy: bool,
         calls: Vec<String>,
         started: Vec<String>,
     }
@@ -1616,6 +1638,9 @@ mod tests {
             crate::node::NODE.with(|n| {
                 *n.borrow_mut() = Some(Box::new(move |method, args| {
                     let mut node = theirs.lock().unwrap();
+                    if method == "get_peer_id" && node.busy && node.running.is_some() {
+                        return Err(Failure::NoAnswer("timed out".to_owned()));
+                    }
                     let answer = node.answer(method, args, &web);
                     if method == "start" && node.slow {
                         return Err(Failure::NoAnswer("timed out".to_owned()));
@@ -2254,6 +2279,50 @@ mod tests {
         bench.set(Mode::Off, "");
         assert!(bench.node.lock().unwrap().running.is_none());
         assert_eq!(bench.calls("start"), 1);
+    }
+
+    #[test]
+    fn a_node_too_busy_to_tell_its_peer_id_still_gets_its_code() {
+        // Names starts it: the id is asked before.
+        let mut bench = Bench::new("busyid", true);
+        bench.node.lock().unwrap().busy = true;
+        assert_eq!(bench.set(Mode::Share, "")["chain"]["state"], "running");
+        bench.qr().unwrap();
+        let calls = bench.node.lock().unwrap().calls.clone();
+        let at = |method: &str| calls.iter().position(|c| c == method).unwrap();
+        assert!(at("get_peer_id") < at("start"), "{calls:?}");
+        // A gap in which it takes no calls doesn't lose the id.
+        peer::stand_in::set_down(chain::MODULE, true);
+        std::thread::sleep(peer::PRESENCE_KEEP + Duration::from_millis(100));
+        let http = bench.world.with(|s| std::mem::take(&mut s.http));
+        for _ in 0..GONE_AFTER + 1 {
+            lock(&bench.mesh.shared).evidence_at = None;
+            bench.status();
+        }
+        assert_eq!(bench.shown()["chain"]["state"], "no_module");
+        bench.world.with(|s| s.http = http);
+        peer::stand_in::set_down(chain::MODULE, false);
+        std::thread::sleep(peer::PRESENCE_KEEP + Duration::from_millis(100));
+        assert_eq!(bench.status()["chain"]["state"], "running");
+        bench.qr().unwrap();
+        // Somebody else started it, and the id was never told: it is being read, not unreadable.
+        bench.reopen();
+        let (path, world) = (bench.dir().join(ONLINE_CONFIG), bench.world.clone());
+        bench.node.lock().unwrap().run(&path, &world);
+        let shown = bench.status();
+        assert_eq!((shown["chain"]["state"].as_str(), shown["qr"].as_bool()), (Some("reading"), Some(false)), "{shown}");
+        bench.node.lock().unwrap().busy = false;
+        assert_eq!(bench.status()["chain"]["state"], "running");
+    }
+
+    #[test]
+    fn a_kept_peer_id_that_changed_is_asked_anew() {
+        let mut bench = Bench::new("newid", true);
+        assert_eq!(bench.set(Mode::Share, "")["chain"]["state"], "running");
+        lock(&bench.mesh.shared).peer_id = Some("12D3KooWBcm28FNzpHcoa9npQrRzAiRLcxcbbMz5CqNQv6Asrgjc".to_owned());
+        lock(&bench.mesh.shared).evidence_at = None;
+        assert_eq!(bench.status()["chain"]["state"], "running");
+        assert_eq!(bench.qr().unwrap().node, NODE_ID);
     }
 
     #[test]
