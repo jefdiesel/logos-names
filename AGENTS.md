@@ -335,10 +335,13 @@ file per package per version, test the signed files, one GitHub release, the pac
   address) and `Logic.chainToLezProblem` (a LEZ account in a Logos Blockchain send; also inside `chainToProblem`). The From hint
   in each is given only when `sendFromHas("chain"|"lez")`. `parseRecipient` returns `{kind: "invalid", chainKey: true}` for a bare
   64-hex: never a name, never a key.
-- `Public/<id> <64-hex>` (the phone app's Receive): the key is an x-only public key; `Logic.publicKeyInitialKey` makes its
+- `Public/<id> <64-hex>`: the key is an x-only public key (nonce 0); `Logic.publicKeyInitialKey` makes its
   initial key, `00` ‖ sha256(pad32("/LEE/v0.3/KeyCommitment/Schnorr/") ‖ key) (`key_commitment_schnorr` in
   networks/lez-versions.json). Taken only if that key derives `<id>` (`keyAccountId`), else the usual mismatch. `00` + the public
   key is NOT the initial key. Checked against gateway/app-src/vectors/vectors-0.4.1.json (every account, every nonce).
+- The LEZ v0.4.1 wallet's `account get --keys` prints only `initial key <66 hex>` for a public account (no `pk` line), so the
+  Android app's Receive, which looks for `pk`, gives `Public/<id>` alone on 0.4.1. Its fix is on the Android side: give
+  `Public/<id> <initial key>`, which Send already takes.
 - A name that couldn't be read (`state: "unknown"`): the line says Send is off; Check again (`sendNameCheckAgain`) sets
   `reading` first, then `resolveSendName`.
 - `sendSeen()` says "the name's public account" only when `parseRecipient(...).kind === "name"`.
