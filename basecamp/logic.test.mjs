@@ -6600,6 +6600,11 @@ check("poolAgreedText: add and remove carry the plan; bad or missing values ask 
     [null, on("off", { state: "off" }, { state: "off" }), on("share", { state: "running" }), on("share", { state: "starting" }), on("share", { state: "running" }, { state: "starting" })].map(L.meshMoving), [false, false, false, true, true])
   check("nearby: the app calls each method, and only with strings",
     [qml.includes('"mesh_status", []'), qml.includes('"mesh_qr", []'), qml.includes('"mesh_set", [mode, confirm]'), /meshSet\(modelData\.mode, ""\)/.test(qml)], [true, true, true, true])
+  const wifi = (name, on2) => L.meshWifiLine(on("local", { state: "running" }, null, { wifi: { name, on: on2 } }))
+  check("nearby: this computer's own Wi-Fi is said to be in the code only while it is on",
+    [wifi("", true).text, wifi("Nearby", true).kind, wifi("Nearby", false).kind, /isn't in the code/.test(wifi("Nearby", false).text), L.meshWifiLine(null).text], ["", "done", "caution", true, ""])
+  check("nearby: the Wi-Fi password is typed as dots, leaves its field, and is never shown",
+    [/id: meshWifiPass;[^\n]*secret: true/.test(qml), /var pass = meshWifiPass\.text; meshWifiPass\.text = ""/.test(qml), qml.includes('"mesh_wifi", [name, pass]')], [true, true, true])
   check("nearby: the disk is agreed to only by its own button", (qml.match(/meshSet\([^)]*"disk"\)/g) || []).length, 1)
 }
 

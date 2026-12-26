@@ -2468,13 +2468,16 @@ _mesh_scenario("mesh-disk", _mesh(mesh_set=dict(_mesh(first_start=True)["mesh"][
 _mesh_scenario("mesh-starting", _mesh("share", "starting", messages="starting"))
 _mesh_scenario("mesh-share", _mesh("share", "running", "online", "running", "share", peers=12, phones=1))
 _mesh_scenario("mesh-local", _mesh("local", "running", "local", "running", "local", peers=2, phones=2, serving=False))
+_mesh_scenario("mesh-own-wifi", _mesh("local", "running", "local", "running", "local", phones=1, wifi={"name": "Logos nearby", "on": True}))
+_mesh_scenario("mesh-own-wifi-off", _mesh("local", "running", "local", "running", "local", wifi={"name": "Logos nearby", "on": False}))
+_mesh_scenario("mesh-own-wifi-form", _mesh("local", "running", "local", "running", "local"), 'root.meshWifiOpen = true')
 _mesh_scenario("mesh-reopen", _mesh("local", "running", "local", "reopen", "off", phones=None))
 _mesh_scenario("mesh-needs-stop", _mesh("local", "needs_stop", "online", "reopen", "share"))
 _mesh_scenario("mesh-failed", _mesh("share", "failed", None, "running", "share", error="Port 3000 or 8080, which your Logos Blockchain node uses, is taken by another program (perhaps a second Basecamp). Close it, or change the port in the Blockchain app, then try again."))
 _mesh_scenario("mesh-no-module", _mesh("share", "no_module", None, "running", "share"))
 _mesh_scenario("mesh-off-until-reopen", _mesh("off", "off", None, "until_reopen", "local"))
 _mesh_scenario("mesh-refused", _mesh(mesh_set={"__error": "the choice couldn't be saved on this computer"}), 'root.againAfter(60, function() { root.meshSet("share", "disk") })')
-for _narrow in ("mesh-local", "mesh-needs-stop", "mesh-disk"):
+for _narrow in ("mesh-own-wifi-form", "mesh-local", "mesh-needs-stop", "mesh-disk"):
     SCENARIOS[_narrow + "-390"], MOCKS[_narrow + "-390"], HEIGHTS[_narrow + "-390"], WIDTHS[_narrow + "-390"] = SCENARIOS[_narrow], MOCKS[_narrow], 5200, 390
 
 # A new wallet's phrase that nobody confirmed writing down: Names opened again after it was closed.

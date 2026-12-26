@@ -11725,6 +11725,24 @@ Item {
         }, 30000)
     }
     /// The button under the Logos Blockchain node's line.
+    property bool meshWifiOpen: false
+    property string meshWifiBusy: ""      // "save" or "forget"
+    readonly property var meshWifi: Logic.meshWifiLine(meshStatus)
+    function meshWifiSet(what, name, pass) {
+        if (meshWifiBusy !== "")
+            return
+        meshWifiBusy = what
+        meshError = ""
+        askLater("mesh_wifi", [name, pass], function(value) {
+            meshWifiBusy = ""
+            meshWifiOpen = false
+            meshTook(value)
+        }, function(message) {
+            meshWifiBusy = ""
+            meshError = message
+        })
+    }
+
     function meshAct(action) {
         if (action === "open") {
             if (logos.request)
@@ -22601,6 +22619,34 @@ Item {
                         }
                         StatusLine { visible: root.meshAsking === "" && root.meshMessages.text !== ""; kind: root.meshMessages.kind; text: root.meshMessages.text }
                         StatusLine { visible: root.meshMode !== "off" && root.meshStatus !== null && root.meshStatus.network === false; kind: "caution"; text: "This computer isn't on a Wi-Fi or local network, so no phone can reach it." }
+                        // No Wi-Fi around: this computer makes one, and the code has it.
+                        StatusLine { visible: root.meshMode !== "off" && root.meshAsking === "" && root.meshWifi.text !== ""; kind: root.meshWifi.kind; text: root.meshWifi.text }
+                        Flow {
+                            visible: root.meshMode !== "off" && root.meshAsking === "" && !root.meshWifiOpen
+                            Layout.fillWidth: true
+                            spacing: 14
+                            Action { label: root.meshWifi.text === "" ? "No Wi-Fi here? Use this computer's own" : "Change its name or password"; enabledNow: root.meshWifiBusy === ""; onPressed: root.meshWifiOpen = true }
+                            Action { visible: root.meshWifi.text !== ""; label: root.meshWifiBusy === "forget" ? "Forgetting…" : "Forget this Wi-Fi"; enabledNow: root.meshWifiBusy === ""; onPressed: root.meshWifiSet("forget", "", "") }
+                        }
+                        ColumnLayout {
+                            visible: root.meshMode !== "off" && root.meshAsking === "" && root.meshWifiOpen
+                            Layout.fillWidth: true
+                            spacing: 10
+                            Hint { text: Logic.MESH_OWN_WIFI_LINE }
+                            Field { id: meshWifiName; Layout.fillWidth: true; hint: "Wi-Fi name, as in Internet Sharing" }
+                            Field { id: meshWifiPass; Layout.fillWidth: true; secret: true; hint: "Wi-Fi password" }
+                            Flow {
+                                Layout.fillWidth: true
+                                spacing: 14
+                                Action {
+                                    label: root.meshWifiBusy === "save" ? "Saving…" : "Put it in the code"
+                                    strong: true
+                                    enabledNow: root.meshWifiBusy === "" && meshWifiName.text.trim() !== "" && meshWifiPass.text !== ""
+                                    onPressed: { var pass = meshWifiPass.text; meshWifiPass.text = ""; root.meshWifiSet("save", meshWifiName.text, pass) }
+                                }
+                                Action { label: "Cancel"; enabledNow: root.meshWifiBusy === ""; onPressed: { meshWifiPass.text = ""; root.meshWifiOpen = false } }
+                            }
+                        }
                         ColumnLayout {
                             visible: root.meshCode !== null && root.meshAsking === ""
                             Layout.fillWidth: true

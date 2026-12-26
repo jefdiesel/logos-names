@@ -861,6 +861,19 @@ export function meshModeWords(mode) {
 
 /// Said beside the choices, before one is made.
 export var MESH_WIFI_LINE = "The phones must be on the same Wi-Fi as this computer. Anyone on that Wi-Fi can connect to these nodes, not only phones you paired, so use this only on your own Wi-Fi."
+/// This computer's own Wi-Fi, for when there is none around.
+export var MESH_OWN_WIFI_LINE = "This computer can make its own Wi-Fi. On a Mac: System Settings, General, Sharing, Internet Sharing, to devices using Wi-Fi, with WPA2/WPA3 security. "
+    + "While it does, the Mac leaves the Wi-Fi it was on. Type the same name and password here, and phones join by scanning the code. Anyone who sees the code can join too."
+
+/// Whether this computer's own Wi-Fi is in the code: {kind, text}.
+export function meshWifiLine(status) {
+    var wifi = meshOf(status, "wifi")
+    if (!wifi.name)
+        return { kind: "", text: "" }
+    return wifi.on ? { kind: "done", text: "This computer's Wi-Fi is on, and the code has \u201c" + clean(String(wifi.name)) + "\u201d in it. A phone joins it by the scan." }
+        : { kind: "caution", text: "This computer's Wi-Fi isn't on, so \u201c" + clean(String(wifi.name)) + "\u201d isn't in the code. Turn on Internet Sharing, and it is added by itself." }
+}
+
 /// Agreed to before the first start.
 export var MESH_DISK_LINE = "This starts a Logos Blockchain node, which keeps the chain on this computer. That takes several GB of disk and keeps growing."
 

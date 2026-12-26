@@ -60,3 +60,9 @@ Announce `_logosmesh._udp` by mDNS with TXT v=1, n, np, w, wp (MeshDiscovery.kt 
 ## Not on Jef's real Basecamps
 Neither the MacBook nor the Mini runs a chain node (disk, 2026-12-16). Test only in headless copies on
 /Volumes/exos162 or on the mbp. Turning it on for real is Jef's choice.
+
+## Added 2026-12-26: the computer's own Wi-Fi
+- `mesh_wifi(name, pass)`: kept with the mode; an empty name forgets it. `mesh_status.wifi` is `{name, on}`, never the password.
+- On: a private address on `bridge100` or up (macOS Internet Sharing), or 10.42.x.1 on a Wi-Fi interface (NetworkManager).
+- Only then the code has `wifi: {ssid, pass}`, and only the addresses on that network. The phone app joins it as it joins a phone's.
+- A node that is too busy to take calls while it catches up on blocks still answers on its own address: it stays "running" until 3 looks in a row miss it.

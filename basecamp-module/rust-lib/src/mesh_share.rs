@@ -111,6 +111,43 @@ pub struct Settings {
     pub node_key: String,
     /// The messaging peer id that key gave, as the node said it.
     pub waku_peer: String,
+    /// This computer's own Wi-Fi network (macOS Internet Sharing), as the person typed it: it goes in
+    /// the code, so a phone joins it by the scan. Empty: none.
+    pub wifi: Wifi,
+}
+
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Wifi {
+    pub name: String,
+    pub pass: String,
+}
+
+impl Wifi {
+    /// What MeshQr.kt takes (`isValidSsid`, `isValidWifiPass`). An empty name is none.
+    pub fn parse(name: &str, pass: &str) -> Result<Self, String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Ok(Wifi::default());
+        }
+        let hidden = |c: char| c.is_control() || matches!(c, '\u{061C}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}');
+        if name.len() > 32 || name.chars().any(hidden) {
+            return Err("That Wi-Fi name can't go in the code: it can have up to 32 letters.".to_owned());
+        }
+        if !(8..=63).contains(&pass.len()) || !pass.bytes().all(|b| (0x20..=0x7E).contains(&b)) {
+            return Err("A Wi-Fi password has 8 to 63 plain letters, digits or signs.".to_owned());
+        }
+        Ok(Wifi { name: name.to_owned(), pass: pass.to_owned() })
+    }
+}
+
+/// The addresses of this computer on a Wi-Fi network it makes itself: macOS Internet Sharing's bridge
+/// (`bridge100` and up), or NetworkManager's shared network on Linux (10.42.x.1).
+fn own_wifi_addresses(ifaces: &[Iface]) -> Vec<Ipv4Addr> {
+    let own = |iface: &&Iface| {
+        let [a, b, _, d] = iface.ip.octets();
+        iface.name.strip_prefix("bridge").and_then(|n| n.parse::<u32>().ok()).is_some_and(|n| n >= 100) || (iface.name.starts_with("wl") && (a, b, d) == (10, 42, 1))
+    };
+    nearby_addresses(&ifaces.iter().filter(own).cloned().collect::<Vec<_>>())
 }
 
 impl Settings {
@@ -124,6 +161,7 @@ impl Settings {
             waku_port: kept.get("waku_port").and_then(Value::as_u64).and_then(|p| u16::try_from(p).ok()).unwrap_or(0),
             node_key: if is_key(&key) { key } else { String::new() },
             waku_peer: word("waku_peer"),
+            wifi: Wifi::parse(&word("wifi_name"), &word("wifi_pass")).unwrap_or_default(),
         }
     }
 
@@ -140,10 +178,14 @@ impl Settings {
     }
 
     fn save(&self, dir: &Path) -> Result<(), String> {
-        let doc = json!({
+        let mut doc = json!({
             "version": 1, "mode": self.mode.word(), "waku_port": self.waku_port,
             "node_key": self.node_key, "waku_peer": self.waku_peer,
         });
+        if !self.wifi.name.is_empty() {
+            doc["wifi_name"] = Value::from(self.wifi.name.as_str());
+            doc["wifi_pass"] = Value::from(self.wifi.pass.as_str());
+        }
         cli::write_private(&dir.join(SETTINGS_FILE), doc.to_string().as_bytes()).map_err(|_| "the choice couldn't be saved on this computer".to_owned())
     }
 }
@@ -447,7 +489,8 @@ pub struct Ids {
     pub waku: Option<(String, u16)>,
 }
 
-pub fn qr_payload(ids: &Ids, addresses: &[Ipv4Addr], computer: &str) -> Result<String, String> {
+/// `wifi`: this computer's own network, for a phone to join first; `addresses` are then the ones on it.
+pub fn qr_payload(ids: &Ids, addresses: &[Ipv4Addr], computer: &str, wifi: Option<&Wifi>) -> Result<String, String> {
     if addresses.is_empty() {
         return Err("This computer isn't on a Wi-Fi or local network, so a phone can't reach it.".to_owned());
     }
@@ -459,6 +502,9 @@ pub fn qr_payload(ids: &Ids, addresses: &[Ipv4Addr], computer: &str) -> Result<S
         addrs["waku"] = list(&|ip| format!("/ip4/{ip}/tcp/{port}"));
     }
     code["addrs"] = addrs;
+    if let Some(wifi) = wifi {
+        code["wifi"] = json!({ "ssid": wifi.name, "pass": wifi.pass });
+    }
     if let Some(dev) = device_name(computer) {
         code["dev"] = Value::from(dev);
     }
@@ -712,6 +758,15 @@ impl Mesh {
             self.announce_error = None;
         }
         Ok(true)
+    }
+
+    /// This computer's own Wi-Fi network, for the code; an empty name forgets it.
+    pub fn set_wifi(&mut self, dir: &Path, name: &str, pass: &str) -> Result<(), String> {
+        self.load(dir);
+        let wifi = Wifi::parse(name, pass)?;
+        let settings = Settings::update(dir, |s| s.wifi = wifi)?;
+        lock(&self.shared).settings = settings;
+        Ok(())
     }
 
     fn first_start(&self) -> bool {
@@ -1198,9 +1253,18 @@ impl Mesh {
 
     /// `mesh_qr`'s answer: the code, and whether messages are in it.
     pub fn qr(&self, node: MsgNode) -> Result<Value, String> {
-        let ids = lock(&self.shared).ids(node).ok_or("No code yet: the Logos Blockchain node isn't running in the mode you chose.")?;
-        let code = qr_payload(&ids, &nearby_addresses(&self.world.ifaces()), &self.world.computer_name())?;
-        Ok(json!({ "qr": code, "messages": ids.waku.is_some() }))
+        let (ids, wifi) = {
+            let inner = lock(&self.shared);
+            (inner.ids(node).ok_or("No code yet: the Logos Blockchain node isn't running in the mode you chose.")?, inner.settings.wifi.clone())
+        };
+        let ifaces = self.world.ifaces();
+        // Only while that network is there: a phone can't join one that is off.
+        let own = if wifi.name.is_empty() { Vec::new() } else { own_wifi_addresses(&ifaces) };
+        let code = match own.is_empty() {
+            true => qr_payload(&ids, &nearby_addresses(&ifaces), &self.world.computer_name(), None)?,
+            false => qr_payload(&ids, &own, &self.world.computer_name(), Some(&wifi))?,
+        };
+        Ok(json!({ "qr": code, "messages": ids.waku.is_some(), "wifi": !own.is_empty() }))
     }
 
     /// `mesh_status`'s answer. States, not sentences: the app words them.
@@ -1278,6 +1342,8 @@ impl Mesh {
             },
             "phones": phones,
             "network": lan,
+            // Never the password.
+            "wifi": { "name": inner.settings.wifi.name, "on": on && !own_wifi_addresses(&self.world.ifaces()).is_empty() },
             "qr": lan && inner.ids(node).is_some(),
             "announced": self.announced.is_some(),
             "first_start": self.first_start(),
@@ -1313,6 +1379,7 @@ mod tests {
             pub node_addrs: Vec<String>,
             pub waku_addrs: Vec<String>,
             pub dev: Option<String>,
+            pub wifi: Option<(String, String)>,
         }
 
         pub fn decode(raw: &str) -> Result<Payload, String> {
@@ -1356,10 +1423,28 @@ mod tests {
             }
             let node_addrs = list(addrs.get("node"), true).ok_or("Node addresses are missing or invalid.")?;
             let waku_addrs = if addrs.contains_key("waku") { list(addrs.get("waku"), false).ok_or("Messaging addresses are invalid.")? } else { Vec::new() };
-            // This computer never sends these two.
-            if obj.contains_key("wifi") || obj.contains_key("name") {
+            // This computer never sends this one.
+            if obj.contains_key("name") {
                 return Err("not from a computer".into());
             }
+            let wifi = match obj.get("wifi") {
+                None => None,
+                Some(w) => {
+                    let w = w.as_object().ok_or("Wi-Fi details must be an object.")?;
+                    if let Some(k) = w.keys().find(|k| !["ssid", "pass"].contains(&k.as_str())) {
+                        return Err(format!("Wi-Fi details have an unknown field: {k}."));
+                    }
+                    let ssid = w.get("ssid").and_then(Value::as_str).ok_or("Wi-Fi name is missing.")?;
+                    let pass = w.get("pass").and_then(Value::as_str).ok_or("Wi-Fi password is missing.")?;
+                    if ssid.is_empty() || ssid.len() > 32 || ssid.chars().any(char::is_control) {
+                        return Err("Wi-Fi name is invalid.".into());
+                    }
+                    if !(8..=63).contains(&pass.encode_utf16().count()) || !pass.chars().all(|c| (' '..='~').contains(&c)) {
+                        return Err("Wi-Fi password is invalid.".into());
+                    }
+                    Some((ssid.to_owned(), pass.to_owned()))
+                }
+            };
             let dev = match obj.get("dev") {
                 None => None,
                 Some(d) => {
@@ -1372,7 +1457,7 @@ mod tests {
                     Some(d.to_owned())
                 }
             };
-            Ok(Payload { node: node.to_owned(), waku, node_addrs, waku_addrs, dev })
+            Ok(Payload { node: node.to_owned(), waku, node_addrs, waku_addrs, dev, wifi })
         }
 
         fn base58_id(id: &str) -> bool {
@@ -1723,7 +1808,7 @@ mod tests {
         let eight: Vec<Ipv4Addr> = (0..9).map(|n| Ipv4Addr::new(192, 168, 100, 200 + n)).collect();
         for name in ["Jef\u{2019}s MacBook Pro (2)", "", "  ", "\u{1F600}", "a\u{202E}b", "Café Éric", "x".repeat(80).as_str(), "...", "\"quote\\", "  two   spaces  ", "Ⅷ½", "名前"] {
             for ids in [full.clone(), Ids { waku: None, ..full.clone() }] {
-                let code = qr_payload(&ids, &eight, name).unwrap();
+                let code = qr_payload(&ids, &eight, name, None).unwrap();
                 let read = mesh_qr_kt::decode(&code).unwrap_or_else(|why| panic!("{name:?}: {why}: {code}"));
                 assert_eq!((read.node.as_str(), read.node_addrs.len()), (NODE_ID, 8));
                 assert_eq!(read.node_addrs[0], "/ip4/192.168.100.200/udp/65535/quic-v1");
@@ -1737,8 +1822,8 @@ mod tests {
         }
         assert_eq!(device_name("Jef\u{2019}s MacBook Pro (2)").as_deref(), Some("Jefs MacBook Pro (2)"));
         assert_eq!(device_name("..."), None);
-        assert!(qr_payload(&full, &[], "x").is_err());
-        assert!(qr_payload(&Ids { node: "nonsense".into(), ..full.clone() }, &eight, "x").is_err());
+        assert!(qr_payload(&full, &[], "x", None).is_err());
+        assert!(qr_payload(&Ids { node: "nonsense".into(), ..full.clone() }, &eight, "x", None).is_err());
         // The reader itself refuses what the phone refuses.
         for (bad, why) in [
             (r#"{"v":1,"node":"N","addrs":{"node":["/ip4/8.8.8.8/udp/1/quic-v1"]}}"#, "Node addresses"),
@@ -2062,6 +2147,36 @@ mod tests {
         std::thread::sleep(peer::PRESENCE_KEEP + Duration::from_millis(100));
         assert_eq!(bench.status()["chain"]["state"], "needs_stop");
         assert_eq!(bench.calls("stop"), 0);
+    }
+
+    #[test]
+    fn this_computers_own_wifi_is_in_the_code_only_while_it_is_on() {
+        let mut bench = Bench::new("own-wifi", true);
+        bench.set(Mode::Local, "");
+        let dir = bench.config.clone();
+        // Named, but Internet Sharing is off: the usual code, and it is said.
+        bench.mesh.set_wifi(&dir, " Logos nearby ", "correct horse 1").unwrap();
+        assert_eq!(bench.qr().unwrap().wifi, None);
+        assert_eq!(bench.shown()["wifi"], json!({ "name": "Logos nearby", "on": false }));
+        bench.world.clone().with(|s| s.ifaces.push(iface("bridge100", [192, 168, 2, 1])));
+        let read = bench.qr().unwrap();
+        assert_eq!(read.wifi, Some(("Logos nearby".to_owned(), "correct horse 1".to_owned())));
+        assert_eq!(read.node_addrs, ["/ip4/192.168.2.1/udp/3100/quic-v1"], "only the addresses on that network");
+        let shown = bench.shown();
+        assert_eq!(shown["wifi"]["on"], true);
+        assert!(!shown.to_string().contains("correct horse"), "the password is never shown again");
+        // The only network there is.
+        bench.world.clone().with(|s| s.ifaces.retain(|i| i.name == "bridge100"));
+        assert_eq!((bench.shown()["network"].as_bool(), bench.qr().unwrap().wifi.is_some()), (Some(true), true));
+        // Kept over a mode change and a new start of Names; forgotten when asked.
+        bench.set(Mode::Share, "");
+        assert_eq!(Settings::load(&dir).wifi.name, "Logos nearby");
+        bench.mesh.set_wifi(&dir, "", "").unwrap();
+        assert_eq!(bench.qr().unwrap().wifi, None);
+        assert!(!std::fs::read_to_string(dir.join(SETTINGS_FILE)).unwrap().contains("wifi"));
+        for (name, pass) in [("x", "short"), ("x", "caf\u{e9} password"), ("a\u{202e}b", "long enough"), (&"n".repeat(33), "long enough"), ("x", &"p".repeat(64))] {
+            assert!(bench.mesh.set_wifi(&dir, name, pass).is_err(), "{name:?}");
+        }
     }
 
     #[test]

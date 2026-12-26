@@ -2053,6 +2053,11 @@ pub trait NamesModule: Send + 'static {
     /// it. Refused until the chain node runs in the chosen mode. Names app only.
     fn mesh_qr(&mut self) -> String;
 
+    /// This computer's own Wi-Fi network (macOS Internet Sharing), which the pairing code then carries
+    /// while it is on, so a phone joins it by the scan. An empty `name` forgets it. Answers
+    /// `mesh_status`, whose `wifi` is `{name, on}`, never the password. Names app only.
+    fn mesh_wifi(&mut self, name: String, pass: String) -> String;
+
     /// Called once the module is wired to the host.
     fn on_context_ready(&mut self, _ctx: &RustModuleContext) {}
 }
@@ -13654,6 +13659,17 @@ impl NamesModule for Names {
             return reply(Err(refused));
         }
         reply(self.mesh.qr(self.msg.mesh_node()))
+    }
+
+    fn mesh_wifi(&mut self, name: String, pass: String) -> String {
+        if let Err(refused) = only_the_names_app() {
+            return reply(Err(refused));
+        }
+        reply((|| {
+            let dir = self.msg_dir()?;
+            self.mesh.set_wifi(&dir, &name, &pass)?;
+            Ok(self.mesh_shown())
+        })())
     }
 
     fn pending_dismiss(&mut self, name: String) -> String {
@@ -27787,6 +27803,7 @@ mod tests {
             ("mesh_status", false, false, Box::new(|n: &mut Names| n.mesh_status())),
             ("mesh_set", false, true, Box::new(|n: &mut Names| n.mesh_set("local".into(), "disk".into()))),
             ("mesh_qr", false, false, Box::new(|n: &mut Names| n.mesh_qr())),
+            ("mesh_wifi", false, true, Box::new(|n: &mut Names| n.mesh_wifi("Nearby".into(), "long enough".into()))),
             ("wallet_check", false, true, Box::new(|n: &mut Names| n.wallet_check("true".into()))),
             ("register_ready", false, true, Box::new(|n: &mut Names| n.register_ready("readytable1".into()))),
             ("remote_unpair", false, true, Box::new(|n: &mut Names| n.remote_unpair("00".into()))),
