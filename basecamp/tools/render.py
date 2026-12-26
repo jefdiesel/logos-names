@@ -127,7 +127,7 @@ BRIDGE = r"""
             }
             // The names network: set_names_network moves it, get_config says it.
             if (method === "set_names_network") { root.mockNet = String(args[0]); method = "get_config"; var wrapNet = true }
-            if (method === "get_config") return (function(c) { return wrapNet ? ok(c) : JSON.stringify(c) })({ features: ((%(mock)s).remote ? ["names_remote"] : []).concat(["reveal_name", "request_access_with", "file_sha256", "grant_add_account", "app_note", "test_lez_faucet"]).concat((%(mock)s).noSettings ? [] : ["app_settings"]).concat((%(mock)s).addToken ? ["add_token"] : []).concat((%(mock)s).swap ? ["swap"] : []), bridge_programs: ["JECKBkvoc2e3dC18Wm6zZJEC2BGMwUwLsdZiQzYTnUx7", "4eaeK3yiqATXhpCEYEFMMtjUn1bS7HLxPwfrH31mXCvr", "BKXe3q5JcKeiSrKv9FUBjZw3AowbvYgyHZ3SYPgDxJBf", "CuV1ctZ2qJG4wQcXP4TBudVGKzNmdoYT3DpP1veHnDMA"], names_network: { id: root.mockNet || (%(mock)s).names_network || "lez-0.3" }, network_choice: (%(mock)s).network_choice || null, custom_network: (%(mock)s).custom_network || null, custom_network_last: (%(mock)s).custom_network_last || null, lez04_chain: "2da7f7dfb6e51a28c942ea80391aa518253ec515e98d28cb4d83cc9e16ff5374", network_reset_at: (%(mock)s).network_reset_at || 0, zone: (%(mock)s).zone || { id: "home", name: "Home", channel: "%(home_channel)s", home: true }, names_sequencer: "http://127.0.0.1:3040", registry: %(registry)s, sequencer: (%(mock)s).zone ? "http://127.0.0.1:3041" : "http://127.0.0.1:3040", wallet_config: "/Users/you/wallet/wallet_config.json", wallet_storage: "/Users/you/wallet/storage.json", cli: "/Users/you/.local/bin/names", cli_wallet: "/Users/you/.lee/wallet", bridge_key: "%(bridge_key)s", bridge_node: null, module_version: root.neededModule, tokens: (%(mock)s).tokens || [], wrapped_native: (%(mock)s).wrapped_native || null })
+            if (method === "get_config") return (function(c) { return wrapNet ? ok(c) : JSON.stringify(c) })({ features: ((%(mock)s).remote ? ["names_remote"] : []).concat((%(mock)s).mesh ? ["mesh_share"] : []).concat(["reveal_name", "request_access_with", "file_sha256", "grant_add_account", "app_note", "test_lez_faucet"]).concat((%(mock)s).noSettings ? [] : ["app_settings"]).concat((%(mock)s).addToken ? ["add_token"] : []).concat((%(mock)s).swap ? ["swap"] : []), bridge_programs: ["JECKBkvoc2e3dC18Wm6zZJEC2BGMwUwLsdZiQzYTnUx7", "4eaeK3yiqATXhpCEYEFMMtjUn1bS7HLxPwfrH31mXCvr", "BKXe3q5JcKeiSrKv9FUBjZw3AowbvYgyHZ3SYPgDxJBf", "CuV1ctZ2qJG4wQcXP4TBudVGKzNmdoYT3DpP1veHnDMA"], names_network: { id: root.mockNet || (%(mock)s).names_network || "lez-0.3" }, network_choice: (%(mock)s).network_choice || null, custom_network: (%(mock)s).custom_network || null, custom_network_last: (%(mock)s).custom_network_last || null, lez04_chain: "2da7f7dfb6e51a28c942ea80391aa518253ec515e98d28cb4d83cc9e16ff5374", network_reset_at: (%(mock)s).network_reset_at || 0, zone: (%(mock)s).zone || { id: "home", name: "Home", channel: "%(home_channel)s", home: true }, names_sequencer: "http://127.0.0.1:3040", registry: %(registry)s, sequencer: (%(mock)s).zone ? "http://127.0.0.1:3041" : "http://127.0.0.1:3040", wallet_config: "/Users/you/wallet/wallet_config.json", wallet_storage: "/Users/you/wallet/storage.json", cli: "/Users/you/.local/bin/names", cli_wallet: "/Users/you/.lee/wallet", bridge_key: "%(bridge_key)s", bridge_node: null, module_version: root.neededModule, tokens: (%(mock)s).tokens || [], wrapped_native: (%(mock)s).wrapped_native || null })
             if (method === "normalize") return String(args[0]).toLowerCase().replace(/\.lez$/, "")
             if (method === "mine") return ok({ names: names.filter(function(entry) { return !(%(mock)s).noNames && entry.owner === "%(alice)s" }).map(function(entry) {
                 return { name: entry.name, display: entry.name + ".lez", owner: entry.owner, expires: null, never: true, lapsed: false } }).concat((%(mock)s).extraMine || []), pending: ((%(mock)s).pending || []).map(function(p) {
@@ -255,6 +255,10 @@ BRIDGE = r"""
             if (method === "chain_send") return ok({ from: args[0], to: "8e3b0f4a2c71d95e6a0b4c8d2f1e7a3954c6b0d8e2f4a6c8b0d2e4f6a8c0b2d4", name: args[1] === "hopper" ? "hopper" : null,
                 forwarded_from: null, amount: String(args[2]).replace(/,/g, ""), balance: "1191220464", hash: args[3] ? "cd".repeat(32) : null })
             // Names Remote (remote_*), when a scenario gives `remote`: {method: its answer, or {__error}}.
+            if (mock.mesh && method.indexOf("mesh_") === 0) {
+                var ms = mock.mesh[method]
+                return ms && ms.__error ? JSON.stringify({ success: false, value: null, error: ms.__error }) : ok(ms === undefined ? mock.mesh.mesh_status : ms)
+            }
             if (mock.remote && method.indexOf("remote_") === 0) {
                 var rm = mock.remote[method]
                 return rm && rm.__error ? JSON.stringify({ success: false, value: null, error: rm.__error }) : ok(rm === undefined ? mock.remote.remote_status : rm)
@@ -2447,6 +2451,31 @@ SCENARIOS["approve-phone-settling"], MOCKS["approve-phone-settling"] = SCENARIOS
 _TWINS = [_phone(), dict(_phone(), id="fedcba9876543210", ask=False)]
 SCENARIOS["approve-phone-twins"], MOCKS["approve-phone-twins"] = SCENARIOS["approve-phone"] + "; root.remoteLoad()", _remote({"phones": _TWINS})
 _phone_scenario("phone-twins", "root.againAfter(60, function() { root.remoteNow = 1798000240000 })", _remote({"phones": _TWINS}))
+
+# Nearby phones (docs/MESH-SHARE-V1.md): Settings, in each of its states.
+def _mesh(mode="off", chain="off", runs=None, messages="off", messages_run=None, **more):
+    answers = {k: more.pop(k) for k in ("mesh_set", "mesh_qr") if k in more}
+    status = dict({"mode": mode, "chain": {"state": chain, "runs": runs, "error": more.pop("error", None), "port": 3100, "peers": more.pop("peers", 0)},
+                   "messages": {"state": messages, "runs": messages_run, "port": 30710}, "phones": 0, "network": True, "qr": chain == "running" and mode != "off", "announced": False, "first_start": False}, **more)
+    return dict(_remote(), mesh=dict({"mesh_status": status, "mesh_qr": _MESH_QR}, **answers))
+_MESH_QR = {"messages": True, "qr": '{"v":1,"node":"12D3KooWSSy1A4PRF4f2VSyJnr4zxm32hjgVjT16ghTJBiJCtytK","waku":"16Uiu2HAmDeARaCYu83oD6H4WZSSzt4Qb3iNjD2N8uL6VEFxqPzeT","addrs":{"node":["/ip4/192.168.1.56/udp/3100/quic-v1"],"waku":["/ip4/192.168.1.56/tcp/30710"]},"dev":"Mac mini"}'}
+def _mesh_scenario(name, mock, js="", height=3900):
+    SCENARIOS[name] = 'root.go("settings"); root.againAfter(60, function() { root.meshLoad(); %s })' % js
+    MOCKS[name] = mock
+    HEIGHTS[name] = height
+_mesh_scenario("mesh-off", _mesh())
+_mesh_scenario("mesh-disk", _mesh(mesh_set=dict(_mesh(first_start=True)["mesh"]["mesh_status"], needs="disk")), 'root.againAfter(60, function() { root.meshSet("local", "") })')
+_mesh_scenario("mesh-starting", _mesh("share", "starting", messages="starting"))
+_mesh_scenario("mesh-share", _mesh("share", "running", "online", "running", "share", peers=12, phones=1))
+_mesh_scenario("mesh-local", _mesh("local", "running", "local", "running", "local", peers=2, phones=2))
+_mesh_scenario("mesh-reopen", _mesh("local", "running", "local", "reopen", "off", phones=None))
+_mesh_scenario("mesh-needs-stop", _mesh("local", "needs_stop", "online", "reopen", "share"))
+_mesh_scenario("mesh-failed", _mesh("share", "failed", None, "running", "share", error="Port 3000 or 8080, which your Logos Blockchain node uses, is taken by another program (perhaps a second Basecamp). Close it, or change the port in the Blockchain app, then try again."))
+_mesh_scenario("mesh-no-module", _mesh("share", "no_module", None, "running", "share"))
+_mesh_scenario("mesh-off-until-reopen", _mesh("off", "off", None, "until_reopen", "local"))
+_mesh_scenario("mesh-refused", _mesh(mesh_set={"__error": "the choice couldn't be saved on this computer"}), 'root.againAfter(60, function() { root.meshSet("share", "disk") })')
+for _narrow in ("mesh-local", "mesh-needs-stop", "mesh-disk"):
+    SCENARIOS[_narrow + "-390"], MOCKS[_narrow + "-390"], HEIGHTS[_narrow + "-390"], WIDTHS[_narrow + "-390"] = SCENARIOS[_narrow], MOCKS[_narrow], 5200, 390
 
 # A new wallet's phrase that nobody confirmed writing down: Names opened again after it was closed.
 _PHRASE_DIR = "/Users/you/.config/logos-names/lez-0.4/wallet"

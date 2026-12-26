@@ -11666,17 +11666,76 @@ Item {
     }
     Timer {
         // Quick while a phone is being connected, slow while the page only lists them.
-        interval: root.remotePart === "code" || root.remotePart === "waiting" ? 2000 : 10000
+        // The same for Nearby phones: quick while a node starts or stops.
+        interval: root.remotePart === "code" || root.remotePart === "waiting" || Logic.meshMoving(root.meshStatus) ? 2000 : 10000
         repeat: true
-        running: root.remoteCan && root.section === "settings"
+        running: (root.remoteCan || root.meshCan) && root.section === "settings"
         onTriggered: {
             root.remoteNow = Date.now()
+            root.meshLoad()
             if (root.remoteBusy === "")
                 root.remoteLoad()
         }
     }
 
+    // ── Nearby phones (docs/MESH-SHARE-V1.md) ──
+    readonly property bool meshCan: moduleFeatures.indexOf("mesh_share") >= 0
+    property var meshStatus: null         // mesh_status's answer, or null before the first
+    property var meshCode: null           // {qr, messages}, while the nodes give one
+    readonly property var meshCodeRows: meshCode !== null ? Qr.qrRows(meshCode.qr) : null
+    property string meshBusy: ""          // the choice on its way
+    property string meshAsking: ""        // the choice whose disk cost waits for a yes
+    property string meshError: ""
+    readonly property string meshMode: meshStatus !== null ? String(meshStatus.mode) : "off"
+    readonly property var meshChain: Logic.meshChainLine(meshStatus)
+    readonly property var meshMessages: Logic.meshMessagesLine(meshStatus)
+
+    function meshTook(value) {
+        meshStatus = value || null
+        if (!value || value.qr !== true) {
+            meshCode = null
+            return
+        }
+        askLater("mesh_qr", [], function(code) {
+            // Changed meanwhile: an old code isn't put back.
+            if (meshStatus !== null && meshStatus.qr === true && (meshCode === null || meshCode.qr !== code.qr))
+                meshCode = code
+        }, function() { meshCode = null })
+    }
+    function meshLoad() {
+        if (!meshCan || meshBusy !== "")
+            return
+        askLater("mesh_status", [], function(value) {
+            if (meshBusy === "")
+                meshTook(value)
+        }, function(message) { console.log("names_ui: mesh_status:", message) })
+    }
+    function meshSet(mode, confirm) {
+        if (meshBusy !== "")
+            return
+        meshBusy = mode
+        meshError = ""
+        askLater("mesh_set", [mode, confirm], function(value) {
+            meshBusy = ""
+            meshAsking = value && value.needs === "disk" ? mode : ""
+            meshTook(value)
+        }, function(message) {
+            meshBusy = ""
+            meshError = message
+        }, 30000)
+    }
+    /// The button under the Logos Blockchain node's line.
+    function meshAct(action) {
+        if (action === "open") {
+            if (logos.request)
+                logos.request("basecamp.apps.launch", { app: "blockchain_ui" }, function() { root.meshLoad() })
+        } else {
+            meshSet(meshMode, action === "stop_node" ? "stop_node" : "")
+        }
+    }
+
     function loadAppGrants() {
+        meshLoad()
         remoteLoad()
         if (namesNet === "0.4")
             loadNftGrants()
@@ -22490,6 +22549,77 @@ Item {
                     }
                     WhyLine { visible: root.remoteCan && root.remotePart === "phones" && (root.remoteStatus.phones || []).length >= 5; text: "5 phones are connected, the most there can be. Disconnect one to connect another." }
                     StatusLine { visible: root.remoteCan && root.remoteError !== ""; kind: Logic.noticeKind(root.remoteError, true); text: root.remoteError }
+
+                    // ── Nearby phones: this computer's nodes, for phones on the same Wi-Fi.
+                    Part { visible: root.meshCan; text: "Nearby phones" }
+                    Hint { visible: root.meshCan; text: "Let phones on your Wi-Fi use this computer as their Logos node. " + Logic.MESH_WIFI_LINE }
+                    WhyLine { visible: root.meshCan && root.meshStatus === null; text: "Reading what runs…" }
+                    ColumnLayout {
+                        visible: root.meshCan && root.meshStatus !== null
+                        Layout.fillWidth: true
+                        spacing: 10
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: 10
+                            Repeater {
+                                model: Logic.MESH_CHOICES
+                                Choice {
+                                    required property var modelData
+                                    label: root.meshBusy === modelData.mode ? (modelData.mode === "off" ? "Turning off…" : "Turning on…") : modelData.label
+                                    chosen: (root.meshAsking !== "" ? root.meshAsking : root.meshMode) === modelData.mode
+                                    enabled: root.meshBusy === ""
+                                    onPressed: {
+                                        if (modelData.mode !== root.meshMode)
+                                            root.meshSet(modelData.mode, "")
+                                        else
+                                            root.meshAsking = ""
+                                    }
+                                }
+                            }
+                        }
+                        Hint { text: Logic.meshModeWords(root.meshAsking !== "" ? root.meshAsking : root.meshMode) }
+                        // The first start: what it costs, before anything starts.
+                        ColumnLayout {
+                            visible: root.meshAsking !== ""
+                            Layout.fillWidth: true
+                            spacing: 10
+                            Hint { color: root.ink; text: Logic.MESH_DISK_LINE }
+                            Flow {
+                                Layout.fillWidth: true
+                                spacing: 14
+                                Action { label: root.meshBusy !== "" ? "Turning on…" : "Turn it on"; strong: true; enabledNow: root.meshBusy === ""; onPressed: root.meshSet(root.meshAsking, "disk") }
+                                Action { label: "Cancel"; enabledNow: root.meshBusy === ""; onPressed: root.meshAsking = "" }
+                            }
+                        }
+                        StatusLine {
+                            visible: root.meshAsking === "" && root.meshChain.text !== ""
+                            kind: root.meshChain.kind
+                            text: root.meshChain.text
+                            actionLabel: root.meshBusy !== "" && root.meshChain.label !== "" ? "Working…" : root.meshChain.label
+                            actionEnabled: root.meshBusy === ""
+                            onAct: root.meshAct(root.meshChain.action)
+                        }
+                        StatusLine { visible: root.meshAsking === "" && root.meshMessages.text !== ""; kind: root.meshMessages.kind; text: root.meshMessages.text }
+                        StatusLine { visible: root.meshMode !== "off" && root.meshStatus !== null && root.meshStatus.network === false; kind: "caution"; text: "This computer isn't on a Wi-Fi or local network, so no phone can reach it." }
+                        ColumnLayout {
+                            visible: root.meshCode !== null && root.meshAsking === ""
+                            Layout.fillWidth: true
+                            spacing: 8
+                            Hint { color: root.ink; text: "On the phone, open the Logos node app's nearby connection and scan this code." }
+                            QrCode {
+                                rows: root.meshCodeRows !== null ? root.meshCodeRows.rows : []
+                                side: root.px(320)
+                            }
+                            WhyLine { text: Logic.meshPhonesLine(root.meshStatus) }
+                        }
+                        Action {
+                            visible: root.meshMode !== "off" && root.meshAsking === ""
+                            label: root.meshBusy === "off" ? "Stopping…" : "Stop"
+                            enabledNow: root.meshBusy === ""
+                            onPressed: root.meshSet("off", "")
+                        }
+                    }
+                    StatusLine { visible: root.meshCan && root.meshError !== ""; kind: Logic.noticeKind(root.meshError, true); text: root.meshError }
 
                     Part { text: "Connected apps" }
                     Hint { text: root.appGrants.length === 0 ? "Other apps can't see your accounts unless you share them here: when one asks, you choose which accounts it sees, and approve each payment it asks for." + (root.namesNet === "0.4" && !root.ethBridgeHere ? " On LEZ 0.4.1, relayed calls are off; apps can still ask for private calls, which you approve here." : "") + " (An app installed under the Names app's own package name could, so install apps only from sources you trust.)" : "These apps can see the accounts listed and ask you to approve payments. They can't send anything without you." + (root.namesNet === "0.4" && !root.ethBridgeHere ? " On LEZ 0.4.1, relayed calls are off; apps can still ask for private calls, which you approve here." : "") }

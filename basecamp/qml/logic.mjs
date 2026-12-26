@@ -839,6 +839,107 @@ export function phoneShown(app, phones, requests) {
     return phoneLabel(request ? request.phone_name : "")
 }
 
+// ── Nearby phones: this computer's nodes for phones on the same Wi-Fi (docs/MESH-SHARE-V1.md) ──
+
+/// The three choices, in the order shown.
+export var MESH_CHOICES = [
+    { mode: "off", label: "Off" },
+    { mode: "share", label: "Share my network" },
+    { mode: "local", label: "Local only" }
+]
+
+/// What the choice does, under the three.
+export function meshModeWords(mode) {
+    if (mode === "share")
+        return "Phones on your Wi-Fi reach the Logos Blockchain and Names messages through this computer's online nodes."
+    if (mode === "local")
+        return "This computer runs its Logos Blockchain node and messages with no internet connections, for phones on your Wi-Fi. "
+            + "Only those two are kept off the internet, not the rest of this computer. Phones get only the blocks this computer already has. "
+            + "Names, balances and sends on LEZ still need the internet."
+    return "Nothing is shared, and nothing extra runs."
+}
+
+/// Said beside the choices, before one is made.
+export var MESH_WIFI_LINE = "The phones must be on the same Wi-Fi as this computer. Anyone on that Wi-Fi can connect to these nodes, not only phones you paired, so use this only on your own Wi-Fi."
+/// Agreed to before the first start.
+export var MESH_DISK_LINE = "This starts a Logos Blockchain node, which keeps the chain on this computer. That takes several GB of disk and keeps growing."
+
+function meshOf(status, part) {
+    return status && typeof status === "object" && status[part] ? status[part] : {}
+}
+
+/// The Logos Blockchain node in a line: {kind, text, action: "", "start", "stop_node" or "open", label}.
+export function meshChainLine(status) {
+    var mode = status ? status.mode : "off"
+    var chain = meshOf(status, "chain")
+    var line = function(kind, text, action, label) { return { kind: kind, text: text, action: action || "", label: label || "" } }
+    switch (chain.state) {
+    case "running":
+        return line("good", chain.runs === "local"
+            ? "Logos Blockchain node: running, local only."
+            : "Logos Blockchain node: running online, " + (Number(chain.peers) === 1 ? "1 peer." : (Number(chain.peers) || 0) + " peers."))
+    case "starting":
+        return line("working", "Logos Blockchain node: starting…")
+    case "stopping":
+        return line("working", "Logos Blockchain node: stopping…")
+    case "reading":
+        return line("working", "Logos Blockchain node: checking what runs…")
+    case "stopped":
+        return line("caution", "Logos Blockchain node: stopped.", "start", "Start it")
+    case "failed":
+        return line("alarm", clean(String(chain.error || "The Logos Blockchain node didn't start.")), "start", "Try again")
+    case "needs_stop":
+        return line("caution", "Not local only yet: " + (chain.runs === "online" ? "your Logos Blockchain node is running online" : "a Logos Blockchain node that Names didn't start is running")
+            + ". It has to stop first. Mining stops with it, until you start it again.", "stop_node", "Stop it and go local only")
+    case "unreadable":
+        return line("caution", mode === "local"
+            ? "Logos Blockchain node: it runs, but Names can't confirm it is local only, so there is no code."
+            : "Logos Blockchain node: it runs, but Names can't read its address, so there is no code. Stop it in the Blockchain app, then start it here.", "start", "Try again")
+    case "no_module":
+        return line("caution", "Basecamp's Blockchain app isn't open or isn't installed. Open it once, and this carries on.", "open", "Open the Blockchain app")
+    }
+    return line("", "")
+}
+
+/// The messaging node in a line, the same way. It can change only when Basecamp is opened again.
+export function meshMessagesLine(status) {
+    var mode = status ? status.mode : "off"
+    var messages = meshOf(status, "messages")
+    var line = function(kind, text) { return { kind: kind, text: text } }
+    var now = messages.runs === "local" ? "local only" : messages.runs === "other" ? "in a way another app chose" : "online as usual"
+    switch (messages.state) {
+    case "running":
+        return line("good", messages.runs === "local" ? "Messages: running, local only." : "Messages: running online.")
+    case "starting":
+        return line("working", "Messages: starting…")
+    case "reopen":
+        return line("caution", "Messages still run " + now + ". Quit Basecamp and open it again to " + (mode === "local" ? "make them local only" : "share them")
+            + ". Until then the code connects a phone to the Logos Blockchain node alone.")
+    case "until_reopen":
+        return line("caution", messages.runs === "local"
+            ? "Messages stay local only until you quit Basecamp and open it again, so none arrive or leave over the internet."
+            : "Messages stay reachable by nearby phones until you quit Basecamp and open it again.")
+    case "no_module":
+        return line("caution", "Messages: Basecamp's messaging module isn't running.")
+    }
+    return line("", "")
+}
+
+/// How many phones are connected; "" while it can't be told.
+export function meshPhonesLine(status) {
+    if (!status || meshOf(status, "chain").state !== "running")
+        return ""
+    if (typeof status.phones !== "number")
+        return "Names can't tell yet how many phones are connected."
+    return status.phones === 0 ? "No phone is connected now." : status.phones === 1 ? "1 phone is connected now." : status.phones + " phones are connected now."
+}
+
+/// Whether something is still changing, so Settings looks again soon.
+export function meshMoving(status) {
+    var moving = ["starting", "stopping", "reading"]
+    return moving.indexOf(meshOf(status, "chain").state) >= 0 || meshOf(status, "messages").state === "starting"
+}
+
 /// Which part of Settings, Your phone shows: "off" (messages are off), "waiting" (a phone scanned
 /// the code), "code", "phones" (some are connected) or "none"; "reading" before the first answer.
 export function phonePart(status, code) {

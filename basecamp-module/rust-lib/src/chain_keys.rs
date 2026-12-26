@@ -142,16 +142,19 @@ fn joins(c: char) -> bool {
     matches!(c, '\u{200C}' | '\u{200D}' | '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}')
 }
 
+/// `<data>/blockchain_module`, from this process's arguments.
+pub fn node_root(args: &[String]) -> Option<std::path::PathBuf> {
+    let own = args.iter().position(|a| a == "--instance-persistence-path").and_then(|i| args.get(i + 1))?;
+    Some(Path::new(own).parent()?.parent()?.join(chain::MODULE))
+}
+
 /// The node's folders to try, from this process's arguments: beside
 /// `--instance-persistence-path <data>/<module>/<instance>`, each
 /// `<data>/blockchain_module/<instance>/` holding a `user_config.yaml` and a
 /// `keystore.yaml`, in name order.
 pub fn node_files(args: &[String]) -> Vec<NodeFiles> {
-    let Some(own) = args.iter().position(|a| a == "--instance-persistence-path").and_then(|i| args.get(i + 1)) else {
-        return Vec::new();
-    };
-    let Some(data) = Path::new(own).parent().and_then(Path::parent) else { return Vec::new() };
-    let mut found: Vec<NodeFiles> = std::fs::read_dir(data.join(chain::MODULE))
+    let Some(root) = node_root(args) else { return Vec::new() };
+    let mut found: Vec<NodeFiles> = std::fs::read_dir(root)
         .into_iter()
         .flatten()
         .flatten()

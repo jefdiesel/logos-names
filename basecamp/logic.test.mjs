@@ -5127,10 +5127,10 @@ check("poolAgreedText: add and remove carry the plan; bad or missing values ask 
   // slow plan (5-8 min, lib.rs main_reread_after) and joins Waku only when messages are on.
   const lib = readFileSync(new URL("../basecamp-module/rust-lib/src/lib.rs", import.meta.url), "utf8");
   const msgRs = readFileSync(new URL("../basecamp-module/rust-lib/src/msg.rs", import.meta.url), "utf8");
-  check("module: msg_status's main-name reads follow the slow plan; the delivery node waits for messages on or Messages opened", [
+  check("module: msg_status's main-name reads follow the slow plan; the delivery node waits for messages on, Messages opened or Nearby phones on", [
     lib.includes("let every = if self.main_reads.take(now, main_reread_after(jitter_random())) { std::time::Duration::ZERO } else { MAIN_READ_KEEP };"),
     lib.includes("const MAIN_REREAD_EVERY: std::time::Duration = std::time::Duration::from_secs(5 * 60);"),
-    /pub fn pump\(&self, dir: &Path\) \{\n\s+if self\.ensure_identity\(dir\)\.is_err\(\) \{\n\s+return;\n\s+\}\n\s+if !self\.transport_wanted\(\) \{\n\s+return;/.test(msgRs),
+    /pub fn pump\(&self, dir: &Path\) \{\n\s+if self\.ensure_identity\(dir\)\.is_err\(\) \{\n\s+return;\n\s+\}\n\s+let wanted = self\.transport_wanted\(\);\n\s+if !wanted && self\.lock_state\(\)\.mesh == Mode::Off \{\n\s+return;/.test(msgRs),
   ], [true, true, true]);
 }
 
@@ -6569,6 +6569,36 @@ check("poolAgreedText: add and remove carry the plan; bad or missing values ask 
       [true, true, true, true, true, true])
   }
   check("phone: leaving Settings ends the code", /if \(section !== "settings"\)\s+remoteLeft\(\)/.test(qml), true)
+}
+
+// Nearby phones (docs/MESH-SHARE-V1.md).
+{
+  const L = await import("./qml/logic.mjs");
+  const { readFileSync } = await import("node:fs");
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  const on = (mode, chain, messages, more) => ({ mode, chain, messages: messages || { state: "running", runs: mode, port: 30710 }, phones: 0, network: true, qr: true, ...more })
+  check("nearby: Off is first", L.MESH_CHOICES.map(c => c.mode), ["off", "share", "local"])
+  check("nearby: the screen says what the spec asks",
+    [/several GB.*keeps growing/.test(L.MESH_DISK_LINE), /same Wi-Fi/.test(L.MESH_WIFI_LINE) && /not only phones you paired/.test(L.MESH_WIFI_LINE) && /only on your own Wi-Fi/.test(L.MESH_WIFI_LINE),
+     /not the rest of this computer/.test(L.meshModeWords("local")), /only the blocks this computer already has/.test(L.meshModeWords("local")), /LEZ still need the internet/.test(L.meshModeWords("local"))],
+    [true, true, true, true, true])
+  const states = ["off", "starting", "running", "stopping", "stopped", "failed", "needs_stop", "unreadable", "reading", "no_module"]
+  check("nearby: \"local only\" is said as running only when it is",
+    states.flatMap(state => ["online", null].map(runs => L.meshChainLine(on("local", { state, runs })).text)).some(t => /running, local only/.test(t)), false)
+  check("nearby: every state but off has words", states.map(state => L.meshChainLine(on("share", { state })).text !== ""), states.map(s => s !== "off"))
+  check("nearby: stopping somebody's node says what stops, and is a button",
+    [L.meshChainLine(on("local", { state: "needs_stop", runs: "online" })).action, /Mining stops/.test(L.meshChainLine(on("local", { state: "needs_stop", runs: "online" })).text)], ["stop_node", true])
+  check("nearby: messages in another mode say to reopen Basecamp, and what runs now",
+    [["local", "off"], ["local", "share"], ["share", "local"], ["share", "other"]].map(([mode, runs]) => { const t = L.meshMessagesLine(on(mode, {}, { state: "reopen", runs })).text; return [/online as usual|local only\. Quit|another app/.exec(t)[0], /Quit Basecamp and open it again/.test(t)] }),
+    [["online as usual", true], ["online as usual", true], ["local only. Quit", true], ["another app", true]])
+  check("nearby: phones counted, or not claimed",
+    [0, 1, 3, null].map(phones => L.meshPhonesLine(on("share", { state: "running" }, null, { phones }))),
+    ["No phone is connected now.", "1 phone is connected now.", "3 phones are connected now.", "Names can't tell yet how many phones are connected."])
+  check("nearby: looks again soon only while something changes",
+    [null, on("off", { state: "off" }, { state: "off" }), on("share", { state: "running" }), on("share", { state: "starting" }), on("share", { state: "running" }, { state: "starting" })].map(L.meshMoving), [false, false, false, true, true])
+  check("nearby: the app calls each method, and only with strings",
+    [qml.includes('"mesh_status", []'), qml.includes('"mesh_qr", []'), qml.includes('"mesh_set", [mode, confirm]'), /meshSet\(modelData\.mode, ""\)/.test(qml)], [true, true, true, true])
+  check("nearby: the disk is agreed to only by its own button", (qml.match(/meshSet\([^)]*"disk"\)/g) || []).length, 1)
 }
 
 console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");

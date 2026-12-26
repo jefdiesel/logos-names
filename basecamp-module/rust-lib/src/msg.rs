@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::cli;
+use crate::mesh_share::{self, Mode};
 use crate::msg_crypto::{self, Identity};
 use crate::peer::{self, Failure, Presence};
 use crate::registry;
@@ -588,6 +589,12 @@ struct SharedState {
     /// messages are on for the main name (now, or when last seen: `MsgStore::messages_on`), or the
     /// person opened Messages. Never turned off again in a session.
     transport_wanted: bool,
+    /// Nearby phones (mesh_share.rs): while on, the node is made for the phones too, messages on or not.
+    mesh: Mode,
+    /// The mode Names made the node in, until `delivery_module` goes; None: not made by Names.
+    made: Option<Mode>,
+    /// The node was there when Names first looked.
+    found: bool,
     /// The main name, when messages are on for it: what a free messaging pass is asked with.
     main_name: Option<String>,
     #[cfg(not(test))]
@@ -617,6 +624,9 @@ impl Default for SharedState {
             control_last: false,
             events_wired: false,
             transport_wanted: false,
+            mesh: Mode::Off,
+            made: None,
+            found: false,
             main_name: None,
             #[cfg(not(test))]
             drain_thread_started: false,
@@ -941,6 +951,7 @@ impl Messenger {
         }
         let identity = load_or_create_identity(dir)?;
         let store = load_store(dir, &identity);
+        st.mesh = mesh_share::Settings::load(dir).mode;
         st.dir = Some(dir.to_path_buf());
         st.identity = Some(identity.clone());
         if store.messages_on {
@@ -977,6 +988,18 @@ impl Messenger {
     /// Whether this session may join the delivery network (`want_transport`, or messages on).
     pub fn transport_wanted(&self) -> bool {
         self.lock_state().transport_wanted
+    }
+
+    /// Nearby phones was changed. A node already made keeps the mode it was made in until Basecamp is
+    /// opened again (`delivery_module` makes one a run); one still to be made is made in this one.
+    pub fn set_mesh(&self, mode: Mode) {
+        self.lock_state().mesh = mode;
+    }
+
+    /// The messaging node as Nearby phones needs to know it.
+    pub fn mesh_node(&self) -> mesh_share::MsgNode {
+        let st = self.lock_state();
+        mesh_share::MsgNode { made: st.made, found: st.found, ready: st.phase == TransportPhase::Ready }
     }
 
     /// Whether messages are on for this device, as last seen (`note_messages_on`).
@@ -1040,12 +1063,14 @@ impl Messenger {
     /// Call-thread-only pump: wires `delivery_module` event subscriptions, starts or reuses
     /// the delivery node, subscribes to our inbox topic, and dispatches queued outbound sends.
     /// Nothing at all, not even a look at whether a node runs, until the transport is wanted
-    /// (`transport_wanted`): with messages off, Names never joins the network (0.21.18).
+    /// (`transport_wanted`, or Nearby phones is on): with both off, Names never joins the network
+    /// (0.21.18).
     pub fn pump(&self, dir: &Path) {
         if self.ensure_identity(dir).is_err() {
             return;
         }
-        if !self.transport_wanted() {
+        let wanted = self.transport_wanted();
+        if !wanted && self.lock_state().mesh == Mode::Off {
             return;
         }
         self.drain_events();
@@ -1056,6 +1081,8 @@ impl Messenger {
             st.conn = ConnState::Disconnected;
             st.starting_until = None;
             st.next_subscribe = None;
+            st.made = None;
+            st.found = false;
             if !matches!(st.phase, TransportPhase::Idle) {
                 st.phase = TransportPhase::Idle;
                 st.subscribed_topic = None;
@@ -1067,7 +1094,8 @@ impl Messenger {
         self.advance_transport();
         self.pump_sends();
         let ready = self.lock_state().phase == TransportPhase::Ready;
-        if ready {
+        // A pass is for this device's own messages: phones served with messages off need none.
+        if ready && wanted {
             let main = self.lock_state().main_name.clone();
             rln::pump(&self.rln, main.as_deref());
         }
@@ -1204,6 +1232,7 @@ impl Messenger {
                                 }
                                 st.last_error = None;
                                 st.last_status_poll = Some(Instant::now());
+                                st.found = st.made.is_none();
                                 st.phase = TransportPhase::NeedSubscribe;
                             }
                             Err(Failure::Refused(_)) => {
@@ -1219,20 +1248,33 @@ impl Messenger {
                 );
             }
             Some("create") => {
+                let dir = self.lock_state().dir.clone().unwrap_or_default();
+                let (mode, cfg) = match mesh_share::delivery_plan(&dir, &*crate::mesh_world::world()) {
+                    Ok(plan) => plan,
+                    Err(why) => {
+                        let mut st = self.lock_state();
+                        st.last_error = Some(why);
+                        st.phase = TransportPhase::Idle;
+                        return;
+                    }
+                };
                 peer::ask(
                     DELIVERY_MODULE,
                     "createNode",
-                    &json!([DELIVERY_NODE_CFG]),
+                    &json!([cfg]),
                     DELIVERY_QUICK,
                     Box::new(move |answer| {
                         let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
                         match answer.and_then(|v| unwrap_delivery_result(&v).map_err(Failure::Refused)) {
                             Ok(_) => {
                                 st.last_error = None;
+                                st.made = Some(mode);
+                                st.found = false;
                                 st.phase = TransportPhase::NeedStart;
                             }
                             Err(Failure::Refused(why)) if already_exists_msg(&why) => {
                                 st.last_error = None;
+                                st.found = st.made.is_none();
                                 st.phase = TransportPhase::NeedStart;
                             }
                             Err(err) => {
@@ -2461,6 +2503,9 @@ pub mod test_stand_in {
         pub send_error: Option<String>,
         pub auto_ack_send: bool,
         pub rln_state: Option<Value>,
+        /// The config the node was made with, and the peer id it says.
+        pub made_with: Option<String>,
+        pub peer_id: String,
         listeners: HashMap<String, Vec<Sender<Event>>>,
     }
 
@@ -2479,6 +2524,8 @@ pub mod test_stand_in {
                 send_error: None,
                 auto_ack_send: true,
                 rln_state: None,
+                made_with: None,
+                peer_id: "16Uiu2HAmDeARaCYu83oD6H4WZSSzt4Qb3iNjD2N8uL6VEFxqPzeT".to_owned(),
                 listeners: HashMap::new(),
             }
         }
@@ -2543,8 +2590,24 @@ pub mod test_stand_in {
                     }
                 }
                 "createNode" => {
+                    if mock.node_created {
+                        return Err(Failure::Refused("Context already initialized".to_owned()));
+                    }
+                    mock.made_with = args[0].as_str().map(str::to_owned);
                     mock.node_created = true;
                     Ok(json!("ok"))
+                }
+                // As 0.4.2 answers: `PeerId`, never `MyPeerId`; no port while it isn't started.
+                "getNodeInfo" => {
+                    let cfg: Value = mock.made_with.as_deref().and_then(|c| serde_json::from_str(c).ok()).unwrap_or_default();
+                    match args[0].as_str() {
+                        Some("PeerId") => Ok(json!({"success": true, "error": null, "value": mock.peer_id})),
+                        Some("MyBoundPorts") => {
+                            let port = if mock.node_started { cfg["tcpPort"].as_u64().filter(|p| *p != 0).unwrap_or(51234) } else { 0 };
+                            Ok(json!({"success": true, "error": null, "value": json!({"tcp": port, "quic": port}).to_string()}))
+                        }
+                        other => Err(Failure::Refused(format!("Invalid node info id: {other:?}"))),
+                    }
                 }
                 // RLN off unless a test says otherwise (rln.rs).
                 "rlnState" => Ok(mock.rln_state.clone().unwrap_or_else(|| json!({"state": "Disabled", "message": ""}))),

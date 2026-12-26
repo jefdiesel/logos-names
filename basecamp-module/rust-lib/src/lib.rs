@@ -72,6 +72,8 @@ mod spell;
 mod swap;
 mod text;
 mod registry;
+mod mesh_share;
+mod mesh_world;
 mod remote;
 mod remote_crypto;
 mod rln;
@@ -2032,6 +2034,24 @@ pub trait NamesModule: Send + 'static {
     /// Disconnects a paired phone at once and rejects what it still waits on. Names app only.
     fn remote_unpair(&mut self, id: String) -> String;
 
+    /// Nearby phones (docs/MESH-SHARE-V1.md): what was chosen and what really runs: `{mode:
+    /// "off"|"share"|"local", chain: {state, runs: "online"|"local"|null, error, port, peers},
+    /// messages: {state, runs, port}, phones, network, qr, announced, first_start}`. `phones` is null
+    /// when they can't be told apart from other peers. Never waits for the node. Names app only, as
+    /// every `mesh_` method. get_config `features`: `mesh_share`.
+    fn mesh_status(&mut self) -> String;
+
+    /// Chooses `off`, `share` (this computer's online nodes serve nearby phones) or `local` (both nodes
+    /// run with no internet peers). `confirm`: what the person agreed to, comma separated: `disk` (the
+    /// first start keeps the chain here, several GB) and `stop_node` (a node somebody else started is
+    /// stopped for `local`). Answers `mesh_status`, with `needs: "disk"` and nothing changed when that
+    /// has to be agreed first. The same mode again tries again. Names app only.
+    fn mesh_set(&mut self, mode: String, confirm: String) -> String;
+
+    /// The pairing code for a phone: `{qr, messages}`; `messages` false when the messaging node isn't in
+    /// it. Refused until the chain node runs in the chosen mode. Names app only.
+    fn mesh_qr(&mut self) -> String;
+
     /// Called once the module is wired to the host.
     fn on_context_ready(&mut self, _ctx: &RustModuleContext) {}
 }
@@ -2172,6 +2192,8 @@ struct Names {
     msg_list_at: Option<std::time::Instant>,
     /// The paired phones and what they asked (Names Remote v1, remote.rs); kept beside the messages.
     remote: remote::Remote,
+    /// Nearby phones: this computer's nodes shared with phones on the same Wi-Fi (mesh_share.rs).
+    mesh: mesh_share::Mesh,
     /// Whether the last LEZ balance read left the public accounts to the balance book (0.21.18):
     /// each is then read on its own, spaced (`lez_account_tick`).
     lez_split: bool,
@@ -2536,6 +2558,7 @@ impl Default for Names {
             main_reads: SlowReads::default(),
             msg_list_at: None,
             remote: remote::Remote::default(),
+            mesh: mesh_share::Mesh::default(),
             lez_split: false,
             acct_read: None,
             main_check: None,
@@ -2702,7 +2725,7 @@ const LOCAL_CLOCK_SLACK_MS: u64 = 24 * 60 * 60 * 1000;
 /// `calls` (0.23): `propose_calls` sends an ordered batch of program calls under one approval.
 /// `set_text` (0.23): `propose_set_text` sets an LNS text record (optionally registering a free name).
 /// `names_remote`: a phone paired by QR code (`remote_*`, docs/remote/REMOTE-V1.md); Names app only.
-const MODULE_FEATURES: [&str; 30] = ["reveal_name", "register_ready", "request_access_with", "file_sha256", "grant_add_account", "app_note", "app_settings", "bundled_tool", "registry_v8", "test_lez_faucet", "bridge_token_send", "burn_opening", "account_import", "network_custom", "call_reads_clock", "call_reaches_tokens", "address_repair", "app_name_reads", "show_name", "names_messages", "pending_dismiss", "private_call_signer", "sent_state", "add_token", "call_prefer", "swap", "capabilities", "calls", "set_text", "names_remote"];
+const MODULE_FEATURES: [&str; 31] = ["reveal_name", "register_ready", "request_access_with", "file_sha256", "grant_add_account", "app_note", "app_settings", "bundled_tool", "registry_v8", "test_lez_faucet", "bridge_token_send", "burn_opening", "account_import", "network_custom", "call_reads_clock", "call_reaches_tokens", "address_repair", "app_name_reads", "show_name", "names_messages", "pending_dismiss", "private_call_signer", "sent_state", "add_token", "call_prefer", "swap", "capabilities", "calls", "set_text", "names_remote", "mesh_share"];
 
 /// What a call that says it is a burn answers when it isn't one to a bridge a burn may go to.
 const NOT_A_BURN_BRIDGE: &str = "the wallet signs a burn only to a bridge whose vault releases by proof (bridge v4 or v5), and this call isn't one to its token program";
@@ -12002,6 +12025,7 @@ impl NamesModule for Names {
             return reply(Err(refused));
         }
         self.remote_tick();
+        self.mesh_tick();
         self.provider_refresh();
         // An inscription is paid from a chain account, not one of these: it has its own
         // list and approval (`pending_inscriptions`, `approve_inscription`).
@@ -13295,6 +13319,7 @@ impl NamesModule for Names {
             )?;
             status["cleared_main_name"] = json!(self.cleared_main_name);
             self.remote_tick();
+            self.mesh_tick();
             Ok(status)
         })())
     }
@@ -13589,6 +13614,45 @@ impl NamesModule for Names {
             return reply(Err(refused));
         }
         reply(self.with_remote(|remote, desk, _| remote.unpair(id.trim(), desk)))
+    }
+
+    fn mesh_status(&mut self) -> String {
+        if let Err(refused) = only_the_names_app() {
+            return reply(Err(refused));
+        }
+        self.mesh_tick();
+        reply(Ok(self.mesh_shown()))
+    }
+
+    fn mesh_set(&mut self, mode: String, confirm: String) -> String {
+        if let Err(refused) = only_the_names_app() {
+            return reply(Err(refused));
+        }
+        reply((|| {
+            let mode = mesh_share::Mode::parse(&mode)?;
+            let dir = self.msg_dir()?;
+            // The messaging node reads the choice as it is made: known to both, or to neither.
+            if mode != mesh_share::Mode::Off {
+                self.msg.ensure_identity(&dir)?;
+            }
+            let done = self.mesh.set(&dir, mode, &confirm)?;
+            if done {
+                self.msg.set_mesh(mode);
+                self.mesh_tick();
+            }
+            let mut shown = self.mesh_shown();
+            if !done {
+                shown["needs"] = Value::from("disk");
+            }
+            Ok(shown)
+        })())
+    }
+
+    fn mesh_qr(&mut self) -> String {
+        if let Err(refused) = only_the_names_app() {
+            return reply(Err(refused));
+        }
+        reply(self.mesh.qr(self.msg.mesh_node()))
     }
 
     fn pending_dismiss(&mut self, name: String) -> String {
@@ -13897,6 +13961,20 @@ impl Names {
             remote.refresh(now, desk);
             Ok(())
         });
+    }
+
+    /// Nearby phones, moved on by a step: part of the calls the Names app makes all the time
+    /// (`pending_requests`, `msg_status`, `mesh_status`). Off, it asks no other module anything.
+    fn mesh_tick(&mut self) {
+        let Ok(dir) = self.msg_dir() else { return };
+        if self.mesh.mode(&dir) != mesh_share::Mode::Off {
+            self.msg.pump(&dir);
+        }
+        self.mesh.tick(&dir, self.msg.mesh_node());
+    }
+
+    fn mesh_shown(&self) -> Value {
+        self.mesh.status(self.msg.mesh_node(), (peer::presence(chain::MODULE), peer::presence(msg::DELIVERY_MODULE)))
     }
 
     fn msg_dir(&self) -> Result<std::path::PathBuf, String> {
@@ -18976,6 +19054,8 @@ mod node {
     // asked is kept. Reached through peer's stand-in host, so the gate is the module build's.
     #[cfg(test)]
     thread_local! {
+        /// A node that remembers (mesh_share.rs): asked instead of `ANSWERS` when a test set it.
+        pub static NODE: std::cell::RefCell<Option<Box<dyn FnMut(&str, &Value) -> Result<Value, peer::Failure>>>> = const { std::cell::RefCell::new(None) };
         pub static ANSWERS: std::cell::RefCell<std::collections::HashMap<String, Value>> = std::cell::RefCell::new(std::collections::HashMap::new());
         pub static ASKED: std::cell::RefCell<Vec<(String, Value)>> = const { std::cell::RefCell::new(Vec::new()) };
     }
@@ -18983,6 +19063,9 @@ mod node {
     #[cfg(test)]
     pub fn answer(method: &str, args: &Value) -> Result<Value, peer::Failure> {
         ASKED.with(|asked| asked.borrow_mut().push((method.to_owned(), args.clone())));
+        if let Some(answer) = NODE.with(|node| node.borrow_mut().as_mut().map(|node| node(method, args))) {
+            return answer;
+        }
         let answer = ANSWERS.with(|answers| answers.borrow().get(method).cloned());
         answer.ok_or_else(|| peer::Failure::NoAnswer("no answer set".to_owned()))
     }
@@ -19133,6 +19216,7 @@ mod tests {
             main_reads: SlowReads::default(),
             msg_list_at: None,
             remote: remote::Remote::default(),
+            mesh: mesh_share::Mesh::default(),
             lez_split: false,
             acct_read: None,
             main_check: None,
@@ -27699,6 +27783,9 @@ mod tests {
             ("remote_pair_answer", false, true, Box::new(|n: &mut Names| n.remote_pair_answer("00".into(), "true".into(), "{}".into()))),
             ("remote_pair_cancel", false, true, Box::new(|n: &mut Names| n.remote_pair_cancel())),
             ("remote_set", false, true, Box::new(|n: &mut Names| n.remote_set("00".into(), "{}".into()))),
+            ("mesh_status", false, false, Box::new(|n: &mut Names| n.mesh_status())),
+            ("mesh_set", false, true, Box::new(|n: &mut Names| n.mesh_set("local".into(), "disk".into()))),
+            ("mesh_qr", false, false, Box::new(|n: &mut Names| n.mesh_qr())),
             ("wallet_check", false, true, Box::new(|n: &mut Names| n.wallet_check("true".into()))),
             ("register_ready", false, true, Box::new(|n: &mut Names| n.register_ready("readytable1".into()))),
             ("remote_unpair", false, true, Box::new(|n: &mut Names| n.remote_unpair("00".into()))),
