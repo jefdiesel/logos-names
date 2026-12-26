@@ -187,7 +187,7 @@ last two need `../lez-nft` on the same LEZ tag), rebuild the `lez-tx.js` bundle,
   `read`, `start_chat`, `send`, `retry`, `msg_turn_on`), or when `status` sees the main name's
   `msg` entry is this device's. That last one is kept as `messages_on` in the encrypted store, so
   the next launch joins at once; the entry naming another device clears it. Never off again in a
-  session.
+  session. Nearby phones (off by default) also starts that node, with messages off too; it asks for no messaging pass.
 - `msg_status` (asked every 15 s by the app for the unread count) reads the main name's holder and
   `msg` entry on `SlowReads`: the first ask, Messages opened (`msg_conversations` after a 20 s
   gap), the person's own change (their keys forgotten, as before), else every 5 min plus 0-3 min of
@@ -281,6 +281,30 @@ last two need `../lez-nft` on the same LEZ tag), rebuild the `lez-tx.js` bundle,
   0 except in scenarios ending in `-settling`.
 - Tests: `cargo test --lib remote` in `basecamp-module/rust-lib`; `node basecamp/logic.test.mjs`; renders
   `phone-*` and `approve-phone*` in `basecamp/tools/render.py`.
+
+## Nearby phones: mesh share v1 (branch names-mesh, NOT released)
+
+- The contract is `docs/MESH-SHARE-V1.md`. `mesh_share.rs` has the choice, both configs, the pairing code, the address filter
+  and the state machine; `mesh_world.rs` is the computer it runs on (`trait World`: ports, interfaces, the node's HTTP address,
+  `netstat`, mDNS), with a stand-in for tests. `mesh_status`, `mesh_set(mode, confirm)`, `mesh_qr`: Names app only.
+- Off must stay as if it weren't there: no module asked, no file written, `createNode` with `DELIVERY_NODE_CFG` byte for byte.
+- Never write, move or delete `user_config.yaml` or `keystore.yaml`, and never call `purge_state`. Names' own files beside
+  them are `user_config_local.yaml` (no peers) and `user_config_share.yaml` (made only when there is no `user_config.yaml`);
+  only these are removed and made again, when their ports are taken.
+- What runs is shown from evidence, never from the choice: `start` answers success even when the node dies seconds later
+  (port taken), and the module can't say which config runs. So `look` asks each config's HTTP address and wants this node's
+  peer id and that config's port. Local only is claimed on nothing less.
+- `delivery_module` makes one node a run ("Context already initialized", also after `stop`): `Messenger::made` is the mode it
+  was made in, and a changed mode waits for Basecamp to be opened again. Never call `createNode` or `start` twice for it.
+- Without `nodekey` `delivery_module` makes a new peer id at every start, and a paired phone knows this computer by that id. So Share and Local only
+  add a kept key (`mesh-share.json`, 0600, never logged or answered) and a kept port.
+- 0.4.2 refuses `getNodeInfo("MyPeerId")`; `PeerId` and `MyBoundPorts` work on 0.4.0 and 0.4.2. A port of 0 is a node that
+  isn't listening.
+- A chain node (0.4.4) refuses its tip and blocks until its state is `Online`, about an hour after each start
+  (`chain.serving`). A node whose only download peers refuse shuts itself down after about 4 s; the phone app has none.
+- `qr_payload` must stay inside the phone's `MeshQr.kt`: its decode rules are ported in the tests (`mod mesh_qr_kt`). If
+  the phone's rules change, change them there first.
+- Tests: `cargo test --lib mesh` in `basecamp-module/rust-lib`; `node basecamp/logic.test.mjs`; renders `mesh-*`.
 
 ## Publishing a release
 
