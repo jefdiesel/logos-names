@@ -770,6 +770,8 @@ impl Mesh {
                 return;
             }
             inner.forget_node();
+            // What was said of a node before the gap needn't hold after it.
+            inner.error = None;
             inner.reached = false;
             inner.ours = None;
             inner.peer_id = None;
@@ -2019,6 +2021,15 @@ mod tests {
         lock(&bench.mesh.shared).read_at = None;
         let shown = bench.status();
         assert_eq!((shown["chain"]["state"].as_str(), shown["chain"]["runs"].as_str()), (Some("needs_stop"), Some("online")), "{shown}");
+        // The same when its start took the module away for a while (a long replay).
+        lock(&bench.mesh.shared).failed("The Logos Blockchain node stopped.".to_owned());
+        lock(&bench.mesh.shared).run = Run::Stopped;
+        peer::stand_in::set_down(chain::MODULE, true);
+        std::thread::sleep(peer::PRESENCE_KEEP + Duration::from_millis(100));
+        assert_eq!(bench.status()["chain"]["state"], "no_module");
+        peer::stand_in::set_down(chain::MODULE, false);
+        std::thread::sleep(peer::PRESENCE_KEEP + Duration::from_millis(100));
+        assert_eq!(bench.status()["chain"]["state"], "needs_stop");
         assert_eq!(bench.calls("stop"), 0);
     }
 

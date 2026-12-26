@@ -898,7 +898,7 @@ export function meshChainLine(status) {
             ? "Logos Blockchain node: it runs, but Names can't confirm it is local only, so there is no code."
             : "Logos Blockchain node: it runs, but Names can't read its address, so there is no code. Stop it in the Blockchain app, then start it here.", "start", "Try again")
     case "no_module":
-        return line("caution", "Basecamp's Blockchain app isn't open or isn't installed. Open it once, and this carries on.", "open", "Open the Blockchain app")
+        return line("caution", "Basecamp's Blockchain app doesn't answer: it isn't open, isn't installed, or is still starting its node. Open it once, and this carries on when it answers.", "open", "Open the Blockchain app")
     }
     return line("", "")
 }
