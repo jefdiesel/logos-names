@@ -302,6 +302,10 @@ last two need `../lez-nft` on the same LEZ tag), rebuild the `lez-tx.js` bundle,
   isn't listening.
 - A chain node (0.4.4) refuses its tip and blocks until its state is `Online`, about an hour after each start
   (`chain.serving`). A node whose only download peers refuse shuts itself down after about 4 s; the phone app has none.
+- `start` replays every stored block before it answers (27,007 blocks: 8 minutes on a slow disk), and until then the module
+  takes no connections and reads as not loaded. Don't take that for missing, nor a timed-out `start` for a node that isn't ours.
+- The messaging node of another module on this computer can connect to ours, so its own addresses are never phones.
+- To try a build in a Basecamp copy, install the `.lgx` through Package Manager: files copied in place are refused.
 - Local only means no internet peers, not no packets: the chain library has pool.ntp.org:123 built in, and it looks for the
   router's gateway. Neither can be set through `generate_user_config`.
 - `qr_payload` must stay inside the phone's `MeshQr.kt`: its decode rules are ported in the tests (`mod mesh_qr_kt`). If

@@ -16,6 +16,8 @@ The Names module and app change; the names tool inside doesn't. Install the app 
 - Local only covers the Logos Blockchain node and messages, not the rest of the computer. Names, balances and sends on LEZ
   still need the internet. The Logos Blockchain node can still ask an internet time server (pool.ntp.org) for the time. A connected phone that is itself online can pass messages on to the internet.
 - The Logos Blockchain node gives phones its blocks only about an hour after each start; Settings says so meanwhile.
+- Starting it can take several minutes when it already has many blocks: it reads them all first (27,007 took 8 minutes on a
+  slow disk). Settings says it is starting.
 - Messages change mode only when Basecamp is opened again. Until then Settings says how they really run, and the code leaves
   them out.
 - Local only never stops a Logos Blockchain node that Names didn't start without asking: mining stops with it.
