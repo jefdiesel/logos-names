@@ -881,7 +881,7 @@ export function meshChainLine(status) {
             ? "Logos Blockchain node: running, local only." + wait
             : "Logos Blockchain node: running online, " + (Number(chain.peers) === 1 ? "1 peer." : (Number(chain.peers) || 0) + " peers.") + wait)
     case "starting":
-        return line("working", "Logos Blockchain node: starting…")
+        return line("working", "Logos Blockchain node: starting… It first reads the blocks kept on this computer, which can take several minutes.")
     case "stopping":
         return line("working", "Logos Blockchain node: stopping…")
     case "reading":

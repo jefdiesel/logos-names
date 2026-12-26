@@ -786,6 +786,10 @@ impl Mesh {
                 _ => return,
             };
             inner.reached = true;
+            // Up at last, after a long replay: its address has the grace from now.
+            if run == Run::Running && inner.run != Run::Running && inner.ours.is_some() {
+                inner.started_at = Some(Instant::now());
+            }
             if run == Run::Stopped {
                 inner.evidence = Evidence::None;
                 inner.evidence_at = None;
@@ -871,6 +875,10 @@ impl Mesh {
             let mut inner = lock(&shared);
             inner.looking = false;
             if inner.run == Run::Running {
+                // Its own file: a node Names started, also when Names itself was started again since.
+                if let Evidence::Is(which @ (Which::Local | Which::ShareFile), _) = found {
+                    inner.ours = Some(which);
+                }
                 inner.evidence = found;
                 inner.evidence_at = Some(Instant::now());
                 inner.phones = phones;
@@ -1086,8 +1094,9 @@ impl Mesh {
                     // Started by somebody else a moment ago: the next read tells which.
                     Ok(Err(why)) | Err(Failure::Refused(why)) if why.contains("already running") => {}
                     Ok(Err(why)) | Err(Failure::Refused(why)) => inner.failed(format!("The Logos Blockchain node didn't start: {}", text::clean_remote(&why, 200))),
-                    // It may still start: the next reads tell.
-                    Err(_) => {}
+                    // Still replaying the chain's stored blocks, which can take longer than the wait. It is the
+                    // node Names started all the same (another one refuses at once): Off has to stop it.
+                    Err(_) => inner.ours = Some(which),
                 }
             }),
         );
@@ -1379,6 +1388,8 @@ mod tests {
         running: Option<PathBuf>,
         /// A `start` that finds its port taken answers well, and the node is gone right after.
         dies: bool,
+        /// `start` outlasts the wait for its answer (a long replay), and the node runs in the end.
+        slow: bool,
         calls: Vec<String>,
         started: Vec<String>,
     }
@@ -1421,7 +1432,16 @@ mod tests {
             delivery::reset(false);
             let node = Arc::new(Mutex::new(Node { dir, ..Node::default() }));
             let (theirs, web) = (Arc::clone(&node), world.clone());
-            crate::node::NODE.with(|n| *n.borrow_mut() = Some(Box::new(move |method, args| Ok(theirs.lock().unwrap().answer(method, args, &web)))));
+            crate::node::NODE.with(|n| {
+                *n.borrow_mut() = Some(Box::new(move |method, args| {
+                    let mut node = theirs.lock().unwrap();
+                    let answer = node.answer(method, args, &web);
+                    if method == "start" && node.slow {
+                        return Err(Failure::NoAnswer("timed out".to_owned()));
+                    }
+                    Ok(answer)
+                }));
+            });
             Bench { config, node, world, msg: Messenger::new(), mesh: Mesh::new(stand_in::world()) }
         }
 
@@ -1898,6 +1918,30 @@ mod tests {
                 assert_eq!(bench.status()["chain"]["state"], "needs_stop");
             }
         }
+    }
+
+    #[test]
+    fn a_start_that_outlasts_its_wait_is_still_ours_to_stop() {
+        for mode in [Mode::Local, Mode::Share] {
+            let mut bench = Bench::new(&format!("slow-{}", mode.word()), true);
+            bench.node.lock().unwrap().slow = true;
+            let shown = bench.set(mode, "");
+            assert_eq!(shown["chain"]["state"], "running", "{shown}");
+            assert_eq!(bench.calls("start"), 1);
+            assert_eq!(bench.set(Mode::Off, "")["chain"]["state"], "off");
+            assert!(bench.node.lock().unwrap().running.is_none(), "Off stops the node Names started");
+        }
+    }
+
+    #[test]
+    fn names_started_again_alone_still_stops_a_node_on_its_own_file() {
+        let mut bench = Bench::new("names-again", true);
+        bench.set(Mode::Local, "");
+        bench.mesh = Mesh::new(stand_in::world());
+        assert_eq!(bench.status()["chain"]["state"], "running");
+        bench.set(Mode::Off, "");
+        assert!(bench.node.lock().unwrap().running.is_none());
+        assert_eq!(bench.calls("start"), 1);
     }
 
     #[test]
