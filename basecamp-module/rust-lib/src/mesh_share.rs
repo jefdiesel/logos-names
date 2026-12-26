@@ -521,6 +521,9 @@ struct WakuFacts {
 
 struct Inner {
     settings: Settings,
+    /// The mode a messaging node Names only recognised (`waku_mode`) runs in, for as long as that node
+    /// is there: Off reads nothing more, and has to say how messages stay until Basecamp is opened again.
+    known: Option<Mode>,
     loaded: bool,
     run: Run,
     read_at: Option<Instant>,
@@ -550,6 +553,7 @@ impl Default for Inner {
     fn default() -> Self {
         Inner {
             settings: Settings::default(),
+            known: None,
             loaded: false,
             run: Run::Unknown,
             read_at: None,
@@ -613,6 +617,7 @@ impl Inner {
         match self.waku.rln.as_deref() {
             Some("Disabled") if node.found && ours => Some(Mode::Local),
             Some(_) if node.found && ours => Some(Mode::Share),
+            _ if node.found && self.settings.mode == Mode::Off => self.known,
             _ => None,
         }
     }
@@ -720,6 +725,8 @@ impl Mesh {
     fn tick_waku(&self, dir: &Path, node: MsgNode) {
         {
             let mut inner = lock(&self.shared);
+            let seen = inner.waku_mode(node);
+            inner.known = if node.found { seen.or(inner.known) } else { None };
             if !node.ready || inner.settings.mode == Mode::Off {
                 inner.waku = WakuFacts::default();
                 return;
@@ -1192,7 +1199,7 @@ impl Mesh {
             if on { "no_module" } else { "off" }
         } else if !on {
             // Off, but the node made for phones runs until Basecamp closes.
-            if node.made.is_some_and(|m| m != Mode::Off) { "until_reopen" } else { "off" }
+            if waku_runs.is_some_and(|m| m != Mode::Off) { "until_reopen" } else { "off" }
         } else if waku_runs == Some(mode) {
             match inner.waku.port {
                 Some(_) => "running",
@@ -1907,6 +1914,10 @@ mod tests {
         bench.msg = Messenger::new();
         bench.mesh = Mesh::new(stand_in::world());
         assert_eq!(bench.status()["messages"]["runs"], "local");
+        // Turned off: it stays local only until Basecamp is opened again, and the screen has to say so.
+        let off = bench.set(Mode::Off, "");
+        assert_eq!((off["messages"]["state"].as_str(), off["messages"]["runs"].as_str()), (Some("until_reopen"), Some("local")), "{off}");
+        bench.set(Mode::Local, "");
         delivery::with(|d| d.rln_state = Some(json!({ "state": "Ready" })));
         let shown = bench.status();
         assert_eq!((shown["messages"]["state"].as_str(), shown["messages"]["runs"].as_str()), (Some("reopen"), Some("share")), "{shown}");
