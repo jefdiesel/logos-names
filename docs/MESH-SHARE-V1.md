@@ -8,7 +8,7 @@ Settings, next to "Your phone": **Nearby phones**, one choice, default Off.
 - **Off**: nothing starts, nothing changes. Upgrading never turns it on.
 - **Share my network**: the usual online nodes; nearby phones connect through this computer.
 - **Local only**: both nodes run with no internet peers.
-When on: the pairing QR, each node's state, how many phones are connected, Stop. Every click gives feedback.
+When on: the pairing QR, each node's state, how many devices of the Wi-Fi are connected, Stop. Every click gives feedback.
 
 ## Proven on 2026-12-26 (Mini, isolated logosctl sessions, /Volumes/exos162/logos/neon-build-pc/mesh-share)
 - blockchain_module 0.4.4: a config made with `initial_peers: []` starts with 0 peers. An ONLINE node dialed it:

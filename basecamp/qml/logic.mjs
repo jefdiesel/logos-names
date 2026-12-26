@@ -940,13 +940,13 @@ export function meshMessagesLine(status) {
     return line("", "")
 }
 
-/// How many phones are connected; "" while it can't be told.
+/// How many devices of the Wi-Fi are connected (another Basecamp counts too: they can't be told apart); "" while it can't be told.
 export function meshPhonesLine(status) {
     if (!status || meshOf(status, "chain").state !== "running")
         return ""
     if (typeof status.phones !== "number")
-        return "Names can't tell yet how many phones are connected."
-    return status.phones === 0 ? "No phone is connected now." : status.phones === 1 ? "1 phone is connected now." : status.phones + " phones are connected now."
+        return "Names can't tell yet how many devices are connected."
+    return status.phones === 0 ? "No device on your Wi-Fi is connected now." : status.phones === 1 ? "1 device on your Wi-Fi is connected now." : status.phones + " devices on your Wi-Fi are connected now."
 }
 
 /// Whether something is still changing, so Settings looks again soon.

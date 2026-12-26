@@ -6595,7 +6595,7 @@ check("poolAgreedText: add and remove carry the plan; bad or missing values ask 
     [["online as usual", true], ["online as usual", true], ["local only. Quit", true], ["another app", true]])
   check("nearby: phones counted, or not claimed",
     [0, 1, 3, null].map(phones => L.meshPhonesLine(on("share", { state: "running" }, null, { phones }))),
-    ["No phone is connected now.", "1 phone is connected now.", "3 phones are connected now.", "Names can't tell yet how many phones are connected."])
+    ["No device on your Wi-Fi is connected now.", "1 device on your Wi-Fi is connected now.", "3 devices on your Wi-Fi are connected now.", "Names can't tell yet how many devices are connected."])
   check("nearby: looks again soon only while something changes",
     [null, on("off", { state: "off" }, { state: "off" }), on("share", { state: "running" }), on("share", { state: "starting" }), on("share", { state: "running" }, { state: "starting" })].map(L.meshMoving), [false, false, false, true, true])
   check("nearby: the app calls each method, and only with strings",
