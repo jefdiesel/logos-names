@@ -875,7 +875,7 @@ export function meshChainLine(status) {
     var line = function(kind, text, action, label) { return { kind: kind, text: text, action: action || "", label: label || "" } }
     switch (chain.state) {
     case "running":
-        return line("good", chain.runs === "local"
+        return line("done", chain.runs === "local"
             ? "Logos Blockchain node: running, local only."
             : "Logos Blockchain node: running online, " + (Number(chain.peers) === 1 ? "1 peer." : (Number(chain.peers) || 0) + " peers."))
     case "starting":
@@ -887,7 +887,7 @@ export function meshChainLine(status) {
     case "stopped":
         return line("caution", "Logos Blockchain node: stopped.", "start", "Start it")
     case "failed":
-        return line("alarm", clean(String(chain.error || "The Logos Blockchain node didn't start.")), "start", "Try again")
+        return line("problem", clean(String(chain.error || "The Logos Blockchain node didn't start.")), "start", "Try again")
     case "needs_stop":
         return line("caution", "Not local only yet: " + (chain.runs === "online" ? "your Logos Blockchain node is running online" : "a Logos Blockchain node that Names didn't start is running")
             + ". It has to stop first. Mining stops with it, until you start it again.", "stop_node", "Stop it and go local only")
@@ -909,7 +909,7 @@ export function meshMessagesLine(status) {
     var now = messages.runs === "local" ? "local only" : messages.runs === "other" ? "in a way another app chose" : "online as usual"
     switch (messages.state) {
     case "running":
-        return line("good", messages.runs === "local" ? "Messages: running, local only." : "Messages: running online.")
+        return line("done", messages.runs === "local" ? "Messages: running, local only." : "Messages: running online.")
     case "starting":
         return line("working", "Messages: starting…")
     case "reopen":

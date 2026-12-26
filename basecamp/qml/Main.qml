@@ -22605,7 +22605,7 @@ Item {
                             visible: root.meshCode !== null && root.meshAsking === ""
                             Layout.fillWidth: true
                             spacing: 8
-                            Hint { color: root.ink; text: "On the phone, open the Logos node app's nearby connection and scan this code." }
+                            Hint { color: root.ink; text: "In Names Wallet on your phone, open Settings, Connections, Connect to a phone, and scan this code." }
                             QrCode {
                                 rows: root.meshCodeRows !== null ? root.meshCodeRows.rows : []
                                 side: root.px(320)
