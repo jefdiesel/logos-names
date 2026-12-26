@@ -33,5 +33,7 @@ The Names module and app change; the names tool inside doesn't. Install the app 
   them out.
 - Local only never stops a Logos Blockchain node that Names didn't start without asking: mining stops with it.
 - Your node's own settings (`user_config.yaml`) and its keys are never changed. Names uses its own files beside them.
+- In Send, "That initial key belongs to another account" shows only once an amount is filled in, and says "initial key" also when a
+  public key was pasted.
 - With Share my network the messaging node keeps one identity instead of a new one at each start, so that a paired phone
   finds it. Others on the messaging network can see that it is the same node.

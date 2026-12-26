@@ -282,7 +282,14 @@ last two need `../lez-nft` on the same LEZ tag), rebuild the `lez-tx.js` bundle,
 - Tests: `cargo test --lib remote` in `basecamp-module/rust-lib`; `node basecamp/logic.test.mjs`; renders
   `phone-*` and `approve-phone*` in `basecamp/tools/render.py`.
 
-## Nearby phones: mesh share v1 (branch names-mesh, NOT released)
+## Build 0.26.0 (signed 2026-12-26; not published yet)
+
+- Build commit 03686f1 (branch names-mesh): 0.25.3 (758e8c5), names-restore-fix (5b5dbf8) and Nearby phones. names-0.26.0.lgx sha256
+  cb1ba56c…, names_ui-0.26.0.lgx e7dcce1b…; names tool unchanged at 0.24.4.
+- Tested with the signed files on a Mac test copy: upgrade from 0.25.2, Share my network, restart, Off. Local only tested on an earlier
+  build of 0.26.0. Not tested: a phone on this build, Linux, a live Send.
+
+## Nearby phones: mesh share v1 (in 0.26.0)
 
 - The contract is `docs/MESH-SHARE-V1.md`. `mesh_share.rs` has the choice, both configs, the pairing code, the address filter
   and the state machine; `mesh_world.rs` is the computer it runs on (`trait World`: ports, interfaces, the node's HTTP address,
