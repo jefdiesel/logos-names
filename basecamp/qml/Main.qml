@@ -210,9 +210,9 @@ Item {
     property bool configKnown: false   // the names module has answered once
     // The names module this app needs: the same release (metadata.json asks for it
     // at install, but an older module can still be the one Basecamp loaded).
-    readonly property string neededModule: "0.25.2"
+    readonly property string neededModule: "0.26.0"
     // This app's own version, as in basecamp/metadata.json (a module test keeps them equal).
-    readonly property string appVersion: "0.25.2"
+    readonly property string appVersion: "0.26.0"
     property string buildCommit: ""   // the module's build commit (get_config build_commit), "" for a dev build
     property var moduleFeatures: []    // get_config features: what this build of the names module can do
     property real machineMemory: 0     // get_config memory_bytes: this computer's memory (0: unknown)
@@ -11756,6 +11756,8 @@ Item {
         }, 30000)
     }
     /// The button under the Logos Blockchain node's line.
+    // On hold: the Mac stays on its own Wi-Fi for now, so nothing about making one shows. Not yet tried with a real phone.
+    readonly property bool meshOwnWifi: false
     property bool meshWifiOpen: false
     property string meshWifiBusy: ""      // "save" or "forget"
     readonly property var meshWifi: Logic.meshWifiLine(meshStatus)
@@ -22670,16 +22672,16 @@ Item {
                         StatusLine { visible: root.meshAsking === "" && root.meshMessages.text !== ""; kind: root.meshMessages.kind; text: root.meshMessages.text }
                         StatusLine { visible: root.meshMode !== "off" && root.meshStatus !== null && root.meshStatus.network === false; kind: "caution"; text: "This computer isn't on a Wi-Fi or local network, so no phone can reach it." }
                         // No Wi-Fi around: this computer makes one, and the code has it.
-                        StatusLine { visible: root.meshMode !== "off" && root.meshAsking === "" && root.meshWifi.text !== ""; kind: root.meshWifi.kind; text: root.meshWifi.text }
+                        StatusLine { visible: root.meshOwnWifi && root.meshMode !== "off" && root.meshAsking === "" && root.meshWifi.text !== ""; kind: root.meshWifi.kind; text: root.meshWifi.text }
                         Flow {
-                            visible: root.meshMode !== "off" && root.meshAsking === "" && !root.meshWifiOpen
+                            visible: root.meshOwnWifi && root.meshMode !== "off" && root.meshAsking === "" && !root.meshWifiOpen
                             Layout.fillWidth: true
                             spacing: 14
                             Action { label: root.meshWifi.text === "" ? "No Wi-Fi here? Use this computer's own" : "Change its name or password"; enabledNow: root.meshWifiBusy === ""; onPressed: root.meshWifiOpen = true }
                             Action { visible: root.meshWifi.text !== ""; label: root.meshWifiBusy === "forget" ? "Forgetting…" : "Forget this Wi-Fi"; enabledNow: root.meshWifiBusy === ""; onPressed: root.meshWifiSet("forget", "", "") }
                         }
                         ColumnLayout {
-                            visible: root.meshMode !== "off" && root.meshAsking === "" && root.meshWifiOpen
+                            visible: root.meshOwnWifi && root.meshMode !== "off" && root.meshAsking === "" && root.meshWifiOpen
                             Layout.fillWidth: true
                             spacing: 10
                             Hint { text: Logic.MESH_OWN_WIFI_LINE }

@@ -1,4 +1,4 @@
-# Nearby phones (app and module)
+# Names 0.26.0 (app and module): nearby phones
 
 The Names module and app change; the names tool inside doesn't. Install the app and the module together.
 
@@ -8,11 +8,14 @@ The Names module and app change; the names tool inside doesn't. Install the app 
   - **Local only:** both nodes run without connecting to any other node on the internet.
 - While on, Settings shows a code to scan in Names Wallet on the phone (Settings, Connections, Connect to a phone), what each
   node really does, how many phones are connected, and Stop. A phone paired once finds this computer again by itself.
-- **No Wi-Fi around:** the computer can make its own (macOS Internet Sharing, which the person turns on in System Settings).
-  Its name and password, typed once in Names, go in the code while that Wi-Fi is on, so one scan joins it and connects.
-  Names keeps the password in its own private file on this computer and never shows it again; whoever sees the code can join.
 - Off is as before: nothing starts, and an upgrade never turns it on. Before the first start Names says that the node keeps
   the chain on this computer, which takes several GB and grows.
+
+## Fixed
+- **A backup file restores where Names had only written its settings file.** That file is moved aside, never deleted.
+- **A phrase restore that worked is no longer said to have failed.** Welcome also says which phrases give the same accounts.
+- A wallet with one name and no main name offers Make main, with its fee.
+- A name check that ends while you are on another page keeps its answer there, and no longer opens Search.
 
 ## Good to know
 - Anyone on the same Wi-Fi can connect to these nodes, not only paired phones. Use it only on your own Wi-Fi.
