@@ -318,6 +318,23 @@ file per package per version, test the signed files, one GitHub release, the pac
   Live check on a test Basecamp: 5 skipped, a never-seen one handed out. Known limit: the app waits
   60 s for `token_new_account`; many skips on a slow wallet can outlast it.
 
+## 0.25.3: what changed (Send and addresses; branch names-0253 on 06e2f12)
+
+- App changes only; module and app carry the version. Notes: CHANGES-0.25.3.md.
+- Send's address-shape lines come first in `sendProblem()`, before the empty-Amount return, so they show on paste and stop Review
+  and the name lookup: `Logic.lezToChainKeyProblem` (exactly 64 hex, `0x` allowed, in a LEZ or token send: a Logos Blockchain
+  address) and `Logic.chainToLezProblem` (a LEZ account in a Logos Blockchain send; also inside `chainToProblem`). The From hint
+  in each is given only when `sendFromHas("chain"|"lez")`. `parseRecipient` returns `{kind: "invalid", chainKey: true}` for a bare
+  64-hex: never a name, never a key.
+- `Public/<id> <64-hex>` (the phone app's Receive): the key is an x-only public key; `Logic.publicKeyInitialKey` makes its
+  initial key, `00` ‖ sha256(pad32("/LEE/v0.3/KeyCommitment/Schnorr/") ‖ key) (`key_commitment_schnorr` in
+  networks/lez-versions.json). Taken only if that key derives `<id>` (`keyAccountId`), else the usual mismatch. `00` + the public
+  key is NOT the initial key. Checked against gateway/app-src/vectors/vectors-0.4.1.json (every account, every nonce).
+- A name that couldn't be read (`state: "unknown"`): the line says Send is off; Check again (`sendNameCheckAgain`) sets
+  `reading` first, then `resolveSendName`.
+- `sendSeen()` says "the name's public account" only when `parseRecipient(...).kind === "name"`.
+- Renders: `send-logos-address`, `send-name-unknown`, `send-phone-pair` in `basecamp/tools/render.py`.
+
 ## Release 0.25.2 (release candidate, published 2026-12-24)
 
 - Build commit 22b8579, GitHub pre-release `names-0.25.2`, package repository and site updated. names-0.25.2.lgx sha256

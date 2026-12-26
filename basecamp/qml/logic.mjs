@@ -177,8 +177,8 @@ export function tokenToProblem(text, definition) {
     var to = String(text === null || text === undefined ? "" : text).trim()
     if (to === "")
         return "Enter a name, or Public/ and an account ID."
-    var read = parseRecipient(to, { token: definition })
-    if (to.indexOf(RECEIVE_CODE_PREFIX) === 0)
+    var read = parseRecipient(to, { token: definition, what: "it" })
+    if (to.indexOf(RECEIVE_CODE_PREFIX) === 0 || read.chainKey)
         return read.error || ""
     if (read.kind === "initial_key" || read.kind === "pay_address")
         return "An initial key is only for LEZ. To send a token, ask for the address: Public/ and the account ID."
@@ -1172,7 +1172,10 @@ export function chainSendTo(plan, typed) {
 
 /// Why `text` isn't something a Logos Blockchain send can go to (a 64-hex key, or a
 /// name), or "" if it is one. Names are checked by the module; this catches typos.
-export function chainToProblem(text) {
+/// A LEZ account says so (`opts.lezFrom === false`: Send's From offers no LEZ account).
+export function chainToProblem(text, opts) {
+    var lez = chainToLezProblem(text, !(opts && opts.lezFrom === false))
+    if (lez !== "") return lez
     var to = String(text === null || text === undefined ? "" : text).trim().replace(/^0x/i, "")
     if (to === "") return "Enter a key or a name."
     if (/^[0-9a-fA-F]+$/.test(to) && to.length > 32)
@@ -6346,6 +6349,8 @@ function asciiBytes(str, padTo) {
 
 var LEZ_SCHNORR_PREFIX = asciiBytes("/LEE/v0.3/AccountId/Public/Schn/", 32)
 var LEZ_PUBLIC_PREFIX = asciiBytes("/LEE/v0.3/AccountId/Public/", 32)
+// `Schnorr::commit` (networks/lez-versions.json `key_commitment_schnorr`, the same in v0.4.0 and v0.4.1).
+var LEZ_KEY_COMMIT_PREFIX = asciiBytes("/LEE/v0.3/KeyCommitment/Schnorr/", 32)
 
 function encodeBase58_32(input) {
     var zeros = 0
@@ -6419,6 +6424,61 @@ export function keyAccountId(keyHex) {
         return ""
     var keyHash = sha256Bytes(LEZ_SCHNORR_PREFIX.concat(key.slice(1)))
     return encodeBase58_32(sha256Bytes(LEZ_PUBLIC_PREFIX.concat(keyHash)))
+}
+
+/// The 66-hex initial key of a 64-hex x-only Schnorr public key at nonce 0, the key the phone app's Receive
+/// gives after an account: `00` (Schnorr) and sha256(key commitment prefix ‖ key), as LEZ v0.4.1's
+/// `key_state(secret, Schnorr, 0)` makes it (checked against vectors-0.4.1.json). "" for anything else.
+export function publicKeyInitialKey(keyHex) {
+    var text = String(keyHex === null || keyHex === undefined ? "" : keyHex).trim()
+    if (!/^[0-9a-fA-F]{64}$/.test(text))
+        return ""
+    var key = []
+    for (var i = 0; i < 32; i++)
+        key.push(parseInt(text.substr(i * 2, 2), 16))
+    var commitment = sha256Bytes(LEZ_KEY_COMMIT_PREFIX.concat(key))
+    var out = "00"
+    for (var j = 0; j < commitment.length; j++)
+        out += (commitment[j] < 16 ? "0" : "") + commitment[j].toString(16)
+    return out
+}
+
+/// Exactly a Logos Blockchain key (64 hex characters, `0x` allowed) and nothing else: what Basecamp's
+/// Blockchain app and the phone app's Logos Blockchain Receive give. Never a LEZ account, and never an LNS
+/// name (a name is at most 32 characters).
+export function isChainKeyText(text) {
+    return /^(?:0[xX])?[0-9a-fA-F]{64}$/.test(String(text === null || text === undefined ? "" : text).trim())
+}
+
+/// Why a LEZ or token Send can't go to `text` when it is a Logos Blockchain key, or "". `what`: what is sent
+/// ("LEZ", or the token's symbol); `chainFrom`: whether Send's From offers a Logos Blockchain key.
+export function lezToChainKeyProblem(text, what, chainFrom) {
+    if (!isChainKeyText(text))
+        return ""
+    var sent = clean(String(what || "")).trim() || "LEZ"
+    return "That's a Logos Blockchain address, for LOGOS on the main chain, not a LEZ account. To send " + sent
+        + ", ask for their LEZ Receive code (in their wallet: LEZ, then Receive; it starts with Public/)"
+        + (chainFrom ? "; to send LOGOS to it, pick Logos Blockchain under From." : ".")
+}
+
+/// Whether `text` is written as a LEZ account: `Public/…`, `Private/…`, a `lez:` or `lezpay:` code, an
+/// account ID (base58, 32 bytes), an account ID with a key after it, or an initial key (66 hex starting 00).
+export function isLezAccountText(text) {
+    var t = String(text === null || text === undefined ? "" : text).trim()
+    if (/^(Public|Private)\//.test(t) || t.indexOf(RECEIVE_CODE_PREFIX) === 0 || t.indexOf(PAY_ADDRESS_PREFIX) === 0)
+        return true
+    if (/^00[0-9a-fA-F]{64}$/.test(t))
+        return true
+    return decodeBase58_32(t.split(/\s+/)[0]) !== null
+}
+
+/// Why a Logos Blockchain Send can't go to `text` when it is a LEZ account, or "". `lezFrom`: whether
+/// Send's From offers a LEZ account.
+export function chainToLezProblem(text, lezFrom) {
+    if (!isLezAccountText(text))
+        return ""
+    return "That's a LEZ account, not a Logos Blockchain address. "
+        + (lezFrom ? "To send LEZ to it, pick a LEZ account under From." : "LOGOS can't be sent to it.")
 }
 
 /// Encodes a self-checking LEZ v0.4.1 payment address (`lezpay:<id>+<66-hex>`).
@@ -6535,7 +6595,9 @@ export function parseRecipient(text, opts) {
     }
     var pair = /^(?:Public\/)?([1-9A-HJ-NP-Za-km-z]{32,44})\s+([0-9a-fA-F]+)$/.exec(raw)
     if (pair) {
-        var pairKey = parseInitialKey(pair[2])
+        // The phone app's Receive may give the account's 64-hex public key: its initial key is made from it,
+        // and taken only if that initial key is the account's (else the mismatch below).
+        var pairKey = parseInitialKey(pair[2].length === 64 ? publicKeyInitialKey(pair[2]) : pair[2])
         if (!pairKey.ok)
             return { kind: "invalid", error: "The key after that account isn't an initial key. Ask for it again: 66 characters starting 00." }
         if (pairKey.account !== pair[1])
@@ -6551,6 +6613,9 @@ export function parseRecipient(text, opts) {
     if (raw.indexOf("Private/") === 0) {
         return { kind: "private", error: "A private account can't be paid by its address: nobody but its holder knows its keys. Pay its name, or ask for a public account." }
     }
+    // A bare 64-hex is a Logos Blockchain key, never a LEZ key or a name (a phone pair's key is read above).
+    if (isChainKeyText(raw))
+        return { kind: "invalid", chainKey: true, error: lezToChainKeyProblem(raw, (opts && opts.what) || "LEZ", false) }
     if (decodeHex33(raw)) {
         var init = parseInitialKey(raw)
         if (!init.ok)
@@ -8004,7 +8069,7 @@ export function sendNameAccountLine(it) {
         return "None: " + String(it.name) + " takes no public payments, so this can't be sent."
     }
     if (it.state === "unknown")
-        return "Couldn't read it just now; the payment reads it again when it is sent."
+        return "Couldn't read " + String(it.name) + "'s account just now, so this can't be sent yet. Check again in a moment."
     return "Reading " + String(it.name) + "…"
 }
 
