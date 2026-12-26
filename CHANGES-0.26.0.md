@@ -12,6 +12,8 @@ The Names module and app change; the names tool inside doesn't. Install the app 
   the chain on this computer, which takes several GB and grows.
 
 ## Fixed
+- **Send says what is wrong with an address, from Names 0.25.3:** a Logos Blockchain address in a LEZ or token Send (and the other way
+  round), an account with its public key, and a name that couldn't be read. All of CHANGES-0.25.3.md is in this version.
 - **A backup file restores where Names had only written its settings file.** That file is moved aside, never deleted.
 - **A phrase restore that worked is no longer said to have failed.** Welcome also says which phrases give the same accounts.
 - A wallet with one name and no main name offers Make main, with its fee.

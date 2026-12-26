@@ -7437,6 +7437,87 @@ console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
   check("search: nor does a registration finishing", /if \(waiting !== "" && root\.section === "search"\)\s+root\.show\(waiting\)/.test(qml), true);
 }
 
+// 0.25.3: an address of the other chain is said at once, the phone app's account-and-public-key pair is paid,
+// an unread name says why Send is off (with Check again), and only a name is "the name's public account".
+{
+  const L = await import("./qml/logic.mjs");
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  const fn = (start, end, name) => new Function("Logic", "env", "with (env) { return (" + qml.slice(qml.indexOf(start), qml.indexOf(end)).trim().replace("function " + name, "function") + ") }");
+  // The Logos Blockchain receive address the phone app gave on 2026-12-26, pasted into a LEZ send.
+  const LOGOS = "f44897ccd6a57235f4af3aa69d7ee2554b5ffc6d89cd09951eed82ff77de2e03";
+  const A_LEZ = "That's a Logos Blockchain address, for LOGOS on the main chain, not a LEZ account. To send LEZ, ask for their LEZ Receive code (in their wallet: LEZ, then Receive; it starts with Public/); to send LOGOS to it, pick Logos Blockchain under From.";
+  check("A: a 64-hex key in a LEZ send is a Logos Blockchain address (with or without 0x), with or without a chain key under From",
+    [L.lezToChainKeyProblem(LOGOS, "LEZ", true), L.lezToChainKeyProblem(" 0x" + LOGOS.toUpperCase() + " ", "LEZ", true), L.lezToChainKeyProblem(LOGOS, "NAMES", false)],
+    [A_LEZ, A_LEZ, "That's a Logos Blockchain address, for LOGOS on the main chain, not a LEZ account. To send NAMES, ask for their LEZ Receive code (in their wallet: LEZ, then Receive; it starts with Public/)."]);
+  check("A: only exactly 64 hex is taken for one; names, accounts and initial keys are not",
+    [LOGOS.slice(1), LOGOS + "0", "alice", "00" + LOGOS, "Public/C23hoo3Y1qZi3NQkjZzv2NgyhT9DNsyYhKzFQ4PxhnVY", "x" + LOGOS].map((t) => L.lezToChainKeyProblem(t, "LEZ", true)), ["", "", "", "", "", ""]);
+  check("A: parseRecipient never reads a bare 64-hex as a name or a key; a token send says the same, not \"A name is 1-32…\"",
+    [L.parseRecipient(LOGOS).kind, L.parseRecipient(LOGOS).chainKey, L.parseRecipient(LOGOS, { acceptBarePublic: true }).error.startsWith("That's a Logos Blockchain address"), L.tokenToProblem(LOGOS, "9ANdXnWBPygeh3mJEDqAtk2AHG6uzZATeyUNyfvZBRVJ").startsWith("That's a Logos Blockchain address")],
+    ["invalid", true, true, true]);
+  const sendProblem = fn("    function sendProblem() {", "    /// Why the account Send pays from can't pay", "sendProblem");
+  const lezEnv = (to, amount, chainRow) => ({ sendToResolved: () => to, sendAmount: { text: amount }, sendKind: "lez", sendFromHas: (k) => k === "chain" && chainRow, sendKnown: null, sendTitle: "LEZ" });
+  check("A: Main.qml sendProblem says it as soon as To is pasted (no amount yet), so Review and the name lookup never start",
+    [sendProblem(L, lezEnv(LOGOS, "", true))(), sendProblem(L, lezEnv(LOGOS, "1000", false))().endsWith("it starts with Public/)."), sendProblem(L, lezEnv("alice", "", true))(),
+      /function sendReview\(\) \{\n\s*if \(sendProblem\(\) !== ""/.test(qml)],
+    [A_LEZ, true, "", true]);
+  check("A: a token send names the token", sendProblem(L, { sendToResolved: () => LOGOS, sendAmount: { text: "" }, sendKind: "token", sendFromHas: () => false, sendKnown: { symbol: "NAMES" }, sendTitle: "Names" })().includes("To send NAMES, ask"), true);
+
+  // B: a LEZ account in a Logos Blockchain send.
+  const v = JSON.parse(readFileSync(new URL("../gateway/app-src/vectors/vectors-0.4.1.json", import.meta.url), "utf8")).keys;
+  const one = v.one, id = one.accountId;
+  const B = "That's a LEZ account, not a Logos Blockchain address. To send LEZ to it, pick a LEZ account under From.";
+  check("B: a LEZ account in a chain send says so: Public/, Private/, lez:, lezpay:, a bare ID, an ID with a key, an initial key",
+    ["Public/" + id, "Private/" + id, "lez:" + id, "lezpay:" + id + "+" + one.initialKey, id, "Public/" + id + " " + one.initialKey, id + " " + one.publicKeys[0], one.initialKey].map((t) => L.chainToProblem(t)),
+    Array(8).fill(B));
+  check("B: no LEZ account under From: no From hint; keys and names still go",
+    [L.chainToProblem("Public/" + id, { lezFrom: false }), L.chainToProblem(LOGOS), L.chainToProblem("0x" + LOGOS), L.chainToProblem("abcdefghijkmnopqrstuvwxyzabcdefg"), L.chainToProblem("alice")],
+    ["That's a LEZ account, not a Logos Blockchain address. LOGOS can't be sent to it.", "", "", "", ""]);
+  const chainEnv = (to, amount, lezRow) => ({ sendToResolved: () => to, sendAmount: { text: amount }, sendKind: "chain", sendFromHas: (k) => k === "lez" && lezRow, sendKnown: null, sendTitle: "Logos Blockchain" });
+  check("B: Main.qml sendProblem says it at once in a chain send", [sendProblem(L, chainEnv("Public/" + id, "", true))(), sendProblem(L, chainEnv(LOGOS, "", true))()], [B, ""]);
+
+  // C: the phone app's Receive gives `Public/<id> <64-hex public key>`. On LEZ 0.4.1 the initial key is
+  // 00 ‖ sha256(KeyCommitment prefix ‖ key) (vectors made by the LEZ crates: every account, every nonce).
+  const versions = JSON.parse(readFileSync(new URL("../networks/lez-versions.json", import.meta.url), "utf8"));
+  const build = versions.versions[versions.build];
+  check("C: the key commitment prefix is the version table's", [build && build.prefixes.key_commitment_schnorr, L.publicKeyInitialKey("00".repeat(32)).length], ["/LEE/v0.3/KeyCommitment/Schnorr/", 66]);
+  check("C: publicKeyInitialKey gives the crates' key state for every account and nonce, and that initial key derives the account",
+    Object.keys(v).map((k) => [JSON.stringify(v[k].publicKeys.map(L.publicKeyInitialKey)) === JSON.stringify(v[k].keyStates), L.keyAccountId(L.publicKeyInitialKey(v[k].publicKeys[0])) === v[k].accountId]),
+    Object.keys(v).map(() => [true, true]));
+  check("C: a real account and its 64-hex public key is paid by that account's initial key (Public/ or not, any case)",
+    ["Public/" + id + " " + one.publicKeys[0], id + " " + one.publicKeys[0].toUpperCase()].map((t) => L.parseRecipient(t, { acceptBarePublic: true })),
+    Array(2).fill({ kind: "initial_key", account: id, publicAccount: "Public/" + id, key: one.initialKey }));
+  check("C: another account's public key, or this account's later key, is refused with the mismatch line",
+    [v.seven.publicKeys[0], one.publicKeys[1]].map((k) => L.parseRecipient("Public/" + id + " " + k).error),
+    Array(2).fill("That initial key belongs to another account than the one before it. Ask for them again."));
+  check("C: a bare 64-hex public key alone is not a key (it stays the Logos Blockchain case); the pair is an account, never a name",
+    [L.parseRecipient(one.publicKeys[0]).kind, L.parseRecipient(one.publicKeys[0]).chainKey, L.recipientReviewLabel("Public/" + id + " " + one.publicKeys[0])],
+    ["invalid", true, "Account " + id.slice(0, 4) + "…" + id.slice(-4) + " (from its initial key)"]);
+
+  // D: a name whose account couldn't be read says Send is off, and offers Check again.
+  const unknown = { name: "alice", account: "", state: "unknown" };
+  check("D: the unread line matches the grey Send button, for LEZ and tokens",
+    [L.sendNameAccountLine(unknown), L.tokenToNameLine(unknown, "NAMES"), L.sendCanConfirm("", "lez", unknown, true, null)],
+    ["Couldn't read alice's account just now, so this can't be sent yet. Check again in a moment.", "Couldn't read alice's account just now, so this can't be sent yet. Check again in a moment.", false]);
+  const checkAgain = fn("    function sendNameCheckAgain() {", "    /// What is being sent right now, in one line", "sendNameCheckAgain");
+  const asked = [], dEnv = { sendNameAccount: unknown, resolveSendName: (n) => asked.push([n, dEnv.sendNameAccount.state]) };
+  checkAgain(L, dEnv)();
+  const okEnv = { sendNameAccount: { name: "bob", account: "7tMz", state: "ok" }, resolveSendName: (n) => asked.push(n) };
+  checkAgain(L, okEnv)();
+  check("D: Check again shows Reading at once and reads the name again; it is offered only while unread",
+    [asked, L.sendNameAccountLine(dEnv.sendNameAccount), L.sendConfirmLabel("", "lez", dEnv.sendNameAccount),
+      /visible: root\.sendKind !== "chain" && root\.sendNameAccount !== null && root\.sendNameAccount\.state === "unknown"\n\s*label: "Check again"\n\s*strong: true\n\s*onPressed: root\.sendNameCheckAgain\(\)/.test(qml)],
+    [[["alice", "reading"]], "Reading alice…", "Checking alice…", true]);
+
+  // E: "the name's public account" only for a name.
+  const isAccount = new Function("Logic", "return " + qml.slice(qml.indexOf("function payIsAccount(to)"), qml.indexOf("/// Why the account or initial key in the Pay field")))(L);
+  const seen = fn("    function sendSeen() {", "    /// How long it takes, in one line.", "sendSeen");
+  const seenOf = (text, resolved) => seen(L, { sendKind: "lez", sendUsesPublic: () => true, sendTo: { text }, sendToResolved: () => resolved, payIsAccount: isAccount, sendToName: () => !isAccount(resolved), sendFromPrivate: false })();
+  check("E: a name goes to the name's public account; an account or a key to that public account",
+    [seenOf("alice", "alice"), seenOf("Public/" + id, "Public/" + id), seenOf(one.initialKey, one.initialKey), seenOf("Public/" + id + " " + one.publicKeys[0], one.initialKey)],
+    ["Public: it goes from your public account to the name's public account. Everyone can see who paid whom, and how much.",
+      ...Array(3).fill("Public: it goes from your public account to that public account. Everyone can see who paid whom, and how much.")]);
+}
+
 process.exit(failures ? 1 : 0);
 
 // 0.19.20 (Jef, 2026-12-05): names already on LEZ 0.4.1 are not listed for moving; versions, not "old chain".

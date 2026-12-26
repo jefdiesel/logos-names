@@ -348,7 +348,7 @@ file per package per version, test the signed files, one GitHub release, the pac
   Live check on a test Basecamp: 5 skipped, a never-seen one handed out. Known limit: the app waits
   60 s for `token_new_account`; many skips on a slow wallet can outlast it.
 
-## Restoring a wallet (branch names-restore-fix, NOT released)
+## Restoring a wallet (in 0.26.0)
 
 - The names tool writes `wallet_config.json` with its defaults on any wallet read, also where no wallet is
   (`write_default_wallet_files`). It holds no key, so `backup::restore_into` moves one with no `storage.json` beside it to
@@ -360,6 +360,35 @@ file per package per version, test the signed files, one GitHub release, the pac
   press calls `setMain`: it can send a paid change.
 - A deferred answer never calls `show()` from another tab: `checkRegister` keeps it on the register page
   (`registerFree`, `registerAway`), `find`'s retry and the pending-registration timer check `section` first.
+
+## Build 0.25.3 (Mac packages built 2026-12-26; NOT signed, NOT released)
+
+- Build commit c3b53e1 (branch names-0253). Mac packages built on our own Mac from that commit's `basecamp` and `basecamp-module`
+  (`git archive`), heavy steps through the build machine's lock; the names tool, rc3 tool and bridge come from the published
+  names_ui-0.25.2.lgx (53a0f9ab…, checked), so the bundled names tool is the same 0.24.4 file (81a91278…).
+- names-0.25.3-darwin-arm64.lgx 83a97aca79fa424a67cf38fbbc4e7ebf852388fa6dd61ece4e60ad02a8fca81a,
+  names_ui-0.25.3-darwin-arm64.lgx 385e35d6991969a911563a7144e2210f8ecbe2650ab7a4c679a80350f19782bd.
+- Not done yet: Linux packages, signing, tests with the signed files, the GitHub release, the package repository and site.
+
+## 0.25.3: what changed (Send and addresses; branch names-0253 on 06e2f12)
+
+- App changes only; module and app carry the version. Notes: CHANGES-0.25.3.md.
+- Send's address-shape lines come first in `sendProblem()`, before the empty-Amount return, so they show on paste and stop Review
+  and the name lookup: `Logic.lezToChainKeyProblem` (exactly 64 hex, `0x` allowed, in a LEZ or token send: a Logos Blockchain
+  address) and `Logic.chainToLezProblem` (a LEZ account in a Logos Blockchain send; also inside `chainToProblem`). The From hint
+  in each is given only when `sendFromHas("chain"|"lez")`. `parseRecipient` returns `{kind: "invalid", chainKey: true}` for a bare
+  64-hex: never a name, never a key.
+- `Public/<id> <64-hex>`: the key is an x-only public key (nonce 0); `Logic.publicKeyInitialKey` makes its
+  initial key, `00` ‖ sha256(pad32("/LEE/v0.3/KeyCommitment/Schnorr/") ‖ key) (`key_commitment_schnorr` in
+  networks/lez-versions.json). Taken only if that key derives `<id>` (`keyAccountId`), else the usual mismatch. `00` + the public
+  key is NOT the initial key. Checked against gateway/app-src/vectors/vectors-0.4.1.json (every account, every nonce).
+- The LEZ v0.4.1 wallet's `account get --keys` prints only `initial key <66 hex>` for a public account (no `pk` line), so the
+  Android app's Receive, which looks for `pk`, gives `Public/<id>` alone on 0.4.1. Its fix is on the Android side: give
+  `Public/<id> <initial key>`, which Send already takes.
+- A name that couldn't be read (`state: "unknown"`): the line says Send is off; Check again (`sendNameCheckAgain`) sets
+  `reading` first, then `resolveSendName`.
+- `sendSeen()` says "the name's public account" only when `parseRecipient(...).kind === "name"`.
+- Renders: `send-logos-address`, `send-name-unknown`, `send-phone-pair` in `basecamp/tools/render.py`.
 
 ## Release 0.25.2 (release candidate, published 2026-12-24)
 

@@ -5606,14 +5606,26 @@ Item {
         return to !== "" && !payIsAccount(to)
     }
 
-    /// Why Send can't go as it stands, or "" (also "" while a field is empty).
+    /// Whether Send's From offers a row of `kind` ("chain" or "lez").
+    function sendFromHas(kind) {
+        return sendFromRows.some(function(row) { return row && row.kind === kind })
+    }
+
+    /// Why Send can't go as it stands, or "" (also "" while a field is empty). An address of the other
+    /// chain is said as soon as it is pasted, before any name is looked up (0.25.3).
     function sendProblem() {
         var to = sendToResolved()
         var amount = sendAmount.text.trim()
-        if (to === "" || amount === "")
+        if (to === "")
+            return ""
+        var otherChain = sendKind === "chain" ? Logic.chainToLezProblem(to, sendFromHas("lez"))
+            : Logic.lezToChainKeyProblem(to, sendKind === "token" ? (sendKnown !== null ? sendKnown.symbol : sendTitle) : "LEZ", sendFromHas("chain"))
+        if (otherChain !== "")
+            return otherChain
+        if (amount === "")
             return ""
         if (sendKind === "chain") {
-            var bad = Logic.chainToProblem(to)
+            var bad = Logic.chainToProblem(to, { lezFrom: sendFromHas("lez") })
             return bad !== "" ? bad : Logic.amountProblem(amount, Logic.CHAIN_AMOUNT_MAX)
         }
         if (/^Private\//.test(to))
@@ -5707,8 +5719,10 @@ Item {
     function sendSeen() {
         if (sendKind === "chain")
             return "The Logos Blockchain is public: anyone can see this transfer, and the node's key that sent it."
+        // "The name's public account" only when To is an LNS name (0.25.3); an account or a key is paid itself.
         if (sendUsesPublic())
-            return sendToName() ? "Public: it goes from your public account to the name's public account. Everyone can see who paid whom, and how much."
+            return Logic.parseRecipient(sendTo.text).kind === "name" ? "Public: it goes from your public account to the name's public account. Everyone can see who paid whom, and how much."
+                : payIsAccount(sendToResolved()) ? "Public: it goes from your public account to that public account. Everyone can see who paid whom, and how much."
                 : "Public: everyone can see that you paid, who got it, and how much."
         if (sendToName())
             return "Private: it goes from your private account to the name's private keys. The chain doesn't show who paid whom, or how much."
@@ -5784,6 +5798,15 @@ Item {
             else
                 sendNameAccount = { name: name, account: "", state: "unknown" }
         }, 30000)
+    }
+
+    /// Send's Check again, after a name's account couldn't be read: "Reading <name>…" at once, then the answer.
+    function sendNameCheckAgain() {
+        if (sendNameAccount === null || sendNameAccount.state !== "unknown")
+            return
+        var name = sendNameAccount.name
+        sendNameAccount = { name: name, account: "", state: "reading" }
+        resolveSendName(name)
     }
 
     /// What is being sent right now, in one line, or "".
@@ -18806,6 +18829,12 @@ Item {
                                 label: "Paste an initial key"
                                 strong: true
                                 onPressed: { root.say("", false); root.sendReviewing = false; sendTo.focusInput() }
+                            }
+                            Action {
+                                visible: root.sendKind !== "chain" && root.sendNameAccount !== null && root.sendNameAccount.state === "unknown"
+                                label: "Check again"
+                                strong: true
+                                onPressed: root.sendNameCheckAgain()
                             }
                             Action { label: "Change something"; onPressed: root.sendReviewing = false }
                         }
