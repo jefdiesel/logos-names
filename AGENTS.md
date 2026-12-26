@@ -302,6 +302,8 @@ last two need `../lez-nft` on the same LEZ tag), rebuild the `lez-tx.js` bundle,
   isn't listening.
 - A chain node (0.4.4) refuses its tip and blocks until its state is `Online`, about an hour after each start
   (`chain.serving`). A node whose only download peers refuse shuts itself down after about 4 s; the phone app has none.
+- Local only means no internet peers, not no packets: the chain library has pool.ntp.org:123 built in, and it looks for the
+  router's gateway. Neither can be set through `generate_user_config`.
 - `qr_payload` must stay inside the phone's `MeshQr.kt`: its decode rules are ported in the tests (`mod mesh_qr_kt`). If
   the phone's rules change, change them there first.
 - Tests: `cargo test --lib mesh` in `basecamp-module/rust-lib`; `node basecamp/logic.test.mjs`; renders `mesh-*`.

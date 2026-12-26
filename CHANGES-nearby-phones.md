@@ -5,7 +5,7 @@ The Names module and app change; the names tool inside doesn't. Install the app 
 ## New
 - **Settings, Nearby phones: phones on your Wi-Fi can use this computer as their Logos node.** One choice, off by default:
   - **Share my network:** the usual online Logos Blockchain and messaging nodes also serve nearby phones.
-  - **Local only:** both nodes run with no internet connections of their own.
+  - **Local only:** both nodes run without connecting to any other node on the internet.
 - While on, Settings shows a code to scan in Names Wallet on the phone (Settings, Connections, Connect to a phone), what each
   node really does, how many phones are connected, and Stop. A phone paired once finds this computer again by itself.
 - Off is as before: nothing starts, and an upgrade never turns it on. Before the first start Names says that the node keeps
@@ -14,7 +14,7 @@ The Names module and app change; the names tool inside doesn't. Install the app 
 ## Good to know
 - Anyone on the same Wi-Fi can connect to these nodes, not only paired phones. Use it only on your own Wi-Fi.
 - Local only covers the Logos Blockchain node and messages, not the rest of the computer. Names, balances and sends on LEZ
-  still need the internet. A connected phone that is itself online can pass messages on to the internet.
+  still need the internet. The Logos Blockchain node can still ask an internet time server (pool.ntp.org) for the time. A connected phone that is itself online can pass messages on to the internet.
 - The Logos Blockchain node gives phones its blocks only about an hour after each start; Settings says so meanwhile.
 - Messages change mode only when Basecamp is opened again. Until then Settings says how they really run, and the code leaves
   them out.

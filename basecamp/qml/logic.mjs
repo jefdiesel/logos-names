@@ -853,8 +853,8 @@ export function meshModeWords(mode) {
     if (mode === "share")
         return "Phones on your Wi-Fi reach the Logos Blockchain and Names messages through this computer's online nodes."
     if (mode === "local")
-        return "This computer runs its Logos Blockchain node and messages with no internet connections, for phones on your Wi-Fi. "
-            + "Only those two are kept off the internet, not the rest of this computer. Phones get only the blocks this computer already has. "
+        return "This computer runs its Logos Blockchain node and messages for phones on your Wi-Fi, and connects them to no other node on the internet. "
+            + "That covers only those two, not the rest of this computer, and the Logos Blockchain node can still ask an internet time server for the time. Phones get only the blocks this computer already has. "
             + "Names, balances and sends on LEZ still need the internet."
     return "Nothing is shared, and nothing extra runs."
 }
