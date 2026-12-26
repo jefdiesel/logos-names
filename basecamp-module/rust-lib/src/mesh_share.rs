@@ -362,8 +362,9 @@ pub fn nearby_addresses(ifaces: &[Iface]) -> Vec<Ipv4Addr> {
     kept.into_iter().map(|(_, ip)| ip).take(MAX_ADDRS).collect()
 }
 
-/// The far ends of the connections to `port`, from `netstat -anp tcp` (macOS) or `/proc/net/tcp`.
-fn nearby_connections(table: &str, port: u16) -> Vec<Ipv4Addr> {
+/// The far ends of the connections to `port` that aren't this computer's own (`own`: another module's
+/// messaging node here can find ours too, and is no phone), from `netstat -anp tcp` (macOS) or `/proc/net/tcp`.
+fn nearby_connections(table: &str, port: u16, own: &[Ipv4Addr]) -> Vec<Ipv4Addr> {
     let end = |text: &str| -> Option<(Ipv4Addr, u16)> {
         if let Some((ip, port)) = text.split_once(':') {
             let ip = u32::from_str_radix(ip, 16).ok()?;
@@ -381,7 +382,7 @@ fn nearby_connections(table: &str, port: u16) -> Vec<Ipv4Addr> {
             _ => continue,
         };
         let (Some((_, local)), Some((far, _))) = (end(here), end(there)) else { continue };
-        if local == port && far.is_private() && !found.contains(&far) {
+        if local == port && far.is_private() && !own.contains(&far) && !found.contains(&far) {
             found.push(far);
         }
     }
@@ -882,7 +883,8 @@ impl Mesh {
                     break;
                 }
             }
-            let phones = waku_port.map(|port| nearby_connections(&world.connections(), port).len());
+            let own: Vec<Ipv4Addr> = world.ifaces().iter().map(|iface| iface.ip).collect();
+            let phones = waku_port.map(|port| nearby_connections(&world.connections(), port, &own).len());
             let mut inner = lock(&shared);
             inner.looking = false;
             if inner.run == Run::Running {
@@ -1706,9 +1708,10 @@ mod tests {
     #[test]
     fn phones_are_counted_from_the_connections_to_our_port() {
         let mac = "Active Internet connections (including servers)\nProto Recv-Q Send-Q  Local Address          Foreign Address        (state)\ntcp4       0      0  192.168.1.56.30710     192.168.1.20.51234     ESTABLISHED\ntcp4       0      0  192.168.1.56.30710     192.168.1.20.51235     ESTABLISHED\ntcp4       0      0  192.168.1.56.30710     192.168.1.21.40000     ESTABLISHED\ntcp4       0      0  192.168.1.56.30710     192.168.1.22.40000     TIME_WAIT\ntcp4       0      0  192.168.1.56.30710     8.8.8.8.443            ESTABLISHED\ntcp4       0      0  192.168.1.56.50000     192.168.1.23.30710     ESTABLISHED\ntcp4       0      0  *.30710                *.*                    LISTEN\n";
-        assert_eq!(nearby_connections(mac, 30710), [Ipv4Addr::new(192, 168, 1, 20), Ipv4Addr::new(192, 168, 1, 21)]);
+        assert_eq!(nearby_connections(mac, 30710, &[]), [Ipv4Addr::new(192, 168, 1, 20), Ipv4Addr::new(192, 168, 1, 21)]);
+        assert_eq!(nearby_connections(mac, 30710, &[Ipv4Addr::new(192, 168, 1, 21)]), [Ipv4Addr::new(192, 168, 1, 20)], "not this computer itself");
         let linux = "  sl  local_address rem_address   st tx_queue\n   0: 00000000:77F6 00000000:0000 0A 0\n   1: 3801A8C0:77F6 1401A8C0:C822 01 0\n";
-        assert_eq!(nearby_connections(linux, 30710), [Ipv4Addr::new(192, 168, 1, 20)]);
+        assert_eq!(nearby_connections(linux, 30710, &[]), [Ipv4Addr::new(192, 168, 1, 20)]);
     }
 
     // ── The two nodes ──
