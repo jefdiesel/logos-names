@@ -2455,7 +2455,7 @@ _phone_scenario("phone-twins", "root.againAfter(60, function() { root.remoteNow 
 # Nearby phones (docs/MESH-SHARE-V1.md): Settings, in each of its states.
 def _mesh(mode="off", chain="off", runs=None, messages="off", messages_run=None, **more):
     answers = {k: more.pop(k) for k in ("mesh_set", "mesh_qr") if k in more}
-    status = dict({"mode": mode, "chain": {"state": chain, "runs": runs, "error": more.pop("error", None), "port": 3100, "peers": more.pop("peers", 0)},
+    status = dict({"mode": mode, "chain": {"state": chain, "runs": runs, "error": more.pop("error", None), "port": 3100, "peers": more.pop("peers", 0), "serving": more.pop("serving", True)},
                    "messages": {"state": messages, "runs": messages_run, "port": 30710}, "phones": 0, "network": True, "qr": chain == "running" and mode != "off", "announced": False, "first_start": False}, **more)
     return dict(_remote(), mesh=dict({"mesh_status": status, "mesh_qr": _MESH_QR}, **answers))
 _MESH_QR = {"messages": True, "qr": '{"v":1,"node":"12D3KooWSSy1A4PRF4f2VSyJnr4zxm32hjgVjT16ghTJBiJCtytK","waku":"16Uiu2HAmDeARaCYu83oD6H4WZSSzt4Qb3iNjD2N8uL6VEFxqPzeT","addrs":{"node":["/ip4/192.168.1.56/udp/3100/quic-v1"],"waku":["/ip4/192.168.1.56/tcp/30710"]},"dev":"Mac mini"}'}
@@ -2467,7 +2467,7 @@ _mesh_scenario("mesh-off", _mesh())
 _mesh_scenario("mesh-disk", _mesh(mesh_set=dict(_mesh(first_start=True)["mesh"]["mesh_status"], needs="disk")), 'root.againAfter(60, function() { root.meshSet("local", "") })')
 _mesh_scenario("mesh-starting", _mesh("share", "starting", messages="starting"))
 _mesh_scenario("mesh-share", _mesh("share", "running", "online", "running", "share", peers=12, phones=1))
-_mesh_scenario("mesh-local", _mesh("local", "running", "local", "running", "local", peers=2, phones=2))
+_mesh_scenario("mesh-local", _mesh("local", "running", "local", "running", "local", peers=2, phones=2, serving=False))
 _mesh_scenario("mesh-reopen", _mesh("local", "running", "local", "reopen", "off", phones=None))
 _mesh_scenario("mesh-needs-stop", _mesh("local", "needs_stop", "online", "reopen", "share"))
 _mesh_scenario("mesh-failed", _mesh("share", "failed", None, "running", "share", error="Port 3000 or 8080, which your Logos Blockchain node uses, is taken by another program (perhaps a second Basecamp). Close it, or change the port in the Blockchain app, then try again."))

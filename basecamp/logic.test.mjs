@@ -6585,6 +6585,8 @@ check("poolAgreedText: add and remove carry the plan; bad or missing values ask 
   const states = ["off", "starting", "running", "stopping", "stopped", "failed", "needs_stop", "unreadable", "reading", "no_module"]
   check("nearby: \"local only\" is said as running only when it is",
     states.flatMap(state => ["online", null].map(runs => L.meshChainLine(on("local", { state, runs })).text)).some(t => /running, local only/.test(t)), false)
+  check("nearby: the hour before phones get blocks is said, and only then",
+    [false, true, undefined].map(serving => /about an hour after it starts/.test(L.meshChainLine(on("local", { state: "running", runs: "local", serving })).text)), [true, false, false])
   check("nearby: every state but off has words", states.map(state => L.meshChainLine(on("share", { state })).text !== ""), states.map(s => s !== "off"))
   check("nearby: stopping somebody's node says what stops, and is a button",
     [L.meshChainLine(on("local", { state: "needs_stop", runs: "online" })).action, /Mining stops/.test(L.meshChainLine(on("local", { state: "needs_stop", runs: "online" })).text)], ["stop_node", true])

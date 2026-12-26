@@ -42,11 +42,11 @@ pub mod real {
             ifaces()
         }
 
-        fn network_info(&self, api: &str) -> Option<Value> {
+        fn node_get(&self, api: &str, path: &str) -> Option<Value> {
             use std::io::Read;
             let agent = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(1)).timeout(Duration::from_secs(3)).redirects(0).build();
             let mut body = Vec::new();
-            agent.get(&format!("http://{api}/network/info")).call().ok()?.into_reader().take(1 << 20).read_to_end(&mut body).ok()?;
+            agent.get(&format!("http://{api}{path}")).call().ok()?.into_reader().take(1 << 20).read_to_end(&mut body).ok()?;
             serde_json::from_slice(&body).ok()
         }
 
@@ -242,6 +242,8 @@ pub mod stand_in {
         pub taken: HashSet<u16>,
         pub ifaces: Vec<Iface>,
         pub http: HashMap<String, Value>,
+        /// `/cryptarchia/info`'s state: "Bootstrapping", then "Online".
+        pub chain_state: String,
         pub connections: String,
         pub root: Option<PathBuf>,
         /// Names announced now, with their TXT; and how many were made.
@@ -287,8 +289,12 @@ pub mod stand_in {
         fn ifaces(&self) -> Vec<Iface> {
             self.with(|s| s.ifaces.clone())
         }
-        fn network_info(&self, api: &str) -> Option<Value> {
-            self.with(|s| s.http.get(api).cloned())
+        fn node_get(&self, api: &str, path: &str) -> Option<Value> {
+            let info = self.with(|s| s.http.get(api).cloned())?;
+            match path {
+                "/cryptarchia/info" => Some(serde_json::json!({ "cryptarchia_info": { "state": self.with(|s| s.chain_state.clone()) } })),
+                _ => Some(info),
+            }
         }
         fn connections(&self) -> String {
             self.with(|s| s.connections.clone())

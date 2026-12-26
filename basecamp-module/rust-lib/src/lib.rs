@@ -2035,9 +2035,10 @@ pub trait NamesModule: Send + 'static {
     fn remote_unpair(&mut self, id: String) -> String;
 
     /// Nearby phones (docs/MESH-SHARE-V1.md): what was chosen and what really runs: `{mode:
-    /// "off"|"share"|"local", chain: {state, runs: "online"|"local"|null, error, port, peers},
+    /// "off"|"share"|"local", chain: {state, runs: "online"|"local"|null, error, port, peers,
+    /// serving},
     /// messages: {state, runs, port}, phones, network, qr, announced, first_start}`. `phones` is null
-    /// when they can't be told apart from other peers. Never waits for the node. Names app only, as
+    /// when they can't be told apart from other peers; `serving`: the node gives its blocks to others. Never waits for the node. Names app only, as
     /// every `mesh_` method. get_config `features`: `mesh_share`.
     fn mesh_status(&mut self) -> String;
 

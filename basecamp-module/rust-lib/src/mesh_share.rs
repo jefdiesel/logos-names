@@ -314,13 +314,16 @@ pub struct NetFacts {
     pub peer_id: String,
     pub port: u16,
     pub peers: Vec<String>,
+    /// The node gives others its blocks only in its Online state, about an hour after each start
+    /// (seen on 0.4.4: "Failed to request tip: node is not in online mode").
+    pub serving: bool,
 }
 
 fn net_facts(info: &Value) -> Option<NetFacts> {
     let peer_id = info["peer_id"].as_str().filter(|id| is_peer_id(id))?.to_owned();
     let port = info["listen_addresses"].as_array()?.iter().filter_map(Value::as_str).find_map(|a| port_in(a, "udp"))?;
     let peers = info["connected_peers"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
-    Some(NetFacts { peer_id, port, peers })
+    Some(NetFacts { peer_id, port, peers, serving: false })
 }
 
 /// `/ip4/…/udp/3000/quic-v1` → 3000.
@@ -387,8 +390,8 @@ pub trait World: Send + Sync {
     fn tcp_free(&self, port: u16) -> bool;
     fn udp_free(&self, port: u16) -> bool;
     fn ifaces(&self) -> Vec<Iface>;
-    /// `GET http://<api>/network/info`, on this computer only.
-    fn network_info(&self, api: &str) -> Option<Value>;
+    /// `GET http://<api><path>`, on this computer only.
+    fn node_get(&self, api: &str, path: &str) -> Option<Value>;
     /// The table `nearby_connections` reads.
     fn connections(&self) -> String;
     fn computer_name(&self) -> String;
@@ -856,8 +859,10 @@ impl Mesh {
         self.world.aside(Box::new(move || {
             let mut found = Evidence::Nothing;
             for config in &configs {
-                let Some(facts) = world.network_info(&config.api).as_ref().and_then(net_facts) else { continue };
+                let Some(mut facts) = world.node_get(&config.api, "/network/info").as_ref().and_then(net_facts) else { continue };
                 if facts.peer_id == peer_id && facts.port == config.port {
+                    let chain = world.node_get(&config.api, "/cryptarchia/info");
+                    facts.serving = chain.is_some_and(|c| c["cryptarchia_info"]["state"] == "Online");
                     found = Evidence::Is(config.which, facts);
                     break;
                 }
@@ -1187,6 +1192,7 @@ impl Mesh {
             "chain": {
                 "state": chain_state, "runs": runs, "error": inner.error,
                 "port": facts.map(|(_, f)| f.port), "peers": facts.map(|(_, f)| f.peers.len()),
+                "serving": facts.is_some_and(|(_, f)| f.serving),
             },
             "messages": {
                 "state": messages_state,
@@ -1687,6 +1693,10 @@ mod tests {
         assert_eq!((shown["chain"]["state"].as_str(), shown["chain"]["runs"].as_str()), (Some("running"), Some("local")), "{shown}");
         assert_eq!((shown["messages"]["state"].as_str(), shown["messages"]["runs"].as_str()), (Some("running"), Some("local")), "{shown}");
         assert_eq!(bench.started(), [LOCAL_CONFIG]);
+        // It gives phones no blocks before it is Online, and says so.
+        assert_eq!(shown["chain"]["serving"], false);
+        bench.world.with(|s| s.chain_state = "Online".into());
+        assert_eq!(bench.status()["chain"]["serving"], true);
         let local = std::fs::read_to_string(bench.dir().join(LOCAL_CONFIG)).unwrap();
         assert!(!names_a_peer(&local));
         let code = bench.qr().unwrap();

@@ -873,11 +873,13 @@ export function meshChainLine(status) {
     var mode = status ? status.mode : "off"
     var chain = meshOf(status, "chain")
     var line = function(kind, text, action, label) { return { kind: kind, text: text, action: action || "", label: label || "" } }
+    // The node hands out its blocks only about an hour after each start.
+    var wait = chain.serving === false ? " It starts giving phones its blocks about an hour after it starts." : ""
     switch (chain.state) {
     case "running":
         return line("done", chain.runs === "local"
-            ? "Logos Blockchain node: running, local only."
-            : "Logos Blockchain node: running online, " + (Number(chain.peers) === 1 ? "1 peer." : (Number(chain.peers) || 0) + " peers."))
+            ? "Logos Blockchain node: running, local only." + wait
+            : "Logos Blockchain node: running online, " + (Number(chain.peers) === 1 ? "1 peer." : (Number(chain.peers) || 0) + " peers.") + wait)
     case "starting":
         return line("working", "Logos Blockchain node: starting…")
     case "stopping":
