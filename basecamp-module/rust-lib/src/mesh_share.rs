@@ -58,6 +58,9 @@ const SLOW_ASK: Duration = Duration::from_millis(500);
 /// The node's HTTP address comes up some seconds after `start` answers.
 const START_GRACE: Duration = Duration::from_secs(45);
 /// A stopped node's ports may stay taken this long.
+/// A module replaying the chain inside `start` takes no connections, and is then seen as not loaded:
+/// for this long after a start it is taken as starting. 21,007 blocks took over 5 minutes on a slow disk.
+const LONG_START: Duration = Duration::from_secs(30 * 60);
 const PORT_GRACE: Duration = Duration::from_secs(10);
 /// The oldest reading shown as what runs now.
 const FRESH: Duration = Duration::from_secs(45);
@@ -576,6 +579,11 @@ impl Inner {
         self.phones = None;
     }
 
+    /// Names started the node and hasn't seen it up yet.
+    fn starting(&self) -> bool {
+        self.busy == Some("start") || (self.ours.is_some() && self.run == Run::Unknown && self.started_at.is_some_and(|t| t.elapsed() < LONG_START))
+    }
+
     /// The chosen mode runs: it is looked at now and then only.
     fn settled(&self) -> bool {
         !self.want && self.facts().is_some_and(|(which, _)| which.fits(self.settings.mode))
@@ -750,6 +758,9 @@ impl Mesh {
     fn tick_chain(&self) {
         if peer::presence(chain::MODULE) == Presence::Down {
             let mut inner = lock(&self.shared);
+            if inner.starting() {
+                return;
+            }
             inner.forget_node();
             inner.reached = false;
             inner.ours = None;
@@ -1149,7 +1160,7 @@ impl Mesh {
                 true => "stopping",
                 false => "off",
             }
-        } else if presence.0 == Presence::Down {
+        } else if presence.0 == Presence::Down && !inner.starting() {
             "no_module"
         } else if inner.error.is_some() {
             "failed"
@@ -1159,8 +1170,7 @@ impl Mesh {
             "running"
         } else {
             match inner.run {
-                Run::Unknown if inner.busy == Some("start") => "starting",
-                Run::Unknown if inner.ours.is_some() => "starting",
+                Run::Unknown if inner.starting() => "starting",
                 Run::Unknown => "reading",
                 Run::Stopped if inner.want => "starting",
                 Run::Stopped => "stopped",
@@ -1931,6 +1941,27 @@ mod tests {
             assert_eq!(bench.set(Mode::Off, "")["chain"]["state"], "off");
             assert!(bench.node.lock().unwrap().running.is_none(), "Off stops the node Names started");
         }
+    }
+
+    #[test]
+    fn a_module_too_busy_starting_to_be_reached_is_starting_not_missing() {
+        let mut bench = Bench::new("busy", true);
+        bench.node.lock().unwrap().slow = true;
+        bench.msg.ensure_identity(&bench.config).unwrap();
+        bench.mesh.set(&bench.config.clone(), Mode::Local, "").unwrap();
+        while bench.calls("start") == 0 {
+            bench.tick();
+        }
+        // Replaying: it takes no connections.
+        peer::stand_in::set_down(chain::MODULE, true);
+        std::thread::sleep(peer::PRESENCE_KEEP + Duration::from_millis(100));
+        assert_eq!(bench.status()["chain"]["state"], "starting");
+        peer::stand_in::set_down(chain::MODULE, false);
+        std::thread::sleep(peer::PRESENCE_KEEP + Duration::from_millis(100));
+        assert_eq!(bench.status()["chain"]["state"], "running");
+        bench.set(Mode::Off, "");
+        assert!(bench.node.lock().unwrap().running.is_none());
+        assert_eq!(bench.calls("start"), 1);
     }
 
     #[test]
