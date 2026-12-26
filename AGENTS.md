@@ -318,6 +318,15 @@ file per package per version, test the signed files, one GitHub release, the pac
   Live check on a test Basecamp: 5 skipped, a never-seen one handed out. Known limit: the app waits
   60 s for `token_new_account`; many skips on a slow wallet can outlast it.
 
+## Build 0.25.3 (Mac packages built 2026-12-26; NOT signed, NOT released)
+
+- Build commit c3b53e1 (branch names-0253). Mac packages built on our own Mac from that commit's `basecamp` and `basecamp-module`
+  (`git archive`), heavy steps through the build machine's lock; the names tool, rc3 tool and bridge come from the published
+  names_ui-0.25.2.lgx (53a0f9ab…, checked), so the bundled names tool is the same 0.24.4 file (81a91278…).
+- names-0.25.3-darwin-arm64.lgx 83a97aca79fa424a67cf38fbbc4e7ebf852388fa6dd61ece4e60ad02a8fca81a,
+  names_ui-0.25.3-darwin-arm64.lgx 385e35d6991969a911563a7144e2210f8ecbe2650ab7a4c679a80350f19782bd.
+- Not done yet: Linux packages, signing, tests with the signed files, the GitHub release, the package repository and site.
+
 ## 0.25.3: what changed (Send and addresses; branch names-0253 on 06e2f12)
 
 - App changes only; module and app carry the version. Notes: CHANGES-0.25.3.md.
