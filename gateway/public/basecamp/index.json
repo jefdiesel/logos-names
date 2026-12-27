@@ -1,7 +1,7 @@
 {
  "schemaVersion": 2,
  "repositoryName": "logos-names",
- "generatedAt": "2026-12-26T23:15:16Z",
+ "generatedAt": "2026-12-27T02:04:41Z",
  "packages": [
   {
    "name": "names",
@@ -407,58 +407,6 @@
    ]
   },
   {
-   "name": "lns_browser_core",
-   "versions": [
-    {
-     "releasedAt": "2026-12-23T18:30:35Z",
-     "publisherRef": "lns-browser-0.6.0",
-     "url": "https://github.com/jefdiesel/LNS_Browser/releases/download/lns-browser-0.6.0/lns_browser_core-0.4.11.lgx",
-     "urls": [
-      "https://github.com/jefdiesel/LNS_Browser/releases/download/lns-browser-0.6.0/lns_browser_core-0.4.11.lgx"
-     ],
-     "size": 62236198,
-     "sha256": "082637cbd212c7ac671f5fc4be8cc09c71dfda110bc62d8f6d5d1587204f2f9d",
-     "rootHash": "b1d8d059150a754df7c902c181b98d492e0bf5891a9e88ad654566a96e964224",
-     "manifest": {
-      "author": "",
-      "category": "web",
-      "dependencies": [],
-      "description": "Fetch, SHA-256 verify, sanitize, and publish Logos Storage CID sites for the Basecamp LNS Browser",
-      "display_name": "LNS Browser Core",
-      "hashes": {
-       "assets": "04567218fb5e0751463e9371a68a8102312c44a4f233c9959b54118b6d57b6a0",
-       "root": "b1d8d059150a754df7c902c181b98d492e0bf5891a9e88ad654566a96e964224",
-       "variants": "3b39f0f175c1cbfb108bafb2bee65f7d1875b4cb7bc539f813465fafd2e63de9",
-       "variants/darwin-arm64": "4a376f3f28c32a4f8daa7b0624f49f772c89fe42cb847b456067b0a76f9b3c46",
-       "variants/linux-amd64": "cb7e96dce93e47cb0e168dd8afd85565905e9a45bf08f57e9c8711fad927a5c9",
-       "variants/linux-arm64": "3546303d9af9ac39ef53a75cd54faaf77110018caf524246695239e30b6f20f5"
-      },
-      "icon": "",
-      "main": {
-       "darwin-arm64": "lns_browser_core_plugin.dylib",
-       "linux-amd64": "lns_browser_core_plugin.so",
-       "linux-arm64": "lns_browser_core_plugin.so"
-      },
-      "manifestVersion": "0.6.0",
-      "name": "lns_browser_core",
-      "type": "core",
-      "version": "0.4.11"
-     },
-     "signature": {
-      "algorithm": "ed25519",
-      "did": "did:jwk:eyJjcnYiOiJFZDI1NTE5Iiwia3R5IjoiT0tQIiwieCI6IndubmsyemJEWTI3VGxMZmpWbWhyYUlqR0FscHNkbF9DY0VUTUt3Yk5xbXMifQ",
-      "linkedDids": [],
-      "signature": "T/kskq1sM+UhVrQKg/smiahDA1+8148o70vajipKaDcPzXWovnOs9hrGWPoHMdnIWSrAdhpKo2lw7CfUSVblDQ==",
-      "signer": {
-       "name": "LNS",
-       "url": "https://github.com/jefdiesel/LNS_Browser"
-      },
-      "version": 1
-     }
-    }
-   ]
-  },
-  {
    "name": "vesting_ui",
    "versions": [
     {
@@ -568,78 +516,6 @@
        "url": "https://github.com/jefdiesel/logos-game-audio"
       },
       "version": 1
-     }
-    }
-   ]
-  },
-  {
-   "name": "lns_browser",
-   "versions": [
-    {
-     "releasedAt": "2026-12-26T17:22:15Z",
-     "publisherRef": "lns-browser-0.7.4",
-     "url": "https://github.com/jefdiesel/LNS_Browser/releases/download/lns-browser-0.7.4/lns_browser-0.7.4.lgx",
-     "urls": [
-      "https://github.com/jefdiesel/LNS_Browser/releases/download/lns-browser-0.7.4/lns_browser-0.7.4.lgx"
-     ],
-     "size": 1347080,
-     "sha256": "3f404e1f20f829d43b95717297b6024b8d568a8a39c4dc043833400c2f612c2d",
-     "rootHash": "404fc85fd1a795d7068b81aed952ce21fa29a14a395752186729f82a36cf4a0c",
-     "manifest": {
-      "author": "",
-      "category": "web",
-      "dependencies": [
-       {
-        "name": "names",
-        "version": ">=0.10.0"
-       },
-       {
-        "name": "lns_browser_core",
-        "version": ">=0.4.11"
-       }
-      ],
-      "description": "Native in-Basecamp browser for LNS sites. Pages cannot make internet requests, load trackers, or fetch arbitrary files; the browser looks names up through the Names app, on the network chosen in Settings, and makes Logos Storage fetches (your node does not advertise what it fetched), including from the built-in seed peer (found by a DNS lookup of seed.lnsweb.online) unless turned off or replaced in Settings. With Logos Map installed, a name with no site that is a place on its map shows its place page, and the Map tab shows Logos Map's own screen: it downloads map blocks, and posting a comment, a photo or a pin asks Names Wallet for your approval like any other app. With the game_audio module installed, games play their songs and sound effects on this computer.",
-      "display_name": "LNS Browser",
-      "hashes": {
-       "assets": "da65bb5c5a6063ce0cb68d008a24b8b64fc5a37154494d62a6cdf2f3e103ff9e",
-       "root": "404fc85fd1a795d7068b81aed952ce21fa29a14a395752186729f82a36cf4a0c",
-       "variants": "646ac85ed1f4aa9e28f649a932fb0c966bb30d11f7420d01bcc1fce272404afe",
-       "variants/darwin-arm64": "3018b748da02ff5a26c149b68577d797a48fef74e71a003a2292bfc0793e5968",
-       "variants/linux-amd64": "3018b748da02ff5a26c149b68577d797a48fef74e71a003a2292bfc0793e5968",
-       "variants/linux-arm64": "3018b748da02ff5a26c149b68577d797a48fef74e71a003a2292bfc0793e5968"
-      },
-      "icon": "assets/icon.png",
-      "main": {},
-      "manifestVersion": "0.6.0",
-      "name": "lns_browser",
-      "optional_dependencies": [
-       "logos_map_core",
-       "game_audio"
-      ],
-      "provides": [
-       {
-        "intent": "lns.browse"
-       }
-      ],
-      "type": "ui_qml",
-      "version": "0.7.4",
-      "view": "qml/Main.qml"
-     },
-     "signature": {
-      "algorithm": "ed25519",
-      "did": "did:jwk:eyJjcnYiOiJFZDI1NTE5Iiwia3R5IjoiT0tQIiwieCI6IndubmsyemJEWTI3VGxMZmpWbWhyYUlqR0FscHNkbF9DY0VUTUt3Yk5xbXMifQ",
-      "linkedDids": [],
-      "signature": "qkm4/60eaUYJdhVZK9U7elKpMutYtvgvebZRKfT2g9MYM6szS8jl1kM18tXWsRHdstjcuC8FGTTeK47trqIlBg==",
-      "signer": {
-       "name": "LNS",
-       "url": "https://github.com/jefdiesel/LNS_Browser"
-      },
-      "version": 1
-     },
-     "icon": {
-      "path": "1e3d8571db1cdfe947b3c77264b80fc4ba45048f5799ae60ea3fb78688add41a.png",
-      "sha256": "1e3d8571db1cdfe947b3c77264b80fc4ba45048f5799ae60ea3fb78688add41a",
-      "size": 11443
      }
     }
    ]
@@ -756,6 +632,130 @@
       "path": "f52ecbdfd9b11888ab4beed22c2e812f0a3623fabc220d1b704d97d7f76f2cce.png",
       "sha256": "f52ecbdfd9b11888ab4beed22c2e812f0a3623fabc220d1b704d97d7f76f2cce",
       "size": 57195
+     }
+    }
+   ]
+  },
+  {
+   "name": "lns_browser",
+   "versions": [
+    {
+     "releasedAt": "2026-12-27T02:04:41Z",
+     "publisherRef": "lns-browser-0.7.5",
+     "url": "https://github.com/jefdiesel/LNS_Browser/releases/download/lns-browser-0.7.5/lns_browser-0.7.5.lgx",
+     "urls": [
+      "https://github.com/jefdiesel/LNS_Browser/releases/download/lns-browser-0.7.5/lns_browser-0.7.5.lgx"
+     ],
+     "size": 1353350,
+     "sha256": "603fe76ea8e0e478e5612bf314dd992f5dcb1e3365fe14086ba6ff8f9743f011",
+     "rootHash": "f76141a06ecaf74a52541f757f6ddf685d405de740cbd96b8dedbce0a36752d5",
+     "manifest": {
+      "author": "lns:nameswallet",
+      "category": "web",
+      "dependencies": [
+       {
+        "name": "names",
+        "version": ">=0.10.0"
+       },
+       {
+        "name": "lns_browser_core",
+        "version": ">=0.4.11"
+       }
+      ],
+      "description": "Native in-Basecamp browser for LNS sites. Pages cannot make internet requests, load trackers, or fetch arbitrary files; the browser looks names up through the Names app, on the network chosen in Settings, and makes Logos Storage fetches (your node does not advertise what it fetched), including from the built-in seed peer (found by a DNS lookup of seed.lnsweb.online) unless turned off or replaced in Settings. With Logos Map installed, a name with no site that is a place on its map shows its place page, and the Map tab shows Logos Map's own screen: it downloads map blocks, gets streets nobody shared from OpenStreetMap only after you say yes (its server then sees your IP address and the areas you look at), and posting a comment, a photo or a pin asks Names Wallet for your approval like any other app. With the game_audio module installed, games play their songs and sound effects on this computer.",
+      "display_name": "LNS Browser",
+      "hashes": {
+       "assets": "d149ec141e72610272779939a5548dabc48b9ac1adb2fd1b4c72ea8ddef2d4c0",
+       "root": "f76141a06ecaf74a52541f757f6ddf685d405de740cbd96b8dedbce0a36752d5",
+       "variants": "4fdfdce181a91c54c869436ceab57966c7664fc8f371d98999a0c03708152b97",
+       "variants/darwin-arm64": "a68fd2aa68a82d0eebef6583f63d20e038a17856561ac1728f34b7e970a4e093",
+       "variants/linux-amd64": "a68fd2aa68a82d0eebef6583f63d20e038a17856561ac1728f34b7e970a4e093",
+       "variants/linux-arm64": "a68fd2aa68a82d0eebef6583f63d20e038a17856561ac1728f34b7e970a4e093"
+      },
+      "icon": "assets/icon.png",
+      "main": {},
+      "manifestVersion": "0.6.0",
+      "name": "lns_browser",
+      "optional_dependencies": [
+       "logos_map_core",
+       "game_audio"
+      ],
+      "provides": [
+       {
+        "intent": "lns.browse"
+       }
+      ],
+      "type": "ui_qml",
+      "version": "0.7.5",
+      "view": "qml/Main.qml"
+     },
+     "signature": {
+      "algorithm": "ed25519",
+      "did": "did:jwk:eyJjcnYiOiJFZDI1NTE5Iiwia3R5IjoiT0tQIiwieCI6IndubmsyemJEWTI3VGxMZmpWbWhyYUlqR0FscHNkbF9DY0VUTUt3Yk5xbXMifQ",
+      "linkedDids": [],
+      "signature": "iWwhlAe0kwhvoW3KeVZiT3vInH/pHEJOHD/75noZ0GGwY1pDaYYgPTwlW5yxDdtax9IWpyv3p/RNJ6uD/8vFDg==",
+      "signer": {
+       "name": "LNS",
+       "url": "https://github.com/jefdiesel/LNS_Browser"
+      },
+      "version": 1
+     },
+     "icon": {
+      "path": "1e3d8571db1cdfe947b3c77264b80fc4ba45048f5799ae60ea3fb78688add41a.png",
+      "sha256": "1e3d8571db1cdfe947b3c77264b80fc4ba45048f5799ae60ea3fb78688add41a",
+      "size": 11443
+     }
+    }
+   ]
+  },
+  {
+   "name": "lns_browser_core",
+   "versions": [
+    {
+     "releasedAt": "2026-12-27T02:04:41Z",
+     "publisherRef": "lns-browser-0.7.5",
+     "url": "https://github.com/jefdiesel/LNS_Browser/releases/download/lns-browser-0.7.5/lns_browser_core-0.4.12.lgx",
+     "urls": [
+      "https://github.com/jefdiesel/LNS_Browser/releases/download/lns-browser-0.7.5/lns_browser_core-0.4.12.lgx"
+     ],
+     "size": 62235384,
+     "sha256": "c269b053232d55d67a00892cce3859389add118432afdc8435556d06ef1a4003",
+     "rootHash": "d42fb21e50a6a5ccfc735b7c2014ffac1a90cc3c032f013a7d6c58c6d6c7424a",
+     "manifest": {
+      "author": "lns:nameswallet",
+      "category": "web",
+      "dependencies": [],
+      "description": "Fetch, SHA-256 verify, sanitize, and publish Logos Storage CID sites for the Basecamp LNS Browser",
+      "display_name": "LNS Browser Core",
+      "hashes": {
+       "assets": "6e141fbbe8f89292193db7e0f90d8a06c64fa7363d525e289d53a8c6dac196ba",
+       "root": "d42fb21e50a6a5ccfc735b7c2014ffac1a90cc3c032f013a7d6c58c6d6c7424a",
+       "variants": "80a80f8d7ab272f31907fdda5a9cfbe94011514e28884a3137921f3fe213328a",
+       "variants/darwin-arm64": "527d44abf5eb3e198b6f86488ddf681e0f8056bf7fb37a1f768d5a914fabb71d",
+       "variants/linux-amd64": "1842a11f563ea09cc0119f5fee768d2be555ff39164c565b4c5aa275594de381",
+       "variants/linux-arm64": "fe785f2db9c2350bf311b991e8a9df4f93d8c70aeea1cfcef000ef66efaebe6b"
+      },
+      "icon": "",
+      "main": {
+       "darwin-arm64": "lns_browser_core_plugin.dylib",
+       "linux-amd64": "lns_browser_core_plugin.so",
+       "linux-arm64": "lns_browser_core_plugin.so"
+      },
+      "manifestVersion": "0.6.0",
+      "name": "lns_browser_core",
+      "type": "core",
+      "version": "0.4.12"
+     },
+     "signature": {
+      "algorithm": "ed25519",
+      "did": "did:jwk:eyJjcnYiOiJFZDI1NTE5Iiwia3R5IjoiT0tQIiwieCI6IndubmsyemJEWTI3VGxMZmpWbWhyYUlqR0FscHNkbF9DY0VUTUt3Yk5xbXMifQ",
+      "linkedDids": [],
+      "signature": "QWgnXB0dLl53cNQ86gOGLWWhkuEJrwoXv9d9cKgr+EFSKREAMltZDLvjTXmM1tL/s5h3OZ/9kol6nYnBsgWfCA==",
+      "signer": {
+       "name": "LNS",
+       "url": "https://github.com/jefdiesel/LNS_Browser"
+      },
+      "version": 1
      }
     }
    ]
