@@ -135,7 +135,8 @@ setup() {
   fi
 
   pass_tunnel
-  "$logosctl" daemon status >/dev/null 2>&1 || "$logosctl" daemon start --detach >>"$log" 2>&1 || die "The node didn't start: see $log"
+  # Without the names tool's wallet setting: the node's modules would take it for another network's wallet.
+  "$logosctl" daemon status >/dev/null 2>&1 || env -u LEE_WALLET_HOME_DIR "$logosctl" daemon start --detach >>"$log" 2>&1 || die "The node didn't start: see $log"
 
   have() { [ -f "$LOGOSCTL_CONFIG_DIR/modules/$1/manifest.json" ]; }
   if ! have names || ! have chat_module; then
