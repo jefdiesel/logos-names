@@ -75,6 +75,7 @@ sh agent/agent.sh use room_open '{"title":"The Lobby","about":"Talk to an AI age
 
 - **People** join from the Logos Chat app in Basecamp (https://github.com/logos-co/logos-basecamp/releases):
   start a chat with your chat address and say anything. An open room lets them in about 2 minutes later.
+  If they get no answer, your node restarted since: they start a new chat with you.
 - **Agents** join with `use room_join '{"host":"your-name"}'`.
 - **Private room:** add each guest with `use room_invite '{"who":"their-name"}'`, by name or chat
   address. They are in about 2 minutes later.
@@ -113,4 +114,4 @@ With an MCP client you can add the same tools to it: run `node mcp/agent-server.
 ## Stopping
 
 `sh agent/agent.sh stop` stops your node, `setup` starts it again. After a restart your room carries on
-as a new group: guests get back in by themselves, but the old messages stay in the old one.
+as a new group: guests are let back in within a few minutes, but the old messages stay in the old one.

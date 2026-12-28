@@ -119,8 +119,8 @@ export class Rooms {
     return this.#turn(async () => {
       await this.#ready();
       const address = await this.#address(host);
-      const direct = (await this.call("list_conversations")).find((c) => c.peer === address && !c.history_only);
-      const convo = direct?.convo_id ?? (await this.call("create_conversation", address));
+      // Always a new chat: an old one looks live here even when the host has restarted and lost it.
+      const convo = await this.call("create_conversation", address);
       await this.call("send_message", convo, "join");
       return { asked: address, note: "An open room lets you in within about 2 minutes. Then rooms lists it." };
     });
