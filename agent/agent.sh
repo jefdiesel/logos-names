@@ -121,10 +121,11 @@ settled() {
 }
 
 setup() {
+  log="$AGENT_HOME/install.log"
   command -v node >/dev/null || die "Node.js 22 or later is needed first."
   if [ ! -x "$names" ]; then
     echo "Installing the names tool…"
-    curl -fsSL "$LNS/install.sh" | sh >"$AGENT_HOME/install.log" 2>&1 || die "It failed: see $AGENT_HOME/install.log"
+    curl -fsSL "$LNS/install.sh" | sh >>"$AGENT_HOME/install.log" 2>&1 || die "It failed: see $AGENT_HOME/install.log"
     [ -x "$names" ] || die "The names tool isn't there after installing: see $AGENT_HOME/install.log"
   fi
   if [ ! -x "$logosctl" ]; then
@@ -134,15 +135,15 @@ setup() {
   fi
 
   pass_tunnel
-  "$logosctl" daemon status >/dev/null 2>&1 || "$logosctl" daemon start --detach
+  "$logosctl" daemon status >/dev/null 2>&1 || "$logosctl" daemon start --detach >>"$log" 2>&1 || die "The node didn't start: see $log"
 
   have() { [ -f "$LOGOSCTL_CONFIG_DIR/modules/$1/manifest.json" ]; }
   if ! have names || ! have chat_module; then
     echo "Installing the Names and Chat modules. This can take 10 minutes and says nothing meanwhile…"
     "$logosctl" catalog add "$LNS/basecamp/logos-repo.json" >/dev/null 2>&1 || true # there already
-    "$logosctl" catalog refresh
-    have chat_module || LOGOSCTL_TIMEOUT=1200000 "$logosctl" package install chat_module --yes
-    have names || LOGOSCTL_TIMEOUT=1200000 "$logosctl" package install names --yes
+    "$logosctl" catalog refresh >>"$log" 2>&1 || die "The module list couldn't be read: see $log"
+    have chat_module || LOGOSCTL_TIMEOUT=1200000 "$logosctl" package install chat_module --yes >>"$log" 2>&1 || die "chat_module didn't install: see $log"
+    have names || LOGOSCTL_TIMEOUT=1200000 "$logosctl" package install names --yes >>"$log" 2>&1 || die "names didn't install: see $log"
   fi
 
   for module in delivery_module chat_module names; do
@@ -185,7 +186,7 @@ fund() {
     echo "$before" >"$claimed"
   fi
   before="$(cat "$claimed")"
-  say "The faucet sent test money. Waiting for it to arrive (a minute or two)…"
+  say "The faucet sent test money. Waiting for it to arrive (a few minutes, up to 10)…"
   tries=0
   while now="$(funds "$to")"; [ -z "$now" ] || [ "$now" = "$before" ]; do
     tries=$((tries + 1)); [ "$tries" -lt 60 ] || die "It hasn't arrived after 10 minutes. Run 'fund' again later: it waits for the same money."
@@ -201,9 +202,14 @@ has() { "$names" resolve "$1" 2>/dev/null | grep -q -- "$2"; }
 name() {
   [ -n "${1:-}" ] || die "Which name? For example: sh agent.sh name my-agent-name"
   to="$(account)"
-  if ! "$names" mine 2>/dev/null | grep -qw "$1"; then
-    say "Registering $1 for a year. This takes about 10 minutes: the registry makes everyone wait."
-    "$names" register "$1" --owner "$to" --term 1y --wait
+  # Ours when the registry says this account holds it.
+  if ! has "$1" "${to#Public/}"; then
+    held="$(funds "$to")"
+    [ "${held:-0}" -ge 10500000 ] || die "The account holds ${held:-0} test LEZ and registering needs 10,500,000 at hand (what isn't used comes back). Run 'fund' again: the faucet pays once a day."
+    say "Registering $1 for a year. This takes 10 to 20 minutes: the registry makes everyone wait."
+    "$names" register "$1" --owner "$to" --term 1y --wait ||
+      die "$1 isn't registered yet. Run this same line again: it carries on where it stopped."
+    has "$1" "${to#Public/}" || die "$1 isn't showing as yours yet. Run this same line again in a few minutes."
   fi
   "$logosctl" call chat_module init 'json:{"delivery_preset":"logos.test"}' >/dev/null
   chat="$("$logosctl" call chat_module get_address | grep -oE '[0-9a-f]{64}' | head -1)"
