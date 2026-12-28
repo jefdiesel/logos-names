@@ -1700,7 +1700,8 @@ import { inscribeTitle, inscribeChoice, inscribeFirstChoice, inscribeFee, inscri
   // 0.24.0 adds one: lezIntentPoll (every 3 s while an app's Basecamp intent is open; answers it by 9 minutes).
   // Names Remote adds one: Settings, Your phone (every 2 s while a phone is being connected, else 10 s; only on Settings).
   // Names Remote review adds one: appSettleTimer (one-shot, 1 s, when the request sheet shows another request).
-  check("wallet-next: no new timer", (qml.match(/^\s*Timer \{/gm) || []).length, 64);
+  // 0.26.1 adds one: the conversation scrolls along while a selection is dragged past its edge (30 ms, only then).
+  check("wallet-next: no new timer", (qml.match(/^\s*Timer \{/gm) || []).length, 65);
   check("address step: the box is always shown, nothing pre-filled", [/Field \{ id: sbCodeField; Layout\.fillWidth: true; size: 15; code: true;/.test(qml), /Send to " \+ root\.sbSaved/.test(qml), /\(used before\)/.test(qml)], [true, false, false]);
   check("address step: the button is the tick's", /Action \{ label: root\.sbAsking \? "Getting it ready…" : Logic\.ADDRESS_CONTINUE; strong: true; enabledNow: sbAddressStep\.a\.canContinue; onPressed: root\.sbContinue\(\) \}/.test(qml), true);
   check("address step: the plan refuses an unticked or other value, and says so", /if \(!sbTicked \|\| sbCheck\.key !== Logic\.addressBoxKey\(sbCodeInput\)\) \{\s*\n\s*sbError = /.test(qml), true);
@@ -3074,6 +3075,22 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes("Logic.msgNetworkState("),
     qml.includes("Logic.msgHeaderSummary("),
   ], [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true]);
+  // Selecting across bubbles, and the size of the words.
+  const talk = [{ id: "1", text: "hello there" }, { id: "2", text: "" }, { id: "3", text: "two\nlines" }, { id: "4", text: "bye" }];
+  const over = L.msgSelRange(talk, { id: "1", pos: 6 }, { id: "4", pos: 2 });
+  check("a selection over several messages copies each on its own line", L.msgSelText(talk, over), "there\ntwo\nlines\nby");
+  check("dragged upwards it is the same selection", L.msgSelRange(talk, { id: "4", pos: 2 }, { id: "1", pos: 6 }), over);
+  check("a message arriving before it moves nothing", L.msgSelText([{ id: "0", text: "new" }, ...talk], L.msgSelRange([{ id: "0", text: "new" }, ...talk], { id: "1", pos: 6 }, { id: "4", pos: 2 })), "there\ntwo\nlines\nby");
+  check("part of one message, a plain click, a message gone, nothing", [
+    L.msgSelText(talk, L.msgSelRange(talk, { id: "1", pos: 5 }, { id: "1", pos: 0 })),
+    L.msgSelRange(talk, { id: "1", pos: 5 }, { id: "1", pos: 5 }),
+    L.msgSelRange(talk, { id: "9", pos: 5 }, { id: "1", pos: 5 }),
+    L.msgSelText(talk, null),
+  ], ["hello", null, null, ""]);
+  check("a double click takes the word", [L.msgWordAt("hello there", 7), L.msgWordAt("hello", 0), L.msgWordAt("", 0)], [[6, 11], [0, 5], [0, 0]]);
+  check("text sizes step, stop at the ends, and a bad kept one is 1", [
+    L.msgScaleStep(1, 1), L.msgScaleStep(1, -1), L.msgScaleStep(2, 1), L.msgScaleStep(0.85, -1), L.msgScaleRead("1.3"), L.msgScaleRead("77"), L.msgScaleRead(undefined),
+  ], [1.15, 0.85, 2, 0.85, 1.3, 1, 1]);
   check("a conversation's title never shows its internal id", [
     L.msgConvoTitle({ id: "d:android", peer_name: null }),
     L.msgConvoTitle({ id: "d:android", peer_name: "android" }),

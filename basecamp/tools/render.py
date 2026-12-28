@@ -2433,9 +2433,15 @@ def _msg_talk(name, js="", width=None, **status):
 _msg_talk("messages-talk")
 _msg_talk("messages-talk-details", "messagesScreen.detailsOpen = true")
 _msg_talk("messages-talk-390", width=390)
+# Two sizes up, and a selection from the middle of one message to the middle of another (0.26.1).
+_msg_talk("messages-select", 'root.againAfter(120, function() { root.msgResize(1.3); messagesScreen.selA = { id: "f1", pos: 6 }; messagesScreen.selB = { id: "f4", pos: 40 }; var t = Logic.msgSelText(root.msgMessages, messagesScreen.selRange); if (t.split("\\n")[0] !== "ACK stays. The sender needs proof of delivery." || t.slice(-5) !== Logic.msgBodyText(root.msgMessages[4].text).slice(35, 40)) console.warn("CHECK FAILED: " + t) })')
+_msg_talk("messages-select-390", 'root.againAfter(120, function() { messagesScreen.selectAll() })', width=390)
+# Real mouse arithmetic, and a re-read that must not move the place read or the selection.
+_msg_talk("messages-place", 'root.againAfter(120, function() { var l = messageList; l.stick = false; l.contentY = l.originY + 900; function seen() { var i = l.itemAt(1, l.contentY + 40) || l.itemAt(1, l.contentY + 48); return i.modelData.id + " at " + Math.round(i.y - l.contentY) } var y0 = seen(); var a = l.placeAt(60, 40), b = l.placeAt(200, 400); messagesScreen.selA = a; messagesScreen.selB = b; var t = Logic.msgSelText(root.msgMessages, messagesScreen.selRange); var more = root.msgMessages.concat([{ id: "new", direction: "in", text: "one more", ts: Date.now(), state: "received", verified: true }]); l.show(more); if (a.id === b.id || t.indexOf("\\n") < 0) console.warn("CHECK FAILED: one message only"); if (seen() !== y0 || l.count !== 121) console.warn("CHECK FAILED: moved " + y0 + " to " + seen()); root.againAfter(60, function() { if (seen() !== y0) console.warn("CHECK FAILED: moved later " + y0 + " to " + seen()) }); if (Logic.msgSelText(root.msgMessages, messagesScreen.selRange) !== t) console.warn("CHECK FAILED: selection changed") })')
 # Many messages of every length and state, more arriving, the window resized: the list must settle (0.26.1).
 _msg_talk("messages-many", 'root.againAfter(60, function() { root.width = 760; root.msgMessages = root.msgMessages.concat(root.msgMessages.slice(0, 7)); root.againAfter(60, function() { root.width = 1180; root.msgMessages = root.msgMessages.slice(5); if (messageList.count !== 122) console.warn("CHECK FAILED: " + messageList.count) }) })')
 MOCKS["messages-many"]["msg"]["messages"] = {"d:ada": [dict(_FERN[n % 7], id="g%d" % n, text=(_FERN[n % 7]["text"] + " ") * (1 + n % 5), state="failed" if n % 11 == 3 else _FERN[n % 7]["state"], error="Timed out waiting for the messaging network." if n % 11 == 3 else None, verified=n % 9 != 0) for n in range(120)]}
+MOCKS["messages-place"]["msg"]["messages"] = MOCKS["messages-many"]["msg"]["messages"]
 _msg_state("messages-name-lost", "root.cliKnown = true; ", turned_on=False, main_name=None, cleared_main_name="jef")
 
 # Names Remote (docs/remote/REMOTE-V1.md): Settings, Your phone, in each of its states, and the sheet of
@@ -2678,6 +2684,7 @@ def main():
         finally:
             os.unlink(handle.name)  # never leave it beside Main.qml: the package build copies qml/ whole
         problems = [line for line in result.stderr.splitlines() if "qt.qpa.fonts" not in line and line.strip()]
+        problems.sort(key=lambda line: "CHECK FAILED" not in line)  # a failed check is never cut off by the first six
         print(shown, "ok" if os.path.exists(out) and "CHECK FAILED" not in result.stderr else "FAILED", *problems[:6], sep="\n  " if problems else " ")
 
 main()

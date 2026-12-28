@@ -7228,6 +7228,70 @@ export function msgBodyText(text) {
     return String(text || "").replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, "")
 }
 
+// ── Messages: selecting across bubbles, and the size of the words (0.26.1) ─────────
+
+/// The sizes A− and A+ step through; the app's own size is 1.
+export const MSG_SCALES = [0.85, 1, 1.15, 1.3, 1.5, 1.75, 2]
+/// The setting that keeps it (app_settings).
+export const MSG_SCALE_KEY = "messages_text_size"
+
+/// The kept size, or 1 for anything that isn't one of ours.
+export function msgScaleRead(value) {
+    var n = Number(value)
+    return MSG_SCALES.indexOf(n) >= 0 ? n : 1
+}
+
+/// The next size up (`by` 1) or down (-1); the same one at either end.
+export function msgScaleStep(scale, by) {
+    var at = MSG_SCALES.indexOf(msgScaleRead(scale)) + by
+    return MSG_SCALES[Math.max(0, Math.min(MSG_SCALES.length - 1, at))]
+}
+
+/// What is selected between two ends `{id, pos}`, in the order shown: `{from, fromPos, to, toPos}`
+/// (places in `messages`), or null when nothing is. Ends go by message id, so a message that
+/// arrives meanwhile moves nothing.
+export function msgSelRange(messages, a, b) {
+    if (!Array.isArray(messages) || !a || !b)
+        return null
+    var i = messages.findIndex(function(m) { return m.id === a.id })
+    var j = messages.findIndex(function(m) { return m.id === b.id })
+    if (i < 0 || j < 0 || (i === j && a.pos === b.pos))
+        return null
+    var ahead = i < j || (i === j && a.pos < b.pos)
+    return ahead ? { from: i, fromPos: a.pos, to: j, toPos: b.pos } : { from: j, fromPos: b.pos, to: i, toPos: a.pos }
+}
+
+/// The selected part of message `index` of `length` characters, `[start, end]`, or null.
+export function msgSelPart(range, index, length) {
+    if (!range || index < range.from || index > range.to)
+        return null
+    var start = index === range.from ? Math.min(range.fromPos, length) : 0
+    var end = index === range.to ? Math.min(range.toPos, length) : length
+    return end > start ? [start, end] : null
+}
+
+/// The selected words, each message on its own line.
+export function msgSelText(messages, range) {
+    if (!range)
+        return ""
+    var out = []
+    for (var i = range.from; i <= range.to && i < messages.length; i++) {
+        var text = msgBodyText(messages[i].text)
+        var part = msgSelPart(range, i, text.length)
+        if (part)
+            out.push(text.slice(part[0], part[1]))
+    }
+    return out.join("\n")
+}
+
+/// The word at `pos`, `[start, end]` (a double click).
+export function msgWordAt(text, pos) {
+    var start = pos, end = pos
+    while (start > 0 && !/\s/.test(text[start - 1])) start--
+    while (end < text.length && !/\s/.test(text[end])) end++
+    return [start, end]
+}
+
 // ── Main name ownership & pending registration cleanup (0.19.19) ─────────
 
 /// Whether a name-list entry belongs to another wallet or is not a held name of this wallet.

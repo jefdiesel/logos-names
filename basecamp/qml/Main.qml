@@ -174,6 +174,15 @@ Item {
     property var msgConvos: []          // [{id, peer_name, peer_address, short_address, pinned, address_changed, changed_to, unread, message_count, last_text, last_ts, last_activity_ms, unverified_count}]
     property string msgOpenId: ""       // open conversation id ("d:<name>" or "k:<64hex>")
     property var msgOpenConvo: null     // open conversation metadata
+    property real msgScale: 1           // the size of the words in a conversation (A− / A+), kept
+    function mpx(size) { return Math.round(px(size) * msgScale) }
+    function msgResize(scale) {
+        if (scale === msgScale)
+            return
+        msgScale = scale
+        messageList.settle()
+        keepSetting(Logic.MSG_SCALE_KEY, scale === 1 ? "" : String(scale))
+    }
     property var msgMessages: []        // [{id, direction, from, from_key, text, ts, verified, state, error}]
     property string msgError: ""        // load error, if any
     property bool msgTurningOn: false   // true while msg_turn_on or its set_text job is running
@@ -1325,6 +1334,7 @@ Item {
             foldBridging = Tidy.settingOn(v.wallet_fold_bridging)
             sbHidden = Tidy.hiddenRead(v.wallet_hidden_send_backs)
             phrasePending = Logic.phrasePendingRead(v[Logic.PHRASE_PENDING_KEY])
+            msgScale = Logic.msgScaleRead(v[Logic.MSG_SCALE_KEY])
         }, function(message) {
             appSettingsAsked = false
             console.log("names_ui: app_settings:", message)
@@ -9449,6 +9459,8 @@ Item {
             return
         msgOpenId = cid
         msgOpenConvo = msgConvoById(cid)
+        messageList.stick = true
+        messagesScreen.clearSelection()
         msgMessages = []
         msgRead()
         askLater("msg_mark_read", [cid], function() { msgLoadStatus() }, function() {})
@@ -9463,7 +9475,7 @@ Item {
                 return
             if (value && value.conversation)
                 msgOpenConvo = value.conversation
-            msgMessages = value && Array.isArray(value.messages) ? value.messages : []
+            messageList.show(value && Array.isArray(value.messages) ? value.messages : [])
             if (msgOpenConvo !== null && msgOpenConvo.unread > 0)
                 askLater("msg_mark_read", [cid], function() { msgLoadStatus() }, function() {})
         }, function(message) {
@@ -9512,6 +9524,7 @@ Item {
         askLater("msg_send", [target, text], function() {
             msgSending = false
             dmText.text = ""
+            messageList.stick = true
             say("", false)
             msgRead()
             msgLoad()
@@ -16324,6 +16337,29 @@ Item {
             readonly property string clearedNotice: root.mainNameClearedNotice !== "" ? root.mainNameClearedNotice : messagesScreen.hdr.clearedNotice
             readonly property string shareAddr: root.msgStatus && root.msgStatus.share_address ? String(root.msgStatus.share_address) : ""
             readonly property string shortAddr: root.msgStatus && root.msgStatus.address ? Logic.msgShortAddress(root.msgStatus.address) : ""
+            // One selection over the whole conversation: from where the drag began to where it is,
+            // each end `{id, pos}` (a message and a character in it).
+            property var selA: null
+            property var selB: null
+            readonly property var selRange: Logic.msgSelRange(root.msgMessages, selA, selB)
+            function clearSelection() { selA = null; selB = null }
+            function selectAll() {
+                var all = root.msgMessages
+                if (all.length === 0)
+                    return
+                selA = { id: all[0].id, pos: 0 }
+                selB = { id: all[all.length - 1].id, pos: Logic.msgBodyText(all[all.length - 1].text).length }
+            }
+            function copySelection() { root.copy(Logic.msgSelText(root.msgMessages, selRange), "Selected text") }
+            Keys.onPressed: function(event) {
+                if (event.matches(StandardKey.Copy) && selRange !== null) copySelection()
+                else if (event.matches(StandardKey.SelectAll) && root.msgOpenId !== "") selectAll()
+                else if (event.matches(StandardKey.ZoomIn)) root.msgResize(Logic.msgScaleStep(root.msgScale, 1))
+                else if (event.matches(StandardKey.ZoomOut)) root.msgResize(Logic.msgScaleStep(root.msgScale, -1))
+                else if (event.key === Qt.Key_Escape && selRange !== null) clearSelection()
+                else return
+                event.accepted = true
+            }
             /// The status block (what it runs on, the pass, the address) was opened with "Details".
             property bool detailsOpen: false
             /// Nothing to do or know: the page's top is one line and the conversation has the rest (0.26.1).
@@ -16362,6 +16398,23 @@ Item {
                         onPressed: messagesScreen.detailsOpen = !messagesScreen.detailsOpen
                     }
                     Item { Layout.fillWidth: true }
+                    Link {
+                        visible: root.msgOpenId !== ""
+                        text: "A−"
+                        Accessible.name: "Smaller text"
+                        font.pixelSize: root.px(14)
+                        opacity: Logic.msgScaleStep(root.msgScale, -1) === root.msgScale ? 0.35 : 1
+                        onPressed: root.msgResize(Logic.msgScaleStep(root.msgScale, -1))
+                    }
+                    Link {
+                        visible: root.msgOpenId !== ""
+                        Layout.rightMargin: 8
+                        text: "A+"
+                        Accessible.name: "Larger text"
+                        font.pixelSize: root.px(18)
+                        opacity: Logic.msgScaleStep(root.msgScale, 1) === root.msgScale ? 0.35 : 1
+                        onPressed: root.msgResize(Logic.msgScaleStep(root.msgScale, 1))
+                    }
                     Rectangle {
                         width: 8
                         height: 8
@@ -16644,12 +16697,18 @@ Item {
                             }
                             Item { Layout.fillWidth: true }
                             Text {
-                                visible: root.msgOpenConvo !== null
+                                visible: root.msgOpenConvo !== null && messagesScreen.selRange === null
                                 textFormat: Text.PlainText
                                 text: "End-to-end encrypted" + (root.msgOpenConvo !== null && root.msgOpenConvo.pq === true && !root.narrowContent ? ", post-quantum" : "")
                                 color: root.faint
                                 font.family: root.sans
                                 font.pixelSize: root.px(13)
+                            }
+                            Link {
+                                visible: messagesScreen.selRange !== null
+                                text: "Copy selected"
+                                font.pixelSize: root.px(13)
+                                onPressed: messagesScreen.copySelection()
                             }
                         }
                         // Pinned name's messaging address changed: stop sending until accepted.
@@ -16689,50 +16748,143 @@ Item {
                             clip: true
                             spacing: 8
                             model: root.msgMessages
-                            onCountChanged: positionViewAtEnd()
+                            /// The newest message stays in view until the person scrolls up.
+                            property bool stick: true
+                            onMovementEnded: stick = atYEnd
+                            onWidthChanged: settle()
+                            onHeightChanged: settle()
+                            function settle() { if (stick) Qt.callLater(messageList.positionViewAtEnd) }
+                            /// Shows the conversation as just read. The same one again changes nothing; a new one
+                            /// keeps the place read, unless that is the end.
+                            function show(list) {
+                                if (JSON.stringify(list) === JSON.stringify(root.msgMessages))
+                                    return
+                                if (moving)
+                                    stick = atYEnd
+                                var top = stick ? null : itemAt(1, contentY) || itemAt(1, contentY + spacing)
+                                var id = top ? top.modelData.id : "", into = top ? contentY - top.y : 0
+                                root.msgMessages = list
+                                if (stick) {
+                                    positionViewAtEnd()
+                                    settle()
+                                    return
+                                }
+                                var at = list.findIndex(function(m) { return m.id === id })
+                                if (at >= 0) {
+                                    positionViewAtIndex(at, ListView.Beginning)
+                                    contentY += into
+                                }
+                            }
+                            /// The message and character at a point of the view, `{id, pos}`; the nearest one
+                            /// between bubbles or past either end.
+                            function placeAt(x, y) {
+                                var py = contentY + Math.max(1, Math.min(height - 1, y))
+                                var item = itemAt(1, py) || itemAt(1, py + spacing)
+                                if (!item) {
+                                    if (count === 0) return null
+                                    var last = root.msgMessages[count - 1]
+                                    return { id: last.id, pos: Logic.msgBodyText(last.text).length }
+                                }
+                                return { id: item.modelData.id, pos: item.posAt(x, py - item.y) }
+                            }
+                            // Under the bubbles, so Retry still gets its click; the wheel still scrolls.
+                            MouseArea {
+                                id: selectArea
+                                parent: messageList.contentItem
+                                z: -1
+                                y: messageList.contentY
+                                width: messageList.width
+                                height: messageList.height
+                                preventStealing: true
+                                cursorShape: Qt.IBeamCursor
+                                function drag() { var to = messageList.placeAt(mouseX, mouseY); if (to) messagesScreen.selB = to }
+                                onPressed: function(mouse) {
+                                    // A finger scrolls; only a mouse selects.
+                                    if (mouse.source !== Qt.MouseEventNotSynthesized) { mouse.accepted = false; return }
+                                    messageList.forceActiveFocus()
+                                    var at = messageList.placeAt(mouse.x, mouse.y)
+                                    if (!(mouse.modifiers & Qt.ShiftModifier) || messagesScreen.selA === null) messagesScreen.selA = at
+                                    messagesScreen.selB = at
+                                }
+                                onPositionChanged: if (pressed) drag()
+                                onDoubleClicked: function(mouse) {
+                                    var at = messageList.placeAt(mouse.x, mouse.y)
+                                    var found = at ? root.msgMessages.find(function(m) { return m.id === at.id }) : null
+                                    if (!found) return
+                                    var word = Logic.msgWordAt(Logic.msgBodyText(found.text), at.pos)
+                                    messagesScreen.selA = { id: at.id, pos: word[0] }
+                                    messagesScreen.selB = { id: at.id, pos: word[1] }
+                                }
+                                // Dragged past the top or bottom: the conversation scrolls along.
+                                Timer {
+                                    interval: 30
+                                    repeat: true
+                                    running: selectArea.pressed && (selectArea.mouseY < 0 || selectArea.mouseY > selectArea.height)
+                                    onTriggered: {
+                                        var list = messageList
+                                        var by = selectArea.mouseY < 0 ? Math.max(-40, selectArea.mouseY) : Math.min(40, selectArea.mouseY - selectArea.height)
+                                        var low = list.originY, high = Math.max(low, list.originY + list.contentHeight - list.height)
+                                        list.contentY = Math.max(low, Math.min(high, list.contentY + by))
+                                        list.stick = list.atYEnd
+                                        selectArea.drag()
+                                    }
+                                }
+                            }
                             delegate: Item {
                                 id: bubbleRow
                                 required property var modelData
+                                required property int index
                                 readonly property bool own: modelData.direction === "out"
+                                readonly property var picked: Logic.msgSelPart(messagesScreen.selRange, index, bubbleText.length)
+                                onPickedChanged: showPicked()
+                                Component.onCompleted: showPicked()
+                                function showPicked() { if (picked) bubbleText.select(picked[0], picked[1]); else bubbleText.deselect() }
+                                function posAt(x, y) { return bubbleText.positionAt(x - bubble.x - bubbleText.x, y - bubbleText.y) }
                                 readonly property var info: Logic.msgStateInfo(modelData, messagesScreen.netInfo.state)
                                 width: ListView.view.width
                                 height: bubble.height
                                 // Sizes come straight from the words, with no layout to settle: one that settles inside a
                                 // list that keeps its end in view never stops (0.26.1: it froze the page).
-                                readonly property real room: Math.min(width * 0.85, root.px(760)) - 28
+                                readonly property real room: Math.min(width * 0.85, root.mpx(760)) - 28
                                 readonly property real wordsWidth: Math.min(Math.ceil(bubbleProbe.implicitWidth) + 2, room)
-                                Text { id: bubbleProbe; visible: false; text: Logic.msgBodyText(bubbleRow.modelData.text); textFormat: Text.PlainText; font.family: root.sans; font.pixelSize: root.px(16) }
+                                Text { id: bubbleProbe; visible: false; text: Logic.msgBodyText(bubbleRow.modelData.text); textFormat: Text.PlainText; font.family: root.sans; font.pixelSize: root.mpx(16) }
                                 Rectangle {
                                     id: bubble
                                     x: bubbleRow.own ? bubbleRow.width - width : 0
                                     width: Math.max(bubbleRow.wordsWidth, Math.min(bubbleMeta.implicitWidth, bubbleRow.room)) + 28
-                                    height: bubbleText.y + bubbleText.contentHeight + root.px(18) + 9
+                                    height: bubbleText.y + bubbleText.contentHeight + root.mpx(18) + 9
                                     radius: 12
                                     color: bubbleRow.own ? root.ownBubble : root.raised
-                                    Text {
+                                    TextEdit {
                                         id: bubbleText
+                                        // Shown only: selectArea does the selecting, over every bubble at once.
+                                        enabled: false
+                                        readOnly: true
+                                        persistentSelection: true
+                                        selectionColor: root.brass
+                                        selectedTextColor: root.slate
                                         x: 14; y: 7
                                         width: bubbleRow.wordsWidth
                                         text: bubbleProbe.text
-                                        textFormat: Text.PlainText
+                                        textFormat: TextEdit.PlainText
                                         color: root.ink
                                         font.family: root.sans
-                                        font.pixelSize: root.px(16)
-                                        wrapMode: Text.Wrap
+                                        font.pixelSize: root.mpx(16)
+                                        wrapMode: TextEdit.Wrap
                                     }
                                     RowLayout {
                                         id: bubbleMeta
                                         x: 14
                                         y: bubbleText.y + bubbleText.contentHeight + 2
                                         width: Math.min(implicitWidth, bubbleRow.room)
-                                        height: root.px(18)
+                                        height: root.mpx(18)
                                         spacing: 8
                                         Text {
                                             textFormat: Text.PlainText
                                             text: bubbleRow.modelData.ts ? root.boardAgo(bubbleRow.modelData.ts) : ""
                                             color: root.faint
                                             font.family: root.sans
-                                            font.pixelSize: root.px(12)
+                                            font.pixelSize: root.mpx(12)
                                         }
                                         Text {
                                             visible: bubbleRow.own && bubbleRow.info.label !== ""
@@ -16740,14 +16892,14 @@ Item {
                                             text: bubbleRow.info.mark + " " + bubbleRow.info.label + (bubbleRow.info.reason !== "" ? " — " + bubbleRow.info.reason : "")
                                             color: bubbleRow.info.failed ? root.brass : root.faint
                                             font.family: root.sans
-                                            font.pixelSize: root.px(12)
+                                            font.pixelSize: root.mpx(12)
                                             elide: Text.ElideRight
                                             Layout.fillWidth: bubbleRow.info.reason !== ""
                                         }
                                         Link {
                                             visible: bubbleRow.own && bubbleRow.info.failed
                                             text: root.msgRetryingId === bubbleRow.modelData.id ? "Working…" : "Retry"
-                                            font.pixelSize: root.px(12)
+                                            font.pixelSize: root.mpx(12)
                                             onPressed: root.msgRetry(bubbleRow.modelData.id)
                                         }
                                         Text {
@@ -16756,7 +16908,7 @@ Item {
                                             text: "Not verified"
                                             color: root.brass
                                             font.family: root.sans
-                                            font.pixelSize: root.px(12)
+                                            font.pixelSize: root.mpx(12)
                                             font.weight: Font.Medium
                                         }
                                     }
@@ -16770,7 +16922,7 @@ Item {
                             Field {
                                 id: dmText
                                 Layout.fillWidth: true
-                                size: 16
+                                size: root.mpx(16)
                                 hint: "Write a message"
                                 enabled: root.msgOpenConvo !== null && !root.msgOpenConvo.address_changed
                                 onAccepted: root.msgSend()
