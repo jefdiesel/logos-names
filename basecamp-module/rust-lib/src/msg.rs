@@ -40,6 +40,50 @@ const MAX_SEEN: usize = 4000;
 /// Android 0.5.46). Random ports, so a second node on the machine doesn't fail with "Address already in use".
 pub const DELIVERY_NODE_CFG: &str = r#"{"mode":"Core","preset":"logos.test","maxMessageSize":"150KiB","discv5Discovery":true,"enableKadDiscovery":true,"reliabilityEnabled":true,"mix":false,"tcpPort":0,"discv5UdpPort":0,"nat":"none","shard":[7],"filter":false,"lightpush":false,"entryNodes":["/dns4/node-01.do-ams3.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmN2cCRGr3UWnuvrguHWGPbey2KjCwiCRHE1ELYiPob9uH","/dns4/node-02.do-ams3.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmPafWwkUdmfNmm9agyNaKhHPkwLKRJx2WzP4YxCtZpsGT","/dns4/node-01.gc-us-central1-a.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmF2zynDrd5N4C3feScpojZy7B7guRcqtVhvynTrmUWqcG","/dns4/node-02.gc-us-central1-a.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmNaXL7SXLyAyqAPxpBDayVnD9R9S5AyMZUhoK6C2L5uEc","/dns4/node-01.ac-cn-hongkong-c.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmLMrXFsmuf8vB9hffn9DuKmjeY1uTsCjZwDrVyBtcBB45","/dns4/node-02.ac-cn-hongkong-c.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmUZVardTBhqmmTK6wHUAm3SB66mEv5SdfoKwf2X77wTk9"]}"#;
 
+/// The cluster `logos.test` (`DELIVERY_NODE_CFG`) is on. Every Basecamp app shares one delivery node, and
+/// the first to make it picks its network: on another cluster nothing Names sends reaches anyone.
+const OUR_CLUSTER: u16 = 2;
+
+/// One RLP item at the start of `data`: (is it a list, its content, the rest). None if malformed.
+fn rlp_item(data: &[u8]) -> Option<(bool, &[u8], &[u8])> {
+    let first = *data.first()?;
+    let (list, head, len) = match first {
+        0..=0x7f => (false, 0, 1),
+        0x80..=0xb7 => (false, 1, usize::from(first - 0x80)),
+        0xc0..=0xf7 => (true, 1, usize::from(first - 0xc0)),
+        _ => {
+            let (list, n) = if first < 0xc0 { (false, usize::from(first - 0xb7)) } else { (true, usize::from(first - 0xf7)) };
+            // A node's record is 300 bytes at most: two length bytes are plenty.
+            if n > 2 {
+                return None;
+            }
+            (list, 1 + n, data.get(1..1 + n)?.iter().fold(0, |sum, b| sum * 256 + usize::from(*b)))
+        }
+    };
+    let end = head + len;
+    Some((list, data.get(head..end)?, data.get(end..)?))
+}
+
+/// The cluster a node's record (`enr:…`) says it is on: the first two bytes of its `rs` or `rsv`
+/// entry. None when it says none (a node not subscribed to a shard yet) or can't be read.
+fn enr_cluster(enr: &str) -> Option<u16> {
+    use base64::Engine as _;
+    let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(enr.trim().strip_prefix("enr:")?.trim_end_matches('=')).ok()?;
+    let (true, body, _) = rlp_item(&raw)? else { return None };
+    // The signature and the sequence number, then key and value in turn.
+    let (_, _, rest) = rlp_item(body)?;
+    let (_, _, mut rest) = rlp_item(rest)?;
+    while !rest.is_empty() {
+        let (_, key, after) = rlp_item(rest)?;
+        let (_, value, after) = rlp_item(after)?;
+        if key == b"rs" || key == b"rsv" {
+            return Some(u16::from_be_bytes([*value.first()?, *value.get(1)?]));
+        }
+        rest = after;
+    }
+    None
+}
+
 const DELIVERY_EVENTS: [&str; 6] = [
     "messageReceived",
     "messageSent",
@@ -595,6 +639,11 @@ struct SharedState {
     made: Option<Mode>,
     /// The node was there when Names first looked.
     found: bool,
+    /// The cluster a node Names didn't make is on, once its record says.
+    cluster: Option<u16>,
+    /// Whether the node answered about its record at all.
+    cluster_asked: bool,
+    network_asked_at: Option<Instant>,
     /// The main name, when messages are on for it: what a free messaging pass is asked with.
     main_name: Option<String>,
     #[cfg(not(test))]
@@ -611,6 +660,9 @@ impl Default for SharedState {
             phase: TransportPhase::Idle,
             conn: ConnState::Connecting,
             subscribed_topic: None,
+            cluster: None,
+            cluster_asked: false,
+            network_asked_at: None,
             last_error: None,
             last_status_poll: None,
             starting_until: None,
@@ -648,9 +700,17 @@ impl SharedState {
     }
 
     /// Clean network state for the UI: `"online"`, `"connecting"`, or `"offline"` (never `"unknown"`).
+    /// Whether another app made the shared node on another network.
+    fn other_network(&self) -> bool {
+        self.found && self.cluster.is_some_and(|cluster| cluster != OUR_CLUSTER)
+    }
+
     fn ui_network_state(&self, presence: Presence) -> &'static str {
         if presence == Presence::Down {
             return "offline";
+        }
+        if self.other_network() {
+            return "other_network";
         }
         match self.conn {
             ConnState::Connected | ConnState::PartiallyConnected if self.subscribed_topic.is_some() => "online",
@@ -1083,6 +1143,9 @@ impl Messenger {
             st.next_subscribe = None;
             st.made = None;
             st.found = false;
+            st.cluster = None;
+            st.cluster_asked = false;
+            st.network_asked_at = None;
             if !matches!(st.phase, TransportPhase::Idle) {
                 st.phase = TransportPhase::Idle;
                 st.subscribed_topic = None;
@@ -1092,8 +1155,12 @@ impl Messenger {
 
         self.ensure_subscriptions();
         self.advance_transport();
+        self.ask_network();
         self.pump_sends();
-        let ready = self.lock_state().phase == TransportPhase::Ready;
+        let ready = {
+            let st = self.lock_state();
+            st.phase == TransportPhase::Ready && !st.other_network()
+        };
         // A pass is for this device's own messages: phones served with messages off need none.
         if ready && wanted {
             let main = self.lock_state().main_name.clone();
@@ -1166,6 +1233,32 @@ impl Messenger {
                     });
             }
         }
+    }
+
+    /// Asks a node Names didn't make which network it is on: once joined, then every 10 seconds
+    /// until its record says.
+    fn ask_network(&self) {
+        {
+            let mut st = self.lock_state();
+            let due = st.network_asked_at.is_none_or(|at| at.elapsed() >= STATUS_REFRESH_EVERY);
+            if st.phase != TransportPhase::Ready || !st.found || st.cluster.is_some() || !due {
+                return;
+            }
+            st.network_asked_at = Some(Instant::now());
+        }
+        let state = Arc::clone(&self.state);
+        peer::ask(
+            DELIVERY_MODULE,
+            "getNodeInfo",
+            &json!(["ENR"]),
+            DELIVERY_QUICK,
+            Box::new(move |answer| {
+                let enr = answer.and_then(|v| unwrap_delivery_result(&v).map_err(Failure::Refused));
+                let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+                st.cluster_asked = true;
+                st.cluster = enr.ok().and_then(|v| v.as_str().and_then(enr_cluster));
+            }),
+        );
     }
 
     fn advance_transport(&self) {
@@ -1408,6 +1501,11 @@ impl Messenger {
             // its messages propagate (seen 2026-12-04 on the Mini and the phone), so a reply sat waiting for ever. A send
             // it can't make ends in messageError, which marks the message "Not sent" with Retry.
             if st.phase != TransportPhase::Ready || st.in_flight_msg_id.is_some() {
+                return;
+            }
+            // A node another app made: a send waits until its network is known to be ours (a record
+            // that names none, or an engine that gives none, holds nothing back).
+            if st.other_network() || (st.found && !st.cluster_asked) {
                 return;
             }
             // RLN on and no usable messaging pass yet: a send would only fail, so it waits (0.21.19).
@@ -2506,6 +2604,8 @@ pub mod test_stand_in {
         /// The config the node was made with, and the peer id it says.
         pub made_with: Option<String>,
         pub peer_id: String,
+        /// The node's record, None: this engine gives none.
+        pub enr: Option<String>,
         listeners: HashMap<String, Vec<Sender<Event>>>,
     }
 
@@ -2526,6 +2626,7 @@ pub mod test_stand_in {
                 rln_state: None,
                 made_with: None,
                 peer_id: "16Uiu2HAmDeARaCYu83oD6H4WZSSzt4Qb3iNjD2N8uL6VEFxqPzeT".to_owned(),
+                enr: None,
                 listeners: HashMap::new(),
             }
         }
@@ -2602,6 +2703,7 @@ pub mod test_stand_in {
                     let cfg: Value = mock.made_with.as_deref().and_then(|c| serde_json::from_str(c).ok()).unwrap_or_default();
                     match args[0].as_str() {
                         Some("PeerId") => Ok(json!({"success": true, "error": null, "value": mock.peer_id})),
+                        Some("ENR") if mock.enr.is_some() => Ok(json!({"success": true, "error": null, "value": mock.enr})),
                         Some("MyBoundPorts") => {
                             let port = if mock.node_started { cfg["tcpPort"].as_u64().filter(|p| *p != 0).unwrap_or(51234) } else { 0 };
                             Ok(json!({"success": true, "error": null, "value": json!({"tcp": port, "quic": port}).to_string()}))
@@ -2784,6 +2886,57 @@ mod tests {
         let st2 = m2.status(&dir, Some("bob"), None, false, false).unwrap();
         assert_eq!(st2["state"], "online");
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A record from a live `logos.test` node (cluster 2, shards 7 and 0), 2026-12-28.
+    const ENR_CLUSTER_2: &str = "enr:-KG4QLWPQcFKpVbrPmOxcdkgx9V_zoMX-Uos8dUv27xa0wg0M4ee_cERLYbTCr14VfegHdRrrUXZtpKoTVdlTOkjS_IngmlkgnY0im11bHRpYWRkcnOAgnJzhwACAgAHAACJc2VjcDI1NmsxoQPc6LHPfBVCxjqXA4yBpkuzhONrG8kB2eoTQdZbxrVOp4N0Y3CC0qSDdWRwgsqyhXdha3UyAQ";
+
+    /// The same record on another cluster (its signature is not checked here).
+    fn enr_on(cluster: u8) -> String {
+        use base64::Engine as _;
+        let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        let mut raw = b64.decode(&ENR_CLUSTER_2[4..]).unwrap();
+        let at = raw.windows(4).position(|w| w == [0x82, b'r', b's', 0x87]).unwrap();
+        raw[at + 5] = cluster;
+        format!("enr:{}", b64.encode(raw))
+    }
+
+    #[test]
+    fn a_node_record_says_its_cluster() {
+        assert_eq!(enr_cluster(ENR_CLUSTER_2), Some(2));
+        assert_eq!(enr_cluster(&enr_on(3)), Some(3));
+        for bad in ["", "enr:", "enr:!!", "enr:-KG4", &ENR_CLUSTER_2[..120], "nothing"] {
+            assert_eq!(enr_cluster(bad), None, "{bad}");
+        }
+        // Cut anywhere, it never panics.
+        for end in 4..ENR_CLUSTER_2.len() {
+            let _ = enr_cluster(&ENR_CLUSTER_2[..end]);
+        }
+    }
+
+    /// 2026-12-28: Parallel Shelf had made the node on cluster 3; Names said Online and Sent.
+    #[test]
+    fn another_apps_node_on_another_network_is_said_and_holds_messages() {
+        let dir = temp_dir("othernet");
+        let to = format!("msg:{}", msg_crypto::new_identity().unwrap().public_hex());
+        let sends = || test_stand_in::with(|d| d.calls.iter().filter(|c| *c == "send").count());
+        for (enr, state, sent) in [(Some(enr_on(3)), "other_network", 0), (Some(ENR_CLUSTER_2.to_owned()), "online", 1), (None, "online", 1)] {
+            let _ = std::fs::remove_dir_all(&dir);
+            test_stand_in::reset(true);
+            test_stand_in::with(|d| d.enr = enr);
+            let m = Messenger::new();
+            m.want_transport();
+            for _ in 0..4 {
+                let _ = m.status(&dir, Some("bob"), None, false, false).unwrap();
+            }
+            m.send(&dir, &to, "hello", None, |_| unreachable!()).unwrap();
+            for _ in 0..3 {
+                let _ = m.status(&dir, Some("bob"), None, false, false).unwrap();
+            }
+            assert_eq!(m.status(&dir, Some("bob"), None, false, false).unwrap()["state"], state);
+            assert_eq!(sends(), sent, "{state}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

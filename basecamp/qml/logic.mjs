@@ -6899,6 +6899,8 @@ export function msgNetworkState(status) {
         return { state: "online", label: "Online", kind: "ok" }
     if (raw === "offline")
         return { state: "offline", label: "Offline", kind: "problem" }
+    if (raw === "other_network")
+        return { state: "other_network", label: "Other network", kind: "problem" }
     return { state: "connecting", label: "Connecting…", kind: "busy" }
 }
 
@@ -6906,6 +6908,8 @@ export function msgNetworkState(status) {
 /// messaging module not running (`presence` down), the node's own error, or not connected yet.
 export function msgOfflineLine(status) {
     var st = status && typeof status === "object" ? status : {}
+    if (String(st.state || "").toLowerCase() === "other_network")
+        return "Another app started Basecamp's messaging on a different network, so nothing reaches you or leaves here. To fix it: close your other apps' tabs (Parallel Shelf, for example), quit Basecamp, open it again and open Names first. What you write waits until then."
     if (String(st.state || "").toLowerCase() !== "offline")
         return ""
     if (st.presence === "down")
@@ -7079,7 +7083,11 @@ export function msgHeaderSummary(status, mainName, heldNames) {
     var stName = clean(st.main_name || "")
     var uiName = clean(mainName || "")
     var name = stName !== "" ? stName : uiName
-    if (hasHeldList && name !== "" && !heldSet[name]) {
+    // The module reads the chain and drops a main name this wallet lost (`cleared_main_name`). While
+    // it still reports the name, the list here is only behind: nothing is said to be lost.
+    var moduleKeeps = stName !== "" && stName === name
+    var listBehind = hasHeldList && !heldSet[name]
+    if (hasHeldList && name !== "" && !heldSet[name] && !moduleKeeps) {
         // Card name is not held by this wallet: never fall back to another name; explain why.
         return {
             hasName: true,
@@ -7126,19 +7134,19 @@ export function msgHeaderSummary(status, mainName, heldNames) {
             buttonLabel: ""
         }
     }
-    if (st.main_checking === true) {
+    if (st.main_checking === true || !status || listBehind) {
         return {
             hasName: true,
             name: name,
             turnedOn: false,
             checking: true,
-            canTurnOn: true,
+            canTurnOn: false,
             whyDisabled: "",
             clearedMainName: "",
             clearedNotice: "",
             title: "Messages for " + name + ": Checking…",
-            subtitle: "Checking whether " + name + " already publishes your messaging address.",
-            buttonLabel: "Turn on messages"
+            subtitle: "Reading " + name + " from the chain. This can take a minute.",
+            buttonLabel: ""
         }
     }
     return {

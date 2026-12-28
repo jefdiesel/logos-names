@@ -210,9 +210,9 @@ Item {
     property bool configKnown: false   // the names module has answered once
     // The names module this app needs: the same release (metadata.json asks for it
     // at install, but an older module can still be the one Basecamp loaded).
-    readonly property string neededModule: "0.26.0"
+    readonly property string neededModule: "0.26.1"
     // This app's own version, as in basecamp/metadata.json (a module test keeps them equal).
-    readonly property string appVersion: "0.26.0"
+    readonly property string appVersion: "0.26.1"
     property string buildCommit: ""   // the module's build commit (get_config build_commit), "" for a dev build
     property var moduleFeatures: []    // get_config features: what this build of the names module can do
     property real machineMemory: 0     // get_config memory_bytes: this computer's memory (0: unknown)
@@ -1128,9 +1128,12 @@ Item {
             repairNames(cliNames.filter(function(entry) { return entry["private"] === false }).map(function(entry) { return entry.name }))
             // If the saved main name is no longer held by this wallet, have the module verify and clear it too.
             if (savedMain !== "" && !heldOwnNames.some(function(entry) { return entry.name === savedMain })) {
-                moduleClearedMain = savedMain
-                savedMain = ""
+                var unlisted = savedMain
                 askLater("main_name", [], function(active) {
+                    if (savedMain !== unlisted)
+                        return
+                    if (!active)
+                        moduleClearedMain = unlisted
                     savedMain = active ? String(active) : ""
                 }, function() {})
             }
@@ -8758,7 +8761,9 @@ Item {
     /// Your main name: ONLY a name currently held by THIS wallet's accounts (never a fallback name).
     /// If the saved main name is no longer held, it is cleared and `mainNameClearedNotice` says why.
     readonly property var mainNameState: Logic.resolveMainName(savedMain, heldOwnNames, {
-        known: cliKnown,
+        // Only the module, which reads the chain, says a name is lost: a list still being read,
+        // or one that is behind, never does.
+        known: false,
         clearedMainName: (msgStatus && msgStatus.cleared_main_name) ? String(msgStatus.cleared_main_name) : moduleClearedMain
     })
     readonly property string mainName: mainNameState.mainName
@@ -16315,7 +16320,7 @@ Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
             readonly property var netInfo: Logic.msgNetworkState(root.msgStatus)
-            readonly property var hdr: Logic.msgHeaderSummary(root.msgStatus, root.mainName, root.heldOwnNames)
+            readonly property var hdr: Logic.msgHeaderSummary(root.msgStatus, root.mainName !== "" ? root.mainName : root.savedMain, root.cliKnown ? root.heldOwnNames : null)
             readonly property string clearedNotice: root.mainNameClearedNotice !== "" ? root.mainNameClearedNotice : messagesScreen.hdr.clearedNotice
             readonly property string shareAddr: root.msgStatus && root.msgStatus.share_address ? String(root.msgStatus.share_address) : ""
             readonly property string shortAddr: root.msgStatus && root.msgStatus.address ? Logic.msgShortAddress(root.msgStatus.address) : ""
@@ -16417,7 +16422,7 @@ Item {
                                 onPressed: { root.openWallet("names"); root.loadCliMine() }
                             }
                             Action {
-                                visible: messagesScreen.hdr.hasName && !messagesScreen.hdr.turnedOn
+                                visible: messagesScreen.hdr.hasName && !messagesScreen.hdr.turnedOn && (!messagesScreen.hdr.checking || root.msgTurningOn)
                                 label: root.msgTurningOn ? "Working…" : "Turn on messages"
                                 strong: true
                                 changes: true

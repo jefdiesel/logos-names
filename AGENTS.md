@@ -282,6 +282,13 @@ last two need `../lez-nft` on the same LEZ tag), rebuild the `lez-tx.js` bundle,
 - Tests: `cargo test --lib remote` in `basecamp-module/rust-lib`; `node basecamp/logic.test.mjs`; renders
   `phone-*` and `approve-phone*` in `basecamp/tools/render.py`.
 
+## 0.26.1 (branch names-msgstate, from names-mesh): the Messages card's states
+
+- Only the module says a main name is lost (`cleared_main_name`): the app's own list may be behind.
+- `main_checking` is also true after a failed read: "not known" is never shown as "off".
+- A node Names didn't make (`found`) is asked for its `ENR`; its cluster must be 2 (`logos.test`), else the
+  state is `other_network`, sends wait and no messaging pass is asked for. Tests: `cargo test --lib msg`.
+
 ## Build 0.26.0 (signed 2026-12-26; not published yet)
 
 - Build commit 03686f1 (branch names-mesh): 0.25.3 (758e8c5), names-restore-fix (5b5dbf8) and Nearby phones. names-0.26.0.lgx sha256
