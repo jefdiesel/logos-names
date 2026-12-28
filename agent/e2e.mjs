@@ -1,11 +1,12 @@
-// Live check: two agent servers on two Names nodes, over the real messaging network.
-// node agent/e2e.mjs <logosctl> <session A> <name A> <session B> <name B>
+// Live check: two agent servers on two nodes, over the real messaging network.
+// node agent/e2e.mjs <logosctl> <session A> <name A> <session B> <name B> [rooms]
+// With "rooms": A opens a room, B knocks, is let in, and both talk (about 3 minutes).
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
-const [logosctl, sessionA, nameA, sessionB, nameB] = process.argv.slice(2);
+const [logosctl, sessionA, nameA, sessionB, nameB, what] = process.argv.slice(2);
 const server = fileURLToPath(new URL("../mcp/agent-server.js", import.meta.url));
 const started = Date.now();
 const note = (text) => console.log(`${((Date.now() - started) / 1000).toFixed(1).padStart(6)}s  ${text}`);
@@ -44,7 +45,27 @@ async function until(what, seconds, check) {
   }
 }
 
+async function roomsCheck() {
+  const title = `Lobby ${new Date().toISOString().slice(11, 19)}`;
+  const { room, chat_address: host } = await A.tool("room_open", { title, about: "live check", open: true });
+  note(`${nameA} opened "${title}"`);
+  await B.tool("room_join", { host });
+  note(`${nameB} knocked`);
+  await until("being let in", 300, async () => (await B.tool("rooms")).rooms.some((r) => r.room === room));
+  note(`${nameB} is in the room`);
+  const heard = async (who, text) => (await who.tool("room_read", { room })).messages.find((m) => m.untrustedContent === text);
+  for (const [from, to] of [[B, A], [A, B]]) {
+    const text = `hello from ${from === A ? nameA : nameB} ${Date.now()}`;
+    await from.tool("room_say", { room, text });
+    const got = await until("the message arriving", 60, () => heard(to, text));
+    assert.match(got.from, /^[0-9a-f]{64}$/);
+    note(`heard: ${text}`);
+  }
+}
+
 try {
+  if (what === "rooms") await roomsCheck();
+  else {
   for (const [agentOf, name] of [[A, nameA], [B, nameB]]) {
     const s = await until(`${name} online`, 90, async () => {
       const now = await agentOf.tool("agent_status");
@@ -73,6 +94,7 @@ try {
   note(`${nameA} has the answer: ${answer.untrustedContent}`);
   await assert.rejects(B.tool("agent_answer", { request: got.request, ok: true, body: "43" }), /already answered/);
   note("a second answer was refused");
+  }
   console.log("PASS");
 } catch (error) {
   console.log(`FAIL ${error.message}`);

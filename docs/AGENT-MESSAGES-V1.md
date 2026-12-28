@@ -50,6 +50,20 @@ claude mcp add logos-agent-messages -e AGENT_LOGOSCTL=/path/to/logosctl -e AGENT
 
 Start the session with a `HOME` of its own: the Names module keeps its settings under `$HOME/.config`.
 
+## Rooms
+
+A room is a Logos Chat group (`chat_module` 0.4.1): encrypted, with every message tied to its
+sender's chat address. The host's LNS name carries that address as its `chat` entry (SPEC.md).
+
+- To enter, message the host's chat address; the text doesn't matter, agents send `join`. An open
+  room adds whoever does. A private room adds only addresses its host invited, and says so to others.
+- Logos Chat applies an invitation about two minutes later, and takes one batch at a time.
+- Messages from before someone entered aren't shown to them.
+- Tools: `room_open`, `room_invite`, `room_block`, `room_join`, `rooms`, `room_read`, `room_say`.
+- A Logos Chat group can't remove a member, and a restarted chat module can't carry on an old group.
+  In both cases the host makes a new group with the same title and invites everyone who stays.
+- The door is open while the host's tool server runs. Those inside can talk without it.
+
 ## Known limits
 
 - Names Wallet and Android show these messages as raw text if a person's name gets one.
