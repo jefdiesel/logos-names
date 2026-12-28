@@ -288,9 +288,11 @@ last two need `../lez-nft` on the same LEZ tag), rebuild the `lez-tx.js` bundle,
   receipts have no `block_id`. So a commitment keeps what was seen (`Commitment.seen`: `tx, landed, gone, refused, held`), and
   its reveal secret is never deleted on an absent read after it landed. `mine` gives `gone`, `refused {fee, block, replaced}`
   and `dropped [{name, owner, term, free}]`; the activity row follows (`refuse_step_rows`, `follow_step_rows`).
-- **Step 2 waiting long is mostly the chain**: `public_claim_time` sends nothing when the last block is 40 s old or more (busy:
+- **Step 2 waiting long** (seen live 13:51-13:56, every ask answered busy at once): most likely the chain, not proven, since the app logged one sentence for
+  every busy; a call holding the module's lock is the other candidate. `public_claim_time` sends nothing when the last block is 40 s old or more (busy:
   "waiting for the chain's next block"). Don't loosen it: blocks come 2-3 minutes apart at times, the call is valid for
-  one minute, and a late one is refused and charged. The app logs the module's reason beside "busy".
+  one minute, and a late one is refused and charged. The names tool's `claim_time` also takes a block it saw arrive, whatever its
+  date; that is the candidate change here, not made. The app now logs the module's reason beside "busy".
 - **Faucet**: `faucet_asked` puts the account in the balance book's quick lane for 15 minutes; the app carries a claim
   (`claimAt`, 30 minutes) so "already used" for our own claim is a wait (`Logic.faucetAnswered`).
 - **Message sizes**: v1 and Remote frames are padded to at least 8,192 bytes, v2 to 2,048 (3,209 on the wire); issue 80. Decoders ignore the
