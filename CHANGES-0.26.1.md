@@ -6,5 +6,7 @@
   read that failed.
 - When another app has started Basecamp's messaging on a different network, Messages says "Other network"
   and what to do, and holds what you write. Before, it said "Online" and "Sent" though nothing arrived.
+- The Messages page gives its space to the conversation: what was five lines of status is one, with the rest
+  behind "Details"; warnings still show by themselves. Short messages no longer wrap early.
 
 Known limit: Names can't move the shared messaging node to its own network; Basecamp has to be restarted.

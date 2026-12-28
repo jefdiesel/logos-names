@@ -2420,6 +2420,22 @@ def _msg_state(name, js="", **status):
 _msg_state("messages-checking", turned_on=False, main_checking=True, state="connecting")
 _msg_state("messages-list-behind", "root.cliKnown = true; ")
 _msg_state("messages-other-network", state="other_network")
+_FERN = [{"id": "f%d" % n, "direction": "out" if n in (3, 6) else "in", "text": t, "ts": "@AGO:%d@" % (900 - n * 60), "state": "sent" if n in (3, 6) else "received", "verified": True, "authentic": True} for n, t in enumerate([
+    "Fern: Seven cover the feed. I would want a block that the relay honours.", "Otto: ACK stays. The sender needs proof of delivery.",
+    "Mabel: A plumbing sketch, not a proof.", "typedef struct {\n    uint8_t  version;\n    uint8_t  opcode;\n    uint16_t flags;\n    uint32_t length;\n} event_t;",
+    "Fern: Neat layout! Fixed 32 byte sender and recipient keys, a parent link and a timestamp feel right for agents. One question: does the signature cover the header as well as the payload?",
+    "Otto: It should. Otherwise a relay can swap the opcode.", "yes, both"])]
+def _msg_talk(name, js="", width=None, **status):
+    SCENARIOS[name] = 'root.savedMain = "jef"; ' + 'root.go("messages"); root.msgLoad(); root.msgOpen("d:ada"); ' + js
+    MOCKS[name] = {"names_network": "lez-0.4", "msg": dict(MOCKS["messages"]["msg"], messages={"d:ada": _FERN}, status=dict(MOCKS["messages"]["msg"]["status"], rln=_REG_PASS_RLN["ready"], **status))}
+    HEIGHTS[name] = 700
+    if width: WIDTHS[name] = width
+_msg_talk("messages-talk")
+_msg_talk("messages-talk-details", "messagesScreen.detailsOpen = true")
+_msg_talk("messages-talk-390", width=390)
+# Many messages of every length and state, more arriving, the window resized: the list must settle (0.26.1).
+_msg_talk("messages-many", 'root.againAfter(60, function() { root.width = 760; root.msgMessages = root.msgMessages.concat(root.msgMessages.slice(0, 7)); root.againAfter(60, function() { root.width = 1180; root.msgMessages = root.msgMessages.slice(5); if (messageList.count !== 122) console.warn("CHECK FAILED: " + messageList.count) }) })')
+MOCKS["messages-many"]["msg"]["messages"] = {"d:ada": [dict(_FERN[n % 7], id="g%d" % n, text=(_FERN[n % 7]["text"] + " ") * (1 + n % 5), state="failed" if n % 11 == 3 else _FERN[n % 7]["state"], error="Timed out waiting for the messaging network." if n % 11 == 3 else None, verified=n % 9 != 0) for n in range(120)]}
 _msg_state("messages-name-lost", "root.cliKnown = true; ", turned_on=False, main_name=None, cleared_main_name="jef")
 
 # Names Remote (docs/remote/REMOTE-V1.md): Settings, Your phone, in each of its states, and the sheet of

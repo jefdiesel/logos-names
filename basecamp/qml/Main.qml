@@ -16324,14 +16324,43 @@ Item {
             readonly property string clearedNotice: root.mainNameClearedNotice !== "" ? root.mainNameClearedNotice : messagesScreen.hdr.clearedNotice
             readonly property string shareAddr: root.msgStatus && root.msgStatus.share_address ? String(root.msgStatus.share_address) : ""
             readonly property string shortAddr: root.msgStatus && root.msgStatus.address ? Logic.msgShortAddress(root.msgStatus.address) : ""
+            /// The status block (what it runs on, the pass, the address) was opened with "Details".
+            property bool detailsOpen: false
+            /// Nothing to do or know: the page's top is one line and the conversation has the rest (0.26.1).
+            readonly property bool settled: (hdr.turnedOn || hdr.checking) && clearedNotice === "" && root.mainNameNote === "" && !root.msgTurningOn
             ColumnLayout {
                 anchors.fill: parent
-                anchors.margins: root.narrowContent ? 16 : 32
-                spacing: 14
+                anchors.margins: 16
+                anchors.topMargin: 12
+                anchors.bottomMargin: 12
+                spacing: 10
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: 10
-                    Text { textFormat: Text.PlainText; text: "Messages"; color: root.ink; font.family: root.sans; font.pixelSize: root.px(28); font.weight: Font.DemiBold }
+                    Text { textFormat: Text.PlainText; text: "Messages"; color: root.ink; font.family: root.sans; font.pixelSize: root.px(20); font.weight: Font.DemiBold }
+                    Text {
+                        visible: messagesScreen.settled && !root.narrowContent
+                        textFormat: Text.PlainText
+                        text: messagesScreen.hdr.checking ? "Checking " + messagesScreen.hdr.name + "…" : "On for " + messagesScreen.hdr.name
+                        color: root.dim
+                        font.family: root.sans
+                        font.pixelSize: root.px(14)
+                        elide: Text.ElideRight
+                        Layout.fillWidth: true
+                        Layout.maximumWidth: implicitWidth
+                    }
+                    Link {
+                        visible: messagesScreen.settled && !messagesScreen.detailsOpen && messagesScreen.shareAddr !== "" && !root.narrowContent
+                        text: root.copiedWhat === "Messaging address" ? "Copied" : "Copy address"
+                        font.pixelSize: root.px(13)
+                        onPressed: root.copy(messagesScreen.shareAddr, "Messaging address")
+                    }
+                    Link {
+                        visible: messagesScreen.settled
+                        text: messagesScreen.detailsOpen ? "Hide details" : "Details"
+                        font.pixelSize: root.px(13)
+                        onPressed: messagesScreen.detailsOpen = !messagesScreen.detailsOpen
+                    }
                     Item { Layout.fillWidth: true }
                     Rectangle {
                         width: 8
@@ -16350,7 +16379,7 @@ Item {
                         font.weight: Font.Medium
                     }
                 }
-                RunsOn { net: "messages" }
+                RunsOn { visible: messagesScreen.detailsOpen || !messagesScreen.settled; net: "messages" }
                 // Offline, said with why and what to do (0.21.6).
                 StatusLine {
                     visible: Logic.msgOfflineLine(root.msgStatus) !== ""
@@ -16361,7 +16390,7 @@ Item {
                 // This computer's messaging pass (RLN membership): Active / In progress / Needs funds / Refused (0.21.19).
                 StatusLine {
                     readonly property var rlnLine: Logic.msgRlnLine(root.msgStatus)
-                    visible: rlnLine.state !== ""
+                    visible: rlnLine.state !== "" && (rlnLine.state !== "active" || messagesScreen.detailsOpen)
                     Layout.fillWidth: true
                     kind: rlnLine.kind
                     text: rlnLine.text
@@ -16371,6 +16400,7 @@ Item {
                 }
                 // Top switch card: Turn on messages for the main name, or link to Names if none yet.
                 Rectangle {
+                    visible: messagesScreen.detailsOpen || !messagesScreen.settled
                     Layout.fillWidth: true
                     implicitHeight: msgSwitchCol.implicitHeight + 24
                     radius: 8
@@ -16492,19 +16522,20 @@ Item {
                 RowLayout {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    spacing: 20
+                    spacing: 14
                     // Conversations and New chat. On a narrow page the list and the open conversation
                     // take turns (0.21.6: side by side, "Start" and the bubbles were cut).
                     ColumnLayout {
                         visible: !root.narrowContent || root.msgOpenId === ""
-                        Layout.preferredWidth: root.narrowContent ? -1 : 300
+                        Layout.preferredWidth: root.narrowContent ? -1 : root.px(240)
+                        Layout.maximumWidth: root.narrowContent ? Number.POSITIVE_INFINITY : root.px(240)
                         Layout.fillWidth: root.narrowContent
                         Layout.fillHeight: true
                         spacing: 10
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: 6
-                            Field { id: dmTo; Layout.fillWidth: true; size: 15; hint: "LNS name or messaging address"; onAccepted: root.msgStartChat(dmTo.text) }
+                            Field { id: dmTo; Layout.fillWidth: true; size: 15; hint: root.narrowContent ? "LNS name or messaging address" : "Name or address"; onAccepted: root.msgStartChat(dmTo.text) }
                             Action { label: root.msgStarting ? "Working…" : "Start"; enabledNow: !root.msgStarting && dmTo.text.trim() !== ""; onPressed: root.msgStartChat(dmTo.text) }
                         }
                         Hint { visible: root.msgConvos.length === 0 && root.msgError === ""; textFormat: Text.PlainText; font.pixelSize: root.px(14); text: "No conversations yet." }
@@ -16518,14 +16549,14 @@ Item {
                                 id: convoRow
                                 required property var modelData
                                 width: ListView.view.width
-                                height: 58
+                                height: 50
                                 radius: 8
                                 color: root.msgOpenId === modelData.id ? root.raised : convoArea.containsMouse ? root.hover : "transparent"
                                 MouseArea { id: convoArea; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.msgOpen(convoRow.modelData.id) }
                                 ColumnLayout {
-                                    x: 12; y: 8
-                                    width: parent.width - 24
-                                    spacing: 2
+                                    x: 10; y: 6
+                                    width: parent.width - 20
+                                    spacing: 0
                                     RowLayout {
                                         Layout.fillWidth: true
                                         spacing: 6
@@ -16613,9 +16644,9 @@ Item {
                             }
                             Item { Layout.fillWidth: true }
                             Text {
-                                visible: root.msgOpenConvo !== null && root.msgOpenConvo.pq === true
+                                visible: root.msgOpenConvo !== null
                                 textFormat: Text.PlainText
-                                text: "Post-quantum: on"
+                                text: "End-to-end encrypted" + (root.msgOpenConvo !== null && root.msgOpenConvo.pq === true && !root.narrowContent ? ", post-quantum" : "")
                                 color: root.faint
                                 font.family: root.sans
                                 font.pixelSize: root.px(13)
@@ -16666,64 +16697,67 @@ Item {
                                 readonly property var info: Logic.msgStateInfo(modelData, messagesScreen.netInfo.state)
                                 width: ListView.view.width
                                 height: bubble.height
+                                // Sizes come straight from the words, with no layout to settle: one that settles inside a
+                                // list that keeps its end in view never stops (0.26.1: it froze the page).
+                                readonly property real room: Math.min(width * 0.85, root.px(760)) - 28
+                                readonly property real wordsWidth: Math.min(Math.ceil(bubbleProbe.implicitWidth) + 2, room)
+                                Text { id: bubbleProbe; visible: false; text: Logic.msgBodyText(bubbleRow.modelData.text); textFormat: Text.PlainText; font.family: root.sans; font.pixelSize: root.px(16) }
                                 Rectangle {
                                     id: bubble
-                                    anchors.right: bubbleRow.own ? parent.right : undefined
-                                    width: Math.min(Math.max(bubbleText.implicitWidth, bubbleMeta.implicitWidth) + 28, parent.width * 0.78)
-                                    height: bubbleCol.implicitHeight + 18
+                                    x: bubbleRow.own ? bubbleRow.width - width : 0
+                                    width: Math.max(bubbleRow.wordsWidth, Math.min(bubbleMeta.implicitWidth, bubbleRow.room)) + 28
+                                    height: bubbleText.y + bubbleText.contentHeight + root.px(18) + 9
                                     radius: 12
                                     color: bubbleRow.own ? root.ownBubble : root.raised
-                                    ColumnLayout {
-                                        id: bubbleCol
-                                        x: 14; y: 9
-                                        width: parent.width - 28
-                                        spacing: 4
+                                    Text {
+                                        id: bubbleText
+                                        x: 14; y: 7
+                                        width: bubbleRow.wordsWidth
+                                        text: bubbleProbe.text
+                                        textFormat: Text.PlainText
+                                        color: root.ink
+                                        font.family: root.sans
+                                        font.pixelSize: root.px(16)
+                                        wrapMode: Text.Wrap
+                                    }
+                                    RowLayout {
+                                        id: bubbleMeta
+                                        x: 14
+                                        y: bubbleText.y + bubbleText.contentHeight + 2
+                                        width: Math.min(implicitWidth, bubbleRow.room)
+                                        height: root.px(18)
+                                        spacing: 8
                                         Text {
-                                            id: bubbleText
-                                            Layout.fillWidth: true
-                                            text: Logic.msgBodyText(bubbleRow.modelData.text)
                                             textFormat: Text.PlainText
-                                            color: root.ink
+                                            text: bubbleRow.modelData.ts ? root.boardAgo(bubbleRow.modelData.ts) : ""
+                                            color: root.faint
                                             font.family: root.sans
-                                            font.pixelSize: root.px(16)
-                                            wrapMode: Text.Wrap
+                                            font.pixelSize: root.px(12)
                                         }
-                                        RowLayout {
-                                            id: bubbleMeta
-                                            Layout.fillWidth: true
-                                            spacing: 8
-                                            Text {
-                                                textFormat: Text.PlainText
-                                                text: bubbleRow.modelData.ts ? root.boardAgo(bubbleRow.modelData.ts) : ""
-                                                color: root.faint
-                                                font.family: root.sans
-                                                font.pixelSize: root.px(12)
-                                            }
-                                            Text {
-                                                visible: bubbleRow.own && bubbleRow.info.label !== ""
-                                                textFormat: Text.PlainText
-                                                text: bubbleRow.info.mark + " " + bubbleRow.info.label + (bubbleRow.info.reason !== "" ? " — " + bubbleRow.info.reason : "")
-                                                color: bubbleRow.info.failed ? root.brass : root.faint
-                                                font.family: root.sans
-                                                font.pixelSize: root.px(12)
-                                                elide: Text.ElideRight
-                                                Layout.fillWidth: bubbleRow.info.reason !== ""
-                                            }
-                                            Link {
-                                                visible: bubbleRow.own && bubbleRow.info.failed
-                                                text: root.msgRetryingId === bubbleRow.modelData.id ? "Working…" : "Retry"
-                                                font.pixelSize: root.px(12)
-                                                onPressed: root.msgRetry(bubbleRow.modelData.id)
-                                            }
-                                            Text {
-                                                visible: !bubbleRow.own && bubbleRow.info.unverified
-                                                textFormat: Text.PlainText
-                                                text: "Not verified"
-                                                color: root.brass
-                                                font.family: root.sans
-                                                font.pixelSize: root.px(12)
-                                                font.weight: Font.Medium
-                                            }
+                                        Text {
+                                            visible: bubbleRow.own && bubbleRow.info.label !== ""
+                                            textFormat: Text.PlainText
+                                            text: bubbleRow.info.mark + " " + bubbleRow.info.label + (bubbleRow.info.reason !== "" ? " — " + bubbleRow.info.reason : "")
+                                            color: bubbleRow.info.failed ? root.brass : root.faint
+                                            font.family: root.sans
+                                            font.pixelSize: root.px(12)
+                                            elide: Text.ElideRight
+                                            Layout.fillWidth: bubbleRow.info.reason !== ""
+                                        }
+                                        Link {
+                                            visible: bubbleRow.own && bubbleRow.info.failed
+                                            text: root.msgRetryingId === bubbleRow.modelData.id ? "Working…" : "Retry"
+                                            font.pixelSize: root.px(12)
+                                            onPressed: root.msgRetry(bubbleRow.modelData.id)
+                                        }
+                                        Text {
+                                            visible: !bubbleRow.own && bubbleRow.info.unverified
+                                            textFormat: Text.PlainText
+                                            text: "Not verified"
+                                            color: root.brass
+                                            font.family: root.sans
+                                            font.pixelSize: root.px(12)
+                                            font.weight: Font.Medium
                                         }
                                     }
                                 }
@@ -16748,7 +16782,6 @@ Item {
                                 onPressed: root.msgSend()
                             }
                         }
-                        Hint { visible: root.msgOpenId !== ""; textFormat: Text.PlainText; font.pixelSize: root.px(13); text: "End-to-end encrypted with Names Messages." }
                     }
                 }
             }
