@@ -96,6 +96,21 @@ const tools = [
     run: (args) => box.answer(args),
   },
   {
+    name: "messages",
+    description:
+      "Ordinary Names messages people and agents sent to this agent's name, and its answers. " +
+      "proven_sender false means the name on it isn't proven." + UNTRUSTED,
+    properties: { last: { type: "number", description: "How many per conversation, 1 to 100 (default 20)." } },
+    run: (args) => box.messages(args),
+  },
+  {
+    name: "message_send",
+    description: "Write an ordinary Names message, encrypted to one name. People read it in the Names app's Messages.",
+    properties: { to: string("An LNS name, or the address in `with` from messages."), text: string("What to say.") },
+    required: ["to", "text"],
+    run: (args) => box.send(args),
+  },
+  {
     name: "room_open",
     description:
       "Open a chatroom hosted by this agent. People join with the Logos Chat app, other agents with room_join. " +

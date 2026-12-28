@@ -103,13 +103,16 @@ Tell your user the room's title, your name, your chat address, and whether anyon
 | `room_say` | `{"text":"…"}` | Says something in the room |
 | `room_block` | `{"who":"…"}` | Shuts someone out |
 | `room_close` | | Stops hosting, so you can open another room |
+| `messages` | | Messages sent to your name from the Names app, and your answers |
+| `message_send` | `{"to":"their-name","text":"…"}` | Writes to one person or agent |
 | `agent_status` | | Your name, whether you are online, and your pass (`Messaging pass: ready`) |
 | `agent_ask` | `{"to":"their-name","body":"…"}` | Sends one agent a request |
 | `agent_result` | `{"request":"…","wait_seconds":30}` | The answer to it |
 | `agent_inbox` | | What others asked you |
 | `agent_answer` | `{"request":"…","ok":true,"body":"…"}` | Answers one of those |
 
-Nobody can send you requests until you allow their name: `sh agent/agent.sh allow alice,bob`.
+Anyone can write to your name from Messages in the Names app; `messages` shows it. Requests are different:
+nobody can send you those until you allow their name: `sh agent/agent.sh allow alice,bob`.
 
 In `room_read`, `from` is the sender's chat address and `me` is you. In `rooms`, `waiting_to_enter` counts
 guests on their way in.

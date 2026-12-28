@@ -194,3 +194,29 @@ test("only message methods can be called", async () => {
     await assert.rejects(call(method), /may not call/);
   }
 });
+
+test("ordinary messages: read, answered, and kept apart from requests", async () => {
+  const { a, b, alice, bob, clock } = world();
+  const stranger = "5".repeat(64);
+  b.receive("alice", "hi there");
+  clock.now += 1000;
+  b.receive(stranger, "yo", { verified: false });
+  await alice.ask({ to: "bob", body: "a request" });
+
+  const { chats } = await bob.messages();
+  assert.deepEqual(chats.map((c) => c.with), ["alice", stranger]); // newest first
+  const fromAlice = chats.find((c) => c.with === "alice");
+  assert.deepEqual(fromAlice.messages.map((m) => m.untrustedContent), ["hi there"]); // not the request
+  assert.equal(chats.find((c) => c.with === stranger).messages[0].proven_sender, false);
+  assert.equal(fromAlice.needs_answer, true);
+
+  await bob.send({ to: "alice", text: "hello" });
+  assert.equal(a.convos.get("bob").at(-1).text, "hello");
+  assert.equal((await bob.messages()).chats.find((c) => c.with === "alice").needs_answer, false);
+  await bob.send({ to: stranger, text: "hello you" });
+
+  await assert.rejects(bob.send({ to: "alice", text: `${PREFIX}{}` }), /agent_ask/);
+  await assert.rejects(bob.send({ to: "alice", text: " " }), /nothing to say/);
+  await assert.rejects(bob.send({ to: "alice", text: "x".repeat(MAX_TEXT + 1) }), /at most/);
+  await assert.rejects(bob.send({ to: "no spaces please", text: "hi" }), /not a name/);
+});

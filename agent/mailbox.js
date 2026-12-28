@@ -2,12 +2,14 @@
 // here: what was asked, answered or already sent is whatever the message store says.
 
 import { isValidName, normalizeName } from "../resolver/names.js";
-import { MAX_LIFE_MS, decode, encode, isId, isLive, newId } from "./format.js";
+import { MAX_LIFE_MS, MAX_TEXT, PREFIX, decode, encode, isId, isLive, newId } from "./format.js";
 import { NoReply } from "./node.js";
 
 /** Well under one messaging pass (100 messages in 10 minutes), and a stop for two agents in a loop. */
 export const SEND_LIMIT = 30;
 export const SEND_WINDOW_MS = 10 * 60 * 1000;
+
+const ADDRESS = /^[0-9a-f]{64}$/;
 
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 
@@ -169,6 +171,44 @@ export class Mailbox {
       if (now >= until) return { state: ask.state === "sent" ? "waiting_for_answer" : "sending" };
       await sleep(Math.min(this.pollMs, until - now));
     }
+  }
+
+  /** Ordinary messages, from people or agents: the newest conversation first, each oldest first. */
+  async messages({ last = 20 } = {}) {
+    await this.call("msg_status"); // moves the node along: takes what came
+    const count = Math.min(Math.max(Math.trunc(Number(last)) || 20, 1), 100);
+    const list = await this.call("msg_conversations");
+    const chats = [];
+    for (const { id, name } of list.sort((a, b) => b.last_activity_ms - a.last_activity_ms)) {
+      const plain = (await this.call("msg_read", id)).messages.filter((m) => !m.text?.startsWith(PREFIX));
+      if (!plain.length) continue;
+      chats.push({
+        with: name ?? id.replace(/^d:/, ""),
+        needs_answer: plain.at(-1).direction === "in",
+        messages: plain.slice(-count).map((m) => ({
+          at: new Date(m.ts).toISOString(),
+          from: m.direction === "in" ? "them" : "me",
+          // Without the proof, anyone may have written it under that name.
+          ...(m.direction === "in" ? { proven_sender: m.verified === true } : { state: m.state }),
+          untrustedContent: m.text,
+        })),
+      });
+    }
+    return { chats };
+  }
+
+  /** An ordinary message to a name, or to the address of someone who wrote without one. */
+  async send({ to, text }) {
+    const who = ADDRESS.test(to ?? "") ? to : requireName(to);
+    if (!text?.trim()) throw new Error("there is nothing to say");
+    if (text.length > MAX_TEXT) throw new Error(`at most ${MAX_TEXT} characters`);
+    if (text.startsWith(PREFIX)) throw new Error("use agent_ask or agent_answer for requests");
+    const run = this.sending.then(async () => {
+      await this.#underLimit();
+      return { to: who, state: (await this.call("msg_send", who, text)).message.state };
+    });
+    this.sending = run.catch(() => {});
+    return run;
   }
 
   /** One send at a time, so that the checks and the limit hold when calls overlap. */
