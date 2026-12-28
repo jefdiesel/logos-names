@@ -282,6 +282,12 @@ last two need `../lez-nft` on the same LEZ tag), rebuild the `lez-tx.js` bundle,
 - Tests: `cargo test --lib remote` in `basecamp-module/rust-lib`; `node basecamp/logic.test.mjs`; renders
   `phone-*` and `approve-phone*` in `basecamp/tools/render.py`.
 
+## Build 0.26.2 (Mac test packages 2026-12-28; NOT signed, NOT released, not run yet)
+
+- Build commit 9f8955d2, on the Mini with `/Volumes/exos162/logos/names-0262/build.sh <commit>` (0.26.1's script; the bundled names
+  tool is the same 0.24.4 file, 81a91278…). names-0.26.2-darwin-arm64.lgx 229806f8…, names_ui-0.26.2-darwin-arm64.lgx 6f0e1326…,
+  in mbp `~/logos-build/basecamp-kit/names-0262/`. CI run 52366475863 passed.
+
 ## 0.26.2 (branch names-0262, from names-msgstate; NOT released)
 
 - **A block can be replaced** (Logos issue 85: commit seen in block 33592, refused in 33593, fee 562,296). There is no finality call and
