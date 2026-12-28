@@ -219,9 +219,9 @@ Item {
     property bool configKnown: false   // the names module has answered once
     // The names module this app needs: the same release (metadata.json asks for it
     // at install, but an older module can still be the one Basecamp loaded).
-    readonly property string neededModule: "0.26.1"
+    readonly property string neededModule: "0.26.2"
     // This app's own version, as in basecamp/metadata.json (a module test keeps them equal).
-    readonly property string appVersion: "0.26.1"
+    readonly property string appVersion: "0.26.2"
     property string buildCommit: ""   // the module's build commit (get_config build_commit), "" for a dev build
     property var moduleFeatures: []    // get_config features: what this build of the names module can do
     property real machineMemory: 0     // get_config memory_bytes: this computer's memory (0: unknown)
@@ -554,7 +554,7 @@ Item {
             else if (answer.kind === "error")
                 failed(answer.error)
             else
-                failed(answer.kind === "missing" ? moduleMissing : answer.notTaken ? moduleBusy : moduleNoAnswer)
+                failed(answer.kind === "missing" ? moduleMissing : answer.notTaken ? moduleBusy : moduleNoAnswer, answer.error)
         }
         if (bridgeReady && logos.callModuleAsync)
             logos.callModuleAsync("names", method, args, settle, patience || 30000)
@@ -1395,7 +1395,7 @@ Item {
     /// at once with its last read and reads again itself, at most every 30 s.
     // ── Test LEZ on LEZ 0.4 (the bridge test network's faucet, through the names module) ──
     property var faucetInfo: null          // faucet_info: {amount, per_account_hours, available, reason}
-    property var faucetState: ({})         // account → {busy, line, kind}
+    property var faucetState: ({})         // account → {busy, line, kind, before, claimAt, watchUntil}
     readonly property bool faucetOffered: namesNet === "0.4" && faucetInfo !== null && faucetInfo.available === true && moduleFeatures.indexOf("test_lez_faucet") >= 0
     function loadFaucetInfo() {
         if (namesNet !== "0.4" || moduleFeatures.indexOf("test_lez_faucet") < 0)
@@ -1443,40 +1443,45 @@ Item {
     }
     /// "Get 10,000,000 test LEZ": the module asks the faucet by the account's public key; the
     /// answer comes once the transfer is in a block. A busy faucet is asked again (3 times).
-    function getTestLez(account, tries, beforeArg) {
+    function getTestLez(account, tries, claimArg) {
         var n = tries || 0
-        var before = beforeArg !== undefined ? String(beforeArg) : Logic.bridgeNetNativeFor(bridgeNet, account, wallet)
-        faucetSet(account, { busy: true, line: n > 0 ? "The faucet is busy; asking again…" : "", kind: "working", before: before, watchUntil: 0 })
+        // The claim carried through the asks: the balance before it, and whether one of ours is
+        // still on its way from an earlier press.
+        var claim = claimArg !== undefined ? claimArg
+            : Logic.faucetClaimStart(faucetState[account], Logic.bridgeNetNativeFor(bridgeNet, account, wallet), Date.now())
+        function asking(line, kind) {
+            faucetSet(account, { busy: true, line: line, kind: kind, before: claim.before, claimAt: claim.claimAt, watchUntil: 0 })
+        }
+        function ended(st) {
+            faucetSet(account, st)
+            if (st.watchUntil > 0) {
+                loadBridgeNet(true)
+                loadWallet(false)
+                scheduleFaucetPoll()
+            }
+        }
+        asking(n > 0 ? "The faucet is busy; asking again…" : "", "working")
         askLater("faucet_claim", [account], function(value) {
             var r = Logic.faucetReply(value, Logic.grouped)
             // The ask under way (the module waits for the faucet on its own thread): asked again for
             // its answer, every 3 s for up to 3 minutes; never a second ask of the faucet.
             if (r.pending && n < 60) {
-                faucetSet(account, { busy: true, line: r.line, kind: "working", before: before, watchUntil: 0 })
-                againAfter(3000, function() { getTestLez(account, n + 1, before) })
+                asking(r.line, "working")
+                againAfter(3000, function() { getTestLez(account, n + 1, claim) })
                 return
             }
             if (r.retry && !r.pending && n < 3) {
-                faucetSet(account, { busy: true, line: r.line, kind: "waiting", before: before, watchUntil: 0 })
-                againAfter(5000, function() { getTestLez(account, n + 1, before) })
+                asking(r.line, "waiting")
+                againAfter(5000, function() { getTestLez(account, n + 1, claim) })
                 return
             }
-            faucetSet(account, { busy: false, line: r.line, kind: r.kind, before: r.kind === "done" ? "" : before, watchUntil: 0 })
-            if (r.kind === "done") {
-                loadBridgeNet(true)
-                loadWallet(false)
+            ended(Logic.faucetAnswered(r, claim, Date.now()))
+            if (r.kind === "done")
                 loadFaucetInfo()
-            }
         }, function(message) {
             var err = Logic.faucetClaimError(message, sentence)
-            if (err.timedOutAfterSend) {
-                faucetSet(account, { busy: false, line: err.line, kind: "waiting", before: before, watchUntil: Date.now() + Logic.FAUCET_POLL_WINDOW_MS })
-                loadBridgeNet(true)
-                loadWallet(false)
-                scheduleFaucetPoll()
-                return
-            }
-            faucetSet(account, { busy: false, line: err.line, kind: err.kind, before: before, watchUntil: 0 })
+            ended(err.timedOutAfterSend ? Logic.faucetUnanswered(claim, Date.now())
+                : Logic.faucetAnswered({ line: err.line, kind: err.kind }, claim, Date.now()))
         }, 150000)
     }
     /// `fresh`: a read made now (after a claim or a burn the kept one may be from before it).
@@ -7015,7 +7020,13 @@ Item {
                         loadBridgeNet(true)
                     startAfterSendRereads()
                 } else if (!registerResults[p.name])
-                    setRegisterResult(p.name, p.name + ": registration didn't land; register it again.", "problem")
+                    setRegisterResult(p.name, Logic.registerDroppedLine(p.name, value.dropped), "problem", undefined, p)
+            })
+            // Step 1 didn't take after all (its block was replaced, or the chain refused it): said once.
+            pendingNames.forEach(function(p) {
+                var was = before.filter(function(q) { return q.name === p.name })[0]
+                if (Logic.registerCanRepeat(p) && was && !Logic.registerCanRepeat(was))
+                    say(p.name + ": " + Logic.registerProgressLine(p), true, "")
             })
             Object.keys(registerAwaitingMine).forEach(function(name) {
                 if (myNames.some(function(n) { return n.name === name })) {
@@ -7120,9 +7131,10 @@ Item {
                         startAfterSendRereads()
                     }
                 }
-            }, function(message) {
+            }, function(message, why) {
                 revealing = false
-                console.log("names_ui: reveal:", message)
+                // The module's own reason too: "busy" here is mostly the wait for a new block.
+                console.log("names_ui: reveal:", message, why || "")
                 // Busy is mostly the wait for a new block: a call is sent only while the last one is under
                 // 40 s old, and on a slow network that is a few seconds. Asked again sooner than every 30 s.
                 revealBusy = message === moduleBusy
@@ -7143,11 +7155,12 @@ Item {
     property bool revealBusy: false      // the last ask for a step 2 was answered busy
     property var registerResults: ({})   // name → { text, kind, passWanted } after reveal lands or fails
     property string walletTab: "assets"  // Wallet home tabs on LEZ 0.4: assets | bridge | watch | accounts
-    function setRegisterResult(name, text, kind, passWanted) {
+    /// `again` ({owner, term}): what "Register again" uses for one that is no longer under way.
+    function setRegisterResult(name, text, kind, passWanted, again) {
         var prev = registerResults[name] || null
         var want = kind === "problem" ? false : (passWanted !== undefined ? !!passWanted : !!(prev && prev.passWanted))
         var next = Object.assign({}, registerResults)
-        next[name] = { text: text, kind: kind, passWanted: want }
+        next[name] = { text: text, kind: kind, passWanted: want, again: kind === "problem" && again && again.owner ? { owner: String(again.owner), term: String(again.term || "") } : null }
         registerResults = next
         // The page that offered to register it is read again: it is taken now (0.21.7: Profile
         // and Search kept showing "Available" for the name just registered).
@@ -8904,6 +8917,10 @@ Item {
     }
 
     /// Retries a resumable failed/stopped registration (`pendingNames` reveal or CLI registration).
+    /// Registers a name again in one press, from the account and for the term it was asked with.
+    function registerAgain(name, owner, term) {
+        registerName(name, owner, term !== "" ? term : String(registerTerm || "1y"))
+    }
     function retryPending(entry) {
         if (!entry || !entry.name || pendingRetrying !== "")
             return
@@ -11544,6 +11561,7 @@ Item {
     /// `done` (optional): called with the fresh list once read, or null when the read failed.
     function loadAppRequests(done) {
         askLater("pending_requests", [], function(value) {
+            appTitles = Logic.appTitlesWith(appTitles, value)
             appRequests = Array.isArray(value) ? value : []
             // A burn's sheet reads which addresses are this wallet's own (kept by the module).
             if (appRequests.some(function(r) { return Logic.isDecodedBurn(r) }))
@@ -11832,6 +11850,7 @@ Item {
         if (namesNet === "0.4")
             loadNftGrants()
         askLater("app_grants", [], function(value) {
+            appTitles = Logic.appTitlesWith(appTitles, value)
             appGrants = Array.isArray(value) ? value : []
         }, function(message) {
             console.log("names_ui: app_grants:", message)
@@ -11941,10 +11960,12 @@ Item {
     // person stays here, where its sheet is. The short wait lets the answer show before the
     // switch, and a request that shows up during it keeps the person here too.
     property string returnTo: ""
+    /// App id → the name the person knows it by, as the module read it from what is installed (0.26.2).
+    property var appTitles: ({})
 
     /// The name to show for the app with module name `app` (Logic.appLabel).
     function appShown(app) {
-        return Logic.isPhoneApp(app) ? Logic.phoneShown(app, remoteStatus !== null ? remoteStatus.phones : [], appRequests) : Logic.appLabel(app)
+        return Logic.isPhoneApp(app) ? Logic.phoneShown(app, remoteStatus !== null ? remoteStatus.phones : [], appRequests) : Logic.appLabel(app, appTitles)
     }
     /// Who asked, for the line that says so: “Vest” (vesting_ui), or “app” when they're the same.
     function appWho(app) {
@@ -12010,7 +12031,7 @@ Item {
         }
         var app = Logic.returnApp(request, others)
         if (app === "") {
-            console.log("names_ui: staying here: " + request.app + " isn't an app to go back to")
+            console.log("names_ui: staying here: " + request.app + " has no window of its own to go back to")
             return
         }
         returnTo = app
@@ -12266,7 +12287,7 @@ Item {
         if (request.kind === "set_text")
             return request.action === "register_and_set"
                 ? root.appShown(request.app) + " asks to register " + Logic.clean(request.display || request.name || "a name") + " and update its record"
-                : root.appShown(request.app) + " asks to update a record on " + Logic.clean(request.display || request.name || "a name")
+                : root.appShown(request.app) + " asks to update a record on " + (request.main_name === true ? "your main name" + (request.display ? ", " + Logic.clean(request.display) : "") : Logic.clean(request.display || request.name || "a name"))
         return root.appShown(request.app) + " asks you to sign a program call"
     }
 
@@ -13775,7 +13796,7 @@ Item {
             Layout.fillWidth: true
             spacing: 6
             Fact { visible: root.zoneFact(sheetBody.request) !== ""; label: "Zone"; value: root.zoneFact(sheetBody.request) }
-            Fact { label: "LNS name"; value: sheetBody.kind === "set_text" ? Logic.clean(sheetBody.request.display || sheetBody.request.name || "") : "" }
+            Fact { label: sheetBody.kind === "set_text" && sheetBody.request.main_name === true ? "Your main name" : "LNS name"; value: sheetBody.kind === "set_text" ? Logic.clean(sheetBody.request.display || sheetBody.request.name || "") || "–" : "" }
             Fact { label: "Record key"; code: true; value: sheetBody.kind === "set_text" ? Logic.clean(sheetBody.request.key || "") : "" }
             Fact {
                 label: "Record value"
@@ -13784,6 +13805,17 @@ Item {
                     ? (String(sheetBody.request.value || "") === "" ? "(clear this record)" : root.shorten(String(sheetBody.request.value || "")))
                     : ""
                 full: sheetBody.kind === "set_text" ? String(sheetBody.request.value || "") : ""
+            }
+            Fact {
+                visible: sheetBody.kind === "set_text" && (sheetBody.request.clear_keys || []).length > 0
+                label: "Also clears"
+                code: true
+                value: sheetBody.kind === "set_text" ? (sheetBody.request.clear_keys || []).map(function(k) { return Logic.clean(k) }).join(", ") : ""
+            }
+            Hint {
+                visible: text !== ""
+                font.pixelSize: root.px(15)
+                text: Logic.setTextAccessLine(sheetBody.kind === "set_text" ? sheetBody.request : null)
             }
             Fact {
                 visible: sheetBody.kind === "set_text" && sheetBody.request.action === "register_and_set"
@@ -16835,7 +16867,7 @@ Item {
                                 required property var modelData
                                 required property int index
                                 readonly property bool own: modelData.direction === "out"
-                                readonly property var picked: Logic.msgSelPart(messagesScreen.selRange, index, bubbleText.length)
+                                readonly property var picked: Logic.msgSelPart(messagesScreen.selRange, index, Logic.msgBodyText(modelData.text).length)
                                 onPickedChanged: showPicked()
                                 Component.onCompleted: showPicked()
                                 function showPicked() { if (picked) bubbleText.select(picked[0], picked[1]); else bubbleText.deselect() }
@@ -19790,9 +19822,14 @@ Item {
                                     spacing: 10
                                     Action {
                                         visible: pendingNameRow.info.canRetry
-                                        label: root.pendingRetrying === pendingNameRow.modelData.name ? "Working…" : "Retry"
+                                        label: pendingNameRow.info.canRepeat === true ? (root.registerWaiting === pendingNameRow.modelData.name ? "Working…" : "Register again") : root.pendingRetrying === pendingNameRow.modelData.name ? "Working…" : "Retry"
                                         enabledNow: root.pendingRetrying === "" && root.pendingDismissing === ""
-                                        onPressed: root.retryPending(pendingNameRow.modelData)
+                                        onPressed: {
+                                            if (pendingNameRow.info.canRepeat === true)
+                                                root.registerAgain(pendingNameRow.modelData.name, pendingNameRow.modelData.owner, String(pendingNameRow.modelData.term || ""))
+                                            else
+                                                root.retryPending(pendingNameRow.modelData)
+                                        }
                                     }
                                     Action {
                                         label: root.pendingDismissing === pendingNameRow.modelData.name ? "Working…" : "Dismiss"
@@ -19832,13 +19869,19 @@ Item {
                                 Text {
                                     textFormat: Text.PlainText
                                     Layout.fillWidth: true
-                                    text: finishedRegRow.res && finishedRegRow.res.kind !== "problem"
+                                    text: finishedRegRow.res && (finishedRegRow.res.kind !== "problem" || finishedRegRow.res.again)
                                         ? finishedRegRow.res.text
                                         : finishedRegRow.info.line
                                     color: finishedRegRow.res && finishedRegRow.res.kind !== "problem" ? root.good : root.alarm
                                     font.family: root.sans
                                     font.pixelSize: root.px(15)
                                     wrapMode: Text.Wrap
+                                }
+                                Action {
+                                    visible: !!(finishedRegRow.res && finishedRegRow.res.again)
+                                    label: root.registerWaiting === finishedRegRow.modelData ? "Working…" : "Register again"
+                                    enabledNow: root.registerWaiting === "" && root.pendingDismissing === ""
+                                    onPressed: root.registerAgain(finishedRegRow.modelData, finishedRegRow.res.again.owner, finishedRegRow.res.again.term)
                                 }
                                 Action {
                                     label: root.pendingDismissing === finishedRegRow.modelData ? "Working…" : "Dismiss"
@@ -22160,9 +22203,14 @@ Item {
                             }
                             Action {
                                 visible: settingsPendingRow.info.failed && settingsPendingRow.info.canRetry
-                                label: root.pendingRetrying === settingsPendingRow.modelData.name ? "Working…" : "Retry"
+                                label: settingsPendingRow.info.canRepeat === true ? (root.registerWaiting === settingsPendingRow.modelData.name ? "Working…" : "Register again") : root.pendingRetrying === settingsPendingRow.modelData.name ? "Working…" : "Retry"
                                 enabledNow: root.pendingRetrying === "" && root.pendingDismissing === ""
-                                onPressed: root.retryPending(settingsPendingRow.modelData)
+                                onPressed: {
+                                            if (settingsPendingRow.info.canRepeat === true)
+                                                root.registerAgain(settingsPendingRow.modelData.name, settingsPendingRow.modelData.owner, String(settingsPendingRow.modelData.term || ""))
+                                            else
+                                                root.retryPending(settingsPendingRow.modelData)
+                                        }
                             }
                             Action {
                                 visible: settingsPendingRow.info.failed

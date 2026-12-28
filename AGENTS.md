@@ -282,6 +282,27 @@ last two need `../lez-nft` on the same LEZ tag), rebuild the `lez-tx.js` bundle,
 - Tests: `cargo test --lib remote` in `basecamp-module/rust-lib`; `node basecamp/logic.test.mjs`; renders
   `phone-*` and `approve-phone*` in `basecamp/tools/render.py`.
 
+## 0.26.2 (branch names-0262, from names-msgstate; NOT released)
+
+- **A block can be replaced** (Logos issue 85: commit seen in block 33592, refused in 33593, fee 562,296). There is no finality call and
+  receipts have no `block_id`. So a commitment keeps what was seen (`Commitment.seen`: `tx, landed, gone, refused, held`), and
+  its reveal secret is never deleted on an absent read after it landed. `mine` gives `gone`, `refused {fee, block, replaced}`
+  and `dropped [{name, owner, term, free}]`; the activity row follows (`refuse_step_rows`, `follow_step_rows`).
+- **Step 2 waiting long is mostly the chain**: `public_claim_time` sends nothing when the last block is 40 s old or more (busy:
+  "waiting for the chain's next block"). Don't loosen it: blocks come 2-3 minutes apart at times, the call is valid for
+  one minute, and a late one is refused and charged. The app logs the module's reason beside "busy".
+- **Faucet**: `faucet_asked` puts the account in the balance book's quick lane for 15 minutes; the app carries a claim
+  (`claimAt`, 30 minutes) so "already used" for our own claim is a wait (`Logic.faucetAnswered`).
+- **Message sizes**: v1 and Remote frames are padded to at least 8,192 bytes, v2 to 2,048 (3,209 on the wire); issue 80. Decoders ignore the
+  padding. `src/msg_floor_vectors.json` (test keys) is written by the test with `NAMES_WRITE_VECTORS=1`; check another app's
+  decoder with `node basecamp/msg-floor.check.mjs <logos-node-android>/app`.
+- **`propose_set_text` without access** (capabilities `set_text_without_access`, `set_text_main_name`): filed from the app's words only.
+  Never read the wallet or the chain before approval there, and never answer differently for a person without a wallet or a
+  main name. `app_view` hides the name until approved.
+- **Who asked** (`installed_apps.rs`): `app_about {window, title}` on requests and grants, read from `<user>/plugins/*/manifest.json` beside this
+  module. The window is the app itself or the only app that depends on it; only that is ever launched. A display name is the app's own
+  words: ASCII, not like Names, Basecamp or a phone, and not shared with another app, else the id is shown. Never a permission.
+
 ## 0.26.1 (branch names-msgstate, from names-mesh): the Messages card's states
 
 - Only the module says a main name is lost (`cleared_main_name`): the app's own list may be behind.

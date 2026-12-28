@@ -16,6 +16,9 @@ build drops an unknown first byte. Frames are never stored, shown, counted or no
     auth   = HMAC-SHA256(HKDF-SHA256(X25519(sender, recipient), salt = "", info = "names/remote/v1/auth", 32),
                          first 57 bytes ‖ senderPub ‖ bodyLen ‖ body)
 
+Send every frame at 8192 (Names 0.26.2; the phone should do the same): the Logos delivery node often
+holds messages under about 2 KB for 10 to 12 s. All three sizes are read, whatever the body's length.
+
 Refuse: any other plain size, nonzero padding, a bad `auth`, a body that isn't a JSON object, a
 low-order public key. `testdata/remote_vectors.json` pins all of it (good and bad frames).
 

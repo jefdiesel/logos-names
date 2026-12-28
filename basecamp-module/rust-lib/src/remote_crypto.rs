@@ -44,15 +44,19 @@ fn auth_tag(shared: &Key, head: &[u8], from: &[u8], len: &[u8], body: &[u8]) -> 
     mac.finalize().into_bytes().into()
 }
 
+/// The size every frame is sent at: the delivery node often holds smaller messages for 10 to 12 s
+/// (Logos issue 80). Any of `PAD` is read on both sides (0.26.2).
+pub(crate) const SEND_SIZE: usize = 8192;
+
 /// Seals `body` (JSON text) from the holder of `from_secret` to `to`.
 pub fn seal(to: &Key, from_secret: &Key, psk: &Key, body: &str) -> Result<Vec<u8>, String> {
-    seal_with(to, from_secret, psk, body, &registry::fresh_bytes::<32>()?, &registry::fresh_bytes::<24>()?)
+    seal_with(to, from_secret, psk, body, &registry::fresh_bytes::<32>()?, &registry::fresh_bytes::<24>()?, SEND_SIZE)
 }
 
-/// `seal` with the ephemeral secret and nonce given (the test vectors').
-fn seal_with(to: &Key, from_secret: &Key, psk: &Key, body: &str, eph: &Key, nonce: &[u8; 24]) -> Result<Vec<u8>, String> {
+/// `seal` with the ephemeral secret, the nonce and the smallest size given (the test vectors').
+pub(crate) fn seal_with(to: &Key, from_secret: &Key, psk: &Key, body: &str, eph: &Key, nonce: &[u8; 24], floor: usize) -> Result<Vec<u8>, String> {
     let text = body.as_bytes();
-    let size = *PAD.iter().find(|size| **size >= INNER + text.len()).ok_or("too long for one frame")?;
+    let size = *PAD.iter().find(|size| **size >= floor.max(INNER + text.len())).ok_or("too long for one frame")?;
     let (eph_pub, from) = (public_key_of(eph), public_key_of(from_secret));
     let mut head = Vec::with_capacity(HEAD + size + TAG);
     head.push(FRAME);
@@ -166,9 +170,13 @@ mod tests {
             let body = f["body"].as_str().unwrap();
             let nonce: [u8; 24] = registry::unhex(f["nonce"].as_str().unwrap()).unwrap().try_into().unwrap();
             let (to, from_secret, psk) = (key(&f["to"]), key(&f["from_secret"]), key(&f["psk"]));
-            let sealed = seal_with(&to, &from_secret, &psk, body, &key(&f["eph_secret"]), &nonce).unwrap();
+            let sealed = seal_with(&to, &from_secret, &psk, body, &key(&f["eph_secret"]), &nonce, 0).unwrap();
+            // At the size frames are sent with it opens to the same.
+            let sent = seal_with(&to, &from_secret, &psk, body, &key(&f["eph_secret"]), &nonce, SEND_SIZE).unwrap();
+            assert_eq!(sent.len(), HEAD + SEND_SIZE + TAG, "{what}");
             assert_eq!(registry::hex(&sealed), f["frame"].as_str().unwrap(), "{what}");
             let secret = [&v["computer_secret"], &v["phone_secret"]].into_iter().map(key).find(|s| public_key_of(s) == to).unwrap();
+            assert_eq!(open(&secret, &psk, &sent).expect(what).body, open(&secret, &psk, &sealed).expect(what).body);
             let opened = open(&secret, &psk, &sealed).expect(what);
             assert_eq!(opened.from, public_key_of(&from_secret), "{what}");
             assert_eq!(opened.body, serde_json::from_str::<Value>(body).unwrap(), "{what}");

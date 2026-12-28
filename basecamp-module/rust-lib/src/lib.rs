@@ -49,6 +49,7 @@ mod changes;
 mod cli;
 mod deposit;
 mod exit_recipient;
+mod installed_apps;
 mod msg;
 mod msg_crypto;
 mod network;
@@ -1568,8 +1569,11 @@ pub trait NamesModule: Send + 'static {
     /// Asks the person to set an LNS text record `key` = `value` on `name` (empty `value` clears
     /// the key). Optional `options_json`: `{}` or `{"clear_keys": [...], "register_if_free":
     /// bool, "term": "30d"|"1y"|"5y"|"permanent"}`. `summary` (up to 280 chars) is shown as the
-    /// app's own words. Generic for any app; no prior account access is needed because the person
-    /// approves the change directly in Names Wallet.
+    /// app's own words. Generic for any app. A plain entry needs no access first: the person's one
+    /// approval in Names Wallet is enough, and gives the app no access (Names 0.26.2;
+    /// `set_text_without_access` in `capabilities`). An empty `name` means the person's main name
+    /// (`set_text_main_name`): the sheet shows it, and the app reads it in `request_status` only once
+    /// approved. `register_if_free` still needs access (`request_access`).
     fn propose_set_text(&mut self, name: String, key: String, value: String, summary: String, options_json: String) -> String;
 
     /// How this app's request `request_id` stands: `{request, kind, state,
@@ -1596,7 +1600,9 @@ pub trait NamesModule: Send + 'static {
     /// CLI's wallet: a payment comes from its main public or private account
     /// (`pays`), a call is signed by any of its public accounts (those beyond
     /// the main one are listed from a read in the background, so they may
-    /// appear a moment later). Names app only.
+    /// appear a moment later). `app_about` is `{window, title}`: the installed app whose window the
+    /// asking module belongs to ("" when none does) and the name to show, "" when its own could
+    /// pass for another's; null when the installed apps can't be read (0.26.2). Names app only.
     fn pending_requests(&mut self) -> String;
 
     /// Approves request `request_id` with `account`, one of its `choices`
@@ -2208,6 +2214,8 @@ struct Names {
     acct_read: Option<(String, String, (u64, u64), u64)>,
     /// "Check the wallet again" under way.
     main_check: Option<MainCheck>,
+    /// The accounts the faucet was asked for, and when (`faucet_awaited`).
+    faucet_asked: HashMap<String, std::time::Instant>,
     /// Whether the registration step under way has asked the names tool to send. Until then its
     /// failure, whatever its words, sent nothing.
     send_begun: std::sync::atomic::AtomicBool,
@@ -2568,6 +2576,7 @@ impl Default for Names {
             lez_split: false,
             acct_read: None,
             main_check: None,
+            faucet_asked: HashMap::new(),
             send_begun: std::sync::atomic::AtomicBool::new(false),
         };
         // Files saved by versions before 0.10 were readable by every account on the
@@ -2601,11 +2610,15 @@ const WALLET_SDK_VERSION: &str = "1.1";
 /// `get_config` reports it so the Names app can refuse a module from another
 /// release (the app's own metadata asks for at least this at install, but an
 /// older module can still be the one loaded).
-const MODULE_VERSION: &str = "0.26.1";
+const MODULE_VERSION: &str = "0.26.2";
 
 /// A payment whose job left no record (a restart, a folder cleaned): how it ended isn't known.
 /// How long "Check the wallet again" waits for the main account's read.
 const MAIN_CHECK_PATIENCE: std::time::Duration = std::time::Duration::from_secs(40);
+
+/// How long after the faucet was asked for an account its balance is read every 20 to 40 s. The
+/// network can pause for minutes between blocks.
+const FAUCET_AWAITED: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 
 /// The person's own look at the main account (`wallet_check`).
 struct MainCheck {
@@ -2694,6 +2707,49 @@ fn reverted_step_line(step: u8, fee: Option<&str>) -> String {
         format!("Step 1 didn't take (the chain refused it late). {fee_clause} Press Register to try again.")
     } else {
         format!("Step 2 didn't take (the chain refused it late). {fee_clause}")
+    }
+}
+
+/// The same for a step that had been on the chain in a block the network then replaced (0.26.2).
+fn undone_step_line(step: u8, fee: Option<&str>) -> String {
+    let fee_clause = fee.map_or_else(
+        || "Its fee was charged.".to_owned(),
+        |f| format!("Its fee of {} was charged.", group_digits_str(f)),
+    );
+    let next = if step == 1 { " Register the name again." } else { "" };
+    format!("Step {step} was on the chain, but the network replaced that block and the chain didn't take the step the second time. {fee_clause}{next}")
+}
+
+/// Settles the History rows of a registration step (`hash`) the chain ran and refused (`status`):
+/// one shown as done says what happened, with the fee it took.
+fn refuse_step_rows(dir: &std::path::Path, hash: &str, status: &Value) {
+    for row in activity::all(dir) {
+        let step = match row["kind"].as_str() {
+            Some("name_commit") => 1,
+            Some("name_reveal") => 2,
+            _ => continue,
+        };
+        let Some(id) = row["id"].as_str().filter(|_| row["hash"] == hash && row["state"] != "failed") else { continue };
+        let fee = status["fee"].as_str();
+        let problem = if row["state"] == "done" || row["replaced"] == true { undone_step_line(step, fee) } else { reverted_step_line(step, fee) };
+        let mut settled = json!({ "state": "failed", "problem": problem, "follow": Value::Null, "block": status["block"] });
+        if let Some(fee) = fee {
+            settled["fee"] = json!({ "about": Value::Null, "at_most": Value::Null, "paid": fee });
+        }
+        activity::update(dir, id, &settled);
+    }
+}
+
+/// A settled step whose block was replaced (or came back): its row waits for the chain's answer
+/// again (`provider_refresh` follows it, and writes the fee it finds), so it doesn't say done, or
+/// failed, meanwhile.
+fn follow_step_rows(dir: &std::path::Path, hash: &str) {
+    for row in activity::all(dir) {
+        if row["hash"] == hash && row["state"] != "sending" && matches!(row["kind"].as_str(), Some("name_commit" | "name_reveal")) {
+            if let Some(id) = row["id"].as_str() {
+                activity::update(dir, id, &json!({ "state": "sending", "follow": true, "replaced": true, "block": Value::Null, "problem": Value::Null }));
+            }
+        }
     }
 }
 
@@ -3547,6 +3603,49 @@ struct Commitment {
     /// The chain time the reveal claimed. Until it can no longer land, the
     /// reveal is not sent again.
     revealed_at: Option<u64>,
+    /// What the chain has said of its two steps so far (0.26.2).
+    seen: Seen,
+}
+
+/// What the chain has said of a registration's steps. LEZ can replace a block it already served
+/// (seen 2026-12-28: a commit applied in one block was run again in a later one and refused), so a
+/// step seen on the chain is not settled at once, and the secret kept for it is not thrown away on
+/// one read that doesn't find it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Seen {
+    /// The commit's transaction, once the names tool answered with it.
+    tx: Option<String>,
+    /// When the commitment was first read on the chain (this computer's clock, milliseconds).
+    landed: Option<u64>,
+    /// Since when a commitment that was on the chain isn't found there any more.
+    gone: Option<u64>,
+    /// The commit was run and refused: `{fee, block}` (null where the chain didn't say).
+    refused: Option<Value>,
+    /// Since when the name is held: the registration is done, kept a while in case that block goes.
+    held: Option<u64>,
+}
+
+/// How long a registration whose name is held is still kept (hidden), in case the block it landed
+/// in is replaced.
+const HELD_KEPT_MS: u64 = 30 * 60 * 1000;
+/// How long a commitment that was on the chain and isn't found any more is waited for before the
+/// name can be registered again.
+const GONE_WAIT_MS: u64 = 10 * 60 * 1000;
+
+impl Seen {
+    fn to_json(&self) -> Value {
+        json!({ "tx": self.tx, "landed": self.landed, "gone": self.gone, "refused": self.refused, "held": self.held })
+    }
+
+    fn from_json(value: &Value) -> Self {
+        Self {
+            tx: value["tx"].as_str().map(str::to_owned),
+            landed: value["landed"].as_u64(),
+            gone: value["gone"].as_u64(),
+            refused: value.get("refused").filter(|refused| refused.is_object()).cloned(),
+            held: value["held"].as_u64(),
+        }
+    }
 }
 
 impl Commitment {
@@ -3562,6 +3661,7 @@ impl Commitment {
             "accounts_made": self.accounts_made,
             "revealed": self.revealed,
             "revealed_at": self.revealed_at,
+            "seen": self.seen.to_json(),
         })
     }
 
@@ -3577,6 +3677,7 @@ impl Commitment {
             accounts_made: value["accounts_made"].as_u64().map_or(0, |made| made.min(u64::from(u8::MAX)) as u8),
             revealed: value["revealed"].as_str().map(str::to_owned),
             revealed_at: value["revealed_at"].as_u64(),
+            seen: Seen::from_json(&value["seen"]),
         })
     }
 
@@ -4910,6 +5011,13 @@ impl Names {
         if let Some(wallet) = self.resolve_wallet(self.cli_wallet.as_deref()) {
             balance_book::soon_in_wallet(&wallet, accounts);
         }
+    }
+
+    /// The accounts the faucet was asked for in the last while (`FAUCET_AWAITED`): read again
+    /// soon, as any account with something on its way.
+    fn faucet_awaited(&mut self) -> Vec<String> {
+        self.faucet_asked.retain(|_, asked| asked.elapsed() < FAUCET_AWAITED);
+        self.faucet_asked.keys().cloned().collect()
     }
 
     /// Notes what the zone in use's LEZ accounts hold now, in the Wallet's history (arrivals).
@@ -6522,6 +6630,8 @@ impl Names {
         // What `auto` already made for this name, kept if a new commitment
         // replaces this one, so it isn't left unused.
         let carried = saved.as_ref().and_then(|saved| saved.auto_account.clone());
+        // One that was on the chain comes back if the new commit is never sent.
+        let earlier = saved.clone().filter(|saved| saved.seen.landed.is_some());
         let slot = registry::slot_id(&name, &derived.id);
         let status = |stage: &str, tx: Option<&str>, ready_at: Option<u64>| {
             json!({
@@ -6541,10 +6651,13 @@ impl Names {
             if !record.is_held_by_name(&name, &derived, &owner) {
                 return Err(format!("{name}{} is already registered, so nothing was sent", registry::NAME_SUFFIX));
             }
-            // An earlier reveal has landed.
-            if saved.is_some() {
-                commitments.remove(&registry.program, &name);
-                commitments.save();
+            // An earlier reveal has landed. Its commitment is kept a while (`mine` drops it).
+            if let Some(mut saved) = saved {
+                if saved.seen.held.is_none() {
+                    saved.seen.held = Some(registry::local_now());
+                    commitments.put(&registry.program, &name, &saved);
+                    commitments.save();
+                }
             }
             self.remember(&registry.program, &name);
             return Ok(status("registered", None, None));
@@ -6569,7 +6682,7 @@ impl Names {
         if let Some(mut saved) = saved.filter(|saved| saved.usable_at(chain_now)) {
             let promised = registry::commitment(&slot, &registry::owner_tag(&slot, &owner), &saved.secret);
             let landed = registry.commitment_made(&promised)?.is_some();
-            if !landed && chain_now < saved.made.saturating_add(saved.window_ms()) {
+            if !landed && saved.seen.refused.is_none() && chain_now < saved.made.saturating_add(saved.window_ms()) {
                 // Sent, and still able to land.
                 return Ok(status("committed", None, Some(saved.ready_at())));
             }
@@ -6745,7 +6858,7 @@ impl Names {
         registry.renew();
         let (change, made) = registry.commit(&name, &derived, &owner, &secret, term)?;
         let reveal_fee_max = self.cli_setup().ok().map_or(0, |setup| self.reveal_max_fee(&setup));
-        let saved = Commitment {
+        let mut saved = Commitment {
             owner,
             secret,
             made,
@@ -6757,6 +6870,7 @@ impl Names {
             accounts_made: 0,
             revealed: None,
             revealed_at: None,
+            seen: Seen::default(),
         };
         // Kept BEFORE it is sent, as the reveal is (0.21.13: Basecamp stopped during a send, the
         // commit landed and cost its fee, and its secret was lost with nothing to reveal it). A
@@ -6797,13 +6911,20 @@ impl Names {
                 // commitment goes. One that may have gone through (no answer) stays, for the next
                 // ask to look for.
                 if !self.send_was_begun() || !commit_may_have_landed(&why) {
-                    commitments.remove(&registry.program, &name);
+                    match &earlier {
+                        Some(earlier) => commitments.put(&registry.program, &name, earlier),
+                        None => commitments.remove(&registry.program, &name),
+                    }
                     commitments.save();
                 }
                 return Err(returned);
             }
         };
         let confirmed = sent["confirmed"].as_bool().unwrap_or(true);
+        saved.seen.tx = sent["tx"].as_str().map(str::to_owned);
+        saved.seen.landed = confirmed.then(registry::local_now);
+        commitments.put(&registry.program, &name, &saved);
+        commitments.save();
         let mut commit_entry = json!({
             "kind": "name_commit",
             "chain": "lez",
@@ -7168,7 +7289,8 @@ impl Names {
         let publics: Vec<String> = rows.iter().filter(|row| row["kind"] == "public").filter_map(|row| row["account"].as_str().map(str::to_owned)).collect();
         let default = rows.iter().find(|row| row["kind"] == "public" && row["default"] == true).and_then(|row| row["account"].as_str());
         let plan = self.receipt_plan(&dir, &setup.sequencer);
-        let pending = pending_public(&activity::all(&dir), default, &plan.followed);
+        let mut pending = pending_public(&activity::all(&dir), default, &plan.followed);
+        pending.extend(self.faucet_awaited());
         if let Some(main) = default {
             balance_book::first(&scope, main);
         }
@@ -7828,13 +7950,16 @@ fn check_wallet_holds_name(setup: &cli::Setup, registry: &Registry, name: &str, 
 /// each revealed registration's, and whether each pending commitment has landed on chain.
 /// `{names: [the names the wallet holds, as shown], found: [names with a record], landed: [names
 /// it holds], reveal_landed: [revealed names now held by their commitment's owner],
-/// commit_landed: [pending names whose commitment account exists on chain], chain_now: u64?}`.
+/// commit_landed: [pending names whose commitment account exists on chain], chain_now: u64?,
+/// steps: {<hash>: {status, block, fee}}}` (`steps`: what the chain says of the commits of
+/// `step_checks` whose commitment isn't there, and of their reveals when the name isn't held).
 fn mine_read(
     setup: &cli::Setup,
     registry: &Registry,
     remembered: &[String],
     revealed: &[(String, AccountId)],
     pending_checks: &[(String, AccountId, [u8; 32])],
+    step_checks: &[(String, u8, String)],
     known: &HashMap<String, Derived>,
 ) -> Result<Value, String> {
     let held = wallet::accounts(setup)?.public;
@@ -7905,6 +8030,22 @@ fn mine_read(
         }
         (landed_out, absent_out)
     });
+    let mut steps = Map::new();
+    for (name, step, hash) in step_checks {
+        if (*step == 1 && commit_landed.contains(name)) || landed.contains(name) || reveal_landed.contains(name) {
+            continue;
+        }
+        if let Ok(status) = registry::tx_status(&registry.sequencer, hash, registry::Deadline::after(std::time::Duration::from_secs(10))) {
+            steps.insert(
+                hash.clone(),
+                match status {
+                    registry::TxStatus::Pending => json!({ "status": "pending" }),
+                    registry::TxStatus::Applied { block } => json!({ "status": "applied", "block": block }),
+                    registry::TxStatus::Reverted { block, fee } => json!({ "status": "reverted", "block": block, "fee": fee.map(|fee| fee.to_string()) }),
+                },
+            );
+        }
+    }
     let chain_now = if pending_checks.is_empty() { None } else { registry.now().ok() };
     let held_public: Vec<String> = held.iter().map(registry::account_text).collect();
     Ok(json!({
@@ -7916,6 +8057,7 @@ fn mine_read(
         "commit_absent": commit_absent,
         "chain_now": chain_now,
         "held_public": held_public,
+        "steps": steps,
     }))
 }
 
@@ -8390,6 +8532,15 @@ impl NamesModule for Names {
                 all_commitments.iter().filter(|(_, saved)| saved.revealed.is_some()).map(|(name, saved)| (name.clone(), saved.owner)).collect();
             let pending_checks: Vec<(String, AccountId, [u8; 32])> =
                 all_commitments.iter().map(|(name, saved)| (name.clone(), saved.owner, saved.secret)).collect();
+            // The step transactions to ask the chain about when what they made isn't there.
+            let step_checks: Vec<(String, u8, String)> = all_commitments
+                .iter()
+                .flat_map(|(name, saved)| {
+                    let reveal = saved.revealed.clone().filter(|_| saved.seen.held.is_some());
+                    [saved.seen.tx.clone().map(|tx| (name.clone(), 1, tx)), reveal.map(|tx| (name.clone(), 2, tx))]
+                })
+                .flatten()
+                .collect();
             // The reads (the CLI's accounts, each remembered name's record, each revealed
             // registration's, each pending commitment's account) on a thread of its own, the
             // names' derivations there too; what they change here (the names remembered, the
@@ -8407,7 +8558,7 @@ impl NamesModule for Names {
             let snap = self.served.read(&key, std::time::Duration::from_secs(15), served::Lane::Cli, move || {
                 let mut registry = Registry::new(&sequencer, program);
                 registry.chat = chat;
-                mine_read(&setup, &registry, &asked, &revealed, &pending_checks, &known)
+                mine_read(&setup, &registry, &asked, &revealed, &pending_checks, &step_checks, &known)
             });
             let read = match snap.value_or("your names") {
                 Ok(read) => read.clone(),
@@ -8442,11 +8593,31 @@ impl NamesModule for Names {
             // commitment is dropped.
             let local = registry::local_now();
             let mut under_way = Vec::new();
+            // Commits that never got onto the chain and no longer can: said once, with what is
+            // needed to register again.
+            let mut dropped = Vec::new();
             let mut changed = false;
-            for (name, saved) in commitments.all(&registry.program) {
-                if landed.contains(&name) {
-                    commitments.remove(&registry.program, &name);
-                    changed = true;
+            let dir = config_dir();
+            for (name, mut saved) in commitments.all(&registry.program) {
+                if landed.contains(&name) || (saved.revealed.is_some() && reveal_landed.contains(&name)) {
+                    // Done. A reveal that landed for a name not yet remembered (the screen that
+                    // sent it closed before asking again) is remembered. The block it is in can
+                    // still be replaced (0.26.2), so its secret is kept a while longer.
+                    if !landed.contains(&name) {
+                        self.remember(&registry.program, &name);
+                    }
+                    match saved.seen.held {
+                        None => {
+                            saved.seen.held = Some(local);
+                            commitments.put(&registry.program, &name, &saved);
+                            changed = true;
+                        }
+                        Some(since) if local.saturating_sub(since) > HELD_KEPT_MS => {
+                            commitments.remove(&registry.program, &name);
+                            changed = true;
+                        }
+                        Some(_) => {}
+                    }
                     continue;
                 }
                 if saved.expired_by_local_clock(local) {
@@ -8462,31 +8633,92 @@ impl NamesModule for Names {
                     changed = true;
                     continue;
                 }
-                // A reveal that has landed, for a name not yet remembered (the screen that sent it
-                // closed before asking again): remembered, and the commitment dropped.
-                if saved.revealed.is_some() && reveal_landed.contains(&name) {
-                    self.remember(&registry.program, &name);
-                    commitments.remove(&registry.program, &name);
-                    changed = true;
-                    continue;
-                }
                 let owner_text = registry::account_text(&saved.owner);
                 if !held_public.contains(&owner_text) {
                     continue;
                 }
                 let is_landed = commit_landed.contains(&name);
                 let commit_by = saved.made.saturating_add(saved.window_ms());
-                let may_land = !is_landed && match chain_now {
+                let mut may_land = !is_landed && match chain_now {
                     Some(chain) => chain < commit_by,
                     None => local < commit_by.saturating_add(LOCAL_CLOCK_SLACK_MS),
                 };
-                // B-c: once the chain confirms both that the commitment account does not exist
-                // and that the chain clock is past its commit window, it can never land: drop it
-                // from pending.json so it is no longer listed as committed.
-                if !is_landed && !may_land && saved.revealed.is_none() && commit_absent.contains(&name) && chain_now.is_some() {
-                    commitments.remove(&registry.program, &name);
+                let before = saved.clone();
+                // The name was held and isn't any more: its block was replaced. The registration is
+                // under way again, its reveal sent again once the old one can't land.
+                let commit_status = saved.seen.tx.as_ref().map(|tx| read["steps"][tx.as_str()].clone());
+                if saved.seen.held.take().is_some() {
+                    let reveal_status = saved.revealed.as_ref().map(|tx| read["steps"][tx.as_str()].clone());
+                    let last = if saved.revealed.is_some() { &reveal_status } else { &commit_status };
+                    // Given up or handed over since, not undone.
+                    if found.contains(&name) || (!is_landed && last.as_ref().is_some_and(|status| status["status"] == "applied")) {
+                        commitments.remove(&registry.program, &name);
+                        changed = true;
+                        continue;
+                    }
+                    if let (Some(dir), Some(tx), Some(status)) = (&dir, &saved.revealed, &reveal_status) {
+                        if status["status"] == "reverted" {
+                            refuse_step_rows(dir, tx, status);
+                        } else {
+                            follow_step_rows(dir, tx);
+                        }
+                    }
+                }
+                let commit_says = commit_status.as_ref().and_then(|status| status["status"].as_str().map(str::to_owned));
+                if is_landed {
+                    saved.seen.landed.get_or_insert(local);
+                    let back = saved.seen.gone.take().is_some() | saved.seen.refused.take().is_some();
+                    if let (true, Some(dir), Some(tx)) = (back, &dir, &saved.seen.tx) {
+                        follow_step_rows(dir, tx);
+                    }
+                } else if commit_absent.contains(&name) {
+                    match commit_says.as_deref() {
+                        // Run and refused: nothing of it stands, and its fee was charged. Kept, so
+                        // the person sees what happened and registers again in one press; a new
+                        // commit takes its place.
+                        Some("reverted") => {
+                            let status = commit_status.clone().unwrap_or_default();
+                            if let (Some(dir), Some(tx)) = (&dir, &saved.seen.tx) {
+                                refuse_step_rows(dir, tx, &status);
+                            }
+                            saved.seen.refused = Some(json!({ "fee": status["fee"], "block": status["block"] }));
+                            saved.seen.gone = None;
+                            may_land = false;
+                        }
+                        // Taken, and its commitment not in this read: used up by a reveal, or read a moment apart.
+                        Some("applied") => may_land = true,
+                        // It was on the chain and isn't: never dropped on that (it holds the only
+                        // copy of the secret). Waited for, as the block may come back.
+                        _ if saved.seen.landed.is_some() && saved.revealed.is_none() => {
+                            if saved.seen.gone.is_none() {
+                                saved.seen.gone = Some(local);
+                                if let (Some(dir), Some(tx)) = (&dir, &saved.seen.tx) {
+                                    follow_step_rows(dir, tx);
+                                }
+                            }
+                            may_land = may_land || saved.seen.gone.is_some_and(|since| local.saturating_sub(since) < GONE_WAIT_MS);
+                        }
+                        // B-c: never seen on the chain, whose clock is past its window: it can never
+                        // land, so it is no longer listed. While the chain can't be asked about its
+                        // transaction, it stays.
+                        says if !may_land && saved.revealed.is_none() && chain_now.is_some() && (saved.seen.tx.is_none() || says == Some("pending")) => {
+                            dropped.push(json!({
+                                "name": name,
+                                "owner": owner_text,
+                                "term": registry::term_label(saved.term),
+                                // The chain has never seen it, so it took no fee.
+                                "free": says == Some("pending"),
+                            }));
+                            commitments.remove(&registry.program, &name);
+                            changed = true;
+                            continue;
+                        }
+                        _ => {}
+                    }
+                }
+                if saved != before {
+                    commitments.put(&registry.program, &name, &saved);
                     changed = true;
-                    continue;
                 }
                 under_way.push(json!({
                     "name": name,
@@ -8495,6 +8727,11 @@ impl NamesModule for Names {
                     "stage": if saved.revealed.is_some() { "revealed" } else { "committed" },
                     "landed": is_landed,
                     "may_land": may_land,
+                    // It was on the chain, and that block was replaced.
+                    "gone": saved.seen.gone.is_some(),
+                    // The chain refused the commit: `{fee, block, replaced}`, or null.
+                    "refused": saved.seen.refused.as_ref().map(|refused| json!({ "fee": refused["fee"], "block": refused["block"], "replaced": saved.seen.landed.is_some() })),
+                    "term": registry::term_label(saved.term),
                     "ready_at": saved.ready_at(),
                     // The last moment a reveal can still land (chain time, milliseconds).
                     "reveal_by": saved.made.saturating_add(registry::MAX_COMMIT_AGE_MS).saturating_sub(saved.window_ms()),
@@ -8504,7 +8741,7 @@ impl NamesModule for Names {
             if changed {
                 commitments.save();
             }
-            Ok(json!({ "names": read["names"], "pending": under_way }))
+            Ok(json!({ "names": read["names"], "pending": under_way, "dropped": dropped }))
         })())
     }
 
@@ -8884,6 +9121,7 @@ impl NamesModule for Names {
             // its own, one ask per account at a time. A call while it is under way answers that it
             // is (`pending`, asked again by the app); the first call after it ended takes its answer.
             let key = format!("faucet_claim:{url}:{written}");
+            let asked_for = written.clone();
             let kept = self.served.peek(&key);
             if !self.served.inline && kept.updating {
                 return Ok(json!({ "ok": false, "code": "pending", "retry": true, "reason": "Asking the faucet… the test LEZ come once its transfer is in a block." }));
@@ -8902,6 +9140,10 @@ impl NamesModule for Names {
             }
             // Its answer is given once: the next press asks the faucet again.
             self.served.forget(&key);
+            // Whatever it said, the transfer may be on its way (0.26.2): the account is read again
+            // within seconds, then every 20 to 40 s for a while, not at its slow turn.
+            self.faucet_asked.insert(asked_for.clone(), std::time::Instant::now());
+            self.read_soon(&[asked_for]);
             match (snap.value, snap.error) {
                 (Some(value), _) => Ok(value),
                 (None, Some(why)) => Err(why),
@@ -9610,7 +9852,8 @@ impl NamesModule for Names {
                     balance_book::first(&scope, &format!("Public/{main}"));
                 }
             }
-            let pending = pending_public(&activity::all(&dir), None, &[]);
+            let mut pending = pending_public(&activity::all(&dir), None, &[]);
+            pending.extend(self.faucet_awaited());
             let read = self.read_in_background(key, bridge_net::SPLIT_EVERY, move || {
                 let split = bridge_net::Split { scope: &scope, pending: &pending };
                 let mut read = bridge_net::read_with_atas(&fetch_url, &programs, &accounts, &canonical, atas.as_ref(), &fetch_dir, now(), Some(split))?;
@@ -11830,8 +12073,40 @@ impl NamesModule for Names {
                 (Ok(parsed), Ok(checked)) => self.follow_up_for(&app, &parsed, &checked, now),
                 _ => None,
             };
-            if follow.is_none() && self.store().granted(&app).is_empty() {
-                return Err(NOT_CONNECTED.to_owned());
+            let unconnected = follow.is_none() && self.store().granted(&app).is_empty();
+            let main_name = name.trim().is_empty();
+            if unconnected || main_name {
+                // One approval is enough for a plain entry (Names 0.26.2). It is filed from the
+                // app's own words alone: nothing of the wallet or the chain is read, so neither the
+                // answer nor its delay says anything about this person, not even whether they have
+                // a wallet or a main name. What is wrong is said on the sheet, and approval checks
+                // the holder. Registering a name still needs access.
+                let opts = provider::parse_set_text_options(&options_json)?;
+                if main_name && (opts.register_if_free || !opts.clear_keys.is_empty()) {
+                    return Err("an empty name means the person's main name: it takes no register_if_free and no clear_keys".to_owned());
+                }
+                if unconnected && opts.register_if_free {
+                    return Err(NOT_CONNECTED.to_owned());
+                }
+                let name = if main_name { String::new() } else { registry::parse_name(&name)? };
+                self.store().room_for(&app, now)?;
+                let mut request = provider::set_text_request(&app, &name, &key, &value, &summary, &opts.clear_keys, "", false, &opts.term, 0, "fee", now)?;
+                request["account"] = Value::Null;
+                request["quiet"] = json!(true);
+                if main_name {
+                    request["main_name"] = json!(true);
+                    request["display"] = json!("");
+                }
+                let zones = self.zones_now();
+                request["zone"] = json!(zones.current_id());
+                request["zone_name"] = json!(zones.zone().name);
+                request["zone_channel"] = json!(zones.zone().channel);
+                request["network"] = json!(self.net.id());
+                let view = provider::app_view(&request);
+                let store = self.store();
+                store.add(request, now)?;
+                store.save();
+                return Ok(view);
             }
             self.names_here()?;
             let name = registry::parse_name(&name)?;
@@ -12050,6 +12325,9 @@ impl NamesModule for Names {
                 publishers.insert(app, publisher);
             }
         }
+        // Whose window it is and what the person knows it as (0.26.2): an app may ask through its
+        // engine, which has neither.
+        let apps = if pending.is_empty() { None } else { installed_apps::installed() };
         let zones = self.zones_now();
         let here = zones.current_id();
         let store = self.store();
@@ -12128,6 +12406,7 @@ impl NamesModule for Names {
                 request["choices"] = Value::from(offered);
                 request["granted"] = json!(granted);
                 request["publisher"] = publishers.get(&app).cloned().unwrap_or(Value::Null);
+                request["app_about"] = installed_apps::about(apps.as_deref(), &app);
                 // The Names app's own request (Add a token): only the account the person picked.
                 if let Some(pinned) = provider::own_pinned(&request, NAMES_APP).map(str::to_owned) {
                     request["choices"] = json!([{ "account": pinned, "account_kind": "public", "pays": true, "label": "the account you picked", "granted": true }]);
@@ -12184,8 +12463,11 @@ impl NamesModule for Names {
             // that holds it, public or private (independent review, 0.21.21, ported from
             // `point_name` to the generic `set_text`): the sheet names it, approval checks it again.
             if view["kind"] == provider::SET_TEXT && view["action"] == "set_text" {
-                let name = view["name"].as_str().unwrap_or_default().to_owned();
-                match self.resolve_name_holder(&name) {
+                let found = match view["name"].as_str().filter(|name| !name.is_empty()).map(str::to_owned) {
+                    None => self.pin_main_name(view),
+                    Some(name) => Ok(name),
+                };
+                match found.and_then(|name| self.resolve_name_holder(&name)) {
                     Ok((private, holder)) => {
                         let written = provider::account_written(private, &holder);
                         let acct_kind = if private { "private" } else { "public" };
@@ -12373,11 +12655,12 @@ impl NamesModule for Names {
         if let Err(refused) = only_the_names_app() {
             return reply(Err(refused));
         }
+        let apps = installed_apps::installed();
         let store = self.store();
         let grants: Vec<Value> = store
             .grants
             .iter()
-            .map(|(app, grant)| json!({ "app": app, "accounts": grant["accounts"], "since": grant["since"] }))
+            .map(|(app, grant)| json!({ "app": app, "accounts": grant["accounts"], "since": grant["since"], "app_about": installed_apps::about(apps.as_deref(), app) }))
             .collect();
         reply(Ok(Value::from(grants)))
     }
@@ -16215,7 +16498,7 @@ impl Names {
             .collect();
         // History lines of sends whose job ended before their block (0.21.20): read the same way,
         // and settled by their receipt.
-        let followed: Vec<(String, String, String, String, Vec<String>)> = config_dir()
+        let followed: Vec<(String, String, String, String, Vec<String>, bool)> = config_dir()
             .map(|dir| {
                 activity::all(&dir)
                     .into_iter()
@@ -16228,12 +16511,13 @@ impl Names {
                             entry["kind"].as_str().unwrap_or_default().to_owned(),
                             entry["name"].as_str().unwrap_or_default().to_owned(),
                             accounts,
+                            entry["replaced"] == true,
                         ))
                     })
                     .collect()
             })
             .unwrap_or_default();
-        for (act_id, tx, act_kind, act_name, act_accounts) in followed {
+        for (act_id, tx, act_kind, act_name, act_accounts, replaced) in followed {
             let seq = default_seq.clone();
             let key = format!("provider:tx:{seq}:{tx}");
             let (poll_seq, poll_tx) = (seq.clone(), tx.clone());
@@ -16253,7 +16537,7 @@ impl Names {
             let Some(dir) = config_dir() else { continue };
             match val["status"].as_str() {
                 Some("applied") => {
-                    let mut settled = json!({ "state": "done", "follow": Value::Null, "block": val["block"] });
+                    let mut settled = json!({ "state": "done", "follow": Value::Null, "problem": Value::Null, "block": val["block"] });
                     if let Some(fee) = val["fee"].as_str() {
                         settled["fee"] = json!({ "about": Value::Null, "at_most": Value::Null, "paid": fee });
                     }
@@ -16266,7 +16550,10 @@ impl Names {
                     let fee = val["fee"].as_str().map(str::to_owned);
                     let block_text = val["block"].as_u64().map_or_else(String::new, |b| format!(" in block {b}"));
                     let fee_text = fee.as_deref().map_or_else(|| "its fee".to_owned(), |fee| format!("its fee of {fee}"));
-                    let problem = if act_kind == "name_commit" {
+                    let step = if act_kind == "name_commit" { 1 } else { 2 };
+                    let problem = if replaced {
+                        undone_step_line(step, fee.as_deref())
+                    } else if act_kind == "name_commit" {
                         reverted_step_line(1, fee.as_deref())
                     } else if act_kind == "name_reveal" {
                         reverted_step_line(2, fee.as_deref())
@@ -16287,13 +16574,21 @@ impl Names {
                     // commitment (or in-flight reveal mark) so Register / reveal can run again.
                     if !act_name.is_empty() {
                         if let (Ok(registry), Ok(mut commitments)) = (self.registry(), pending()) {
+                            // Only the registration this transaction belongs to: a later one of the
+                            // same name has a commitment of its own.
                             if act_kind == "name_commit" {
-                                if commitments.get(&registry.program, &act_name).is_some() {
-                                    commitments.remove(&registry.program, &act_name);
+                                if let Some(mut saved) = commitments.get(&registry.program, &act_name).filter(|saved| saved.seen.tx.as_ref().is_none_or(|own| *own == tx)) {
+                                    if saved.seen.landed.is_some() || saved.seen.refused.is_some() {
+                                        saved.seen.refused = Some(json!({ "fee": val["fee"], "block": val["block"] }));
+                                        saved.seen.gone = None;
+                                        commitments.put(&registry.program, &act_name, &saved);
+                                    } else {
+                                        commitments.remove(&registry.program, &act_name);
+                                    }
                                     commitments.save();
                                 }
                             } else if act_kind == "name_reveal" {
-                                if let Some(mut saved) = commitments.get(&registry.program, &act_name) {
+                                if let Some(mut saved) = commitments.get(&registry.program, &act_name).filter(|saved| saved.revealed.as_ref().is_none_or(|own| *own == tx)) {
                                     saved.revealed_at = None;
                                     commitments.put(&registry.program, &act_name, &saved);
                                     commitments.save();
@@ -16430,6 +16725,26 @@ impl Names {
             .map(|r| (r["id"].as_str().unwrap_or_default().to_owned(), r["then"]["action"].as_str().unwrap_or("set_text").to_owned()))
     }
 
+    /// The main name for a waiting `set_text` request that asks for it (`main_name`), written into
+    /// the request once: the sheet shows that name and approval changes exactly it, whatever the
+    /// main name becomes meanwhile. The app is told it only after approval (`provider::app_view`).
+    fn pin_main_name(&mut self, view: &mut Value) -> Result<String, String> {
+        let name = match self.verify_saved_main_name(READ_FRESH) {
+            (_, true) => return Err("Checking your main name…".to_owned()),
+            (None, false) => return Err("You have no main name yet. Set one in Names, and this shows it here.".to_owned()),
+            (Some(name), false) => registry::parse_name(&name)?,
+        };
+        let display = format!("{name}{}", registry::NAME_SUFFIX);
+        let store = self.store();
+        let request = store.get_mut(view["id"].as_str().unwrap_or_default()).filter(|request| request["state"] == "pending").ok_or("that request isn't waiting any more")?;
+        for shown in [request, view] {
+            shown["name"] = json!(name);
+            shown["display"] = json!(display);
+        }
+        store.save();
+        Ok(name)
+    }
+
     /// Finds which account of this wallet actually holds `name` (public or private) for a
     /// `set_text` sheet or approval (independent review, 0.21.21: `point_name`'s, now the generic
     /// `set_text`'s). Returns a plain refusal if the name is not registered, held by someone
@@ -16502,6 +16817,9 @@ impl Names {
         let written = provider::account_written(private, &acct_id);
         let bare_account = registry::account_text(&acct_id);
         let name = request["name"].as_str().unwrap_or_default().to_owned();
+        if name.is_empty() {
+            return Err("the name this would change isn't on its sheet yet".to_owned());
+        }
         let key = request["key"].as_str().unwrap_or_default().to_owned();
         let value = request["value"].as_str().unwrap_or_default().to_owned();
         let clear_keys: Vec<String> = request["clear_keys"]
@@ -19240,6 +19558,7 @@ mod tests {
             lez_split: false,
             acct_read: None,
             main_check: None,
+            faucet_asked: HashMap::new(),
             send_begun: std::sync::atomic::AtomicBool::new(false),
         }
     }
@@ -19296,7 +19615,7 @@ mod tests {
         assert!(!config.join("pending.json").exists() && pending().unwrap().all(&[7; 32]).is_empty(), "no commitment kept");
         // The commitment of the OTHER network (another registry) doesn't make it revealable here.
         let mut other = pending().unwrap();
-        other.put(&[8; 32], "alice", &Commitment { owner: registry::parse_account("CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk").unwrap(), secret: [1; 32], made: 1, public: true, term: changes::REGISTER_TERM, private_account: String::new(), auto_account: None, accounts_made: 0, revealed: None, revealed_at: None });
+        other.put(&[8; 32], "alice", &Commitment { owner: registry::parse_account("CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk").unwrap(), secret: [1; 32], made: 1, public: true, term: changes::REGISTER_TERM, private_account: String::new(), auto_account: None, accounts_made: 0, revealed: None, revealed_at: None, seen: Seen::default() });
         other.save();
         let refused = parsed(&names.reveal_name("alice".into(), "CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk".into(), "auto".into()));
         assert!(refused["error"].as_str().unwrap_or_default().contains("is waiting to be revealed"), "{refused}");
@@ -19313,7 +19632,7 @@ mod tests {
         let owner = registry::parse_account(PUBLIC).unwrap();
         let keep = |made: u64| {
             let mut kept = pending().unwrap();
-            kept.put(&[7; 32], "alice", &Commitment { owner, secret: [1; 32], made, public: true, term: changes::REGISTER_TERM, private_account: String::new(), auto_account: None, accounts_made: 0, revealed: None, revealed_at: None });
+            kept.put(&[7; 32], "alice", &Commitment { owner, secret: [1; 32], made, public: true, term: changes::REGISTER_TERM, private_account: String::new(), auto_account: None, accounts_made: 0, revealed: None, revealed_at: None, seen: Seen::default() });
             kept.save();
         };
         // Too old to reveal.
@@ -19414,6 +19733,7 @@ mod tests {
             accounts_made: 2,
             revealed: None,
             revealed_at: None,
+            seen: Seen::default(),
         };
         assert_eq!(Commitment::from_json(&saved.to_json()), Some(saved.clone()));
         // A record written before these fields existed reads with none made.
@@ -19442,6 +19762,7 @@ mod tests {
             accounts_made: 0,
             revealed: Some("ab".into()),
             revealed_at: Some(2_000_000),
+            seen: Seen { tx: Some("cd".into()), landed: Some(3), gone: Some(4), refused: Some(json!({ "fee": "5", "block": 6 })), held: Some(7) },
         };
         assert_eq!(Commitment::from_json(&saved.to_json()), Some(saved.clone()));
         assert_eq!(saved.ready_at(), 1_000_000 + 5 * 60 * 1000);
@@ -22143,6 +22464,34 @@ mod tests {
         std::fs::remove_file(dir.join("wallet").join(cli::STORAGE_FILE)).unwrap();
         let silent = parsed(&names.cli_restore_wallet("abandon ".repeat(23) + "art"));
         assert!(silent["error"].as_str().unwrap_or_default().contains("didn't say its accounts"), "{silent}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 0.26.2, seen live: Somewhere asks through its engine, which has no window; the Names app is
+    /// told which app does, and its name.
+    #[test]
+    fn a_request_says_which_app_s_window_it_belongs_to() {
+        use installed_apps::tests::{plugins, ui};
+        let (mut names, dir) = with_wallet("provider-window", "exit 0");
+        as_caller(logos_rust_sdk::LogosCaller::Module { name: "somewhere_module".into(), instance: None });
+        assert_eq!(parsed(&names.request_access("to post".into()))["success"], true);
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let about = |names: &mut Names| {
+            let read = parsed(&names.pending_requests());
+            assert_eq!(read["value"][0]["app"], "somewhere_module", "{read}");
+            read["value"][0]["app_about"].clone()
+        };
+        assert_eq!(about(&mut names), Value::Null, "the apps can't be read");
+        let apps = plugins("request", &[("somewhere_ui", ui("somewhere_ui", "Somewhere", &["somewhere_module", "names"]))]);
+        installed_apps::PLUGINS.with(|at| *at.borrow_mut() = Some(apps.clone()));
+        assert_eq!(about(&mut names), json!({ "window": "somewhere_ui", "title": "Somewhere" }));
+        std::fs::remove_dir_all(apps.join("somewhere_ui")).unwrap();
+        assert_eq!(about(&mut names), json!({ "window": "", "title": "" }));
+        // The app that asked is told nothing of it.
+        let stored = names.store().requests[0].clone();
+        assert!(stored.get("app_about").is_none(), "{stored}");
+        installed_apps::PLUGINS.with(|at| *at.borrow_mut() = None);
+        let _ = std::fs::remove_dir_all(apps.parent().unwrap());
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -27591,6 +27940,14 @@ mod tests {
         assert_eq!(first["value"]["retry"], true, "{first}");
         assert_eq!(first["value"]["reason"], FAUCET_GETTING_READY, "nothing is asked yet: {first}");
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0);
+        // The account was read a moment ago: its next turn is minutes away (0.26.2, below).
+        let scope = balance_book::scope_of(&names.resolve_wallet(names.cli_wallet.as_deref()).unwrap(), "elsewhere");
+        let _ = balance_book::plan(&scope, std::slice::from_ref(&account), &Default::default());
+        balance_book::all_due_now(&scope);
+        assert_eq!(balance_book::plan(&scope, std::slice::from_ref(&account), &Default::default()), Some(account.clone()));
+        balance_book::done(&scope, &account, true);
+        assert!(balance_book::next_in(&scope, &account).unwrap() > std::time::Duration::from_secs(120));
+        assert!(names.faucet_awaited().is_empty());
         // Asked again, as the app does, until it answers.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         let answered = loop {
@@ -27604,6 +27961,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
         assert_eq!((answered["value"]["ok"].clone(), answered["value"]["amount"].clone()), (json!(true), json!("10000000")), "{answered}");
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1, "the faucet is asked once");
+        // 0.26.2: what it sent is looked for at once, and often for a while. It waited for the
+        // account's slow turn, and the page said "still waiting" with the money already there.
+        assert!(balance_book::next_in(&scope, &account).unwrap() <= std::time::Duration::from_secs(5));
+        assert_eq!(names.faucet_awaited(), [account.clone()]);
+        if let Some(asked) = names.faucet_asked.get_mut(&account) {
+            *asked = std::time::Instant::now().checked_sub(FAUCET_AWAITED).unwrap();
+        }
+        assert!(names.faucet_awaited().is_empty(), "not for ever");
     }
 
     // ── The third stall (2026-11-18, build 31153da on the owner's Basecamp) ──
@@ -29788,6 +30153,7 @@ mod tests {
             accounts_made: 0,
             revealed: None,
             revealed_at: None,
+            seen: Seen::default(),
         };
         let priv_c = Commitment { public: false, ..pub_c.clone() };
         assert_eq!(pub_c.ready_at(), made + 5 * 60 * 1000);
@@ -30737,6 +31103,7 @@ mod tests {
             accounts_made: 0,
             revealed: None,
             revealed_at: None,
+            seen: Seen::default(),
         };
         let mut p = pending().unwrap();
         p.put(&[7; 32], "roykeane", &commit);
@@ -32463,6 +32830,7 @@ mod tests {
             accounts_made: 0,
             revealed: None,
             revealed_at: None,
+            seen: Seen::default(),
         };
         let mut commitments = pending().unwrap();
         commitments.put(&program, "b1landed", &make(landed_secret, now_ms.saturating_sub(10_000)));
@@ -32735,6 +33103,288 @@ mod tests {
         assert_eq!(row["fee"]["paid"], "562032", "{row}");
         assert!(row["problem"].as_str().unwrap_or_default().contains("Step 1 didn't take"), "{row}");
         assert_eq!(pending().unwrap().get(&program, "b2late00"), None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 0.26.2, seen live on the testnet (tx 4fcc7ef8, 2026-12-28): a commit read as done in block
+    /// 33592 was run again in 33593 after the network replaced that block, and refused. Its entry,
+    /// the only copy of its secret, was dropped on the first read that didn't find it, and the
+    /// History went on saying done.
+    #[test]
+    fn a_commit_whose_block_is_replaced_is_kept_and_says_what_happened() {
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let program = [7_u8; 32];
+        let owner = registry::parse_account(PUBLIC).unwrap();
+        let secret = [44_u8; 32];
+        let tx = "4fcc7ef800000000000000000000000000000000000000000000000000000001";
+        let derived = registry::derive("replaced1");
+        let slot = registry::slot_id("replaced1", &derived.id);
+        let promised = registry::commitment(&slot, &registry::owner_tag(&slot, &owner), &secret);
+        let commit_at = registry::account_text(&registry::commitment_address(&program, &promised));
+        let program_text = registry::account_text(&program);
+        let clock_text = registry::account_text(registry::CLOCK_ACCOUNT);
+        let clock_prog_text = registry::account_text(&registry::clock_program());
+        let now_ms = registry::local_now();
+        let script = format!("case \"$*\" in *\"module accounts\"*) echo '{{\"public\":[\"{PUBLIC}\"],\"private\":[]}}' ;; esac");
+        let (mut names, dir) = with_wallet("commit-replaced", &script);
+        names.program = Some(program);
+        // 0: on the chain; 1: gone, its transaction unknown; 2: run again and refused, with the
+        // 0.4.1 receipt (no block in it; `getTransaction` has it).
+        let chain = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let at = chain.clone();
+        names.sequencer = registry::stub_rpc(move |request| {
+            let state = at.load(std::sync::atomic::Ordering::SeqCst);
+            match request["method"].as_str().unwrap_or_default() {
+                "getTransactionReceipt" if state == 2 => {
+                    return registry::rpc_ok(json!({ "success": false, "fee": { "gas_exec": 69642, "gas_stor": 645, "fee_base": 562296, "tip": 0, "refund": 0 } }));
+                }
+                "getTransactionReceipt" if state == 0 => {
+                    return registry::rpc_ok(json!({ "success": true, "fee": { "gas_exec": 28800, "gas_stor": 645, "fee_base": 237720, "tip": 0, "refund": 0 } }));
+                }
+                "getTransactionReceipt" => return registry::rpc_ok(Value::Null),
+                "getTransaction" => return registry::rpc_ok(match state {
+                    0 => json!(["AA==", 33592]),
+                    2 => json!(["AA==", 33593]),
+                    _ => Value::Null,
+                }),
+                _ => {}
+            }
+            let account = request["params"][0]["account_id"].as_str().unwrap_or_default();
+            if account == clock_text {
+                let mut data = vec![64_u8, 65, 1, 0, 0, 0, 0, 0];
+                data.extend_from_slice(&now_ms.to_le_bytes());
+                return registry::rpc_ok(json!({ "nonce": 0, "data": { "shards": { &clock_prog_text: data } } }));
+            }
+            if account == commit_at && state == 0 {
+                let mut data = vec![1_u8];
+                data.extend_from_slice(&now_ms.to_le_bytes());
+                return registry::rpc_ok(json!({ "nonce": 0, "data": { "shards": { &program_text: data } } }));
+            }
+            registry::rpc_ok(json!({ "nonce": 0, "data": { "shards": {} } }))
+        });
+        let mut commitments = pending().unwrap();
+        commitments.put(&program, "replaced1", &Commitment {
+            owner,
+            secret,
+            // Its minute is over: it can't land again.
+            made: now_ms - registry::PUBLIC_TIME_WINDOW_MS - 5_000,
+            public: true,
+            term: registry::TERM_30D,
+            private_account: String::new(),
+            auto_account: None,
+            accounts_made: 0,
+            revealed: None,
+            revealed_at: None,
+            seen: Seen { tx: Some(tx.into()), landed: Some(now_ms), ..Seen::default() },
+        });
+        commitments.save_checked().unwrap();
+        names.log_activity(json!({ "kind": "name_commit", "chain": "lez", "from": format!("Public/{PUBLIC}"), "name": "replaced1", "hash": tx, "fee": { "about": "194048", "at_most": "636156", "paid": "237720" }, "state": "done", "block": 33592 }));
+        let look = |names: &mut Names, state: usize| {
+            chain.store(state, std::sync::atomic::Ordering::SeqCst);
+            names.forget_all_reads();
+            names.served = served::Served::default();
+            let answer = parsed(&names.mine());
+            let rows = parsed(&names.activity(String::new()));
+            let row = rows["value"].as_array().unwrap().iter().find(|e| e["hash"] == tx).cloned().unwrap();
+            assert_eq!(pending().unwrap().get(&program, "replaced1").expect("the secret is kept").secret, secret);
+            assert_eq!(answer["value"]["dropped"], json!([]), "{answer}");
+            (answer["value"]["pending"][0].clone(), row)
+        };
+        let (entry, row) = look(&mut names, 0);
+        assert_eq!((&entry["landed"], &entry["gone"], &row["state"]), (&json!(true), &json!(false), &json!("done")), "{entry} {row}");
+        // One read that doesn't find it: kept and watched, and the row no longer says done.
+        let (entry, row) = look(&mut names, 1);
+        assert_eq!((&entry["landed"], &entry["gone"], &entry["may_land"]), (&json!(false), &json!(true), &json!(true)), "{entry}");
+        assert_eq!((&row["state"], &row["follow"]), (&json!("sending"), &json!(true)), "{row}");
+        // The block comes back: done again, by the chain's own answer.
+        let (entry, _) = look(&mut names, 0);
+        assert_eq!((&entry["landed"], &entry["gone"]), (&json!(true), &json!(false)), "{entry}");
+        names.provider_refresh();
+        let (_, row) = look(&mut names, 0);
+        assert_eq!((&row["state"], &row["block"], &row["fee"]["paid"]), (&json!("done"), &json!(33592), &json!("237720")), "{row}");
+        // Run again and refused: what happened and what it cost, and what registering again needs.
+        let (entry, row) = look(&mut names, 2);
+        assert_eq!(entry["refused"], json!({ "fee": "562296", "block": 33593, "replaced": true }), "{entry}");
+        assert_eq!((&entry["may_land"], &entry["term"], &entry["owner"]), (&json!(false), &json!("30d"), &json!(PUBLIC)), "{entry}");
+        assert_eq!((&row["state"], &row["block"], &row["fee"]["paid"]), (&json!("failed"), &json!(33593), &json!("562296")), "{row}");
+        assert_eq!(row["problem"], "Step 1 was on the chain, but the network replaced that block and the chain didn't take the step the second time. Its fee of 562,296 was charged. Register the name again.");
+        // Nothing to reveal meanwhile, and nothing is sent.
+        let refused = parsed(&names.reveal_name("replaced1".into(), PUBLIC.into(), String::new()));
+        assert_eq!(refused["success"], false, "{refused}");
+        look(&mut names, 2);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The registration of a name that shows as held is kept a while too: the block its reveal
+    /// landed in can be replaced as well.
+    #[test]
+    fn a_held_name_s_commitment_is_kept_a_while_and_comes_back_if_the_name_goes() {
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let program = [7_u8; 32];
+        let owner = registry::parse_account(PUBLIC).unwrap();
+        let derived = registry::derive("heldkept1");
+        let slot = registry::slot_id("heldkept1", &derived.id);
+        let script = format!("case \"$*\" in *\"module accounts\"*) echo '{{\"public\":[\"{PUBLIC}\"],\"private\":[]}}' ;; esac");
+        let (mut names, dir) = with_wallet("held-kept", &script);
+        names.program = Some(program);
+        names.sequencer = registry::stub_chain_at(registry::local_now());
+        let now_ms = registry::local_now();
+        let made = now_ms - 6 * 60 * 1000;
+        let saved = Commitment {
+            owner,
+            secret: [5; 32],
+            made,
+            public: true,
+            term: registry::TERM_1Y,
+            private_account: String::new(),
+            auto_account: None,
+            accounts_made: 0,
+            revealed: Some("ee".repeat(32)),
+            revealed_at: Some(now_ms - 30_000),
+            seen: Seen { tx: Some("dd".repeat(32)), landed: Some(made), ..Seen::default() },
+        };
+        let mut commitments = pending().unwrap();
+        commitments.put(&program, "heldkept1", &saved);
+        commitments.save_checked().unwrap();
+        names.remember(&program, "heldkept1");
+        let held = |on: bool| {
+            registry::RECORDS.with(|records| {
+                records.borrow_mut().clear();
+                if on {
+                    records.borrow_mut().push((derived.id, registry::Resolved::simple(registry::owner_tag(&slot, &owner), registry::NEVER, registry::Profile::bare("heldkept1"), false)));
+                }
+            });
+        };
+        let look = |names: &mut Names| {
+            names.served = served::Served::default();
+            parsed(&names.mine())["value"].clone()
+        };
+        held(true);
+        let shown = look(&mut names);
+        assert_eq!(shown["pending"], json!([]), "{shown}");
+        let kept = pending().unwrap().get(&program, "heldkept1").expect("kept");
+        assert!(kept.seen.held.is_some());
+        // Its block went: under way again, secret and all.
+        held(false);
+        let shown = look(&mut names);
+        assert_eq!((&shown["pending"][0]["name"], &shown["pending"][0]["stage"]), (&json!("heldkept1"), &json!("revealed")), "{shown}");
+        // Back, and settled for half an hour: dropped.
+        held(true);
+        look(&mut names);
+        let mut commitments = pending().unwrap();
+        let mut old = commitments.get(&program, "heldkept1").unwrap();
+        old.seen.held = Some(now_ms - HELD_KEPT_MS - 1_000);
+        commitments.put(&program, "heldkept1", &old);
+        commitments.save();
+        look(&mut names);
+        assert_eq!(pending().unwrap().get(&program, "heldkept1"), None);
+        registry::RECORDS.with(|records| records.borrow_mut().clear());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 0.26.2: one approval is enough for a plain entry, also on "your main name", and the app
+    /// learns nothing before it.
+    #[test]
+    fn set_text_without_access_tells_the_app_nothing_until_approved() {
+        let (mut names, dir) = with_fake_cli("set-text-quiet", "exit 0");
+        let setup = names.cli_setup().unwrap();
+        std::fs::write(&setup.program, "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"names 0.21.18 (LEZ v0.4.1)\"; exit 0; fi\nexit 0\n").unwrap();
+        std::fs::write(setup.wallet.join("names.json"), format!("{{\"public\":\"{PUBLIC}\",\"private\":\"{PRIVATE}\"}}")).unwrap();
+        names.net = Net::Lez04;
+        names.sequencer = registry::stub_chain_at(1_800_000_000_000);
+        let hold = |name: &str, tag: Option<AccountId>| {
+            let derived = registry::derive(name);
+            let slot = registry::slot_id(name, &derived.id);
+            let owner = tag.map_or([0x99; 32], |id| registry::owner_tag(&slot, &id));
+            registry::RECORDS.with(|records| records.borrow_mut().push((derived.id, registry::Resolved::simple(owner, registry::NEVER, registry::Profile::bare(name), false))));
+        };
+        let me = registry::parse_account(PUBLIC).unwrap();
+        hold("mymainname", Some(me));
+        hold("othermain1", Some(me));
+        hold("elsesname1", None);
+        let ask = |names: &mut Names, who: &str, name: &str, options: &str| {
+            as_caller(app(who));
+            parsed(&names.propose_set_text(name.into(), "somewhere".into(), "ab12".into(), "Put me on the map".into(), options.into()))
+        };
+        // What an app sees, without what differs by request.
+        let bare = |view: &Value| {
+            let mut view = view.clone();
+            for own in ["request", "created", "expires", "decided"] {
+                view[own] = Value::Null;
+            }
+            view
+        };
+        // The same answer with no main name, with one, and for a name held, someone else's or free.
+        names.main_name = None;
+        let none = ask(&mut names, "app_a", "", "{}");
+        names.main_name = Some("mymainname".into());
+        let some = ask(&mut names, "app_b", "", "{}");
+        assert_eq!((&none["success"], &some["success"]), (&json!(true), &json!(true)), "{none} {some}");
+        assert_eq!(bare(&none["value"]), bare(&some["value"]));
+        let named: Vec<Value> = ["mymainname", "elsesname1", "freename12"].iter().zip(["app_c", "app_d", "app_e"]).map(|(name, who)| {
+            let mut view = bare(&ask(&mut names, who, name, "{}")["value"]);
+            assert_eq!(view["name"], *name, "{view}");
+            view["name"] = Value::Null;
+            view["display"] = Value::Null;
+            view
+        }).collect();
+        assert!(named[0] == named[1] && named[1] == named[2], "{named:?}");
+        // Registering a name still needs access, and "your main name" takes no other change.
+        assert_eq!(ask(&mut names, "app_f", "freename12", r#"{"register_if_free":true}"#)["error"], NOT_CONNECTED);
+        for options in [r#"{"register_if_free":true}"#, r#"{"clear_keys":["cid"]}"#] {
+            assert!(ask(&mut names, "app_f", "", options)["error"].as_str().unwrap().contains("main name"));
+        }
+
+        let sheet = |names: &mut Names, id: &str| {
+            as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+            parsed(&names.pending_requests())["value"].as_array().unwrap().iter().find(|r| r["id"] == id).cloned().unwrap()
+        };
+        let status = |names: &mut Names, who: &str, id: &str| {
+            as_caller(app(who));
+            parsed(&names.request_status(id.into()))["value"].clone()
+        };
+        let id = some["value"]["request"].as_str().unwrap().to_owned();
+        let shown = sheet(&mut names, &id);
+        assert_eq!((&shown["app"], &shown["name"], &shown["key"], &shown["value"]), (&json!("app_b"), &json!("mymainname"), &json!("somewhere"), &json!("ab12")), "{shown}");
+        assert_eq!(shown["choices"][0]["account"], format!("Public/{PUBLIC}"), "{shown}");
+        // Shown to the person, still not to the app.
+        let waiting = status(&mut names, "app_b", &id);
+        assert!(!waiting.to_string().contains("mymainname") && !waiting.to_string().contains(PUBLIC), "{waiting}");
+        assert_eq!(bare(&waiting), bare(&some["value"]));
+        // The name on the sheet is the one changed, whatever the main name is by then.
+        names.main_name = Some("othermain1".into());
+        assert_eq!(sheet(&mut names, &id)["name"], "mymainname");
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        assert_eq!(approve(&mut names, &id, &format!("Private/{PRIVATE}"))["success"], false, "only its holder");
+        let approved = approve(&mut names, &id, &format!("Public/{PUBLIC}"));
+        assert_eq!(approved["success"], true, "{approved}");
+        let after = status(&mut names, "app_b", &id);
+        assert_eq!((&after["name"], &after["key"]), (&json!("mymainname"), &json!("somewhere")), "{after}");
+        // One approval of one entry: no access.
+        assert!(names.store().granted("app_b").is_empty());
+
+        // Rejected and withdrawn ones never say it either.
+        for (who, reject) in [("app_g", true), ("app_h", false)] {
+            let asked = ask(&mut names, who, "", "{}");
+            let id = asked["value"]["request"].as_str().unwrap().to_owned();
+            assert_eq!(sheet(&mut names, &id)["name"], "othermain1");
+            if reject {
+                parsed(&names.reject_request(id.clone()));
+            } else {
+                as_caller(app(who));
+                assert!(!parsed(&names.cancel_request(id.clone())).to_string().contains("othermain1"));
+            }
+            assert!(!status(&mut names, who, &id).to_string().contains("othermain1"));
+        }
+        // No main name, someone else's name: said on the sheet, with nothing to approve it with.
+        names.main_name = None;
+        let id = ask(&mut names, "app_i", "", "{}")["value"]["request"].as_str().unwrap().to_owned();
+        let shown = sheet(&mut names, &id);
+        assert_eq!(shown["choices"], json!([]), "{shown}");
+        assert!(shown["point_error"].as_str().unwrap().contains("no main name yet"), "{shown}");
+        assert_eq!(approve(&mut names, &id, &format!("Public/{PUBLIC}"))["success"], false);
+        registry::RECORDS.with(|records| records.borrow_mut().clear());
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

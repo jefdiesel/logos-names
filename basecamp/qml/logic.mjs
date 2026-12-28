@@ -778,8 +778,10 @@ export function connectShort(request, hint, preTicked) {
 }
 
 // The name to show for app `app` (its module name), cleaned and cut to 40 characters.
-export function appLabel(app) {
-    var id = clean(String(app || "").replace(/[\r\n\u000B\u000C\u0085\u2028\u2029]+/g, " ")).replace(/\s+/g, " ").trim()
+/// `titles`: what appTitlesWith collected; without a title, the id itself.
+export function appLabel(app, titles) {
+    var title = titles && typeof titles[app] === "string" && app !== "names_ui" && !isPhoneApp(app) ? titles[app] : ""
+    var id = clean(String(title || app || "").replace(/[\r\n\u000B\u000C\u0085\u2028\u2029]+/g, " ")).replace(/\s+/g, " ").trim()
     // The wallet's own requests say "Names Wallet", not its module id (0.23.1, Jef: "wtf is names_ui").
     if (id === "names_ui")
         return "Names Wallet"
@@ -1150,6 +1152,16 @@ export function requestPage(request) {
     if (["nft_list", "nft_transfers", "membership_proof"].indexOf(kind) >= 0)
         return { section: "collectibles", view: "", name: "" }
     return null
+}
+
+/// On the sheet of an app that asks to write one entry without having access (`quiet`, 0.26.2):
+/// what approving tells it, and what it doesn't give.
+export function setTextAccessLine(request) {
+    if (!request || request.kind !== "set_text" || request.quiet !== true)
+        return ""
+    return (request.main_name === true ? "The app isn't told which name this is unless you approve. " : "")
+        + "Approving writes this one entry"
+        + ((request.granted || []).length > 0 ? "." : "; the app gets no access to your accounts.")
 }
 
 /// Shortens a transaction hash for a one-line notice ("deadbe…ef42").
@@ -1665,7 +1677,7 @@ export function activityLine(entry, now, account, labelOf, asItWas, finalityHour
             sign = ""
             break
         }
-        title = "Committed " + (e.name || "a name")
+        title = (e.state === "sending" && e.replaced === true ? "Checking step 1 again for " : "Committed ") + (e.name || "a name")
         sub = "on LEZ, step 1 of 2" + (e.from ? " · from " + whoShown(e.from) : "") + (e.note ? " · " + String(e.note) : "")
         var commitFee = e.fee && typeof e.fee === "object" ? e.fee.paid : e.fee
         amount = commitFee ? grouped(commitFee) : ""
@@ -1896,6 +1908,31 @@ function accountSide(e, kind, page) {
     return null
 }
 
+/// What happened to a registration whose step 1 the chain refused (`refused`: {fee, block,
+/// replaced}), and what it cost.
+export function registerRefusedLine(item) {
+    var r = item && item.refused ? item.refused : {}
+    var fee = /^[0-9]+$/.test(String(r.fee || "")) ? "Its network fee of " + grouped(String(r.fee)) + " LEZ was charged" : "Its network fee was charged"
+    return (r.replaced === true
+        ? "Step 1 of 2 was on the chain, but the network replaced that block and didn't take the step the second time. "
+        : "The chain refused step 1 of 2. ") + fee + "; nothing else was. Register it again."
+}
+
+/// What is said of a registration that is no longer under way: `dropped` ({name, free}) from the
+/// module's `mine`, or nothing known.
+export function registerDroppedLine(name, dropped) {
+    var d = Array.isArray(dropped) ? dropped.find(function(e) { return e && e.name === name }) : null
+    if (!d)
+        return name + ": its registration ended without finishing. Register it again."
+    return name + ": step 1 of 2 never got onto the chain" + (d.free === true ? ", so nothing was charged" : "") + ". Register it again."
+}
+
+/// Whether a registration can only be made again (step 1 didn't take): pressed once, with the
+/// account and term it had.
+export function registerCanRepeat(item) {
+    return !!item && !!item.owner && item.landed === false && item.may_land === false && (!!item.refused || item.gone === true)
+}
+
 /// One line on a name in My names while its two-step registration is under way,
 /// and the result after the reveal lands or fails.
 export function registerProgressLine(item, clock, result, now) {
@@ -1903,6 +1940,12 @@ export function registerProgressLine(item, clock, result, now) {
         return String(result.text)
     if (!item || typeof item !== "object")
         return ""
+    if (item.refused)
+        return registerRefusedLine(item)
+    if (item.gone === true)
+        return item.may_land === false
+            ? "Step 1 of 2 was on the chain, but the network replaced that block and it hasn't come back. Register it again."
+            : "Step 1 of 2 was on the chain, but the network replaced that block. Names is watching for it to come back; nothing to do yet."
     if (item.landed === false) {
         if (item.may_land === false)
             return "Step 1 of 2 didn't land on the chain. Register it again."
@@ -2587,6 +2630,9 @@ export function revealNext(pending, now, askedAt, patienceMs, refused) {
         return null
     for (var i = 0; i < (pending || []).length; i++) {
         var item = pending[i]
+        // Step 1 isn't on the chain (any more): there is nothing to reveal (0.26.2).
+        if (item.refused || item.gone === true)
+            continue
         if (item.ready_at !== null && item.ready_at !== undefined && now < item.ready_at)
             continue
         // One whose reveal was refused (its commitment never landed, or is too old) waits its
@@ -3841,7 +3887,30 @@ export function returnApp(request, others) {
     var app = String(request.app || "")
     if (app === "" || app === "names_ui" || app === "host" || app === "lez_bridge" || app === "names" || isPhoneApp(app))
         return ""
-    return app
+    // Only something with a window (0.26.2): an app's engine ("somewhere_module") has none, and
+    // launching it put up two of Basecamp's error boxes. The module says which installed app it is.
+    var about = request.app_about
+    if (about && typeof about === "object")
+        return about.window === "names_ui" ? "" : String(about.window || "")
+    // Not known which apps are installed: only one that came through Basecamp's own intent, which
+    // only a window sends.
+    return request.via === "intent" ? app : ""
+}
+
+/// `titles` (app id to the name the person knows it by) with those `rows` (requests, grants) say.
+/// The same object when nothing is new.
+export function appTitlesWith(titles, rows) {
+    var next = titles || {}
+    ;(Array.isArray(rows) ? rows : []).forEach(function(row) {
+        if (!row || !row.app || !row.app_about || typeof row.app_about !== "object")
+            return
+        var title = String(row.app_about.title || "")
+        if (title === String(next[row.app] || ""))
+            return
+        next = Object.assign({}, next)
+        next[row.app] = title
+    })
+    return next
 }
 
 /// The answer to an intent (`logos.request`'s `res`: {ok, data, error}): "ok", "cancelled",
@@ -5185,7 +5254,8 @@ export function faucetReply(value, grouped) {
     var waits = ["busy", "rate_limited", "already_today", "pending"]
     var reason = plainNetworkWords(String(v.reason || "")) || (v.code === "already_today" ? "This account already had test LEZ today." : v.code === "faucet_empty" ? "The faucet is empty for now." : v.code === "pending" ? "Asking the faucet…" : "The faucet said no.")
     // `pending`: the module asks the faucet on its own thread; the app asks it again for the answer.
-    return { line: reason, kind: v.code === "pending" ? "working" : waits.indexOf(String(v.code || "")) >= 0 ? "waiting" : "problem", retry: v.retry === true, pending: v.code === "pending" }
+    return { line: reason, kind: v.code === "pending" ? "working" : waits.indexOf(String(v.code || "")) >= 0 ? "waiting" : "problem", retry: v.retry === true, pending: v.code === "pending",
+        already: v.code === "already_used" || v.code === "already_today" }
 }
 
 // ── Private claim and private send-back, from a private account (rfp-022
@@ -7513,6 +7583,8 @@ export function pendingRowSummary(entry, opts) {
         || o.refused === true
         || (result !== null && result.kind === "problem")
 
+    if (!expiredByClock && registerCanRepeat(e))
+        return { name: name, failed: true, inProgress: false, reason: "", line: name + ": " + registerProgressLine(e), canRetry: true, canRepeat: true, canDismiss: true }
     if (failed) {
         var info = expiredByClock
             ? { reason: "24-hour window expired", resumable: false }
@@ -8009,7 +8081,8 @@ export const PENDING_READ_MS = 20000
 /// Whether the registrations are to be read again now: while a commit is looked for, or a
 /// registration is under way (its reveal must go out even if a read failed or was missed).
 export function pendingReadDue(follow, pendingNames) {
-    return !!(follow && follow.name) || (Array.isArray(pendingNames) && pendingNames.length > 0)
+    // One the chain refused is over until the person registers it again.
+    return !!(follow && follow.name) || (Array.isArray(pendingNames) && pendingNames.some(function(p) { return !(p && p.refused) }))
 }
 
 /// How long a change that got no answer (the wallet still working: 1-8 minutes in the first
@@ -10144,7 +10217,47 @@ export function registerDisabledReason(opts) {
 
 export const FAUCET_WAITING_LINE = "Asked the faucet. Test LEZ usually arrives in a minute or two."
 export const FAUCET_POLL_MS = 15000
-export const FAUCET_POLL_WINDOW_MS = 240000
+export const FAUCET_POLL_WINDOW_MS = 600000
+/// How long a claim whose test LEZ hasn't shown yet makes the faucet's "already got it" mean
+/// "it was sent", not "no" (0.26.2).
+export const FAUCET_CLAIM_KEEP_MS = 1800000
+export const FAUCET_SENT_LINE = "The faucet already sent it, and it is on its way. Names shows it here as soon as it arrives."
+export const FAUCET_LATE_LINE = "Not here yet. The network can take a while; Names shows it as soon as your balance has it."
+
+/// A press of "Get test LEZ": the claim to carry, {before, claimAt, earlier}. A claim made in the
+/// last half hour and not seen to arrive keeps its own balance to compare with (`earlier`); else
+/// a new one starts from `balance`.
+export function faucetClaimStart(prior, balance, nowMs) {
+    var p = prior && typeof prior === "object" ? prior : {}
+    var at = Number(p.claimAt) || 0
+    var now = Number(nowMs) || 0
+    if (at > 0 && now - at < FAUCET_CLAIM_KEEP_MS)
+        return { before: String(p.before === undefined || p.before === null ? "" : p.before), claimAt: at, earlier: true }
+    return { before: String(balance === undefined || balance === null ? "" : balance), claimAt: 0, earlier: false }
+}
+
+/// The account's state after the faucet's answer `reply` (`faucetReply`) for `claim`. A "done" is
+/// watched until the balance shows it; an "already got it" for a claim of ours that hasn't shown
+/// is a wait; any other answer is as the faucet said it.
+export function faucetAnswered(reply, claim, nowMs) {
+    var now = Number(nowMs) || 0
+    var c = claim || {}
+    if (reply.kind === "done")
+        return { busy: false, line: reply.line, kind: "done", before: c.before, claimAt: now, watchUntil: now + FAUCET_POLL_WINDOW_MS }
+    // Still no answer after minutes of asking: it was asked, so it is watched for.
+    if (reply.pending)
+        return faucetUnanswered(c, now)
+    if (reply.already && c.earlier)
+        return { busy: false, line: FAUCET_SENT_LINE, kind: "waiting", before: c.before, claimAt: c.claimAt, watchUntil: now + FAUCET_POLL_WINDOW_MS }
+    return { busy: false, line: reply.line, kind: reply.kind, before: c.before, claimAt: c.earlier ? c.claimAt : 0, watchUntil: c.earlier ? now + FAUCET_POLL_WINDOW_MS : 0 }
+}
+
+/// The state of a claim the faucet was asked for and didn't answer in time.
+export function faucetUnanswered(claim, nowMs) {
+    var now = Number(nowMs) || 0
+    var c = claim || {}
+    return { busy: false, line: FAUCET_WAITING_LINE, kind: "waiting", before: c.before, claimAt: c.earlier ? c.claimAt : now, watchUntil: now + FAUCET_POLL_WINDOW_MS }
+}
 
 /// True when a faucet request was sent and then timed out waiting for the HTTP/RPC response
 /// (the faucet waits ~60-70 s for its transaction to land in a block). False when the request
@@ -10174,14 +10287,17 @@ export function bridgeNetNativeFor(bridgeNet, account, wallet) {
     if (want === "")
         return ""
     var accts = bridgeNet && bridgeNet.read && Array.isArray(bridgeNet.read.accounts) ? bridgeNet.read.accounts : []
+    var unseen = ""
     for (var i = 0; i < accts.length; i++) {
         var a = accts[i]
         if (!a || String(a.account || "").replace(/^Public\//, "") !== want)
             continue
         if (a.found === true && a.native !== undefined && a.native !== null && /^[0-9]+$/.test(String(a.native)))
             return String(a.native)
+        // Not on the chain when it was read; the wallet's own read may be newer (0.26.2: this
+        // "0" hid test LEZ the wallet already showed).
         if (a.found === false)
-            return "0"
+            unseen = "0"
     }
     var w = Array.isArray(wallet) ? wallet : []
     for (var j = 0; j < w.length; j++) {
@@ -10189,7 +10305,7 @@ export function bridgeNetNativeFor(bridgeNet, account, wallet) {
         if (wa && String(wa.account || "").replace(/^Public\//, "") === want && wa.balance !== undefined && wa.balance !== null && /^[0-9]+$/.test(String(wa.balance)))
             return String(wa.balance)
     }
-    return ""
+    return unseen
 }
 
 /// Reconciles `faucetState` against the latest balances:
@@ -10213,7 +10329,8 @@ export function reconcileFaucetStates(faucetState, bridgeNet, wallet, nowMs) {
         }
         var watchUntil = Number(st.watchUntil) || 0
         var before = st.before !== undefined && st.before !== null ? String(st.before) : ""
-        var canClear = !st.busy && (st.kind === "waiting" || st.kind === "problem" || watchUntil > 0)
+        var claimed = Number(st.claimAt) > 0
+        var canClear = !st.busy && (claimed || st.kind === "waiting" || st.kind === "problem" || watchUntil > 0)
         if (canClear) {
             var nowBal = bridgeNetNativeFor(bridgeNet, acct, wallet)
             var rose = false
@@ -10228,13 +10345,14 @@ export function reconcileFaucetStates(faucetState, bridgeNet, wallet, nowMs) {
                 }
             }
             if (rose) {
-                next[acct] = { busy: false, line: "Arrived: +" + grouped(diff) + " LEZ.", kind: "done", before: "", watchUntil: 0 }
+                // "Got X LEZ" is said already; now it shows in the balance, and the claim is over.
+                next[acct] = st.kind === "done" ? Object.assign({}, st, { before: "", claimAt: 0, watchUntil: 0 }) : { busy: false, line: "Arrived: +" + grouped(diff) + " LEZ.", kind: "done", before: "", watchUntil: 0 }
                 changed = true
                 arrived = true
                 continue
             }
             if (watchUntil > 0 && now > 0 && now >= watchUntil) {
-                next[acct] = { busy: false, line: "Still waiting for test LEZ. Refresh your balance in a moment or try the faucet again.", kind: "waiting", before: before, watchUntil: 0 }
+                next[acct] = Object.assign({}, st, st.kind === "done" ? { watchUntil: 0 } : { line: FAUCET_LATE_LINE, kind: "waiting", watchUntil: 0 })
                 changed = true
                 continue
             }

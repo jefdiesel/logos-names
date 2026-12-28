@@ -2072,6 +2072,21 @@ for _name, _req, _named in [("approve-intent-calls", _INTENT_CALLS, ""), ("appro
     MOCKS[_name] = _TOK_MOCK
     HEIGHTS[_name] = 1500
 
+# Names 0.26.2: an app without access writes one entry on the main name (one sheet), asked by its engine
+# module: the title says the app's name, the line says the module. And step 1 of a registration whose
+# block the network replaced: what happened, what it cost, "Register again".
+_ENGINE_SET = {"id": "r1", "kind": "set_text", "app": "somewhere_module", "app_about": {"window": "somewhere_ui", "title": "Somewhere"}, "quiet": True, "main_name": True,
+               "created": 0, "expires": 4102444800000, "name": "jef", "display": "jef", "key": "somewhere", "value": "v1:4f0c", "app_summary": "Link your Somewhere profile",
+               "clear_keys": [], "action": "set_text", "granted": [], "choices": [], "zone_in_use": True}
+SCENARIOS["approve-engine-set-text"] = 'root.openWallet("home"); Qt.callLater(function() { root.setWalletNet("0.4"); root.againAfter(300, function() { var r = %s; root.appTitles = Logic.appTitlesWith({}, [r]); root.appRequests = [r]; root.appChosenFor = "r1"; if (root.appShown(r.app) !== "Somewhere" || root.appWho(r.app).indexOf("(somewhere_module)") < 0) console.warn("CHECK FAILED: " + root.appWho(r.app)) }) })' % json.dumps(_ENGINE_SET)
+MOCKS["approve-engine-set-text"] = _TOK_MOCK
+HEIGHTS["approve-engine-set-text"] = 1300
+SCENARIOS["names-register-replaced"] = SCENARIOS["names-reveal-countdown"]
+HEIGHTS["names-register-replaced"] = 1500
+MOCKS["names-register-replaced"] = {"busy": ["pending_requests", "pending_inscriptions"],
+    "pending": [{"name": "m2-test-111", "display": "m2-test-111.lez", "owner": "Public/CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk", "term": "1y", "stage": "committed", "ready_in": -3, "by_in": 1400,
+                 "tx": "ab" * 32, "landed": False, "may_land": False, "refused": {"fee": "562296", "block": 33593, "replaced": True}}]}
+
 # Names 0.23 Step 9: 1:1 LEZ <-> wLEZ wrap approval sheet, 1:1 Swap quote, and look-alike warning.
 _WLEZ_PROG = "WLEZprog11111111111111111111111111111111111"
 _WLEZ_DEF = "WLEZdef111111111111111111111111111111111111"

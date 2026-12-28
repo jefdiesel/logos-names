@@ -288,6 +288,10 @@ pub fn capabilities() -> Value {
         "follow_ups": [SET_TEXT],
         "intent_status": true,
         "tx_landed": true,
+        // `propose_set_text` of a plain entry needs no access first, and an empty name means the
+        // person's main name, told to the app only once approved (Names 0.26.2).
+        "set_text_without_access": true,
+        "set_text_main_name": true,
         "kinds": [
             CONNECT,
             TRANSFER,
@@ -1965,6 +1969,16 @@ pub fn app_view(request: &Value) -> Value {
                 view[key] = request[key].clone();
             }
             zone_view(&mut view, request);
+            // One asked for without access (or for the main name) says only what the app itself
+            // wrote until the person approves it (Names 0.26.2).
+            if hide_account && request["quiet"] == true {
+                view["zone"] = Value::Null;
+                view["zone_channel"] = Value::Null;
+                if request["main_name"] == true {
+                    view["name"] = json!("");
+                    view["display"] = json!("");
+                }
+            }
         }
         Some(INSCRIBE) => {
             for key in ["chain", "says", "submission", "text", "fee", "channel", "msg_id"] {
@@ -2822,6 +2836,7 @@ mod tests {
             assert!(cap["fields"][removed].is_null(), "removed kind {removed} must not have fields");
         }
         assert_eq!(cap["fields"][CALLS], json!(["calls", "summary", "prefer", "label", "tx_refs", "then"]));
+        assert_eq!((&cap["set_text_without_access"], &cap["set_text_main_name"]), (&json!(true), &json!(true)));
         assert_eq!(cap["fields"][SET_TEXT], json!(["name", "key", "value", "summary", "clear_keys", "register_if_free", "term"]));
     }
 

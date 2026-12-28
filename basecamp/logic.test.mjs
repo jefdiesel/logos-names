@@ -1361,7 +1361,7 @@ import { inscribeTitle, inscribeChoice, inscribeFirstChoice, inscribeFee, inscri
   check("faucet: got, in a block", faucetReply({ ok: true, amount: "10000000", block: "11222" }, grouped), { line: "Got 10,000,000 LEZ · block 11222.", kind: "done", retry: false });
   // The module asks the faucet on its own thread: until its answer is in it says pending, a working
   // line (never red), and the app asks it again for the answer.
-  check("faucet: an ask under way is working, asked again", faucetReply({ ok: false, code: "pending", retry: true, reason: "Asking the faucet…" }), { line: "Asking the faucet…", kind: "working", retry: true, pending: true });
+  check("faucet: an ask under way is working, asked again", faucetReply({ ok: false, code: "pending", retry: true, reason: "Asking the faucet…" }), { line: "Asking the faucet…", kind: "working", retry: true, pending: true, already: false });
   check("faucet: refusals plainly, waits not red", [faucetReply({ ok: false, code: "already_today", reason: "Once a day per account." }).kind, faucetReply({ ok: false, code: "busy", retry: true }).retry, faucetReply({ ok: false, code: "bad_key" }).kind, faucetReply({ ok: false, code: "faucet_empty" }).line],
     ["waiting", true, "problem", "The faucet is empty for now."]);
 }
@@ -2273,8 +2273,8 @@ check("nameNftOf: a v8 resolve answer's nft, in the card's shape", [
 {
   // Back to the app that asked, once its request is answered (basecamp.apps.launch).
   const { returnApp } = await import("./qml/logic.mjs");
-  check("returnApp: a Basecamp app that asked", returnApp({ app: "vesting_ui" }, 0), "vesting_ui");
-  check("returnApp: stays when another request waits, or when that is not known", [returnApp({ app: "vesting_ui" }, 1), returnApp({ app: "vesting_ui" }, -1)], ["", ""]);
+  check("returnApp: a Basecamp app that asked", returnApp({ app: "vesting_ui", app_about: { window: "vesting_ui", title: "Vest" } }, 0), "vesting_ui");
+  check("returnApp: stays when another request waits, or when that is not known", [returnApp({ app: "vesting_ui", app_about: { window: "vesting_ui" } }, 1), returnApp({ app: "vesting_ui", app_about: { window: "vesting_ui" } }, -1)], ["", ""]);
   check("returnApp: known core modules, this app, the host, nobody: nowhere",
     [returnApp({ app: "lez_bridge" }, 0), returnApp({ app: "names" }, 0), returnApp({ app: "names_ui" }, 0), returnApp({ app: "host" }, 0), returnApp({ app: "" }, 0), returnApp(null, 0)],
     ["", "", "", "", "", ""]);
@@ -2835,9 +2835,9 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   ], [true, true, true, true, false]);
 
   // Version 0.21.2 in Main.qml and metadata.json.
-  check("Main.qml version: app 0.26.1, module 0.26.1", [
-    qml.includes('readonly property string neededModule: "0.26.1"'),
-    qml.includes('readonly property string appVersion: "0.26.1"'),
+  check("Main.qml version: app 0.26.2, module 0.26.2", [
+    qml.includes('readonly property string neededModule: "0.26.2"'),
+    qml.includes('readonly property string appVersion: "0.26.2"'),
   ], [true, true]);
 }
 
@@ -2879,7 +2879,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   const logicSrc = readFileSync(new URL("./qml/logic.mjs", import.meta.url), "utf8");
   const meta = JSON.parse(readFileSync(new URL("./metadata.json", import.meta.url), "utf8"));
-  check("metadata.json version 0.26.1 (module 0.26.1)", [meta.version, meta.dependencies[0].version], ["0.26.1", ">=0.26.1"]);
+  check("metadata.json version 0.26.2 (module 0.26.2)", [meta.version, meta.dependencies[0].version], ["0.26.2", ">=0.26.2"]);
   check("Main.qml stops calling it payment address (lezpay:...)", [
     qml.includes("payment address (lezpay:"),
     qml.includes("Your payment address"),
@@ -2943,8 +2943,8 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes("chunkProgressTimer"),
     qml.includes('import "vesting.mjs"'),
     qml.includes('id: vestFlick'),
-    qml.includes('readonly property string neededModule: "0.26.1"'),
-    qml.includes('readonly property string appVersion: "0.26.1"'),
+    qml.includes('readonly property string neededModule: "0.26.2"'),
+    qml.includes('readonly property string appVersion: "0.26.2"'),
     !qml.includes("!value.cli && cliPath === \"\" && !toolAutoTried"),
   ], [true, true, true, true, false, false, false, false, false, false, true, true, true]);
 }
@@ -3044,7 +3044,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     modMeta.version,
     Array.isArray(modMeta.dependencies) && modMeta.dependencies.length === 0,
     (appMeta.dependencies || []).some(d => d.name === "delivery_module"),
-  ], ["0.26.1", true, true]);
+  ], ["0.26.2", true, true]);
 
   check("Main.qml removes chat_module completely", [
     qml.includes("chat_module"),
@@ -3813,12 +3813,12 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   // 0.23.8: multi-step token sends finish in one job, honest fees, not-sent copy, duplicate guard.
   // 0.23.9: headless round 1 fixes (faucet profile URL, live registration hold, followed sends, balances, narrow Assets, Send/Swap copy).
   // 0.23.10: a pool job re-reads the token accounts it moves tokens through (round 3 E-b).
-  check("0.26.1: app, module and Rust lib 0.26.1", [
+  check("0.26.2: app, module and Rust lib 0.26.2", [
     appMeta.version,
     appMeta.dependencies[0].version,
     modMeta.version,
-    libRs.includes('const MODULE_VERSION: &str = "0.26.1";'),
-  ], ["0.26.1", ">=0.26.1", "0.26.1", true]);
+    libRs.includes('const MODULE_VERSION: &str = "0.26.2";'),
+  ], ["0.26.2", ">=0.26.2", "0.26.2", true]);
 }
 
 // Names 0.21 (call_reaches_tokens): a public call that reaches token accounts shows what its trial
@@ -6566,7 +6566,7 @@ check("poolAgreedText: add and remove carry the plan; bad or missing values ask 
       [two.map(p => Logic.phoneNamed(p, two)), Logic.phoneShown(app, two, []), Logic.phoneShown(app, two.slice(0, 1), [])],
       [["Pixel 8 (your phone), key 0123 4567", "pixel 8 (your phone), key fedc ba98", "Old (your phone)"], "Pixel 8 (your phone), key 0123 4567", "Pixel 8 (your phone)"])
   }
-  check("phone: answering its request never goes back to an app", [Logic.returnApp({ app }, 0), Logic.returnApp({ app: "tips_ui" }, 0)], ["", "tips_ui"])
+  check("phone: answering its request never goes back to an app", [Logic.returnApp({ app, app_about: { window: "tips_ui" } }, 0), Logic.returnApp({ app: "tips_ui", app_about: { window: "tips_ui" } }, 0)], ["", "tips_ui"])
   check("phone: which part of Settings shows",
     [Logic.phonePart(null, null), Logic.phonePart({ messages_on: false, phones: [] }, null), Logic.phonePart({ messages_on: true, phones: [] }, null), Logic.phonePart({ messages_on: true, phones: [{}] }, null),
      Logic.phonePart({ messages_on: true, offer: { expires: 1 }, phones: [] }, { qr: "x" }), Logic.phonePart({ messages_on: true, offer: { expires: 1 }, phones: [] }, null), Logic.phonePart({ messages_on: true, waiting: { id: "a" }, phones: [{}] }, null)],
@@ -7550,6 +7550,87 @@ console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
     [seenOf("alice", "alice"), seenOf("Public/" + id, "Public/" + id), seenOf(one.initialKey, one.initialKey), seenOf("Public/" + id + " " + one.publicKeys[0], one.initialKey)],
     ["Public: it goes from your public account to the name's public account. Everyone can see who paid whom, and how much.",
       ...Array(3).fill("Public: it goes from your public account to that public account. Everyone can see who paid whom, and how much.")]);
+}
+
+// Names 0.26.2.
+{
+  const L = await import("./qml/logic.mjs");
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+
+  // The app that asked: only something with a window is launched, and the person reads its name.
+  const engine = { app: "somewhere_module", app_about: { window: "somewhere_ui", title: "Somewhere" } };
+  check("back to the app: an engine's own window, never the engine",
+    [L.returnApp(engine, 0), L.returnApp({ ...engine, app_about: { window: "", title: "" } }, 0), L.returnApp({ app: "somewhere_module", app_about: null }, 0), L.returnApp({ app: "somewhere_module" }, 0),
+      L.returnApp({ app: "chunktech", via: "intent", app_about: null }, 0), L.returnApp({ ...engine, app_about: { window: "names_ui" } }, 0)],
+    ["somewhere_ui", "", "", "", "chunktech", ""]);
+  const titles = L.appTitlesWith({}, [engine, { app: "old_ui" }, null, { app: "names_ui", app_about: { title: "Evil" } }]);
+  check("app names: from what the module read, the id without one, never over Names' own or a phone",
+    [L.appLabel("somewhere_module", titles), L.appLabel("old_ui", titles), L.appLabel("names_ui", titles), L.appLabel("somewhere_module"), L.appLabel("phone:0123456789abcdef", { "phone:0123456789abcdef": "Vest" })],
+    ["Somewhere", "old_ui", "Names Wallet", "somewhere_module", "Your phone"]);
+  check("app names: nothing new keeps the object; a name that went away goes",
+    [L.appTitlesWith(titles, [engine]) === titles, L.appLabel("somewhere_module", L.appTitlesWith(titles, [{ ...engine, app_about: { window: "", title: "" } }]))], [true, "somewhere_module"]);
+  const who = new Function("Logic", "appShown", qml.slice(qml.indexOf("    function appWho(app) {"), qml.indexOf("    Timer {\n        id: returnTimer")) + "; return appWho")(L, (a) => L.appLabel(a, titles));
+  check("the sheet: the name in the title, the module id in \"Asked by the app\"",
+    [who("somewhere_module"), who("old_ui"), /return Logic\.isPhoneApp\(app\) \? .* : Logic\.appLabel\(app, appTitles\)/.test(qml), (qml.match(/appTitles = Logic\.appTitlesWith\(appTitles, value\)/g) || []).length],
+    ["“Somewhere” (somewhere_module)", "“old_ui”", true, 2]);
+
+  // The faucet: a claim of ours that hasn't shown is on its way, a second one is refused.
+  const used = L.faucetReply({ ok: false, code: "already_used", reason: "This account already got its free test LEZ: once per account, ever." }, L.grouped);
+  const T = 1800000000000;
+  const first = L.faucetClaimStart(null, "0", T);
+  const sent = L.faucetUnanswered(first, T);
+  const again = L.faucetClaimStart(sent, "0", T + 540000);
+  const calm = L.faucetAnswered(used, again, T + 540000);
+  check("faucet: asked again before it shows, it says sent and on its way, and goes on watching",
+    [first, sent.claimAt, again, calm.kind, calm.line, calm.watchUntil > T + 540000, /already got|once per account/.test(calm.line)],
+    [{ before: "0", claimAt: 0, earlier: false }, T, { before: "0", claimAt: T, earlier: true }, "waiting", L.FAUCET_SENT_LINE, true, false]);
+  check("faucet: a real second claim is refused in the faucet's words",
+    [used, L.faucetClaimStart({ claimAt: 0 }, "5", T), L.faucetClaimStart(sent, "5", T + L.FAUCET_CLAIM_KEEP_MS)].map((x) => x.kind || x.earlier).concat(
+      [L.faucetAnswered(used, L.faucetClaimStart(null, "5", T), T).kind, L.faucetAnswered(used, L.faucetClaimStart(null, "5", T), T).line, L.faucetAnswered(used, L.faucetClaimStart(null, "5", T), T).watchUntil]),
+    ["problem", false, false, "problem", used.line, 0]);
+  const me = "Public/me";
+  const read = (native) => ({ read: { accounts: [{ account: me, found: native !== null, native: native }] } });
+  const wallet = [{ account: me, balance: "30000000" }];
+  check("faucet: an old \"not on the chain\" read doesn't hide the balance the wallet has",
+    [L.bridgeNetNativeFor(read(null), me, wallet), L.bridgeNetNativeFor(read(null), me, []), L.bridgeNetNativeFor(read("7"), me, wallet)], ["30000000", "0", "7"]);
+  const state = (st, net, w, now) => { const got = L.reconcileFaucetStates({ [me]: st }, net, w, now); return (got.next || got.state || got)[me]; };
+  const arrived = state(calm, read(null), wallet, T + 555000);
+  const late = state(calm, read(null), [], calm.watchUntil);
+  check("faucet: it is told when it arrives, and after the window it says so without a refusal",
+    [arrived.line, arrived.kind, late.line, late.kind, late.claimAt, state(late, read("30000000"), [], calm.watchUntil + 60000).line],
+    ["Arrived: +30,000,000 LEZ.", "done", L.FAUCET_LATE_LINE, "waiting", T, "Arrived: +30,000,000 LEZ."]);
+
+  // A registration whose step 1 was on the chain and is not any more.
+  const refused = { name: "bob", owner: "Public/me", term: "1", landed: false, may_land: false, refused: { fee: "562296", block: 33593, replaced: true }, ready_at: 5 };
+  const gone = { name: "bob", owner: "Public/me", landed: false, may_land: true, gone: true, ready_at: 5 };
+  check("register: what happened and what it cost",
+    [L.registerProgressLine(refused), L.registerRefusedLine({ refused: { fee: "9" } }), L.registerProgressLine(gone), L.registerProgressLine({ ...gone, may_land: false })],
+    ["Step 1 of 2 was on the chain, but the network replaced that block and didn't take the step the second time. Its network fee of 562,296 LEZ was charged; nothing else was. Register it again.",
+      "The chain refused step 1 of 2. Its network fee of 9 LEZ was charged; nothing else was. Register it again.",
+      "Step 1 of 2 was on the chain, but the network replaced that block. Names is watching for it to come back; nothing to do yet.",
+      "Step 1 of 2 was on the chain, but the network replaced that block and it hasn't come back. Register it again."]);
+  check("register: an entry that is gone from the list never says more than is known",
+    [L.registerDroppedLine("bob", [{ name: "bob", free: true }]), L.registerDroppedLine("bob", [{ name: "bob", free: false }]), L.registerDroppedLine("bob", [])],
+    ["bob: step 1 of 2 never got onto the chain, so nothing was charged. Register it again.", "bob: step 1 of 2 never got onto the chain. Register it again.", "bob: its registration ended without finishing. Register it again."]);
+  check("register: again only when it can't land any more; no step 2 and no more reads for a refused one",
+    [L.registerCanRepeat(refused), L.registerCanRepeat(gone), L.registerCanRepeat({ ...gone, may_land: false }), L.registerCanRepeat({ ...refused, owner: "" }),
+      L.revealNext([refused, gone], 10, 0, 1, {}), L.pendingReadDue(null, [refused]), L.pendingReadDue(null, [gone]), L.pendingRowSummary(refused, {}).canRepeat === true],
+    [true, false, true, false, null, false, true, true]);
+  check("register: history doesn't call a step done while it is looked for again",
+    [L.activityLine({ kind: "name_commit", state: "sending", replaced: true, name: "bob", at: 1 }, 2).title, L.activityLine({ kind: "name_commit", state: "done", name: "bob", at: 1 }, 2).title],
+    ["Checking step 1 again for bob", "Committed bob"]);
+  check("register: \"Register again\" is one press, on My names, Settings and a finished row",
+    [(qml.match(/label: .*"Working…" : "Register again"/g) || []).length === 3, (qml.match(/registerAgain\(/g) || []).length >= 4, qml.includes("Logic.registerDroppedLine(")], [true, true, true]);
+
+  // One approval for an app that writes a text entry.
+  check("set_text without access: the sheet says what approving tells and gives",
+    [L.setTextAccessLine({ kind: "set_text", quiet: true, main_name: true, granted: [] }), L.setTextAccessLine({ kind: "set_text", quiet: true, granted: ["a"] }), L.setTextAccessLine({ kind: "set_text" }), L.setTextAccessLine({ kind: "call", quiet: true })],
+    ["The app isn't told which name this is unless you approve. Approving writes this one entry; the app gets no access to your accounts.", "Approving writes this one entry.", "", ""]);
+
+  // "Binding loop for picked": the bubble's length comes from the text, not from the Text item.
+  const picked = qml.slice(qml.indexOf("picked:"), qml.indexOf("picked:") + 400);
+  check("messages: what is picked doesn't read the bubble it changes", [picked.includes("Logic.msgBodyText(modelData.text).length"), picked.includes("bubbleText.length")], [true, false]);
+  check("a reveal that is refused as busy says the module's reason in the log", qml.includes('console.log("names_ui: reveal:", message, why || "")'), true);
 }
 
 process.exit(failures ? 1 : 0);

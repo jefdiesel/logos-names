@@ -55,6 +55,12 @@ pub const V2_AD_LEN: usize = 1 + 32 + MLKEM_CT_LEN;
 pub const V2_HEADER_LEN: usize = 1 + 32 + MLKEM_CT_LEN + 24;
 pub const V2_OVERHEAD: usize = V2_HEADER_LEN + TAG_LEN;
 pub const PAD_CLASSES: [usize; 4] = [512, 2048, 8192, 15872];
+/// The smallest plaintext a chat is sent with, by version: a size of [`PAD_CLASSES`], so every
+/// reader already opens it (it is only a longer `p`). The Logos delivery node often holds a message
+/// under about 2 KB for 10 to 12 s before it goes out, and passes one of 3,000 bytes or more on at
+/// once (Logos issue 80), so what is sent is at least 3,209 bytes (0.26.2).
+const SEND_FLOOR_V1: usize = 8192;
+const SEND_FLOOR_V2: usize = 2048;
 const MAX_SAFE_INT: u64 = 9_007_199_254_740_991; // 2^53 - 1
 const MLKEM_Q: u16 = 3329;
 const MLKEM_POLY_BYTES: usize = 384 * 3; // 1,152 bytes (3 polynomials * 256 coeffs * 12 bits)
@@ -427,7 +433,7 @@ pub fn nameless_from(public_key: &[u8; 32]) -> String {
 }
 
 /// Smallest padding class `>= bare`, or `None` if already larger than every class.
-pub fn pad_class(bare: usize) -> Option<usize> {
+fn pad_class(bare: usize) -> Option<usize> {
     PAD_CLASSES.iter().copied().find(|&c| c >= bare)
 }
 
@@ -509,7 +515,7 @@ fn build_plaintext(
     text: &str,
     ts: u64,
     auth: &[u8; 32],
-    padded: bool,
+    pad: Option<usize>,
 ) -> Result<String, String> {
     let from_json = serde_json::to_string(from).map_err(|_| "could not encode sender".to_owned())?;
     let text_json = serde_json::to_string(text).map_err(|_| "could not encode message".to_owned())?;
@@ -517,12 +523,12 @@ fn build_plaintext(
     let auth_hex = registry::hex(auth);
 
     // Exact JSON key order matching `msg-crypto.js` and `chat-core.js`.
-    Ok(if padded {
+    Ok(if let Some(floor) = pad {
         let prefix = format!(
             r#"{{"v":1,"from":{from_json},"fromKey":"{from_key_hex}","text":{text_json},"ts":{ts},"auth":"{auth_hex}","p":""#
         );
         let bare = prefix.len() + 2; // closing `"}`
-        let spaces = pad_class(bare).map_or(0, |size| size - bare);
+        let spaces = pad_class(bare.max(floor)).map_or(0, |size| size - bare);
         let mut out = String::with_capacity(bare + spaces);
         out.push_str(&prefix);
         for _ in 0..spaces {
@@ -538,7 +544,8 @@ fn build_plaintext(
 }
 
 /// Core wire-v1 sealing given explicit `(eph_pub, eph_shared, nonce)` so tests can verify
-/// exact byte-for-byte parity against `msg_vectors.json`.
+/// exact byte-for-byte parity against `msg_vectors.json`. `pad`: `None` for no padding, or the
+/// least size: padded to the smallest class that holds it and the message.
 #[allow(clippy::too_many_arguments)]
 fn seal_with_shared(
     to_pub: &[u8; 32],
@@ -549,7 +556,7 @@ fn seal_with_shared(
     eph_pub: &[u8; 32],
     eph_shared: &[u8; 32],
     nonce: &[u8; 24],
-    padded: bool,
+    pad: Option<usize>,
 ) -> Result<Vec<u8>, String> {
     validate_seal_inputs(from, text, ts)?;
     let from_key = public_key_of(from_secret);
@@ -565,7 +572,7 @@ fn seal_with_shared(
 
     let static_shared = dh(from_secret, to_pub)?;
     let auth = auth_tag(&static_shared, &header, from, &from_key, ts, text);
-    let plain = build_plaintext(from, &from_key, text, ts, &auth, padded)?;
+    let plain = build_plaintext(from, &from_key, text, ts, &auth, pad)?;
 
     let mut ad = [0u8; 33];
     ad[0] = MSG_VERSION;
@@ -589,7 +596,7 @@ fn seal_with_shared(
     Ok(wire)
 }
 
-/// Seals a padded Names Messages v1 payload (512 / 2,048 / 8,192 / 15,872 byte plaintext).
+/// Seals a padded Names Messages v1 payload (8,192 or 15,872 byte plaintext, `SEND_FLOOR_V1`).
 pub fn seal_padded(
     to_pub: &[u8; 32],
     from: &str,
@@ -601,7 +608,7 @@ pub fn seal_padded(
     let nonce = fresh_bytes::<24>()?;
     let eph_pub = public_key_of(&eph_secret);
     let eph_shared = dh(&eph_secret, to_pub)?;
-    seal_with_shared(to_pub, from, from_secret, text, ts, &eph_pub, &eph_shared, &nonce, true)
+    seal_with_shared(to_pub, from, from_secret, text, ts, &eph_pub, &eph_shared, &nonce, Some(SEND_FLOOR_V1))
 }
 
 /// Seals an unpadded Names Messages v1 payload (matching `msg-crypto.js` `sealMessage`).
@@ -617,7 +624,7 @@ pub fn seal_unpadded(
     let nonce = fresh_bytes::<24>()?;
     let eph_pub = public_key_of(&eph_secret);
     let eph_shared = dh(&eph_secret, to_pub)?;
-    seal_with_shared(to_pub, from, from_secret, text, ts, &eph_pub, &eph_shared, &nonce, false)
+    seal_with_shared(to_pub, from, from_secret, text, ts, &eph_pub, &eph_shared, &nonce, None)
 }
 
 /// Core wire-v2 sealing (hybrid X25519 + ML-KEM-768) with injectable randomness
@@ -633,7 +640,7 @@ pub fn seal_v2_with_random(
     eph_secret: &[u8; 32],
     kem_m: &[u8; 32],
     nonce: &[u8; 24],
-    padded: bool,
+    pad: Option<usize>,
 ) -> Result<Vec<u8>, String> {
     validate_seal_inputs(from, text, ts)?;
     if !check_mlkem_ek_modulus(to_ek) {
@@ -672,7 +679,7 @@ pub fn seal_v2_with_random(
     // Android side (msg-crypto.js) computes it: the AEAD's AD already binds kem_ct.
     let auth_header = v1_auth_header(&eph_pub, nonce);
     let auth = auth_tag(&static_shared, &auth_header, from, &from_key, ts, text);
-    let plain = build_plaintext(from, &from_key, text, ts, &auth, padded)?;
+    let plain = build_plaintext(from, &from_key, text, ts, &auth, pad)?;
 
     let ad = &header[..V2_AD_LEN];
     let cipher = <XChaCha20Poly1305 as KeyInit>::new_from_slice(&enc_key)
@@ -693,7 +700,8 @@ pub fn seal_v2_with_random(
     Ok(wire)
 }
 
-/// Seals a padded Names Messages v2 payload (hybrid X25519 + ML-KEM-768) using fresh OS randomness.
+/// Seals a padded Names Messages v2 payload (hybrid X25519 + ML-KEM-768; 2,048, 8,192 or 15,872
+/// byte plaintext, `SEND_FLOOR_V2`) using fresh OS randomness.
 pub fn seal_v2_padded(
     to_pub: &[u8; 32],
     to_ek: &[u8; MLKEM_EK_LEN],
@@ -705,7 +713,7 @@ pub fn seal_v2_padded(
     let eph_secret = fresh_bytes::<32>()?;
     let kem_m = fresh_bytes::<32>()?;
     let nonce = fresh_bytes::<24>()?;
-    seal_v2_with_random(to_pub, to_ek, from, from_secret, text, ts, &eph_secret, &kem_m, &nonce, true)
+    seal_v2_with_random(to_pub, to_ek, from, from_secret, text, ts, &eph_secret, &kem_m, &nonce, Some(SEND_FLOOR_V2))
 }
 
 /// A decrypted Names Messages (v1 or v2) message.
@@ -1082,7 +1090,7 @@ mod tests {
             let eph_pub: [u8; 32] = payload[1..33].try_into().unwrap();
             let nonce: [u8; 24] = payload[33..HEADER_LEN].try_into().unwrap();
             let eph_shared = dh(&to_secret, &eph_pub).unwrap();
-            let resealed = seal_with_shared(&to_pub, from, &from_secret, text, ts, &eph_pub, &eph_shared, &nonce, false)
+            let resealed = seal_with_shared(&to_pub, from, &from_secret, text, ts, &eph_pub, &eph_shared, &nonce, None)
                 .unwrap_or_else(|e| panic!("vector {idx} reseal failed: {e}"));
             assert_eq!(resealed, payload, "vector {idx} ({from} -> {to}) resealed bytes differ");
         }
@@ -1104,14 +1112,14 @@ mod tests {
     }
 
     #[test]
-    fn seal_padded_hits_all_four_wire_sizes_and_round_trips() {
+    fn seal_padded_hits_its_wire_sizes_and_round_trips() {
         let alice = new_identity().unwrap();
         let bob = new_identity().unwrap();
         let overhead = HEADER_LEN + TAG_LEN; // 73 bytes
 
         let cases = [
-            ("hi".to_owned(), 512 + overhead),
-            ("a".repeat(600), 2048 + overhead),
+            ("hi".to_owned(), 8192 + overhead),
+            ("a".repeat(600), 8192 + overhead),
             ("b".repeat(2000), 8192 + overhead), // wait: 2000 ASCII fits in 8192? 2000 + ~230 = 2230 -> 8192!
             ("😀".repeat(1000), 8192 + overhead), // 4000 UTF-8 bytes, 2000 UTF-16 code units -> 8192!
         ];
@@ -1303,13 +1311,13 @@ mod tests {
     }
 
     #[test]
-    fn seal_v2_padded_hits_all_four_wire_sizes_and_round_trips() {
+    fn seal_v2_padded_hits_its_wire_sizes_and_round_trips() {
         let alice = new_identity().unwrap();
         let bob = new_identity().unwrap();
         let bob_ek = bob.mlkem_ek().unwrap();
 
         let cases = [
-            ("hi".to_owned(), 512 + V2_OVERHEAD),
+            ("hi".to_owned(), 2048 + V2_OVERHEAD),
             ("a".repeat(600), 2048 + V2_OVERHEAD),
             ("b".repeat(2000), 8192 + V2_OVERHEAD),
             ("\u{0001}".repeat(1900), 15872 + V2_OVERHEAD),
@@ -1364,7 +1372,7 @@ mod tests {
             &eph_secret,
             &kem_m,
             &nonce,
-            true,
+            Some(0),
         )
         .unwrap();
         assert!(open(&bob, &wire).is_some());
@@ -1463,7 +1471,7 @@ mod tests {
                 &eph_secret,
                 &kem_m,
                 &nonce,
-                padded,
+                padded.then_some(0),
             )
             .unwrap_or_else(|e| panic!("vector {idx} seal_v2 failed: {e}"));
             assert_eq!(sealed, expected_wire, "vector {idx} wire bytes differ");
@@ -1486,5 +1494,36 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// 0.26.2: short messages go out at 3 KB or more, in a size every reader already opens. The
+    /// same bytes are opened by the Android app's own decoder in `basecamp/msg-floor.check.mjs`.
+    #[test]
+    fn floor_vectors_are_what_is_sent_and_open() {
+        let (alice, bob) = (identity_from_seed([0x41; 32]).unwrap(), identity_from_seed([0x42; 32]).unwrap());
+        let (eph, kem_m, nonce, ts) = ([0x43; 32], [0x44; 32], [0x45; 24], 1_798_480_000_000);
+        let v1 = seal_with_shared(bob.public(), "alice", alice.secret(), "hi", ts, &public_key_of(&eph), &dh(&eph, bob.public()).unwrap(), &nonce, Some(SEND_FLOOR_V1)).unwrap();
+        let v2 = seal_v2_with_random(bob.public(), bob.mlkem_ek().unwrap(), "alice", alice.secret(), "hi", ts, &eph, &kem_m, &nonce, Some(SEND_FLOOR_V2)).unwrap();
+        for (wire, len) in [(&v1, 8_265), (&v2, 3_209)] {
+            assert_eq!(wire.len(), len);
+            let opened = open(&bob, wire).expect("opens");
+            assert_eq!((opened.from.as_str(), opened.text.as_str(), opened.ts, opened.authentic), ("alice", "hi", ts, true));
+        }
+        let frame = crate::remote_crypto::seal_with(bob.public(), alice.secret(), &[0x46; 32], r#"{"v":1,"t":"unpair"}"#, &eph, &nonce, crate::remote_crypto::SEND_SIZE).unwrap();
+        // Fresh ones are the same sizes.
+        assert_eq!(seal_padded(bob.public(), "alice", alice.secret(), "hi", ts).unwrap().len(), v1.len());
+        assert_eq!(seal_v2_padded(bob.public(), bob.mlkem_ek().unwrap(), "alice", alice.secret(), "hi", ts).unwrap().len(), v2.len());
+        let made = json!({
+            "note": "Test keys only. What Names 0.26.2 sends for \"hi\" (SEND_FLOOR_V1, SEND_FLOOR_V2).",
+            "to_seed": registry::hex(&[0x42; 32]), "to_secret": registry::hex(bob.secret()), "from": "alice", "from_key": alice.public_hex(),
+            "text": "hi", "ts": ts, "v1": registry::hex(&v1), "v2": registry::hex(&v2),
+            "remote_psk": registry::hex(&[0x46; 32]), "remote_body": { "v": 1, "t": "unpair" }, "remote": registry::hex(&frame),
+        });
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/msg_floor_vectors.json");
+        if std::env::var_os("NAMES_WRITE_VECTORS").is_some() {
+            std::fs::write(&path, serde_json::to_string_pretty(&made).unwrap() + "\n").unwrap();
+        }
+        let kept: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(kept, made);
     }
 }

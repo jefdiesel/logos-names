@@ -272,6 +272,12 @@ pub fn past_first_reads(scope: &str, accounts: &[String]) {
     let _ = (scope, accounts);
 }
 
+/// Tests: how long until `account` is read again in `scope`.
+#[cfg(test)]
+pub fn next_in(scope: &str, account: &str) -> Option<Duration> {
+    plans().get(scope)?.next_of(account).map(|at| at.saturating_duration_since(Instant::now()))
+}
+
 /// Tests: no gap before the next read in `scope`.
 #[cfg(test)]
 pub fn no_gap(scope: &str) {
