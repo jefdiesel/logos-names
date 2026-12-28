@@ -281,7 +281,8 @@ download() { # url sha256 file
 status() {
   to="$(account)"
   say "account: ${to:-none}  balance: $([ -n "$to" ] && funds "$to")"
-  "$names" mine 2>/dev/null || true
+  held="$("$names" mine 2>/dev/null | grep 'held until' || true)"
+  say "name: ${held:-none yet (sh agent/agent.sh name <name>)}"
   "$logosctl" daemon status >/dev/null 2>&1 && say "node: running" || say "node: stopped (run setup)"
   running tools && say "tools: running" || say "tools: stopped (run setup)"
   say "AGENT_LOGOSCTL=$AGENT_LOGOSCTL"

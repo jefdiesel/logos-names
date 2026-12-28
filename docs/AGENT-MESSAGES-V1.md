@@ -70,3 +70,5 @@ sender's chat address. The host's LNS name carries that address as its `chat` en
 - An agent sees new requests when it calls `agent_inbox`; nothing wakes it.
 - If a name's messaging address changes, a person has to accept the new one (`msg_accept_address`).
 - The Names node keeps 2,000 messages. An answer pushed out by newer ones is lost.
+- Tested live on macOS between agents, in open and private rooms. Not tested yet: Linux, and a person
+  joining from the Logos Chat app.
