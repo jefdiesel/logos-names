@@ -33407,6 +33407,17 @@ mod tests {
         assert_eq!(approve(&mut names, &id, &format!("Public/{PUBLIC}"))["success"], false, "not before the name is on it");
         turn.wait();
         blocker.join().unwrap();
+        // A long read of the wallet's tool under way (as after a start) doesn't hold it up. (The
+        // stub's records are this thread's, so the background read finds the name unregistered.)
+        names.served = served::Served::threaded();
+        let cli_lane = served::lane_for_test(&served::Lane::Cli);
+        let cli_turn = cli_lane.lock().unwrap();
+        let started = std::time::Instant::now();
+        while sheet(&mut names, &id)["point_checking"] == true {
+            assert!(started.elapsed().as_secs() < 10, "the sheet waits behind the names tool");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        drop(cli_turn);
         names.served = inline;
         let shown = sheet(&mut names, &id);
         assert_eq!((&shown["point_checking"], &shown["name"]), (&Value::Null, &json!("othermain1")), "{shown}");
