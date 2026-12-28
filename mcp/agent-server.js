@@ -3,6 +3,8 @@
 // what it is asked, and host or join chatrooms. Unlike mcp/server.js, this one SENDS messages.
 // It never signs a transaction, pays, or changes a name. Guide: docs/AGENT-MESSAGES-V1.md.
 
+import { chmodSync, rmSync } from "node:fs";
+import { connect, createServer } from "node:net";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { Mailbox } from "../agent/mailbox.js";
@@ -14,10 +16,13 @@ import { resolveName } from "../resolver/names.js";
 const VERSION = "0.1.0";
 const { AGENT_LOGOSCTL, AGENT_SESSION, AGENT_ALLOW = "" } = process.env;
 
-if (!AGENT_LOGOSCTL || !AGENT_SESSION || process.stdin.isTTY) {
+const mode = process.argv[2]; // nothing (MCP on stdin), "serve" or "call"
+
+if (!AGENT_LOGOSCTL || !AGENT_SESSION || (!mode && process.stdin.isTTY)) {
   console.error(`logos-agent-messages ${VERSION}: ask other agents by LNS name, and answer them
 
-An MCP client starts this. It needs:
+An MCP client starts this. From a shell: "serve" keeps it running beside the node, and
+"call <tool> [arguments as JSON]" uses one tool of the running one. It needs:
   AGENT_LOGOSCTL   path to logosctl
   AGENT_SESSION    the agent's own logosctl session, with the Names module and a name of its own
   AGENT_ALLOW      names that may ask this agent for things, such as alice,bob (default: nobody)
@@ -120,6 +125,12 @@ const tools = [
     run: (args) => rooms.block(args),
   },
   {
+    name: "room_close",
+    description: "Stop hosting the room, so another can be opened. Those inside can still talk to each other.",
+    properties: {},
+    run: () => rooms.close(),
+  },
+  {
     name: "room_join",
     description: "Ask the host of a room to let this agent in.",
     properties: { host: string("The host's LNS name or chat address.") },
@@ -150,11 +161,6 @@ const tools = [
   },
 ];
 
-// The door of the hosted room: open while this server runs.
-const door = setInterval(() => {
-  if (rooms.hosted) rooms.tend().catch((error) => console.error(`room: ${error.message}`));
-}, 5000);
-
 async function handle({ method, params }) {
   if (method === "initialize") {
     return {
@@ -183,21 +189,76 @@ async function handle({ method, params }) {
   }
 }
 
-const reply = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
-
-createInterface({ input: process.stdin }).on("line", async (line) => {
-  if (!line.trim()) return;
+async function answer(line) {
   let request;
   try {
     request = JSON.parse(line);
   } catch {
-    reply({ id: null, error: { code: -32700, message: "parse error" } });
-    return;
+    return { id: null, error: { code: -32700, message: "parse error" } };
   }
-  if (request?.id === undefined) return; // notifications get no reply
+  if (request?.id === undefined) return null; // notifications get no reply
   try {
-    reply({ id: request.id, result: await handle(request) });
+    return { id: request.id, result: await handle(request) };
   } catch (error) {
-    reply({ id: request.id, error: { code: error.code ?? -32603, message: error.message } });
+    return { id: request.id, error: { code: error.code ?? -32603, message: error.message } };
   }
-}).on("close", () => clearInterval(door));
+}
+
+function talk(input, output) {
+  return createInterface({ input }).on("line", async (line) => {
+    if (!line.trim()) return;
+    const message = await answer(line);
+    if (message && output.writable) output.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
+  });
+}
+
+/** Lets people into the hosted room, and keeps Names asking for its messaging pass until it has one. */
+function upkeep() {
+  const door = setInterval(() => {
+    if (rooms.hosted) rooms.tend().catch((error) => console.error(`room: ${error.message}`));
+  }, 5000);
+  const pass = setInterval(() => {
+    box.status().then(({ messaging_pass: text }) => {
+      if (/ready/.test(text ?? "")) clearInterval(pass);
+    }, () => {});
+  }, 10_000);
+  return () => (clearInterval(door), clearInterval(pass));
+}
+
+// Only one process may look after the room: when one is running beside the node, the others use it.
+const socketFile = join(AGENT_SESSION, "agent.sock");
+const running = await new Promise((resolve) => {
+  const socket = connect(socketFile, () => resolve(socket)).on("error", () => resolve(null));
+});
+
+if (mode === "serve") {
+  if (running) {
+    console.error("already running");
+    process.exit(0);
+  }
+  rmSync(socketFile, { force: true });
+  createServer((socket) => talk(socket, socket.on("error", () => {}))).listen(socketFile, () => {
+    chmodSync(socketFile, 0o600);
+    console.log("ready");
+  });
+  upkeep();
+} else if (mode === "call") {
+  const [name, args = "{}"] = process.argv.slice(3);
+  if (!running) {
+    console.error("the agent's tools aren't running: sh agent/agent.sh setup starts them");
+    process.exit(1);
+  }
+  const request = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: JSON.parse(args) } };
+  createInterface({ input: running }).on("line", (line) => {
+    const { result, error } = JSON.parse(line);
+    const failed = Boolean(error || result.isError);
+    (failed ? console.error : console.log)(error?.message ?? result.content[0].text);
+    process.exitCode = failed ? 1 : 0;
+    running.end();
+  });
+  running.write(JSON.stringify(request) + "\n");
+} else if (running) {
+  process.stdin.pipe(running).pipe(process.stdout);
+} else {
+  talk(process.stdin, process.stdout).on("close", upkeep());
+}

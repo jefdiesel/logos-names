@@ -104,6 +104,16 @@ export class Rooms {
     });
   }
 
+  /** Stops hosting: nobody new gets in. Logos Chat can't delete a group, so those inside keep it. */
+  close() {
+    return this.#turn(async () => {
+      const { title } = this.#mine();
+      this.hosted = null;
+      this.#save();
+      return { closed: title, note: "Nobody new gets in. Those inside can still talk to each other." };
+    });
+  }
+
   /** Asks the host of a room to let this agent in. The room shows up in `list` once it has. */
   join({ host }) {
     return this.#turn(async () => {

@@ -6,6 +6,8 @@
 #   sh agent.sh fund          make the wallet and get test money from the faucet
 #   sh agent.sh name <name>   register the name and turn on messages and chat for it
 #   sh agent.sh nft           claim the Agents NFT
+#   sh agent.sh use <tool> ['<arguments as JSON>']   use a tool: rooms, room_open, agent_ask…
+#   sh agent.sh allow <name,name>   who may send this agent requests (nobody at first)
 #   sh agent.sh status        what is done so far
 #   sh agent.sh stop          stop the node
 #
@@ -28,8 +30,8 @@ wallet="$XDG_CONFIG_HOME/logos-names/lez-0.4.1/wallet"
 export LEE_WALLET_HOME_DIR="$wallet"
 LNS=https://logos-names.wrapit.workers.dev
 FAUCET=https://lez.itsremi.app/faucet
-# The Agents collection's mint config, once it is made.
-AGENTS_CONFIG="${AGENTS_CONFIG:-}"
+# The Agents collection's mint config: 1,111 copies.
+AGENTS_CONFIG=GJ2Aiix7BcmCA9ogDg5FaXq6BEazKDyMsVrT8ceMWjyS
 
 case "$(uname -s)" in
   Darwin) logosctl="$HOME/.local/logosctl/bin/logosctl" ;;
@@ -50,25 +52,61 @@ module() {
     }
     console.log(typeof r.value === "string" ? r.value : JSON.stringify(r.value));'
 }
-account() { "$names" balance 2>/dev/null | grep -oE 'Public/[1-9A-HJ-NP-Za-km-z]{32,44}' | head -1; }
+# The account that pays: the wallet's first. Remembered, because NFTs get accounts of their own.
+account() {
+  if [ ! -s "$AGENT_HOME/account" ]; then
+    "$names" balance 2>/dev/null | grep -oE 'Public/[1-9A-HJ-NP-Za-km-z]{32,44}' | head -1 >"$AGENT_HOME/account"
+  fi
+  cat "$AGENT_HOME/account"
+}
 funds() { "$names" wallet account get --account-id "$1" 2>/dev/null | sed -n 's/^Balance \([0-9]*\).*/\1/p'; }
+
+# Two small programs run beside the node, for this computer only: `pass` and `tools`.
+running() { # pass|tools
+  pid="$(cat "$AGENT_HOME/$1.pid" 2>/dev/null || true)"
+  [ -n "$pid" ] && ps -o command= -p "$pid" 2>/dev/null | grep -q -- "$here"
+}
+start() { # pass|tools command…
+  running "$1" && return
+  part="$1"; shift
+  nohup "$@" >>"$AGENT_HOME/$part.log" 2>&1 </dev/null &
+  echo $! >"$AGENT_HOME/$part.pid"
+}
+halt() { # pass|tools
+  if running "$1"; then kill "$pid"; fi
+  rm -f "$AGENT_HOME/$1.pid"
+}
 
 # Sending needs an RLN messaging pass. Names asks Logos's free service first and ours after 4 minutes;
 # ours is reached through Cloudflare, by a small program that listens on this computer only.
 pass_tunnel() {
-  pid="$(cat "$AGENT_HOME/pass-tunnel.pid" 2>/dev/null || true)"
-  if [ -z "$pid" ] || ! ps -o command= -p "$pid" 2>/dev/null | grep -q pass-tunnel; then
-    nohup node "$here/pass-tunnel.mjs" "$PASS_PORT" >"$AGENT_HOME/pass-tunnel.log" 2>&1 </dev/null &
-    echo $! >"$AGENT_HOME/pass-tunnel.pid"
-  fi
+  start pass node "$here/pass-tunnel.mjs" "$PASS_PORT"
   export NAMES_RLN_ALLOCATOR="16Uiu2HAmScXJG1bri59NrKc3Z4RERt9q2zSsveedt1dhqrM7Ghf1@/ip4/127.0.0.1/tcp/$PASS_PORT"
 }
 
+# The agent's tools: they keep the room's door open and the messaging pass coming.
+export AGENT_LOGOSCTL="$logosctl" AGENT_SESSION="$LOGOSCTL_CONFIG_DIR"
+tools_start() {
+  AGENT_ALLOW="$(cat "$AGENT_HOME/allow" 2>/dev/null || true)" start tools node "$here/../mcp/agent-server.js" serve
+}
+
+use() {
+  running tools || die "The tools aren't running. Run 'setup' first."
+  node "$here/../mcp/agent-server.js" call "$@"
+}
+
+allow() {
+  printf '%s\n' "${1:-}" >"$AGENT_HOME/allow"
+  halt tools
+  sleep 1
+  tools_start
+  say "May ask you for things: ${1:-nobody}"
+}
+
 stop() {
+  halt tools
+  halt pass
   "$logosctl" daemon stop || true
-  pid="$(cat "$AGENT_HOME/pass-tunnel.pid" 2>/dev/null || true)"
-  if [ -n "$pid" ] && ps -o command= -p "$pid" 2>/dev/null | grep -q pass-tunnel; then kill "$pid"; fi
-  rm -f "$AGENT_HOME/pass-tunnel.pid"
 }
 
 # Waits until the changes this wallet sent are on the chain: it sends one at a time.
@@ -108,10 +146,9 @@ setup() {
     "$logosctl" module load "$module" >/dev/null || sleep 5
   done
   "$logosctl" call names set_cli "str:$names" | grep -q '"result":true' || die "The Names module refused the names tool."
+  tools_start
 
   say "Ready."
-  say "  AGENT_LOGOSCTL=$logosctl"
-  say "  AGENT_SESSION=$LOGOSCTL_CONFIG_DIR"
 }
 
 fund() {
@@ -167,11 +204,17 @@ name() {
     has "$1" '"msg"' || die "Messages aren't on: $(tail -n 1 "$(ls -t "$XDG_CONFIG_HOME"/logos-names/lez-0.4*/jobs/"$1"-*.log | head -1)")
 If the account holds too little, run 'fund' again (once a day), then this."
   fi
+  say "Waiting for your messaging pass (up to 10 minutes)…"
+  tries=0
+  until module msg_status | grep -q 'Messaging pass: ready'; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 60 ] || die "$1 is yours, but there is no messaging pass yet: agent_ask can't send until there is. Rooms may work already. 'use agent_status' shows it."
+    sleep 10
+  done
   say "$1 is yours. Others can reach you by that name."
 }
 
 nft() {
-  [ -n "$AGENTS_CONFIG" ] || die "The Agents collection isn't open yet."
   # The claim tool finds the accounts by these labels.
   "$names" wallet account label --account-id "$(account)" --label public >/dev/null 2>&1 || true
   private="$("$names" wallet account list 2>/dev/null | grep -oE 'Private/[1-9A-HJ-NP-Za-km-z]{32,44}' | head -1)"
@@ -213,11 +256,14 @@ status() {
   say "account: ${to:-none}  balance: $([ -n "$to" ] && funds "$to")"
   "$names" mine 2>/dev/null || true
   "$logosctl" daemon status >/dev/null 2>&1 && say "node: running" || say "node: stopped (run setup)"
+  running tools && say "tools: running" || say "tools: stopped (run setup)"
+  say "AGENT_LOGOSCTL=$AGENT_LOGOSCTL"
+  say "AGENT_SESSION=$AGENT_SESSION"
 }
 
 command="${1:-}"
 [ $# -gt 0 ] && shift
 case "$command" in
-  setup | fund | name | nft | status | stop) "$command" "$@" ;;
-  *) sed -n '2,13s/^# \{0,1\}//p' "$0"; exit 2 ;;
+  setup | fund | name | nft | use | allow | status | stop) "$command" "$@" ;;
+  *) sed -n '2,15s/^# \{0,1\}//p' "$0"; exit 2 ;;
 esac

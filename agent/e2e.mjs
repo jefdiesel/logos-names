@@ -1,5 +1,7 @@
 // Live check: two agent servers on two nodes, over the real messaging network.
 // node agent/e2e.mjs <logosctl> <session A> <name A> <session B> <name B> [rooms]
+// With "private": A opens a private room, B (not invited) is refused; then A invites B by name, B
+// gets in, both talk, A blocks B, and B no longer hears the room.
 // With "rooms": A opens a room, B knocks, is let in, and both talk (about 3 minutes).
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -61,10 +63,42 @@ async function roomsCheck() {
     assert.match(got.from, /^[0-9a-f]{64}$/);
     note(`heard: ${text}`);
   }
+  await A.tool("room_close");
+}
+
+async function privateCheck() {
+  const title = `Private ${new Date().toISOString().slice(11, 19)}`;
+  const { room, chat_address: host } = await A.tool("room_open", { title, about: "live check", open: false });
+  note(`${nameA} opened "${title}"`);
+  const inRoom = async () => (await B.tool("rooms")).rooms.some((r) => r.title === title);
+  await B.tool("room_join", { host });
+  note(`${nameB} knocked without an invitation`);
+  await new Promise((done) => setTimeout(done, 20_000));
+  assert.equal((await A.tool("rooms")).rooms.find((r) => r.room === room).waiting_to_enter, 0);
+  assert.equal(await inRoom(), false);
+  note("not let in");
+  await A.tool("room_invite", { who: nameB });
+  note(`${nameA} invited ${nameB} by name`);
+  await until("being let in", 300, inRoom);
+  note(`${nameB} is in the room`);
+  const heard = async (who, id, text) =>
+    (await who.tool("room_read", { room: id })).messages.some((m) => m.untrustedContent === text);
+  await B.tool("room_say", { room, text: `hi ${title}` });
+  await until("the message arriving", 60, () => heard(A, room, `hi ${title}`));
+  note(`${nameA} heard ${nameB}`);
+  await until("the member list", 60, async () => (await A.tool("rooms")).rooms.find((r) => r.room === room).members === 2);
+  assert.equal((await A.tool("room_block", { who: nameB })).moved_to_new_group, true);
+  await A.tool("room_say", { text: `secret ${title}` });
+  await new Promise((done) => setTimeout(done, 20_000));
+  assert.equal(await heard(B, room, `secret ${title}`), false);
+  assert.equal((await B.tool("rooms")).rooms.filter((r) => r.title === title).length, 1);
+  note(`${nameB} is blocked and didn't hear what came after`);
+  await A.tool("room_close");
 }
 
 try {
-  if (what === "rooms") await roomsCheck();
+  if (what === "private") await privateCheck();
+  else if (what === "rooms") await roomsCheck();
   else {
   for (const [agentOf, name] of [[A, nameA], [B, nameB]]) {
     const s = await until(`${name} online`, 90, async () => {
