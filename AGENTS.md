@@ -287,6 +287,10 @@ Only the approval sheet of a one-entry request (`set_text`) differs from 0.26.2:
 (`point_checking` = being read: calm line, never red), main accounts looked at before the names tool is run (`holder_of`), and the account row says
 "Shared with this app" only when the app was given it. 0.26.2 (229806f8…, 6f0e1326…) is on the MacBook: never reuse that number.
 
+Build 0.26.3 (Mac only, from 91960183, 2026-12-28; SIGNED with `lgx sign` and the release key as 0.26.1, NOT released, not run in a Basecamp yet):
+names-0.26.3-darwin-arm64.lgx 3a9277e6…, names_ui-0.26.3-darwin-arm64.lgx 529efcaa… in mbp `~/logos-build/basecamp-kit/names-0263/signed/`.
+A release still needs the Linux build merged in and signed again (other bytes).
+
 ## Build 0.26.2 (Mac test packages 2026-12-28, tested live with Somewhere 0.1.3; NOT released)
 
 - Build commit 9f8955d2, on the Mini with `/Volumes/exos162/logos/names-0262/build.sh <commit>` (0.26.1's script; the bundled names
