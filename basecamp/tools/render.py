@@ -2412,6 +2412,16 @@ SCENARIOS["messages-pass-confirming"] = 'root.go("messages"); root.msgLoad(); ro
 MOCKS["messages-pass-confirming"] = {"msg": dict(MOCKS["messages"]["msg"], status=dict(MOCKS["messages"]["msg"]["status"], rln=_REG_PASS_RLN["confirming"]))}
 HEIGHTS["messages-pass-confirming"] = 1400
 
+# 0.26.1: opening Names, a list that is behind, and a node another app made on another network.
+def _msg_state(name, js="", **status):
+    SCENARIOS[name] = 'root.savedMain = "jef"; root.cliNames = []; root.myNames = []; ' + js + 'root.go("messages"); root.msgLoad()'
+    MOCKS[name] = {"noNames": True, "msg": dict(MOCKS["messages"]["msg"], status=dict(MOCKS["messages"]["msg"]["status"], **status))}
+    HEIGHTS[name] = 900
+_msg_state("messages-checking", turned_on=False, main_checking=True, state="connecting")
+_msg_state("messages-list-behind", "root.cliKnown = true; ")
+_msg_state("messages-other-network", state="other_network")
+_msg_state("messages-name-lost", "root.cliKnown = true; ", turned_on=False, main_name=None, cleared_main_name="jef")
+
 # Names Remote (docs/remote/REMOTE-V1.md): Settings, Your phone, in each of its states, and the sheet of
 # a payment a phone asks for.
 HEIGHTS["register-list"] = HEIGHTS["register-no-funds"] = HEIGHTS["register-checking"] = 1300

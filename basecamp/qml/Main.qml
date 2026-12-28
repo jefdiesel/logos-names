@@ -15262,7 +15262,7 @@ Item {
                         spacing: 0
                         Text {
                             Layout.fillWidth: true
-                            text: root.shownMainName !== "" ? root.shownMainName : root.needsWelcome ? "Welcome" : "No name yet"
+                            text: root.shownMainName !== "" ? root.shownMainName : root.needsWelcome ? "Welcome" : root.savedMain !== "" ? root.savedMain : root.cliKnown || root.registry === "" ? "No name yet" : "Reading your names…"
                             textFormat: Text.PlainText
                             color: root.ink
                             font.family: root.sans
@@ -16396,7 +16396,7 @@ Item {
                                     textFormat: Text.PlainText
                                     Layout.fillWidth: true
                                     text: messagesScreen.hdr.turnedOn
-                                        ? "Messages for " + messagesScreen.hdr.name + ": On · people can write to " + messagesScreen.hdr.name
+                                        ? "Messages for " + messagesScreen.hdr.name + (messagesScreen.netInfo.state === "other_network" ? ": On, but on another network" : ": On · people can write to " + messagesScreen.hdr.name)
                                         : messagesScreen.hdr.title
                                     color: root.ink
                                     font.family: root.sans
