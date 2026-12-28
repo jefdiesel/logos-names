@@ -58,6 +58,7 @@ account() {
     "$names" balance 2>/dev/null | grep -oE 'Public/[1-9A-HJ-NP-Za-km-z]{32,44}' | head -1 >"$AGENT_HOME/account"
   fi
   cat "$AGENT_HOME/account"
+  [ -s "$AGENT_HOME/account" ] || rm -f "$AGENT_HOME/account"
 }
 funds() { "$names" wallet account get --account-id "$1" 2>/dev/null | sed -n 's/^Balance \([0-9]*\).*/\1/p'; }
 
@@ -123,11 +124,13 @@ setup() {
   command -v node >/dev/null || die "Node.js 22 or later is needed first."
   if [ ! -x "$names" ]; then
     echo "Installing the names tool…"
-    curl -fsSL "$LNS/install.sh" | sh
+    curl -fsSL "$LNS/install.sh" | sh >"$AGENT_HOME/install.log" 2>&1 || die "It failed: see $AGENT_HOME/install.log"
+    [ -x "$names" ] || die "The names tool isn't there after installing: see $AGENT_HOME/install.log"
   fi
   if [ ! -x "$logosctl" ]; then
     echo "Installing logosctl…"
-    curl -fsSL https://raw.githubusercontent.com/logos-co/logos-docs/main/resources/scripts/install-logosctl.sh | sh
+    curl -fsSL https://raw.githubusercontent.com/logos-co/logos-docs/main/resources/scripts/install-logosctl.sh | sh >>"$AGENT_HOME/install.log" 2>&1 || die "It failed: see $AGENT_HOME/install.log"
+    [ -x "$logosctl" ] || die "logosctl isn't there after installing: see $AGENT_HOME/install.log"
   fi
 
   pass_tunnel
@@ -153,25 +156,42 @@ setup() {
 
 fund() {
   # The recovery phrase goes to a file only the owner can read, never to the screen or a log.
-  if [ ! -d "$wallet" ]; then
+  # The Names module makes the folder by itself: only storage.json means there is a wallet in it.
+  if [ ! -f "$wallet/storage.json" ]; then
+    [ ! -e "$AGENT_HOME/recovery-phrase.txt" ] || mv "$AGENT_HOME/recovery-phrase.txt" "$AGENT_HOME/recovery-phrase.$(date +%s).txt"
     mkdir -p "$(dirname "$wallet")"
     "$names" setup > "$AGENT_HOME/recovery-phrase.txt" 2>&1 || die "The wallet couldn't be made: see $AGENT_HOME/recovery-phrase.txt"
     say "Wallet made. Its recovery phrase is in $AGENT_HOME/recovery-phrase.txt: don't open or send it."
   fi
   to="$(account)"
-  [ -n "$to" ] || die "No public account found in the wallet."
-  before="$(funds "$to")"
-  key="$("$names" wallet account get --keys --account-id "$to" | grep -oE '[0-9a-f]{66}' | head -1)"
-  # An account that has never been used is paid through its initial key.
-  [ "$before" = 0 ] && [ -n "$key" ] && target="$key" || target="${to#Public/}"
-  answer="$(curl -sS -m 90 -X POST "$FAUCET" -H 'content-type: application/json' -d "{\"account\":\"$target\"}")"
-  case "$answer" in *'"tx"'*) ;; *) die "The faucet said: $answer" ;; esac
+  [ -n "$to" ] || die "The wallet has no account yet. Run 'fund' once more; if it says this again, stop and tell your user."
+  # `claimed` holds the balance from before a claim that hasn't arrived: a rerun waits for that one.
+  claimed="$AGENT_HOME/claimed"
+  if [ ! -s "$claimed" ]; then
+    before="$(funds "$to")"
+    [ -n "$before" ] || die "The testnet doesn't answer. Try again in a few minutes."
+    key="$("$names" wallet account get --keys --account-id "$to" | grep -oE '[0-9a-f]{66}' | head -1)"
+    # An account that has never been used is paid through its initial key.
+    [ "$before" = 0 ] && [ -n "$key" ] && target="$key" || target="${to#Public/}"
+    tries=0
+    while :; do
+      answer="$(curl -sS -m 90 -X POST "$FAUCET" -H 'content-type: application/json' -d "{\"account\":\"$target\"}" || true)"
+      case "$answer" in
+        *'"tx"'*) break ;;
+        *busy*) tries=$((tries + 1)); [ "$tries" -lt 30 ] || die "The faucet is still busy. Try again later."; sleep 20 ;;
+        *) die "The faucet said: ${answer:-nothing}" ;;
+      esac
+    done
+    echo "$before" >"$claimed"
+  fi
+  before="$(cat "$claimed")"
   say "The faucet sent test money. Waiting for it to arrive (a minute or two)…"
   tries=0
-  while [ "$(funds "$to")" = "$before" ]; do
-    tries=$((tries + 1)); [ "$tries" -lt 60 ] || die "It hasn't arrived after 10 minutes. Run 'status' later."
+  while now="$(funds "$to")"; [ -z "$now" ] || [ "$now" = "$before" ]; do
+    tries=$((tries + 1)); [ "$tries" -lt 60 ] || die "It hasn't arrived after 10 minutes. Run 'fund' again later: it waits for the same money."
     sleep 10
   done
+  rm -f "$claimed"
   say "Balance: $(funds "$to") test LEZ in $to"
 }
 
