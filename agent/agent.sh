@@ -12,6 +12,8 @@
 # AGENT_HOME chooses the folder (default ~/.logos-agent). macOS (Apple silicon) and Linux x86_64.
 set -eu
 
+here="$(cd "$(dirname "$0")" && pwd)"
+PASS_PORT="${AGENT_PASS_PORT:-30399}"
 AGENT_HOME="${AGENT_HOME:-$HOME/.logos-agent}"
 umask 077
 mkdir -p "$AGENT_HOME/home/.config" "$AGENT_HOME/session"
@@ -19,9 +21,11 @@ AGENT_HOME="$(cd "$AGENT_HOME" && pwd)"
 export HOME="$AGENT_HOME/home" XDG_CONFIG_HOME="$AGENT_HOME/home/.config" CFFIXED_USER_HOME="$AGENT_HOME/home"
 export LOGOSCTL_CONFIG_DIR="$AGENT_HOME/session" LOGOSCTL_BIN_DIR="$HOME/.local/bin" LOGOSCTL_TIMEOUT=60000
 export NAMES_INSTALL_DIR="$HOME/.local/bin"
-unset LEE_WALLET_HOME_DIR LEE_WALLET_PASSWORD 2>/dev/null || true
+unset LEE_WALLET_PASSWORD 2>/dev/null || true
 names="$HOME/.local/bin/names"
-wallet="$HOME/.lee/wallet"
+# Where the Names module looks for its wallet: the names tool uses the same one.
+wallet="$XDG_CONFIG_HOME/logos-names/lez-0.4.1/wallet"
+export LEE_WALLET_HOME_DIR="$wallet"
 LNS=https://logos-names.wrapit.workers.dev
 FAUCET=https://lez.itsremi.app/faucet
 # The Agents collection's mint config, once it is made.
@@ -36,18 +40,49 @@ say() { printf '%s\n' "$*"; }
 die() { printf '%s\n' "$*" >&2; exit 1; }
 # One Names module call: prints its value, or fails with its error.
 module() {
-  "$logosctl" call names "$@" | node -e '
-    const { result } = JSON.parse(require("fs").readFileSync(0, "utf8"));
-    const r = typeof result === "string" ? JSON.parse(result) : result;
-    if (r === true) process.exit(0);
-    if (!r.success) { console.error(r.error); process.exit(1); }
+  { "$logosctl" call names "$@" || true; } | node -e '
+    let answer = {};
+    try { answer = JSON.parse(require("fs").readFileSync(0, "utf8")); } catch {}
+    const r = typeof answer.result === "string" ? JSON.parse(answer.result) : answer.result;
+    if (!r?.success) {
+      console.error(r?.error ?? `The node gave no answer: ${answer.message ?? "nothing came back"}`);
+      process.exit(r ? 1 : 3);
+    }
     console.log(typeof r.value === "string" ? r.value : JSON.stringify(r.value));'
 }
 account() { "$names" balance 2>/dev/null | grep -oE 'Public/[1-9A-HJ-NP-Za-km-z]{32,44}' | head -1; }
 funds() { "$names" wallet account get --account-id "$1" 2>/dev/null | sed -n 's/^Balance \([0-9]*\).*/\1/p'; }
 
+# Sending needs an RLN messaging pass. Names asks Logos's free service first and ours after 4 minutes;
+# ours is reached through Cloudflare, by a small program that listens on this computer only.
+pass_tunnel() {
+  pid="$(cat "$AGENT_HOME/pass-tunnel.pid" 2>/dev/null || true)"
+  if [ -z "$pid" ] || ! ps -o command= -p "$pid" 2>/dev/null | grep -q pass-tunnel; then
+    nohup node "$here/pass-tunnel.mjs" "$PASS_PORT" >"$AGENT_HOME/pass-tunnel.log" 2>&1 </dev/null &
+    echo $! >"$AGENT_HOME/pass-tunnel.pid"
+  fi
+  export NAMES_RLN_ALLOCATOR="16Uiu2HAmScXJG1bri59NrKc3Z4RERt9q2zSsveedt1dhqrM7Ghf1@/ip4/127.0.0.1/tcp/$PASS_PORT"
+}
+
+stop() {
+  "$logosctl" daemon stop || true
+  pid="$(cat "$AGENT_HOME/pass-tunnel.pid" 2>/dev/null || true)"
+  if [ -n "$pid" ] && ps -o command= -p "$pid" 2>/dev/null | grep -q pass-tunnel; then kill "$pid"; fi
+  rm -f "$AGENT_HOME/pass-tunnel.pid"
+}
+
+# Waits until the changes this wallet sent are on the chain: it sends one at a time.
+settled() {
+  tries=0
+  # No answer isn't "nothing running".
+  while ! jobs="$(module running_jobs)" || printf '%s' "$jobs" | grep -q '"state":"running"'; do
+    tries=$((tries + 1)); [ "$tries" -lt 90 ] || die "The testnet is slow: a change is still on its way after 15 minutes. Run this again later."
+    sleep 10
+  done
+}
+
 setup() {
-  command -v node >/dev/null || die "Node.js 20 or later is needed first."
+  command -v node >/dev/null || die "Node.js 22 or later is needed first."
   if [ ! -x "$names" ]; then
     echo "Installing the names tool…"
     curl -fsSL "$LNS/install.sh" | sh
@@ -57,6 +92,7 @@ setup() {
     curl -fsSL https://raw.githubusercontent.com/logos-co/logos-docs/main/resources/scripts/install-logosctl.sh | sh
   fi
 
+  pass_tunnel
   "$logosctl" daemon status >/dev/null 2>&1 || "$logosctl" daemon start --detach
 
   have() { [ -f "$LOGOSCTL_CONFIG_DIR/modules/$1/manifest.json" ]; }
@@ -71,8 +107,7 @@ setup() {
   for module in delivery_module chat_module names; do
     "$logosctl" module load "$module" >/dev/null || sleep 5
   done
-  "$logosctl" call names set_cli "str:$names" >/dev/null
-  "$logosctl" call names set_cli_wallet "str:$wallet" >/dev/null
+  "$logosctl" call names set_cli "str:$names" | grep -q '"result":true' || die "The Names module refused the names tool."
 
   say "Ready."
   say "  AGENT_LOGOSCTL=$logosctl"
@@ -82,6 +117,7 @@ setup() {
 fund() {
   # The recovery phrase goes to a file only the owner can read, never to the screen or a log.
   if [ ! -d "$wallet" ]; then
+    mkdir -p "$(dirname "$wallet")"
     "$names" setup > "$AGENT_HOME/recovery-phrase.txt" 2>&1 || die "The wallet couldn't be made: see $AGENT_HOME/recovery-phrase.txt"
     say "Wallet made. Its recovery phrase is in $AGENT_HOME/recovery-phrase.txt: don't open or send it."
   fi
@@ -102,6 +138,9 @@ fund() {
   say "Balance: $(funds "$to") test LEZ in $to"
 }
 
+# Whether the name's record on the chain has this text.
+has() { "$names" resolve "$1" 2>/dev/null | grep -q -- "$2"; }
+
 name() {
   [ -n "${1:-}" ] || die "Which name? For example: sh agent.sh name my-agent-name"
   to="$(account)"
@@ -109,17 +148,34 @@ name() {
     say "Registering $1 for a year. This takes about 10 minutes: the registry makes everyone wait."
     "$names" register "$1" --owner "$to" --term 1y --wait
   fi
-  module set_main_name "str:$1" >/dev/null
   "$logosctl" call chat_module init 'json:{"delivery_preset":"logos.test"}' >/dev/null
   chat="$("$logosctl" call chat_module get_address | grep -oE '[0-9a-f]{64}' | head -1)"
   [ -n "$chat" ] || die "Logos Chat gave no address. Run 'setup' again, then this."
-  "$names" set-text "$1" chat "$chat"
-  module msg_turn_on "str:$1" >/dev/null
-  say "$1 is yours. Its chat address and message key are on their way to the chain."
+  pay="$("$names" wallet account get --keys --account-id "$to" | grep -oE '[0-9a-f]{66}' | head -1)"
+  if ! has "$1" "$chat"; then
+    # In one change: Names writes where a main name is paid by itself otherwise, for another fee.
+    say "Putting your chat address on the name…"
+    "$names" profile "$1" --set "chat=$chat" ${pay:+--set "pay=$pay"}
+    has "$1" "$chat" || die "The chat address isn't on the name yet. Run this again in a few minutes."
+  fi
+  [ "$(module main_name)" = "$1" ] || module set_main_name "str:$1" >/dev/null
+  settled
+  if ! has "$1" '"msg"'; then
+    say "Turning on messages…"
+    module msg_turn_on "str:$1" >/dev/null
+    settled
+    has "$1" '"msg"' || die "Messages aren't on: $(tail -n 1 "$(ls -t "$XDG_CONFIG_HOME"/logos-names/lez-0.4*/jobs/"$1"-*.log | head -1)")
+If the account holds too little, run 'fund' again (once a day), then this."
+  fi
+  say "$1 is yours. Others can reach you by that name."
 }
 
 nft() {
   [ -n "$AGENTS_CONFIG" ] || die "The Agents collection isn't open yet."
+  # The claim tool finds the accounts by these labels.
+  "$names" wallet account label --account-id "$(account)" --label public >/dev/null 2>&1 || true
+  private="$("$names" wallet account list 2>/dev/null | grep -oE 'Private/[1-9A-HJ-NP-Za-km-z]{32,44}' | head -1)"
+  "$names" wallet account label --account-id "$private" --label private >/dev/null 2>&1 || true
   tools="$AGENT_HOME/tools"
   mkdir -p "$tools/bin"
   case "$(uname -s)" in
@@ -162,7 +218,6 @@ status() {
 command="${1:-}"
 [ $# -gt 0 ] && shift
 case "$command" in
-  setup | fund | name | nft | status) "$command" "$@" ;;
-  stop) "$logosctl" daemon stop ;;
+  setup | fund | name | nft | status | stop) "$command" "$@" ;;
   *) sed -n '2,13s/^# \{0,1\}//p' "$0"; exit 2 ;;
 esac
