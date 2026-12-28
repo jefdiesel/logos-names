@@ -2610,7 +2610,7 @@ const WALLET_SDK_VERSION: &str = "1.1";
 /// `get_config` reports it so the Names app can refuse a module from another
 /// release (the app's own metadata asks for at least this at install, but an
 /// older module can still be the one loaded).
-const MODULE_VERSION: &str = "0.26.2";
+const MODULE_VERSION: &str = "0.26.3";
 
 /// A payment whose job left no record (a restart, a folder cleaned): how it ended isn't known.
 /// How long "Check the wallet again" waits for the main account's read.
@@ -7946,6 +7946,37 @@ fn check_wallet_holds_name(setup: &cli::Setup, registry: &Registry, name: &str, 
     }
 }
 
+/// Which account of `setup`'s wallet holds `name` (`true`: a private one), or why it can't be changed
+/// (`Ok(Err)`); `Err` when that couldn't be read. The wallet's two main accounts are looked at first:
+/// they are known without running the names CLI.
+fn holder_of(setup: &cli::Setup, registry: &Registry, name: &str, derived: &Derived) -> Result<Result<(bool, AccountId), String>, String> {
+    let resolved = registry.resolve(name, derived)?;
+    let chain_now = registry.now().unwrap_or_else(|_| registry::local_now());
+    let Some(rec) = resolved.as_ref().filter(|r| !r.gone(chain_now)) else {
+        return Ok(Err(format!("{name}{} is not registered", registry::NAME_SUFFIX)));
+    };
+    let held_by = |account: &AccountId| rec.is_held_by_name(name, derived, account);
+    let main_public = cli::default_public(setup).ok().and_then(|text| registry::parse_account(&text).ok());
+    let main_private = cli::saved_account(&setup.wallet, "private").and_then(|text| registry::parse_account(&text).ok());
+    let main = main_public.filter(|id| held_by(id)).map(|id| (false, id)).or_else(|| main_private.filter(|id| held_by(id)).map(|id| (true, id)));
+    let found = match main {
+        Some(found) => Some(found),
+        None => {
+            // Not read is not "someone else's".
+            let held = wallet::accounts(setup)?;
+            let public = held.public.into_iter().find(|id| held_by(id)).map(|id| (false, id));
+            public.or_else(|| held.private.into_iter().map(|(id, _)| id).find(|id| held_by(id)).map(|id| (true, id)))
+        }
+    };
+    let Some(found) = found else {
+        return Ok(Err(format!("{name}{} is already held by someone else; choose another name", registry::NAME_SUFFIX)));
+    };
+    if rec.in_grace(chain_now) {
+        return Ok(Err(format!("{name}{} has lapsed and is in its grace period; renew it in Names Wallet first", registry::NAME_SUFFIX)));
+    }
+    Ok(Ok(found))
+}
+
 /// `mine`'s reads: the names CLI's accounts, then each remembered name's record (together),
 /// each revealed registration's, and whether each pending commitment has landed on chain.
 /// `{names: [the names the wallet holds, as shown], found: [names with a record], landed: [names
@@ -12463,12 +12494,14 @@ impl NamesModule for Names {
             // that holds it, public or private (independent review, 0.21.21, ported from
             // `point_name` to the generic `set_text`): the sheet names it, approval checks it again.
             if view["kind"] == provider::SET_TEXT && view["action"] == "set_text" {
-                let found = match view["name"].as_str().filter(|name| !name.is_empty()).map(str::to_owned) {
-                    None => self.pin_main_name(view),
-                    Some(name) => Ok(name),
-                };
-                match found.and_then(|name| self.resolve_name_holder(&name)) {
-                    Ok((private, holder)) => {
+                match self.sheet_holder(view) {
+                    // Being read: a wait, not a problem (0.26.3: it stood there in red).
+                    Ok(None) => {
+                        view["account"] = Value::Null;
+                        view["choices"] = json!([]);
+                        view["point_checking"] = json!(true);
+                    }
+                    Ok(Some((private, holder))) => {
                         let written = provider::account_written(private, &holder);
                         let acct_kind = if private { "private" } else { "public" };
                         let is_main_pub = !private
@@ -12485,7 +12518,9 @@ impl NamesModule for Names {
                             "Names wallet, public account"
                         };
                         view["account"] = json!(written);
-                        view["choices"] = json!([{ "account": written, "account_kind": acct_kind, "pays": true, "label": label, "granted": true }]);
+                        // Shared only if the app was given it: this is the holder, whoever asks.
+                        let shared = view["granted"].as_array().is_some_and(|all| all.iter().any(|account| account == written.as_str()));
+                        view["choices"] = json!([{ "account": written, "account_kind": acct_kind, "pays": true, "label": label, "granted": shared }]);
                         if private {
                             provider::apply_private_set_text_fee(view);
                         }
@@ -16725,86 +16760,61 @@ impl Names {
             .map(|r| (r["id"].as_str().unwrap_or_default().to_owned(), r["then"]["action"].as_str().unwrap_or("set_text").to_owned()))
     }
 
-    /// The main name for a waiting `set_text` request that asks for it (`main_name`), written into
-    /// the request once: the sheet shows that name and approval changes exactly it, whatever the
-    /// main name becomes meanwhile. The app is told it only after approval (`provider::app_view`).
-    fn pin_main_name(&mut self, view: &mut Value) -> Result<String, String> {
-        let name = match self.verify_saved_main_name(READ_FRESH) {
-            (_, true) => return Err("Checking your main name…".to_owned()),
-            (None, false) => return Err("You have no main name yet. Set one in Names, and this shows it here.".to_owned()),
-            (Some(name), false) => registry::parse_name(&name)?,
+    /// The holder shown on a `set_text` sheet, read in a lane of its own: a sheet that opens right
+    /// after a start never waits behind the wallet's long reads (0.26.3: 30 s, seen live).
+    /// `Ok(None)`: the first read is under way. Approval reads it again (`resolve_name_holder`).
+    /// A request for the main name gets that name written into it once it is known to be this
+    /// wallet's: approval changes exactly it, whatever the main name becomes meanwhile. The app is
+    /// told it only after approval (`provider::app_view`).
+    fn sheet_holder(&mut self, view: &mut Value) -> Result<Option<(bool, AccountId)>, String> {
+        let asked = view["name"].as_str().filter(|name| !name.is_empty()).map(str::to_owned);
+        let pin = asked.is_none();
+        let name = match asked {
+            Some(name) => name,
+            None => registry::parse_name(self.main_name.as_deref().ok_or("You have no main name yet. Set one in Names, and this shows it here.")?)?,
         };
-        let display = format!("{name}{}", registry::NAME_SUFFIX);
-        let store = self.store();
-        let request = store.get_mut(view["id"].as_str().unwrap_or_default()).filter(|request| request["state"] == "pending").ok_or("that request isn't waiting any more")?;
-        for shown in [request, view] {
-            shown["name"] = json!(name);
-            shown["display"] = json!(display);
+        let registry = self.registry()?;
+        let setup = self.names_setup()?;
+        let (sequencer, program) = (registry.sequencer.clone(), registry.program);
+        let key = format!("sheet_holder|{}|{sequencer}|{}|{name}", setup.wallet.display(), registry::account_text(&program));
+        let wanted = name.clone();
+        let snap = self.served.read(&key, READ_FRESH, served::Lane::Own("sheet_holder".to_owned()), move || {
+            Ok(match holder_of(&setup, &Registry::new(&sequencer, program), &wanted, &derived_kept(&wanted))? {
+                Ok((private, holder)) => json!({ "private": private, "holder": registry::account_text(&holder) }),
+                Err(why) => json!({ "refused": why }),
+            })
+        });
+        let found = match (snap.value, snap.error) {
+            (Some(found), _) => found,
+            (None, Some(why)) if !snap.updating => return Err(why),
+            _ => return Ok(None),
+        };
+        if let Some(why) = found["refused"].as_str() {
+            return Err(why.to_owned());
         }
-        store.save();
-        Ok(name)
+        let holder = registry::parse_account(found["holder"].as_str().unwrap_or_default())?;
+        if pin {
+            let display = format!("{name}{}", registry::NAME_SUFFIX);
+            let store = self.store();
+            let request = store.get_mut(view["id"].as_str().unwrap_or_default()).filter(|request| request["state"] == "pending").ok_or("that request isn't waiting any more")?;
+            for shown in [request, view] {
+                shown["name"] = json!(name);
+                shown["display"] = json!(display);
+            }
+            store.save();
+        }
+        Ok(Some((found["private"] == true, holder)))
     }
 
     /// Finds which account of this wallet actually holds `name` (public or private) for a
-    /// `set_text` sheet or approval (independent review, 0.21.21: `point_name`'s, now the generic
+    /// `set_text` approval (independent review, 0.21.21: `point_name`'s, now the generic
     /// `set_text`'s). Returns a plain refusal if the name is not registered, held by someone
     /// else, or in its grace period.
     fn resolve_name_holder(&mut self, name: &str) -> Result<(bool, AccountId), String> {
         let registry = self.registry()?;
         let derived = self.derived(name);
-        let resolved = registry.resolve(name, &derived)?;
-        let chain_now = registry.now().unwrap_or_else(|_| registry::local_now());
-        let Some(rec) = resolved.as_ref().filter(|r| !r.gone(chain_now)) else {
-            return Err(format!("{name}{} is not registered", registry::NAME_SUFFIX));
-        };
         let setup = self.names_setup()?;
-        let mut public_ids = Vec::new();
-        let mut private_ids = Vec::new();
-        if let Ok(default_pub) =
-            cli::default_public(&setup).and_then(|s| registry::parse_account(&s))
-        {
-            public_ids.push(default_pub);
-        }
-        if let Some(default_priv) = cli::saved_account(&setup.wallet, "private")
-            .and_then(|s| registry::parse_account(&s).ok())
-        {
-            private_ids.push(default_priv);
-        }
-        if let Ok(held) = wallet::accounts(&setup) {
-            for id in held.public {
-                if !public_ids.contains(&id) {
-                    public_ids.push(id);
-                }
-            }
-            for (id, _) in held.private {
-                if !private_ids.contains(&id) {
-                    private_ids.push(id);
-                }
-            }
-        }
-        let found = public_ids
-            .into_iter()
-            .find(|acct| rec.is_held_by_name(name, &derived, acct))
-            .map(|id| (false, id))
-            .or_else(|| {
-                private_ids
-                    .into_iter()
-                    .find(|acct| rec.is_held_by_name(name, &derived, acct))
-                    .map(|id| (true, id))
-            });
-        let Some((private, holder)) = found else {
-            return Err(format!(
-                "{name}{} is already held by someone else; choose another name",
-                registry::NAME_SUFFIX
-            ));
-        };
-        if rec.in_grace(chain_now) {
-            return Err(format!(
-                "{name}{} has lapsed and is in its grace period; renew it in Names Wallet first",
-                registry::NAME_SUFFIX
-            ));
-        }
-        Ok((private, holder))
+        holder_of(&setup, &registry, name, &derived)?
     }
 
     /// Approves a generic `set_text` request (either setting a text record directly on an owned
@@ -30260,7 +30270,7 @@ mod tests {
         let setup = names.cli_setup().unwrap();
         let script = "#!/bin/sh\n\
             if [ \"$1\" = \"--version\" ]; then echo \"names 0.21.18 (LEZ v0.4.1)\"; exit 0; fi\n\
-            exit 0\n";
+            echo '{\"success\":true,\"public\":[],\"private\":[]}'\n";
         std::fs::write(&setup.program, script).unwrap();
         std::fs::write(
             setup.wallet.join("names.json"),
@@ -33347,6 +33357,8 @@ mod tests {
         let shown = sheet(&mut names, &id);
         assert_eq!((&shown["app"], &shown["name"], &shown["key"], &shown["value"]), (&json!("app_b"), &json!("mymainname"), &json!("somewhere"), &json!("ab12")), "{shown}");
         assert_eq!(shown["choices"][0]["account"], format!("Public/{PUBLIC}"), "{shown}");
+        // No access: the row doesn't say "Shared with this app".
+        assert_eq!((&shown["granted"], &shown["choices"][0]["granted"]), (&json!([]), &json!(false)), "{shown}");
         // Shown to the person, still not to the app.
         let waiting = status(&mut names, "app_b", &id);
         assert!(!waiting.to_string().contains("mymainname") && !waiting.to_string().contains(PUBLIC), "{waiting}");
@@ -33376,6 +33388,37 @@ mod tests {
             }
             assert!(!status(&mut names, who, &id).to_string().contains("othermain1"));
         }
+        // Being read for the first time: a wait, no error, and the name isn't put on it yet.
+        let id = ask(&mut names, "app_j", "", "{}")["value"]["request"].as_str().unwrap().to_owned();
+        let turn = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let (inline, held) = (std::mem::replace(&mut names.served, served::Served::threaded()), turn.clone());
+        let blocker = std::thread::spawn({
+            let lane = served::lane_for_test(&served::Lane::Own("sheet_holder".to_owned()));
+            move || {
+                let _turn = lane.lock().unwrap();
+                held.wait();
+                held.wait();
+            }
+        });
+        turn.wait();
+        let shown = sheet(&mut names, &id);
+        assert_eq!((&shown["point_checking"], &shown["choices"], &shown["name"]), (&json!(true), &json!([]), &json!("")), "{shown}");
+        assert!(shown["point_error"].is_null(), "{shown}");
+        assert_eq!(approve(&mut names, &id, &format!("Public/{PUBLIC}"))["success"], false, "not before the name is on it");
+        turn.wait();
+        blocker.join().unwrap();
+        names.served = inline;
+        let shown = sheet(&mut names, &id);
+        assert_eq!((&shown["point_checking"], &shown["name"]), (&Value::Null, &json!("othermain1")), "{shown}");
+        // An app that has the account already: the row says so.
+        names.store().grant("app_k", &[format!("Public/{PUBLIC}")], 1).unwrap();
+        let id = ask(&mut names, "app_k", "", "{}")["value"]["request"].as_str().unwrap().to_owned();
+        let shown = sheet(&mut names, &id);
+        assert_eq!((&shown["granted"], &shown["choices"][0]["granted"]), (&json!([format!("Public/{PUBLIC}")]), &json!(true)), "{shown}");
+        // The wallet's accounts can't be read (this names tool answers nothing): not "someone else's".
+        let id = ask(&mut names, "app_l", "elsesname1", "{}")["value"]["request"].as_str().unwrap().to_owned();
+        let shown = sheet(&mut names, &id);
+        assert!(shown["point_error"].as_str().is_some_and(|why| !why.contains("someone else")), "{shown}");
         // No main name, someone else's name: said on the sheet, with nothing to approve it with.
         names.main_name = None;
         let id = ask(&mut names, "app_i", "", "{}")["value"]["request"].as_str().unwrap().to_owned();

@@ -2835,9 +2835,9 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   ], [true, true, true, true, false]);
 
   // Version 0.21.2 in Main.qml and metadata.json.
-  check("Main.qml version: app 0.26.2, module 0.26.2", [
-    qml.includes('readonly property string neededModule: "0.26.2"'),
-    qml.includes('readonly property string appVersion: "0.26.2"'),
+  check("Main.qml version: app 0.26.3, module 0.26.3", [
+    qml.includes('readonly property string neededModule: "0.26.3"'),
+    qml.includes('readonly property string appVersion: "0.26.3"'),
   ], [true, true]);
 }
 
@@ -2879,7 +2879,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   const logicSrc = readFileSync(new URL("./qml/logic.mjs", import.meta.url), "utf8");
   const meta = JSON.parse(readFileSync(new URL("./metadata.json", import.meta.url), "utf8"));
-  check("metadata.json version 0.26.2 (module 0.26.2)", [meta.version, meta.dependencies[0].version], ["0.26.2", ">=0.26.2"]);
+  check("metadata.json version 0.26.3 (module 0.26.3)", [meta.version, meta.dependencies[0].version], ["0.26.3", ">=0.26.3"]);
   check("Main.qml stops calling it payment address (lezpay:...)", [
     qml.includes("payment address (lezpay:"),
     qml.includes("Your payment address"),
@@ -2943,8 +2943,8 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes("chunkProgressTimer"),
     qml.includes('import "vesting.mjs"'),
     qml.includes('id: vestFlick'),
-    qml.includes('readonly property string neededModule: "0.26.2"'),
-    qml.includes('readonly property string appVersion: "0.26.2"'),
+    qml.includes('readonly property string neededModule: "0.26.3"'),
+    qml.includes('readonly property string appVersion: "0.26.3"'),
     !qml.includes("!value.cli && cliPath === \"\" && !toolAutoTried"),
   ], [true, true, true, true, false, false, false, false, false, false, true, true, true]);
 }
@@ -3044,7 +3044,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     modMeta.version,
     Array.isArray(modMeta.dependencies) && modMeta.dependencies.length === 0,
     (appMeta.dependencies || []).some(d => d.name === "delivery_module"),
-  ], ["0.26.2", true, true]);
+  ], ["0.26.3", true, true]);
 
   check("Main.qml removes chat_module completely", [
     qml.includes("chat_module"),
@@ -3813,12 +3813,12 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   // 0.23.8: multi-step token sends finish in one job, honest fees, not-sent copy, duplicate guard.
   // 0.23.9: headless round 1 fixes (faucet profile URL, live registration hold, followed sends, balances, narrow Assets, Send/Swap copy).
   // 0.23.10: a pool job re-reads the token accounts it moves tokens through (round 3 E-b).
-  check("0.26.2: app, module and Rust lib 0.26.2", [
+  check("0.26.3: app, module and Rust lib 0.26.3", [
     appMeta.version,
     appMeta.dependencies[0].version,
     modMeta.version,
-    libRs.includes('const MODULE_VERSION: &str = "0.26.2";'),
-  ], ["0.26.2", ">=0.26.2", "0.26.2", true]);
+    libRs.includes('const MODULE_VERSION: &str = "0.26.3";'),
+  ], ["0.26.3", ">=0.26.3", "0.26.3", true]);
 }
 
 // Names 0.21 (call_reaches_tokens): a public call that reaches token accounts shows what its trial
@@ -7625,7 +7625,17 @@ console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
   // One approval for an app that writes a text entry.
   check("set_text without access: the sheet says what approving tells and gives",
     [L.setTextAccessLine({ kind: "set_text", quiet: true, main_name: true, granted: [] }), L.setTextAccessLine({ kind: "set_text", quiet: true, granted: ["a"] }), L.setTextAccessLine({ kind: "set_text" }), L.setTextAccessLine({ kind: "call", quiet: true })],
-    ["The app isn't told which name this is unless you approve. Approving writes this one entry; the app gets no access to your accounts.", "Approving writes this one entry.", "", ""]);
+    ["The app isn't told which name this is unless you approve. Approving writes this one entry; the app gets no access to your accounts.", "Approving writes this one entry; the app gets no new access.", "", ""]);
+
+  // While the name is being read: a calm line, no error, nothing to approve yet.
+  const reading = { id: "r1", kind: "set_text", quiet: true, main_name: true, name: "", point_checking: true, choices: [], granted: [] };
+  check("set_text: a name being read is a wait, not a problem",
+    [L.setTextCheckingLine(reading), L.setTextCheckingLine({ ...reading, main_name: false, name: "bob" }), L.setTextCheckingLine({ ...reading, point_checking: undefined }),
+      L.approveWhy({ request: reading, chosen: [] }), L.canApprove({ request: reading, chosen: ["Public/a"] }), L.canApprove({ request: { ...reading, point_checking: undefined }, chosen: ["Public/a"] }),
+      L.approveWhy({ request: { ...reading, point_checking: undefined, point_error: "x" }, chosen: [] })],
+    ["Checking your main name…", "Checking your name…", "", "", false, true, "No account can be used for it yet (see above)."]);
+  check("set_text: the sheet's red line, dash row and Pay from wait for the read",
+    [/kind: "problem"\n\s*text: sheetBody\.kind === "set_text" && sheetBody\.request\.point_error/.test(qml), (qml.match(/Logic\.setTextCheckingLine\(sheetBody\.request\)/g) || []).length, qml.includes('visible: sheetBody.kind !== "set_text" || !!(sheetBody.request.display || sheetBody.request.name)')], [true, 4, true]);
 
   // "Binding loop for picked": the bubble's length comes from the text, not from the Text item.
   const picked = qml.slice(qml.indexOf("picked:"), qml.indexOf("picked:") + 400);

@@ -69,6 +69,11 @@ fn lane_lock(lane: &Lane) -> Option<Arc<Mutex<()>>> {
     Some(lock(&LANES).get_or_insert_with(HashMap::new).entry(lane_scope() + &key).or_default().clone())
 }
 
+#[cfg(test)]
+pub fn lane_for_test(lane: &Lane) -> Arc<Mutex<()>> {
+    lane_lock(lane).expect("a lane with turns")
+}
+
 /// Runs `work` in `lane`'s turn on the calling thread: after the background read of that kind under
 /// way, if any. names-stall-3 took this out (its reads take the turn inside `Served::read`);
 /// names-roadmap-2's account import still runs the names tool in the CLI lane with it (merge

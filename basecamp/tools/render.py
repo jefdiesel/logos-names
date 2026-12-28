@@ -2081,6 +2081,11 @@ _ENGINE_SET = {"id": "r1", "kind": "set_text", "app": "somewhere_module", "app_a
 SCENARIOS["approve-engine-set-text"] = 'root.openWallet("home"); Qt.callLater(function() { root.setWalletNet("0.4"); root.againAfter(300, function() { var r = %s; root.appTitles = Logic.appTitlesWith({}, [r]); root.appRequests = [r]; root.appChosenFor = "r1"; if (root.appShown(r.app) !== "Somewhere" || root.appWho(r.app).indexOf("(somewhere_module)") < 0) console.warn("CHECK FAILED: " + root.appWho(r.app)) }) })' % json.dumps(_ENGINE_SET)
 MOCKS["approve-engine-set-text"] = _TOK_MOCK
 HEIGHTS["approve-engine-set-text"] = 1300
+SCENARIOS["approve-engine-set-text-checking"] = SCENARIOS["approve-engine-set-text"].replace('"name": "jef", "display": "jef"', '"name": "", "display": "", "point_checking": true')
+SCENARIOS["approve-engine-set-text-ready"] = SCENARIOS["approve-engine-set-text"].replace('"choices": []', '"fee_note": "about 0.55M LEZ (network fee)", "choices": [{"account": "Public/CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk", "label": "Names wallet, main public account", "account_kind": "public", "pays": true, "granted": false}]').replace('root.appChosenFor = "r1"', 'root.appChosenFor = "r1"; root.appChosen = [r.choices[0].account]')
+for _name in ("approve-engine-set-text-checking", "approve-engine-set-text-ready"):
+    MOCKS[_name] = _TOK_MOCK
+    HEIGHTS[_name] = 1300
 SCENARIOS["names-register-replaced"] = SCENARIOS["names-reveal-countdown"]
 HEIGHTS["names-register-replaced"] = 1500
 MOCKS["names-register-replaced"] = {"busy": ["pending_requests", "pending_inscriptions"],

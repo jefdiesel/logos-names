@@ -282,7 +282,12 @@ last two need `../lez-nft` on the same LEZ tag), rebuild the `lez-tx.js` bundle,
 - Tests: `cargo test --lib remote` in `basecamp-module/rust-lib`; `node basecamp/logic.test.mjs`; renders
   `phone-*` and `approve-phone*` in `basecamp/tools/render.py`.
 
-## Build 0.26.2 (Mac test packages 2026-12-28; NOT signed, NOT released, not run yet)
+## 0.26.3 (branch names-0262; NOT released)
+Only the approval sheet of a one-entry request (`set_text`) differs from 0.26.2: the name's holder is read by `sheet_holder` in a lane of its own
+(`point_checking` = being read: calm line, never red), main accounts looked at before the names tool is run (`holder_of`), and the account row says
+"Shared with this app" only when the app was given it. 0.26.2 (229806f8…, 6f0e1326…) is on the MacBook: never reuse that number.
+
+## Build 0.26.2 (Mac test packages 2026-12-28, tested live with Somewhere 0.1.3; NOT released)
 
 - Build commit 9f8955d2, on the Mini with `/Volumes/exos162/logos/names-0262/build.sh <commit>` (0.26.1's script; the bundled names
   tool is the same 0.24.4 file, 81a91278…). names-0.26.2-darwin-arm64.lgx 229806f8…, names_ui-0.26.2-darwin-arm64.lgx 6f0e1326…,
@@ -306,7 +311,8 @@ last two need `../lez-nft` on the same LEZ tag), rebuild the `lez-tx.js` bundle,
   decoder with `node basecamp/msg-floor.check.mjs <logos-node-android>/app`.
 - **`propose_set_text` without access** (capabilities `set_text_without_access`, `set_text_main_name`): filed from the app's words only.
   Never read the wallet or the chain before approval there, and never answer differently for a person without a wallet or a
-  main name. `app_view` hides the name until approved.
+  main name. `app_view` hides the name until approved. Its sheet's holder is read
+  by `sheet_holder` in a lane of its own (`point_checking` while it is: a wait, never red); `granted` on its account row means the app really has it.
 - **Who asked** (`installed_apps.rs`): `app_about {window, title}` on requests and grants, read from `<user>/plugins/*/manifest.json` beside this
   module. The window is the app itself or the only app that depends on it; only that is ever launched. A display name is the app's own
   words: ASCII, not like Names, Basecamp or a phone, and not shared with another app, else the id is shown. Never a permission.

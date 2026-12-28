@@ -573,8 +573,9 @@ export function canApprove(s) {
     // Shown a moment ago, in the place of another one: a click meant for that one must not count.
     if (st.settling === true)
         return false
-    // The Program Registry is still being asked about it (the module refuses it too, M-2).
-    if (request.checking === true)
+    // The Program Registry is still being asked about it (the module refuses it too, M-2), or the
+    // name it changes is still being read.
+    if (request.checking === true || request.point_checking === true)
         return false
     if (st.risky && !st.understood)
         return false
@@ -1154,6 +1155,13 @@ export function requestPage(request) {
     return null
 }
 
+/// While the module still reads the name a set_text changes (0.26.3): the sheet's calm line, else "".
+export function setTextCheckingLine(request) {
+    if (!request || request.kind !== "set_text" || request.point_checking !== true)
+        return ""
+    return request.main_name === true && !request.name ? "Checking your main name…" : "Checking your name…"
+}
+
 /// On the sheet of an app that asks to write one entry without having access (`quiet`, 0.26.2):
 /// what approving tells it, and what it doesn't give.
 export function setTextAccessLine(request) {
@@ -1161,7 +1169,7 @@ export function setTextAccessLine(request) {
         return ""
     return (request.main_name === true ? "The app isn't told which name this is unless you approve. " : "")
         + "Approving writes this one entry"
-        + ((request.granted || []).length > 0 ? "." : "; the app gets no access to your accounts.")
+        + ((request.granted || []).length > 0 ? "; the app gets no new access." : "; the app gets no access to your accounts.")
 }
 
 /// Shortens a transaction hash for a one-line notice ("deadbe…ef42").
@@ -5180,6 +5188,9 @@ export function approveWhy(s) {
         return "Switch to the zone it was asked for first (above)."
     if (request.checking === true)
         return "Waiting for the Program Registry's answer."
+    // Its own line and the button say it.
+    if (request.point_checking === true)
+        return ""
     if (!Array.isArray(st.chosen) || st.chosen.length === 0)
         return Array.isArray(request.choices) && request.choices.length === 0 ? "No account can be used for it yet (see above)." : "Choose the account above."
     if (request.kind === "call" && st.feeShort && st.feeShort.short === true)

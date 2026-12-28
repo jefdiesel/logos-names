@@ -219,9 +219,9 @@ Item {
     property bool configKnown: false   // the names module has answered once
     // The names module this app needs: the same release (metadata.json asks for it
     // at install, but an older module can still be the one Basecamp loaded).
-    readonly property string neededModule: "0.26.2"
+    readonly property string neededModule: "0.26.3"
     // This app's own version, as in basecamp/metadata.json (a module test keeps them equal).
-    readonly property string appVersion: "0.26.2"
+    readonly property string appVersion: "0.26.3"
     property string buildCommit: ""   // the module's build commit (get_config build_commit), "" for a dev build
     property var moduleFeatures: []    // get_config features: what this build of the names module can do
     property real machineMemory: 0     // get_config memory_bytes: this computer's memory (0: unknown)
@@ -13796,7 +13796,7 @@ Item {
             Layout.fillWidth: true
             spacing: 6
             Fact { visible: root.zoneFact(sheetBody.request) !== ""; label: "Zone"; value: root.zoneFact(sheetBody.request) }
-            Fact { label: sheetBody.kind === "set_text" && sheetBody.request.main_name === true ? "Your main name" : "LNS name"; value: sheetBody.kind === "set_text" ? Logic.clean(sheetBody.request.display || sheetBody.request.name || "") || "–" : "" }
+            Fact { visible: sheetBody.kind !== "set_text" || !!(sheetBody.request.display || sheetBody.request.name); label: sheetBody.kind === "set_text" && sheetBody.request.main_name === true ? "Your main name" : "LNS name"; value: sheetBody.kind === "set_text" ? Logic.clean(sheetBody.request.display || sheetBody.request.name || "") || "–" : "" }
             Fact { label: "Record key"; code: true; value: sheetBody.kind === "set_text" ? Logic.clean(sheetBody.request.key || "") : "" }
             Fact {
                 label: "Record value"
@@ -14016,10 +14016,11 @@ Item {
         }
 
         // The account to use.
-        Part { text: sheetBody.kind === "connect" ? "Accounts it may see" : sheetBody.kind === "call" || sheetBody.kind === "calls" || sheetBody.kind === "relayed_call" ? "Sign with" : sheetBody.kind === "private_call" || sheetBody.kind === "secret" ? "Account" : sheetBody.kind === "token_source" || sheetBody.kind === "programs" ? "Confirm" : "Pay from" }
+        Hint { visible: text !== ""; font.pixelSize: root.px(15); text: Logic.setTextCheckingLine(sheetBody.request) }
+        Part { visible: Logic.setTextCheckingLine(sheetBody.request) === ""; text: sheetBody.kind === "connect" ? "Accounts it may see" : sheetBody.kind === "call" || sheetBody.kind === "calls" || sheetBody.kind === "relayed_call" ? "Sign with" : sheetBody.kind === "private_call" || sheetBody.kind === "secret" ? "Account" : sheetBody.kind === "token_source" || sheetBody.kind === "programs" ? "Confirm" : "Pay from" }
         AccountChoices { request: sheetBody.request; kind: sheetBody.kind }
         StatusLine {
-            visible: sheetBody.request !== null && (sheetBody.request.choices || []).length === 0
+            visible: sheetBody.request !== null && (sheetBody.request.choices || []).length === 0 && Logic.setTextCheckingLine(sheetBody.request) === ""
             kind: "problem"
             text: sheetBody.kind === "set_text" && sheetBody.request.point_error ? Logic.clean(sheetBody.request.point_error)
                 : sheetBody.kind === "connect" && sheetBody.request.account_not_held ? Logic.clean(sheetBody.request.account_not_held)
@@ -14062,7 +14063,7 @@ Item {
             Layout.topMargin: 8
             spacing: 10
             Action {
-                label: sheetBody.request !== null && sheetBody.request.checking === true ? "Waiting for the check…" : sheetBody.kind === "connect" ? "Share" : sheetBody.kind === "call" ? "Approve and sign" : sheetBody.kind === "calls" ? "Approve and send all" : sheetBody.kind === "set_text" ? (sheetBody.request && sheetBody.request.action === "register_and_set" ? "Register and update" : "Approve and update") : sheetBody.kind === "private_call" ? "Approve, prove and send" : sheetBody.kind === "secret" ? "Allow" : sheetBody.kind === "token_source" ? "Show these tokens" : sheetBody.kind === "relayed_call" ? "Approve" : sheetBody.kind === "programs" ? "Allow these programs" : "Approve and send"
+                label: sheetBody.request !== null && sheetBody.request.checking === true ? "Waiting for the check…" : Logic.setTextCheckingLine(sheetBody.request) !== "" ? "Checking your name…" : sheetBody.kind === "connect" ? "Share" : sheetBody.kind === "call" ? "Approve and sign" : sheetBody.kind === "calls" ? "Approve and send all" : sheetBody.kind === "set_text" ? (sheetBody.request && sheetBody.request.action === "register_and_set" ? "Register and update" : "Approve and update") : sheetBody.kind === "private_call" ? "Approve, prove and send" : sheetBody.kind === "secret" ? "Allow" : sheetBody.kind === "token_source" ? "Show these tokens" : sheetBody.kind === "relayed_call" ? "Approve" : sheetBody.kind === "programs" ? "Allow these programs" : "Approve and send"
                 strong: true
                 enabledNow: root.appCanApprove()
                 onPressed: root.answerAppRequest(true)
