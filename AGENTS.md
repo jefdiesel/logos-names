@@ -282,6 +282,15 @@ last two need `../lez-nft` on the same LEZ tag), rebuild the `lez-tx.js` bundle,
 - Tests: `cargo test --lib remote` in `basecamp-module/rust-lib`; `node basecamp/logic.test.mjs`; renders
   `phone-*` and `approve-phone*` in `basecamp/tools/render.py`.
 
+## 0.26.4 (branch names-profile-page, from names-0262; NOT released, MacBook only)
+Profile rebuilt: banner, picture, display name and bio in one column, shown as others see them; pictures come from a file picker and are made to
+fit by the module (`prepare_picture`, `picture.rs`: avatar PNG at most 4,200 characters, banner JPEG at most 4,900). `banner(name)` reads one, as `avatar`.
+Feature `profile_pictures`. `names.open` takes `edit: "profile"`: the name's Profile opens (as soon as it is read and known to be held), nothing is filled in.
+- **The names tool changed: 0.26.4** (`avatar` and `banner` entries up to 8 KiB; `profile --banner`). A tool before it, and so Names up to 0.26.3, reads such
+  a profile but refuses any change to it ("text value must be at most 512 bytes") until the pictures are removed (`profile --clear avatar --clear banner`).
+- Qt 6.9's Canvas draws nothing with `putImageData`; `drawImage` with the image data works (component `Banner`).
+- Tests: `cargo test --lib picture`; `node basecamp/logic.test.mjs`; renders `profile-*`.
+
 ## 0.26.3 (branch names-0262; NOT released)
 Only the approval sheet of a one-entry request (`set_text`) differs from 0.26.2: the name's holder is read by `sheet_holder` in a lane of its own
 (`point_checking` = being read: calm line, never red), main accounts looked at before the names tool is run (`holder_of`), and the account row says

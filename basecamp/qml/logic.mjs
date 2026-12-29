@@ -4649,6 +4649,38 @@ export function backupFoldersLine(folders) {
     return "From " + list.map(function(f) { return f.folder + " (" + (f.id === "lez-0.4" ? "LEZ 0.4" : "LEZ 0.3") + ")" }).join(" and ") + "."
 }
 
+/// UTF-8 bytes of `text`.
+export function utf8Length(text) {
+    return unescape(encodeURIComponent(String(text || ""))).length
+}
+
+/// How many more bytes an entry takes: 512 is the most (pictures have a limit of their own).
+export function bytesLeft(text) { return 512 - utf8Length(text) }
+export function bytesLeftLine(text) {
+    var left = bytesLeft(text)
+    return left < 0 ? "Too long by " + -left + "." : left < 100 ? left + " left." : ""
+}
+
+/// Why `changes` don't fit with the entries a name already has, or "". A name's sealed profile is
+/// 12 KiB; about 1,500 bytes of it are its keys and the seal.
+export function profileOver(texts, changes) {
+    var all = Object.assign({}, texts, changes), used = 0, count = 0
+    for (var key in all)
+        if (all[key] !== "" && all[key] !== null && all[key] !== undefined) { used += key.length + utf8Length(all[key]) + 8; count++ }
+    if (count > 16) return "A name holds at most 16 entries: remove one under More first."
+    if (used > 10750) return "That's more than a name holds: remove the banner, the picture or an entry under More."
+    return ""
+}
+
+/// The names this wallet can edit, each once, the main one first; not those still registering.
+export function editableNames(main, mine, cli) {
+    var out = main ? [main] : []
+    ;(mine || []).concat(cli || []).forEach(function(n) {
+        if (n && n.name && !n.registering && !n.failed && !n.lapsed && out.indexOf(n.name) < 0) out.push(n.name)
+    })
+    return out.slice(0, 12)
+}
+
 /// A path from a file dialog (`file:///Users/you/Names%20Wallet%20Backups/x`) as a plain path.
 export function dialogPath(url) {
     var text = String(url || "").replace(/^file:\/\//, "")

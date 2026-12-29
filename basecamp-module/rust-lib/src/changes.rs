@@ -28,6 +28,8 @@ use serde_json::{json, Value};
 const MAX_TEXT_RECORDS: usize = 16;
 const MAX_TEXT_KEY_LEN: usize = 32;
 const MAX_TEXT_VALUE_LEN: usize = 512;
+/// The most an entry that holds a picture has (seal's MAX_PICTURE_VALUE_LEN).
+const MAX_PICTURE_VALUE_LEN: usize = 8 * 1024;
 const MAX_CONTENT_TYPE_LEN: usize = 64;
 /// Sealing adds a nonce, a tag and the page's own framing to the body.
 const PAGE_OVERHEAD: usize = 12 + 16 + 4 + MAX_CONTENT_TYPE_LEN + 4;
@@ -406,8 +408,9 @@ pub(crate) fn check_text(key: &str, value: &str) -> Result<(), String> {
     if !is_valid_text_key(key) {
         return Err(format!("an entry's key is 1-32 characters of a-z, 0-9, '-', '_' or '.', not {key:?}"));
     }
-    if value.len() > MAX_TEXT_VALUE_LEN {
-        return Err(format!("the value of {key} is over {MAX_TEXT_VALUE_LEN} bytes"));
+    let most = if matches!(key, "avatar" | "banner") { MAX_PICTURE_VALUE_LEN } else { MAX_TEXT_VALUE_LEN };
+    if value.len() > most {
+        return Err(format!("the value of {key} is over {most} bytes"));
     }
     Ok(())
 }

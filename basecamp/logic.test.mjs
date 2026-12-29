@@ -2,6 +2,7 @@
 // engine cannot run in CI. Run with: node basecamp/logic.test.mjs
 import { nameNftOf, atLeast, someAmount, entryShown, amountRead, amountProblem, amountDigits, AMOUNT_MAX, CHAIN_AMOUNT_MAX, jobProblem, tokenToProblem, tokenSendProves, tokenShown, feeEstimate, feePaid, accountTitle, accountsShown, publisherLine, durationWords, keyShown, chainToProblem, stakeLines, rewardsLine, grouped, addDigits, walletAssets, subDigits, walletGroups, stakeTable, activityLine, activityFor, agoShown, readNote, chainKeyTitle, chainKeySub, chainUsable, chainLaterNote, deedCheckLine } from "./qml/logic.mjs";
 import { readFileSync } from "node:fs";
+import * as Logic from "./qml/logic.mjs";
 import { SETTLE_CONSENT, settleNotOffered } from "./qml/logic.mjs";
 import { cliOutdatedLine, replyKind, revealNext, revealLine, mergeCliStatus, requestTickKey, requestWarnings, tickStep, connectShort, appLabel, othersWaiting, normalizedReply, noWalletSaid, onNet, preTicked, sameNetAnswer, askAgainAfter, REVEAL_REFUSED_RETRY_MS } from "./qml/logic.mjs";
 import { bridgeReply, claimStage, claimAccountProblem, claimBridge, claimJobFor, runningClaimJob, claimPhases, claimFailure, claimErrorTitle, claimInput, otherDeployment } from "./qml/logic.mjs";
@@ -1701,7 +1702,8 @@ import { inscribeTitle, inscribeChoice, inscribeFirstChoice, inscribeFee, inscri
   // Names Remote adds one: Settings, Your phone (every 2 s while a phone is being connected, else 10 s; only on Settings).
   // Names Remote review adds one: appSettleTimer (one-shot, 1 s, when the request sheet shows another request).
   // 0.26.1 adds one: the conversation scrolls along while a selection is dragged past its edge (30 ms, only then).
-  check("wallet-next: no new timer", (qml.match(/^\s*Timer \{/gm) || []).length, 65);
+  // 0.26.4 adds one: profileWait (one-shot, 30 s, while a Profile asked for is being read).
+  check("wallet-next: no new timer", (qml.match(/^\s*Timer \{/gm) || []).length, 66);
   check("address step: the box is always shown, nothing pre-filled", [/Field \{ id: sbCodeField; Layout\.fillWidth: true; size: 15; code: true;/.test(qml), /Send to " \+ root\.sbSaved/.test(qml), /\(used before\)/.test(qml)], [true, false, false]);
   check("address step: the button is the tick's", /Action \{ label: root\.sbAsking \? "Getting it ready…" : Logic\.ADDRESS_CONTINUE; strong: true; enabledNow: sbAddressStep\.a\.canContinue; onPressed: root\.sbContinue\(\) \}/.test(qml), true);
   check("address step: the plan refuses an unticked or other value, and says so", /if \(!sbTicked \|\| sbCheck\.key !== Logic\.addressBoxKey\(sbCodeInput\)\) \{\s*\n\s*sbError = /.test(qml), true);
@@ -2835,9 +2837,9 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   ], [true, true, true, true, false]);
 
   // Version 0.21.2 in Main.qml and metadata.json.
-  check("Main.qml version: app 0.26.3, module 0.26.3", [
-    qml.includes('readonly property string neededModule: "0.26.3"'),
-    qml.includes('readonly property string appVersion: "0.26.3"'),
+  check("Main.qml version: app 0.26.4, module 0.26.4", [
+    qml.includes('readonly property string neededModule: "0.26.4"'),
+    qml.includes('readonly property string appVersion: "0.26.4"'),
   ], [true, true]);
 }
 
@@ -2879,7 +2881,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   const logicSrc = readFileSync(new URL("./qml/logic.mjs", import.meta.url), "utf8");
   const meta = JSON.parse(readFileSync(new URL("./metadata.json", import.meta.url), "utf8"));
-  check("metadata.json version 0.26.3 (module 0.26.3)", [meta.version, meta.dependencies[0].version], ["0.26.3", ">=0.26.3"]);
+  check("metadata.json version 0.26.4 (module 0.26.4)", [meta.version, meta.dependencies[0].version], ["0.26.4", ">=0.26.4"]);
   check("Main.qml stops calling it payment address (lezpay:...)", [
     qml.includes("payment address (lezpay:"),
     qml.includes("Your payment address"),
@@ -2943,8 +2945,8 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes("chunkProgressTimer"),
     qml.includes('import "vesting.mjs"'),
     qml.includes('id: vestFlick'),
-    qml.includes('readonly property string neededModule: "0.26.3"'),
-    qml.includes('readonly property string appVersion: "0.26.3"'),
+    qml.includes('readonly property string neededModule: "0.26.4"'),
+    qml.includes('readonly property string appVersion: "0.26.4"'),
     !qml.includes("!value.cli && cliPath === \"\" && !toolAutoTried"),
   ], [true, true, true, true, false, false, false, false, false, false, true, true, true]);
 }
@@ -3044,7 +3046,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     modMeta.version,
     Array.isArray(modMeta.dependencies) && modMeta.dependencies.length === 0,
     (appMeta.dependencies || []).some(d => d.name === "delivery_module"),
-  ], ["0.26.3", true, true]);
+  ], ["0.26.4", true, true]);
 
   check("Main.qml removes chat_module completely", [
     qml.includes("chat_module"),
@@ -3813,12 +3815,12 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   // 0.23.8: multi-step token sends finish in one job, honest fees, not-sent copy, duplicate guard.
   // 0.23.9: headless round 1 fixes (faucet profile URL, live registration hold, followed sends, balances, narrow Assets, Send/Swap copy).
   // 0.23.10: a pool job re-reads the token accounts it moves tokens through (round 3 E-b).
-  check("0.26.3: app, module and Rust lib 0.26.3", [
+  check("0.26.4: app, module and Rust lib 0.26.4", [
     appMeta.version,
     appMeta.dependencies[0].version,
     modMeta.version,
-    libRs.includes('const MODULE_VERSION: &str = "0.26.3";'),
-  ], ["0.26.3", ">=0.26.3", "0.26.3", true]);
+    libRs.includes('const MODULE_VERSION: &str = "0.26.4";'),
+  ], ["0.26.4", ">=0.26.4", "0.26.4", true]);
 }
 
 // Names 0.21 (call_reaches_tokens): a public call that reaches token accounts shows what its trial
@@ -4259,12 +4261,23 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     [qml.includes("readonly property bool narrowContent: root.width > 0 && pageColumnWidth < 520"),
      qml.includes("width: Math.max(0, Math.min(parent.width - sidePad * 2, root.tool === \"settings\" ? 1040 : 820))"),
      qml.includes("property bool stacked: root.narrowContent && labelWidth >= 120"),
-     qml.includes("columns: root.narrowContent || plate.width < 760 ? 1 : 2"),
-     qml.includes("columns: root.narrowContent ? 1 : 100"),
+     /id: profileForm\s+visible: root\.editTab === "profile"\s+Layout\.fillWidth: true\s+Layout\.maximumWidth: 660/.test(qml),
+     !qml.includes("profileFields"),
      qml.includes('Field { id: nftProgramField; Layout.fillWidth: true; Layout.minimumWidth: 0; hint: "NFT program ID"; code: true }'),
      qml.includes("maximumLineCount: root.narrowContent ? 6 : 3"),
      qml.includes("property int pad: root.narrowContent ? 14 : 26")],
     [true, true, true, true, true, true, true, true]);
+  // Profile (0.26.4).
+  check("profile: what fits on a name is said before anything is sent", [
+    Logic.profileOver({ bio: "hi", "msg.pq.1": "x".repeat(437) }, { avatar: "a".repeat(4200), banner: "b".repeat(4900) }),
+    Logic.profileOver({ page: "x".repeat(2000) }, { avatar: "a".repeat(4200), banner: "b".repeat(4900) }) !== "",
+    Logic.profileOver({ banner: "b".repeat(4900), old: "x".repeat(6000) }, { banner: "" }),
+    Logic.profileOver(Object.fromEntries(Array.from({ length: 16 }, (_, i) => ["k" + i, "v"])), { bio: "x" }) !== "",
+  ], ["", true, "", true]);
+  check("profile: a bio is counted in bytes", [Logic.bytesLeft("é".repeat(256)), Logic.bytesLeft(""), Logic.bytesLeftLine("a".repeat(500)), Logic.bytesLeftLine("a".repeat(530)), Logic.bytesLeftLine("hi")], [0, 512, "12 left.", "Too long by 18.", ""]);
+  check("profile: the names that can be edited, the main one first", Logic.editableNames("b", [{ name: "a" }, { name: "b" }], [{ name: "c", registering: true }, { name: "d" }, { name: "a" }]), ["b", "a", "d"]);
+  check("profile: names.open with edit opens the profile and fills in nothing", [
+    /params\.edit \|\| ""\) === "profile"/.test(qml), qml.includes("root.openProfileOf(own)"), !/params\.(bio|avatar|banner|display)/.test(qml)], [true, true, true]);
   check("Main.qml #13: Taken said plainly; Reading… ends with the answer; an affordable payer first",
     [qml.includes('text: "Taken: registered to someone else."'), qml.includes('notice === sentence("Reading " + name + "…")'), qml.includes("Logic.affordableIndex(balances, regShortfall.needed")], [true, true, true]);
 }
@@ -4288,7 +4301,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   check("Main.qml #14/#15: Watch answers every press; terms in the list; Profile's empty state on the page",
     [qml.includes("Logic.watchOwnLine(account, Logic.publicAccounts(cliBalance, cliAccounts))"), qml.includes("Logic.watchedBalanceLine(root.bridgeNetView.shown.filter(function(a) { return a.account === watchedRow.modelData.account })[0] || watchedRow.modelData)"),
-     qml.includes("Logic.nameTermLine(root.nameTerms[myName.modelData.name], root.dated)"), qml.includes('visible: root.section === "profile" && root.mainName === ""'), qml.includes('say("Register a name first.", true)')],
+     qml.includes("Logic.nameTermLine(root.nameTerms[myName.modelData.name], root.dated)"), qml.includes('visible: root.section === "profile" && root.editableNames.length === 0'), qml.includes('say("Register a name first.", true)')],
     [true, true, true, true, false]);
 }
 

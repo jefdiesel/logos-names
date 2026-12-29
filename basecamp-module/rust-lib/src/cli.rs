@@ -2334,7 +2334,10 @@ pub fn profile_args(name: &str, entries: &[(String, String)], replace: bool) -> 
         };
         let arg = match key {
             "avatar" if is_png_file(value) => format!("--avatar={value}"),
+            // A picture the app made (`prepare_picture`), or one kept as it is.
+            "avatar" | "banner" if value.starts_with("data:image/png;base64,") || value.starts_with("data:image/jpeg;base64,") => format!("--set={key}={value}"),
             "avatar" if replace && value.starts_with("data:image/") => format!("--set=avatar={value}"),
+            "banner" => return Err("a banner is a PNG or JPEG picture".to_owned()),
             "avatar" => {
                 skipped.push(key.to_owned());
                 continue;
@@ -4490,16 +4493,23 @@ mod tests {
                 "--font=mono",
                 "--cid=zDv=x",
                 "--set=chat=a=b; c",
+                "--set=avatar=data:image/png;base64,AAAA",
                 "--",
                 "jef",
             ])
         );
-        assert_eq!(made.skipped, ["avatar"]);
+        assert!(made.skipped.is_empty());
         // With replace, an avatar already in the record is kept.
         let kept = profile_args("jef", &entries[7..], true).unwrap();
         assert_eq!(kept.args, strings(&["profile", "--set=avatar=data:image/png;base64,AAAA", "--replace", "--", "jef"]));
-        // Only an avatar that is not a file: nothing for the CLI to do.
-        assert!(profile_args("jef", &entries[7..], false).unwrap_err().contains("PNG file"));
+        // Pictures as the app makes them, up to their own limit; nothing else is a picture.
+        let banner = format!("data:image/jpeg;base64,{}", "A".repeat(4800));
+        assert_eq!(profile_args("jef", &[("banner".into(), banner.clone())], false).unwrap().args[1], format!("--set=banner={banner}"));
+        assert!(profile_args("jef", &[("banner".into(), "https://example.com/a.png".into())], false).is_err());
+        assert!(profile_args("jef", &[("banner".into(), format!("data:image/png;base64,{}", "A".repeat(8200)))], false).is_err());
+        assert!(profile_args("jef", &[("bio".into(), "x".repeat(513))], false).is_err());
+        // Only an avatar that is neither: nothing for the CLI to do.
+        assert!(profile_args("jef", &[("avatar".into(), "https://example.com/a.png".into())], false).unwrap_err().contains("PNG file"));
         assert!(profile_args("jef", &[], false).is_err());
         assert!(profile_args("jef", &[("theme".into(), "neon".into())], false).is_err());
         assert!(profile_args("jef", &[("color".into(), "red".into())], false).is_err());

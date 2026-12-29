@@ -36,6 +36,7 @@
 mod account_import;
 mod activity;
 mod avatar;
+mod picture;
 mod balance_book;
 mod backup;
 mod bridge_net;
@@ -493,6 +494,15 @@ pub trait NamesModule: Send + 'static {
     /// decoded. A null value means the name has no avatar this can decode.
     fn avatar(&mut self, name: String) -> String;
 
+    /// The wide picture in `name`'s `banner` entry, answered as `avatar` is, at most 600 pixels
+    /// wide (feature `profile_pictures`, Names 0.26.4).
+    fn banner(&mut self, name: String) -> String;
+
+    /// Makes the picture file at `path` small enough for a profile, as an `avatar` or a `banner`
+    /// (`kind`): `{entry, width, height, pixels}`. `entry` is the text to save under that key;
+    /// nothing is saved here. Names app only.
+    fn prepare_picture(&mut self, path: String, kind: String) -> String;
+
     /// The name `account` (base58) has published for itself, or null. The
     /// answer is checked against the name's own record, so it cannot be spoofed.
     /// An account with no reverse record of its own (a plain public account) is
@@ -812,10 +822,10 @@ pub trait NamesModule: Send + 'static {
     /// Starts `names profile` for `name`: `entries_json` is a JSON object of
     /// key to text, as for `set_profile`. `display`, `bio`, `theme`, `color`,
     /// `font` and `cid` go to their own options, any other key to `--set`, and
-    /// an empty value (or null) removes the key. `avatar` is passed only when
-    /// it is the full path of a PNG file on this machine; any other avatar
-    /// value is left as it is (with `replace`, a `data:image/` URL is kept),
-    /// and the answer's `skipped` lists it.
+    /// an empty value (or null) removes the key. `avatar` is a PNG or JPEG
+    /// `data:image/` URL (`prepare_picture` makes one) or the full path of a PNG
+    /// file on this machine; any other avatar value is left as it is, and the
+    /// answer's `skipped` lists it. `banner` is a PNG or JPEG `data:image/` URL.
     fn cli_profile(&mut self, name: String, entries_json: String, replace: bool) -> String;
 
     /// Starts `names set-page` with `body` (written to a file in the jobs
@@ -2610,7 +2620,7 @@ const WALLET_SDK_VERSION: &str = "1.1";
 /// `get_config` reports it so the Names app can refuse a module from another
 /// release (the app's own metadata asks for at least this at install, but an
 /// older module can still be the one loaded).
-const MODULE_VERSION: &str = "0.26.3";
+const MODULE_VERSION: &str = "0.26.4";
 
 /// A payment whose job left no record (a restart, a folder cleaned): how it ended isn't known.
 /// How long "Check the wallet again" waits for the main account's read.
@@ -2787,7 +2797,7 @@ const LOCAL_CLOCK_SLACK_MS: u64 = 24 * 60 * 60 * 1000;
 /// `calls` (0.23): `propose_calls` sends an ordered batch of program calls under one approval.
 /// `set_text` (0.23): `propose_set_text` sets an LNS text record (optionally registering a free name).
 /// `names_remote`: a phone paired by QR code (`remote_*`, docs/remote/REMOTE-V1.md); Names app only.
-const MODULE_FEATURES: [&str; 31] = ["reveal_name", "register_ready", "request_access_with", "file_sha256", "grant_add_account", "app_note", "app_settings", "bundled_tool", "registry_v8", "test_lez_faucet", "bridge_token_send", "burn_opening", "account_import", "network_custom", "call_reads_clock", "call_reaches_tokens", "address_repair", "app_name_reads", "show_name", "names_messages", "pending_dismiss", "private_call_signer", "sent_state", "add_token", "call_prefer", "swap", "capabilities", "calls", "set_text", "names_remote", "mesh_share"];
+const MODULE_FEATURES: [&str; 32] = ["reveal_name", "register_ready", "request_access_with", "file_sha256", "grant_add_account", "app_note", "app_settings", "bundled_tool", "registry_v8", "test_lez_faucet", "bridge_token_send", "burn_opening", "account_import", "network_custom", "call_reads_clock", "call_reaches_tokens", "address_repair", "app_name_reads", "show_name", "names_messages", "pending_dismiss", "private_call_signer", "sent_state", "add_token", "call_prefer", "swap", "capabilities", "calls", "set_text", "names_remote", "mesh_share", "profile_pictures"];
 
 /// What a call that says it is a burn answers when it isn't one to a bridge a burn may go to.
 const NOT_A_BURN_BRIDGE: &str = "the wallet signs a burn only to a bridge whose vault releases by proof (bridge v4 or v5), and this call isn't one to its token program";
@@ -8198,9 +8208,18 @@ fn page_view_answer(registry: &Registry, name: &str, derived: &Derived) -> Resul
 
 /// `avatar`'s read.
 fn avatar_answer(registry: &Registry, name: &str, derived: &Derived) -> Result<Value, String> {
+    picture_answer(registry, name, derived, "avatar", avatar::pixels)
+}
+
+/// `banner`'s read.
+fn banner_answer(registry: &Registry, name: &str, derived: &Derived) -> Result<Value, String> {
+    picture_answer(registry, name, derived, "banner", avatar::banner_pixels)
+}
+
+fn picture_answer(registry: &Registry, name: &str, derived: &Derived, key: &str, pixels: fn(&str) -> Option<Value>) -> Result<Value, String> {
     let resolved = registry.resolve(name, derived)?;
-    let entry = resolved.as_ref().and_then(|resolved| resolved.profile.texts.iter().find(|(key, _)| key == "avatar").map(|(_, value)| value.as_str()));
-    Ok(entry.and_then(avatar::pixels).unwrap_or(Value::Null))
+    let entry = resolved.as_ref().and_then(|resolved| resolved.profile.texts.iter().find(|(k, _)| k == key).map(|(_, value)| value.as_str()));
+    Ok(entry.and_then(pixels).unwrap_or(Value::Null))
 }
 
 /// `deposit`'s read: what registering the name takes now.
@@ -8469,6 +8488,20 @@ impl NamesModule for Names {
             return answer;
         }
         self.cached_read("avatar", &name.clone(), |this| this.avatar_now(name))
+    }
+
+    fn banner(&mut self, name: String) -> String {
+        if let Some(answer) = self.name_read("banner", &name, banner_answer) {
+            return answer;
+        }
+        self.cached_read("banner", &name.clone(), |this| this.about(&name, banner_answer))
+    }
+
+    fn prepare_picture(&mut self, path: String, kind: String) -> String {
+        if let Err(refused) = only_the_names_app() {
+            return reply(Err(refused));
+        }
+        reply(picture::Kind::parse(&kind).and_then(|kind| picture::prepare(&path, kind)))
     }
 
     fn page_preview(&mut self, body: String) -> String {
@@ -20331,7 +20364,7 @@ mod tests {
         assert!(done["log_tail"].as_str().expect("a log").ends_with("[clear-page]\n[--]\n[jef]"));
 
         let profile = parsed(&names.cli_profile("jef".into(), r#"{"display": "Jef", "bio": "", "avatar": "data:image/png;base64,AA", "chat": "x=y"}"#.into(), false));
-        assert_eq!(profile["value"]["skipped"], json!(["avatar"]));
+        assert_eq!(profile["value"]["skipped"], json!([]));
         let done = job_end(&mut names, profile["value"]["id"].as_str().expect("an id"));
         assert!(done["log_tail"].as_str().expect("a log").ends_with("[profile]\n[--clear=bio]\n[--set=chat=x=y]\n[--display=Jef]\n[--]\n[jef]"), "{}", done["log_tail"]);
 
@@ -27789,6 +27822,7 @@ mod tests {
             ("mine", Box::new(|n: &mut Names| n.mine())),
             ("resolve", Box::new(|n: &mut Names| n.resolve("alice".into()))),
             ("avatar", Box::new(|n: &mut Names| n.avatar("alice".into()))),
+            ("banner", Box::new(|n: &mut Names| n.banner("alice".into()))),
             ("page_view", Box::new(|n: &mut Names| n.page_view("alice".into()))),
             ("deposit", Box::new(|n: &mut Names| n.deposit("bobby".into()))),
             ("keep", Box::new(|n: &mut Names| n.keep("alice".into()))),
@@ -28169,6 +28203,8 @@ mod tests {
             ("page_view", false, false, Box::new(|n: &mut Names| n.page_view("alice".into()))),
             ("page_preview", false, false, Box::new(|n: &mut Names| n.page_preview("hello".into()))),
             ("avatar", false, false, Box::new(|n: &mut Names| n.avatar("alice".into()))),
+            ("banner", false, false, Box::new(|n: &mut Names| n.banner("alice".into()))),
+            ("prepare_picture", false, true, Box::new(|n: &mut Names| n.prepare_picture("/no/such.png".into(), "avatar".into()))),
             ("reverse", false, false, Box::new(move |n: &mut Names| n.reverse(PUBLIC.into()))),
             ("normalize", false, false, Box::new(|n: &mut Names| n.normalize("Alice".into()))),
             ("wallet", false, false, Box::new(|n: &mut Names| n.wallet())),

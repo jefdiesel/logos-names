@@ -389,6 +389,28 @@ HOME_CHANNEL = "01" * 32
 # 0.1 wrapped ETH, the second public account was never seen there.
 NET04_TOKENS = [{"definition": "9ANdXnWBPygeh3mJEDqAtk2AHG6uzZATeyUNyfvZBRVJ", "eth_token": "0xac207b9bfebf3ef7c26297ea6abadeeccc4aa71e", "symbol": "dUSDC", "decimals": 6, "name": "Wrapped dUSDC (demo)"},
                 {"definition": "DbPGo6FeRLp7NaUWxQGC1WXpJkSQe1jbAqYVMQkCuuPw", "eth_token": "0x0000000000000000000000000000000000000000", "symbol": "wETH", "decimals": 18, "name": "Wrapped Sepolia ETH (demo)"}]
+def _photo(width, height):
+    """A landscape in smooth shades, as `prepare_picture` answers one."""
+    import base64, math
+    out = bytearray()
+    for y in range(height):
+        for x in range(width):
+            u, v = x / width, y / height
+            ridge = 0.55 + 0.12 * math.sin(u * 7) + 0.05 * math.sin(u * 23)
+            if v < ridge:
+                sun = max(0, 1 - math.hypot((u - 0.72) * width, (v - 0.32) * height) / (0.22 * height))
+                rgb = (70 + 150 * v + 120 * sun, 90 + 70 * v + 90 * sun, 160 - 40 * v)
+            else:
+                rgb = (30 + 40 * (1 - v), 55 + 60 * (1 - v), 60 + 30 * v)
+            out += bytes(min(255, int(c)) for c in rgb) + b"\xff"
+    return json.dumps({"width": width, "height": height, "pixels": base64.b64encode(bytes(out)).decode()})
+
+
+_BANNER = _photo(480, 160)
+_PICKED = ('root.pictureDraft = { banner: ' + _BANNER + ', avatar: ' + _photo(96, 96) + ' }; root.draftSet("banner", "data:image/jpeg;base64,AA"); '
+           'root.draftSet("avatar", "data:image/png;base64,AA"); displayField.text = "Jef"; bioArea.text = "I build things for Logos."')
+
+
 def net04_held(dusdc, weth):
     return [dict(NET04_TOKENS[0], amount=dusdc), dict(NET04_TOKENS[1], amount=weth)]
 NET04_READ = {"channel": "b4a9c0de162a2a1b0b6ee9840a90ae90e64bdb49414236679a03e1d86bcc99be", "height": 572, "read_at": 1792000000, "bridge": True,
@@ -599,6 +621,14 @@ SCENARIOS = {
     # when Main.qml replaced chat_module with 1-to-1 Names Messages v1 (msg_*).
     "spelling": 'boardComposer.text = "I recieve teh posts"; root.boardSpellCheck()',
     "profile-tab": 'root.openProfile()',
+    # Names 0.26.4: pictures chosen and words typed, nothing saved yet; a file that isn't a picture;
+    # the file picker missing; and how the name's own page shows the banner.
+    "profile-chosen": 'root.openProfile(); Qt.callLater(function() { ' + _PICKED + ' })',
+    "profile-chosen-390": 'root.openProfile(); Qt.callLater(function() { ' + _PICKED + ' })',
+    "profile-style": 'root.openProfile(); Qt.callLater(function() { root.styleOpen = true; ' + _PICKED + ' })',
+    "profile-problem": 'root.openProfile(); Qt.callLater(function() { root.pathWanted = "banner"; root.pictureProblem = "That isn\'t a picture Names can read: choose a PNG or a JPEG."; bioArea.text = "a".repeat(530) })',
+    "profile-waiting": 'root.section = "profile"; root.tool = ""; root.show("hopper"); root.section = "profile"; root.profileWanted = "hopper"',
+    "profile-shown": 'root.show("jef"); Qt.callLater(function() { root.bannerPixels = Object.assign({ name: "jef" }, ' + _BANNER + ') })',
     "settings-tab": 'root.section = "settings"',
     "search-tab": 'root.section = "search"',
     "welcome": 'root.cliPath = ""',
@@ -1865,7 +1895,7 @@ for _name, _js, _mock in [
     HEIGHTS[_name] = 2200
 
 
-WIDTHS = {}
+WIDTHS = {"profile-chosen-390": 390, }
 
 # 0.21.17 (Jef: "zero point to show 10 rows of 0"): the LEZ 0.4 balance list with 8 empty private
 # accounts in the wallet (the mock's), which it leaves out, at 1280, 700 and 390.
@@ -2656,6 +2686,9 @@ SCENARIOS["welcome-net04-restore"] = 'root.setWalletNet("0.4"); Qt.callLater(fun
 MOCKS["welcome-net04-restore"] = dict(NO_WALLET, noNames=True)
 SCENARIOS["backup-restored-kept"] = SCENARIOS["backup-restored"]
 MOCKS["backup-restored-kept"] = {"backup": {"backup_restore": dict(MOCKS["backup-restored"]["backup"]["backup_restore"], kept="/Users/you/.config/logos-names/lez-0.4.1/wallet/wallet_config.json.before-restore")}}
+
+
+HEIGHTS.update({"profile-chosen": 1300, "profile-chosen-390": 1500, "profile-style": 1700, "profile-problem": 1500, "profile-shown": 1100})
 
 
 def main():

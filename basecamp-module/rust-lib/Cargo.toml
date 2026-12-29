@@ -40,6 +40,9 @@ libc = "0.2"
 ml-kem = { version = "0.2", features = ["deterministic"] }
 # Decodes a name's avatar for apps that may not load `data:` URLs (avatar.rs).
 png = "0.18"
+# A profile's banner is a JPEG, and a photo someone chooses usually is (avatar.rs, picture.rs).
+zune-jpeg = "0.5"
+jpeg-encoder = "0.6"
 serde_json = "1"
 sha2 = "0.10"
 ureq = { version = "2", default-features = false, features = ["tls", "json"] }

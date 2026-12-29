@@ -219,9 +219,9 @@ Item {
     property bool configKnown: false   // the names module has answered once
     // The names module this app needs: the same release (metadata.json asks for it
     // at install, but an older module can still be the one Basecamp loaded).
-    readonly property string neededModule: "0.26.3"
+    readonly property string neededModule: "0.26.4"
     // This app's own version, as in basecamp/metadata.json (a module test keeps them equal).
-    readonly property string appVersion: "0.26.3"
+    readonly property string appVersion: "0.26.4"
     property string buildCommit: ""   // the module's build commit (get_config build_commit), "" for a dev build
     property var moduleFeatures: []    // get_config features: what this build of the names module can do
     property real machineMemory: 0     // get_config memory_bytes: this computer's memory (0: unknown)
@@ -238,6 +238,8 @@ Item {
     // Held by the CLI's wallet and not by the open LEZ wallet: changed through the CLI.
     readonly property bool cliHeld: record !== null && holder === "" && cliHolds(record.name)
     readonly property bool mine: holder !== "" || cliHeld
+    /// The names whose Profile can be opened here, the main one first.
+    readonly property var editableNames: Logic.editableNames(mainName, myNames, cliNames)
     // "My names": the LEZ wallet's, then the CLI's, each with the signer that applies. The one
     // list of the names this wallet holds, wherever they are shown (Settings, the Names tab, the
     // "No name yet" card). A name the LEZ wallet holds is held by one of its public accounts.
@@ -309,13 +311,25 @@ Item {
     // The name's profile, as the holder set it. These entries are how the name
     // is shown, so they are drawn rather than listed. Each is checked against a
     // fixed form first: the holder writes them, and nothing else gets through.
-    readonly property var presentationKeys: ["display", "bio", "avatar", "color", "theme", "font"]
+    readonly property var presentationKeys: ["display", "bio", "avatar", "banner", "color", "theme", "font"]
     readonly property string profileDisplay: profileText("display")
     readonly property string profileBio: profileText("bio")
     // The avatar entry is a `data:` URL, which Basecamp's sandbox won't load,
     // so the module decodes it and the app paints the pixels: `{name, width,
     // height, pixels}` for the name on the plate, or null.
     property var avatarPixels: null
+    property var bannerPixels: null
+    readonly property var profileBanner: record !== null && bannerPixels !== null && bannerPixels.name === record.name ? bannerPixels : null
+    /// Pictures chosen in Profile and not saved yet, by key, as `prepare_picture` answered them.
+    property var pictureDraft: ({})
+    property string pictureWorking: ""   // "avatar" or "banner" while its file is being made smaller
+    property string pictureProblem: ""
+    property string pathWanted: ""       // the picture whose path is typed: no file picker here
+    property bool styleOpen: false       // Profile's colour, font and theme
+    /// The name whose Profile is to open as soon as it is read and known to be this wallet's.
+    property string profileWanted: ""
+    onRecordChanged: Qt.callLater(settleProfile)
+    onMineChanged: Qt.callLater(settleProfile)
     readonly property var profileAvatar: record !== null && avatarPixels !== null && avatarPixels.name === record.name ? avatarPixels : null
     readonly property color accent: /^#[0-9a-fA-F]{6}$/.test(profileText("color")) ? readable(profileText("color")) : brass
     readonly property string headingFont: profileText("font") === "serif" ? "Georgia" : profileText("font") === "mono" ? mono : sans
@@ -7694,8 +7708,11 @@ Item {
             buyConfirm = false
             if (avatarPixels !== null && avatarPixels.name !== found.name)
                 avatarPixels = null
+            if (bannerPixels !== null && bannerPixels.name !== found.name)
+                bannerPixels = null
             record = found
-            loadAvatar(found)
+            loadPicture(found, "avatar")
+            loadPicture(found, "banner")
             page = ask("page_view", [found.name])
             if (!mine && tool !== "pay")
                 tool = ""
@@ -7961,7 +7978,7 @@ Item {
         askLater(cliMethod, args, function(value) {
             job.id = value.id
             job.started = value.started || Date.now()
-            var skipped = value.skipped && value.skipped.length > 0 ? " (The avatar was left as it is: give the full path of a PNG file to change it.)" : ""
+            var skipped = value.skipped && value.skipped.length > 0 ? " (The picture was left as it is.)" : ""
             say(savingText(job) + skipped, "waiting")
         }, function(message) {
             pending = null
@@ -8309,7 +8326,122 @@ Item {
         listPublicName = record !== null && !!record.listing ? !!record.listing.in_market : false
         discoverTitleField.text = record !== null && record.texts && record.texts.display ? String(record.texts.display) : ""
         editTab = "profile"
+        resetProfile()
         tool = "settings"
+    }
+
+    // ── Profile: the pictures and the words ─────────────────────────────
+
+    function entryNow(key) {
+        return record !== null && record.texts && record.texts[key] !== undefined ? String(record.texts[key]) : ""
+    }
+
+    /// The Profile fields as the name has them, with nothing typed or chosen.
+    function resetProfile() {
+        profileDraft = ({})
+        pictureDraft = ({})
+        pictureProblem = ""
+        pathWanted = ""
+        displayField.text = entryNow("display")
+        bioArea.text = entryNow("bio")
+        colorField.text = entryNow("color")
+        cidField.text = entryNow("cid")
+    }
+
+    function draftSet(key, value) {
+        if (profileDraft[key] === value || (profileDraft[key] === undefined && value === entryNow(key)))
+            return
+        var draft = Object.assign({}, profileDraft)
+        draft[key] = value
+        profileDraft = draft
+    }
+
+    /// The picture Profile shows under `key`: the one just chosen, none if it was taken off, else
+    /// the name's own.
+    function pictureShown(key) {
+        if (pictureDraft[key] !== undefined)
+            return pictureDraft[key]
+        return key === "banner" ? profileBanner : profileAvatar
+    }
+
+    function choosePicture(key) {
+        if (busy || pictureWorking !== "")
+            return
+        pictureProblem = ""
+        try {
+            var d = Qt.createQmlObject('import QtQuick.Dialogs; FileDialog { title: "Choose a picture"; nameFilters: ["Pictures (*.png *.jpg *.jpeg *.heic *.webp *.gif *.tiff)", "All files (*)"] }', root, "picturePicker")
+            d.accepted.connect(function() { var file = String(d.selectedFile); d.destroy(); takePicture(key, file) })
+            d.rejected.connect(function() { d.destroy() })
+            d.open()
+        } catch (error) {
+            pathWanted = key
+        }
+    }
+
+    /// Has the module make the chosen file small enough, and shows it; saved with Save profile.
+    function takePicture(key, file) {
+        var path = Logic.dialogPath(file)
+        if (path === "" || record === null)
+            return
+        var name = record.name
+        pictureWorking = key
+        pictureProblem = ""
+        askLater("prepare_picture", [path, key], function(value) {
+            pictureWorking = ""
+            if (record === null || record.name !== name)
+                return
+            pathWanted = ""
+            var shown = Object.assign({}, pictureDraft)
+            shown[key] = { name: name, width: value.width, height: value.height, pixels: value.pixels }
+            pictureDraft = shown
+            draftSet(key, value.entry)
+        }, function(message) {
+            pictureWorking = ""
+            pictureProblem = sentence(message)
+        }, 20000)
+    }
+
+    function removePicture(key) {
+        var shown = Object.assign({}, pictureDraft)
+        shown[key] = null
+        pictureDraft = shown
+        draftSet(key, "")
+        pictureProblem = ""
+    }
+
+    /// Opens the Profile of `name`: at once when it is read and this wallet's, else as soon as it is.
+    function openProfileOf(name) {
+        say("", false)
+        show(name)
+        section = "profile"
+        profileWanted = name
+        profileWait.restart()
+        settleProfile()
+    }
+
+    function settleProfile() {
+        if (profileWanted === "" || record === null || record.name !== profileWanted || !mine)
+            return
+        profileWanted = ""
+        profileWait.stop()
+        if (section === "profile" && tool !== "settings")
+            openSettings()
+    }
+
+    Timer {
+        id: profileWait
+        interval: 30000
+        onTriggered: {
+            var name = root.profileWanted
+            root.profileWanted = ""
+            if (name === "" || root.section !== "profile")
+                return
+            if (root.record !== null && root.record.name === name) {
+                root.section = "search"
+                root.say(name + " isn't one of this wallet's names, so it can't be edited here.", "plain")
+            } else if (root.notice === "")
+                root.say("Couldn't read " + name + " yet. Open Profile again in a moment.", true)
+        }
     }
 
     function receivePrivately() {
@@ -8338,16 +8470,8 @@ Item {
         }, value === "" ? "Removed " + key + " from " + name + "." : "Saved " + key + " on " + name + ".")
     }
 
-    /// The Profile fields, with the text-entry key each one sets.
-    readonly property var profileFields: [
-        { key: "display", label: "Display name", hint: "How you want to be shown" },
-        { key: "bio", label: "Bio", hint: "A few lines about you", lines: true },
-        { key: "avatar", label: "Avatar", hint: "data:image/png;base64,… (names profile --avatar)" },
-        { key: "theme", label: "Theme", hint: "light, dark or auto", choices: [["", "Auto"], ["light", "Light"], ["dark", "Dark"]] },
-        { key: "color", label: "Colour", hint: "#rrggbb", swatches: ["#96d678", "#f0c562", "#7fa8ff", "#ff9c8c", "#c3a6ff"] },
-        { key: "font", label: "Font", hint: "serif, mono or rounded", choices: [["", "Sans"], ["serif", "Serif"], ["mono", "Mono"], ["rounded", "Rounded"]] },
-        { key: "cid", label: "File (CID)", hint: "A file on LEZ (z…) or in Logos Storage" }
-    ]
+    /// The entries Profile sets.
+    readonly property var profileKeys: ["display", "bio", "avatar", "banner", "theme", "color", "font", "cid"]
 
     /// The Profile fields that differ from the name's entries: the new value,
     /// or an empty string for one that was cleared.
@@ -8355,8 +8479,8 @@ Item {
         var changed = {}
         if (record === null)
             return changed
-        for (var i = 0; i < profileFields.length; i++) {
-            var key = profileFields[i].key
+        for (var i = 0; i < profileKeys.length; i++) {
+            var key = profileKeys[i]
             var before = record.texts && record.texts[key] !== undefined ? record.texts[key] : ""
             var now = profileDraft[key] !== undefined ? profileDraft[key] : before
             if (now !== before)
@@ -8369,13 +8493,23 @@ Item {
     function saveProfile() {
         var name = record.name
         var entries = profileChanges()
+        var over = Logic.profileOver(record.texts || {}, entries)
+        if (over !== "") {
+            say(over, true)
+            return
+        }
         change("set_profile", [name, JSON.stringify(entries), false], name, function() {
             var texts = ask("resolve", [name]).texts || {}
             for (var key in entries)
                 if (entries[key] === "" ? texts[key] !== undefined : texts[key] !== entries[key])
                     return false
             return true
-        }, "Saved the profile of " + name + ".")
+        }, function() {
+            // The name reads as saved from here on: nothing is left to save.
+            if (tool === "settings" && record !== null && record.name === name)
+                Qt.callLater(resetProfile)
+            return "Saved the profile of " + name + "."
+        })
     }
 
     /// Publishes the page; an empty body removes it. A body that opens with a
@@ -8637,25 +8771,29 @@ Item {
         return String(page.text).substr(0, 4000).replace(/\s+$/, "")
     }
 
-    /// Asks the module for the pixels of `found`'s avatar, if it has one. A
+    /// Asks the module for the pixels of `found`'s picture under `key`, if it has one. A
     /// reply that lands after another name is on the plate is dropped.
-    function loadAvatar(found) {
-        var name = found.name
-        if (!found.texts || typeof found.texts.avatar !== "string" || found.texts.avatar.trim() === "") {
-            avatarPixels = null
+    function loadPicture(found, key) {
+        var name = found.name, most = key === "banner" ? 600 : 128
+        function put(pixels) {
+            if (key === "banner") bannerPixels = pixels
+            else avatarPixels = pixels
+        }
+        if (!found.texts || typeof found.texts[key] !== "string" || found.texts[key].trim() === "") {
+            put(null)
             return
         }
-        askLater("avatar", [name], function(value) {
+        askLater(key, [name], function(value) {
             if (record === null || record.name !== name)
                 return
-            var ok = value && value.width > 0 && value.height > 0 && value.width <= 128 && value.height <= 128
+            var ok = value && value.width > 0 && value.height > 0 && value.width <= most && value.height <= most
                 && typeof value.pixels === "string"
-            avatarPixels = ok ? { name: name, width: value.width, height: value.height, pixels: value.pixels } : null
+            put(ok ? { name: name, width: value.width, height: value.height, pixels: value.pixels } : null)
         }, function(message) {
             if (waitAgain(message))
-                againWhenFree("avatar", function() { if (record !== null && record.name === name) loadAvatar(record) })
+                againWhenFree(key, function() { if (record !== null && record.name === name) loadPicture(record, key) })
             else if (record !== null && record.name === name)
-                avatarPixels = null
+                put(null)
         })
     }
 
@@ -8973,17 +9111,15 @@ Item {
     function openProfile() {
         // No name yet: the Profile page says so at its top, with the way to get one (0.21.6:
         // a red line at the bottom of the Names page, below the fold).
-        if (mainName === "") {
+        if (editableNames.length === 0) {
             go("profile")
             record = null
             missing = ""
             tool = ""
             return
         }
-        show(mainName)
-        if (record !== null && mine)
-            openSettings()
-        section = "profile"
+        // The main name, or without one the first name held here.
+        openProfileOf(editableNames[0])
     }
 
     /// Makes the anon name (once): a CLI job, then a registration the CLI finishes.
@@ -9794,6 +9930,17 @@ Item {
             if (intent !== "names.open")
                 return
             var wanted = String(params && params.name ? params.name : "")
+            // Another app sends the person here to change their picture or banner: their Profile.
+            // Only a page is opened; nothing in the request is filled in or saved.
+            if (params && String(params.edit || "") === "profile") {
+                var own = wanted.trim().toLowerCase().replace(/\.lez$/, "") || root.mainName
+                if (own !== "")
+                    root.openProfileOf(own)
+                else
+                    root.openProfile()
+                logos.respond(requestId, true, { name: own }, "")
+                return
+            }
             searchField.text = wanted
             root.find(wanted)
             logos.respond(requestId, !root.noticeIsError, { name: wanted, registered: root.record !== null }, root.noticeIsError ? root.notice : "")
@@ -15137,6 +15284,67 @@ Item {
     /// URL), so pixel art stays pixel art; otherwise the owner's seal. The
     /// plate behind it is plain slate, so the round cut is painted over the
     /// corners rather than masked, which needs no extra Qt module.
+    /// A name's wide picture, 3 to 1, or a quiet band in its colour.
+    component Banner: Item {
+        id: banner
+        property var pixels: null   // {width, height, pixels: base64 RGBA8}
+        property color tint: root.brass
+        property color ground: root.slate
+        readonly property bool showsImage: pixels !== null && pixels !== undefined
+        implicitHeight: Math.round(width / 3)
+        clip: true
+        Rectangle { anchors.fill: parent; visible: !banner.showsImage; color: Qt.rgba(banner.tint.r * 0.18 + 0.1, banner.tint.g * 0.18 + 0.1, banner.tint.b * 0.18 + 0.1, 1) }
+        Canvas {
+            id: wide
+            visible: banner.showsImage
+            width: banner.showsImage ? banner.pixels.width : 1
+            height: banner.showsImage ? banner.pixels.height : 1
+            smooth: true
+            transformOrigin: Item.TopLeft
+            // Fills the band; what doesn't fit is cut evenly.
+            scale: Math.max(banner.width / width, banner.height / height)
+            x: (banner.width - width * scale) / 2
+            y: (banner.height - height * scale) / 2
+            onWidthChanged: requestPaint()
+            onHeightChanged: requestPaint()
+            onAvailableChanged: requestPaint()
+            onPaint: {
+                if (!banner.showsImage)
+                    return
+                var ctx = getContext("2d"), bytes = root.base64Bytes(banner.pixels.pixels)
+                if (bytes.length !== width * height * 4)
+                    return
+                var image = ctx.createImageData(width, height), data = image.data
+                for (var i = 0; i < bytes.length; i++)
+                    data[i] = bytes[i]
+                ctx.clearRect(0, 0, width, height)
+                // Not putImageData: it draws nothing in Qt 6.9.
+                ctx.drawImage(image, 0, 0)
+            }
+        }
+        onPixelsChanged: Qt.callLater(wide.requestPaint)
+        Canvas {
+            id: corners
+            anchors.fill: parent
+            onWidthChanged: requestPaint()
+            onHeightChanged: requestPaint()
+            onPaint: {
+                var ctx = getContext("2d"), r = 12
+                ctx.reset()
+                ctx.fillStyle = banner.ground
+                ctx.fillRect(0, 0, r, r); ctx.fillRect(width - r, 0, r, r)
+                ctx.fillRect(0, height - r, r, r); ctx.fillRect(width - r, height - r, r, r)
+                ctx.globalCompositeOperation = "destination-out"
+                var at = [[r, r], [width - r, r], [r, height - r], [width - r, height - r]]
+                for (var i = 0; i < 4; i++) {
+                    ctx.beginPath()
+                    ctx.arc(at[i][0], at[i][1], r, 0, Math.PI * 2)
+                    ctx.fill()
+                }
+            }
+        }
+    }
+
     component Avatar: Item {
         id: avatar
         property var pixels: null   // {width, height, pixels: base64 RGBA8}
@@ -15185,11 +15393,14 @@ Item {
                         }
                     }
                 }
-                ctx.fillStyle = root.slate
+                // Outside the circle is cleared, not painted: the picture also stands on a banner.
+                ctx.globalCompositeOperation = "destination-out"
+                ctx.fillStyle = "#000000"
                 ctx.beginPath()
                 ctx.rect(0, 0, size, size)
                 ctx.arc(centre, centre, centre - 1, 0, Math.PI * 2, true)
                 ctx.fill()
+                ctx.globalCompositeOperation = "source-over"
                 ctx.lineWidth = 3
                 ctx.strokeStyle = avatar.ring
                 ctx.beginPath()
@@ -21910,7 +22121,7 @@ Item {
                 // the result).
                 RunsOn { visible: root.section === "search" || root.section === "profile"; prefix: "LNS names and profiles: checked on" }
                 Card {
-                    visible: root.section === "profile" && root.mainName === ""
+                    visible: root.section === "profile" && root.editableNames.length === 0
                     Layout.fillWidth: true
                     Text { textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.WordWrap; text: "Register a name first"; color: root.ink; font.family: root.sans; font.pixelSize: root.px(20); font.weight: Font.DemiBold }
                     Hint { text: "Your profile belongs to a name: its picture, bio and colour show wherever the name does. Register one, then edit it here." }
@@ -23996,6 +24207,16 @@ Item {
                     Layout.fillWidth: true
                     spacing: 22
 
+                    // The profile is on its way (read, or checked to be this wallet's).
+                    Hint { visible: root.section === "profile" && root.tool !== "settings" && root.profileWanted !== ""; text: "Opening your profile…" }
+                    Banner {
+                        visible: root.tool !== "settings" && root.profileBanner !== null
+                        Layout.fillWidth: true
+                        Layout.maximumWidth: 660
+                        Layout.preferredHeight: Math.round(width / 3)
+                        pixels: root.profileBanner
+                        tint: root.accent
+                    }
                     RowLayout {
                         visible: root.tool !== "settings"
                         Layout.fillWidth: true
@@ -24395,138 +24616,160 @@ Item {
                             color: root.ink
                             text: root.record !== null && root.heldPublicly(root.record.name) ? (root.namesNet === "0.4" ? "Saving takes about 60 seconds." : "Saving takes about 30 seconds.") : "Saving takes 5–12 minutes (private name); keep Basecamp open until it's done."
                         }
-                        // The fields and the preview side by side on a wide page, one above the other
-                        // on a narrow one (0.21.6).
-                        GridLayout {
+                        // One column, the profile as others see it on top: what is chosen or typed shows there
+                        // at once (0.26.4: a table of fields with a file path to type, beside a preview).
+                        ColumnLayout {
                         id: profileForm
                         visible: root.editTab === "profile"
                         Layout.fillWidth: true
-                        columns: root.narrowContent || plate.width < 760 ? 1 : 2
-                        columnSpacing: 40
-                        rowSpacing: 20
-                        ColumnLayout {
-                        Layout.fillWidth: true
+                        Layout.maximumWidth: 660
                         Layout.minimumWidth: 0
-                        Layout.alignment: Qt.AlignTop
-                        spacing: 12
+                        Layout.preferredWidth: 1
+                        spacing: 14
 
-                        Repeater {
-                            model: root.profileFields
-                            // A field's label above it on a narrow page; beside it otherwise (one row).
-                            GridLayout {
-                                id: profileRow
-                                required property var modelData
-                                visible: profileRow.modelData.key !== "cid" || root.entriesOpen
-                                Layout.fillWidth: true
-                                columns: root.narrowContent ? 1 : 100
-                                columnSpacing: 8
-                                rowSpacing: 4
+                        Flow {
+                            visible: root.section === "profile" && root.editableNames.length > 1
+                            Layout.fillWidth: true
+                            spacing: 6
+                            Repeater {
+                                model: root.editableNames
+                                Tab {
+                                    required property string modelData
+                                    label: modelData
+                                    current: root.record !== null && root.record.name === modelData
+                                    onPressed: if (!current) root.openProfileOf(modelData)
+                                }
+                            }
+                        }
+                        Item {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: editBanner.height + Math.max(editAvatar.height / 2, 56)
+                            Banner {
+                                id: editBanner
+                                objectName: "profileBanner"
+                                width: parent.width
+                                height: Math.round(width / 3)
+                                pixels: root.pictureShown("banner")
+                                tint: root.draftAccent
                                 Text {
+                                    anchors.centerIn: parent
+                                    visible: !editBanner.showsImage || root.pictureWorking === "banner"
+                                    text: root.pictureWorking === "banner" ? "Making it fit…" : "Add a banner"
                                     textFormat: Text.PlainText
-                                    Layout.preferredWidth: root.narrowContent ? -1 : 110
-                                    Layout.alignment: profileRow.modelData.lines ? Qt.AlignTop : Qt.AlignVCenter
-                                    Layout.topMargin: profileRow.modelData.lines ? 12 : 0
-                                    text: profileRow.modelData.label
-                                    color: root.dim
+                                    color: root.ink
                                     font.family: root.sans
+                                    font.weight: Font.DemiBold
                                     font.pixelSize: root.px(17)
+                                }
+                                MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.choosePicture("banner") }
+                            }
+                            Rectangle {
+                                x: editAvatar.x - 4; y: editAvatar.y - 4
+                                width: editAvatar.width + 8; height: width; radius: width / 2
+                                color: root.slate
+                            }
+                            Avatar {
+                                id: editAvatar
+                                objectName: "profileAvatar"
+                                x: 18
+                                y: editBanner.height - height / 2
+                                width: root.narrowContent ? 80 : 104
+                                height: width
+                                pixels: root.pictureShown("avatar") || null
+                                owner: root.record !== null ? root.record.owner_tag : ""
+                                letter: root.record !== null ? root.record.name.charAt(0) : ""
+                                ring: root.draftAccent
+                                MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.choosePicture("avatar") }
+                            }
+                            Column {
+                                x: editAvatar.x + editAvatar.width + 16
+                                y: editBanner.height + 6
+                                width: parent.width - x
+                                Text {
+                                    width: parent.width
+                                    text: root.draftText("display") !== "" ? root.draftText("display") : root.record !== null ? root.record.name : ""
+                                    textFormat: Text.PlainText
+                                    color: root.ink
+                                    font.family: root.draftFont
+                                    font.weight: Font.DemiBold
+                                    font.pixelSize: root.px(22)
                                     elide: Text.ElideRight
                                 }
-                                Area {
-                                    visible: profileRow.modelData.lines === true
-                                    Layout.fillWidth: true
-                                    implicitHeight: 110
-                                    code: false
-                                    hint: profileRow.modelData.hint
-                                    text: root.record !== null && root.record.texts && root.record.texts[profileRow.modelData.key] !== undefined ? root.record.texts[profileRow.modelData.key] : ""
-                                    onTextChanged: if (profileRow.modelData.lines === true) {
-                                        var draft = Object.assign({}, root.profileDraft)
-                                        draft[profileRow.modelData.key] = text
-                                        root.profileDraft = draft
+                                Text {
+                                    width: parent.width
+                                    text: root.record !== null ? root.shown(root.record.name) : ""
+                                    textFormat: Text.PlainText
+                                    color: root.draftAccent
+                                    font.family: root.sans
+                                    font.pixelSize: root.px(15)
+                                    elide: Text.ElideRight
+                                }
+                            }
+                        }
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            Action { objectName: "chooseAvatar"; label: root.pictureWorking === "avatar" ? "Making it fit…" : root.draftText("avatar") !== "" ? "Change picture" : "Add a picture"; enabledNow: root.pictureWorking === ""; changes: true; onPressed: root.choosePicture("avatar") }
+                            Action { visible: root.draftText("avatar") !== ""; label: "Remove picture"; changes: true; onPressed: root.removePicture("avatar") }
+                            Action { objectName: "chooseBanner"; label: root.pictureWorking === "banner" ? "Making it fit…" : root.draftText("banner") !== "" ? "Change banner" : "Add a banner"; enabledNow: root.pictureWorking === ""; changes: true; onPressed: root.choosePicture("banner") }
+                            Action { visible: root.draftText("banner") !== ""; label: "Remove banner"; changes: true; onPressed: root.removePicture("banner") }
+                        }
+                        Hint { visible: root.pathWanted === "" && root.pictureProblem === ""; font.pixelSize: root.px(14); text: "Any photo works. It's cropped to the middle and made small enough to live on your name." }
+                        RowLayout {
+                            visible: root.pathWanted !== ""
+                            Layout.fillWidth: true
+                            spacing: 8
+                            Field { id: picturePath; objectName: "picturePath"; Layout.fillWidth: true; size: 17; hint: "Full path of the picture, such as /home/you/me.png" }
+                            Action { label: "Use it"; enabledNow: picturePath.text.trim() !== "" && root.pictureWorking === ""; onPressed: root.takePicture(root.pathWanted, picturePath.text.trim()) }
+                        }
+                        StatusLine { visible: root.pictureProblem !== ""; kind: "problem"; text: root.pictureProblem }
+
+                        Part { text: "Display name" }
+                        Field { id: displayField; objectName: "profileDisplay"; Layout.fillWidth: true; size: 19; hint: root.record !== null ? root.record.name : ""; onTextChanged: root.draftSet("display", text) }
+                        Part { text: "Bio" }
+                        Area { id: bioArea; objectName: "profileBio"; Layout.fillWidth: true; implicitHeight: 110; code: false; hint: "A few lines about you"; onTextChanged: root.draftSet("bio", text) }
+                        Hint { visible: text !== ""; font.pixelSize: root.px(14); color: Logic.bytesLeft(bioArea.text) < 0 ? root.brass : root.dim; text: Logic.bytesLeftLine(bioArea.text) }
+
+                        Link { text: root.styleOpen ? "Hide colour and font" : "Colour and font"; onPressed: root.styleOpen = !root.styleOpen }
+                        ColumnLayout {
+                            visible: root.styleOpen
+                            Layout.fillWidth: true
+                            spacing: 10
+                            Part { text: "Colour" }
+                            Flow {
+                                Layout.fillWidth: true
+                                spacing: 8
+                                Repeater {
+                                    model: ["#96d678", "#f0c562", "#7fa8ff", "#ff9c8c", "#c3a6ff"]
+                                    Rectangle {
+                                        required property string modelData
+                                        width: 38
+                                        height: 38
+                                        radius: 19
+                                        color: modelData
+                                        border.width: root.draftText("color").toLowerCase() === modelData ? 3 : 0
+                                        border.color: root.ink
+                                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: colorField.text = parent.modelData }
                                     }
                                 }
-                                Flow {
-                                    visible: profileRow.modelData.choices !== undefined
-                                    Layout.fillWidth: true
-                                    spacing: 6
-                                    Repeater {
-                                        model: profileRow.modelData.choices || []
-                                        Tab {
-                                            required property var modelData
-                                            label: modelData[1]
-                                            current: root.draftText(profileRow.modelData.key).toLowerCase() === modelData[0]
-                                            onPressed: {
-                                                var draft = Object.assign({}, root.profileDraft)
-                                                draft[profileRow.modelData.key] = modelData[0]
-                                                root.profileDraft = draft
-                                            }
-                                        }
-                                    }
+                                Field { id: colorField; width: 130; size: 17; hint: "#rrggbb"; onTextChanged: root.draftSet("color", text.trim()) }
+                            }
+                            Part { text: "Font" }
+                            Flow {
+                                Layout.fillWidth: true
+                                spacing: 6
+                                Repeater {
+                                    model: [["", "Sans"], ["serif", "Serif"], ["mono", "Mono"], ["rounded", "Rounded"]]
+                                    Tab { required property var modelData; label: modelData[1]; current: root.draftText("font").toLowerCase() === modelData[0]; onPressed: root.draftSet("font", modelData[0]) }
                                 }
-                                Flow {
-                                    visible: profileRow.modelData.swatches !== undefined
-                                    Layout.fillWidth: true
-                                    Layout.minimumWidth: 0
-                                    spacing: 8
-                                    Repeater {
-                                        model: profileRow.modelData.swatches || []
-                                        Rectangle {
-                                            required property string modelData
-                                            width: 34
-                                            height: 34
-                                            radius: 17
-                                            color: modelData
-                                            border.width: root.draftText("color").toLowerCase() === modelData ? 3 : 0
-                                            border.color: root.ink
-                                            MouseArea {
-                                                anchors.fill: parent
-                                                cursorShape: Qt.PointingHandCursor
-                                                onClicked: profileField.text = parent.modelData
-                                            }
-                                        }
-                                    }
-                                }
-                                RowLayout {
-                                    // A name the CLI holds shows its picture this way too, not as data: text (M-6).
-                                    readonly property bool shows: profileRow.modelData.key === "avatar" && /^data:/.test(root.draftText("avatar"))
-                                    visible: shows
-                                    Layout.fillWidth: true
-                                    spacing: 12
-                                    Text { textFormat: Text.PlainText; text: "Picture set"; color: root.ink; font.family: root.sans; font.pixelSize: root.px(17) }
-                                    Link {
-                                        text: root.cliHeld ? "Change or remove" : "Remove"
-                                        font.pixelSize: root.px(16)
-                                        onPressed: profileField.text = ""
-                                    }
-                                    Item { Layout.fillWidth: true }
-                                }
-                                RowLayout {
-                                    visible: profileRow.modelData.key === "avatar" && root.draftText("avatar") === "" && root.profileText("avatar") !== ""
-                                    Layout.fillWidth: true
-                                    spacing: 12
-                                    Text { textFormat: Text.PlainText; text: root.cliHeld ? "Picture removed when you save, unless you give a PNG file below" : "Picture removed when you save"; color: root.ink; font.family: root.sans; font.pixelSize: root.px(17); wrapMode: Text.WordWrap; Layout.fillWidth: true }
-                                    Link {
-                                        text: "Undo"
-                                        font.pixelSize: root.px(16)
-                                        onPressed: profileField.text = root.profileText("avatar")
-                                    }
-                                    Item { Layout.fillWidth: true }
-                                }
-                                Field {
-                                    id: profileField
-                                    visible: profileRow.modelData.lines !== true && profileRow.modelData.choices === undefined
-                                        && !(profileRow.modelData.key === "avatar" && !root.cliHeld && (/^data:/.test(root.draftText("avatar")) || root.profileText("avatar") !== ""))
-                                        && !(profileRow.modelData.key === "avatar" && root.cliHeld && /^data:/.test(root.draftText("avatar")))
-                                    Layout.fillWidth: true
-                                    Layout.maximumWidth: profileRow.modelData.swatches !== undefined ? 130 : 100000
-                                    size: 19
-                                    hint: root.cliHeld && profileRow.modelData.key === "avatar" ? "Full path of a PNG file, such as /Users/you/me.png" : profileRow.modelData.hint
-                                    text: root.record !== null && root.record.texts && root.record.texts[profileRow.modelData.key] !== undefined ? root.record.texts[profileRow.modelData.key] : ""
-                                    onTextChanged: if (profileRow.modelData.lines !== true) {
-                                        var draft = Object.assign({}, root.profileDraft)
-                                        draft[profileRow.modelData.key] = text
-                                        root.profileDraft = draft
-                                    }
+                            }
+                            Part { text: "Your page, where a web browser shows it" }
+                            Flow {
+                                Layout.fillWidth: true
+                                spacing: 6
+                                Repeater {
+                                    model: [["", "Default"], ["light", "Light"], ["dark", "Dark"], ["auto", "As the reader's"]]
+                                    Tab { required property var modelData; label: modelData[1]; current: root.draftText("theme").toLowerCase() === modelData[0]; onPressed: root.draftSet("theme", modelData[0]) }
                                 }
                             }
                         }
@@ -24539,8 +24782,14 @@ Item {
                                 label: "Save profile"
                                 strong: true
                                 changes: true
-                                enabledNow: Object.keys(root.profileChanges()).length > 0
+                                objectName: "saveProfile"
+                                enabledNow: Object.keys(root.profileChanges()).length > 0 && root.pictureWorking === "" && Logic.bytesLeft(bioArea.text) >= 0
                                 onPressed: { root.noticeAt = "profile"; root.saveProfile() }
+                            }
+                            Action {
+                                visible: Object.keys(root.profileChanges()).length > 0 && !root.busy
+                                label: "Undo changes"
+                                onPressed: root.resetProfile()
                             }
                         }
                         StatusLine { visible: root.notice !== "" && root.noticeAt === "profile" && !(root.cliHeld && root.busy); kind: root.noticeKind; text: root.notice }
@@ -24556,7 +24805,7 @@ Item {
                                 : root.record.account !== null ? "A public account only. Anyone can see its balance and history."
                                 : "Not set up. Nobody can pay this name yet."
                         }
-                        RowLayout {
+                        Flow {
                             Layout.fillWidth: true
                             spacing: 8
                             Action {
@@ -24576,7 +24825,6 @@ Item {
                                 enabledNow: root.record !== null && (root.record.account !== null || root.record.npk !== null)
                                 onPressed: root.clearAddresses()
                             }
-                            Item { Layout.fillWidth: true }
                         }
                         }
 
@@ -24588,6 +24836,9 @@ Item {
                             visible: root.entriesOpen
                             Layout.fillWidth: true
                             spacing: 10
+                            Part { text: "File (CID)" }
+                            Field { id: cidField; Layout.fillWidth: true; size: 17; hint: "A file on LEZ (z…) or in Logos Storage"; onTextChanged: root.draftSet("cid", text.trim()) }
+                            Hint { font.pixelSize: root.px(14); text: "Saved with Save profile, above." }
                             Part { text: "Entries" }
                             Repeater {
                                 model: root.textKeys(["cid"])
@@ -24648,66 +24899,7 @@ Item {
                             }
                             Hint { text: "Read by other apps: msg (Names Messages address), inbox, agent." }
                         }
-
-                        }
-                        ColumnLayout {
-                            Layout.preferredWidth: 340
-                            Layout.maximumWidth: 340
-                            Layout.alignment: Qt.AlignTop
-                            spacing: 10
-                            Text { textFormat: Text.PlainText; text: "How others see it"; color: root.faint; font.family: root.sans; font.pixelSize: root.px(15) }
-                            Card {
-                                Layout.fillWidth: true
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: 14
-                                    Avatar {
-                                        Layout.preferredWidth: 64
-                                        Layout.preferredHeight: 64
-                                        pixels: root.profileAvatar
-                                        owner: root.record !== null ? root.record.owner_tag : ""
-                                        letter: root.record !== null ? root.record.name.charAt(0) : ""
-                                        ring: root.draftAccent
-                                    }
-                                    ColumnLayout {
-                                        Layout.fillWidth: true
-                                        spacing: 2
-                                        Text {
-                                            Layout.fillWidth: true
-                                            text: root.draftText("display") !== "" ? root.draftText("display") : (root.record !== null ? root.shown(root.record.name) : "")
-                                            textFormat: Text.PlainText
-                                            color: root.ink
-                                            font.family: root.draftFont
-                                            font.pixelSize: root.px(24)
-                                            font.weight: Font.DemiBold
-                                            elide: Text.ElideRight
-                                        }
-                                        Text {
-                                            textFormat: Text.PlainText
-                                            visible: root.draftText("display") !== ""
-                                            text: root.record !== null ? root.shown(root.record.name) : ""
-                                            color: root.draftAccent
-                                            font.family: root.sans
-                                            font.pixelSize: root.px(15)
-                                        }
-                                    }
-                                }
-                                Text {
-                                    visible: root.draftText("bio") !== ""
-                                    Layout.fillWidth: true
-                                    text: root.draftText("bio")
-                                    textFormat: Text.PlainText
-                                    color: root.dim
-                                    font.family: root.draftFont
-                                    font.pixelSize: root.px(16)
-                                    lineHeight: 1.2
-                                    wrapMode: Text.Wrap
-                                    maximumLineCount: 8
-                                    elide: Text.ElideRight
-                                }
-                            }
-                            Hint { font.pixelSize: root.px(14); text: "Anyone who knows the name can read the profile." }
-                        }
+                        Hint { font.pixelSize: root.px(14); text: "Anyone who knows the name can read the profile." }
                         }
 
                         ColumnLayout {
