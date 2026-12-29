@@ -282,7 +282,12 @@ last two need `../lez-nft` on the same LEZ tag), rebuild the `lez-tx.js` bundle,
 - Tests: `cargo test --lib remote` in `basecamp-module/rust-lib`; `node basecamp/logic.test.mjs`; renders
   `phone-*` and `approve-phone*` in `basecamp/tools/render.py`.
 
-## 0.26.5 (branch names-profile-page; NOT released, MacBook only)
+## 0.26.6 (branch names-profile-page)
+
+- `prepare_picture` also answers `somewhere_ui` (`fits_pictures` in lib.rs): a room's banner in Somewhere 0.5.0. Nothing else opened for it.
+- Reserved names: the refusal says that common names are locked and whom to ask. Notes: CHANGES-0.26.6.md.
+
+## 0.26.5 (branch names-profile-page; released, see below)
 App only (names tool stays 0.26.4). `Logic.colourTyped`: a colour typed as `ccff00` or `#cf0` is saved as `#ccff00`, and read that way everywhere;
 anything else is refused before sending (0.26.4 saved it as typed and never showed it). `change` says "Saving…" and how long, not "Asking the wallet to sign…".
 
