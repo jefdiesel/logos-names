@@ -2942,6 +2942,12 @@ fn only_the_names_app() -> Result<(), String> {
     }
 }
 
+/// The one other app that may have a picture made to fit: Somewhere, for a room's banner. The person
+/// chooses the file there; nothing is saved or sent, and the answer is only the small picture.
+fn fits_pictures(caller: &logos_rust_sdk::LogosCaller) -> bool {
+    matches!(caller, logos_rust_sdk::LogosCaller::Module { name, .. } if name == "somewhere_ui")
+}
+
 /// The part of the configuration other apps may read: the network, not the person.
 /// `sequencer` and `token_program` are the zone in use's, and `zone` says which that is
 /// (never what the person calls it); `registry` is read through `names_sequencer`, home's.
@@ -8498,7 +8504,7 @@ impl NamesModule for Names {
     }
 
     fn prepare_picture(&mut self, path: String, kind: String) -> String {
-        if let Err(refused) = only_the_names_app() {
+        if let Err(refused) = only_the_names_app().or_else(|no| if fits_pictures(&calling()) { Ok(()) } else { Err(no) }) {
             return reply(Err(refused));
         }
         reply(picture::Kind::parse(&kind).and_then(|kind| picture::prepare(&path, kind)))
@@ -22670,6 +22676,24 @@ mod tests {
         assert!(!may_act(&LogosCaller::Module { name: "whisperbox".into(), instance: None }));
         assert!(!may_act(&LogosCaller::Unknown));
         assert!(!may_act(&LogosCaller::Derived { parent: "names_ui".into(), leaf: "x".into() }));
+    }
+
+    #[test]
+    fn only_somewhere_beside_names_may_have_a_picture_made_to_fit() {
+        use logos_rust_sdk::LogosCaller;
+        let app = |name: &str| LogosCaller::Module { name: name.into(), instance: None };
+        assert!(fits_pictures(&app("somewhere_ui")));
+        for other in [app("evil_ui"), app("somewhere_module"), app("somewhere_ui2"), LogosCaller::Unknown, LogosCaller::Derived { parent: "somewhere_ui".into(), leaf: "x".into() }] {
+            assert!(!fits_pictures(&other));
+        }
+        assert!(!may_act(&app("somewhere_ui")), "nothing else opens with it");
+        let (mut names, _dir) = with_fake_cli("fits-pictures", "true");
+        for (who, refused) in [("somewhere_ui", false), ("evil_ui", true)] {
+            as_caller(app(who));
+            let answer = parsed(&names.prepare_picture("/no/such/picture.png".into(), "banner".into()));
+            assert_eq!(answer["success"], false, "{answer}");
+            assert_eq!(answer["error"].as_str().unwrap().contains("only the Names app"), refused, "{answer}");
+        }
     }
 
     #[test]
