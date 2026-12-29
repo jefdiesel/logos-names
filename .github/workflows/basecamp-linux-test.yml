@@ -43,7 +43,13 @@ jobs:
       - name: Load the names module and resolve jef
         run: |
           "$LOGOSCTL" module load names
-          "$LOGOSCTL" call names resolve jef | tee resolve.out
+          # The first answers say that the name is still being read.
+          for i in $(seq 1 45); do
+            "$LOGOSCTL" call names resolve jef > resolve.out
+            grep -q '"busy\\\?":true' resolve.out || break
+            sleep 2
+          done
+          cat resolve.out
           grep -q 'logos.account' resolve.out
       - name: The daemon's log
         if: always()
