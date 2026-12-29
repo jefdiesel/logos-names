@@ -456,6 +456,16 @@ file per package per version, test the signed files, one GitHub release, the pac
 - `sendSeen()` says "the name's public account" only when `parseRecipient(...).kind === "name"`.
 - Renders: `send-logos-address`, `send-name-unknown`, `send-phone-pair` in `basecamp/tools/render.py`.
 
+## Release 0.26.5 (release candidate, published 2026-12-29)
+
+- Build commit d2d2b2f, GitHub pre-release `names-0.26.5`, package repository and site updated. names-0.26.5.lgx sha256
+  987b32f9ea3b467d4ab75d491295548dbe0f42641d9e6d21c3a176633a5d506c, names_ui-0.26.5.lgx sha256
+  dd971bd27c07739098335996be180d3a39a72f3a424292c12275d678f186f65b (names tool 0.26.4 inside). Notes: CHANGES-0.26.5.md.
+- Contains 0.26.0 to 0.26.4 (test builds): Nearby phones, calmer messages, the Profile page with banner and picture.
+- Tested: 881 module tests; a profile saved on the testnet with the 0.26.4 build; the signed files in a Mac test copy; both installed in
+  Basecamp 0.4.2 on Ubuntu, where Names opened and showed a profile with pictures. Not tested: saving a profile from Linux, a phone in Local only.
+- Pictures live on the name (up to 8192 bytes each): Names up to 0.25.3 and tool up to 0.24.4 can't change such a name.
+
 ## Release 0.25.2 (release candidate, published 2026-12-24)
 
 - Build commit 22b8579, GitHub pre-release `names-0.25.2`, package repository and site updated. names-0.25.2.lgx sha256
