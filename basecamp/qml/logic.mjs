@@ -10243,7 +10243,7 @@ export function reservedLine(lockedUpTo) {
     var n = Number(lockedUpTo) || 0
     var words = ["", "one", "two", "three", "four", "five", "six"]
     var short_ = n <= 0 ? "some short names" : n === 1 ? "names of one character" : "names of one to " + (words[n] || n) + " characters"
-    return "Reserved: " + short_ + " and the reserved list are placed by the registry's admin"
+    return "Reserved: common names and " + short_ + " are locked. Please ask Jef to release this name."
 }
 
 /// Plain-English reason when the public Register button is disabled and no other notice explains why.
@@ -10258,7 +10258,7 @@ export function registerDisabledReason(opts) {
     if (!o.deposit)
         return "Checking the registry price…"
     if (o.deposit.tier === "locked")
-        return "Reserved names can't be registered here."
+        return "This name is locked. Please ask Jef to release it."
     if (o.deposit.mode === "unconfigured")
         return "This registry isn't open for registrations yet."
     if (o.priceUnread)

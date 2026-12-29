@@ -6786,7 +6786,7 @@ console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
       "Checking the price…",
       "Checking the registry price…",
       "This registry isn't open for registrations yet.",
-      "Reserved names can't be registered here.",
+      "This name is locked. Please ask Jef to release it.",
       "",
       "",
     ]);
@@ -7329,7 +7329,7 @@ console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
     [state({ name: "lily", deposit: null, lockedUpTo: 4 }), state({ name: "lily", deposit: null, lockedUpTo: 0 }), state({ name: "lily", deposit: null, lockedUpTo: 2 }), state({ name: "a.b", deposit: null, lockedUpTo: 4 }), state({ name: "lily", deposit: normal, lockedUpTo: 4 }), state({ name: "lily", deposit: null, lockedUpTo: 4, failed: true })],
     ["reserved", "checking", "checking", "checking", "free", "reserved"]);
   check("search: the reserved line follows the registry's length", L.reservedLine ? [L.reservedLine(4), L.reservedLine(2), L.reservedLine(0)] : [],
-    ["Reserved: names of one to four characters and the reserved list are placed by the registry's admin", "Reserved: names of one to two characters and the reserved list are placed by the registry's admin", "Reserved: some short names and the reserved list are placed by the registry's admin"]);
+    ["Reserved: common names and names of one to four characters are locked. Please ask Jef to release this name.", "Reserved: common names and names of one to two characters are locked. Please ask Jef to release this name.", "Reserved: common names and some short names are locked. Please ask Jef to release this name."]);
 
   // Main.qml's own functions, run against a stand-in for the module.
   const body = (name) => { const from = qml.indexOf(`    function ${name}(`); return qml.slice(from, qml.indexOf("\n    }\n", from) + 7); };

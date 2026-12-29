@@ -23743,7 +23743,7 @@ Item {
                     }
                     Hint {
                         font.pixelSize: root.px(15)
-                        text: root.lockedUpTo > 0 ? (root.lockedUpTo + 1) + " to 32 letters, digits or hyphens. Shorter names, and a reserved list, are placed by the registry's admin." : "1 to 32 letters, digits or hyphens. Some short names are reserved."
+                        text: root.lockedUpTo > 0 ? (root.lockedUpTo + 1) + " to 32 letters, digits or hyphens. Shorter names and common names are locked: ask Jef to release one." : "1 to 32 letters, digits or hyphens. Some short names are reserved."
                     }
                 }
 
@@ -23844,7 +23844,7 @@ Item {
                         Hint {
                             font.pixelSize: root.px(20)
                             color: root.ink
-                            text: root.missingState === "reserved" ? "Short and reserved names can't be registered here." : root.deposit === null ? "" : root.deposit.deposit === null || root.deposit.deposit === undefined ? (root.deposit.fee ? root.grouped(root.deposit.fee) + " to register" : "The registry is not set up for registering yet.") : root.grouped(root.deposit.deposit)
+                            text: root.missingState === "reserved" ? "This name is locked. Please ask Jef to release it." : root.deposit === null ? "" : root.deposit.deposit === null || root.deposit.deposit === undefined ? (root.deposit.fee ? root.grouped(root.deposit.fee) + " to register" : "The registry is not set up for registering yet.") : root.grouped(root.deposit.deposit)
                         }
                         Hint {
                             visible: root.deposit !== null && root.deposit.tier !== "locked" && root.deposit.mode === "deposit"
