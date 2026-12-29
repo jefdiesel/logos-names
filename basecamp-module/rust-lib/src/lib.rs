@@ -20366,7 +20366,7 @@ mod tests {
         let profile = parsed(&names.cli_profile("jef".into(), r#"{"display": "Jef", "bio": "", "avatar": "data:image/png;base64,AA", "chat": "x=y"}"#.into(), false));
         assert_eq!(profile["value"]["skipped"], json!([]));
         let done = job_end(&mut names, profile["value"]["id"].as_str().expect("an id"));
-        assert!(done["log_tail"].as_str().expect("a log").ends_with("[profile]\n[--clear=bio]\n[--set=chat=x=y]\n[--display=Jef]\n[--]\n[jef]"), "{}", done["log_tail"]);
+        assert!(done["log_tail"].as_str().expect("a log").ends_with("[profile]\n[--set=avatar=data:image/png;base64,AA]\n[--clear=bio]\n[--set=chat=x=y]\n[--display=Jef]\n[--]\n[jef]"), "{}", done["log_tail"]);
 
         let config = parsed(&names.get_config());
         assert_eq!(config["cli"], names.cli.clone().expect("set"));
