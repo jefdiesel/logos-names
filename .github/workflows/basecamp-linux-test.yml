@@ -50,7 +50,7 @@ jobs:
             sleep 2
           done
           cat resolve.out
-          grep -q 'logos.account' resolve.out
+          python3 -c 'import json; r = json.loads(json.load(open("resolve.out"))["result"]); assert r["success"] and r["value"]["name"] == "jef" and r["value"]["claimed"], r'
       - name: The daemon's log
         if: always()
         run: |
