@@ -159,7 +159,7 @@ pub(crate) fn base64_encode(bytes: &[u8]) -> String {
 }
 
 /// Standard base64 with optional `=` padding, or None if it is not that.
-fn base64_decode(text: &str) -> Option<Vec<u8>> {
+pub(crate) fn base64_decode(text: &str) -> Option<Vec<u8>> {
     let body = text.trim_end_matches('=');
     if text.len() - body.len() > 2 || body.len() % 4 == 1 {
         return None;

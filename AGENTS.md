@@ -285,6 +285,8 @@ last two need `../lez-nft` on the same LEZ tag), rebuild the `lez-tx.js` bundle,
 ## 0.26.6 (branch names-profile-page)
 
 - `prepare_picture` also answers `somewhere_ui` (`fits_pictures` in lib.rs): a room's banner in Somewhere 0.5.0. Nothing else opened for it.
+- `prepare_picture(path, "post")`: a post's picture, longest side 800, at most 30,000 bytes, JPEG (palette PNG when nothing is lost). `post_picture(entry)` gives the pixels of one
+  a stranger sent, within the same limits. Both answer Names and `somewhere_ui` only.
 - Reserved names: the refusal says that common names are locked and whom to ask. Notes: CHANGES-0.26.6.md.
 
 ## 0.26.5 (branch names-profile-page; released, see below)

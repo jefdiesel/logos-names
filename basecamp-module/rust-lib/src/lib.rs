@@ -502,6 +502,8 @@ pub trait NamesModule: Send + 'static {
     /// (`kind`): `{entry, width, height, pixels}`. `entry` is the text to save under that key;
     /// nothing is saved here. Names app only.
     fn prepare_picture(&mut self, path: String, kind: String) -> String;
+    /// The pixels of a picture that came with someone's post in Somewhere: `{width, height, pixels}`.
+    fn post_picture(&mut self, entry: String) -> String;
 
     /// The name `account` (base58) has published for itself, or null. The
     /// answer is checked against the name's own record, so it cannot be spoofed.
@@ -2942,7 +2944,7 @@ fn only_the_names_app() -> Result<(), String> {
     }
 }
 
-/// The one other app that may have a picture made to fit: Somewhere, for a room's banner. The person
+/// The one other app that may have a picture made to fit: Somewhere, for a room's banner and a post's picture. The person
 /// chooses the file there; nothing is saved or sent, and the answer is only the small picture.
 fn fits_pictures(caller: &logos_rust_sdk::LogosCaller) -> bool {
     matches!(caller, logos_rust_sdk::LogosCaller::Module { name, .. } if name == "somewhere_ui")
@@ -8508,6 +8510,13 @@ impl NamesModule for Names {
             return reply(Err(refused));
         }
         reply(picture::Kind::parse(&kind).and_then(|kind| picture::prepare(&path, kind)))
+    }
+
+    fn post_picture(&mut self, entry: String) -> String {
+        if let Err(refused) = only_the_names_app().or_else(|no| if fits_pictures(&calling()) { Ok(()) } else { Err(no) }) {
+            return reply(Err(refused));
+        }
+        reply(picture::of_post(&entry))
     }
 
     fn page_preview(&mut self, body: String) -> String {
@@ -28229,6 +28238,7 @@ mod tests {
             ("avatar", false, false, Box::new(|n: &mut Names| n.avatar("alice".into()))),
             ("banner", false, false, Box::new(|n: &mut Names| n.banner("alice".into()))),
             ("prepare_picture", false, true, Box::new(|n: &mut Names| n.prepare_picture("/no/such.png".into(), "avatar".into()))),
+            ("post_picture", false, true, Box::new(|n: &mut Names| n.post_picture("data:,".into()))),
             ("reverse", false, false, Box::new(move |n: &mut Names| n.reverse(PUBLIC.into()))),
             ("normalize", false, false, Box::new(|n: &mut Names| n.normalize("Alice".into()))),
             ("wallet", false, false, Box::new(|n: &mut Names| n.wallet())),

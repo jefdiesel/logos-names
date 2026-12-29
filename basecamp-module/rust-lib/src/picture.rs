@@ -12,6 +12,10 @@ use serde_json::{json, Value};
 /// name's keys, its bio and what other apps keep on it.
 pub const AVATAR_ROOM: usize = 4200;
 pub const BANNER_ROOM: usize = 4900;
+/// A picture that goes with a post: its bytes, sent in pieces of a message each, so far fewer than
+/// a photo has. Its longest side, also the most that is drawn of a stranger's.
+pub const POST_BYTES: usize = 30_000;
+const POST_SIDE: u32 = 800;
 /// The largest file read and the largest picture decoded.
 const MAX_FILE: u64 = 40 * 1024 * 1024;
 const MAX_SIDE: u32 = 12_000;
@@ -29,6 +33,7 @@ pub struct Picture {
 pub enum Kind {
     Avatar,
     Banner,
+    Post,
 }
 
 impl Kind {
@@ -36,7 +41,8 @@ impl Kind {
         match word {
             "avatar" => Ok(Self::Avatar),
             "banner" => Ok(Self::Banner),
-            _ => Err("a picture is an avatar or a banner".to_owned()),
+            "post" => Ok(Self::Post),
+            _ => Err("a picture is an avatar, a banner or a post's".to_owned()),
         }
     }
 }
@@ -47,6 +53,20 @@ pub fn prepare(path: &str, kind: Kind) -> Result<Value, String> {
     let picture = open(path)?;
     let (entry, shown) = pack(&picture, kind)?;
     Ok(json!({ "entry": entry, "width": shown.width, "height": shown.height, "pixels": base64_encode(&shown.rgba) }))
+}
+
+/// The pixels of a post's picture, `{width, height, pixels}`: it comes from a stranger, so nothing over
+/// what `prepare` makes is read or drawn.
+pub fn of_post(entry: &str) -> Result<Value, String> {
+    const NO: &str = "that picture can't be shown";
+    let packed = entry.strip_prefix("data:image/jpeg;base64,").or_else(|| entry.strip_prefix("data:image/png;base64,")).ok_or(NO)?;
+    if packed.len() > POST_BYTES.div_ceil(3) * 4 {
+        return Err(NO.to_owned());
+    }
+    let bytes = crate::avatar::base64_decode(packed).ok_or(NO)?;
+    let most = u64::from(POST_SIDE) * u64::from(POST_SIDE);
+    let (width, height, rgba) = if bytes.starts_with(&[0xff, 0xd8, 0xff]) { decode_jpeg(&bytes, POST_SIDE, most) } else { decode_png_within(&bytes, POST_SIDE, most) }.ok_or(NO)?;
+    Ok(json!({ "width": width, "height": height, "pixels": base64_encode(&rgba) }))
 }
 
 fn open(path: &str) -> Result<Picture, String> {
@@ -250,22 +270,9 @@ fn pack(picture: &Picture, kind: Kind) -> Result<(String, Picture), String> {
         Kind::Banner => {
             for width in [480, 420, 360, 300, 240] {
                 let mut small = cover(picture, width, width / 3);
-                // A JPEG has no see-through pixels: they go onto the app's own dark ground.
-                for pixel in small.rgba.chunks_exact_mut(4) {
-                    let a = u32::from(pixel[3]);
-                    for (channel, ground) in pixel[..3].iter_mut().zip([0x17_u32, 0x17, 0x17]) {
-                        *channel = ((u32::from(*channel) * a + ground * (255 - a)) / 255) as u8;
-                    }
-                    pixel[3] = 255;
-                }
+                on_dark(&mut small);
                 for quality in [80, 70, 60, 50, 42] {
-                    let mut bytes = Vec::new();
-                    let mut encoder = jpeg_encoder::Encoder::new(&mut bytes, quality);
-                    encoder.set_optimized_huffman_tables(true);
-                    encoder.set_sampling_factor(jpeg_encoder::SamplingFactor::F_2_2);
-                    encoder
-                        .encode(&small.rgba, small.width as u16, small.height as u16, jpeg_encoder::ColorType::Rgba)
-                        .map_err(|_| "the picture couldn't be shrunk".to_owned())?;
+                    let bytes = jpeg(&small, quality)?;
                     let entry = format!("data:image/jpeg;base64,{}", base64_encode(&bytes));
                     if entry.len() <= BANNER_ROOM {
                         let (w, h, rgba) = decode_jpeg(&bytes, 1024, 1024 * 1024).ok_or("the picture couldn't be shrunk")?;
@@ -274,8 +281,52 @@ fn pack(picture: &Picture, kind: Kind) -> Result<(String, Picture), String> {
                 }
             }
         }
+        Kind::Post => {
+            let longest = picture.width.max(picture.height);
+            // Drawings and pixel art of few colours stay exactly as they are.
+            if longest <= POST_SIDE {
+                if let Some(made) = png_entry(&picture.rgba, picture.width, picture.height, 256).filter(|(entry, _)| entry.len() <= POST_BYTES / 3 * 4) {
+                    return Ok(made);
+                }
+            }
+            for side in [800, 640, 560, 480, 400, 320, 240] {
+                let part = f64::from(side.min(longest)) / f64::from(longest);
+                let across = |length: u32| ((f64::from(length) * part).round() as u32).clamp(8, POST_SIDE);
+                let mut small = cover(picture, across(picture.width), across(picture.height));
+                on_dark(&mut small);
+                for quality in [80, 70, 60, 50] {
+                    let bytes = jpeg(&small, quality)?;
+                    if bytes.len() <= POST_BYTES {
+                        let (width, height, rgba) = decode_jpeg(&bytes, POST_SIDE, 1024 * 1024).ok_or("the picture couldn't be shrunk")?;
+                        return Ok((format!("data:image/jpeg;base64,{}", base64_encode(&bytes)), Picture { width, height, rgba }));
+                    }
+                }
+            }
+        }
     }
     Err("that picture can't be made small enough: try a simpler one".to_owned())
+}
+
+/// A JPEG has no see-through pixels: they go onto the app's own dark ground.
+fn on_dark(picture: &mut Picture) {
+    for pixel in picture.rgba.chunks_exact_mut(4) {
+        let a = u32::from(pixel[3]);
+        for (channel, ground) in pixel[..3].iter_mut().zip([0x17_u32, 0x17, 0x17]) {
+            *channel = ((u32::from(*channel) * a + ground * (255 - a)) / 255) as u8;
+        }
+        pixel[3] = 255;
+    }
+}
+
+fn jpeg(picture: &Picture, quality: u8) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    let mut encoder = jpeg_encoder::Encoder::new(&mut bytes, quality);
+    encoder.set_optimized_huffman_tables(true);
+    encoder.set_sampling_factor(jpeg_encoder::SamplingFactor::F_2_2);
+    encoder
+        .encode(&picture.rgba, picture.width as u16, picture.height as u16, jpeg_encoder::ColorType::Rgba)
+        .map_err(|_| "the picture couldn't be shrunk".to_owned())?;
+    Ok(bytes)
 }
 
 /// A palette PNG of at most `colours` colours; None at 256 when the picture has more than that
@@ -405,6 +456,35 @@ mod tests {
             assert!(entry.len() <= BANNER_ROOM && shown.width >= 240 && shown.width == shown.height * 3, "{} {}", entry.len(), shown.width);
             let read = crate::avatar::banner_pixels(&entry).unwrap();
             assert_eq!(read["pixels"], json!(base64_encode(&shown.rgba)));
+        }
+    }
+
+    #[test]
+    fn a_posts_picture_keeps_its_shape_and_reads_back_as_shown() {
+        for (width, height) in [(1600, 1200), (900, 1600), (300, 300), (5000, 40)] {
+            let from = photo(width, height);
+            let (entry, shown) = pack(&from, Kind::Post).unwrap();
+            assert!(entry.len() <= 40_100 && shown.width.max(shown.height) <= 800, "{} {}x{}", entry.len(), shown.width, shown.height);
+            if width < 5000 {
+                let (was, is) = (f64::from(width) / f64::from(height), f64::from(shown.width) / f64::from(shown.height));
+                assert!((was / is - 1.0).abs() < 0.02 && shown.width.max(shown.height) >= 300, "{}x{}", shown.width, shown.height);
+            }
+            let read = of_post(&entry).unwrap();
+            assert_eq!((&read["width"], &read["pixels"]), (&json!(shown.width), &json!(base64_encode(&shown.rgba))));
+        }
+        let art = Picture { width: 200, height: 100, rgba: (0..20_000).flat_map(|i| [(i % 7 * 30) as u8, 90, 200, 255]).collect() };
+        let (entry, shown) = pack(&art, Kind::Post).unwrap();
+        assert!(entry.starts_with("data:image/png") && shown.rgba == art.rgba);
+    }
+
+    #[test]
+    fn a_strangers_picture_is_drawn_only_within_the_limits() {
+        let large = Picture { width: 1200, height: 900, rgba: vec![9; 1200 * 900 * 4] };
+        let bytes = jpeg(&large, 50).unwrap();
+        assert!(bytes.len() < POST_BYTES, "small as a file");
+        for bad in [format!("data:image/jpeg;base64,{}", base64_encode(&bytes)), png_entry(&large.rgba, 1200, 900, 256).unwrap().0, String::new(), "data:image/jpeg;base64,!!".into(),
+                    "data:image/svg+xml;base64,AAAA".into(), format!("data:image/png;base64,{}", "A".repeat(60_000)), format!("data:image/jpeg;base64,{}", base64_encode(&[0xff, 0xd8, 0xff, 0, 1, 2]))] {
+            assert!(of_post(&bad).is_err(), "{}", &bad[..bad.len().min(40)]);
         }
     }
 
