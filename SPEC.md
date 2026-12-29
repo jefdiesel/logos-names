@@ -340,7 +340,7 @@ struct Profile {
     vpk: Vec<u8>,                // viewing public key: empty, or 1184 bytes
     texts: Vec<TextRecord>,      // at most 16
 }
-struct TextRecord { key: String, value: String }   // key 1-32 bytes, value at most 512
+struct TextRecord { key: String, value: String }   // key 1-32 bytes, value at most 512 (`avatar` and `banner`: 8192)
 ```
 
 A text key is 1 to 32 bytes of `a-z`, `0-9`, `-`, `_` and `.`. A reader decodes
@@ -478,6 +478,7 @@ application-defined and should be namespaced, for example `myapp.setting`.
 | `display` | A display name, shown on the name's profile card. |
 | `bio` | A short text about the holder, shown on the profile card. |
 | `avatar` | A small image as a `data:image/png`, `jpeg`, `gif` or `webp` base64 URL, kept within the record's 12 KiB. A viewer shows only inline images, so showing one fetches nothing. |
+| `banner` | A wide image, 3 to 1, shown across the top of the profile: `data:image/jpeg` or `png` base64, as `avatar`. |
 | `color` | The card's accent colour, `#rrggbb`. |
 | `theme` | The card's theme: `light` (the default), `dark` or `auto` (follows the viewer). |
 | `font` | The card's font: `sans` (the default), `serif`, `mono` or `rounded`, from the viewer's own system fonts. |

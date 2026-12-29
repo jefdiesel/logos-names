@@ -35,6 +35,10 @@ pub const PROFILE_PADDING: usize = 256;
 pub const MAX_TEXTS: usize = 16;
 pub const MAX_TEXT_KEY_LEN: usize = 32;
 pub const MAX_TEXT_VALUE_LEN: usize = 512;
+/// The entries that hold a picture as a `data:image/...` URL, and the most one of them holds.
+/// Both still share the record's 12 KiB with everything else.
+pub const PICTURE_KEYS: [&str; 2] = ["avatar", "banner"];
+pub const MAX_PICTURE_VALUE_LEN: usize = 8 * 1024;
 /// Length of an ML-KEM-768 viewing public key.
 pub const VPK_LEN: usize = 1184;
 pub const MAX_CONTENT_TYPE_LEN: usize = 64;
@@ -120,6 +124,12 @@ pub fn validate_text_key(key: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// The most bytes the value of `key` may have.
+#[must_use]
+pub fn max_value_len(key: &str) -> usize {
+    if PICTURE_KEYS.contains(&key) { MAX_PICTURE_VALUE_LEN } else { MAX_TEXT_VALUE_LEN }
+}
+
 /// Checks a profile against the limits every reader expects. The chain cannot
 /// make these checks, so a client makes them before sealing.
 pub fn validate_profile(profile: &Profile) -> Result<(), &'static str> {
@@ -131,8 +141,12 @@ pub fn validate_profile(profile: &Profile) -> Result<(), &'static str> {
     }
     for text in &profile.texts {
         validate_text_key(&text.key)?;
-        if text.value.len() > MAX_TEXT_VALUE_LEN {
-            return Err("text value must be at most 512 bytes");
+        if text.value.len() > max_value_len(&text.key) {
+            return Err(if PICTURE_KEYS.contains(&text.key.as_str()) {
+                "a picture must be at most 8192 bytes as text"
+            } else {
+                "text value must be at most 512 bytes"
+            });
         }
     }
     if NONCE_LEN + padded_len(to_bytes(profile).len()) + TAG_LEN > MAX_SEALED_RECORD_LEN {
@@ -464,6 +478,18 @@ mod tests {
         let mut long_value = profile();
         long_value.texts[0].value = "v".repeat(MAX_TEXT_VALUE_LEN + 1);
         assert!(validate_profile(&long_value).is_err());
+
+        // A picture may be longer, up to its own limit, and the record's 12 KiB holds for all.
+        let mut pictures = profile();
+        pictures.texts = vec![text("avatar", &"v".repeat(4500)), text("banner", &"v".repeat(5000))];
+        assert_eq!(validate_profile(&pictures), Ok(()));
+        let sealed = seal_profile(&key(), &pictures);
+        assert!(sealed.len() <= MAX_SEALED_RECORD_LEN);
+        assert_eq!(open_profile(&key(), &sealed, &pictures.name), Some(pictures.clone()));
+        pictures.texts[1].value = "v".repeat(MAX_PICTURE_VALUE_LEN);
+        assert_eq!(validate_profile(&pictures), Err("the sealed profile is too large for a record"));
+        pictures.texts = vec![text("banner", &"v".repeat(MAX_PICTURE_VALUE_LEN + 1))];
+        assert!(validate_profile(&pictures).is_err());
 
         for key in ["chat", "my-app.setting_1", &"k".repeat(32)] {
             assert!(validate_text_key(key).is_ok(), "{key}");

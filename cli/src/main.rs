@@ -740,6 +740,10 @@ enum Command {
         /// keep it small (the whole record is at most 12 KiB).
         #[arg(long)]
         avatar: Option<PathBuf>,
+        /// A wide image file shown across the top of the profile, stored like the avatar
+        /// (the Names app shrinks one to fit).
+        #[arg(long)]
+        banner: Option<PathBuf>,
         /// Card theme: light, dark or auto.
         #[arg(long, value_parser = ["light", "dark", "auto"])]
         theme: Option<String>,
@@ -3655,14 +3659,17 @@ fn profile_card(name: &str, profile: &Profile, has_page: bool, storage: &str) ->
     let text = |key: &str| profile.texts.iter().find(|t| t.key == key).map(|t| t.value.as_str());
     let display = text("display").unwrap_or(name);
     // Only an inline image: anything else would make the browser fetch it.
-    let avatar = text("avatar")
-        .filter(|v| {
-            ["data:image/png;base64,", "data:image/jpeg;base64,", "data:image/gif;base64,", "data:image/webp;base64,"]
-                .iter()
-                .any(|prefix| v.starts_with(prefix))
-        })
-        .map(|v| format!("<img class=\"avatar\" src=\"{}\" alt=\"\">", html_escape(v)))
-        .unwrap_or_default();
+    let picture = |key: &str| {
+        text(key)
+            .filter(|v| {
+                ["data:image/png;base64,", "data:image/jpeg;base64,", "data:image/gif;base64,", "data:image/webp;base64,"]
+                    .iter()
+                    .any(|prefix| v.starts_with(prefix))
+            })
+            .map(|v| format!("<img class=\"{key}\" src=\"{}\" alt=\"\">", html_escape(v)))
+            .unwrap_or_default()
+    };
+    let (avatar, banner) = (picture("avatar"), picture("banner"));
     let bio = text("bio").map(|v| format!("<p class=\"bio\">{}</p>", html_escape(v))).unwrap_or_default();
     let mut rows = Vec::new();
     if profile.npk.is_some() && !profile.vpk.is_empty() {
@@ -3672,7 +3679,7 @@ fn profile_card(name: &str, profile: &Profile, has_page: bool, storage: &str) ->
         rows.push(("public account".to_owned(), format!("<code>{}</code>", AccountId::new(account))));
     }
     for entry in &profile.texts {
-        if ["display", "bio", "avatar", "color", "theme", "font"].contains(&entry.key.as_str()) {
+        if ["display", "bio", "avatar", "banner", "color", "theme", "font"].contains(&entry.key.as_str()) {
             continue;
         }
         let mut value = format!("<code>{}</code>", html_escape(&entry.value));
@@ -3726,13 +3733,14 @@ fn profile_card(name: &str, profile: &Profile, has_page: bool, storage: &str) ->
          .card{{max-width:34rem;margin:0 auto;background:var(--card);border-radius:18px;padding:2rem;\
          box-shadow:0 1px 3px rgba(0,0,0,.08);border-top:4px solid var(--accent)}}\
          .avatar{{width:96px;height:96px;border-radius:50%;object-fit:cover;image-rendering:pixelated;\
-         border:3px solid var(--accent)}}h1{{margin:.75rem 0 0;font-size:1.6rem}}\
+         border:3px solid var(--accent)}}.banner{{display:block;width:100%;aspect-ratio:3;object-fit:cover;\
+         border-radius:12px;margin-bottom:1rem}}h1{{margin:.75rem 0 0;font-size:1.6rem}}\
          .handle{{color:var(--accent);margin:0;font-weight:600}}.bio{{white-space:pre-wrap;margin:1rem 0}}\
          table{{border-collapse:collapse;width:100%;margin-top:1rem}}tr+tr td,tr+tr th{{border-top:1px solid var(--line)}}\
          th{{text-align:left;font-weight:500;color:var(--muted);padding:.6rem 1rem .6rem 0;vertical-align:top;white-space:nowrap}}\
          td{{padding:.6rem 0;word-break:break-all}}code{{font-size:.88em}}a{{color:var(--accent)}}\
          .note{{color:var(--muted);font-size:.85em}}.more{{margin:1.5rem 0 0}}</style>\
-         <div class=\"card\">{avatar}<h1>{}</h1><p class=\"handle\">{name}{NAME_SUFFIX}</p>{bio}<table>{rows}</table>{page_link}</div>",
+         <div class=\"card\">{banner}{avatar}<h1>{}</h1><p class=\"handle\">{name}{NAME_SUFFIX}</p>{bio}<table>{rows}</table>{page_link}</div>",
         html_escape(display),
         name = html_escape(name),
     )
@@ -6235,7 +6243,7 @@ async fn run() -> Result<()> {
             }
             Ok(())
         }
-        Command::Profile { name, display, bio, avatar, theme, color, font, cid, set, mut clear, replace, no_discover, discover } => {
+        Command::Profile { name, display, bio, avatar, banner, theme, color, font, cid, set, mut clear, replace, no_discover, discover } => {
             let mut changes: Vec<(String, String)> = Vec::new();
             for (key, value) in [("display", display), ("bio", bio), ("theme", theme), ("color", color), ("font", font), ("cid", cid)] {
                 if let Some(value) = value {
@@ -6244,6 +6252,9 @@ async fn run() -> Result<()> {
             }
             if let Some(path) = avatar {
                 changes.push(("avatar".to_owned(), image_data_url(&path)?));
+            }
+            if let Some(path) = banner {
+                changes.push(("banner".to_owned(), image_data_url(&path)?));
             }
             if no_discover {
                 changes.push((v8::DISCOVER_KEY.to_owned(), "off".to_owned()));
