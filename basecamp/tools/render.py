@@ -625,7 +625,7 @@ SCENARIOS = {
     # the file picker missing; and how the name's own page shows the banner.
     "profile-chosen": 'root.openProfile(); Qt.callLater(function() { ' + _PICKED + ' })',
     "profile-chosen-390": 'root.openProfile(); Qt.callLater(function() { ' + _PICKED + ' })',
-    "profile-style": 'root.openProfile(); Qt.callLater(function() { root.styleOpen = true; ' + _PICKED + ' })',
+    "profile-style": 'root.openProfile(); Qt.callLater(function() { root.styleOpen = true; root.draftSet("font", "rounded"); ' + _PICKED + ' })',
     "profile-problem": 'root.openProfile(); Qt.callLater(function() { root.pathWanted = "banner"; root.pictureProblem = "That isn\'t a picture Names can read: choose a PNG or a JPEG."; bioArea.text = "a".repeat(530) })',
     "profile-waiting": 'root.section = "profile"; root.tool = ""; root.show("hopper"); root.section = "profile"; root.profileWanted = "hopper"',
     "profile-shown": 'root.show("jef"); Qt.callLater(function() { root.bannerPixels = Object.assign({ name: "jef" }, ' + _BANNER + ') })',

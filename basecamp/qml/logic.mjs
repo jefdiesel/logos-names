@@ -4672,6 +4672,14 @@ export function profileOver(texts, changes) {
     return ""
 }
 
+/// A colour as a person types it (`ccff00`, `#CF0`) as `#ccff00`; "" for none, null when it isn't one.
+export function colourTyped(text) {
+    var hex = String(text === undefined || text === null ? "" : text).trim().replace(/^#/, "").toLowerCase()
+    if (hex === "") return ""
+    if (/^[0-9a-f]{3}$/.test(hex)) hex = hex.replace(/./g, "$&$&")
+    return /^[0-9a-f]{6}$/.test(hex) ? "#" + hex : null
+}
+
 /// The names this wallet can edit, each once, the main one first; not those still registering.
 export function editableNames(main, mine, cli) {
     var out = main ? [main] : []

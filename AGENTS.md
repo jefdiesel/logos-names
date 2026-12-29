@@ -282,6 +282,10 @@ last two need `../lez-nft` on the same LEZ tag), rebuild the `lez-tx.js` bundle,
 - Tests: `cargo test --lib remote` in `basecamp-module/rust-lib`; `node basecamp/logic.test.mjs`; renders
   `phone-*` and `approve-phone*` in `basecamp/tools/render.py`.
 
+## 0.26.5 (branch names-profile-page; NOT released, MacBook only)
+App only (names tool stays 0.26.4). `Logic.colourTyped`: a colour typed as `ccff00` or `#cf0` is saved as `#ccff00`, and read that way everywhere;
+anything else is refused before sending (0.26.4 saved it as typed and never showed it). `change` says "Saving…" and how long, not "Asking the wallet to sign…".
+
 ## 0.26.4 (branch names-profile-page, from names-0262; NOT released, MacBook only)
 Profile rebuilt: banner, picture, display name and bio in one column, shown as others see them; pictures come from a file picker and are made to
 fit by the module (`prepare_picture`, `picture.rs`: avatar PNG at most 4,200 characters, banner JPEG at most 4,900). `banner(name)` reads one, as `avatar`.

@@ -219,9 +219,9 @@ Item {
     property bool configKnown: false   // the names module has answered once
     // The names module this app needs: the same release (metadata.json asks for it
     // at install, but an older module can still be the one Basecamp loaded).
-    readonly property string neededModule: "0.26.4"
+    readonly property string neededModule: "0.26.5"
     // This app's own version, as in basecamp/metadata.json (a module test keeps them equal).
-    readonly property string appVersion: "0.26.4"
+    readonly property string appVersion: "0.26.5"
     property string buildCommit: ""   // the module's build commit (get_config build_commit), "" for a dev build
     property var moduleFeatures: []    // get_config features: what this build of the names module can do
     property real machineMemory: 0     // get_config memory_bytes: this computer's memory (0: unknown)
@@ -331,7 +331,7 @@ Item {
     onRecordChanged: Qt.callLater(settleProfile)
     onMineChanged: Qt.callLater(settleProfile)
     readonly property var profileAvatar: record !== null && avatarPixels !== null && avatarPixels.name === record.name ? avatarPixels : null
-    readonly property color accent: /^#[0-9a-fA-F]{6}$/.test(profileText("color")) ? readable(profileText("color")) : brass
+    readonly property color accent: Logic.colourTyped(profileText("color")) ? readable(Logic.colourTyped(profileText("color"))) : brass
     readonly property string headingFont: profileText("font") === "serif" ? "Georgia" : profileText("font") === "mono" ? mono : sans
 
     // ── Palette and type ────────────────────────────────────────────────
@@ -7761,7 +7761,7 @@ Item {
         var what = method === "set_profile" ? "the profile of " + name : method === "set_page" ? "the page of " + name : "the change to " + name
         var job = { name: name, settled: settled, done: done, sent: false, tries: 0, asked: Date.now(), unanswered: false, lastRead: 0, what: what }
         pending = job
-        say("Asking the wallet to sign…", "working")
+        say("Saving. It's done when the chain's next blocks come, often one to five minutes. You can keep using Names.", "working")
         askLater(method, args, function(value) {
             job.sent = true
             job.result = value
@@ -8498,6 +8498,10 @@ Item {
             say(over, true)
             return
         }
+        if (Logic.colourTyped(entries.color) === null) {
+            say("That colour isn't one Names knows: six letters or digits, such as #ccff00.", true)
+            return
+        }
         change("set_profile", [name, JSON.stringify(entries), false], name, function() {
             var texts = ask("resolve", [name]).texts || {}
             for (var key in entries)
@@ -8861,7 +8865,7 @@ Item {
 
     /// The accent the profile being edited would show.
     readonly property string draftFont: draftText("font") === "serif" ? "Georgia" : draftText("font") === "mono" ? mono : draftText("font") === "rounded" ? "Arial Rounded MT Bold" : sans
-    readonly property color draftAccent: /^#[0-9a-fA-F]{6}$/.test(draftText("color")) ? readable(draftText("color")) : brass
+    readonly property color draftAccent: Logic.colourTyped(draftText("color")) ? readable(Logic.colourTyped(draftText("color"))) : brass
 
     /// Who holds the name, in a few words.
     function holderChip() {
@@ -9381,7 +9385,7 @@ Item {
                 next[name] = Object.assign({}, next[name], {
                     npk: typeof found.npk === "string" ? found.npk.toLowerCase() : "",
                     display: typeof texts.display === "string" ? texts.display.trim() : "",
-                    color: /^#[0-9a-fA-F]{6}$/.test(texts.color || "") ? readable(texts.color) : ""
+                    color: Logic.colourTyped(texts.color) ? readable(Logic.colourTyped(texts.color)) : ""
                 })
                 boardPeople = next
                 if (typeof texts.avatar === "string" && texts.avatar.trim() !== "")
@@ -24752,7 +24756,8 @@ Item {
                                         MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: colorField.text = parent.modelData }
                                     }
                                 }
-                                Field { id: colorField; width: 130; size: 17; hint: "#rrggbb"; onTextChanged: root.draftSet("color", text.trim()) }
+                                Rectangle { visible: Logic.colourTyped(colorField.text) !== null && colorField.text !== ""; width: 38; height: 38; radius: 19; color: Logic.colourTyped(colorField.text) || "transparent"; border.width: 3; border.color: root.ink }
+                                Field { id: colorField; width: 130; size: 17; hint: "#rrggbb"; onTextChanged: { var typed = Logic.colourTyped(text); root.draftSet("color", typed === null ? text.trim() : typed) } }
                             }
                             Part { text: "Font" }
                             Flow {
