@@ -17,7 +17,7 @@ DEST = os.path.join(ROOT, "gateway", "public", "basecamp")
 BACKUPS = os.path.join(ROOT, "gateway", "index-backups")
 
 
-def entry(path, repo, tag):
+def entry(path, repo, tag, one_platform=False):
     data = open(path, "rb").read()
     with tarfile.open(path) as archive:
         manifest = json.load(archive.extractfile("manifest.json"))
@@ -31,7 +31,7 @@ def entry(path, repo, tag):
                 icon = archive.extractfile(member).read()
                 break
     variants = sorted(k for k in manifest.get("hashes", {}) if k.startswith("variants/"))
-    if len(variants) < 2:
+    if len(variants) < 2 and not one_platform:
         sys.exit(f"{path} holds {variants}: merge the platform packages first (lgx merge)")
     url = f"https://github.com/{repo}/releases/download/{tag}/{os.path.basename(path)}"
     version = {
@@ -56,6 +56,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--repo", required=True, help="GitHub owner/repo holding the release")
     ap.add_argument("--tag", required=True, help="the release tag the files are on")
+    ap.add_argument("--one-platform", action="store_true", help="the package is made for one platform only, on purpose")
     ap.add_argument("files", nargs="+")
     a = ap.parse_args()
     index_path = os.path.join(DEST, "index.json")
@@ -65,7 +66,7 @@ def main():
     stamp = time.strftime("%Y%m%d-%H%M%S")
     shutil.copy(index_path, os.path.join(BACKUPS, f"index.json.prev-{stamp}"))
     for path in a.files:
-        name, version = entry(path, a.repo, a.tag)
+        name, version = entry(path, a.repo, a.tag, a.one_platform)
         if version["signature"].get("did") not in trusted:
             sys.exit(f"{path} is signed by a key this repository doesn't trust")
         index["packages"] = [p for p in index["packages"] if p["name"] != name] + [{"name": name, "versions": [version]}]
