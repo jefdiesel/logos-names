@@ -282,6 +282,14 @@ last two need `../lez-nft` on the same LEZ tag), rebuild the `lez-tx.js` bundle,
 - Tests: `cargo test --lib remote` in `basecamp-module/rust-lib`; `node basecamp/logic.test.mjs`; renders
   `phone-*` and `approve-phone*` in `basecamp/tools/render.py`.
 
+## 0.26.7 (branch photo-0267, from 0.26.6)
+
+- `prepare_picture(path, "photo")`: a picture for Somewhere 0.7.0's rooms and conversations, longest side 1280, at most 100,000 bytes, JPEG (palette PNG when nothing is lost).
+  Its `width`, `height`, `pixels` are a small drawing (longest side 720), `full_width` and `full_height` the picture's own. **One of at most 30,000 bytes is always within a post's
+  limits too (800)**: Somewhere sends those in its old small pieces, and 0.6.4 draws them with `post_picture`.
+- `photo_picture(entry, side)`: the pixels of one, at most `side` long (text, "16" to "1280"; "" for all of it). 1280×1280 is 8.7 MB of text, 720×720 2.8 MB; about 10 ms each.
+- Feature `photos`. A post's picture is byte for byte what 0.26.6 made (test with sums recorded there). Tests: `cargo test --lib picture`. The names tool stays 0.26.4.
+
 ## 0.26.6 (branch names-profile-page)
 
 - `prepare_picture` also answers `somewhere_ui` (`fits_pictures` in lib.rs): a room's banner in Somewhere 0.5.0. Nothing else opened for it.

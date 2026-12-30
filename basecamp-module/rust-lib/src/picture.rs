@@ -16,6 +16,13 @@ pub const BANNER_ROOM: usize = 4900;
 /// a photo has. Its longest side, also the most that is drawn of a stranger's.
 pub const POST_BYTES: usize = 30_000;
 const POST_SIDE: u32 = 800;
+/// A picture in a room or a private conversation, which goes in larger pieces (Somewhere 0.7.0): at most so many bytes
+/// and so long. One that comes out within POST_BYTES goes in the small pieces, which Somewhere before 0.7.0 draws
+/// with `of_post`: so it is never longer than a post's.
+pub const PHOTO_BYTES: usize = 100_000;
+const PHOTO_SIDE: u32 = 1280;
+/// The longest side of the pixels `prepare` shows of one: an app draws them one by one.
+const SHOWN_SIDE: u32 = 720;
 /// The largest file read and the largest picture decoded.
 const MAX_FILE: u64 = 40 * 1024 * 1024;
 const MAX_SIDE: u32 = 12_000;
@@ -34,6 +41,7 @@ pub enum Kind {
     Avatar,
     Banner,
     Post,
+    Photo,
 }
 
 impl Kind {
@@ -42,31 +50,71 @@ impl Kind {
             "avatar" => Ok(Self::Avatar),
             "banner" => Ok(Self::Banner),
             "post" => Ok(Self::Post),
-            _ => Err("a picture is an avatar, a banner or a post's".to_owned()),
+            "photo" => Ok(Self::Photo),
+            _ => Err("a picture is an avatar, a banner, a post's or a photo".to_owned()),
         }
     }
 }
 
 /// The file at `path` as the entry for `kind`: `{entry, width, height, pixels}`, `pixels` as
-/// `avatar` answers them, for the app to show before anything is saved.
+/// `avatar` answers them, for the app to show before anything is saved. Of a photo they are the small ones, as
+/// `of_photo` answers them for 720.
 pub fn prepare(path: &str, kind: Kind) -> Result<Value, String> {
     let picture = open(path)?;
     let (entry, shown) = pack(&picture, kind)?;
+    if kind == Kind::Photo {
+        return Ok(with_entry(drawn(shown, SHOWN_SIDE), entry));
+    }
     Ok(json!({ "entry": entry, "width": shown.width, "height": shown.height, "pixels": base64_encode(&shown.rgba) }))
 }
 
 /// The pixels of a post's picture, `{width, height, pixels}`: it comes from a stranger, so nothing over
 /// what `prepare` makes is read or drawn.
 pub fn of_post(entry: &str) -> Result<Value, String> {
+    let (width, height, rgba) = strangers(entry, POST_BYTES, POST_SIDE)?;
+    Ok(json!({ "width": width, "height": height, "pixels": base64_encode(&rgba) }))
+}
+
+/// The pixels of a picture out of a room or a conversation, `{width, height, pixels, full_width, full_height}`: at most
+/// `side` long, or as they are when `side` is empty. Within the limits of a photo, checked before anything is decoded.
+pub fn of_photo(entry: &str, side: &str) -> Result<Value, String> {
+    let most = match side {
+        "" => PHOTO_SIDE,
+        _ => side.parse().ok().filter(|most| (16..=PHOTO_SIDE).contains(most) && !side.starts_with('+')).ok_or("the side is a number from 16 to 1280, or nothing for all of it")?,
+    };
+    let (width, height, rgba) = strangers(entry, PHOTO_BYTES, PHOTO_SIDE)?;
+    Ok(drawn(Picture { width, height, rgba }, most))
+}
+
+/// `picture` for the screen, at most `most` long.
+fn drawn(picture: Picture, most: u32) -> Value {
+    let (full_width, full_height) = (picture.width, picture.height);
+    let shown = if full_width.max(full_height) <= most { picture } else { within(&picture, most) };
+    json!({ "width": shown.width, "height": shown.height, "pixels": base64_encode(&shown.rgba), "full_width": full_width, "full_height": full_height })
+}
+
+fn with_entry(mut answer: Value, entry: String) -> Value {
+    answer["entry"] = json!(entry);
+    answer
+}
+
+/// `picture` in its shape, scaled down until its longest side is `side`.
+fn within(picture: &Picture, side: u32) -> Picture {
+    let longest = picture.width.max(picture.height);
+    let across = |length: u32| ((f64::from(length) * f64::from(side.min(longest)) / f64::from(longest)).round() as u32).clamp(1, side);
+    cover(picture, across(picture.width), across(picture.height))
+}
+
+/// A picture that came from someone else, decoded when it is at most `bytes` long and its sides at most `side`.
+fn strangers(entry: &str, bytes: usize, side: u32) -> Result<(u32, u32, Vec<u8>), String> {
     const NO: &str = "that picture can't be shown";
     let packed = entry.strip_prefix("data:image/jpeg;base64,").or_else(|| entry.strip_prefix("data:image/png;base64,")).ok_or(NO)?;
-    if packed.len() > POST_BYTES.div_ceil(3) * 4 {
+    if packed.len() > bytes.div_ceil(3) * 4 {
         return Err(NO.to_owned());
     }
     let bytes = crate::avatar::base64_decode(packed).ok_or(NO)?;
-    let most = u64::from(POST_SIDE) * u64::from(POST_SIDE);
-    let (width, height, rgba) = if bytes.starts_with(&[0xff, 0xd8, 0xff]) { decode_jpeg(&bytes, POST_SIDE, most) } else { decode_png_within(&bytes, POST_SIDE, most) }.ok_or(NO)?;
-    Ok(json!({ "width": width, "height": height, "pixels": base64_encode(&rgba) }))
+    let most = u64::from(side) * u64::from(side);
+    if bytes.starts_with(&[0xff, 0xd8, 0xff]) { decode_jpeg(&bytes, side, most) } else { decode_png_within(&bytes, side, most) }.ok_or_else(|| NO.to_owned())
 }
 
 fn open(path: &str) -> Result<Picture, String> {
@@ -303,8 +351,41 @@ fn pack(picture: &Picture, kind: Kind) -> Result<(String, Picture), String> {
                 }
             }
         }
+        Kind::Photo => {
+            let longest = picture.width.max(picture.height);
+            // What a post may hold is a post's: nothing in between, small as a file but too long for `of_post`.
+            let fits = |bytes: usize, side: u32| bytes <= PHOTO_BYTES && (bytes > POST_BYTES || side <= POST_SIDE);
+            if longest <= PHOTO_SIDE {
+                if let Some(made) = png_entry(&picture.rgba, picture.width, picture.height, 256).filter(|(entry, _)| fits(bytes_of(entry), longest)) {
+                    return Ok(made);
+                }
+            }
+            'sides: for side in [1280, 1120, 960, 800, 640, 480] {
+                let side = side.min(longest);
+                let mut small = within(picture, side);
+                on_dark(&mut small);
+                for quality in [90, 80, 70, 60] {
+                    let bytes = jpeg(&small, quality)?;
+                    if bytes.len() > PHOTO_BYTES {
+                        continue;
+                    }
+                    if !fits(bytes.len(), side) {
+                        break 'sides;
+                    }
+                    let (width, height, rgba) = decode_jpeg(&bytes, PHOTO_SIDE, u64::from(PHOTO_SIDE) * u64::from(PHOTO_SIDE)).ok_or("the picture couldn't be shrunk")?;
+                    return Ok((format!("data:image/jpeg;base64,{}", base64_encode(&bytes)), Picture { width, height, rgba }));
+                }
+            }
+            return pack(picture, Kind::Post);
+        }
     }
     Err("that picture can't be made small enough: try a simpler one".to_owned())
+}
+
+/// How many bytes an entry's picture has.
+fn bytes_of(entry: &str) -> usize {
+    let packed = entry.split_once(',').map_or(entry, |(_, packed)| packed);
+    packed.len() / 4 * 3 - packed.bytes().rev().take_while(|b| *b == b'=').count()
 }
 
 /// A JPEG has no see-through pixels: they go onto the app's own dark ground.
@@ -485,6 +566,112 @@ mod tests {
         for bad in [format!("data:image/jpeg;base64,{}", base64_encode(&bytes)), png_entry(&large.rgba, 1200, 900, 256).unwrap().0, String::new(), "data:image/jpeg;base64,!!".into(),
                     "data:image/svg+xml;base64,AAAA".into(), format!("data:image/png;base64,{}", "A".repeat(60_000)), format!("data:image/jpeg;base64,{}", base64_encode(&[0xff, 0xd8, 0xff, 0, 1, 2]))] {
             assert!(of_post(&bad).is_err(), "{}", &bad[..bad.len().min(40)]);
+        }
+    }
+
+    /// Fine detail everywhere, as leaves or gravel have: `grain` says how much.
+    fn detailed(width: u32, height: u32, grain: u32) -> Picture {
+        let mut from = photo(width, height);
+        let mut seed = 11_u32;
+        for (i, pixel) in from.rgba.chunks_exact_mut(4).enumerate() {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            let (x, y) = (i as u32 % width, i as u32 / width);
+            let leaf = ((x / 5 * 7919 + y / 5 * 104_729) % 97) * grain / 97 + (seed >> 16) % (grain / 4 + 1);
+            for c in &mut pixel[..3] {
+                *c = c.saturating_add(leaf as u8);
+            }
+        }
+        from
+    }
+
+    const GOLDEN: [(usize, u64, u64); 4] = [
+        (29_383, 6_666_441_617_683_763_119, 10_248_654_753_349_575_513),
+        (19_711, 13_647_818_295_953_308_460, 412_168_116_587_732_733),
+        (39_143, 12_151_412_828_317_602_245, 1_206_003_870_768_415_284),
+        (290, 15_693_786_845_035_260_887, 2_355_017_085_188_297_180),
+    ];
+
+    fn sum(text: &str) -> u64 {
+        text.bytes().fold(0xcbf2_9ce4_8422_2325, |a, b| (a ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))
+    }
+
+    #[test]
+    fn a_posts_picture_is_byte_for_byte_what_0266_made() {
+        let art = Picture { width: 200, height: 100, rgba: (0..20_000).flat_map(|i| [(i % 7 * 30) as u8, 90, 200, 255]).collect() };
+        let made: Vec<(usize, u64, u64)> = [photo(1600, 1200), photo(300, 300), detailed(900, 1600, 120), art]
+            .iter()
+            .map(|from| pack(from, Kind::Post).unwrap().0)
+            .map(|entry| (entry.len(), sum(&entry), sum(&of_post(&entry).unwrap().to_string())))
+            .collect();
+        assert_eq!(made, GOLDEN);
+    }
+
+    #[test]
+    fn a_photo_is_as_sharp_as_its_bytes_allow() {
+        for (from, least) in [(detailed(2400, 1800, 60), 800), (detailed(1500, 2000, 10), 1120), (detailed(1280, 720, 24), 1120)] {
+            let (entry, shown) = pack(&from, Kind::Photo).unwrap();
+            let (bytes, longest) = (bytes_of(&entry), shown.width.max(shown.height));
+            assert!(bytes > POST_BYTES && bytes <= PHOTO_BYTES && (least..=1280).contains(&longest), "{bytes} {longest}");
+            let (was, is) = (f64::from(from.width) / f64::from(from.height), f64::from(shown.width) / f64::from(shown.height));
+            assert!((was / is - 1.0).abs() < 0.01);
+            let all = of_photo(&entry, "").unwrap();
+            assert_eq!((&all["width"], &all["full_height"], &all["pixels"]), (&json!(shown.width), &json!(shown.height), &json!(base64_encode(&shown.rgba))));
+            let small = of_photo(&entry, "720").unwrap();
+            let (w, h) = (small["width"].as_u64().unwrap(), small["height"].as_u64().unwrap());
+            assert_eq!((w.max(h), &small["full_width"], &small["full_height"]), (720, &json!(shown.width), &json!(shown.height)));
+            assert_eq!(small["pixels"].as_str().unwrap().len() as u64, (w * h * 4).div_ceil(3) * 4);
+            assert!(of_post(&entry).is_err(), "over a post's limits");
+        }
+    }
+
+    /// Somewhere sends up to 30,000 bytes in the small pieces, and 0.6.4 draws those with `of_post`.
+    #[test]
+    fn a_photo_that_goes_in_small_pieces_is_drawn_as_a_post_too() {
+        let flat = |width: u32, height: u32| Picture { width, height, rgba: (0..width * height).flat_map(|i| [(i / width / 40 * 20 % 200) as u8, 90, 200, 255]).collect() };
+        for from in [flat(1280, 900), flat(1100, 60), flat(3000, 2000), photo(300, 200), photo(20, 900), photo(5000, 40), flat(8, 8), flat(1, 1300)] {
+            let (entry, shown) = pack(&from, Kind::Photo).unwrap();
+            let bytes = bytes_of(&entry);
+            assert!(bytes <= PHOTO_BYTES);
+            assert_eq!(bytes <= POST_BYTES, of_post(&entry).is_ok(), "{bytes} bytes, {}x{}", shown.width, shown.height);
+            assert!(of_photo(&entry, "720").is_ok());
+        }
+        // Pixel art of few colours, too large for a post, stays exactly as it is.
+        let mut seed = 5_u32;
+        let art = Picture { width: 1200, height: 700, rgba: (0..840_000).flat_map(|i| { if i % 5 == 0 { seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345); } [(seed >> 30) as u8 * 60, 90, 200, 255] }).collect() };
+        let (entry, shown) = pack(&art, Kind::Photo).unwrap();
+        assert!(entry.starts_with("data:image/png") && bytes_of(&entry) > POST_BYTES && shown.rgba == art.rgba, "{}", bytes_of(&entry));
+    }
+
+    #[test]
+    fn bytes_are_counted_without_the_filling() {
+        for n in 0..9 {
+            assert_eq!(bytes_of(&format!("data:image/png;base64,{}", base64_encode(&vec![7; n]))), n);
+        }
+    }
+
+    #[test]
+    fn a_strangers_photo_is_drawn_only_within_the_limits() {
+        let jpeg_of = |width: u32, height: u32| format!("data:image/jpeg;base64,{}", base64_encode(&jpeg(&Picture { width, height, rgba: vec![9; (width * height * 4) as usize] }, 50).unwrap()));
+        let png_of = |width: u32, height: u32| png_entry(&vec![9; (width * height * 4) as usize], width, height, 256).unwrap().0;
+        assert!(of_photo(&jpeg_of(1280, 1280), "").is_ok() && of_photo(&png_of(1280, 16), "").is_ok());
+        for bad in [jpeg_of(1281, 16), jpeg_of(16, 1281), png_of(1281, 16), png_of(16, 1281), String::new(), "data:image/jpeg;base64,!!".into(), "data:image/svg+xml;base64,AAAA".into(),
+                    format!("data:image/png;base64,{}", "A".repeat(133_340)), format!("data:image/jpeg;base64,{}", base64_encode(&[0xff, 0xd8, 0xff, 0, 1, 2]))] {
+            for side in ["", "720"] {
+                assert!(of_photo(&bad, side).is_err(), "{}", &bad[..bad.len().min(40)]);
+            }
+        }
+        // Bytes behind the picture count too.
+        let whole = jpeg(&photo(64, 64), 80).unwrap();
+        for (long, good) in [(PHOTO_BYTES, true), (PHOTO_BYTES + 3, false)] {
+            let mut bytes = whole.clone();
+            bytes.resize(long, 0);
+            assert_eq!(of_photo(&format!("data:image/jpeg;base64,{}", base64_encode(&bytes)), "").is_ok(), good, "{long}");
+        }
+        for side in ["0", "15", "1281", "-1", "+720", "720.5", " 720", "x", "99999999999999999999"] {
+            assert!(of_photo(&jpeg_of(64, 64), side).unwrap_err().contains("16 to 1280"), "{side}");
+        }
+        for (side, long) in [("16", 16), ("64", 64), ("1280", 64)] {
+            assert_eq!(of_photo(&jpeg_of(64, 64), side).unwrap()["width"], long);
         }
     }
 
