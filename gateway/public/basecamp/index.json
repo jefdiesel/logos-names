@@ -1,7 +1,7 @@
 {
  "schemaVersion": 2,
  "repositoryName": "logos-names",
- "generatedAt": "2026-12-29T21:02:26Z",
+ "generatedAt": "2026-12-30T00:46:14Z",
  "packages": [
   {
    "name": "names",
@@ -645,129 +645,6 @@
    ]
   },
   {
-   "name": "somewhere_module",
-   "versions": [
-    {
-     "releasedAt": "2026-12-29T15:42:36Z",
-     "publisherRef": "somewhere-0.4.0",
-     "url": "https://github.com/jefdiesel/logos-names/releases/download/somewhere-0.4.0/somewhere_module-0.4.0.lgx",
-     "urls": [
-      "https://github.com/jefdiesel/logos-names/releases/download/somewhere-0.4.0/somewhere_module-0.4.0.lgx"
-     ],
-     "size": 10989140,
-     "sha256": "00fe2b07592c47207e17524d6fe1436a8dee1df0390e8a429f386b36131f772e",
-     "rootHash": "9ed95b4aea3e5ca6c609220618be00b6ccd7b7044e24c280748f3a766a41d7da",
-     "manifest": {
-      "author": "lns:names",
-      "category": "social",
-      "dependencies": [],
-      "description": "The engine of Somewhere: a small public social network made of seven signed commands on Logos messaging, under a person's LNS name, with encrypted rooms",
-      "display_name": "Somewhere engine",
-      "hashes": {
-       "assets": "d7825cbd7b531d62e79145cada2ff864e1b24e89b6f01174d0a34ed231d7a240",
-       "root": "9ed95b4aea3e5ca6c609220618be00b6ccd7b7044e24c280748f3a766a41d7da",
-       "variants": "9dc0bee29e516cf9be70e21b2f866e55d723b07ed1c12e7d7dadbd34c20fe664",
-       "variants/darwin-arm64": "9b683a2819c78ab220f1cfd8c1944a1d5af5e091d554ac1a6945185d8565da86",
-       "variants/linux-amd64": "c6a5ecd84df5309d88a984221f1638f19001989bf68675fd6a915825c277b2c5"
-      },
-      "icon": "",
-      "main": {
-       "darwin-arm64": "somewhere_module_plugin.dylib",
-       "linux-amd64": "somewhere_module_plugin.so"
-      },
-      "manifestVersion": "0.6.0",
-      "name": "somewhere_module",
-      "type": "core",
-      "version": "0.4.0"
-     },
-     "signature": {
-      "algorithm": "ed25519",
-      "did": "did:jwk:eyJjcnYiOiJFZDI1NTE5Iiwia3R5IjoiT0tQIiwieCI6IndubmsyemJEWTI3VGxMZmpWbWhyYUlqR0FscHNkbF9DY0VUTUt3Yk5xbXMifQ",
-      "linkedDids": [],
-      "signature": "sB8wbAleydoPs8c/u6dyrY+0cXFQnKCSZhgqt62OwQPQ45e98BTuRBOowblcVCeN1vXRemLGFvGBn/5TncKdAA==",
-      "signer": {
-       "name": "LNS",
-       "url": "https://github.com/jefdiesel/logos-names"
-      },
-      "version": 1
-     }
-    }
-   ]
-  },
-  {
-   "name": "somewhere_ui",
-   "versions": [
-    {
-     "releasedAt": "2026-12-29T18:26:23Z",
-     "publisherRef": "somewhere-0.4.3",
-     "url": "https://github.com/jefdiesel/logos-names/releases/download/somewhere-0.4.3/somewhere_ui-0.4.3.lgx",
-     "urls": [
-      "https://github.com/jefdiesel/logos-names/releases/download/somewhere-0.4.3/somewhere_ui-0.4.3.lgx"
-     ],
-     "size": 291604,
-     "sha256": "d5a8ef0883713f87c3c0327ed4dfbcd4e949cf7ebe7373b63b7478ed3d128316",
-     "rootHash": "e244c43ac3e8e331407d8aa815982fef1696a58a1abf36f6a603064bb1e698be",
-     "manifest": {
-      "author": "lns:names",
-      "category": "social",
-      "dependencies": [
-       {
-        "name": "somewhere_module",
-        "version": ">=0.4.0"
-       },
-       {
-        "name": "delivery_module",
-        "version": ">=0.3.0"
-       },
-       {
-        "name": "libp2p_module",
-        "version": ">=1.1.0"
-       },
-       {
-        "name": "names",
-        "version": ">=0.23.6"
-       }
-      ],
-      "description": "A small public social network under your LNS name, built from seven signed commands on Logos messaging",
-      "display_name": "Somewhere",
-      "hashes": {
-       "assets": "6d45903f254d0cb9921db9d4666e743bbd0553270def008b99ec3a0af17b61f3",
-       "root": "e244c43ac3e8e331407d8aa815982fef1696a58a1abf36f6a603064bb1e698be",
-       "variants": "a0ab13f06a896025384a937b20713a4f2c83ac62a220ef40ae1d1006533ba48b",
-       "variants/darwin-arm64": "b8770740831593d45fd2759b7a4d969994d16f1240a1e806e72f11d23e76a009",
-       "variants/linux-amd64": "b8770740831593d45fd2759b7a4d969994d16f1240a1e806e72f11d23e76a009"
-      },
-      "icon": "assets/icon.png",
-      "main": {},
-      "manifestVersion": "0.6.0",
-      "name": "somewhere_ui",
-      "optional_dependencies": [
-       "logos_pioneers_core"
-      ],
-      "type": "ui_qml",
-      "version": "0.4.3",
-      "view": "qml/Main.qml"
-     },
-     "signature": {
-      "algorithm": "ed25519",
-      "did": "did:jwk:eyJjcnYiOiJFZDI1NTE5Iiwia3R5IjoiT0tQIiwieCI6IndubmsyemJEWTI3VGxMZmpWbWhyYUlqR0FscHNkbF9DY0VUTUt3Yk5xbXMifQ",
-      "linkedDids": [],
-      "signature": "OlAh5MPMtBHdG8Ur/xw3gzHL+2GmQoMiRe1bhoE1QYiGMB5RWzy14+A9W0WynOFsdv7IXNMKBY9apwbF0NCRBg==",
-      "signer": {
-       "name": "LNS",
-       "url": "https://github.com/jefdiesel/logos-names"
-      },
-      "version": 1
-     },
-     "icon": {
-      "path": "abbb1f8988f4e2255bfc62d4bfee605104e5298eed436ed23a83b83f5b3b1b4e.png",
-      "sha256": "abbb1f8988f4e2255bfc62d4bfee605104e5298eed436ed23a83b83f5b3b1b4e",
-      "size": 9356
-     }
-    }
-   ]
-  },
-  {
    "name": "logos_pioneers_core",
    "versions": [
     {
@@ -938,18 +815,141 @@
    ]
   },
   {
+   "name": "somewhere_module",
+   "versions": [
+    {
+     "releasedAt": "2026-12-29T23:28:50Z",
+     "publisherRef": "somewhere-0.6.1",
+     "url": "https://github.com/jefdiesel/logos-names/releases/download/somewhere-0.6.1/somewhere_module-0.6.0.lgx",
+     "urls": [
+      "https://github.com/jefdiesel/logos-names/releases/download/somewhere-0.6.1/somewhere_module-0.6.0.lgx"
+     ],
+     "size": 11323633,
+     "sha256": "0270644016e4bb707191f85e51ee3237ff81187b2a299e29963a55ce9a5f3799",
+     "rootHash": "382c1533bb375ce7966f6c28acf37fc086b994fa857dc1dee8fc001889ba321d",
+     "manifest": {
+      "author": "lns:names",
+      "category": "social",
+      "dependencies": [],
+      "description": "The engine of Somewhere: a small public social network made of seven signed commands on Logos messaging, under a person's LNS name, with encrypted rooms",
+      "display_name": "Somewhere engine",
+      "hashes": {
+       "assets": "e8f362352bd15f48ad4fa563d57c57ee097926f1641c8a2c8f49479718e01a08",
+       "root": "382c1533bb375ce7966f6c28acf37fc086b994fa857dc1dee8fc001889ba321d",
+       "variants": "f2c2fa5ba30b41d2c1d963806d00714960f15b4754a8932c85601586a3fbbb8d",
+       "variants/darwin-arm64": "b4f98550aa0895558f565e2490c200bff4acf66c80dc4eab4a3152157d3d5677",
+       "variants/linux-amd64": "ee0ec6b2434ce0343c57102b09a7d87c097c543402caf141da4315c93772b7ac"
+      },
+      "icon": "",
+      "main": {
+       "darwin-arm64": "somewhere_module_plugin.dylib",
+       "linux-amd64": "somewhere_module_plugin.so"
+      },
+      "manifestVersion": "0.6.0",
+      "name": "somewhere_module",
+      "type": "core",
+      "version": "0.6.0"
+     },
+     "signature": {
+      "algorithm": "ed25519",
+      "did": "did:jwk:eyJjcnYiOiJFZDI1NTE5Iiwia3R5IjoiT0tQIiwieCI6IndubmsyemJEWTI3VGxMZmpWbWhyYUlqR0FscHNkbF9DY0VUTUt3Yk5xbXMifQ",
+      "linkedDids": [],
+      "signature": "9YxJhkrQGruucW/SmcTJhF8ydQO0THK3Z+WZzwij4OjwQ8f2VdahUNJI6gxsEPHA2BWThivR612oWCpjAFZwCQ==",
+      "signer": {
+       "name": "LNS",
+       "url": "https://github.com/jefdiesel/logos-names"
+      },
+      "version": 1
+     }
+    }
+   ]
+  },
+  {
+   "name": "somewhere_ui",
+   "versions": [
+    {
+     "releasedAt": "2026-12-29T23:28:50Z",
+     "publisherRef": "somewhere-0.6.1",
+     "url": "https://github.com/jefdiesel/logos-names/releases/download/somewhere-0.6.1/somewhere_ui-0.6.1.lgx",
+     "urls": [
+      "https://github.com/jefdiesel/logos-names/releases/download/somewhere-0.6.1/somewhere_ui-0.6.1.lgx"
+     ],
+     "size": 384847,
+     "sha256": "611f957e1a96239186bfc488740a537d8c707b0da7f616fe91741465b92cba92",
+     "rootHash": "84b807f704fe591cd0247d1edb2256cc9788e59bd65b0014751bd3aeeaee11c4",
+     "manifest": {
+      "author": "lns:names",
+      "category": "social",
+      "dependencies": [
+       {
+        "name": "somewhere_module",
+        "version": ">=0.6.0"
+       },
+       {
+        "name": "delivery_module",
+        "version": ">=0.3.0"
+       },
+       {
+        "name": "libp2p_module",
+        "version": ">=1.1.0"
+       },
+       {
+        "name": "names",
+        "version": ">=0.23.6"
+       }
+      ],
+      "description": "A small public social network under your LNS name, built from seven signed commands on Logos messaging",
+      "display_name": "Somewhere",
+      "hashes": {
+       "assets": "d30a2bd8dd1bd8f59c78547038ed97dcbbeb24fc27080e3eb8666a76a62dd2a5",
+       "root": "84b807f704fe591cd0247d1edb2256cc9788e59bd65b0014751bd3aeeaee11c4",
+       "variants": "11dff08b145c144f2c8fff18449037178b70db8b53818ae59d9cefd2e36d7640",
+       "variants/darwin-arm64": "5a7bc3a4bf8316ea978322a368b9a7be7d91cc8c04c26a97cb1acf6e84abaebd",
+       "variants/linux-amd64": "5a7bc3a4bf8316ea978322a368b9a7be7d91cc8c04c26a97cb1acf6e84abaebd"
+      },
+      "icon": "assets/icon.png",
+      "main": {},
+      "manifestVersion": "0.6.0",
+      "name": "somewhere_ui",
+      "optional_dependencies": [
+       "logos_pioneers_core"
+      ],
+      "type": "ui_qml",
+      "version": "0.6.1",
+      "view": "qml/Main.qml"
+     },
+     "signature": {
+      "algorithm": "ed25519",
+      "did": "did:jwk:eyJjcnYiOiJFZDI1NTE5Iiwia3R5IjoiT0tQIiwieCI6IndubmsyemJEWTI3VGxMZmpWbWhyYUlqR0FscHNkbF9DY0VUTUt3Yk5xbXMifQ",
+      "linkedDids": [],
+      "signature": "8pBN49fxhYGb45KZPhcsQcKlsehQGlxl0pfnCktY3pc81HcCZV2xrM9pyJay0G/lC03tBq6FJX6tgZ7Rs0arDA==",
+      "signer": {
+       "name": "LNS",
+       "url": "https://github.com/jefdiesel/logos-names"
+      },
+      "version": 1
+     },
+     "icon": {
+      "path": "abbb1f8988f4e2255bfc62d4bfee605104e5298eed436ed23a83b83f5b3b1b4e.png",
+      "sha256": "abbb1f8988f4e2255bfc62d4bfee605104e5298eed436ed23a83b83f5b3b1b4e",
+      "size": 9356
+     }
+    }
+   ]
+  },
+  {
    "name": "zombies_ui",
    "versions": [
     {
-     "releasedAt": "2026-12-29T21:02:26Z",
-     "publisherRef": "zombies-0.3.0",
-     "url": "https://github.com/jefdiesel/logos-names/releases/download/zombies-0.3.0/zombies_ui-0.3.0.lgx",
+     "releasedAt": "2026-12-30T00:46:14Z",
+     "publisherRef": "zombies-0.3.1",
+     "url": "https://github.com/jefdiesel/logos-names/releases/download/zombies-0.3.1/zombies_ui-0.3.1.lgx",
      "urls": [
-      "https://github.com/jefdiesel/logos-names/releases/download/zombies-0.3.0/zombies_ui-0.3.0.lgx"
+      "https://github.com/jefdiesel/logos-names/releases/download/zombies-0.3.1/zombies_ui-0.3.1.lgx"
      ],
-     "size": 165087,
-     "sha256": "4fe921cc023323802700a584535e04d7ad9d31ea288cd807452f4140f1f25c70",
-     "rootHash": "9d6a2f046669eaaa2d764027c0bdfdd5ba870ce9b6621c11a5f4e275acfda83a",
+     "size": 170180,
+     "sha256": "5afda43d591da464477b8bc6d0282e042a0f8f3f876a31f5567626d0093b58ef",
+     "rootHash": "f1ceb0e9119075955911e9a034be9426ef2f8b2156f6a385b3d2bf9b6820f333",
      "manifest": {
       "author": "lns:names",
       "category": "art",
@@ -963,10 +963,10 @@
       "display_name": "Zombies",
       "hashes": {
        "assets": "15cd5dce0e1496ebd17cf9ab4dcdd427a1c22b25c2684fefd1691b640c7c71b4",
-       "root": "9d6a2f046669eaaa2d764027c0bdfdd5ba870ce9b6621c11a5f4e275acfda83a",
-       "variants": "8c14f23c4b4bbdbc02aa46f3b64d8668f293fb982e34311b9a0423b310f3e911",
-       "variants/darwin-arm64": "21a22b97caa54910e3d764530e736162de75675261442bb48c6d39f4776dc7dc",
-       "variants/linux-amd64": "21a22b97caa54910e3d764530e736162de75675261442bb48c6d39f4776dc7dc"
+       "root": "f1ceb0e9119075955911e9a034be9426ef2f8b2156f6a385b3d2bf9b6820f333",
+       "variants": "c01adefa49d70001d38ba54b65ea2d2b4f34cc40f4e68e3f6b672beeddd0d154",
+       "variants/darwin-arm64": "bc708fef9bf7be62783e8752dbf3ef892b89e563cd3eaba5dc315c6f5cd476db",
+       "variants/linux-amd64": "bc708fef9bf7be62783e8752dbf3ef892b89e563cd3eaba5dc315c6f5cd476db"
       },
       "icon": "assets/icon.png",
       "main": {},
@@ -976,14 +976,14 @@
        "logos_pioneers"
       ],
       "type": "ui_qml",
-      "version": "0.3.0",
+      "version": "0.3.1",
       "view": "qml/Main.qml"
      },
      "signature": {
       "algorithm": "ed25519",
       "did": "did:jwk:eyJjcnYiOiJFZDI1NTE5Iiwia3R5IjoiT0tQIiwieCI6IndubmsyemJEWTI3VGxMZmpWbWhyYUlqR0FscHNkbF9DY0VUTUt3Yk5xbXMifQ",
       "linkedDids": [],
-      "signature": "SvLgjA0MREMqtMHN7ISgUCVmrIW/eGHbr4bQg9C5knvZKpEtH1YxIogEVnSEEUkTY3fxKud1uOS7CfU/oYXgBg==",
+      "signature": "BO95iQ/eqSNDP/iL6n7TEehe83v1eAyT1jrxKtBYf61W2toZlJwK7fLNu2YTYZf6ER3B8Xb5U1ETZ5qyx3bEBw==",
       "signer": {
        "name": "LNS",
        "url": "https://github.com/jefdiesel/logos-names"
