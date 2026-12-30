@@ -474,6 +474,12 @@ file per package per version, test the signed files, one GitHub release, the pac
 - `sendSeen()` says "the name's public account" only when `parseRecipient(...).kind === "name"`.
 - Renders: `send-logos-address`, `send-name-unknown`, `send-phone-pair` in `basecamp/tools/render.py`.
 
+## Release 0.26.6 (release candidate, published 2026-12-29)
+
+- Build commit 1c777f9, GitHub pre-release `names-0.26.6`, package repository and site updated. names-0.26.6.lgx sha256
+  9062e9eb3c5ddfa4012bd947a056bc675f279b848b5ec63a11248016cd33b324, names_ui-0.26.6.lgx sha256
+  2ba25bdfc851d6656dac304b2f0579d97aac699ce64358f8cdeb5ad63032fe9e (names tool 0.26.4 inside). Notes: CHANGES-0.26.6.md.
+
 ## Release 0.26.5 (release candidate, published 2026-12-29)
 
 - Build commit d2d2b2f, GitHub pre-release `names-0.26.5`, package repository and site updated. names-0.26.5.lgx sha256
