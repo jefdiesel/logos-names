@@ -288,6 +288,9 @@ last two need `../lez-nft` on the same LEZ tag), rebuild the `lez-tx.js` bundle,
   Its `width`, `height`, `pixels` are a small drawing (longest side 720), `full_width` and `full_height` the picture's own. **One of at most 30,000 bytes is always within a post's
   limits too (800)**: Somewhere sends those in its old small pieces, and 0.6.4 draws them with `post_picture`.
 - `photo_picture(entry, side)`: the pixels of one, at most `side` long (text, "16" to "1280"; "" for all of it). 1280×1280 is 8.7 MB of text, 720×720 2.8 MB; about 10 ms each.
+- `prepare_picture(path, "cover")` (feature `covers`): a room's banner for Somewhere 0.7.0. The middle of the picture, exactly 3 wide by 1 high, at most 1200×400 and never enlarged (only one under 3 pixels wide), always a
+  JPEG of at most 60,000 bytes: at full width the best quality from 95 to 60 that fits, else narrower. `width`, `height`, `pixels` are a drawing of at most 600×200, since Somewhere's
+  `room_cover_set` makes the old small banner from it and takes no larger one. `photo_picture(entry, side)` draws one.
 - Feature `photos`. A post's picture is byte for byte what 0.26.6 made (test with sums recorded there). Tests: `cargo test --lib picture`. The names tool stays 0.26.4.
 
 ## 0.26.6 (branch names-profile-page)

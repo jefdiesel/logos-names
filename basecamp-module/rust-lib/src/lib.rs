@@ -499,12 +499,12 @@ pub trait NamesModule: Send + 'static {
     fn banner(&mut self, name: String) -> String;
 
     /// Makes the picture file at `path` small enough for a profile, as an `avatar` or a `banner`
-    /// (`kind`), or for Somewhere as a `post` or a `photo`: `{entry, width, height, pixels}`. `entry` is the text to save under that key;
+    /// (`kind`), or for Somewhere as a `post`, a `photo` or a room's `cover`: `{entry, width, height, pixels}`. `entry` is the text to save under that key;
     /// nothing is saved here. Names app only.
     fn prepare_picture(&mut self, path: String, kind: String) -> String;
     /// The pixels of a picture that came with someone's post in Somewhere: `{width, height, pixels}`.
     fn post_picture(&mut self, entry: String) -> String;
-    /// The same of a `photo` (feature `photos`, Names 0.26.7), out of a room or a private conversation in Somewhere:
+    /// The same of a `photo` or a `cover` (features `photos` and `covers`, Names 0.26.7), out of a room or a private conversation in Somewhere:
     /// `{width, height, pixels, full_width, full_height}`, at most `side` pixels long ("16" to "1280"), all of it for "".
     fn photo_picture(&mut self, entry: String, side: String) -> String;
 
@@ -2802,8 +2802,9 @@ const LOCAL_CLOCK_SLACK_MS: u64 = 24 * 60 * 60 * 1000;
 /// `calls` (0.23): `propose_calls` sends an ordered batch of program calls under one approval.
 /// `set_text` (0.23): `propose_set_text` sets an LNS text record (optionally registering a free name).
 /// `photos` (0.26.7): `prepare_picture(path, "photo")` and `photo_picture`; Names app and Somewhere only.
+/// `covers` (0.26.7): `prepare_picture(path, "cover")`, a room's banner for Somewhere; `photo_picture` draws it.
 /// `names_remote`: a phone paired by QR code (`remote_*`, docs/remote/REMOTE-V1.md); Names app only.
-const MODULE_FEATURES: &[&str] = &["reveal_name", "register_ready", "request_access_with", "file_sha256", "grant_add_account", "app_note", "app_settings", "bundled_tool", "registry_v8", "test_lez_faucet", "bridge_token_send", "burn_opening", "account_import", "network_custom", "call_reads_clock", "call_reaches_tokens", "address_repair", "app_name_reads", "show_name", "names_messages", "pending_dismiss", "private_call_signer", "sent_state", "add_token", "call_prefer", "swap", "capabilities", "calls", "set_text", "names_remote", "mesh_share", "profile_pictures", "photos"];
+const MODULE_FEATURES: &[&str] = &["reveal_name", "register_ready", "request_access_with", "file_sha256", "grant_add_account", "app_note", "app_settings", "bundled_tool", "registry_v8", "test_lez_faucet", "bridge_token_send", "burn_opening", "account_import", "network_custom", "call_reads_clock", "call_reaches_tokens", "address_repair", "app_name_reads", "show_name", "names_messages", "pending_dismiss", "private_call_signer", "sent_state", "add_token", "call_prefer", "swap", "capabilities", "calls", "set_text", "names_remote", "mesh_share", "profile_pictures", "photos", "covers"];
 
 /// What a call that says it is a burn answers when it isn't one to a bridge a burn may go to.
 const NOT_A_BURN_BRIDGE: &str = "the wallet signs a burn only to a bridge whose vault releases by proof (bridge v4 or v5), and this call isn't one to its token program";
@@ -22712,6 +22713,8 @@ mod tests {
             as_caller(app(who));
             let answer = parsed(&names.prepare_picture("/no/such/picture.png".into(), "banner".into()));
             assert_eq!(answer["success"], false, "{answer}");
+            assert_eq!(answer["error"].as_str().unwrap().contains("only the Names app"), refused, "{answer}");
+            let answer = parsed(&names.prepare_picture("/no/such/picture.png".into(), "cover".into()));
             assert_eq!(answer["error"].as_str().unwrap().contains("only the Names app"), refused, "{answer}");
             let answer = parsed(&names.photo_picture("data:,".into(), "720".into()));
             assert_eq!(answer["success"], false, "{answer}");

@@ -21,6 +21,11 @@ const POST_SIDE: u32 = 800;
 /// with `of_post`: so it is never longer than a post's.
 pub const PHOTO_BYTES: usize = 100_000;
 const PHOTO_SIDE: u32 = 1280;
+/// A room's banner in Somewhere 0.7.0, three wide and one high: at most so many bytes and so wide.
+pub const COVER_BYTES: usize = 60_000;
+const COVER_WIDTH: u32 = 1200;
+/// How wide the drawing of one is: Somewhere makes the banner for its older versions from it, and takes no larger one.
+const COVER_SHOWN: u32 = 600;
 /// The longest side of the pixels `prepare` shows of one: an app draws them one by one.
 const SHOWN_SIDE: u32 = 720;
 /// The largest file read and the largest picture decoded.
@@ -42,6 +47,7 @@ pub enum Kind {
     Banner,
     Post,
     Photo,
+    Cover,
 }
 
 impl Kind {
@@ -51,21 +57,23 @@ impl Kind {
             "banner" => Ok(Self::Banner),
             "post" => Ok(Self::Post),
             "photo" => Ok(Self::Photo),
-            _ => Err("a picture is an avatar, a banner, a post's or a photo".to_owned()),
+            "cover" => Ok(Self::Cover),
+            _ => Err("a picture is an avatar, a banner, a post's, a photo or a cover".to_owned()),
         }
     }
 }
 
 /// The file at `path` as the entry for `kind`: `{entry, width, height, pixels}`, `pixels` as
-/// `avatar` answers them, for the app to show before anything is saved. Of a photo they are the small ones, as
-/// `of_photo` answers them for 720.
+/// `avatar` answers them, for the app to show before anything is saved. Of a photo and a cover they are the
+/// small ones, as `of_photo` answers them for 720 and 600.
 pub fn prepare(path: &str, kind: Kind) -> Result<Value, String> {
     let picture = open(path)?;
     let (entry, shown) = pack(&picture, kind)?;
-    if kind == Kind::Photo {
-        return Ok(with_entry(drawn(shown, SHOWN_SIDE), entry));
-    }
-    Ok(json!({ "entry": entry, "width": shown.width, "height": shown.height, "pixels": base64_encode(&shown.rgba) }))
+    Ok(match kind {
+        Kind::Photo => with_entry(drawn(shown, SHOWN_SIDE), entry),
+        Kind::Cover => with_entry(drawn(shown, COVER_SHOWN), entry),
+        _ => json!({ "entry": entry, "width": shown.width, "height": shown.height, "pixels": base64_encode(&shown.rgba) }),
+    })
 }
 
 /// The pixels of a post's picture, `{width, height, pixels}`: it comes from a stranger, so nothing over
@@ -378,6 +386,31 @@ fn pack(picture: &Picture, kind: Kind) -> Result<(String, Picture), String> {
             }
             return pack(picture, Kind::Post);
         }
+        Kind::Cover => {
+            // Three to one exactly, and no larger than the part of the picture it shows.
+            let high = (picture.width / 3).min(picture.height).min(COVER_WIDTH / 3).max(1);
+            for part in [100, 85, 70, 55, 40] {
+                let height = (high * part / 100).max(1);
+                let mut small = cover(picture, height * 3, height);
+                on_dark(&mut small);
+                // The best quality that fits, if one worth seeing does.
+                let (mut fits, mut low, mut high) = (None, 60_u8, 95_u8);
+                while low <= high {
+                    let quality = if fits.is_none() && high == 95 && low == 60 { 95 } else { low.midpoint(high) };
+                    let bytes = jpeg(&small, quality)?;
+                    if bytes.len() <= COVER_BYTES {
+                        fits = Some(bytes);
+                        low = quality + 1;
+                    } else {
+                        high = quality - 1;
+                    }
+                }
+                if let Some(bytes) = fits {
+                    let (width, height, rgba) = decode_jpeg(&bytes, COVER_WIDTH, u64::from(COVER_WIDTH) * u64::from(COVER_WIDTH)).ok_or("the picture couldn't be shrunk")?;
+                    return Ok((format!("data:image/jpeg;base64,{}", base64_encode(&bytes)), Picture { width, height, rgba }));
+                }
+            }
+        }
     }
     Err("that picture can't be made small enough: try a simpler one".to_owned())
 }
@@ -640,6 +673,89 @@ mod tests {
         let art = Picture { width: 1200, height: 700, rgba: (0..840_000).flat_map(|i| { if i % 5 == 0 { seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345); } [(seed >> 30) as u8 * 60, 90, 200, 255] }).collect() };
         let (entry, shown) = pack(&art, Kind::Photo).unwrap();
         assert!(entry.starts_with("data:image/png") && bytes_of(&entry) > POST_BYTES && shown.rgba == art.rgba, "{}", bytes_of(&entry));
+    }
+
+    /// Bytes nothing can be saved on.
+    fn noise(width: u32, height: u32) -> Picture {
+        let mut seed = 3_u32;
+        let rgba = (0..width * height * 4)
+            .map(|i| {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                if i % 4 == 3 { 255 } else { (seed >> 16) as u8 }
+            })
+            .collect();
+        Picture { width, height, rgba }
+    }
+
+    #[test]
+    fn a_cover_is_three_to_one_and_never_enlarged() {
+        for (width, height, want) in [(2400, 1800, 1200), (1200, 400, 1200), (900, 1600, 900), (1000, 200, 600), (5000, 40, 120), (40, 700, 39), (3, 1, 3), (1, 1, 3), (2, 900, 3), (900, 1, 3)] {
+            let (entry, shown) = pack(&photo(width, height), Kind::Cover).unwrap();
+            assert_eq!((shown.width, shown.height), (want, want / 3), "{width}x{height}");
+            assert!(entry.starts_with("data:image/jpeg;base64,") && bytes_of(&entry) <= COVER_BYTES);
+            let read = of_photo(&entry, "").unwrap();
+            assert_eq!((&read["width"], &read["pixels"]), (&json!(want), &json!(base64_encode(&shown.rgba))), "read as a photo is");
+            assert!(of_photo(&entry, "600").is_ok());
+        }
+    }
+
+    #[test]
+    fn a_cover_is_as_good_as_its_bytes_allow() {
+        // A smooth one keeps the best quality, a detailed one fills the room and stays wide, noise gets smaller.
+        let smooth = Picture { width: 1500, height: 500, rgba: (0..750_000_u32).flat_map(|i| [(i % 1500 / 8) as u8, (i / 1500 / 3) as u8, 90, 255]).collect() };
+        let (entry, _) = pack(&smooth, Kind::Cover).unwrap();
+        let mut again = cover(&smooth, 1200, 400);
+        on_dark(&mut again);
+        assert_eq!(entry, format!("data:image/jpeg;base64,{}", base64_encode(&jpeg(&again, 95).unwrap())));
+        for (grain, wide) in [(24, 1200), (60, 1020)] {
+            let from = detailed(2400, 1800, grain);
+            let (entry, shown) = pack(&from, Kind::Cover).unwrap();
+            assert_eq!(shown.width, wide, "{grain}: {}", bytes_of(&entry));
+            let mut small = cover(&from, wide, wide / 3);
+            on_dark(&mut small);
+            let at = (60..=95).find(|q| base64_encode(&jpeg(&small, *q).unwrap()) == entry[23..]).unwrap();
+            assert!(at == 95 || jpeg(&small, at + 1).unwrap().len() > COVER_BYTES, "the next quality wouldn't fit: {at}");
+        }
+        let (entry, shown) = pack(&noise(1200, 400), Kind::Cover).unwrap();
+        assert!(bytes_of(&entry) <= COVER_BYTES && (300..1200).contains(&shown.width) && shown.width == shown.height * 3, "{}", shown.width);
+    }
+
+    #[test]
+    fn a_cover_shows_the_middle_on_the_dark_ground() {
+        // Red above, green in the middle, blue below; and one that is all see-through.
+        let bands = Picture { width: 300, height: 300, rgba: (0..90_000).flat_map(|i| match i / 300 / 100 { 0 => [255, 0, 0, 255], 1 => [0, 255, 0, 255], _ => [0, 0, 255, 255] }).collect() };
+        let (_, shown) = pack(&bands, Kind::Cover).unwrap();
+        assert!(shown.rgba.chunks_exact(4).all(|p| p[1] > 200 && p[0] < 60 && p[2] < 60));
+        let (_, shown) = pack(&Picture { width: 30, height: 10, rgba: vec![0; 1200] }, Kind::Cover).unwrap();
+        assert!(shown.rgba.chunks_exact(4).all(|p| p[3] == 255 && p[..3].iter().all(|c| c.abs_diff(0x17) < 3)));
+    }
+
+    #[test]
+    fn a_covers_answer_has_a_small_drawing_and_nothing_of_the_file() {
+        let dir = std::env::temp_dir().join(format!("names-cover-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("held.jpg");
+        // Taller than wide by its own word: a quarter turn, with a place and a name in it.
+        let plain = jpeg(&photo(900, 1500), 80).unwrap();
+        let mut said = b"Exif\0\0MM\0\x2a\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0".to_vec();
+        said.extend_from_slice(b"GPS 52.5N 13.4E Somebody");
+        let mut file = vec![0xff, 0xd8, 0xff, 0xe1];
+        file.extend_from_slice(&(said.len() as u16 + 2).to_be_bytes());
+        file.extend_from_slice(&said);
+        file.extend_from_slice(&plain[2..]);
+        std::fs::write(&path, &file).unwrap();
+        let made = prepare(path.to_str().unwrap(), Kind::parse("cover").unwrap()).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+        assert_eq!([&made["full_width"], &made["full_height"], &made["width"], &made["height"]], [1200, 400, 600, 200], "turned first: 1500 wide");
+        assert_eq!(made["pixels"].as_str().unwrap().len(), (600_usize * 200 * 4).div_ceil(3) * 4);
+        let entry = made["entry"].as_str().unwrap();
+        let bytes = crate::avatar::base64_decode(entry.split_once(',').unwrap().1).unwrap();
+        for word in [&b"Exif"[..], b"GPS", b"Somebody"] {
+            assert!(!bytes.windows(word.len()).any(|w| w == word));
+        }
+        let read = of_photo(entry, "600").unwrap();
+        assert_eq!([&read["width"], &read["height"], &read["pixels"]], [&made["width"], &made["height"], &made["pixels"]]);
+        assert!(Kind::parse("Cover").unwrap_err().contains("or a cover"));
     }
 
     #[test]
