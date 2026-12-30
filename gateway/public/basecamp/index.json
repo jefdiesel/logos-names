@@ -1,7 +1,7 @@
 {
  "schemaVersion": 2,
  "repositoryName": "logos-names",
- "generatedAt": "2026-12-30T00:46:14Z",
+ "generatedAt": "2026-12-30T02:22:35Z",
  "packages": [
   {
    "name": "names",
@@ -765,56 +765,6 @@
    ]
   },
   {
-   "name": "zombies_core",
-   "versions": [
-    {
-     "releasedAt": "2026-12-29T21:02:26Z",
-     "publisherRef": "zombies-0.3.0",
-     "url": "https://github.com/jefdiesel/logos-names/releases/download/zombies-0.3.0/zombies_core-0.3.0.lgx",
-     "urls": [
-      "https://github.com/jefdiesel/logos-names/releases/download/zombies-0.3.0/zombies_core-0.3.0.lgx"
-     ],
-     "size": 13908848,
-     "sha256": "e73bee87de9b8a2fe4102800b235886ebd61fccb63b358b10845fd219d084c9b",
-     "rootHash": "7e86d25ab3ad3a86e04877abd79d930281c1a9e61baed581ac5a617e58f612d4",
-     "manifest": {
-      "author": "lns:names",
-      "category": "art",
-      "dependencies": [],
-      "description": "Draws a pixel art zombie from words, with a font whose own rules make the picture",
-      "display_name": "Zombies core",
-      "hashes": {
-       "assets": "9434d9736d5b6556236ef9e47fca35ec8b861d5a47dfa92db9d0d6751d74669f",
-       "root": "7e86d25ab3ad3a86e04877abd79d930281c1a9e61baed581ac5a617e58f612d4",
-       "variants": "6b75178d867c2626c606e9adb0bcda26515601f6cd456a607fe9eaedffe67af7",
-       "variants/darwin-arm64": "fc61048fdeafa79ded1015cc194c097d868fa38ce24474a85887b0d02ba09b29",
-       "variants/linux-amd64": "6d287d810644c03c6c36444304c68729cfd4e0ddc3c820f3548f5d5b3033ad8f"
-      },
-      "icon": "",
-      "main": {
-       "darwin-arm64": "zombies_core_plugin.dylib",
-       "linux-amd64": "zombies_core_plugin.so"
-      },
-      "manifestVersion": "0.6.0",
-      "name": "zombies_core",
-      "type": "core",
-      "version": "0.3.0"
-     },
-     "signature": {
-      "algorithm": "ed25519",
-      "did": "did:jwk:eyJjcnYiOiJFZDI1NTE5Iiwia3R5IjoiT0tQIiwieCI6IndubmsyemJEWTI3VGxMZmpWbWhyYUlqR0FscHNkbF9DY0VUTUt3Yk5xbXMifQ",
-      "linkedDids": [],
-      "signature": "bmu1SmGr2eW9NP3TNgSFMCoglXNTtA/csuC2Y6zErWnipEnjIL6sSkR4p9cJrAaZOZvaYEGJ5Sy2Xn/ZTyPDAA==",
-      "signer": {
-       "name": "LNS",
-       "url": "https://github.com/jefdiesel/logos-names"
-      },
-      "version": 1
-     }
-    }
-   ]
-  },
-  {
    "name": "somewhere_module",
    "versions": [
     {
@@ -938,35 +888,85 @@
    ]
   },
   {
+   "name": "zombies_core",
+   "versions": [
+    {
+     "releasedAt": "2026-12-30T02:22:35Z",
+     "publisherRef": "zombies-0.4.0",
+     "url": "https://github.com/jefdiesel/logos-names/releases/download/zombies-0.4.0/zombies_core-0.4.0.lgx",
+     "urls": [
+      "https://github.com/jefdiesel/logos-names/releases/download/zombies-0.4.0/zombies_core-0.4.0.lgx"
+     ],
+     "size": 13970059,
+     "sha256": "78e4b0b9b71ada107364f5a3b496ddb43ce130a74fa58ed3dd37a511c2d644fe",
+     "rootHash": "9403589aab67a33c9d896cfd584e53c22832a51dc738faa7b35d3a4ac26b87d1",
+     "manifest": {
+      "author": "lns:names",
+      "category": "art",
+      "dependencies": [],
+      "description": "Draws a pixel art zombie from words, with a font whose own rules make the picture",
+      "display_name": "Zombies core",
+      "hashes": {
+       "assets": "9e92c8a702e03c5211a4a5d446b9694bc6cdad92135c8cdf8d06f73601db9458",
+       "root": "9403589aab67a33c9d896cfd584e53c22832a51dc738faa7b35d3a4ac26b87d1",
+       "variants": "160396ff28d3efc35f4d8881f0b6e1b93a24b2ce58f92980d0faad5ad0685ec5",
+       "variants/darwin-arm64": "14c57ee3d670f434eb56ca0fc73aa8265a63410ae44b443af1c05e955df289fb",
+       "variants/linux-amd64": "f7dfe8dbb3364d16fbd2194979cf80d0c96a23e20ef850b607263deee2bc67e6"
+      },
+      "icon": "",
+      "main": {
+       "darwin-arm64": "zombies_core_plugin.dylib",
+       "linux-amd64": "zombies_core_plugin.so"
+      },
+      "manifestVersion": "0.6.0",
+      "name": "zombies_core",
+      "type": "core",
+      "version": "0.4.0"
+     },
+     "signature": {
+      "algorithm": "ed25519",
+      "did": "did:jwk:eyJjcnYiOiJFZDI1NTE5Iiwia3R5IjoiT0tQIiwieCI6IndubmsyemJEWTI3VGxMZmpWbWhyYUlqR0FscHNkbF9DY0VUTUt3Yk5xbXMifQ",
+      "linkedDids": [],
+      "signature": "w6h7aiU7Wjbc0WKA7dJFvH2NqPLRnTZ8fSTFJkzsM3LjCBiSUqN79bIaSe9Dsze6m4riwJ/UHAc2yUTqGv9mDg==",
+      "signer": {
+       "name": "LNS",
+       "url": "https://github.com/jefdiesel/logos-names"
+      },
+      "version": 1
+     }
+    }
+   ]
+  },
+  {
    "name": "zombies_ui",
    "versions": [
     {
-     "releasedAt": "2026-12-30T00:46:14Z",
-     "publisherRef": "zombies-0.3.1",
-     "url": "https://github.com/jefdiesel/logos-names/releases/download/zombies-0.3.1/zombies_ui-0.3.1.lgx",
+     "releasedAt": "2026-12-30T02:22:35Z",
+     "publisherRef": "zombies-0.4.0",
+     "url": "https://github.com/jefdiesel/logos-names/releases/download/zombies-0.4.0/zombies_ui-0.4.0.lgx",
      "urls": [
-      "https://github.com/jefdiesel/logos-names/releases/download/zombies-0.3.1/zombies_ui-0.3.1.lgx"
+      "https://github.com/jefdiesel/logos-names/releases/download/zombies-0.4.0/zombies_ui-0.4.0.lgx"
      ],
-     "size": 170180,
-     "sha256": "5afda43d591da464477b8bc6d0282e042a0f8f3f876a31f5567626d0093b58ef",
-     "rootHash": "f1ceb0e9119075955911e9a034be9426ef2f8b2156f6a385b3d2bf9b6820f333",
+     "size": 173113,
+     "sha256": "ac8889de99bfdd4d8be5f1f313ee4e844063ac080aa2666493049fdeb19f43c4",
+     "rootHash": "93759a77dfa98abf4b398a53617fabcc7d93f3bd4e8236f711d0ecca54a916a3",
      "manifest": {
       "author": "lns:names",
       "category": "art",
       "dependencies": [
        {
         "name": "zombies_core",
-        "version": ">=0.3.0"
+        "version": ">=0.4.0"
        }
       ],
       "description": "Describe a zombie, watch it draw as you type, mint it, and see every zombie claimed so far",
       "display_name": "Zombies",
       "hashes": {
-       "assets": "15cd5dce0e1496ebd17cf9ab4dcdd427a1c22b25c2684fefd1691b640c7c71b4",
-       "root": "f1ceb0e9119075955911e9a034be9426ef2f8b2156f6a385b3d2bf9b6820f333",
-       "variants": "c01adefa49d70001d38ba54b65ea2d2b4f34cc40f4e68e3f6b672beeddd0d154",
-       "variants/darwin-arm64": "bc708fef9bf7be62783e8752dbf3ef892b89e563cd3eaba5dc315c6f5cd476db",
-       "variants/linux-amd64": "bc708fef9bf7be62783e8752dbf3ef892b89e563cd3eaba5dc315c6f5cd476db"
+       "assets": "6d337f25b992a83997a9ca5c50845f559689cbafbddb3a4fc2b498f08e257395",
+       "root": "93759a77dfa98abf4b398a53617fabcc7d93f3bd4e8236f711d0ecca54a916a3",
+       "variants": "6abb9b92079f977990ad656e82cfd5e5eb5922c47b7bf46424ff8c7a98bffe45",
+       "variants/darwin-arm64": "925f308819d31079b8e5cedd6bb64597e971518f5bb3f419e72abe0044b9a09f",
+       "variants/linux-amd64": "925f308819d31079b8e5cedd6bb64597e971518f5bb3f419e72abe0044b9a09f"
       },
       "icon": "assets/icon.png",
       "main": {},
@@ -976,14 +976,14 @@
        "logos_pioneers"
       ],
       "type": "ui_qml",
-      "version": "0.3.1",
+      "version": "0.4.0",
       "view": "qml/Main.qml"
      },
      "signature": {
       "algorithm": "ed25519",
       "did": "did:jwk:eyJjcnYiOiJFZDI1NTE5Iiwia3R5IjoiT0tQIiwieCI6IndubmsyemJEWTI3VGxMZmpWbWhyYUlqR0FscHNkbF9DY0VUTUt3Yk5xbXMifQ",
       "linkedDids": [],
-      "signature": "BO95iQ/eqSNDP/iL6n7TEehe83v1eAyT1jrxKtBYf61W2toZlJwK7fLNu2YTYZf6ER3B8Xb5U1ETZ5qyx3bEBw==",
+      "signature": "Zb3E62EJ/aDmXzIRq4XoTH8GSpNoEkEpMokvG3TQGKEHQry66+fuvJHKrHc6miSeRiak7vBLS2fRxcQKdOk2DQ==",
       "signer": {
        "name": "LNS",
        "url": "https://github.com/jefdiesel/logos-names"
