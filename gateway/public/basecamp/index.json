@@ -1,7 +1,7 @@
 {
  "schemaVersion": 2,
  "repositoryName": "logos-names",
- "generatedAt": "2026-12-30T02:28:52Z",
+ "generatedAt": "2026-12-30T03:50:57Z",
  "packages": [
   {
    "name": "names",
@@ -695,76 +695,6 @@
    ]
   },
   {
-   "name": "logos_pioneers",
-   "versions": [
-    {
-     "releasedAt": "2026-12-29T19:16:05Z",
-     "publisherRef": "pioneers-0.10.1",
-     "url": "https://github.com/jefdiesel/lp0001-nft-gate/releases/download/pioneers-0.10.1/logos_pioneers-0.10.1.lgx",
-     "urls": [
-      "https://github.com/jefdiesel/lp0001-nft-gate/releases/download/pioneers-0.10.1/logos_pioneers-0.10.1.lgx"
-     ],
-     "size": 15328119,
-     "sha256": "6ad5b88743ef06c16de455290b154ef8016b6fcfc41f16c25e448f7c0c698e17",
-     "rootHash": "a10b02473fdad0c82a766a3e5cfd0334d971ced0f0866ef47a4051b18c54e7c2",
-     "manifest": {
-      "author": "lns:nameswallet",
-      "category": "social",
-      "dependencies": [
-       {
-        "name": "logos_pioneers_core",
-        "version": ">=0.8.0"
-       }
-      ],
-      "description": "Claim a free Logos Pioneers NFT into your private account, prove membership privately, enter the Logos Pioneers room, and claim or add collections",
-      "display_name": "Logos Pioneers",
-      "hashes": {
-       "assets": "e346c33517a8cdd329bc54c7152f50d171b2d36ade2ae49de535f2e8926c3f0f",
-       "root": "a10b02473fdad0c82a766a3e5cfd0334d971ced0f0866ef47a4051b18c54e7c2",
-       "variants": "3161187a566d025a5557b85cd8132f8418813d0054443d182e2bfa5b750e748d",
-       "variants/darwin-arm64": "d5bffb755ab1338aa6b6f6f01dff5539f237666274375b711ba8a183e5ef6b93",
-       "variants/linux-amd64": "4888023a71beb2285ce7ab9b91f6f6d83a09fa0dcf900ca6e887f3aab1059141"
-      },
-      "icon": "assets/icon.png",
-      "main": {},
-      "manifestVersion": "0.6.0",
-      "name": "logos_pioneers",
-      "optional_dependencies": [
-       "names",
-       "zombies_core"
-      ],
-      "provides": [
-       {
-        "intent": "lez.game.finish"
-       },
-       {
-        "intent": "lez.nft.mint"
-       }
-      ],
-      "type": "ui_qml",
-      "version": "0.10.1",
-      "view": "qml/Main.qml"
-     },
-     "signature": {
-      "algorithm": "ed25519",
-      "did": "did:jwk:eyJjcnYiOiJFZDI1NTE5Iiwia3R5IjoiT0tQIiwieCI6IndubmsyemJEWTI3VGxMZmpWbWhyYUlqR0FscHNkbF9DY0VUTUt3Yk5xbXMifQ",
-      "linkedDids": [],
-      "signature": "/ldPIZw2Fe8Dd5QdeBl7mcoQlIAdVPjGFkmmhmToQmkzu7EOR/a2tz29JLH5bVUdeu6Dx4SHuOJ+l742H37pAQ==",
-      "signer": {
-       "name": "LNS",
-       "url": "https://github.com/jefdiesel/lp0001-nft-gate"
-      },
-      "version": 1
-     },
-     "icon": {
-      "path": "f52ecbdfd9b11888ab4beed22c2e812f0a3623fabc220d1b704d97d7f76f2cce.png",
-      "sha256": "f52ecbdfd9b11888ab4beed22c2e812f0a3623fabc220d1b704d97d7f76f2cce",
-      "size": 57195
-     }
-    }
-   ]
-  },
-  {
    "name": "zombies_core",
    "versions": [
     {
@@ -994,6 +924,76 @@
       "path": "abbb1f8988f4e2255bfc62d4bfee605104e5298eed436ed23a83b83f5b3b1b4e.png",
       "sha256": "abbb1f8988f4e2255bfc62d4bfee605104e5298eed436ed23a83b83f5b3b1b4e",
       "size": 9356
+     }
+    }
+   ]
+  },
+  {
+   "name": "logos_pioneers",
+   "versions": [
+    {
+     "releasedAt": "2026-12-30T03:50:57Z",
+     "publisherRef": "pioneers-0.10.2",
+     "url": "https://github.com/jefdiesel/lp0001-nft-gate/releases/download/pioneers-0.10.2/logos_pioneers-0.10.2.lgx",
+     "urls": [
+      "https://github.com/jefdiesel/lp0001-nft-gate/releases/download/pioneers-0.10.2/logos_pioneers-0.10.2.lgx"
+     ],
+     "size": 15331495,
+     "sha256": "b53b23fab822958ef05cb69fa1025ea7ac650c15076c2568bc8eeba289b97ab9",
+     "rootHash": "ba76551cb93dc3fb15e8b8917e4e056ddadcfcf458c5a8f4c2f03cf5f483b99b",
+     "manifest": {
+      "author": "lns:nameswallet",
+      "category": "social",
+      "dependencies": [
+       {
+        "name": "logos_pioneers_core",
+        "version": ">=0.8.0"
+       }
+      ],
+      "description": "Claim a free Logos Pioneers NFT into your private account, prove membership privately, enter the Logos Pioneers room, and claim or add collections",
+      "display_name": "Logos Pioneers",
+      "hashes": {
+       "assets": "e346c33517a8cdd329bc54c7152f50d171b2d36ade2ae49de535f2e8926c3f0f",
+       "root": "ba76551cb93dc3fb15e8b8917e4e056ddadcfcf458c5a8f4c2f03cf5f483b99b",
+       "variants": "4bf4c3e9e33679809f489c4cfd026bf484e69545682994214ad5a84e5fa82e7a",
+       "variants/darwin-arm64": "9776a041b5f7db96c0931b2b65341979ea6461b2979c0f885a7523bd47f01ed5",
+       "variants/linux-amd64": "1d48db480c5661abe632d02f926f233ea0cfc318cc52bf0affcd9f29b5cc57ae"
+      },
+      "icon": "assets/icon.png",
+      "main": {},
+      "manifestVersion": "0.6.0",
+      "name": "logos_pioneers",
+      "optional_dependencies": [
+       "names",
+       "zombies_core"
+      ],
+      "provides": [
+       {
+        "intent": "lez.game.finish"
+       },
+       {
+        "intent": "lez.nft.mint"
+       }
+      ],
+      "type": "ui_qml",
+      "version": "0.10.2",
+      "view": "qml/Main.qml"
+     },
+     "signature": {
+      "algorithm": "ed25519",
+      "did": "did:jwk:eyJjcnYiOiJFZDI1NTE5Iiwia3R5IjoiT0tQIiwieCI6IndubmsyemJEWTI3VGxMZmpWbWhyYUlqR0FscHNkbF9DY0VUTUt3Yk5xbXMifQ",
+      "linkedDids": [],
+      "signature": "g136/GuDzu3Lxqkg5IH97e/cdAIhdPkJXtuioqd419q5wKeGHFsQxeV/ZWRPN17V4M9Q/2JOvOIcMr7dvTV1Aw==",
+      "signer": {
+       "name": "LNS",
+       "url": "https://github.com/jefdiesel/lp0001-nft-gate"
+      },
+      "version": 1
+     },
+     "icon": {
+      "path": "f52ecbdfd9b11888ab4beed22c2e812f0a3623fabc220d1b704d97d7f76f2cce.png",
+      "sha256": "f52ecbdfd9b11888ab4beed22c2e812f0a3623fabc220d1b704d97d7f76f2cce",
+      "size": 57195
      }
     }
    ]
