@@ -1,7 +1,7 @@
 {
  "schemaVersion": 2,
  "repositoryName": "logos-names",
- "generatedAt": "2026-12-30T22:30:13Z",
+ "generatedAt": "2026-12-30T23:14:04Z",
  "packages": [
   {
    "name": "chunktech_core",
@@ -934,15 +934,15 @@
    "name": "somewhere_ui",
    "versions": [
     {
-     "releasedAt": "2026-12-30T22:30:13Z",
-     "publisherRef": "somewhere-0.8.1",
-     "url": "https://github.com/jefdiesel/logos-names/releases/download/somewhere-0.8.1/somewhere_ui-0.8.1.lgx",
+     "releasedAt": "2026-12-30T23:14:04Z",
+     "publisherRef": "somewhere-0.8.2",
+     "url": "https://github.com/jefdiesel/logos-names/releases/download/somewhere-0.8.2/somewhere_ui-0.8.2.lgx",
      "urls": [
-      "https://github.com/jefdiesel/logos-names/releases/download/somewhere-0.8.1/somewhere_ui-0.8.1.lgx"
+      "https://github.com/jefdiesel/logos-names/releases/download/somewhere-0.8.2/somewhere_ui-0.8.2.lgx"
      ],
-     "size": 542966,
-     "sha256": "cd9673478cc5d3b21e3d538e2e0d4c243b71856c5aa8e2e1ef5192830543f583",
-     "rootHash": "857de8e3e33fee0c7aff4ac166460d0460f0632665b817eb44e8b2a8ad22996c",
+     "size": 543813,
+     "sha256": "83b4c043e7c8797a2f7fd5d6764ece608ee14d316523eaee8c721e74f073f3af",
+     "rootHash": "6045720349106386c9b2d92c8adaf106bb1311cc9aa518b50ce5182176d3bb2b",
      "manifest": {
       "author": "lns:names",
       "category": "social",
@@ -968,10 +968,10 @@
       "display_name": "Somewhere",
       "hashes": {
        "assets": "a58da7aacd50b41d0e06a4df6db7db8fb1727d67d6cdcb233d8b9dc79c08ec4f",
-       "root": "857de8e3e33fee0c7aff4ac166460d0460f0632665b817eb44e8b2a8ad22996c",
-       "variants": "ed29ddcdfd9362f40bbf0fbf8bc1b5b7af2c5d1e13b1049280f415b6050c2c36",
-       "variants/darwin-arm64": "798a38bda30ff5e8993057c5ac4ceb69f2142eb78086768b045d064f9d3580e1",
-       "variants/linux-amd64": "798a38bda30ff5e8993057c5ac4ceb69f2142eb78086768b045d064f9d3580e1"
+       "root": "6045720349106386c9b2d92c8adaf106bb1311cc9aa518b50ce5182176d3bb2b",
+       "variants": "9d480e46660304638b813512c77602c953ab382374a89b3835533d592f2d8c4d",
+       "variants/darwin-arm64": "51ae1100528c9385e119c95b3c7ac06b61a1ae3004342ce1990f0864dd099ed6",
+       "variants/linux-amd64": "51ae1100528c9385e119c95b3c7ac06b61a1ae3004342ce1990f0864dd099ed6"
       },
       "icon": "assets/icon.png",
       "main": {},
@@ -987,14 +987,14 @@
        }
       ],
       "type": "ui_qml",
-      "version": "0.8.1",
+      "version": "0.8.2",
       "view": "qml/Main.qml"
      },
      "signature": {
       "algorithm": "ed25519",
       "did": "did:jwk:eyJjcnYiOiJFZDI1NTE5Iiwia3R5IjoiT0tQIiwieCI6IndubmsyemJEWTI3VGxMZmpWbWhyYUlqR0FscHNkbF9DY0VUTUt3Yk5xbXMifQ",
       "linkedDids": [],
-      "signature": "D2gBMo/ZwXeBiHLW5NmZNYqConhEoJdz8ZfAQqycWlRmbNWhcp3j3OkJgBkczUUYUYQaLmF/l4wbq59LcpBSBw==",
+      "signature": "OVVjm6o4NfXBDHWLZMOny+G4U2RlWeIQ1QVczGMA+YwQleNC5IiC4vLkFrBCMXlX7+TgV2ZxgwnP/6UnQSnXDQ==",
       "signer": {
        "name": "LNS",
        "url": "https://github.com/jefdiesel/logos-names"
