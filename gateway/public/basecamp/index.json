@@ -1,7 +1,7 @@
 {
  "schemaVersion": 2,
  "repositoryName": "logos-names",
- "generatedAt": "2026-12-30T23:14:04Z",
+ "generatedAt": "2026-12-31T00:57:50Z",
  "packages": [
   {
    "name": "chunktech_core",
@@ -569,67 +569,6 @@
    ]
   },
   {
-   "name": "zombies_ui",
-   "versions": [
-    {
-     "releasedAt": "2026-12-30T02:22:35Z",
-     "publisherRef": "zombies-0.4.0",
-     "url": "https://github.com/jefdiesel/logos-names/releases/download/zombies-0.4.0/zombies_ui-0.4.0.lgx",
-     "urls": [
-      "https://github.com/jefdiesel/logos-names/releases/download/zombies-0.4.0/zombies_ui-0.4.0.lgx"
-     ],
-     "size": 173113,
-     "sha256": "ac8889de99bfdd4d8be5f1f313ee4e844063ac080aa2666493049fdeb19f43c4",
-     "rootHash": "93759a77dfa98abf4b398a53617fabcc7d93f3bd4e8236f711d0ecca54a916a3",
-     "manifest": {
-      "author": "lns:names",
-      "category": "art",
-      "dependencies": [
-       {
-        "name": "zombies_core",
-        "version": ">=0.4.0"
-       }
-      ],
-      "description": "Describe a zombie, watch it draw as you type, mint it, and see every zombie claimed so far",
-      "display_name": "Zombies",
-      "hashes": {
-       "assets": "6d337f25b992a83997a9ca5c50845f559689cbafbddb3a4fc2b498f08e257395",
-       "root": "93759a77dfa98abf4b398a53617fabcc7d93f3bd4e8236f711d0ecca54a916a3",
-       "variants": "6abb9b92079f977990ad656e82cfd5e5eb5922c47b7bf46424ff8c7a98bffe45",
-       "variants/darwin-arm64": "925f308819d31079b8e5cedd6bb64597e971518f5bb3f419e72abe0044b9a09f",
-       "variants/linux-amd64": "925f308819d31079b8e5cedd6bb64597e971518f5bb3f419e72abe0044b9a09f"
-      },
-      "icon": "assets/icon.png",
-      "main": {},
-      "manifestVersion": "0.6.0",
-      "name": "zombies_ui",
-      "optional_dependencies": [
-       "logos_pioneers"
-      ],
-      "type": "ui_qml",
-      "version": "0.4.0",
-      "view": "qml/Main.qml"
-     },
-     "signature": {
-      "algorithm": "ed25519",
-      "did": "did:jwk:eyJjcnYiOiJFZDI1NTE5Iiwia3R5IjoiT0tQIiwieCI6IndubmsyemJEWTI3VGxMZmpWbWhyYUlqR0FscHNkbF9DY0VUTUt3Yk5xbXMifQ",
-      "linkedDids": [],
-      "signature": "Zb3E62EJ/aDmXzIRq4XoTH8GSpNoEkEpMokvG3TQGKEHQry66+fuvJHKrHc6miSeRiak7vBLS2fRxcQKdOk2DQ==",
-      "signer": {
-       "name": "LNS",
-       "url": "https://github.com/jefdiesel/logos-names"
-      },
-      "version": 1
-     },
-     "icon": {
-      "path": "2e86f19613a200820042e0914a77a022548ec8ce185e48e1391f2903c643bb4e.png",
-      "sha256": "2e86f19613a200820042e0914a77a022548ec8ce185e48e1391f2903c643bb4e",
-      "size": 38095
-     }
-    }
-   ]
-  },
-  {
    "name": "names",
    "versions": [
     {
@@ -1005,6 +944,67 @@
       "path": "abbb1f8988f4e2255bfc62d4bfee605104e5298eed436ed23a83b83f5b3b1b4e.png",
       "sha256": "abbb1f8988f4e2255bfc62d4bfee605104e5298eed436ed23a83b83f5b3b1b4e",
       "size": 9356
+     }
+    }
+   ]
+  },
+  {
+   "name": "zombies_ui",
+   "versions": [
+    {
+     "releasedAt": "2026-12-31T00:57:50Z",
+     "publisherRef": "zombies-0.4.1",
+     "url": "https://github.com/jefdiesel/logos-names/releases/download/zombies-0.4.1/zombies_ui-0.4.1.lgx",
+     "urls": [
+      "https://github.com/jefdiesel/logos-names/releases/download/zombies-0.4.1/zombies_ui-0.4.1.lgx"
+     ],
+     "size": 171474,
+     "sha256": "703f40456069fd4ef04aae604501f39065584159ac523c29d42b86224758081a",
+     "rootHash": "1a622fe0bce879725ada5ec0e56c0a9d46eeb331add88b2231707dd2372bc01b",
+     "manifest": {
+      "author": "lns:names",
+      "category": "art",
+      "dependencies": [
+       {
+        "name": "zombies_core",
+        "version": ">=0.4.0"
+       }
+      ],
+      "description": "Describe a zombie, watch it draw as you type, mint it, and see every zombie claimed so far",
+      "display_name": "Zombies",
+      "hashes": {
+       "assets": "6d337f25b992a83997a9ca5c50845f559689cbafbddb3a4fc2b498f08e257395",
+       "root": "1a622fe0bce879725ada5ec0e56c0a9d46eeb331add88b2231707dd2372bc01b",
+       "variants": "4ee81e5e96bf85544652ee398a8531dd7b3f2d4c51fafaa117f39bc5b33461f6",
+       "variants/darwin-arm64": "d08b632c1618aee1d03f5707a7a46a32ee11ee30c0d5b8d139be1104183b2149",
+       "variants/linux-amd64": "d08b632c1618aee1d03f5707a7a46a32ee11ee30c0d5b8d139be1104183b2149"
+      },
+      "icon": "assets/icon.png",
+      "main": {},
+      "manifestVersion": "0.6.0",
+      "name": "zombies_ui",
+      "optional_dependencies": [
+       "logos_pioneers"
+      ],
+      "type": "ui_qml",
+      "version": "0.4.1",
+      "view": "qml/Main.qml"
+     },
+     "signature": {
+      "algorithm": "ed25519",
+      "did": "did:jwk:eyJjcnYiOiJFZDI1NTE5Iiwia3R5IjoiT0tQIiwieCI6IndubmsyemJEWTI3VGxMZmpWbWhyYUlqR0FscHNkbF9DY0VUTUt3Yk5xbXMifQ",
+      "linkedDids": [],
+      "signature": "1rybbbOmqmXg9Z9IXeDp4LT/AD80efh1rsisUeAQuqm9T3B7cBgcS+ZcXZ1fUInQh3G/XeOxG2L2Ek76rx12Cw==",
+      "signer": {
+       "name": "LNS",
+       "url": "https://github.com/jefdiesel/logos-names"
+      },
+      "version": 1
+     },
+     "icon": {
+      "path": "2e86f19613a200820042e0914a77a022548ec8ce185e48e1391f2903c643bb4e.png",
+      "sha256": "2e86f19613a200820042e0914a77a022548ec8ce185e48e1391f2903c643bb4e",
+      "size": 38095
      }
     }
    ]
