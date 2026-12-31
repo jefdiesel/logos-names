@@ -1,7 +1,7 @@
 {
  "schemaVersion": 2,
  "repositoryName": "logos-names",
- "generatedAt": "2026-12-31T22:39:23Z",
+ "generatedAt": "2026-12-31T22:40:30Z",
  "packages": [
   {
    "name": "chunktech_core",
@@ -1005,6 +1005,120 @@
       "path": "2e86f19613a200820042e0914a77a022548ec8ce185e48e1391f2903c643bb4e.png",
       "sha256": "2e86f19613a200820042e0914a77a022548ec8ce185e48e1391f2903c643bb4e",
       "size": 38095
+     }
+    }
+   ]
+  },
+  {
+   "name": "lez_bridge",
+   "versions": [
+    {
+     "releasedAt": "2026-12-31T22:40:30Z",
+     "publisherRef": "lez-bridge-0.2.4",
+     "url": "https://github.com/jefdiesel/logos-names/releases/download/lez-bridge-0.2.4/lez_bridge-0.2.4.lgx",
+     "urls": [
+      "https://github.com/jefdiesel/logos-names/releases/download/lez-bridge-0.2.4/lez_bridge-0.2.4.lgx"
+     ],
+     "size": 16616804,
+     "sha256": "299b81e17e04ee8a1436c0c457d95735e8c8698c7b6bf704e14e30b71c881b36",
+     "rootHash": "00df9ba252fa173ca4773e943f837d674395bc2ef2dc225e0816ec9dd56189da",
+     "manifest": {
+      "author": "",
+      "category": "finance",
+      "dependencies": [],
+      "description": "Private Ethereum <-> LEZ bridge (RFP-022): registry, deposits, claims, redemptions, recovery and admin, for any Logos app",
+      "display_name": "LEZ Bridge",
+      "hashes": {
+       "assets": "5bc612feb45a36346ade3d357abb8cd03745e83538388f38c068bdfec87fa696",
+       "root": "00df9ba252fa173ca4773e943f837d674395bc2ef2dc225e0816ec9dd56189da",
+       "variants": "8279f2f7d2d431e7cb5d5747cc9452e5b6bb5362fffd7acf5940d5a3c30c7fca",
+       "variants/darwin-arm64": "35046b5781ad0956aa77d3461bbb79fabe1ace0e8d7b86e15da606b0f0528f22",
+       "variants/linux-amd64": "c8b9c9f94691f5ff856ff042854edda4bb0bc4238d1ac66fed7113359b03acc3"
+      },
+      "icon": "",
+      "main": {
+       "darwin-arm64": "lez_bridge_plugin.dylib",
+       "linux-amd64": "lez_bridge_plugin.so"
+      },
+      "manifestVersion": "0.6.0",
+      "name": "lez_bridge",
+      "optional_dependencies": [
+       "eth_rpc_module"
+      ],
+      "type": "core",
+      "version": "0.2.4"
+     },
+     "signature": {
+      "algorithm": "ed25519",
+      "did": "did:jwk:eyJjcnYiOiJFZDI1NTE5Iiwia3R5IjoiT0tQIiwieCI6IndubmsyemJEWTI3VGxMZmpWbWhyYUlqR0FscHNkbF9DY0VUTUt3Yk5xbXMifQ",
+      "linkedDids": [],
+      "signature": "kmLh2IZwStXe3Bi8j1P+DIOpv5TlPU9rDMfGQePszv+bew2VweUvRokqBcgLAIWwK/KpJcW/t9+WJ5TfeKBfAw==",
+      "signer": {
+       "name": "LNS",
+       "url": "https://github.com/jefdiesel/logos-names"
+      },
+      "version": 1
+     }
+    }
+   ]
+  },
+  {
+   "name": "lez_bridge_ui",
+   "versions": [
+    {
+     "releasedAt": "2026-12-31T22:40:30Z",
+     "publisherRef": "lez-bridge-0.2.4",
+     "url": "https://github.com/jefdiesel/logos-names/releases/download/lez-bridge-0.2.4/lez_bridge_ui-0.2.4.lgx",
+     "urls": [
+      "https://github.com/jefdiesel/logos-names/releases/download/lez-bridge-0.2.4/lez_bridge_ui-0.2.4.lgx"
+     ],
+     "size": 263447,
+     "sha256": "5e9faa9fe8a78d523a11202211e5b0ef351e427219d100169532a663a6ae7288",
+     "rootHash": "7cce4d8832a4069c272096bbf31e58f01fdf8cd12cf640153d87cf8d9276e7e7",
+     "manifest": {
+      "author": "",
+      "category": "finance",
+      "dependencies": [
+       {
+        "name": "lez_bridge",
+        "version": ">=0.1.0"
+       }
+      ],
+      "description": "Move ERC-20 tokens and ETH between Ethereum and LEZ privately: deposit, claim, redeem, recover, and administer the bridge",
+      "display_name": "LEZ Bridge",
+      "hashes": {
+       "assets": "30035aff2d112c05759cc4e0f8538a0a061eede14e67fb530fb022f6974a93ba",
+       "root": "7cce4d8832a4069c272096bbf31e58f01fdf8cd12cf640153d87cf8d9276e7e7",
+       "variants": "a60c6eeb1916ec8527b3cd6c1bfdd2ca91f869a02d157b072aa42efb666c9f1d",
+       "variants/darwin-arm64": "e9696414b81e34623482b3bcbd83ec7768fa6ca4346063cce20a7bffabd68a7c",
+       "variants/linux-amd64": "e9696414b81e34623482b3bcbd83ec7768fa6ca4346063cce20a7bffabd68a7c"
+      },
+      "icon": "assets/icon.png",
+      "main": {},
+      "manifestVersion": "0.6.0",
+      "name": "lez_bridge_ui",
+      "optional_dependencies": [
+       "names"
+      ],
+      "type": "ui_qml",
+      "version": "0.2.4",
+      "view": "qml/Main.qml"
+     },
+     "signature": {
+      "algorithm": "ed25519",
+      "did": "did:jwk:eyJjcnYiOiJFZDI1NTE5Iiwia3R5IjoiT0tQIiwieCI6IndubmsyemJEWTI3VGxMZmpWbWhyYUlqR0FscHNkbF9DY0VUTUt3Yk5xbXMifQ",
+      "linkedDids": [],
+      "signature": "2wVWgUIZOWWNZWKx7p6ddI34PBZ2YJnvvOp5XmasB80+5hxSWl01skipblCKoM34RuP8c3DSfT+lZWCpfgazCQ==",
+      "signer": {
+       "name": "LNS",
+       "url": "https://github.com/jefdiesel/logos-names"
+      },
+      "version": 1
+     },
+     "icon": {
+      "path": "3dbafa9c9563040b0b2ac788c59882e78bb597538a9ee405a081dccd549420cd.png",
+      "sha256": "3dbafa9c9563040b0b2ac788c59882e78bb597538a9ee405a081dccd549420cd",
+      "size": 5054
      }
     }
    ]
