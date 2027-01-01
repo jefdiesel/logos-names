@@ -284,7 +284,7 @@ last two need `../lez-nft` on the same LEZ tag), rebuild the `lez-tx.js` bundle,
 
 ## 0.26.12 (branch names-02610, the app only; the module stays 0.26.10)
 
-- **Never `delete` an object's key in the app** (`basecamp/qml`, every file; `logic.test.mjs` refuses it). Basecamp's Qt 6.9.2 can crash on it, or lose another entry. A table that loses keys all the time is a `Map` (`asksOut`); any other is copied with `Logic.withoutKey(table, key)`.
+- **Never `delete` an object's key in the app** (`basecamp/qml`, every file; `logic.test.mjs` refuses it). Basecamp's Qt 6.9.2 can crash on it, or lose another entry. A table that loses keys all the time is a `Map` (`asksOut`); any other is copied with `Logic.withoutKey(table, key)`. Measured on Qt 6.9.2: text keys that come back in the same object crash it (the old `busyTries`); rising numbers, and deleting once from a fresh copy, don't.
 
 ## 0.26.11 (branch names-02610, the app only; the module stays 0.26.10)
 
