@@ -48,6 +48,13 @@ pub fn png_pixels(bytes: &[u8]) -> Option<Value> {
     Some(json!({ "width": width, "height": height, "pixels": base64_encode(&rgba) }))
 }
 
+/// A JPEG's pixels within the same limits, as [`png_pixels`] answers them.
+pub fn jpeg_pixels(bytes: &[u8]) -> Option<Value> {
+    let (width, height, rgba) = decode_jpeg(bytes, MAX_SOURCE_SIDE, u64::from(MAX_SOURCE_SIDE * MAX_SOURCE_SIDE))?;
+    let (width, height, rgba) = fit(width, height, &rgba, MAX_SIDE);
+    Some(json!({ "width": width, "height": height, "pixels": base64_encode(&rgba) }))
+}
+
 /// The entry decoded and scaled down: `(width, height, RGBA8 bytes)`.
 fn decode(entry: &str, most: u32) -> Option<(u32, u32, Vec<u8>)> {
     let entry = entry.trim();

@@ -219,9 +219,9 @@ Item {
     property bool configKnown: false   // the names module has answered once
     // The names module this app needs: the same release (metadata.json asks for it
     // at install, but an older module can still be the one Basecamp loaded).
-    readonly property string neededModule: "0.26.7"
+    readonly property string neededModule: "0.26.9"
     // This app's own version, as in basecamp/metadata.json (a module test keeps them equal).
-    readonly property string appVersion: "0.26.7"
+    readonly property string appVersion: "0.26.9"
     property string buildCommit: ""   // the module's build commit (get_config build_commit), "" for a dev build
     property var moduleFeatures: []    // get_config features: what this build of the names module can do
     property real machineMemory: 0     // get_config memory_bytes: this computer's memory (0: unknown)
@@ -10895,6 +10895,7 @@ Item {
         }), function(message) { nftProgramStatus = sentence(readFailed(message)); nftProgramKind = Logic.noticeKind(nftProgramStatus, true) })
         askLater("nft_holdings", [], onNet(function(value) {
             nftRead = value
+            nftLoadChainPictures()
             var notes = (value.programs || []).map(function(p) { return p.error ? Nft.idShown(p.program) + ": " + sentence(p.error) : (p.warning ? sentence(p.warning) : "") }).filter(function(t) { return t !== "" })
             nftReadNote = notes.join(" ")
         }), function(message) {
@@ -10989,8 +10990,41 @@ Item {
         }, function(message) { nftResult = sentence(message); nftResultKind = "problem" })
     }
 
-    function nftAddProgram(id, label) {
-        if (nftAdding)
+    property string nftLinkStatus: ""    // what checking a pasted link's program says
+    property string nftLinkKind: ""
+    property bool nftLinkChecking: false
+    /// Receive by a pasted link: a program not on the list yet is checked on the chain and added
+    /// first, then the sheet opens (which names an unknown program by its whole ID).
+    function nftReceiveFrom(link, action, tries) {
+        var open = function() {
+            nftLinkChecking = false
+            nftLinkStatus = ""
+            nftOpenSheet("Getting an account ready for this collection", link.program, action, null, null)
+        }
+        if (Nft.programKnown(nftPrograms, link.program).listed) {
+            open()
+            return
+        }
+        nftLinkChecking = true
+        nftLinkStatus = "Checking this link on the chain…"
+        nftLinkKind = "working"
+        askLater("nft_program_add", [Nft.linkOf(link.program, link.definition), ""], function(value) {
+            nftPrograms = Array.isArray(value) ? value : nftPrograms
+            open()
+            loadNfts()
+        }, function(message) {
+            if (waitAgain(message) && (tries || 0) < 20) {
+                againAfter(1200, function() { root.nftReceiveFrom(link, action, (tries || 0) + 1) })
+                return
+            }
+            nftLinkChecking = false
+            nftLinkStatus = sentence(message)
+            nftLinkKind = Logic.noticeKind(nftLinkStatus, true)
+        })
+    }
+
+    function nftAddProgram(id, label, tries) {
+        if (nftAdding && !tries)
             return
         nftAdding = true
         nftProgramStatus = "Checking…"
@@ -11003,6 +11037,11 @@ Item {
             nftRead = null
             loadNfts()
         }, function(message) {
+            // Busy: the chain is still being read for this program; ask again shortly.
+            if (waitAgain(message) && (tries || 0) < 20) {
+                againAfter(1200, function() { root.nftAddProgram(id, label, (tries || 0) + 1) })
+                return
+            }
             nftAdding = false
             nftProgramStatus = sentence(message)
             nftProgramKind = Logic.noticeKind(nftProgramStatus, true)
@@ -11192,6 +11231,11 @@ Item {
             nftResult = sentence(message)
             nftResultKind = "problem"
         })
+    }
+
+    /// Pictures kept on LEZ (`cid://`) load by themselves, one after another in the module.
+    function nftLoadChainPictures() {
+        Nft.chainPictures(nftRead ? nftRead.programs : [], nftImageStates, 24).forEach(function(p) { nftLoadImage(p.program, p.definition, p.uri, 0) })
     }
 
     function nftLoadImage(program, definition, uri, tries) {
@@ -14533,7 +14577,7 @@ Item {
             color: stepHead.done ? root.good : root.brass
             Text { textFormat: Text.PlainText; anchors.centerIn: parent; text: stepHead.done ? "✓" : String(stepHead.number); color: root.slate; font.family: root.sans; font.pixelSize: root.px(15); font.weight: Font.DemiBold }
         }
-        Text { textFormat: Text.PlainText; text: stepHead.title; color: root.ink; font.family: root.sans; font.pixelSize: root.px(20); font.weight: Font.DemiBold }
+        Text { Layout.fillWidth: true; wrapMode: Text.Wrap; textFormat: Text.PlainText; text: stepHead.title; color: root.ink; font.family: root.sans; font.pixelSize: root.px(20); font.weight: Font.DemiBold }
     }
 
     component Card: Rectangle {
@@ -15582,9 +15626,11 @@ Item {
             clip: true
             ColumnLayout {
                 id: welcome
-                x: 56
-                y: 48
-                width: Math.min(parent.width - 112, 640)
+                // Small margins on a narrow page, as every other page has (at 390 px the card's text was cut).
+                readonly property real sidePad: root.narrowContent ? 16 : 56
+                x: sidePad
+                y: root.narrowContent ? 24 : 48
+                width: Math.min(parent.width - sidePad * 2, 640)
                 spacing: 18
                 Text { textFormat: Text.PlainText; text: "Welcome"; color: root.ink; font.family: root.sans; font.pixelSize: root.px(36); font.weight: Font.DemiBold }
                 Hint { font.pixelSize: root.px(18); text: root.namesNet === "0.4" ? "Get a name, then pay and be paid as it. Three steps, all here." : "Get a name, then post, pay and be paid as it. Four steps, all here." }
@@ -16088,7 +16134,7 @@ Item {
                                         Fact { label: "Collection ID"; value: Nft.idShown(nftCard.modelData.definition); full: nftCard.modelData.definition || ""; code: true }
                                         Repeater { model: Nft.metadataRows(nftCard.modelData.collection); Fact { required property var modelData; label: modelData.label; value: modelData.value } }
                                         Fact { label: "Program"; value: nftCard.modelData.programLabel; full: nftCard.modelData.program }
-                                        Link { visible: !!nftCard.modelData.definition; text: "Copy the collection's link (for someone getting ready to receive it)"; onPressed: root.copy(Nft.linkOf(nftCard.modelData.program, nftCard.modelData.definition), "collection link") }
+                                        Link { visible: !!nftCard.modelData.definition; text: root.copiedWhat === "collection link" ? "Copied" : "Copy the collection's link"; onPressed: root.copy(Nft.linkOf(nftCard.modelData.program, nftCard.modelData.definition), "collection link") }
                                         // The image: never loaded until allowed for this collection; every media state shown.
                                         NftMediaConsent {
                                             program: nftCard.modelData.program
@@ -16181,17 +16227,18 @@ Item {
                 }
 
                 // Receive: make an account ready for a collection.
-                Part { visible: root.namesNet === "0.4" && root.nftPrograms.length > 0; text: "Receive an NFT" }
-                Hint { visible: root.namesNet === "0.4" && root.nftPrograms.length > 0; text: "An account takes NFTs of one collection, after it says so in a small transaction. Paste the collection's link (or its ID) and the wallet gets an account ready for it; then give the sender that account." }
+                Part { visible: root.namesNet === "0.4"; text: "Receive an NFT" }
+                Hint { visible: root.namesNet === "0.4"; text: "An account takes NFTs of one collection, after it says so in a small transaction. Paste the collection's link (or its ID) and the wallet gets an account ready for it; then give the sender that account." }
                 ColumnLayout {
-                    visible: root.namesNet === "0.4" && root.nftPrograms.length > 0
+                    visible: root.namesNet === "0.4"
                     Layout.fillWidth: true
                     spacing: 8
-                    readonly property var link: Nft.collectionLink(nftReceiveField.text, root.nftPrograms.length === 1 ? root.nftPrograms[0].program : "")
+                    readonly property var link: Nft.collectionLink(nftReceiveField.text, Nft.programForId(root.nftPrograms))
                     readonly property var choices: link.problem === undefined ? Nft.receiveChoices(root.nftRead ? root.nftRead.programs : [], link.program, link.definition) : { empty: [], ready: [] }
                     property string into: "new-public"
                     Field { id: nftReceiveField; Layout.fillWidth: true; hint: "nft:<program>/<collection>, or the collection's ID"; code: true }
                     WhyLine { text: nftReceiveField.text.trim() === "" ? "" : parent.link.problem || "" }
+                    Hint { visible: text !== ""; color: root.waitTone; text: nftReceiveField.text.trim() === "" ? "" : Nft.unknownProgramLine(parent.link, root.nftPrograms) }
                     Hint { visible: parent.choices.ready.length > 0; color: root.good; text: "Already ready for it: " + parent.choices.ready.map(Nft.accountShown).join(", ") + ". Give the sender one of these." }
                     Flow {
                         Layout.fillWidth: true
@@ -16202,16 +16249,17 @@ Item {
                     }
                     Hint { text: "A new public account is tied on chain to the public account that pays its fee: anyone can see they belong together. A new private account isn't, but it needs a private account with funds and 7-12 minutes of proving." }
                     Action {
-                        label: "Get an account ready…"
+                        label: root.nftLinkChecking ? "Checking…" : "Get an account ready…"
                         strong: root.nftGroups.length === 0
-                        enabledNow: root.nftJob === null && nftReceiveField.text.trim() !== "" && parent.link.problem === undefined
+                        enabledNow: root.nftJob === null && !root.nftLinkChecking && nftReceiveField.text.trim() !== "" && parent.link.problem === undefined
                         onPressed: {
                             var into = parent.into
                             var action = into.indexOf("new-") === 0 ? { action: "init", definition: parent.link.definition, "new": into.substr(4) } : { action: "init", definition: parent.link.definition, from: into }
-                            root.nftOpenSheet("Getting an account ready for this collection", parent.link.program, action, null, null)
+                            root.nftReceiveFrom(parent.link, action)
                         }
                     }
                     WhyLine { text: root.nftJob !== null ? "Wait for the NFT job under way to end." : nftReceiveField.text.trim() === "" ? "Paste a collection link first." : "" }
+                    StatusLine { visible: root.nftLinkStatus !== ""; kind: root.nftLinkKind; text: root.nftLinkStatus }
                 }
 
                 // Passes: membership proofs made or under way (spec §4.5).
@@ -16236,7 +16284,7 @@ Item {
 
                 // The NFT programs listed for this network.
                 Part { visible: root.namesNet === "0.4"; text: "NFT programs on this network" }
-                Hint { visible: root.namesNet === "0.4" && root.nftPrograms.length === 0; text: "None yet. Every deployment of the NFT program is a different program: add the one your collections live under, by its program ID." }
+                Hint { visible: root.namesNet === "0.4" && root.nftPrograms.length === 0; text: "None yet. Paste a collection's link here or under Receive an NFT to add its program." }
                 Repeater {
                     model: root.nftPrograms
                     RowLayout {
@@ -16246,11 +16294,11 @@ Item {
                         ColumnLayout {
                             Layout.fillWidth: true
                             spacing: 2
-                            Text { text: (modelData.label || "NFT program") + " · " + Nft.idShown(modelData.program); color: root.ink; font.family: root.sans; font.pixelSize: root.px(17); textFormat: Text.PlainText }
-                            Text { text: modelData.registry && modelData.registry.registry ? (modelData.registry.verified ? "Source verified (Program Registry)" : "Source not verified (Program Registry)") : "The Program Registry isn't installed: its source is unknown."; textFormat: Text.PlainText; color: modelData.registry && modelData.registry.verified ? root.good : root.dim; font.family: root.sans; font.pixelSize: root.px(15) }
+                            Text { Layout.fillWidth: true; Layout.minimumWidth: 0; wrapMode: Text.Wrap; text: (modelData.label || "NFT program") + " · " + Nft.idShown(modelData.program); color: root.ink; font.family: root.sans; font.pixelSize: root.px(17); textFormat: Text.PlainText }
+                            Text { Layout.fillWidth: true; Layout.minimumWidth: 0; wrapMode: Text.Wrap; text: modelData.built_in && !(modelData.registry && modelData.registry.registry) ? "Listed by this network: Logos Pioneers, its games and Zombies keep their NFTs here." : modelData.registry && modelData.registry.registry ? (modelData.registry.verified ? "Source verified (Program Registry)" : "Source not verified (Program Registry)") : "The Program Registry isn't installed: its source is unknown."; textFormat: Text.PlainText; color: modelData.registry && modelData.registry.verified ? root.good : root.dim; font.family: root.sans; font.pixelSize: root.px(15) }
                         }
                         Link { text: root.copiedWhat === "program ID" ? "Copied" : "Copy"; onPressed: root.copy(modelData.program, "program ID") }
-                        Link { text: "Remove"; onPressed: root.nftRemoveProgram(modelData.program) }
+                        Link { visible: !modelData.built_in; text: "Remove"; onPressed: root.nftRemoveProgram(modelData.program) }
                     }
                 }
                 // The program ID gets its own line on a narrow page (0.21.6: squeezed to "NF…" at 700).
@@ -16260,7 +16308,7 @@ Item {
                     columns: root.narrowContent ? 1 : 3
                     columnSpacing: 8
                     rowSpacing: 8
-                    Field { id: nftProgramField; Layout.fillWidth: true; Layout.minimumWidth: 0; hint: "NFT program ID"; code: true }
+                    Field { id: nftProgramField; Layout.fillWidth: true; Layout.minimumWidth: 0; hint: "A collection's link, or the program's ID"; code: true }
                     Field { id: nftProgramLabel; Layout.fillWidth: root.narrowContent; Layout.preferredWidth: root.narrowContent ? -1 : root.px(160); hint: "Your name for it" }
                     Action { label: root.nftAdding ? "Checking…" : "Add"; enabledNow: !root.nftAdding && nftProgramField.text.trim() !== ""; onPressed: root.nftAddProgram(nftProgramField.text, nftProgramLabel.text) }
                 }
@@ -16401,7 +16449,7 @@ Item {
 
                 // 5. The collection, and 6. the edition.
                 Fact { visible: nftItemPage.shown && nftItemPage.definition !== ""; label: "Collection"; value: Nft.idShown(nftItemPage.definition); full: nftItemPage.definition; code: true; showable: true }
-                Link { visible: nftItemPage.shown && !nftItemPage.deed && nftItemPage.definition !== ""; text: "Copy the collection's link (for someone getting ready to receive it)"; onPressed: root.copy(Nft.linkOf(nftItemPage.program, nftItemPage.definition), "collection link") }
+                Link { visible: nftItemPage.shown && !nftItemPage.deed && nftItemPage.definition !== ""; text: root.copiedWhat === "collection link" ? "Copied" : "Copy the collection's link"; onPressed: root.copy(Nft.linkOf(nftItemPage.program, nftItemPage.definition), "collection link") }
                 Part { visible: nftItemPage.shown; text: "Edition" }
                 Repeater {
                     model: nftItemPage.deed || !nftItemPage.shown ? [] : Nft.editionLines(nftItemPage.row)
@@ -23588,6 +23636,8 @@ Item {
                             Text {
                                 textFormat: Text.PlainText
                                 Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                wrapMode: Text.Wrap
                                 text: "Browse LNS sites" + (root.sitesTotal > 0 ? " (" + root.sitesTotal + ")" : "")
                                 color: root.ink
                                 font.family: root.sans

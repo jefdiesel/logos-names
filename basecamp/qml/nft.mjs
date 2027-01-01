@@ -7,6 +7,8 @@ const ID = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/
 export const VPK_HEX = 2368
 /// Longest on-chain media URI in bytes (`nft_wire::MAX_URI_LEN`).
 export const MAX_MEDIA_URI = 256
+/// The longest collection link: `nft:`, two account IDs of 44 letters and the slash.
+const MAX_LINK = 93
 /// Default loopback REST URL of the person's own Logos Storage node.
 export const DEFAULT_STORAGE_URL = "http://127.0.0.1:8080"
 
@@ -139,10 +141,33 @@ export function receiveChoices(programs, program, definition) {
 export function collectionLink(text, programChosen) {
   const typed = String(text || "").trim()
   if (typed === "") return { problem: "Paste the collection's link or its ID." }
+  if (typed.length > MAX_LINK) return { problem: "That is too long for a collection's link. Copy the link again." }
   const link = /^nft:([1-9A-HJ-NP-Za-km-z]{32,44})\/([1-9A-HJ-NP-Za-km-z]{32,44})$/.exec(typed)
   if (link) return { program: link[1], definition: link[2] }
-  if (ID.test(typed)) return programChosen ? { program: programChosen, definition: typed } : { problem: "Choose the NFT program first, or paste the whole link (nft:…/…)." }
+  if (ID.test(typed)) return programChosen ? { program: programChosen, definition: typed } : { problem: "Paste the whole link (nft:…/…): the ID alone doesn't say which NFT program it is under." }
+  if (typed.indexOf("nft:") === 0) return { problem: "That link is damaged or not complete. Copy it again." }
   return { problem: "That isn't a collection link (nft:<program>/<collection>) or a collection's ID." }
+}
+
+/// Whether `program` is on this network's list already, and whether the network itself lists it.
+export function programKnown(listed, program) {
+  const found = (listed || []).find((p) => p.program === program)
+  return { listed: !!found, builtIn: !!found && found.built_in === true }
+}
+
+/// What the page says about a pasted link's program before anything is checked or signed: nothing
+/// for one the network lists, and for any other that it is unknown, with its whole ID.
+export function unknownProgramLine(link, listed) {
+  if (!link || link.problem !== undefined || programKnown(listed, link.program).builtIn) return ""
+  return "Names doesn't know the NFT program of this link: " + link.program + ". Go on only if you trust whoever gave you the link."
+}
+
+/// The program a bare collection ID is read under: the only one listed, or the network's own.
+export function programForId(listed) {
+  const all = listed || []
+  if (all.length === 1) return all[0].program
+  const own = all.filter((p) => p.built_in === true)
+  return own.length === 1 ? own[0].program : ""
 }
 
 export function linkOf(program, definition) {
@@ -295,6 +320,11 @@ export function parseMediaUri(uri) {
       return { kind: "storage_unverified", state: "unverified", reason: "This Logos Storage URI doesn't carry a valid 64-character SHA-256 hash, so it can't be verified and isn't loaded." }
     return { kind: "storage", state: "opt_in", cid: cid, sha256: hm[1].toLowerCase() }
   }
+  if (trimmed.indexOf("cid:") === 0) {
+    if (!/^cid:\/\/z[1-9A-HJ-NP-Za-km-z]{39,79}$/.test(trimmed))
+      return { kind: "chain_unverified", state: "unverified", reason: "This picture's address on LEZ is damaged, so it isn't loaded." }
+    return { kind: "chain", state: "auto", cid: trimmed.substr(6) }
+  }
   const m = /^https:\/\/([A-Za-z0-9.-]+)(?::\d+)?(?=[\/?#]|$)/.exec(trimmed)
   if (m) return { kind: "https", state: "opt_in", host: m[1] }
   return { kind: "unsupported", state: "unverified", reason: "This collection's URI isn't a verified Logos Storage or https address, so the wallet doesn't load it." }
@@ -325,6 +355,9 @@ export function imageConsent(uri, isPrivateOnly, storageNodeUrl) {
       text: "Loading the image asks " + parsed.host + " for it. That host learns your computer's address and that someone looks at this collection. It is shown only as a picture (PNG, at most 1 MiB), never as a page." + (isPrivateOnly ? " Only private accounts hold this collection: loading it can link them to your address." : ""),
     }
   }
+  // A file on LEZ is read from the same sequencer as the collection: nothing to ask.
+  if (parsed.kind === "chain")
+    return { allowed: false, kind: "chain", secondAsk: false, unverified: false, text: "" }
   if (parsed.kind === "none")
     return { allowed: false, kind: "none", secondAsk: false, unverified: false, text: "This collection has no media URI." }
   return { allowed: false, kind: parsed.kind, secondAsk: false, unverified: true, text: parsed.reason }
@@ -346,9 +379,14 @@ export function mediaState(collection, entry) {
   if (parsed.state === "unverified")
     return { state: "unverified", label: "Unverified media", detail: parsed.reason, canLoad: false, canRetry: false, kind: parsed.kind, pixels: null }
   if (entry && entry.state === "ready" && entry.pixels)
-    return { state: "ready", label: parsed.kind === "storage" ? "Verified (Logos Storage)" : "Loaded (https)", detail: "", canLoad: false, canRetry: false, kind: parsed.kind, pixels: entry.pixels }
+    return { state: "ready", label: parsed.kind === "chain" ? "Verified (LEZ)" : parsed.kind === "storage" ? "Verified (Logos Storage)" : "Loaded (https)", detail: "", canLoad: false, canRetry: false, kind: parsed.kind, pixels: entry.pixels }
   if (entry && entry.state === "loading")
-    return { state: "loading", label: "Loading media…", detail: parsed.kind === "storage" ? "Fetching from your Logos Storage node and checking SHA-256…" : "Fetching from " + parsed.host + "…", canLoad: false, canRetry: false, kind: parsed.kind, pixels: null }
+    return { state: "loading", label: "Loading media…", detail: parsed.kind === "chain" ? "Reading the picture from LEZ and checking it…" : parsed.kind === "storage" ? "Fetching from your Logos Storage node and checking SHA-256…" : "Fetching from " + parsed.host + "…", canLoad: false, canRetry: false, kind: parsed.kind, pixels: null }
+  // Every picture on LEZ loads by itself (`chainPictures`), so it is on its way or failed.
+  if (parsed.kind === "chain")
+    return entry && (entry.state === "failed" || entry.state === "unverified")
+      ? { state: "failed", label: "Picture not loaded", detail: entry.error || "The picture couldn't be read from LEZ.", canLoad: false, canRetry: true, kind: "chain", pixels: null }
+      : { state: "loading", label: "Loading media…", detail: "Reading the picture from LEZ and checking it…", canLoad: false, canRetry: false, kind: "chain", pixels: null }
   if (entry && entry.state === "unverified")
     return { state: "unverified", label: "Unverified media", detail: entry.error || "The image didn't match its SHA-256 hash, so it isn't shown.", canLoad: false, canRetry: true, kind: parsed.kind, pixels: null }
   if (entry && entry.state === "failed")
@@ -362,6 +400,22 @@ export function mediaState(collection, entry) {
     kind: parsed.kind,
     pixels: null,
   }
+}
+
+/// The held collections whose picture is a file on LEZ and isn't loaded, loading or failed yet:
+/// `[{program, definition, uri}]`, at most `most` at once.
+export function chainPictures(programs, states, most) {
+  const out = []
+  const seen = new Map()
+  for (const program of programs || [])
+    for (const row of program.holdings || []) {
+      const c = row.collection
+      const key = program.program + ":" + row.definition
+      if (!row.holds || !c || seen.has(key) || (states && states[key]) || out.length >= (most || 24)) continue
+      seen.set(key, true)
+      if (parseMediaUri(c.uri).kind === "chain") out.push({ program: program.program, definition: row.definition, uri: c.uri })
+    }
+  return out
 }
 
 /// Validates a loopback-only Logos Storage node URL typed in Collectibles, or "".

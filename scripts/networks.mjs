@@ -51,6 +51,13 @@ export function profileProblems(profile, file) {
   if (!Array.isArray(chunk)) where("programs.lez_chunk must be a list of base58 account ids (the first is the one written to)");
   else for (const value of chunk) if (!BASE58_ID.test(value)) where(`programs.lez_chunk "${value}" is not a base58 account id`);
   if (Array.isArray(chunk) && new Set(chunk).size !== chunk.length) where("programs.lez_chunk lists an id twice");
+  // nft_collections: the NFT programs Names lists from the start on this network (Collectibles).
+  const nfts = programs.nft_collections ?? [];
+  if (!Array.isArray(nfts)) where("programs.nft_collections must be a list of base58 account ids");
+  else {
+    for (const value of nfts) if (!BASE58_ID.test(value)) where(`programs.nft_collections "${value}" is not a base58 account id`);
+    if (new Set(nfts).size !== nfts.length) where("programs.nft_collections lists an id twice");
+  }
   for (const value of programs.retired_registries ?? []) if (!BASE58_ID.test(value)) where(`retired registry "${value}" is not a base58 account id`);
   if (profile.wrapped_native !== undefined && profile.wrapped_native !== null) {
     const wn = profile.wrapped_native;

@@ -33,6 +33,12 @@ pub const PLAN_VALID: Duration = Duration::from_secs(600);
 const LIST_PATIENCE: Duration = Duration::from_secs(150);
 const INFO_PATIENCE: Duration = Duration::from_secs(30);
 const PLAN_PATIENCE: Duration = Duration::from_secs(150);
+/// The chain reads that check a program before it is listed.
+const CHECK_PATIENCE: Duration = Duration::from_secs(20);
+/// Reading a picture kept on LEZ (`cid://`) back and checking it.
+const CHAIN_IMAGE_PATIENCE: Duration = Duration::from_secs(60);
+/// How the program a network lists from the start is called.
+const BUILT_IN_LABEL: &str = "Logos NFT program";
 /// Rows believed from one answer.
 const MAX_ROWS: usize = 256;
 /// The most a collection's image may be, fetched.
@@ -49,7 +55,7 @@ const STORAGE_RETRY_DELAY: Duration = Duration::from_millis(350);
 
 pub const KEY: &str = "nft";
 
-// ── The program list (per network, user-added, empty to start) ──────────
+// ── The program list (per network: the network table's, then the person's) ──
 
 fn list_path() -> Option<PathBuf> {
     crate::config_dir().map(|dir| dir.join("nft-programs.json"))
@@ -73,6 +79,67 @@ pub fn program_id(text: &str) -> Result<registry::AccountId, String> {
         return Err("that is the native token, not an NFT program".to_owned());
     }
     Ok(id)
+}
+
+/// The longest link or ID read at all (`nft:` and two account IDs of at most 44 letters).
+pub const MAX_LINK: usize = 4 + 44 + 1 + 44;
+
+/// What a person pastes for an NFT program: its ID, or a collection's link
+/// (`nft:<program>/<definition>`, as Logos Pioneers and Collectibles copy it), which also names a
+/// collection the program must have. Anything more in a link (a third part, a query) is refused.
+pub fn program_or_link(text: &str) -> Result<(registry::AccountId, Option<registry::AccountId>), String> {
+    let text = text.trim();
+    let Some(rest) = text.strip_prefix("nft:") else {
+        if text.len() > MAX_LINK {
+            return Err("that is too long for an NFT program's ID or a collection's link".to_owned());
+        }
+        return Ok((program_id(text)?, None));
+    };
+    let damaged = || "that link is damaged or not complete: copy it again (nft:<program>/<collection>)".to_owned();
+    if text.len() > MAX_LINK {
+        return Err(damaged());
+    }
+    let (program, definition) = rest.split_once('/').ok_or_else(damaged)?;
+    let id = |part: &str| registry::parse_account(part).ok().filter(|_| part.bytes().all(|b| b.is_ascii_alphanumeric())).ok_or_else(damaged);
+    let (program, definition) = (id(program)?, id(definition)?);
+    if program == registry::NATIVE_TOKEN {
+        return Err("that is the native token, not an NFT program".to_owned());
+    }
+    Ok((program, Some(definition)))
+}
+
+/// The chain's program loader: a deployed program has its state on its own account.
+const PROGRAM_LOADER: registry::AccountId = [0xFE; 32];
+
+/// Checks on the chain that `program` is an NFT program before it is listed (Names 0.26.9): a
+/// program is deployed there, and it keeps the link's collection in the NFT program's own form;
+/// without a collection, it must run the same code as one this network lists from the start
+/// (`known`). This says what the program is, not who wrote it: a sheet still warns about that.
+pub fn check_program(sequencer: &str, program: registry::AccountId, definition: Option<registry::AccountId>, known: &[registry::AccountId], deadline: registry::Deadline) -> Result<(), String> {
+    let chain = registry::Registry::by(sequencer, PROGRAM_LOADER, deadline);
+    let code = chain.state(&program)?;
+    if code.is_empty() {
+        return Err("there is no such program on this network: the link may be damaged, or for another network".to_owned());
+    }
+    if let Some(definition) = definition {
+        let state = registry::Registry::by(sequencer, program, deadline).state(&definition)?;
+        return match nft_wire::holding(&state) {
+            nft_wire::Holding::Definition(_) => Ok(()),
+            nft_wire::Holding::Empty => Err("that program has no such collection on this network: the link may be damaged, or for another network".to_owned()),
+            _ => Err("that isn't a collection of an NFT program, so nothing was added".to_owned()),
+        };
+    }
+    for id in known {
+        if chain.state(id)? == code {
+            return Ok(());
+        }
+    }
+    Err("the wallet can't tell from its ID alone that this is an NFT program: paste a collection's link of it instead (nft:<program>/<collection>)".to_owned())
+}
+
+/// What a sheet says first about a program this network doesn't list from the start: its whole ID.
+pub fn unknown_warning(program: &str) -> String {
+    format!("Names doesn't know this NFT program: {program}. Go on only if you trust whoever gave you the link.")
 }
 
 /// The programs listed for `network` (a zone and a names network, `Names::served_key`'s).
@@ -675,6 +742,98 @@ pub enum MediaSource {
     Storage { cid: String, sha256: String },
     /// A public `https://` address checked by `media_url`.
     Https(String),
+    /// A file kept on LEZ (`cid://z…`, ChunkTech), read from the same sequencer as the rest.
+    Chain(String),
+}
+
+/// A `cid://` address's CID: `z` and base58 (`lez_chunk_core::encode_cid`), nothing after it.
+fn chain_cid(text: &str) -> Option<String> {
+    let rest = text.strip_prefix("cid://")?;
+    let base58 = |b: u8| b.is_ascii_alphanumeric() && !matches!(b, b'0' | b'O' | b'I' | b'l');
+    ((40..=80).contains(&rest.len()) && rest.starts_with('z') && rest.bytes().all(base58)).then(|| rest.to_owned())
+}
+
+/// The pixels of a file read from LEZ: a PNG or a JPEG by its own first bytes, within the same
+/// limits as every other picture. Anything else is refused.
+pub fn chain_picture(bytes: &[u8]) -> Result<Value, String> {
+    if bytes.len() > MAX_IMAGE_BYTES {
+        return Err(format!("the picture is larger than {} KiB, so it isn't loaded", MAX_IMAGE_BYTES / 1024));
+    }
+    let found = if bytes.starts_with(&PNG_SIGNATURE) { crate::avatar::png_pixels(bytes) } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) { crate::avatar::jpeg_pixels(bytes) } else { None };
+    found.ok_or_else(|| "it isn't a PNG or JPEG picture this wallet can show (at most 1024 pixels a side)".to_owned())
+}
+
+/// The transaction a `lez-chunk` CID names: CIDv1, multicodec `0x300c01`, sha2-256, 32 bytes.
+fn chain_cid_hash(cid: &str) -> Option<[u8; 32]> {
+    const HEAD: [u8; 7] = [0x01, 0x81, 0x98, 0xc0, 0x01, 0x12, 0x20];
+    let number = bs58::decode(cid.strip_prefix('z')?).into_vec().ok()?;
+    number.strip_prefix(&HEAD)?.try_into().ok()
+}
+
+/// The larger of the stored and the original size a ChunkTech manifest starting at `bytes` gives
+/// (`lez_chunk_core::Manifest`, versions 1 and 2), or None when no manifest is there.
+fn manifest_size(bytes: &[u8]) -> Option<u64> {
+    fn take<'a>(rest: &mut &'a [u8], n: usize) -> Option<&'a [u8]> {
+        let (head, tail) = (rest.get(..n)?, rest.get(n..)?);
+        *rest = tail;
+        Some(head)
+    }
+    fn number(rest: &mut &[u8], n: usize) -> Option<u64> {
+        Some(take(rest, n)?.iter().rev().fold(0, |sum, byte| sum << 8 | u64::from(*byte)))
+    }
+    let mut rest = bytes;
+    let version = number(&mut rest, 1).filter(|v| (1..=2).contains(v))?;
+    take(&mut rest, 32)?;
+    let stored = number(&mut rest, 8)?;
+    let piece = number(&mut rest, 4).filter(|p| *p > 0)?;
+    let pieces = number(&mut rest, 4)?;
+    take(&mut rest, 32)?;
+    for _ in 0..2 {
+        let text = number(&mut rest, 4).filter(|len| *len <= 256)?;
+        std::str::from_utf8(take(&mut rest, text as usize)?).ok()?;
+    }
+    if number(&mut rest, 4)? != pieces || pieces == 0 || stored.div_ceil(piece) != pieces {
+        return None;
+    }
+    take(&mut rest, (pieces as usize).checked_mul(32)?)?;
+    if version == 1 {
+        return Some(stored);
+    }
+    take(&mut rest, 1)?;
+    Some(number(&mut rest, 8)?.max(stored))
+}
+
+/// The size of the file whose manifest `transaction` (its bytes) carries: the largest any part of
+/// it gives, wherever the manifest sits in it, so none can be hidden behind another.
+fn stored_size(transaction: &[u8]) -> Option<u64> {
+    (0..transaction.len()).filter_map(|at| manifest_size(&transaction[at..])).max()
+}
+
+/// Refuses a file on LEZ larger than `MAX_IMAGE_BYTES`, stored or unpacked, by its manifest,
+/// before any of it is read or unpacked.
+fn check_chain_size(sequencer: &str, cid: &str, deadline: registry::Deadline) -> Result<(), String> {
+    let hash = chain_cid_hash(cid).ok_or("this picture's address on LEZ is damaged, so it isn't loaded")?;
+    let found = registry::rpc(sequencer, "getTransaction", json!([registry::hex(&hash)]), deadline)?;
+    let bytes = found[0].as_str().and_then(crate::avatar::base64_decode).ok_or("the picture isn't on this network")?;
+    match stored_size(&bytes) {
+        None => Err("the picture's address on LEZ isn't a stored file's, so it isn't loaded".to_owned()),
+        Some(size) if size > MAX_IMAGE_BYTES as u64 => Err(format!("the picture is larger than {} KiB, so it isn't loaded", MAX_IMAGE_BYTES / 1024)),
+        Some(_) => Ok(()),
+    }
+}
+
+/// Reads the file `cid` back from LEZ with the names tool (`names chunk get`), which takes the
+/// manifest and every piece only if their hashes lead to the CID, after `check_chain_size`.
+fn fetch_chain(setup: &cli::Setup, cid: &str) -> Result<Value, String> {
+    check_chain_size(&setup.sequencer, cid, registry::Deadline::after(CHECK_PATIENCE))?;
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let file = std::env::temp_dir().join(format!("names-nft-{}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    let args = vec!["chunk".to_owned(), "get".to_owned(), cid.to_owned(), format!("--out={}", file.display())];
+    let read = cli::run_text(setup, args, CHAIN_IMAGE_PATIENCE);
+    let bytes = std::fs::read(&file);
+    let _ = std::fs::remove_file(&file);
+    read.map_err(|why| format!("the picture couldn't be read from LEZ: {why}"))?;
+    chain_picture(&bytes.map_err(|_| "the picture couldn't be read from LEZ".to_owned())?)
 }
 
 /// Whether `text` is a plausible Logos Storage content ID: 8 to 256 ASCII letters and digits.
@@ -715,6 +874,9 @@ pub fn parse_media_uri(uri: &str) -> Result<MediaSource, String> {
             cid: cid.to_owned(),
             sha256: hash.to_ascii_lowercase(),
         });
+    }
+    if trimmed.starts_with("cid:") {
+        return chain_cid(trimmed).map(MediaSource::Chain).ok_or_else(|| "this picture's address on LEZ is damaged, so it isn't loaded".to_owned());
     }
     Ok(MediaSource::Https(media_url(trimmed)?))
 }
@@ -912,6 +1074,22 @@ pub fn fetch_storage(base_url: &str, cid: &str, expected_sha256: &str) -> Result
 
 // ── Sheets shown, by wallet and digest ──────────────────────────────────
 
+/// The program's label on a sheet and what the sheet warns of. One the network table lists is
+/// named by it when the Program Registry has nothing to say (as the network's token program is);
+/// any other is called unknown first, with its whole ID.
+fn sheet_label(program: &str, registry_label: Option<&Value>, built_in: bool) -> (Value, Vec<String>) {
+    let mut label = provider::label_fields(registry_label);
+    if built_in && label["registry"] != true {
+        label["profile"] = json!(true);
+        label["text"] = json!(BUILT_IN_LABEL);
+    }
+    let mut warnings = provider::label_warnings(&label, "NFT program");
+    if !built_in {
+        warnings.insert(0, unknown_warning(program));
+    }
+    (label, warnings)
+}
+
 /// The sheets this module planned, by `(wallet folder, digest)`, with when: an action starts only
 /// from one of these (a served read may be forgotten, or not kept at all in unit tests).
 /// Each is stamped with when its plan was READ (seconds since 1970), never when it was last shown.
@@ -967,12 +1145,54 @@ impl Names {
         format!("{}#{}", self.zones.current_id(), self.net.id())
     }
 
-    /// The NFT programs built into the network in use: none. Logos's reference NFT program
-    /// (`registry::DEED_NFT_PROGRAM`) was built in on our own rc3 LEZ 0.4 only; the profile's
-    /// chain (the official LEZ testnet) has no deployment of it, and an LNS name's own NFT
-    /// (lez_nft v3) is shown with the name. A custom network's come from its network file.
+    /// The NFT programs the network in use lists from the start (`programs.nft_collections` of
+    /// the network table, Names 0.26.9): on the profile's own chain and in its home zone only, so
+    /// that ID never stands for another program. An LNS name's own NFT (lez_nft v3) is shown with
+    /// the name; a custom network's programs come from its network file.
     pub(crate) fn nft_built_in(&self) -> Vec<Value> {
-        Vec::new()
+        let own = |url: &str| url.trim().trim_end_matches('/').to_owned();
+        if self.net != crate::Net::Lez04 || !self.on_home() || own(&self.sequencer) != own(crate::profile::sequencer()) {
+            return Vec::new();
+        }
+        crate::profile::nft_collections()
+            .iter()
+            .filter_map(|id| program_id(id).ok())
+            .map(|id| json!({ "program": registry::account_text(&id), "label": BUILT_IN_LABEL, "built_in": true }))
+            .collect()
+    }
+
+    /// Adds the program of a pasted link or ID after `check_program` (on a thread of its own:
+    /// busy until the chain answered); the new list.
+    pub(crate) fn nft_program_add_checked(&mut self, given: &str, label: &str) -> String {
+        let (program, definition) = match program_or_link(given) {
+            Ok(found) => found,
+            Err(why) => return crate::reply(Err(why)),
+        };
+        let text = registry::account_text(&program);
+        match self.nft_list() {
+            Err(why) => return crate::reply(Err(why)),
+            // Already listed: nothing to check; an own label may still change.
+            Ok(list) if list.iter().any(|entry| entry["program"] == text.as_str()) => {
+                let built_in = self.nft_built_in().iter().any(|entry| entry["program"] == text.as_str());
+                return crate::reply(if built_in || label.trim().is_empty() { self.nft_programs_listed() } else { self.nft_program_change(&text, label, true) }.map(Value::from));
+            }
+            Ok(_) => {}
+        }
+        let known: Vec<registry::AccountId> = self.nft_built_in().iter().filter_map(|entry| program_id(entry["program"].as_str()?).ok()).collect();
+        let sequencer = self.sequencer.clone();
+        let key = self.served_key("nft-add", &format!("{text}|{}|{sequencer}", definition.map(|id| registry::account_text(&id)).unwrap_or_default()));
+        let snap = self.served.read(&key, Duration::from_secs(30), served::Lane::Own("nft-add".to_owned()), move || {
+            check_program(&sequencer, program, definition, &known, registry::Deadline::after(CHECK_PATIENCE)).map(|()| json!(true))
+        });
+        match snap.value_or("the NFT program") {
+            Err(Ok(busy)) => busy,
+            // Forgotten after answering, so the next press asks the chain again.
+            Err(Err(why)) => {
+                self.served.forget_key(&key);
+                crate::reply(Err(why))
+            }
+            Ok(_) => crate::reply(self.nft_program_change(&text, label, true).map(Value::from)),
+        }
     }
 
     /// The NFT programs of the network in use: the built-in ones, then the person's.
@@ -994,6 +1214,7 @@ impl Names {
             .map(|mut entry| {
                 let label = entry["program"].as_str().and_then(crate::program_registry::label);
                 entry["registry"] = provider::label_fields(label.as_ref());
+                entry["built_in"] = json!(entry["built_in"] == true);
                 entry
             })
             .collect())
@@ -1114,10 +1335,11 @@ impl Names {
                 if let (Some(plan), Some(read_at)) = (&snap.value, snap.read_at) {
                     remember_sheet(&wallet_key, &digest, plan, read_at);
                 }
-                let label = crate::program_registry::label(&registry::account_text(&program));
+                let id = registry::account_text(&program);
+                let label = crate::program_registry::label(&id);
+                let built_in = self.nft_built_in().iter().any(|entry| entry["program"] == id.as_str());
                 served::reply_of(&snap, "The sheet", |plan| {
-                    let label = provider::label_fields(label.as_ref());
-                    let mut warnings = provider::label_warnings(&label, "NFT program");
+                    let (label, mut warnings) = sheet_label(&id, label.as_ref(), built_in);
                     if action.to_their_keys() {
                         warnings.push("This wallet can't check that their private account is ready for this collection; if it isn't, the NFT may never arrive.".to_owned());
                     }
@@ -1224,10 +1446,17 @@ impl Names {
             let program = registry::account_text(&self.nft_listed(program)?);
             let definition = registry::account_text(&registry::parse_account(definition.trim()).map_err(|_| "a collection is written as its definition's account ID".to_owned())?);
             let path = list_path().ok_or("no home folder")?;
-            if !media_allowed(&path, &program, &definition) {
+            let source = parse_media_uri(uri)?;
+            // A file on LEZ comes from the sequencer the collection itself was just read from, so
+            // nobody new learns anything: no tick is asked. Any other place is the person's choice.
+            if !matches!(source, MediaSource::Chain(_)) && !media_allowed(&path, &program, &definition) {
                 return Ok(None);
             }
-            let (key, fetch): (String, Box<dyn FnOnce() -> Result<Value, String> + Send + 'static>) = match parse_media_uri(uri)? {
+            let (key, fetch): (String, Box<dyn FnOnce() -> Result<Value, String> + Send + 'static>) = match source {
+                MediaSource::Chain(cid) => {
+                    let setup = self.cli_setup()?;
+                    (self.served_key(KEY, &format!("image|chain|{cid}|")), Box::new(move || fetch_chain(&setup, &cid)))
+                }
                 MediaSource::Https(url) => (
                     self.served_key(KEY, &format!("image|{program}|{definition}|https|{url}|")),
                     Box::new(move || fetch_image(&url)),
@@ -1308,6 +1537,132 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("names-nft-test-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir.join("nft-programs.json")
+    }
+
+    /// Names 0.26.9: a pasted link names both the program and the collection; anything else in it
+    /// is refused.
+    #[test]
+    fn a_link_is_read_in_full_and_hostile_ones_are_refused() {
+        let link = format!("nft:{PROGRAM}/{ART}");
+        let (program, art) = (registry::parse_account(PROGRAM).unwrap(), registry::parse_account(ART).unwrap());
+        assert_eq!(program_or_link(&format!(" {link} ")), Ok((program, Some(art))));
+        assert_eq!(program_or_link(PROGRAM), Ok((program, None)));
+        let native = registry::account_text(&registry::NATIVE_TOKEN);
+        for bad in [
+            format!("nft:{PROGRAM}"),
+            format!("nft:{PROGRAM}/"),
+            format!("nft:/{ART}"),
+            format!("nft:{PROGRAM}/{}", &ART[..20]),
+            format!("{link}/{BOB}"),
+            format!("{link}?to={BOB}"),
+            format!("{link}#x"),
+            format!("{link}\n{BOB}"),
+            format!("nft:Public/{ART}"),
+            format!("nft:{PROGRAM}/{}", "1".repeat(100_000)),
+            format!("nft:{native}/{ART}"),
+            "1".repeat(100_000),
+            "NFT:".to_owned() + &link[4..],
+        ] {
+            assert!(program_or_link(&bad).is_err(), "{}", &bad[..bad.len().min(120)]);
+        }
+    }
+
+    /// A stand-in chain: `program` is deployed (its loader state is `code`) and keeps `state` on
+    /// `definition`; anything else is an account the chain has never seen.
+    fn chain(code: &'static [u8], state: Vec<u8>) -> String {
+        let loader = registry::account_text(&PROGRAM_LOADER);
+        registry::stub_rpc(move |request| {
+            let asked = &request["params"][0];
+            let bytes: &[u8] = match (asked["account_id"].as_str(), asked["program_account_id"].as_str()) {
+                (Some(PROGRAM | BOB), Some(program)) if program == loader => code,
+                (Some(ART), Some(PROGRAM)) => &state,
+                _ => return registry::rpc_ok(Value::Null),
+            };
+            registry::rpc_ok(json!({ "data": { "actor_states": { asked["program_account_id"].as_str().unwrap(): bytes } } }))
+        })
+    }
+
+    fn art_state() -> Vec<u8> {
+        let mut state = vec![0, 3, 0, 0, 0, b'A', b'r', b't'];
+        state.extend(3_u128.to_le_bytes());
+        state.extend([0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        state
+    }
+
+    #[test]
+    fn a_program_is_checked_on_the_chain_before_it_is_listed() {
+        let id = |text: &str| registry::parse_account(text).unwrap();
+        let (program, art) = (id(PROGRAM), id(ART));
+        let within = || registry::Deadline::after(Duration::from_secs(5));
+        let good = chain(&[1, 2, 3], art_state());
+        assert_eq!(check_program(&good, program, Some(art), &[], within()), Ok(()));
+        // Another network, or a damaged link: the program, or the collection, isn't there.
+        let why = check_program(&good, id("HTBGLgfgTHCaS8CDGDWKd2jZPmJPp6VVMVVXJ4VqWLYq"), Some(art), &[], within()).unwrap_err();
+        assert!(why.contains("another network"), "{why}");
+        let why = check_program(&good, program, Some(program), &[], within()).unwrap_err();
+        assert!(why.contains("no such collection"), "{why}");
+        // A program that isn't an NFT program: its state there is something else.
+        for other in [vec![9, 9, 9], [art_state(), vec![0]].concat(), vec![2; 34]] {
+            let why = check_program(&chain(&[1, 2, 3], other), program, Some(art), &[], within()).unwrap_err();
+            assert!(why.contains("isn't a collection"), "{why}");
+        }
+        // By its ID alone: only with the same code as one the network lists.
+        assert_eq!(check_program(&good, program, None, &[id(BOB)], within()), Ok(()));
+        assert!(check_program(&good, program, None, &[], within()).unwrap_err().contains("paste a collection's link"));
+        // A chain that doesn't answer adds nothing.
+        assert!(check_program("http://127.0.0.1:9", program, Some(art), &[], within()).is_err());
+    }
+
+    #[test]
+    fn a_sheet_calls_any_other_program_unknown_by_its_whole_id() {
+        let (label, warnings) = sheet_label(PROGRAM, None, false);
+        assert!(warnings[0].contains(PROGRAM) && warnings[0].contains("doesn't know"), "{warnings:?}");
+        assert_eq!(label["profile"], Value::Null);
+        // Also when the Program Registry verified its source.
+        let verified = json!({ "text": "Art", "kind": "program", "verified": true, "stale": false, "upgradeable": false });
+        assert_eq!(sheet_label(PROGRAM, Some(&verified), false).1, [unknown_warning(PROGRAM)]);
+        // The network's own: named, no warning; the registry's word still counts when it has one.
+        let (label, warnings) = sheet_label(PROGRAM, None, true);
+        assert_eq!((label["text"].as_str(), warnings.len()), (Some(BUILT_IN_LABEL), 0));
+        let stale = json!({ "text": "Art", "verified": true, "stale": true });
+        assert_eq!(sheet_label(PROGRAM, Some(&stale), true).1.len(), 1);
+    }
+
+    #[test]
+    fn a_picture_on_lez_is_read_by_its_cid_and_only_as_a_picture() {
+        let cid = "zz3MgqSM4ydjCmpFoMogDh5XZnCohL3hooQNzaok1NRXq3FnTuzZw";
+        assert_eq!(parse_media_uri(&format!("cid://{cid}")), Ok(MediaSource::Chain(cid.to_owned())));
+        for bad in ["cid://".to_owned(), format!("cid:{cid}"), format!("cid://{cid}/../x"), format!("cid://{cid}?a"), format!("cid://--out=/x{cid}"), format!("cid://Q{}", &cid[1..]), format!("cid://z{}", "1".repeat(100))] {
+            assert!(parse_media_uri(&bad).is_err(), "{bad}");
+        }
+        let hash = registry::hex(&chain_cid_hash(cid).unwrap());
+        assert_eq!(hash, "3e65d85f63b7e25852ebd2be318d4329b2ba9e6bc73b5fa1a66510bcc6b035da");
+        assert_eq!((chain_cid_hash("z"), chain_cid_hash(&format!("z{}", "z".repeat(60)))), (None, None));
+        assert!(chain_picture(b"<svg xmlns='x'/>").unwrap_err().contains("PNG or JPEG"));
+        assert!(chain_picture(&[0xff, 0xd8, 0xff, 0]).is_err());
+        assert!(chain_picture(&vec![0; MAX_IMAGE_BYTES + 1]).unwrap_err().contains("larger than"));
+    }
+
+    /// A picture's size is read from its manifest first: Logos Pioneers' own, as the public
+    /// testnet answered `getTransaction` on 2026-12-31 (block 19988).
+    #[test]
+    fn a_file_on_lez_is_measured_before_it_is_read() {
+        const REAL: &str = "AAEAAAAQef87XqYSxquTeacNTPaKrOA0YdJwPIExR1nM2hAlDukfexemrORb/9QnYMB4jLsw5X54OvtOV7oB7zgcqQAyAQEAAAAQef87XqYSxquTeacNTPaKrOA0YdJwPIExR1nM2hAlDgAAAAAAAAAAEHn/O16mEsark3mnDUz2iqzgNGHScDyBMUdZzNoQJQ7pH3sXpqzkW//UJ2DAeIy7MOV+eDr7Tle6Ae84HKkAMq0AAAABAiIvKj2VfyI9U7bOOXObWYznxyLx1k8NbW7jn8Ymnyw8JYMAAAAAAAAAAAcAAQAAAC4NtUFJUjq3XkzT9V0KX8hCDmk0xeaiUMhW73fGtbg2HQAAAGxvZ29zLXBpb25lZXJzLXVucmV2ZWFsZWQucG5nCQAAAGltYWdlL3BuZwEAAABSlDUnFMe1y61W+04spG04o6v8R9egBfuEYhn0cGmasAHgkAAAAAAAAAEAAAAQef87XqYSxquTeacNTPaKrOA0YdJwPIExR1nM2hAlDhwBAAAAAAAAAAAAAAAAAAABEHn/O16mEsark3mnDUz2iqzgNGHScDyBMUdZzNoQJQ4wdQAAAAAAAAAAAAAAAAAAAPR+AAAAAAAAAAAAAAAAAAAAAAABAAAAYAAAAOHwzdtkMcU0jNoA5qLVV+9JTRuy47DOPXoJep0/wxvVY0Xsy79k//lBtSzGEoPyJ1EJ2+97V3C0+haLT6jHXTtJy1IdFBtCfhUfb3aupRxRq0dz07PUtwyjo+vaWKmdLwAec7UNO+m6xuEEBJ8KjTeDLE0fadD8DlI0rl82pDRgjA==";
+        const CID: &str = "zz3MgqSM4ydjCmpFoMogDh5XZnCohL3hooQNzaok1NRXq3FnTuzZw";
+        let real = crate::avatar::base64_decode(REAL).unwrap();
+        assert_eq!(stored_size(&real), Some(37088));
+        let within = || registry::Deadline::after(Duration::from_secs(5));
+        let answer = |tx: Vec<u8>| registry::stub_rpc(move |_| registry::rpc_ok(json!([crate::avatar::base64_encode(&tx), 19988])));
+        assert_eq!(check_chain_size(&answer(real.clone()), CID, within()), Ok(()));
+        // The same file claiming to unpack to 4 GiB, also behind a small one.
+        let at = real.windows(8).position(|w| w == 37088_u64.to_le_bytes()).unwrap();
+        let mut bomb = real.clone();
+        bomb[at..at + 8].copy_from_slice(&(1_u64 << 32).to_le_bytes());
+        for tx in [bomb.clone(), [real.clone(), bomb].concat()] {
+            assert!(check_chain_size(&answer(tx), CID, within()).unwrap_err().contains("larger than"));
+        }
+        assert!(check_chain_size(&answer(vec![7; 400]), CID, within()).unwrap_err().contains("isn't a stored file's"));
+        assert!(check_chain_size(&registry::stub_rpc(|_| registry::rpc_ok(Value::Null)), CID, within()).unwrap_err().contains("isn't on this network"));
     }
 
     #[test]

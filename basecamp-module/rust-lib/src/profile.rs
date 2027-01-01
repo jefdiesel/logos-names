@@ -29,6 +29,9 @@ pub struct Profile {
     pub lez_version: String,
     /// The lez_nft program names are tied to, "" when none.
     pub nft: String,
+    /// The NFT programs Collectibles lists from the start (`programs.nft_collections`, Names
+    /// 0.26.9), empty when none: on this network's own chain and home zone only.
+    pub nft_collections: Vec<String>,
     /// The lez-chunk content storage programs (ChunkTech files), empty when none: reads accept
     /// any of them, writes go to the first. `programs.lez_chunk` is a list; one string (a
     /// profile saved before format v2) reads as a list of one.
@@ -116,6 +119,7 @@ impl Profile {
             channel_id: text_of(&json["channel_id"]).to_ascii_lowercase(),
             lez_version: text_of(&json["lez_version"]),
             nft: text_of(&json["programs"]["nft"]),
+            nft_collections: id_list(&json["programs"]["nft_collections"]),
             lez_chunk: id_list(&json["programs"]["lez_chunk"]),
             token: text_of(&json["programs"]["token"]),
             legacy_tokens: id_list(&json["programs"]["legacy_tokens"]),
@@ -194,6 +198,11 @@ pub fn lez_version() -> &'static str {
 /// The lez_nft program the profile's registry ties names to ("" when none).
 pub fn nft() -> &'static str {
     &profile().nft
+}
+
+/// The NFT programs Collectibles lists from the start on the profile's chain, empty when none.
+pub fn nft_collections() -> &'static [String] {
+    &profile().nft_collections
 }
 
 /// The lez-chunk program the profile's chain writes ChunkTech files to: the first in the
@@ -286,6 +295,17 @@ mod tests {
         assert!(!built_in().amm.is_empty() && !built_in().amm_config.is_empty());
         assert_eq!(Profile::parse(r#"{"name":"x","rpc":"http://127.0.0.1:1"}"#).unwrap().token, "");
         assert_eq!(Profile::parse(r#"{"name":"x","rpc":"http://127.0.0.1:1","programs":{"token":" A "}}"#).unwrap().token, "A");
+    }
+
+    /// Names 0.26.9: the NFT program of Logos Pioneers, its games and Zombies comes from the one
+    /// network table; a profile without the list names none.
+    #[test]
+    fn the_profile_names_the_nft_programs_listed_from_the_start() {
+        assert_eq!(built_in().nft_collections, ["DCRRy1brERFcJyHeUXHi84MLrwBB2gxM53kuT9Wxmw6w"]);
+        for other in ["names-test", "local"] {
+            let text = std::fs::read_to_string(format!("{}/../../networks/{other}.json", env!("CARGO_MANIFEST_DIR"))).unwrap();
+            assert!(Profile::parse(&text).unwrap().nft_collections.is_empty(), "{other}");
+        }
     }
 
     /// Names 0.22: the profile's `tokens` give a token's symbol and decimals (not on chain).

@@ -1750,13 +1750,15 @@ pub trait NamesModule: Send + 'static {
     // ── NFTs of the reference NFT program (docs/wallet/NFT.md, nft.rs) ──
     //
     // Every deployment of the NFT program is a different program, so the wallet keeps a list
-    // per network, empty to start. Reads come from a thread of their own (busy until the
+    // per network, starting with the network table's (`programs.nft_collections`). Reads come from a thread of their own (busy until the
     // first is back); actions start only from a sheet's digest. Names app only, except the
     // provider methods below.
 
-    /// The NFT programs listed for the network in use: `[{program, label, added, registry}]`.
+    /// The NFT programs listed for the network in use: `[{program, label, added, registry, built_in}]`.
     fn nft_programs(&mut self) -> String;
-    /// Adds an NFT program (base58) with the person's label; the new list.
+    /// Adds the NFT program of a collection's link (`nft:<program>/<collection>`) or, by its ID,
+    /// one with the same code as a program listed from the start, after checking on the chain that
+    /// it is one (Names 0.26.9; busy until the chain answered); the new list.
     fn nft_program_add(&mut self, program_id: String, label: String) -> String;
     /// Removes an NFT program; the new list.
     fn nft_program_remove(&mut self, program_id: String) -> String;
@@ -2625,7 +2627,7 @@ const WALLET_SDK_VERSION: &str = "1.1";
 /// `get_config` reports it so the Names app can refuse a module from another
 /// release (the app's own metadata asks for at least this at install, but an
 /// older module can still be the one loaded).
-const MODULE_VERSION: &str = "0.26.7";
+const MODULE_VERSION: &str = "0.26.9";
 
 /// A payment whose job left no record (a restart, a folder cleaned): how it ended isn't known.
 /// How long "Check the wallet again" waits for the main account's read.
@@ -13063,7 +13065,7 @@ impl NamesModule for Names {
         if let Err(refused) = only_the_names_app() {
             return reply(Err(refused));
         }
-        reply(self.nft_program_change(&program_id, &label, true).map(Value::from))
+        self.nft_program_add_checked(&program_id, &label)
     }
 
     fn nft_program_remove(&mut self, program_id: String) -> String {
@@ -23915,7 +23917,7 @@ mod tests {
         assert!(names.store().requests.iter().all(|r| r["kind"] != provider::CALL), "nothing was queued");
         // An NFT program in the person's list: asked, with the warning first.
         as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
-        names.nft_program_add(NFT_PROGRAM.into(), String::new());
+        names.nft_program_change(NFT_PROGRAM, "", true).unwrap();
         as_caller(app("tips_ui"));
         let asked = parsed(&names.propose_call(NFT_PROGRAM.into(), "[]".into(), "01".into(), "Mint".into()));
         let id = asked["value"]["request"].as_str().unwrap_or_else(|| panic!("{asked}")).to_owned();
@@ -28865,6 +28867,39 @@ mod tests {
         json!({ "action": "send", "from": format!("Public/{PUBLIC}"), "to": "alice" }).to_string()
     }
 
+    /// Names 0.26.9: on the public testnet the program of Logos Pioneers, its games and Zombies is
+    /// listed from the start and stays; on any other chain or zone it isn't.
+    #[test]
+    fn the_network_s_nft_program_is_listed_from_the_start_on_its_own_chain_only() {
+        let (mut names, dir) = nft_cli("nft-built-in", false);
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        assert_eq!(parsed(&names.nft_programs())["value"], json!([]), "another sequencer");
+        names.sequencer = profile::sequencer().to_owned();
+        let own = profile::nft_collections()[0].clone();
+        let listed = parsed(&names.nft_programs());
+        assert_eq!((listed["value"][0]["program"].as_str(), listed["value"][0]["built_in"].as_bool()), (Some(own.as_str()), Some(true)), "{listed}");
+        assert!(parsed(&names.nft_program_remove(own.clone()))["error"].as_str().unwrap().contains("stays listed"));
+        // Its link adds nothing and asks nobody.
+        let again = parsed(&names.nft_program_add(format!("nft:{own}/{NFT_ART}"), String::new()));
+        assert_eq!(again["value"].as_array().map(Vec::len), Some(1), "{again}");
+        // One added by hand before (the way around in 0.26.7) is there once.
+        names.nft_program_change(&own, "Mine", true).unwrap();
+        assert_eq!(parsed(&names.nft_programs())["value"].as_array().map(Vec::len), Some(1));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A pasted link whose program the chain doesn't have is refused and not listed.
+    #[test]
+    fn a_link_the_chain_doesn_t_confirm_adds_nothing() {
+        let (mut names, dir) = nft_cli("nft-link", false);
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        names.sequencer = registry::stub_rpc(|_| registry::rpc_ok(Value::Null));
+        let refused = parsed(&names.nft_program_add(format!("nft:{NFT_PROGRAM}/{NFT_ART}"), String::new()));
+        assert!(refused["error"].as_str().unwrap().contains("no such program on this network"), "{refused}");
+        assert_eq!(parsed(&names.nft_programs())["value"], json!([]));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn nft_calls_are_the_names_apps_and_need_a_listed_program() {
         let (mut names, dir) = nft_cli("nft-guard", false);
@@ -28873,11 +28908,11 @@ mod tests {
             assert!(parsed(&refused)["error"].as_str().unwrap().contains("only the Names app"), "{refused}");
         }
         as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
-        // The list ships empty; nothing is read or planned for a program not in it.
+        // The list is empty on this stand-in chain; nothing is read or planned for a program not in it.
         assert_eq!(parsed(&names.nft_programs())["value"], json!([]));
         assert_eq!(parsed(&names.nft_holdings())["value"], json!({ "programs": [] }));
         assert!(parsed(&names.nft_sheet(NFT_PROGRAM.into(), send_action()))["error"].as_str().unwrap().contains("isn't in this network's list"));
-        let added = parsed(&names.nft_program_add(NFT_PROGRAM.into(), "Throwaway".into()));
+        let added = json!({ "value": names.nft_program_change(NFT_PROGRAM, "Throwaway", true).unwrap() });
         assert_eq!(added["value"][0]["program"], NFT_PROGRAM, "{added}");
         assert_eq!(added["value"][0]["registry"]["registry"], false, "the registry's status is shown with it");
         let read = parsed(&names.nft_holdings());
@@ -28892,7 +28927,7 @@ mod tests {
     fn an_nft_action_starts_only_from_its_own_sheet_with_a_payer_it_named() {
         let (mut names, dir) = nft_cli("nft-sheet", false);
         as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
-        names.nft_program_add(NFT_PROGRAM.into(), String::new());
+        names.nft_program_change(NFT_PROGRAM, "", true).unwrap();
         // No sheet yet: refused.
         let early = parsed(&names.nft_start(NFT_PROGRAM.into(), send_action(), "00".repeat(32), format!("Private/{PRIVATE}")));
         assert!(early["error"].as_str().unwrap().contains("isn't the action the sheet showed"), "{early}");
@@ -28924,7 +28959,7 @@ mod tests {
     fn a_refused_sheet_never_starts_and_a_failed_job_says_why_plainly() {
         let (mut names, dir) = nft_cli("nft-refused", true);
         as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
-        names.nft_program_add(NFT_PROGRAM.into(), String::new());
+        names.nft_program_change(NFT_PROGRAM, "", true).unwrap();
         let sheet = parsed(&names.nft_sheet(NFT_PROGRAM.into(), send_action()));
         assert_eq!(sheet["value"]["refusal"], nft_wire::ALREADY_HOLDS, "{sheet}");
         let refused = parsed(&names.nft_start(NFT_PROGRAM.into(), send_action(), sheet["digest"].as_str().unwrap().into(), format!("Private/{PRIVATE}")));
@@ -28937,7 +28972,7 @@ mod tests {
     fn an_app_lists_nfts_and_proposes_a_transfer_only_through_its_own_grant_and_the_sheet() {
         let (mut names, dir) = nft_cli("nft-provider", false);
         as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
-        names.nft_program_add(NFT_PROGRAM.into(), String::new());
+        names.nft_program_change(NFT_PROGRAM, "", true).unwrap();
         as_caller(app("gallery_ui"));
         // Nothing without the NFT grant; account access doesn't give it.
         assert!(parsed(&names.granted_nfts())["error"].as_str().unwrap().contains("request_nft_access"));
@@ -29008,7 +29043,7 @@ mod tests {
     fn a_membership_proof_needs_no_access_shows_the_specs_sheet_and_fails_closed_without_a_pinned_gate() {
         let (mut names, dir) = nft_cli("nft-proof", false);
         as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
-        names.nft_program_add(NFT_PROGRAM.into(), String::new());
+        names.nft_program_change(NFT_PROGRAM, "", true).unwrap();
         // The holding the proof would use must be private: give the private account a copy.
         as_caller(app("door_ui"));
         let ask = json!({ "program": NFT_PROGRAM, "collection": NFT_ART, "purpose": "Check in", "nonce": "ab".repeat(32) }).to_string();
@@ -29095,7 +29130,7 @@ mod tests {
         let (mut names, dir) = with_wallet("nft-proof-run", &format!("case \"$*\" in *\"module nft holdings\"*) echo '{holdings}' ;; esac"));
         names.zones = zones::Zones::new(zones::Zone { name: String::new(), channel: Some("ba".repeat(32)), sequencer: "http://127.0.0.1:9".into(), wallet: None, token_program: None });
         as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
-        names.nft_program_add(NFT_PROGRAM.into(), String::new());
+        names.nft_program_change(NFT_PROGRAM, "", true).unwrap();
         let network = names.nft_network();
         let path = config_dir().unwrap().join("nft-programs.json");
         let mut all: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
@@ -29162,7 +29197,7 @@ mod tests {
         ], "pending": [] });
         let (mut names, dir) = with_wallet("nft-handles", &format!("case \"$*\" in *\"module nft holdings\"*) echo '{holdings}' ;; esac"));
         as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
-        names.nft_program_add(NFT_PROGRAM.into(), String::new());
+        names.nft_program_change(NFT_PROGRAM, "", true).unwrap();
         as_caller(app("gallery_ui"));
         let id = parsed(&names.request_nft_access("art".into()))["value"]["request"].as_str().unwrap().to_owned();
         // While the registry is asked who publishes the app, nothing is granted (rule M-2).
@@ -29217,7 +29252,7 @@ mod tests {
         let (mut names, dir) = with_wallet("nft-stale-plan", &format!("case \"$*\" in *\"module nft plan\"*) cat > /dev/null; sleep 1.5; echo '{plan}' ;; esac"));
         names.served = served::Served::threaded();
         as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
-        names.nft_program_add(NFT_PROGRAM.into(), String::new());
+        names.nft_program_change(NFT_PROGRAM, "", true).unwrap();
         let action = json!({ "action": "burn", "from": format!("Public/{PUBLIC}") }).to_string();
         // The first read is under way: busy, never an empty sheet.
         assert_eq!(parsed(&names.nft_sheet(NFT_PROGRAM.into(), action.clone()))["busy"], true);
@@ -29247,7 +29282,7 @@ mod tests {
 
         let (mut names, dir) = nft_cli("nft-storage-media", false);
         as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
-        names.nft_program_add(NFT_PROGRAM.into(), String::new());
+        names.nft_program_change(NFT_PROGRAM, "", true).unwrap();
 
         // Default node URL is loopback; non-loopback is refused.
         let initial = parsed(&names.nft_storage_node());

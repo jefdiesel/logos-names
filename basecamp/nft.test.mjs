@@ -1,5 +1,5 @@
 // Checks Collectibles' rules (qml/nft.mjs). Run with: node basecamp/nft.test.mjs
-import { capabilityTitle, VPK_HEX, MAX_MEDIA_URI, DEFAULT_STORAGE_URL, privacyLabel, parseMediaUri, mediaState, errorIsUnverified, storageNodeProblem, collectionCards, leftLine, splitRunningJobs, payerLinkLine, listAccounts, tickedFor, pruneTicks, proofLine, proofKind, proofPublicLine, proofGoodToKnow, proofChecksLine, capabilityVerb, readyRows, privateOnly, accountShown, idShown, tokenLine, collectionTitle, metadataRows, accountGroups, collectionCounts, receiveChoices, collectionLink, linkOf, toProblem, toTheirKeys, approveWhy, defaultPayer, jobLine, jobEnded, imageConsent, burnConfirm } from "./qml/nft.mjs";
+import { capabilityTitle, VPK_HEX, MAX_MEDIA_URI, DEFAULT_STORAGE_URL, privacyLabel, parseMediaUri, mediaState, errorIsUnverified, storageNodeProblem, collectionCards, leftLine, splitRunningJobs, payerLinkLine, listAccounts, tickedFor, pruneTicks, proofLine, programKnown, unknownProgramLine, programForId, chainPictures, proofKind, proofPublicLine, proofGoodToKnow, proofChecksLine, capabilityVerb, readyRows, privateOnly, accountShown, idShown, tokenLine, collectionTitle, metadataRows, accountGroups, collectionCounts, receiveChoices, collectionLink, linkOf, toProblem, toTheirKeys, approveWhy, defaultPayer, jobLine, jobEnded, imageConsent, burnConfirm } from "./qml/nft.mjs";
 import { itemOf, deedNameOf, isDeed, itemDescription, itemFields, editionLines, registryLine, ownerShown, toName, nameStep, namePreview, itemSendWhy, GRACE_MS } from "./qml/nft.mjs";
 import { readFileSync } from "node:fs";
 
@@ -45,6 +45,26 @@ check("collectionLink link", collectionLink(linkOf(PROGRAM, ART), ""), { program
 check("collectionLink id", collectionLink(ART, PROGRAM), { program: PROGRAM, definition: ART });
 check("collectionLink id without program", collectionLink(ART, "").problem !== undefined, true);
 check("collectionLink junk", collectionLink("https://x", PROGRAM).problem !== undefined, true);
+
+// 0.26.9: a link from Logos Pioneers is enough, whatever the program list holds.
+const LOGOS_NFT = JSON.parse(readFileSync(new URL("../networks/lez-testnet.json", import.meta.url), "utf8")).programs.nft_collections[0];
+const onNetwork = [{ program: LOGOS_NFT, built_in: true }, { program: PROGRAM, built_in: false }];
+check("a link with an empty program list", collectionLink(linkOf(LOGOS_NFT, ART), programForId([])), { program: LOGOS_NFT, definition: ART });
+check("hostile links are refused", ["nft:" + PROGRAM, "nft:" + PROGRAM + "/", "nft:" + PROGRAM + "/" + ART + "/" + BOB, "nft:" + PROGRAM + "/" + ART + "?to=" + BOB, "nft:" + PROGRAM + "/" + ART + "#x", "nft:" + PROGRAM + "/" + ART.slice(0, 20), "nft:" + PROGRAM + " /" + ART, "nft:0OIl" + PROGRAM.slice(4) + "/" + ART, "nft:" + PROGRAM + "/" + "1".repeat(100000), "x".repeat(100000), "nft:" + PROGRAM + "/" + ART + "\n" + BOB].map((t) => collectionLink(t, LOGOS_NFT).program), Array(11).fill(undefined));
+check("a damaged link says so", collectionLink("nft:" + PROGRAM + "/", LOGOS_NFT).problem, "That link is damaged or not complete. Copy it again.");
+check("programKnown", [programKnown(onNetwork, LOGOS_NFT), programKnown(onNetwork, PROGRAM), programKnown(onNetwork, BOB)], [{ listed: true, builtIn: true }, { listed: true, builtIn: false }, { listed: false, builtIn: false }]);
+check("the network's own program needs no warning", unknownProgramLine(collectionLink(linkOf(LOGOS_NFT, ART), ""), onNetwork), "");
+check("any other is called unknown with its whole ID, added or not", [PROGRAM, BOB].map((p) => { const t = unknownProgramLine({ program: p, definition: ART }, onNetwork); return t.includes(p) && t.includes("doesn't know"); }), [true, true]);
+check("programForId", [programForId([]), programForId([onNetwork[1]]), programForId(onNetwork), programForId([onNetwork[1], { program: BOB }])], ["", PROGRAM, LOGOS_NFT, ""]);
+// 0.26.9: pictures kept on LEZ. These two are real: Logos Pioneers' and Darts test v3's.
+const CID = "cid://zz3MgqSM4ydjCmpFoMogDh5XZnCohL3hooQNzaok1NRXq3FnTuzZw";
+const onLez = { definition: ART, name: "Art", uri: CID };
+check("cid:// is a picture on LEZ", [parseMediaUri(CID).kind, parseMediaUri("cid://zz3MgqSM4whNFtV1DrtZPQsJnrmbmKsXssgRMUFJcECXbRYkYVPMd").kind, mediaState(onLez, null).state, mediaState(onLez, { state: "failed", error: "No." }).canRetry, imageConsent(CID, true).allowed], ["chain", "chain", "loading", true, false]);
+check("damaged cid:// addresses aren't loaded", ["cid://", "cid:" + CID.slice(6), CID + "/../x", CID + "?a", "cid://Q" + CID.slice(7), "cid://z" + "1".repeat(200), "cid://z0" + CID.slice(8)].map((u) => parseMediaUri(u).state), Array(7).fill("unverified"));
+const heldOnLez = [{ program: LOGOS_NFT, holdings: [{ holds: true, definition: ART, collection: onLez }, { holds: true, definition: ART, collection: onLez }, { holds: true, definition: BOB, collection: { ...onLez, uri: "https://x.example/a.png" } }, { holds: false, definition: PROGRAM, collection: onLez }] }];
+check("chainPictures: each held LEZ picture once, none already asked", [chainPictures(heldOnLez, {}, 24).length, chainPictures(heldOnLez, { [LOGOS_NFT + ":" + ART]: { state: "loading" } }, 24).length], [1, 0]);
+const page = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+check("Receive an NFT never waits for a program list", [/nftPrograms\.length > 0/.test(page), page.includes('Part { visible: root.namesNet === "0.4"; text: "Receive an NFT" }')], [false, true]);
 
 check("toProblem good", ["alice", "alice.lez", "Public/" + BOB, "Private/" + BOB, "ab".repeat(32) + ":" + "cd".repeat(1184)].map(toProblem), ["", "", "", "", ""]);
 // Real receiving keys: a 1184-byte vpk. Any other length is refused here as in the module.

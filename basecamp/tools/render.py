@@ -314,7 +314,7 @@ BRIDGE = r"""
             if (/^nft_/.test(method) || method === "set_nft_storage_node") {
                 var nm = mock.nft || {}
                 if (method === "nft_collection") return ok((nm.info || {})[args[1]] || null)
-                if (method === "nft_programs") return ok(nm.programs || [])
+                if (method === "nft_programs" || method === "nft_program_add") return ok(nm.programs || [])
                 if (method === "nft_holdings") return nm.readError ? JSON.stringify({ success: false, busy: true, value: null, error: "still reading your nfts; this updates in a moment" }) : ok({ programs: nm.read || [] })
                 if (method === "nft_sheet") return JSON.stringify({ success: true, value: nm.sheet, error: null, digest: "ab".repeat(32), warnings: nm.warnings || [], program_label: nm.label || null })
                 if (method === "nft_storage_node") return ok({ url: nm.storageNode || "http://127.0.0.1:8080", "default": "http://127.0.0.1:8080" })
@@ -2686,6 +2686,32 @@ SCENARIOS["welcome-net04-restore"] = 'root.setWalletNet("0.4"); Qt.callLater(fun
 MOCKS["welcome-net04-restore"] = dict(NO_WALLET, noNames=True)
 SCENARIOS["backup-restored-kept"] = SCENARIOS["backup-restored"]
 MOCKS["backup-restored-kept"] = {"backup": {"backup_restore": dict(MOCKS["backup-restored"]["backup"]["backup_restore"], kept="/Users/you/.config/logos-names/lez-0.4.1/wallet/wallet_config.json.before-restore")}}
+
+
+# Names 0.26.9: Receive an NFT with the network's own program listed (and with a pasted link of an
+# unknown one, its sheet and a refused link), a picture kept on LEZ, and the narrow Welcome and Search.
+NFT_OWN = "DCRRy1brERFcJyHeUXHi84MLrwBB2gxM53kuT9Wxmw6w"
+_OWN = [{"program": NFT_OWN, "label": "Logos NFT program", "built_in": True, "registry": {"registry": False}}]
+_LEZ_COLL = dict(NFT_COLL, name="Logos Pioneers", uri="cid://zz3MgqSM4ydjCmpFoMogDh5XZnCohL3hooQNzaok1NRXq3FnTuzZw")
+_OWN_READ = [dict(NFT_READ[0], program=NFT_OWN, label="Logos NFT program", pending=[], holdings=[dict(NFT_READ[0]["holdings"][0], collection=_LEZ_COLL)],
+                  collections=[{"definition": NFT_ART, "name": "Logos Pioneers", "readable": True, "count": 1, "accounts": []}])]
+_LINK = 'nftReceiveField.text = "nft:%s/%s"'
+_UNKNOWN = "Names doesn't know this NFT program: " + NFT_P + ". Go on only if you trust whoever gave you the link."
+for _key, _mock, _then in [
+    ("nft-receive-start", {"programs": _OWN, "read": []}, ""),
+    ("nft-receive-own", {"programs": _OWN, "read": _OWN_READ}, _LINK % (NFT_OWN, NFT_ART)),
+    ("nft-receive-unknown", {"programs": _OWN, "read": []}, _LINK % (NFT_P, NFT_ART)),
+    ("nft-receive-damaged", {"programs": _OWN, "read": []}, 'nftReceiveField.text = "nft:%s/"; root.nftLinkStatus = "That program has no such collection on this network: the link may be damaged, or for another network."; root.nftLinkKind = "problem"' % NFT_P),
+    ("nft-receive-unknown-sheet", {"programs": _OWN, "read": [], "warnings": [_UNKNOWN] + NFT_LABEL_WARN, "sheet": nft_sheet("init", False, ["The account and the collection are public."], [], ["An account takes NFTs of one collection, after it says so in a small transaction."])},
+     'root.nftOpenSheet("Getting an account ready for this collection", "%s", { action: "init", definition: "%s", "new": "public" }, null, null)' % (NFT_P, NFT_ART)),
+]:
+    for _w in (1280, 390):
+        _s = _key + "-" + str(_w)
+        MOCKS[_s], WIDTHS[_s], HEIGHTS[_s] = {"nft": _mock}, _w, 1800 if _w == 1280 else 2600
+        SCENARIOS[_s] = OPEN_NFT % (("Qt.callLater(function() { " + _then + " })") if _then else "")
+SCENARIOS["welcome-net04-nocli-390"], MOCKS["welcome-net04-nocli-390"], WIDTHS["welcome-net04-nocli-390"] = SCENARIOS["welcome-net04-nocli"], MOCKS.get("welcome-net04-nocli", {}), 390
+SCENARIOS["welcome-net04-restore-390"], MOCKS["welcome-net04-restore-390"], WIDTHS["welcome-net04-restore-390"] = SCENARIOS["welcome-net04-restore"], MOCKS["welcome-net04-restore"], 390
+SCENARIOS["sites-390"], MOCKS["sites-390"], WIDTHS["sites-390"], HEIGHTS["sites-390"] = 'root.go("search")', {}, 390, 1300
 
 
 HEIGHTS.update({"profile-chosen": 1300, "profile-chosen-390": 1500, "profile-style": 1700, "profile-problem": 1500, "profile-shown": 1100})
