@@ -1020,7 +1020,7 @@ import { inscribeTitle, inscribeChoice, inscribeFirstChoice, inscribeFee, inscri
 
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   const create = qml.slice(qml.indexOf("function createWallet() {"), qml.indexOf("function createWalletNow("));
-  check("Main.qml: the wallet is made only once the note is kept", [create.includes('"cli_create_wallet"'), /keepPhrasePending\([\s\S]*?phrasePendingWith[\s\S]*?function\(had\) \{\s*createWalletNow\(dir, !had\[dir\]\)/.test(create), (qml.match(/askLater\("cli_create_wallet"/g) || []).length], [false, true, 1]);
+  check("Main.qml: the wallet is made only once the note is kept", [create.includes('"cli_create_wallet"'), /keepPhrasePending\([\s\S]*?phrasePendingWith[\s\S]*?function\(had\) \{\s*createWalletNow\(dir, !had\[dir\], Date\.now\(\) \+ 30000\)/.test(create), (qml.match(/askLater\("cli_create_wallet"/g) || []).length], [false, true, 1]);
   const now = qml.slice(qml.indexOf("function createWalletNow("), qml.indexOf("function restoreWallet("));
   check("Main.qml: making it drops the note only when the module says a wallet was there already", [(now.match(/phraseSettled\(/g) || []).length, /if \(fresh && \/\^there is a wallet in \.\* already\/\.test\(String\(message\)\)\)\s*phraseSettled\(\[dir\]\)/.test(now)], [1, true]);
   check("Main.qml: no note kept, no wallet made", /\}, function\(message\) \{\s*walletBusy = false\s*walletError = "[^"]*no wallet was made/.test(create), true);
@@ -2827,7 +2827,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes("From a public account (5-min commit wait)"),
     // 0.21.9: no "reveal within 1 minute" (the transaction's time check, not a deadline).
     qml.includes("step 2 goes out by itself about 5 minutes after step 1") && !qml.includes("reveal within 1 minute"),
-    qml.includes("A public commit waits 5 minutes; step 2 then goes out by itself while Names is open."),
+    qml.includes("Logic.commitSentLine(name, Logic.termLabel(term), value ? value.wait_minutes : 5)"),
   ], [true, true, true]);
 
   // #13: tokenSend passes toPublic on LEZ 0.4 for LNS names.
@@ -2844,9 +2844,9 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   ], [true, true, true, true, false]);
 
   // Version 0.21.2 in Main.qml and metadata.json.
-  check("Main.qml version: app 0.26.13, module 0.26.11", [
-    qml.includes('readonly property string neededModule: "0.26.11"'),
-    qml.includes('readonly property string appVersion: "0.26.13"'),
+  check("Main.qml version: app 0.26.14, module 0.26.12", [
+    qml.includes('readonly property string neededModule: "0.26.12"'),
+    qml.includes('readonly property string appVersion: "0.26.14"'),
   ], [true, true]);
 }
 
@@ -2888,7 +2888,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   const logicSrc = readFileSync(new URL("./qml/logic.mjs", import.meta.url), "utf8");
   const meta = JSON.parse(readFileSync(new URL("./metadata.json", import.meta.url), "utf8"));
-  check("metadata.json version 0.26.13 (module 0.26.11)", [meta.version, meta.dependencies[0].version], ["0.26.13", ">=0.26.11"]);
+  check("metadata.json version 0.26.14 (module 0.26.12)", [meta.version, meta.dependencies[0].version], ["0.26.14", ">=0.26.12"]);
   check("Main.qml stops calling it payment address (lezpay:...)", [
     qml.includes("payment address (lezpay:"),
     qml.includes("Your payment address"),
@@ -2952,8 +2952,8 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes("chunkProgressTimer"),
     qml.includes('import "vesting.mjs"'),
     qml.includes('id: vestFlick'),
-    qml.includes('readonly property string neededModule: "0.26.11"'),
-    qml.includes('readonly property string appVersion: "0.26.13"'),
+    qml.includes('readonly property string neededModule: "0.26.12"'),
+    qml.includes('readonly property string appVersion: "0.26.14"'),
     !qml.includes("!value.cli && cliPath === \"\" && !toolAutoTried"),
   ], [true, true, true, true, false, false, false, false, false, false, true, true, true]);
 }
@@ -3053,7 +3053,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     modMeta.version,
     Array.isArray(modMeta.dependencies) && modMeta.dependencies.length === 0,
     (appMeta.dependencies || []).some(d => d.name === "delivery_module"),
-  ], ["0.26.11", true, true]);
+  ], ["0.26.12", true, true]);
 
   check("Main.qml removes chat_module completely", [
     qml.includes("chat_module"),
@@ -3847,12 +3847,12 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   // 0.23.8: multi-step token sends finish in one job, honest fees, not-sent copy, duplicate guard.
   // 0.23.9: headless round 1 fixes (faucet profile URL, live registration hold, followed sends, balances, narrow Assets, Send/Swap copy).
   // 0.23.10: a pool job re-reads the token accounts it moves tokens through (round 3 E-b).
-  check("0.26.13: the app, and module 0.26.11", [
+  check("0.26.14: the app, and module 0.26.12", [
     appMeta.version,
     appMeta.dependencies[0].version,
     modMeta.version,
-    libRs.includes('const MODULE_VERSION: &str = "0.26.11";'),
-  ], ["0.26.13", ">=0.26.11", "0.26.11", true]);
+    libRs.includes('const MODULE_VERSION: &str = "0.26.12";'),
+  ], ["0.26.14", ">=0.26.12", "0.26.12", true]);
 }
 
 // Names 0.21 (call_reaches_tokens): a public call that reaches token accounts shows what its trial
@@ -4379,6 +4379,26 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     "Step 1 of 2 sent. Finishing at 14:21. Keep Names open.",
     "Step 1 of 2 sent. Finishing at 14:21. Keep Names open.",
   ]);
+}
+
+// 0.26.14: a server that is behind, a press that came too early, and a registration Names was closed on.
+{
+  const L = await import("./qml/logic.mjs");
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  const item = { name: "alice", ready_at: 1000000 };
+  check("server behind: the row says why step 2 waits, and nothing else says it", [
+    L.registerProgressLine(item, () => "14:21", null, 1120000, true), L.registerProgressLine(item, () => "14:21", { text: "alice is yours." }, 1120000, true),
+    L.serverBehind("the network's server is behind, so nothing was sent yet"), L.serverBehind("waiting for the chain's next block (one a minute) before sending"), L.serverBehind(undefined)],
+    ["Step 1 of 2 sent. The network's server is behind. Step 2 goes out as soon as it catches up. Keep Names open.", "alice is yours.", true, false, false]);
+  check("step 1 sent: the wait the module chose", [/A public commit waits 5 minutes; step 2/.test(L.commitSentLine("alice", "1 year", 5)), /waits 5 minutes/.test(L.commitSentLine("alice", "1 year", undefined)), /server is behind, so the wait is 15 minutes instead of 5; step 2/.test(L.commitSentLine("alice", "1 year", 15))], [true, true, true]);
+  const busy = "The wallet is busy; still working.";
+  check("pressed before Names had read its tool: asked again", [L.stillStarting("Still reading the names CLI's version; this updates in a moment.", busy), L.stillStarting(busy, busy), L.stillStarting("there is a wallet in /x already", busy), L.stillStarting("the names module didn't answer", busy)], [true, true, false, false]);
+  check("the early press ends after 30 seconds, for both", [/stillStarting\(message, moduleBusy\)[\s\S]{0,200}createWalletNow\(dir, fresh, until\)/.test(qml), /stillStarting\(message, moduleBusy\)[\s\S]{0,200}restoreWalletNow\(phrase, until\)/.test(qml), (qml.match(/Names is still starting\. Press (Create|Restore) my wallet again\./g) || []).length], [true, true, 2]);
+  const kept = L.registerBegunRead('{"name":"alice","registry":"R"}');
+  check("closed before step 1 was sent: said, unless it shows or belongs elsewhere", [
+    L.registerBegunLine(kept, "R", [], []), L.registerBegunLine(kept, "R", [], [{ name: "alice" }]), L.registerBegunLine(kept, "R", [{ name: "alice" }], []), L.registerBegunLine(kept, "S", [], []), L.registerBegunLine(null, "R", [], []),
+    L.registerBegunRead(""), L.registerBegunRead("{"), L.registerBegunRead('{"name":"A B","registry":"R"}')],
+    ["Your registration of alice wasn't sent. Press Register again.", "", "", "", "", null, null, null]);
 }
 
 // 0.21.7: the pay-address write made with Make main has its own Activity title.
@@ -6710,7 +6730,7 @@ console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
     [at(0), at(20), at(75), at(180), at(599), at(700)],
     [who + ": sending it publicly, one block (about 60 seconds).",
      who + ": sending it publicly, one block (about 60 seconds), 20s so far.",
-     who + ": sending it publicly; its block is taking longer than the usual 60 seconds, 75s so far.",
+     who + ": sending it publicly; its block is taking longer than the usual 60 seconds, 75s so far. It's sent; don't send it again.",
      who + ": taking longer than usual: the network is slow. It's sent; don't send it again. 3 min so far.",
      who + ": taking longer than usual: the network is slow. It's sent; don't send it again. 9 min so far.",
      who + ": not in a block yet, still checking. It's sent; don't send it again. 11 min so far."])

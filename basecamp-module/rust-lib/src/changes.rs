@@ -696,14 +696,16 @@ impl Registry {
     /// without revealing the name, its identifier or `owner`. Returns the
     /// change and the time it claims; the reveal ([`Self::reveal`]) is valid
     /// from [`PUBLIC_MIN_COMMIT_AGE_MS`](crate::registry::PUBLIC_MIN_COMMIT_AGE_MS) after it.
-    pub fn commit(&self, name: &str, derived: &Derived, owner: &AccountId, secret: &[u8; 32], term: u8) -> Result<(Change, u64), String> {
-        let now = self.public_claim_time()?;
+    /// `public` false takes the slower `Commit` (ten-minute windows, a wait of 15 minutes), for a
+    /// server that is behind; the name is held in public either way.
+    pub fn commit(&self, name: &str, derived: &Derived, owner: &AccountId, secret: &[u8; 32], term: u8, public: bool) -> Result<(Change, u64), String> {
+        let now = self.claim_time(public)?;
         let (_, tier, charge, _, settings) = self.claimable(name, derived, owner, term, now)?;
         let slot = slot_id(name, &derived.id);
         let promised = commitment(&slot, &owner_tag(&slot, owner), secret);
         let mut change = Change::new(
             &self.program,
-            encode_commit_public(&promised, now),
+            if public { encode_commit_public(&promised, now) } else { encode_commit(&promised, now) },
             *owner,
             vec![registry_actor(&self.program, commitment_seed(&promised))],
         );
@@ -720,7 +722,8 @@ impl Registry {
     /// Step 2 of registering: reveals the commitment made with `secret` and
     /// claims `name` for `owner` for `term`, with a first profile that holds the name, `owner`
     /// as the account it is paid at, this installation's chat address when known, and,
-    /// when `private_keys` are given, where it can be paid privately.
+    /// when `private_keys` are given, where it can be paid privately. `public`: as its commit was.
+    #[allow(clippy::too_many_arguments)]
     pub fn reveal(
         &self,
         name: &str,
@@ -729,9 +732,10 @@ impl Registry {
         secret: &[u8; 32],
         term: u8,
         private_keys: Option<([u8; 32], Vec<u8>)>,
+        public: bool,
     ) -> Result<Change, String> {
-        // A public Register is valid only in the commit's 1-minute window: claimed as the commit is.
-        let now = self.public_claim_time()?;
+        // A Register is valid only in its commit's window (1 or 10 minutes): claimed as the commit is.
+        let now = self.claim_time(public)?;
         let (length, tier, charge, existing, settings) = self.claimable(name, derived, owner, term, now)?;
         let slot = slot_id(name, &derived.id);
         let p_tier = price_tier_for_len(name.len());
@@ -1679,25 +1683,38 @@ mod tests {
 
     /// `LIVE_NEW_NAME`, unregistered: the module commits, waits, reveals; the name resolves to
     /// its holder's account and the chat address from its first block, with nothing after.
+    /// `LIVE_SLOW=1`: with the slower commit a server that is behind gets (`Commit`, 15 minutes).
     #[test]
-    #[ignore = "sends to a live chain and waits 15 minutes"]
+    #[ignore = "sends to a live chain and waits up to 15 minutes"]
     fn live_module_register() {
+        use crate::registry::{local_now, MIN_COMMIT_AGE_MS, PUBLIC_MIN_COMMIT_AGE_MS};
         let (registry, setup, holder) = live();
         let name = std::env::var("LIVE_NEW_NAME").unwrap();
+        let public = std::env::var("LIVE_SLOW").is_err();
         let derived = derive(&name);
         let secret: [u8; 32] = crate::registry::fresh_bytes().unwrap();
-        let (commit, made) = registry.commit(&name, &derived, &holder, &secret, crate::changes::REGISTER_TERM).expect("a commit");
-        println!("commit tx {}", crate::wallet::send(&setup, &commit).expect("commit sent"));
-        loop {
-            let now = Registry::new(&registry.sequencer, registry.program).now().unwrap();
-            if now >= made + crate::registry::PUBLIC_MIN_COMMIT_AGE_MS {
-                break;
+        let fresh = || Registry { deadline: crate::registry::Deadline::after(std::time::Duration::from_secs(600)), ..registry.clone() };
+        // Busy is the wait for a newer block: asked again, as the app does.
+        let sent = |what: &str, step: &dyn Fn(&Registry) -> Result<(Change, u64), String>| loop {
+            let registry = fresh();
+            match step(&registry) {
+                Ok((change, claimed)) => {
+                    println!("{what}: claims {claimed}, the last block is {} s old", (local_now() - registry.now().unwrap()) / 1000);
+                    println!("{what} tx {}", crate::wallet::send(&setup, &change).unwrap_or_else(|why| panic!("{what}: {why}")));
+                    break claimed;
+                }
+                Err(why) if why.starts_with(crate::BUSY_MARK) => std::thread::sleep(std::time::Duration::from_secs(6)),
+                Err(why) => panic!("{what}: {why}"),
             }
+        };
+        let term = crate::changes::REGISTER_TERM;
+        let made = sent("commit", &|registry| registry.commit(&name, &derived, &holder, &secret, term, public));
+        let ready = made + if public { PUBLIC_MIN_COMMIT_AGE_MS } else { MIN_COMMIT_AGE_MS };
+        while fresh().now().unwrap() < ready {
             std::thread::sleep(std::time::Duration::from_secs(30));
         }
-        let fresh = Registry { deadline: crate::registry::Deadline::after(std::time::Duration::from_secs(600)), ..registry.clone() };
-        let reveal = fresh.reveal(&name, &derived, &holder, &secret, crate::changes::REGISTER_TERM, None).expect("a reveal");
-        println!("reveal tx {}", crate::wallet::send(&setup, &reveal).expect("reveal sent"));
+        sent("reveal", &|registry| registry.reveal(&name, &derived, &holder, &secret, term, None, public).map(|change| (change, registry.now().unwrap())));
+        let fresh = fresh();
         let record = fresh.record(&name, &derived).unwrap().expect("registered");
         println!("after: account {:?} texts {:?}", record.profile.account.map(|a| account_text(&a)), record.profile.texts);
         assert!(record.is_held_by(&derived.id, &holder));

@@ -2633,7 +2633,7 @@ const WALLET_SDK_VERSION: &str = "1.1";
 /// `get_config` reports it so the Names app can refuse a module from another
 /// release (the app's own metadata asks for at least this at install, but an
 /// older module can still be the one loaded).
-const MODULE_VERSION: &str = "0.26.11";
+const MODULE_VERSION: &str = "0.26.12";
 
 /// A payment whose job left no record (a restart, a folder cleaned): how it ended isn't known.
 /// How long "Check the wallet again" waits for the account's read.
@@ -3721,8 +3721,11 @@ impl Commitment {
 
     /// When the reveal may be sent, in chain time.
     fn ready_at(&self) -> u64 {
-        let wait = if self.public { registry::PUBLIC_MIN_COMMIT_AGE_MS } else { registry::MIN_COMMIT_AGE_MS };
-        self.made.saturating_add(wait)
+        self.made.saturating_add(self.wait_ms())
+    }
+
+    fn wait_ms(&self) -> u64 {
+        if self.public { registry::PUBLIC_MIN_COMMIT_AGE_MS } else { registry::MIN_COMMIT_AGE_MS }
     }
 
     /// Whether a reveal claiming `chain_now` can still land before the
@@ -6766,7 +6769,7 @@ impl Names {
                 // The list first: it can take long, and the reads and the time claimed come after it.
                 shortlist::length_proof(&derived.id)?;
                 registry.renew();
-                let change = match registry.reveal(&name, &derived, &owner, &saved.secret, saved.term, keys) {
+                let change = match registry.reveal(&name, &derived, &owner, &saved.secret, saved.term, keys, saved.public) {
                     Ok(change) => change,
                     // Waiting for the next block is not a failure: nothing was sent (0.19.5, #4).
                     Err(why) if is_busy(&why) => return Err(why),
@@ -6890,13 +6893,15 @@ impl Names {
         // time the commit claims (good for a minute) come after it.
         shortlist::length_proof(&derived.id)?;
         registry.renew();
-        let (change, made) = registry.commit(&name, &derived, &owner, &secret, term)?;
+        // A server that is behind would leave the quick way's reveal waiting for hours.
+        let public = !registry::server_is_late(registry.now()?, registry::local_now());
+        let (change, made) = registry.commit(&name, &derived, &owner, &secret, term, public)?;
         let reveal_fee_max = self.cli_setup().ok().map_or(0, |setup| self.reveal_max_fee(&setup));
         let mut saved = Commitment {
             owner,
             secret,
             made,
-            public: true,
+            public,
             term,
             private_account: private_account.trim().to_owned(),
             // The account `auto` made carries over; the attempt count starts again.
@@ -6979,7 +6984,7 @@ impl Names {
         self.forget_balances();
         self.read_soon(&[format!("Public/{}", registry::account_text(&saved.owner))]);
         self.remember(&registry.program, &name);
-        Ok(merged(sent, &json!({ "stage": "committed", "ready_at": saved.ready_at(), "term": registry::term_label(term) })))
+        Ok(merged(sent, &json!({ "stage": "committed", "ready_at": saved.ready_at(), "wait_minutes": saved.wait_ms() / 60_000, "term": registry::term_label(term) })))
     }
 
     /// The names remembered for this registry (`mine`'s list: registrations made through the
@@ -8874,6 +8879,7 @@ impl NamesModule for Names {
                     "refused": saved.seen.refused.as_ref().map(|refused| json!({ "fee": refused["fee"], "block": refused["block"], "replaced": saved.seen.landed.is_some() })),
                     "term": registry::term_label(saved.term),
                     "ready_at": saved.ready_at(),
+                    "wait_minutes": saved.wait_ms() / 60_000,
                     // The last moment a reveal can still land (chain time, milliseconds).
                     "reveal_by": saved.made.saturating_add(registry::MAX_COMMIT_AGE_MS).saturating_sub(saved.window_ms()),
                     "tx": saved.revealed,
@@ -33170,6 +33176,11 @@ mod tests {
     /// A wallet whose tool answers and whose sequencer has a clock and money for `PUBLIC`; `balance_ok`
     /// false: the sequencer never answers for the balance. What the tool was asked is in `asked`.
     fn registering(tag: &str, balance_ok: bool) -> (Names, std::path::PathBuf, std::path::PathBuf) {
+        registering_behind(tag, balance_ok, 0)
+    }
+
+    /// [`registering`], with a last block that is `behind` milliseconds old.
+    fn registering_behind(tag: &str, balance_ok: bool, behind: u64) -> (Names, std::path::PathBuf, std::path::PathBuf) {
         let asked = std::env::temp_dir().join(format!("names-asked-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_file(&asked);
         let script = format!(
@@ -33190,7 +33201,7 @@ mod tests {
             let account = request["params"][0]["account_id"].as_str().unwrap_or_default();
             if account == clock_text {
                 let mut data = vec![64_u8, 65, 1, 0, 0, 0, 0, 0];
-                data.extend_from_slice(&registry::local_now().to_le_bytes());
+                data.extend_from_slice(&(registry::local_now() - behind).to_le_bytes());
                 return registry::rpc_ok(json!({ "nonce": 0, "data": { "shards": { &clock_prog_text: data } } }));
             }
             if account == owner_text {
@@ -33203,6 +33214,31 @@ mod tests {
         });
         let _ = shortlist::length_proof(&[1; 32]);
         (names, dir, asked)
+    }
+
+    /// With the public server minutes behind, the quick way's step 2 waited for hours (1 January
+    /// 2027): step 1 then takes the slower commit, and both steps claim a ten-minute window.
+    #[test]
+    fn a_server_that_is_behind_gets_the_slower_commit() {
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        for (tag, behind, wait) in [("quick-way", 5_000, 5), ("slow-way", 120_000, 15)] {
+            let (mut names, dir, asked) = registering_behind(tag, true, behind);
+            let name = tag.replace('-', "0");
+            let answer = parsed(&names.register_with_term(name.clone(), PUBLIC.into(), String::new(), "30d".into()));
+            assert_eq!((&answer["value"]["stage"], &answer["value"]["wait_minutes"]), (&json!("committed"), &json!(wait)), "{answer}");
+            let kept = pending().unwrap().get(&[7; 32], &name).expect("kept");
+            assert_eq!((kept.public, kept.ready_at() - kept.made), (wait == 5, wait * 60_000));
+            let _ = std::fs::remove_file(asked);
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        // Between the two, and past the slower way's limit: busy, nothing sent, and why.
+        for (tag, behind, why) in [("late-block", 60_000, "next block"), ("far-behind", 400_000, "server is behind")] {
+            let (mut names, dir, asked) = registering_behind(tag, true, behind);
+            let answer = parsed(&names.register_with_term(tag.replace('-', "0"), PUBLIC.into(), String::new(), "30d".into()));
+            assert!(answer["busy"] == true && answer["error"].as_str().unwrap_or_default().contains(why), "{answer}");
+            assert!(!asked.exists(), "nothing is sent");
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     /// Found live in 0.24.5: the first registration on a computer downloads the locked-name list,

@@ -280,7 +280,7 @@ export function publicSendLine(label, seconds, net) {
     if (s < block)
         return label + ": sending it publicly, one block (about " + block + " seconds)" + (s >= 5 ? ", " + s + "s so far." : ".")
     if (s < 120)
-        return label + ": sending it publicly; its block is taking longer than the usual " + block + " seconds, " + s + "s so far."
+        return label + ": sending it publicly; its block is taking longer than the usual " + block + " seconds, " + s + "s so far." + (s >= 60 ? " It's sent; don't send it again." : "")
     if (s < PUBLIC_SEND_WAIT_S)
         return label + ": taking longer than usual: the network is slow. It's sent; don't send it again." + sofar
     return label + ": not in a block yet, still checking. It's sent; don't send it again." + sofar
@@ -1943,7 +1943,8 @@ export function registerCanRepeat(item) {
 
 /// One line on a name in My names while its two-step registration is under way,
 /// and the result after the reveal lands or fails.
-export function registerProgressLine(item, clock, result, now) {
+/// `behind`: the module holds step 2 back because the network's server is behind.
+export function registerProgressLine(item, clock, result, now, behind) {
     if (result && typeof result === "object" && result.text)
         return String(result.text)
     if (!item || typeof item !== "object")
@@ -1959,6 +1960,8 @@ export function registerProgressLine(item, clock, result, now) {
             return "Step 1 of 2 didn't land on the chain. Register it again."
         return "Step 1 of 2 sent; waiting for it to show on the chain. Keep Names open."
     }
+    if (behind)
+        return "Step 1 of 2 sent. The network's server is behind. Step 2 goes out as soon as it catches up. Keep Names open."
     // More than a minute past its time: step 2 is still being tried, so don't leave a stale time up.
     if (item.ready_at && typeof now === "number" && now > Number(item.ready_at) + 60000)
         return "Step 1 of 2 sent. Step 2 goes out by itself: it waits for the network's next block, or for the wallet to finish something else. Keep Names open."
@@ -7356,6 +7359,40 @@ export function ownNameLine(main, o) {
     if (o.held > 0)
         return "No main name yet"
     return o.known || !o.registry ? "No name on this computer yet" : "Looking for your names…"
+}
+
+/// Why the module holds a registration's step back: the server's last block is old, nothing was sent (0.26.14).
+export function serverBehind(why) {
+    return /server is behind/.test(String(why || ""))
+}
+
+/// What is said once step 1 is sent; `minutes`: the wait the module chose (15 on a server that is behind).
+export function commitSentLine(name, term, minutes) {
+    var wait = Number(minutes) || 5
+    return "Step 1 of 2 sent for " + name + " (" + term + "). " + (wait > 5 ? "The network's server is behind, so the wait is " + wait + " minutes instead of 5" : "A public commit waits 5 minutes")
+        + "; step 2 then goes out by itself while Names is open. Names shows it."
+}
+
+/// A press that came before Names had read its own tool: nothing was done, so it is asked again (0.26.14).
+export function stillStarting(message, busy) {
+    return message === busy || /^still reading .*updates in a moment/i.test(String(message || ""))
+}
+
+/// The registration pressed and not answered yet, as kept in the module's settings (0.26.14): closed
+/// meanwhile, Names says once that nothing was sent. `{name, registry}` or null.
+export const REGISTER_BEGUN_KEY = "register_begun"
+export function registerBegunRead(text) {
+    try {
+        var kept = JSON.parse(String(text || "null"))
+        return kept && typeof kept.name === "string" && /^[a-z0-9-]{1,64}$/.test(kept.name) && typeof kept.registry === "string" ? { name: kept.name, registry: kept.registry } : null
+    } catch (error) { return null }
+}
+
+/// The line for it once the names and registrations of `registry` are read, or "".
+export function registerBegunLine(kept, registry, names, pending) {
+    if (!kept || kept.registry !== registry || names.concat(pending).some(function(n) { return n.name === kept.name }))
+        return ""
+    return "Your registration of " + kept.name + " wasn't sent. Press Register again."
 }
 
 /// The names somebody asked to turn messages on for while registering, as kept in the module's settings

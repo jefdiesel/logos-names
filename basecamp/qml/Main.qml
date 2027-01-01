@@ -288,9 +288,9 @@ Item {
     property bool configKnown: false   // the names module has answered once
     // The names module this app needs: the same release (metadata.json asks for it
     // at install, but an older module can still be the one Basecamp loaded).
-    readonly property string neededModule: "0.26.11"
+    readonly property string neededModule: "0.26.12"
     // This app's own version, as in basecamp/metadata.json (a module test keeps them equal).
-    readonly property string appVersion: "0.26.13"
+    readonly property string appVersion: "0.26.14"
     property string buildCommit: ""   // the module's build commit (get_config build_commit), "" for a dev build
     property var moduleFeatures: []    // get_config features: what this build of the names module can do
     property real machineMemory: 0     // get_config memory_bytes: this computer's memory (0: unknown)
@@ -1527,6 +1527,10 @@ Item {
             sbHidden = Tidy.hiddenRead(v.wallet_hidden_send_backs)
             phrasePending = Logic.phrasePendingRead(v[Logic.PHRASE_PENDING_KEY])
             msgScale = Logic.msgScaleRead(v[Logic.MSG_SCALE_KEY])
+            // One pressed in this window already is answered here.
+            registerBegun = registerKept === "" ? Logic.registerBegunRead(v[Logic.REGISTER_BEGUN_KEY]) : null
+            if (registerBegun !== null)
+                loadMine()
             var asked = msgWanted
             msgWanted = Logic.msgWantedRead(v[Logic.MSG_WANTED_KEY]).filter(function(n) { return asked.indexOf(n) < 0 }).concat(asked)
         }, function(message) {
@@ -6946,11 +6950,11 @@ Item {
         // A wallet that is there already is refused by the module: nothing is kept about it.
         var dir = Logic.noWalletSaid(cliStatus) && cliStatus.wallet_dir ? String(cliStatus.wallet_dir) : ""
         if (dir === "") {
-            createWalletNow("", false)
+            createWalletNow("", false, Date.now() + 30000)
             return
         }
         keepPhrasePending(function(had) { return Logic.phrasePendingWith(had, dir, Date.now()) }, function(had) {
-            createWalletNow(dir, !had[dir])
+            createWalletNow(dir, !had[dir], Date.now() + 30000)
         }, function(message) {
             walletBusy = false
             walletError = "Names couldn't save its settings, so no wallet was made. Try again in a moment."
@@ -6958,7 +6962,8 @@ Item {
     }
     /// `fresh`: this press is the first to keep `dir`. When the module then says a wallet was there
     /// already, it isn't one whose phrase was lost here, so nothing stays kept about it.
-    function createWalletNow(dir, fresh) {
+    /// Pressed while Names still reads its own tool, nothing is made: asked again until `until` (0.26.14).
+    function createWalletNow(dir, fresh, until) {
         askLater("cli_create_wallet", [], function(value) {
             walletBusy = false
             if (value && value.phrase) {
@@ -6971,8 +6976,13 @@ Item {
             loadCliBalance()
             loadCliMine()
         }, function(message) {
+            var starting = Logic.stillStarting(message, moduleBusy)
+            if (starting && Date.now() < until) {
+                againAfter(2000, function() { createWalletNow(dir, fresh, until) })
+                return
+            }
             walletBusy = false
-            walletError = sentence(message)
+            walletError = starting ? "Names is still starting. Press Create my wallet again." : sentence(message)
             if (fresh && /^there is a wallet in .* already/.test(String(message)))
                 phraseSettled([dir])
             // It may have been made all the same (no answer in time): the page shows what is there.
@@ -6987,6 +6997,9 @@ Item {
             return
         restoreBusy = true
         restoreError = ""
+        restoreWalletNow(phrase, Date.now() + 30000)
+    }
+    function restoreWalletNow(phrase, until) {
         var dir = cliStatus !== null && cliStatus.wallet_dir ? String(cliStatus.wallet_dir) : ""
         askLater("cli_restore_wallet", [phrase], function(value) {
             restoreBusy = false
@@ -6999,8 +7012,13 @@ Item {
             loadCliBalance()
             loadCliMine()
         }, function(message) {
+            var starting = Logic.stillStarting(message, moduleBusy)
+            if (starting && Date.now() < until) {
+                againAfter(2000, function() { restoreWalletNow(phrase, until) })
+                return
+            }
             restoreBusy = false
-            restoreError = sentence(message)
+            restoreError = starting ? "Names is still starting. Press Restore my wallet again." : sentence(message)
         }, 200000)
     }
 
@@ -7209,6 +7227,13 @@ Item {
             var before = pendingNames
             myNames = value.names
             pendingNames = value.pending ? value.pending : []
+            if (registerBegun !== null && registerBegun.registry === registry) {
+                var unsent = Logic.registerBegunLine(registerBegun, registry, myNames, pendingNames)
+                if (unsent !== "")
+                    say(unsent, true, "")
+                registerBegun = null
+                keepSetting(Logic.REGISTER_BEGUN_KEY, "")
+            }
             before.forEach(function(p) {
                 if (pendingNames.some(function(q) { return q.name === p.name }))
                     return
@@ -7307,6 +7332,7 @@ Item {
             askLater("reveal_name", [item.name, item.owner, root.namesNet === "0.4" ? "" : "auto"], function(value) {
                 revealing = false
                 revealBusy = false
+                revealBehind = ""
                 if (value && value.stage === "registered") {
                     setRegisterResult(item.name, item.name + " is yours.", "done")
                     say(item.name + " is yours.", false)
@@ -7338,6 +7364,7 @@ Item {
                 // Busy is mostly the wait for a new block: a call is sent only while the last one is under
                 // 40 s old, and on a slow network that is a few seconds. Asked again sooner than every 30 s.
                 revealBusy = message === moduleBusy
+                revealBehind = Logic.serverBehind(why) ? item.name : ""
                 // Refused (not busy, not unanswered): this one waits, the others go ahead (SF-A).
                 // No answer from the network is not a refusal: asked again at the next check (0.21.8).
                 if (!waitAgain(message) && !Logic.revealRetrySoon(message)) {
@@ -7352,6 +7379,9 @@ Item {
         }
     }
     property real revealAskedAt: 0
+    property string revealBehind: ""      // the name whose step 2 waits for a server that is behind
+    property string registerKept: ""      // the registration kept as begun in this window
+    property var registerBegun: null     // a registration pressed before Names was closed, its answer unseen
     property bool revealBusy: false      // the last ask for a step 2 was answered busy
     property var registerResults: ({})   // name → { text, kind, passWanted } after reveal lands or fails
     property string walletTab: "assets"  // Wallet home tabs on LEZ 0.4: assets | bridge | watch | accounts
@@ -8391,6 +8421,10 @@ Item {
             askLater("app_note", ["publish:" + name, publishOnRegister ? "yes" : "no"], function() {}, function() {}, 10000)
         if (nameArg === undefined || registerTurnOnMessages[name] === undefined)
             recordRegisterMsgChoice(name, turnOnMessagesOnRegister)
+        if (registerKept !== name) {
+            registerKept = name
+            keepSetting(Logic.REGISTER_BEGUN_KEY, JSON.stringify({ name: name, registry: registry }))
+        }
         listReady(name, 0, function() { sendCommit(name, owner, term) })
     }
     /// The step before the commit: the proof that the name isn't on the locked-name list. The first
@@ -8421,15 +8455,21 @@ Item {
             pending = null
             registerRetries = 0
             registerWaiting = ""
+            registerAnswered()
             var why = Logic.unsentReason(message)
             say(why, true)
             registerFailed = { name: name, text: Logic.commitFailedLine(name, why) }
         })
     }
+    function registerAnswered() {
+        registerKept = ""
+        keepSetting(Logic.REGISTER_BEGUN_KEY, "")
+    }
     function sendCommit(name, owner, term) {
         // Registry v8: a paid term (30d, 1y, 5y, permanent) chosen on the Register panel.
         askLater("register_with_term", [String(name), String(owner), namesNet === "0.4" ? "" : "auto", term], function(value) {
             pending = null
+            registerAnswered()
             registerWaiting = ""
             registerRetries = 0
             if (value && value.confirmed === false) {
@@ -8439,13 +8479,15 @@ Item {
                 return
             }
             // The Register panel goes away with the name chosen: said on the page.
-            say("Step 1 of 2 sent for " + name + " (" + Logic.termLabel(term) + "). A public commit waits 5 minutes; step 2 then goes out by itself while Names is open. Names shows it.", "waiting", "")
+            say(Logic.commitSentLine(name, Logic.termLabel(term), value ? value.wait_minutes : 5), "waiting", "")
             if (missing === name)
                 missing = ""
             loadMine()
-        }, function(message) {
+        }, function(message, reason) {
             pending = null
             var how = Logic.commitFailure(message, moduleBusy, moduleNoAnswer)
+            if (how !== "retry" || registerRetries >= 90)
+                registerAnswered()
             // Late in the block cycle the module waits for the next block (busy, nothing sent):
             // asked again in a few seconds, not said as a failure (0.19.5). The same name, account
             // and term, whichever page is open now (0.21.6: leaving Search stopped it silently).
@@ -8453,7 +8495,7 @@ Item {
             // up after 4 minutes).
             if (how === "retry" && registerRetries < 90) {
                 registerRetries += 1
-                say("Waiting for the chain's next block (one a minute) before sending step 1 of 2 for " + name + "…", "working")
+                say(Logic.serverBehind(reason) ? "The network's server is behind. Step 1 of 2 for " + name + " goes out as soon as it catches up." : "Waiting for the chain's next block (one a minute) before sending step 1 of 2 for " + name + "…", "working")
                 // The account's last change still pending: asked again in 15 s, not at once, so
                 // the tries span its block (0.21.11).
                 if (/already pending|another change waiting for its block/i.test(String(message)))
@@ -20344,7 +20386,7 @@ Item {
                                 readonly property var res: root.registerResults[pendingNameRow.modelData.name] || null
                                 readonly property var info: Logic.pendingRowSummary(pendingNameRow.modelData, {
                                     // the live step/countdown line, exactly as before 0.19.19, for a registration still in progress
-                                    pendingLineFn: function (e) { return Logic.registerProgressLine(e, root.clock, pendingNameRow.res, root.clockTick) },
+                                    pendingLineFn: function (e) { return Logic.registerProgressLine(e, root.clock, pendingNameRow.res, root.clockTick, root.revealBehind === e.name) },
                                     clock: root.clock,
                                     result: pendingNameRow.res,
                                     refused: !!root.revealRefused[pendingNameRow.modelData.name],
@@ -24379,7 +24421,7 @@ Item {
                         }
                         Hint {
                             color: root.cliPath !== "" ? root.dim : root.ink
-                            text: "A public registration is two steps: step 2 goes out by itself about 5 minutes after step 1, while Names is open. Anyone who knows the name can find this account, and so its balance and history." + (root.namesNet === "0.4" ? "" : (root.cliPath !== "" ? "" : " To hide it, install the names CLI and register privately.") + " Payments to the name still go to your private account.")
+                            text: "A public registration is two steps: step 2 goes out by itself about 5 minutes after step 1 (15 when the network's server is behind), while Names is open. Anyone who knows the name can find this account, and so its balance and history." + (root.namesNet === "0.4" ? "" : (root.cliPath !== "" ? "" : " To hide it, install the names CLI and register privately.") + " Payments to the name still go to your private account.")
                         }
                         // Registry v8: the term and its price, here too when the private card is hidden
                         // (LEZ 0.4, or no names CLI).

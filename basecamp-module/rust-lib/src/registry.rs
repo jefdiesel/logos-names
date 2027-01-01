@@ -104,6 +104,25 @@ pub const TIME_WINDOW_MS: u64 = 10 * 60 * 1000;
 pub const PUBLIC_TIME_WINDOW_MS: u64 = 60 * 1000;
 /// How old the last block may be before a public call waits for the next one.
 pub const LATE_BLOCK_MS: u64 = 40_000;
+/// A last block this old isn't just late in its minute: the server is behind, or no block was made.
+/// A registration begun then takes the slower commit, whose two steps have [`TIME_WINDOW_MS`].
+pub const SERVER_LATE_MS: u64 = 90_000;
+/// How old the last block may be for a call with [`TIME_WINDOW_MS`]: 7 of its 10 minutes are left
+/// for the blocks the server hasn't shown and for a pause of the chain (up to 6 minutes seen).
+pub const SLOW_LATE_BLOCK_MS: u64 = 180_000;
+
+/// The time a commit or reveal claims, from the last block's time `last` and this computer's clock:
+/// `public` as `CommitPublic` made it (one minute, so only the very next block fits), else ten
+/// minutes from the last block. `None`: that block is too old, wait for a newer one.
+pub fn claim_from(last: u64, local: u64, public: bool) -> Option<u64> {
+    let (oldest, lead) = if public { (LATE_BLOCK_MS, PUBLIC_TIME_WINDOW_MS / 2) } else { (SLOW_LATE_BLOCK_MS, 0) };
+    (local.saturating_sub(last) < oldest).then(|| last.saturating_add(lead))
+}
+
+/// Whether the server's last block is too old for the quick way to register.
+pub fn server_is_late(last: u64, local: u64) -> bool {
+    local.saturating_sub(last) >= SERVER_LATE_MS
+}
 /// How long a private commitment must wait before its reveal.
 pub const MIN_COMMIT_AGE_MS: u64 = 15 * 60 * 1000;
 /// How long a public commitment (`CommitPublic`) must wait before its reveal.
@@ -2662,15 +2681,18 @@ impl Registry {
     /// block falls inside (the names CLI's `claim_time` does the same).
     /// A call made late in the block cycle (the last block 40 s old or more) would land a block
     /// later, past its window: it waits for the next block instead (busy, asked again by the app).
-    pub fn public_claim_time(&self) -> Result<u64, String> {
-        let last = self.now()?;
-        #[cfg(not(test))]
-        if local_now().saturating_sub(last) >= LATE_BLOCK_MS && local_now() >= last {
-            // A busy envelope (the app asks again): nothing was sent.
-            return Err(crate::BUSY_MARK.to_owned()
-                + &serde_json::json!({ "success": false, "busy": true, "value": null, "error": "waiting for the chain's next block (one a minute) before sending" }).to_string());
-        }
-        Ok(last.saturating_add(PUBLIC_TIME_WINDOW_MS / 2))
+    /// `public` false is the slower commit and its reveal: see [`claim_from`].
+    pub fn claim_time(&self, public: bool) -> Result<u64, String> {
+        let (last, local) = (self.now()?, local_now());
+        claim_from(last, local, public).ok_or_else(|| {
+            // A busy envelope (the app asks again): nothing was sent. The app knows "server is behind".
+            let why = if server_is_late(last, local) {
+                "the network's server is behind, so nothing was sent yet"
+            } else {
+                "waiting for the chain's next block (one a minute) before sending"
+            };
+            crate::BUSY_MARK.to_owned() + &serde_json::json!({ "success": false, "busy": true, "value": null, "error": why }).to_string()
+        })
     }
 
     pub fn now(&self) -> Result<u64, String> {
@@ -2732,6 +2754,23 @@ impl Registry {
 mod tests {
     /// Names 0.22: the receive address the live test's `names token send` created on the official
     /// testnet for Public/DtJq2u… and TKNB was 5xz7Y1…: the module derives the same one.
+    #[test]
+    fn a_call_claims_a_time_its_block_can_still_meet() {
+        const LAST: u64 = 1_798_800_000_000;
+        // The quick way: only the very next block, a minute after the last, is in its window.
+        let quick = claim_from(LAST, LAST + 39_999, true).unwrap();
+        assert!((quick..quick + PUBLIC_TIME_WINDOW_MS).contains(&(LAST + 60_000)) && !(quick..quick + PUBLIC_TIME_WINDOW_MS).contains(&(LAST + 120_000)));
+        assert_eq!(claim_from(LAST, LAST + LATE_BLOCK_MS, true), None);
+        // The slower way, sent as late as it may be: a block 6 minutes later still is.
+        let local = LAST + SLOW_LATE_BLOCK_MS - 1;
+        let slow = claim_from(LAST, local, false).unwrap();
+        assert!((slow..slow + TIME_WINDOW_MS).contains(&(local + 360_000)));
+        assert_eq!(claim_from(LAST, LAST + SLOW_LATE_BLOCK_MS, false), None);
+        // A clock behind the chain's never holds a call up.
+        assert_eq!(claim_from(LAST, LAST - 5_000, true), Some(LAST + 30_000));
+        assert!(!server_is_late(LAST, LAST + 89_999) && server_is_late(LAST, LAST + SERVER_LATE_MS) && !server_is_late(LAST, 0));
+    }
+
     #[test]
     fn the_ata_matches_logos_ata_program() {
         let id = |text: &str| super::parse_account(text).unwrap();

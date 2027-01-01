@@ -282,6 +282,13 @@ last two need `../lez-nft` on the same LEZ tag), rebuild the `lez-tx.js` bundle,
 - Tests: `cargo test --lib remote` in `basecamp-module/rust-lib`; `node basecamp/logic.test.mjs`; renders
   `phone-*` and `approve-phone*` in `basecamp/tools/render.py`.
 
+## 0.26.14 (branch names-02614, with module 0.26.12)
+
+- **Two kinds of step 1.** The program takes a `CommitPublic` and its reveal only in a block dated within 1 minute of the time claimed, a `Commit` and its reveal within 10 (and the reveal 15 minutes later instead of 5). A call outside its window reverts and is charged. So `registry::claim_from` lets the quick kind go only while the last block is under 40 s old. Never raise that: the next block must be the one that fits, and the testnet pauses 2 to 6 minutes often (41 of 320 gaps on 1 January 2027). When the last block is 90 s old or more (`server_is_late`), step 1 is a `Commit`, and both steps go while it is under 3 minutes old. `Commitment.public` is the kind, not who holds the name: the holder is a public account either way.
+- The module says "server is behind" in its busy answer; the app knows it by `Logic.serverBehind`. `wait_minutes` (5 or 15) comes with the answer to step 1 and with each registration under way.
+- `register_begun` (app_setting) is the registration pressed and not answered. Still there after a reopening, with the name neither held nor under way, it wasn't sent: said once.
+- "Create my wallet" and "Restore my wallet" ask again for 30 seconds while the module still reads its own tool (`Logic.stillStarting`). Nothing was made then, so asking again is safe; no answer at all is never asked again.
+
 ## 0.26.13 (branch names-02610, with module 0.26.11)
 
 - No main name isn't no name. The main name is this computer's setting; a held name can lack it after a restore, or when Names closed between the two steps of a registration. Words for it come from `Logic.ownNameLine` and `Logic.msgHeaderSummary` (`heldNames` null = not read yet). A list read and empty is "No name on this computer yet", in the side bar too (there on two lines), never "No name yet". Never tell someone to get a name unless the list was read and is empty, and then also say how to add one they have: after a restore from the phrase the module finds only ported names and names in this computer's history.
