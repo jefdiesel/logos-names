@@ -15075,6 +15075,29 @@ Item {
         StatusLine { visible: root.refreshProblem !== ""; kind: "waiting"; text: root.refreshProblem }
     }
 
+    /// What the register page's paying account holds, when that was read, and "Check again" (0.26.11): it reads
+    /// that one account. While it reads there is nothing to press.
+    component PayerLine: Flow {
+        id: payerLine
+        property string text: ""
+        property bool again: false
+        property bool emphasis: false
+        readonly property bool reading: root.regLook.key === root.regLookKey && root.regLook.reading === true
+        visible: text !== ""
+        Layout.fillWidth: true
+        spacing: 10
+        Text {
+            width: Math.min(implicitWidth, payerLine.width)
+            textFormat: Text.PlainText
+            wrapMode: Text.Wrap
+            color: payerLine.emphasis && !payerLine.reading ? root.ink : root.dim
+            font.family: root.sans
+            font.pixelSize: root.px(15)
+            text: payerLine.text
+        }
+        Link { visible: payerLine.again && !payerLine.reading; text: "Check again"; font.pixelSize: root.px(15); onPressed: root.regLookNow(true, true) }
+    }
+
     /// The line under a disabled button that says why it can't be pressed (STYLE.md: a disabled
     /// button always has its reason). Hidden when there is none.
     component WhyLine: Text {
@@ -24326,23 +24349,10 @@ Item {
                         title: root.cliPath !== "" ? "From a public account (5-min commit wait)" : "Register it to"
                         Accounts {}
                         // Right under the account that pays, so that it is in view when the page opens (0.26.11).
-                        Flow {
-                            id: registerHeldLine
-                            readonly property bool reading: root.regLook.key === root.regLookKey && root.regLook.reading === true
-                            visible: heldText.text !== ""
-                            Layout.fillWidth: true
-                            spacing: 10
-                            Text {
-                                id: heldText
-                                width: Math.min(implicitWidth, registerHeldLine.width)
-                                textFormat: Text.PlainText
-                                wrapMode: Text.Wrap
-                                color: registerPublicPanel.tooLittle && !registerHeldLine.reading ? root.ink : root.dim
-                                font.family: root.sans
-                                font.pixelSize: root.px(15)
-                                text: root.regQuoted === null ? "" : Logic.registerHeldLine(root.regBalanceState, registerHeldLine.reading, root.regLook, root.regHeld.at, root.clockShown)
-                            }
-                            Link { visible: registerPublicPanel.tooLittle && !registerHeldLine.reading; text: "Check again"; font.pixelSize: root.px(15); onPressed: root.regLookNow(true, true) }
+                        PayerLine {
+                            emphasis: registerPublicPanel.tooLittle
+                            again: registerPublicPanel.tooLittle
+                            text: root.regQuoted === null ? "" : Logic.registerHeldLine(root.regBalanceState, reading, root.regLook, root.regHeld.at, root.clockShown)
                         }
                         Hint {
                             color: root.cliPath !== "" ? root.dim : root.ink
@@ -24484,18 +24494,26 @@ Item {
                         readonly property bool getLez: emptyState !== null && emptyState.getLez === true && root.namesNet === "0.4"
                         // The main account is read again before this page says it has nothing (0.26.10).
                         readonly property bool checking: emptyState !== null && emptyState.unfunded === true && (root.regBalanceState === "checking" || root.walletProblem === "")
-                        StatusLine { visible: registerEmptyPanel.checking; kind: "working"; text: "Checking what your account holds now…" }
+                        // At the top, in view at every width: the first page of someone new (0.26.11).
+                        readonly property bool held: emptyState !== null && emptyState.unfunded === true
+                            && (root.walletProblem === "" || root.walletProblem === Logic.WALLET_NO_FUNDS || root.walletProblem === Logic.WALLET_NOT_READ)
+                        PayerLine {
+                            emphasis: true
+                            again: !registerEmptyPanel.checking
+                            text: !registerEmptyPanel.held ? "" : registerEmptyPanel.checking ? "Checking…"
+                                : Logic.registerEmptyHeldLine(reading, root.regLook, root.regHeld, root.walletProblem === Logic.WALLET_NO_FUNDS, root.clockShown)
+                        }
+                        Hint { visible: registerEmptyPanel.held; font.pixelSize: root.px(15); text: Logic.REGISTER_ARRIVES }
                         // Only a wallet read as empty has 0 LEZ; one not read yet says nothing of its balance.
                         readonly property string balanceLine: emptyState !== null && emptyState.unfunded === true && !checking && root.walletProblem === Logic.WALLET_NO_FUNDS && !root.quoteLoading
                             ? Logic.registerNoFundsLine(root.regQuoted, root.toolNow, root.feeQuote) : ""
                         Hint {
                             color: root.ink
-                            visible: !registerEmptyPanel.checking && (!registerEmptyPanel.getLez || registerEmptyPanel.balanceLine === "")
+                            visible: !registerEmptyPanel.checking && !(registerEmptyPanel.held && (registerEmptyPanel.getLez || root.walletProblem !== Logic.WALLET_NO_FUNDS))
                             text: Logic.registerEmptyText(registerEmptyPanel.emptyState, root.walletProblem, root.regHeld.balance)
                         }
                         TermPrice {}
                         Hint { visible: registerEmptyPanel.balanceLine !== ""; color: root.ink; text: registerEmptyPanel.balanceLine }
-                        Hint { visible: registerEmptyPanel.balanceLine !== "" && root.regBalanceState === "kept" && text !== ""; font.pixelSize: root.px(15); text: Logic.registerKeptLine(root.regHeld.at, root.clockShown, root.regLook.asked) }
                         GetLez { visible: registerEmptyPanel.getLez && !registerEmptyPanel.checking }
                         Flow {
                             Layout.fillWidth: true
@@ -24522,8 +24540,9 @@ Item {
                             kind: st !== null ? st.kind : ""
                             text: st !== null ? st.line : ""
                         }
+                        // Only when the wallet itself can't be read; an empty account has its line at the top.
                         Link {
-                            visible: root.walletProblem !== ""
+                            visible: root.walletProblem !== "" && !registerEmptyPanel.held
                             text: root.walletChecking ? "Checking…" : "Check the wallet again"
                             color: root.dim
                             font.pixelSize: root.px(15)

@@ -7710,6 +7710,12 @@ console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
     L.registerHeldLine("kept", false, { ok: false, asked: false }, 7, clock), L.registerHeldLine("checking", false, {}, 7, clock), L.registerHeldLine("short", true, {}, 7, clock),
     L.registerHeldLine("enough", false, { ok: true, asked: true, byPerson: true }, 7, clock), L.registerHeldLine("enough", false, { ok: true, asked: true }, 7, clock), L.registerHeldLine("idle", false, {}, 7, clock)],
   ["Too little for this. Read at t7.", "Too little for this. The network didn't answer just now: that is what the account held at t7.", "Too little for this. Read at t7.", "Checking…", "Checking…", "Enough for this. Read at t7.", "", ""]);
+  check("register, the line of an account with nothing in it (0.26.11)", [
+    L.registerEmptyHeldLine(false, { ok: true, asked: true }, { balance: "0", at: 7 }, true, clock), L.registerEmptyHeldLine(true, {}, { balance: "0", at: 7 }, true, clock),
+    L.registerEmptyHeldLine(false, { ok: false, asked: true }, { balance: "0", at: 7 }, true, clock), L.registerEmptyHeldLine(false, { ok: false, asked: true }, { balance: null, at: 0 }, true, clock),
+    L.registerEmptyHeldLine(false, { ok: false, asked: true }, { balance: null, at: 0 }, false, clock)],
+  ["Your account holds 0 LEZ. Read at t7.", "Checking…", "Your account holds 0 LEZ. The network didn't answer just now: that is what the account held at t7.",
+    "Your account holds 0 LEZ. The network didn't answer just now, so this may be out of date.", "The network didn't answer, so what your account holds isn't known yet."]);
   check("register, an app-made change of payer: its balance says its time, nothing was asked", L.registerKeptLine(7, clock, false), "Read at t7.");
   check("register: why Register is off while the account is read", [L.registerDisabledReason({ shortfallEnough: false, balanceChecking: true }), L.registerDisabledReason({ shortfallEnough: false })], ["Checking what the account holds…", ""]);
   const empty = { unfunded: true, text: "Your public account has no LEZ yet." };

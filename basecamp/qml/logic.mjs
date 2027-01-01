@@ -2635,6 +2635,16 @@ export function registerHeldLine(state, reading, look, at, clock) {
     return state === "enough" && look.byPerson === true && look.ok === true ? ("Enough for this. " + readAtLine(at, clock)).trim() : ""
 }
 
+/// The same line for an account with nothing in it (0.26.11). `held`: newestBalance; `listed`: the wallet's
+/// list says it is empty. An account nobody could read is never said to hold 0.
+export function registerEmptyHeldLine(reading, look, held, listed, clock) {
+    if (reading) return "Checking…"
+    if (held.balance === null && !listed) return "The network didn't answer, so what your account holds isn't known yet."
+    return ("Your account holds 0 LEZ. " + registerKeptLine(held.at, clock, look.asked === true && look.ok !== true)).trim()
+}
+/// The unasked reads are 5 to 10 minutes apart, and this page asks for the list every 3 to 5: about 15 at most.
+export const REGISTER_ARRIVES = "LEZ that arrives shows here by itself within about 15 minutes, or at once with Check again."
+
 /// The blocks of `bridgeNetRows` the LEZ 0.4 card shows: every account that holds something
 /// there, and every watched one; the wallet's accounts the network has never seen are folded
 /// into one line (`empty`, how many) unless `showEmpty`.

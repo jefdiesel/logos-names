@@ -285,7 +285,7 @@ last two need `../lez-nft` on the same LEZ tag), rebuild the `lez-tx.js` bundle,
 ## 0.26.11 (branch names-02610, the app only; the module stays 0.26.10)
 
 - `root.payers` is the wallet's funded accounts with the balance known last of each. Every balance on the register page (rows, lines, "too little", the payer's pick) comes from it, never from `root.wallet`.
-- "Check again" for the payer stands right under the account rows (`registerHeldLine`), in view without scrolling at 800 high and at 390 wide. Keep it there.
+- "Check again" for the payer stands right under the account rows (`PayerLine`, `Logic.registerHeldLine`), and at the top of the page for an account with 0 LEZ (`registerEmptyHeldLine`), in view without scrolling at 800 high and at 390 wide. Keep it there.
 - render.py: a check that runs later than half a second needs its scenario in `SHOT_MS` and ends with `console.warn("CHECKS DONE")`. Without that the program quit first and the scenario passed unchecked (`register-look-arrived` in 0.26.10).
 
 ## 0.26.10 (branch names-02610, from 0.26.9)

@@ -109,7 +109,7 @@ BRIDGE = r"""
                 var b = ((%(mock)s).backup || {})[method]
                 return b && b.error ? JSON.stringify({ success: false, value: null, error: b.error }) : ok(b || null)
             }
-            if (method === "wallet") {
+            if (method === "wallet" && !(%(mock)s).newWallet) {
                 if (%(wallet)s)
                     return ok({ accounts: [
                         { account: "%(alice)s", balance: "19999899314697", funded: true, name: "jef" },
@@ -141,6 +141,16 @@ BRIDGE = r"""
             if (method === "cli_set_text" || method === "cli_profile" || method === "cli_set_page" || method === "cli_register")
                 return ok({ id: args[0] + "-1792000000000", name: args[0], kind: method.substr(4), state: "running", started: Date.now() - 125000 })
             var mock = %(mock)s
+            // A new wallet: `newWallet` lists what each finished wallet_check found, in turn (the last one repeats).
+            if (method === "wallet" && mock.newWallet) {
+                var now = mock.newWallet[Math.min(Math.max((root.mockCalls.__done || 0) - 1, 0), mock.newWallet.length - 1)]
+                return ok({ accounts: [{ account: root.walletAddress, balance: now, funded: now !== "0", name: null }], private_accounts: [] })
+            }
+            if (method === "wallet_check" && mock.newWallet) {
+                if (args[0] !== "") { root.mockCalls.__check = (root.mockCalls.__check || []).concat([args[0]]); return ok({ reading: true, fresh: false }) }
+                root.mockCalls.__done = (root.mockCalls.__done || 0) + 1
+                return ok({ reading: false, fresh: mock.newWalletFresh !== false, account: root.mockCalls.__check[root.mockCalls.__check.length - 1], balance: mock.newWallet[Math.min(root.mockCalls.__done - 1, mock.newWallet.length - 1)], at: Math.floor(Date.now() / 1000) })
+            }
             // Zones (LP-0022): stand-ins, nothing is asked of a sequencer.
             if (/^zone_/.test(method)) {
                 if (!mock.zones) return ok(null)
@@ -2720,6 +2730,13 @@ _TEXTS = 'function texts(i, want, out) { if (!i || i.visible === false) return o
 _search("register-check-in-view", _OLD_MONEY % ('; ' + _TEXTS + 'root.againAfter(900, function() { var l = texts(root, "Check again", []); if (l.length !== 1) return bad(l.length + " links"); var y = l[0].mapToItem(root, 0, l[0].height).y; console.warn("Check again ends at " + Math.round(y) + " of " + root.height); if (y > root.height) bad("below the visible part"); console.warn("CHECKS DONE") })'), {"check": {"balance": "2000000"}})
 _search("register-check-press", _OLD_MONEY % ('; ' + _TEXTS + 'root.againAfter(900, function() { var l = texts(root, "Check again", []), had = root.mockCalls.__check.length; if (l.length !== 1) return bad(l.length + " links"); l[0].pressed(); if (texts(root, "Checking…", []).length !== 1 || texts(root, "Check again", []).length !== 0) bad("nothing says Checking, or it can be pressed twice"); root.againAfter(900, function() { if (root.mockCalls.__check.length !== had + 1) bad("reads: " + (root.mockCalls.__check.length - had)); if (texts(root, "Check again", []).length !== 1) bad("the answer is not there"); console.warn("CHECKS DONE") }) })'), {"check": {"balance": "2000000"}})
 _search("register-one-balance", _OLD_MONEY % ('; ' + _TEXTS + 'root.againAfter(900, function() { root.wallet = [Object.assign({}, root.wallet[0], { balance: "1000000", at: 1792000000 })]; var all = {}; all["Public/" + String(root.wallet[0].account).replace(/^Public\\//, "")] = { balance: "3000000", at: 1792000600, ok: true, when: Date.now(), net: root.namesNet + "|" + root.networkChoice }; root.accountChecks = all; if (texts(root, "1,000,000", []).length !== 0 || texts(root, "3,000,000", []).length !== 1 || root.regHeld.balance !== "3000000") bad("the row and the line differ"); console.warn("CHECKS DONE") })'), {"check": {"balance": "2000000"}})
+# The first page of someone new: the same line at the top, and a press that finds money moves on to registering.
+_NEW = 'root.loadWallet(false); root.againAfter(400, function() { root.show("satoshinakamoto") }); ' + _TEXTS
+_search("register-new-in-view", _NEW + 'root.againAfter(3200, function() { var l = texts(root, "Check again", []); if (l.length !== 1 || root.wallet.length !== 0) return bad(l.length + " links, " + root.wallet.length + " accounts"); var y = l[0].mapToItem(root, 0, l[0].height).y; console.warn("Check again ends at " + Math.round(y) + " of " + root.height); if (y > root.height) bad("below the visible part"); if (texts(root, "Check the wallet again", []).length !== 0) bad("two links"); console.warn("CHECKS DONE") })', {"newWallet": ["0"]})
+_search("register-new-press", _NEW + 'root.againAfter(3200, function() { var l = texts(root, "Check again", []), had = root.mockCalls.__check.length; if (l.length !== 1) return bad(l.length + " links"); l[0].pressed(); if (texts(root, "Checking…", []).length !== 1 || texts(root, "Check again", []).length !== 0) bad("nothing says Checking, or it can be pressed twice"); root.againAfter(2500, function() { if (root.mockCalls.__check.length !== had + 1 || root.mockCalls.__check[had] !== root.regPayer) bad("reads: " + JSON.stringify(root.mockCalls.__check)); if (root.wallet.length !== 1 || root.regBalanceState !== "enough" || texts(root, "Add LEZ to register", []).length !== 0) bad("the page did not move on: " + root.regBalanceState + " " + root.wallet.length); console.warn("CHECKS DONE") }) })', {"newWallet": ["0", "223786858"]})
+_search("register-new-silent", _NEW + 'root.againAfter(3200, function() { if (texts(root, "Check again", []).length !== 1) bad("no link"); console.warn("CHECKS DONE") })', {"newWallet": ["0"], "newWalletFresh": False})
+for _n in ("register-new-in-view", "register-new-press", "register-new-silent"):
+    HEIGHTS[_n], HEIGHTS[_n + "-390"] = 750, 790
 for _n in ("in-view", "press"):
     HEIGHTS["register-check-" + _n], HEIGHTS["register-check-" + _n + "-390"] = 750, 790
 _search("register-empty-reading", 'root.show("satoshinakamoto"); root.againAfter(350, function() { root.wallet = []; root.walletProblem = Logic.WALLET_NO_FUNDS; root.regVisit(); root.regLookNow(false, true) })', {"check": "reading"})
@@ -2785,6 +2802,7 @@ HEIGHTS.update({"profile-chosen": 1300, "profile-chosen-390": 1500, "profile-sty
 # A scenario whose checks run later than the picture's usual half second: how long it waits. Each of these
 # says "CHECKS DONE" when its checks ran; without that it is FAILED (they once never ran and passed, 0.26.10).
 SHOT_MS = {_n + _t: 2800 for _n in ("register-look-arrived", "register-check-in-view", "register-check-press", "register-one-balance") for _t in ("", "-390")}
+SHOT_MS.update({_n + _t: 7000 for _n in ("register-new-in-view", "register-new-press", "register-new-silent") for _t in ("", "-390")})
 
 
 def main():

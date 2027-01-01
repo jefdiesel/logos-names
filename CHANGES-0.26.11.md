@@ -8,6 +8,7 @@ Names reads each of your public accounts by itself, 5 to 10 minutes apart, so th
 - "Updated" says when the balances shown were read. When your other accounts were read at another time, it says both.
 - Registering a name: the account that will pay is read when the page opens, and again before the page says it holds too little. Until then it says "Checking…". If the network doesn't answer, it says when the balance was last read.
 - When the account holds too little, the line right under it says so, with the time of the read and "Check again". A press reads that account at that moment and ends in the new time, or says that the network didn't answer.
+- A new account with no LEZ has the same line at the top of "Add LEZ to register", and the page says how long LEZ that arrives can take to show by itself. When a press finds LEZ, the page moves on to registering.
 - The register page shows one balance for an account everywhere: in its row and in the lines under it.
 - Send, and the sheet for another app's request, say when a balance that is too small was read, with "Check again".
 - An account that hasn't been read yet is no longer said to have no funds.
