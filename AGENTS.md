@@ -11,7 +11,7 @@ new LEZ release is a settings change there, not a code change.
 |---|---|
 | `networks/lez-versions.json` | The LEZ version table. One entry per release: its git `tag` and `commit`, whether signatures cover the zone (`signs_zone`), the RPC method that names the zone (`zone_rpc`), and every domain prefix we write by hand. `build` is the version the Rust crates are built against. |
 | `networks/index.json` | The profile names and the `default` one. |
-| `networks/<name>.json` | A network profile: `name`, `lez_version` (empty = not published; asked of the sequencer), `rpc`, `channel_id`, `zone_id` (empty = not pinned), `programs` (`registry`, `nft`, `board`, `token`, `lez_chunk`, `retired_registries`), and for the web app `web` (`rpc`, `label`, `note`, `faucet`). `lez_chunk` is a list: ChunkTech files are written to the first program and read from any. |
+| `networks/<name>.json` | A network profile: `name`, `lez_version` (empty = not published; asked of the sequencer), `rpc`, `channel_id`, `zone_id` (empty = not pinned), `programs` (`registry`, `nft`, `board`, `token`, `lez_chunk`, `nft_collections`, `retired_registries`), and for the web app `web` (`rpc`, `label`, `note`, `faucet`). `lez_chunk` is a list: ChunkTech files are written to the first program and read from any. `nft_collections` is a list: the NFT programs Collectibles lists from the start on this network. |
 
 Committed `build` on this branch (`wallet-019`, merged from `lns-041-v041`): **0.4.1**, the version the pinned image ids
 in `deploy/expected-image-ids.txt` were built with (branch `lns-041-netcfg` keeps the 0.4.0
@@ -281,6 +281,13 @@ last two need `../lez-nft` on the same LEZ tag), rebuild the `lez-tx.js` bundle,
   0 except in scenarios ending in `-settling`.
 - Tests: `cargo test --lib remote` in `basecamp-module/rust-lib`; `node basecamp/logic.test.mjs`; renders
   `phone-*` and `approve-phone*` in `basecamp/tools/render.py`.
+
+## 0.26.9 (branch names-nft-receive-0269, from 0.26.7)
+
+- Receive an NFT: `Main.qml` `nftReceiveFrom` takes an `nft:<program>/<collection>` link, has the module check and list the program (`nft_program_add`, busy until the chain answered: `nft::check_program`), then opens the usual sheet. A program that the network table doesn't list is named by its whole ID on the page and on the sheet (`unknown_warning`).
+- The network's own NFT programs are `programs.nft_collections` in `networks/<name>.json`, listed only on the profile's own sequencer and home zone (`nft_built_in`).
+- `cid://` pictures: `nft::chain_picture`. The manifest's size is read through `getTransaction` before the names tool gets the file; at most 1 MiB, PNG or JPEG.
+- Tests: `cargo test --lib nft` (the whole suite needs `ulimit -n 4096`; with macOS's 256 about 100 tests fail with "Too many open files"); `node basecamp/nft.test.mjs`; renders `nft-receive-*`, `welcome-*-390`, `sites-390`. The names tool stays 0.26.4. Notes: CHANGES-0.26.9.md.
 
 ## 0.26.7 (branch photo-0267, from 0.26.6)
 

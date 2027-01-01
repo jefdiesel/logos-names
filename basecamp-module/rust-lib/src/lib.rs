@@ -27099,13 +27099,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(&config);
     }
 
-    /// Names 0.19: no NFT program is built in (the rc3 chain's reference NFT program isn't on the
-    /// profile's chain); a person adds one, or a custom network's file names it.
+    /// Names 0.26.9: the profile's chain lists exactly the network table's NFT programs, each one
+    /// a whole program id; LEZ 0.3 lists none (before 0.26.9 no network listed any).
     #[test]
-    fn no_nft_program_is_built_in_on_the_profiles_chain() {
+    fn the_listed_nft_programs_are_the_network_table_s_and_none_on_lez_03() {
         let mut names = fresh();
         names.net = Net::Lez04;
-        assert!(names.nft_built_in().is_empty());
+        let listed: Vec<Value> = names.nft_built_in().into_iter().map(|entry| entry["program"].clone()).collect();
+        assert_eq!(json!(listed), json!(profile::nft_collections()));
+        assert!(!listed.is_empty());
         names.net = Net::Lez03;
         assert!(names.nft_built_in().is_empty());
     }
