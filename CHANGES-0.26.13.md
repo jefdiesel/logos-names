@@ -6,4 +6,7 @@ Your main name is a setting of each computer. After restoring a wallet, or when 
 - While your names are still being read it says "Looking for your names…".
 - With no name on this computer, it says how to add one you already have. The network keeps no list of names, so after restoring from the recovery phrase alone you type the name once.
 
+- If you ticked "Turn on messages" while registering and Names was closed before the name was yours, that was forgotten. It is now kept: Names asks again, with "Turn on" and "Not now". Nothing is sent by itself.
+- Adding a name this wallet doesn't hold now says so: free to register, or somebody else's. It used to offer "Register" for both.
+
 The module stays names 0.26.10.

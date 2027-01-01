@@ -7351,6 +7351,36 @@ export function ownNameLine(main, o) {
     return o.known || !o.registry ? "No name yet" : "Looking for your names…"
 }
 
+/// The names somebody asked to turn messages on for while registering, as kept in the module's settings
+/// until that is done or declined (0.26.13): at most 20, each a name.
+export const MSG_WANTED_KEY = "msg_wanted"
+export function msgWantedRead(text) {
+    var list = []
+    try { list = JSON.parse(String(text || "[]")) } catch (error) { return [] }
+    return (Array.isArray(list) ? list : []).filter(function(n, i, all) { return typeof n === "string" && /^[a-z0-9-]{1,64}$/.test(n) && all.indexOf(n) === i }).slice(-20)
+}
+
+/// The one of them to offer now: held, not handled by this window's own registration (`mine`), and not on already.
+export function msgWantedOffer(wanted, heldNames, mine, status) {
+    if (!status)
+        return ""
+    var held = heldNameStrings(heldNames)
+    return wanted.filter(function(n) { return held.indexOf(n) >= 0 && mine[n] === undefined && !(status.turned_on === true && status.main_name === n) })[0] || ""
+}
+
+export function msgWantedLine(name, hasMain, feeQuote) {
+    var cost = makeMainCostWords(feeQuote)
+    return "You asked to turn on messages for " + name + ", and that isn't done yet. " + (hasMain ? "It " + cost + "." : "That also makes it your main name. Each of the two changes " + cost + ".")
+}
+
+/// The Add box's answer for a name that isn't added: free to register, or somebody else's.
+export function addNameAnswer(result) {
+    if (!result.notYours)
+        return result.line
+    return /not registered|isn't registered/i.test(result.line) ? result.name + " isn't registered to anyone. To make it yours, register it."
+        : "No account in this wallet holds " + result.name + ". It belongs to another account, or to another wallet of yours."
+}
+
 /// Top switch card summary for Messages: no name, no main name, still looking, Off, Checking…, or On.
 /// `heldNames` null means the list hasn't been read yet: nobody is told then to get a name.
 /// When `heldNames` (array of held name strings or `{name}` entries) is supplied,

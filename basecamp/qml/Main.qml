@@ -1527,6 +1527,8 @@ Item {
             sbHidden = Tidy.hiddenRead(v.wallet_hidden_send_backs)
             phrasePending = Logic.phrasePendingRead(v[Logic.PHRASE_PENDING_KEY])
             msgScale = Logic.msgScaleRead(v[Logic.MSG_SCALE_KEY])
+            var asked = msgWanted
+            msgWanted = Logic.msgWantedRead(v[Logic.MSG_WANTED_KEY]).filter(function(n) { return asked.indexOf(n) < 0 }).concat(asked)
         }, function(message) {
             appSettingsAsked = false
             console.log("names_ui: app_settings:", message)
@@ -7380,23 +7382,53 @@ Item {
             registerMsgStarted = Logic.withoutKey(registerMsgStarted, name)
         }
         setRegisterMsgError(name, "")
-        if (moduleFeatures.indexOf("app_note") >= 0)
-            askLater("app_note", ["msg_on_register:" + name, want ? "yes" : "no"], function() {}, function() {}, 10000)
+        msgWant(name, !!want)
     }
+    /// Names whose "Turn on messages" was ticked and isn't done: kept across restarts (0.26.13). After a
+    /// reopening nothing is sent by itself: UnfinishedMessages offers it, and both its buttons end it.
+    property var msgWanted: []
+    property string msgWantedBusy: ""
+    property string msgWantedProblem: ""
+    readonly property string msgWantedName: msgWantedBusy !== "" ? msgWantedBusy : Logic.msgWantedOffer(msgWanted, heldOwnNames, registerTurnOnMessages, msgStatus)
+    function msgWant(name, on) {
+        var next = msgWanted.filter(function(n) { return n !== name })
+        if (on)
+            next.push(name)
+        else if (next.length === msgWanted.length)
+            return
+        msgWanted = next.slice(-20)
+        keepSetting(Logic.MSG_WANTED_KEY, next.length > 0 ? JSON.stringify(msgWanted) : "")
+    }
+    function msgWantedGo(name) {
+        if (msgTurningOn || msgWantedBusy !== "")
+            return
+        msgWantedBusy = name
+        msgWantedProblem = ""
+        msgTurnOn(name, {
+            fromRegister: true,
+            afterStart: function() {
+                msgWantedBusy = ""
+                msgWant(name, false)
+                if (mainName === "" && savedMain === "")
+                    setMain(name)
+                else
+                    msgLoadStatus()
+            },
+            onError: function(message) {
+                msgWantedBusy = ""
+                msgWantedProblem = "Couldn't turn on messages for " + name + ": " + sentence(Logic.clean(message))
+            }
+        })
+    }
+
     /// Called once a newly registered name is held by this wallet: if the register box was ticked,
     /// turns messages on via the existing Turn on messages flow (and sets main name if none yet).
     function onRegistrationLanded(name) {
         if (registerMsgStarted[name])
             return
-        if (registerTurnOnMessages[name] !== undefined) {
+        // Ticked before Names was reopened: offered by UnfinishedMessages, never sent by itself.
+        if (registerTurnOnMessages[name] !== undefined)
             finishRegistrationMsg(name, registerTurnOnMessages[name] === true)
-            return
-        }
-        if (moduleFeatures.indexOf("app_note") < 0)
-            return
-        askLater("app_note", ["msg_on_register:" + name, ""], function(value) {
-            finishRegistrationMsg(name, String(value || "") === "yes")
-        }, function() {}, 10000)
     }
     readonly property string registerCurrentMain: mainName !== "" ? mainName : (cliKnown ? "" : savedMain)
     function finishRegistrationMsg(name, wantMsg) {
@@ -7428,6 +7460,7 @@ Item {
             fromRegister: true,
             afterStart: function() {
                 setRegisterMsgError(name, "")
+                msgWant(name, false)
                 if (makeMain && mainName === "" && savedMain === "") {
                     setMain(name)
                 } else {
@@ -9215,6 +9248,7 @@ Item {
             cliPending = cliPending.filter(function(p) { return !p || p.name !== target })
             registerResults = Logic.withoutKey(registerResults, target)
             revealRefused = Logic.withoutKey(revealRefused, target)
+            msgWant(target, false)
             pendingNote = "Dismissed " + target + "."
             pendingNoteKind = "done"
             loadMine()
@@ -15061,6 +15095,24 @@ Item {
         Link { visible: payerLine.again && !payerLine.reading; text: "Check again"; font.pixelSize: root.px(15); onPressed: root.regLookNow(true, true) }
     }
 
+    /// A registration's "Turn on messages" that Names was closed on (0.26.13): done by a press only.
+    component UnfinishedMessages: Card {
+        visible: root.msgWantedName !== ""
+        Layout.fillWidth: true
+        ColumnLayout {
+            Layout.fillWidth: true
+            spacing: 10
+            Hint { Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.preferredWidth: 0; wrapMode: Text.WordWrap; color: root.ink; text: Logic.msgWantedLine(root.msgWantedName, root.mainName !== "" || root.savedMain !== "", root.feeQuote) }
+            Flow {
+                Layout.fillWidth: true
+                spacing: 14
+                Action { label: root.msgWantedBusy !== "" ? "Working…" : "Turn on"; changes: true; enabledNow: root.msgWantedBusy === "" && !root.msgTurningOn && root.boardJob === null && root.mainNameSetting === ""; onPressed: root.msgWantedGo(root.msgWantedName) }
+                Link { visible: root.msgWantedBusy === ""; height: 38; verticalAlignment: Text.AlignVCenter; text: "Not now"; color: root.dim; font.pixelSize: root.px(15); onPressed: { root.msgWantedProblem = ""; root.msgWant(root.msgWantedName, false) } }
+            }
+            StatusLine { visible: root.msgWantedProblem !== ""; kind: "problem"; text: root.msgWantedProblem }
+        }
+    }
+
     /// The line under a disabled button that says why it can't be pressed (STYLE.md: a disabled
     /// button always has its reason). Hidden when there is none.
     component WhyLine: Text {
@@ -16839,7 +16891,7 @@ Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
             readonly property var netInfo: Logic.msgNetworkState(root.msgStatus)
-            readonly property var hdr: Logic.msgHeaderSummary(root.msgStatus, root.mainName !== "" ? root.mainName : root.savedMain, root.cliKnown || root.heldOwnNames.length > 0 ? root.heldOwnNames : null, root.feeQuote)
+            readonly property var hdr: Logic.msgHeaderSummary(root.msgStatus, root.mainName !== "" ? root.mainName : root.savedMain, root.heldOwnNames.length > 0 || root.cliKnown ? root.heldOwnNames : null, root.feeQuote)
             readonly property string clearedNotice: root.mainNameClearedNotice !== "" ? root.mainNameClearedNotice : messagesScreen.hdr.clearedNotice
             readonly property string shareAddr: root.msgStatus && root.msgStatus.share_address ? String(root.msgStatus.share_address) : ""
             readonly property string shortAddr: root.msgStatus && root.msgStatus.address ? Logic.msgShortAddress(root.msgStatus.address) : ""
@@ -16957,6 +17009,7 @@ Item {
                     actionEnabled: !root.msgRlnRetrying
                     onAct: root.msgRlnRetry()
                 }
+                UnfinishedMessages {}
                 // Top switch card: Turn on messages for the main name, or link to Names if none yet.
                 Rectangle {
                     visible: messagesScreen.detailsOpen || !messagesScreen.settled
@@ -17683,6 +17736,8 @@ Item {
                         text: root.cliStatus !== null && root.cliStatus.unavailable ? root.sentence(root.cliStatus.unavailable) : ""
                     }
 
+                    UnfinishedMessages { visible: root.msgWantedName !== "" && root.zoneHome }
+
                     // A wallet with no name yet: a name is offered, never required (the bridge needs none).
                     Card {
                         visible: root.cliKnown && root.allMine.length === 0 && root.cliPending.length === 0 && root.pendingNames.length === 0 && !root.nameCardAway && root.zoneHome
@@ -17704,7 +17759,7 @@ Item {
 
                     // One name and no main name, as after a restore: offered, set only by the press.
                     Card {
-                        visible: root.onlyName !== "" && root.mainNameClearedNotice === "" && root.cliPending.length === 0 && root.pendingNames.length === 0 && !root.nameCardAway && root.zoneHome
+                        visible: root.onlyName !== "" && root.msgWantedName === "" && root.mainNameClearedNotice === "" && root.cliPending.length === 0 && root.pendingNames.length === 0 && !root.nameCardAway && root.zoneHome
                         Layout.fillWidth: true
                         ColumnLayout {
                             Layout.fillWidth: true
@@ -20469,10 +20524,10 @@ Item {
                             Hint {
                                 Layout.fillWidth: true
                                 color: root.addNameResult !== null && root.addNameResult.done ? root.good : root.waitTone
-                                text: root.addNameResult === null ? "" : root.addNameResult.notYours ? root.addNameResult.name + " isn't yours yet. To make it yours, register it." : root.addNameResult.line
+                                text: root.addNameResult === null ? "" : Logic.addNameAnswer(root.addNameResult)
                             }
                             Action {
-                                visible: root.addNameResult !== null && root.addNameResult.notYours
+                                visible: root.addNameResult !== null && root.addNameResult.notYours && /register it/.test(Logic.addNameAnswer(root.addNameResult))
                                 label: "Register " + (root.addNameResult !== null ? root.addNameResult.name : "")
                                 strong: true
                                 onPressed: { var n = root.addNameResult.name; root.addNameResult = null; root.openRegister(); registerField.text = n; root.checkRegister(n) }

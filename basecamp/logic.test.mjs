@@ -3217,6 +3217,15 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   check("side bar: the name line", [line("satoshi", {}), line("", { welcome: true }), line("", { saved: "lily", known: false }), line("", { held: 1 }), line("", { held: 1, known: false }), line("", { known: false }), line("", {})],
     ["satoshi", "Welcome", "lily", "No main name yet", "No main name yet", "Looking for your names…", "No name yet"]);
 
+  check("kept tick: read back, junk dropped", [L.msgWantedRead('["alice","alice","BAD name",3]'), L.msgWantedRead("{"), L.msgWantedRead("")], [["alice"], [], []]);
+  const off = { main_name: null, turned_on: false };
+  check("kept tick: offered only for a held name, not one this window registers, nor one that is on", [
+    L.msgWantedOffer(["bob", "satoshi"], [{ name: "satoshi" }], {}, off), L.msgWantedOffer(["satoshi"], [{ name: "satoshi" }], { satoshi: true }, off),
+    L.msgWantedOffer(["satoshi"], [{ name: "satoshi" }], {}, { main_name: "satoshi", turned_on: true }), L.msgWantedOffer(["satoshi"], [{ name: "satoshi" }], {}, null)], ["satoshi", "", "", ""]);
+  check("kept tick: says what it does and costs", [/also makes it your main name.*may cost about 416,000/.test(L.msgWantedLine("satoshi", false, { base_fee_exec: "8" })), /main name/.test(L.msgWantedLine("satoshi", true, null))], [true, false]);
+  const added = (line) => L.addNameAnswer({ name: "jef04", notYours: true, line });
+  check("Add: free, or somebody else's", [/isn't registered to anyone.*register it/.test(added("Error: jef04 is not registered")), /^No account in this wallet holds jef04/.test(added("this wallet doesn't hold jef04, so it isn't added.")), /register it/.test(added("this wallet doesn't hold jef04, so it isn't added."))], [true, true, false]);
+
   const clearedHdr = L.msgHeaderSummary({ main_name: null, cleared_main_name: "jefmacbook", turned_on: false }, "", heldEntries);
   check("msgHeaderSummary shows cleared notice when module cleared main name", [
     clearedHdr.hasName,
@@ -7450,6 +7459,7 @@ console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
   check("restore: settings kept aside are said", [call("restoreKeptLine", { kept: "/w/wallet_config.json.before-restore" }), call("restoreKeptLine", { kept: null }), call("restoreKeptLine", null)],
     ["The settings file that was in the wallet folder is kept as wallet_config.json.before-restore.", "", ""]);
 
+  check("kept tick: after a reopening nothing is sent by itself", [/msg_on_register/.test(qml), /function onRegistrationLanded\(name\) \{[^}]*registerTurnOnMessages\[name\] !== undefined\)\s+finishRegistrationMsg/.test(qml)], [false, true]);
   // One name held and no main name: offered, never made by itself (it can cost a fee).
   const one = [{ name: "satoshi" }], two = [{ name: "satoshi" }, { name: "lily" }];
   check("main name: offered for the only name held, once the names are read", [call("onlyNameNotMain", "", one, true), call("onlyNameNotMain", "", two, true), call("onlyNameNotMain", "satoshi", one, true), call("onlyNameNotMain", "", one, false), call("onlyNameNotMain", "", [], true)],

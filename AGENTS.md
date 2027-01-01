@@ -285,6 +285,8 @@ last two need `../lez-nft` on the same LEZ tag), rebuild the `lez-tx.js` bundle,
 ## 0.26.13 (branch names-02610, the app only; the module stays 0.26.10)
 
 - No main name isn't no name. The main name is this computer's setting; a held name can lack it after a restore, or when Names closed between the two steps of a registration. Words for it come from `Logic.ownNameLine` and `Logic.msgHeaderSummary` (`heldNames` null = not read yet). Never tell someone to get a name unless the list was read and is empty, and then also say how to add one they have: after a restore from the phrase the module finds only ported names and names in this computer's history.
+- `msg_wanted` (app_setting, a file) keeps the register box's "Turn on messages" until it is done or declined. In the window that registered, it goes out by itself as before; after a reopening only `UnfinishedMessages` offers it. It is a paid change: never send it without the press.
+- "Make main" writes no main-name record on the chain (`SetPrimary` is never sent by the app): `reverse` can't tell a restored wallet its name.
 
 ## 0.26.12 (branch names-02610, the app only; the module stays 0.26.10)
 

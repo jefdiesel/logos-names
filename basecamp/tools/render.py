@@ -313,6 +313,8 @@ BRIDGE = r"""
                 if (method === "msg_mark_read") return ok({ conversation_id: String(args[0] || ""), unread: 0 })
             }
             if (method === "spell_check") return ok(/teh|recieve/.test(args[0]) ? [{ word: "recieve", suggestions: ["receive"] }, { word: "teh", suggestions: ["the", "ten", "tea"] }] : [])
+            if (method === "set_main_name" || method === "msg_turn_on") root.mockCalls.__paid = (root.mockCalls.__paid || []).concat([method + " " + args[0]])
+            if (method === "msg_turn_on") return ok({ already_on: true, name: String(args[0]) })
             if (method === "set_main_name") return ok(args[0])
             if (method === "board_follow") return ok(args[1] ? [] : ["ada", args[0]])
             if (method === "board_posts_of") return ok({ updating: false, error: null, posts: { total: 14, posts: [
@@ -2773,7 +2775,18 @@ for _n, _mine, _known, _want, _no in (
     _search("own-name-" + _n, _TEXTS + 'root.againAfter(300, function() { ' + _OWN % (_mine, _known, _want, _no) + ' })', {})
     # At 390 the side bar is folded away: only the page's own words.
     SCENARIOS["own-name-" + _n + "-390"] = SCENARIOS["own-name-" + _n].replace(', "No main name yet"]', ']').replace('"No name on this computer yet", "No name yet", "Go to Names"]', '"No name on this computer yet", "Go to Names"]')
+# At 390 the Messages card stays away while the names are read: only that nothing wrong is said.
+SCENARIOS["own-name-reading-390"] = SCENARIOS["own-name-reading"].replace('["Looking for your names…"]', '[]')
 _search("own-name-add", _TEXTS + 'root.againAfter(300, function() { root.savedMain = ""; root.myNames = []; root.cliNames = []; root.cliPending = []; root.pendingNames = []; root.cliKnown = true; root.openWallet("home"); root.againAfter(200, function() { var b = texts(root, "I already have one", []); if (b.length < 1) console.warn("CHECK FAILED: no way to add a name"); root.openWallet("names"); root.addNameOpen = true; console.warn("CHECKS DONE") }) })', {})
+_LOOK = (_TEXTS + 'function act(i, want) { if (!i || i.visible === false) return null; if (i.label === want && i.pressed) return i; for (var k = 0; k < (i.children || []).length; k++) { var f = act(i.children[k], want); if (f) return f } return null } '
+         'function is(ok, what) { if (!ok) console.warn("CHECK FAILED: " + what) } root.openWallet("home"); ')
+_DONE = 'console.warn("CHECKS DONE")'
+# The tick "Turn on messages" of a registration, found again after a restart: offered, never sent by itself.
+_WANT = dict(settings={"msg_wanted": '["jef"]'}, msg={"status": {"state": "online", "main_name": None, "turned_on": False}})
+_OFFER = _LOOK + 'root.savedMain = ""; root.againAfter(5000, function() { var line = function() { return texts(root, Logic.msgWantedLine("jef", false, root.feeQuote), []).length }; is(line() === 1, "not offered: " + JSON.stringify(root.msgWanted)); is(!root.mockCalls.__paid, "sent by itself: " + root.mockCalls.__paid); '
+_search("wanted-turn-on", _OFFER + 'var b = act(root, "Turn on"); is(b !== null && b.enabledNow, "no button"); if (b) b.pressed(); root.againAfter(600, function() { is(String(root.mockCalls.__paid) === "msg_turn_on jef,set_main_name jef", "sent " + root.mockCalls.__paid); is(line() === 0 && (root.mockCalls.__settings || {}).msg_wanted === "", "still offered"); ' + _DONE + ' }) })', _WANT)
+_search("wanted-not-now", _OFFER + 'var l = texts(root, "Not now", []); if (l.length) l[0].pressed(); root.againAfter(600, function() { is(!root.mockCalls.__paid, "sent " + root.mockCalls.__paid); is(line() === 0 && (root.mockCalls.__settings || {}).msg_wanted === "", "still offered"); ' + _DONE + ' }) })', _WANT)
+_search("wanted-messages", _OFFER + 'root.go("messages"); root.againAfter(300, function() { is(line() === 1, "not on Messages"); ' + _DONE + ' }) })', _WANT)
 SCENARIOS["one-name-no-main"] = 'root.againAfter(300, function() { ' + _ONE_NAME + '; if (!root.onlyName) console.warn("CHECK FAILED: no name offered") })'
 SCENARIOS["one-name-no-main-390"] = SCENARIOS["one-name-no-main"]
 WIDTHS["one-name-no-main-390"] = 390
@@ -2817,6 +2830,7 @@ HEIGHTS.update({"profile-chosen": 1300, "profile-chosen-390": 1500, "profile-sty
 SHOT_MS = {_n + _t: 2800 for _n in ("register-look-arrived", "register-check-in-view", "register-check-press", "register-one-balance") for _t in ("", "-390")}
 SHOT_MS.update({_n + _t: 7000 for _n in ("register-new-in-view", "register-new-press", "register-new-silent") for _t in ("", "-390")})
 
+SHOT_MS.update({_n + _t: 8000 for _n in ("wanted-turn-on", "wanted-not-now", "wanted-messages") for _t in ("", "-390")})
 SHOT_MS.update({"own-name-" + _n + _t: 2000 for _n in ("held", "reading", "none", "add") for _t in ("", "-390")})
 SHOT_MS.update({"asks-expire": 4200, "asks-expire-390": 4200})
 
