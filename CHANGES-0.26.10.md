@@ -10,6 +10,7 @@ Names reads each of your public accounts by itself, 5 to 10 minutes apart, so th
 - Test LEZ: when the faucet refuses, Names shows the faucet's own reason. If the address refuses your connection before the faucet is asked, it says that.
 - On LEZ 0.4, Send never names a private account under From, and "Add a token" names the right network.
 - Search, Settings, Posts, "Add a token", Staking and the NFT sheet fit in a narrower window.
+- In a narrow window the amounts on the Wallet page, an account's page and its History are no longer cut off.
 
 What the network can learn from the new reads: that someone is looking at that account then. If you pick one paying account and then another on the register page, both are read within a short time, and the network's server could guess that they belong together.
 
