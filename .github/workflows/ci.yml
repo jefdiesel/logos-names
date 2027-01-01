@@ -41,6 +41,7 @@ jobs:
       - run: node basecamp/relayline.test.mjs
       - run: node basecamp/releasefee.test.mjs
       - run: node basecamp/nft.test.mjs
+      - run: node basecamp/tidy.test.mjs
       - run: node --test gateway/app-settings.test.mjs
 
   guest:

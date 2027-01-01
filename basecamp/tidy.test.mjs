@@ -141,9 +141,9 @@ check("tidy.mjs: no BigInt literals or calls", /\b\d+n\b|\bBigInt\s*\(/.test(cod
 check("tidy.mjs: no variables named like Java's reserved words", /\b(?:const|let|var|function)\s+(?:short|int|long|byte|char|float|double|boolean|native|package|private|protected|public|static|synchronized|throws|transient|volatile|goto|abstract|final|implements|interface)\b/.test(code), false);
 const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
 check("Main.qml imports tidy.mjs", qml.includes('import "tidy.mjs" as Tidy'), true);
-check("Main.qml: the card's tokens fold by Tidy.tokensFolded", qml.includes("Tidy.tokensFolded(netAccount.modelData.assets, root.bridgeCurrent)"), true);
+check("Main.qml: the card's tokens fold by Tidy.tokensFolded", /readonly property var assetBlocks: bridgeNetView\.shown[^\n]*\n\s+var split = Tidy\.tokensFolded\(b\.assets, bridgeCurrent\)/.test(qml), true);
 check("Main.qml: current is the LEZ Bridge's chosen bridge only", /Tidy\.currentBridges\(bridgeConfig !== null[^\n]*bridge_program\) : ""\)\n/.test(qml), true);
-check("Main.qml: an opened fold shows only what tokensFolded kept", qml.includes("root.olderOpen ? netAccount.split.shown.concat(netAccount.split.folded) : netAccount.split.shown"), true);
+check("Main.qml: an opened fold shows only what tokensFolded kept", [qml.includes("copy.assets = olderOpen ? split.shown.concat(split.folded) : split.shown"), qml.includes("Logic.assetRows(assetBlocks, ")].every(Boolean), true);
 check("Main.qml: receives and withdrawals split by bridge", [qml.includes("Tidy.arrivingSplit(full.rows)"), qml.includes("Tidy.bridgingSplit(sbRowsNow, sbStatuses, sbDeadSaid)")], [true, true]);
 check("Main.qml: three Older bridges lines, one switch", [(qml.match(/OlderLine \{ /g) || []).length, (qml.match(/property bool olderOpen/g) || []).length], [3, 1]);
 check("Main.qml: an older withdrawal is still followed (the polls read sendBacks, not the card)", [qml.includes("sendBacks.filter(function(x) { return sbShowHidden || sbHidden.indexOf(x.id) < 0") || qml.includes("sbShowHidden || sbHidden.indexOf(x.id) < 0"), /sbScheduleNext[\s\S]{0,400}sbCard/.test(qml)], [true, false]);
