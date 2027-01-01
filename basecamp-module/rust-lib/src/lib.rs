@@ -1242,10 +1242,12 @@ pub trait NamesModule: Send + 'static {
     /// first: seconds to a minute or two, so ask with a long timeout.
     fn cli_accounts(&mut self) -> String;
 
-    /// The person asks whether money came in ("Check the wallet again"): the main public account
-    /// alone is read now, as after a send, never the others with it. `start` "true" asks for the
-    /// read, anything else how it goes. `{reading, fresh}`: once `reading` is false, `fresh` says
-    /// whether the account was read, and `wallet` then answers with it. Names app only.
+    /// The person asks what one public account holds now ("Check the wallet again", Refresh, the
+    /// register page): that account alone is read, as after a send, never the others with it.
+    /// `start` "true" asks for the main account, `Public/<id>` for that one of this wallet's (0.26.10,
+    /// feature `account_check`), "" how the ask goes. `{reading, fresh, account, balance, at}`: once
+    /// `reading` is false, `fresh` says whether the account was read, `balance` and `at` (seconds)
+    /// what is known of it and since when, and `wallet` then answers with it. Names app only.
     fn wallet_check(&mut self, start: String) -> String;
 
     /// The step before `register_with_term`: gets the proof that `name` isn't on the locked-name
@@ -2231,6 +2233,9 @@ struct Names {
     acct_read: Option<(String, String, (u64, u64), u64)>,
     /// "Check the wallet again" under way.
     main_check: Option<MainCheck>,
+    /// The last account read on the person's ask: its scope, the account, when that ended, and the
+    /// wallet's balance generation then (a send since makes the read old).
+    checked_last: Option<(String, String, std::time::Instant, (u64, u64))>,
     /// The accounts the faucet was asked for, and when (`faucet_awaited`).
     faucet_asked: HashMap<String, std::time::Instant>,
     /// Whether the registration step under way has asked the names tool to send. Until then its
@@ -2593,6 +2598,7 @@ impl Default for Names {
             lez_split: false,
             acct_read: None,
             main_check: None,
+            checked_last: None,
             faucet_asked: HashMap::new(),
             send_begun: std::sync::atomic::AtomicBool::new(false),
         };
@@ -2627,17 +2633,20 @@ const WALLET_SDK_VERSION: &str = "1.1";
 /// `get_config` reports it so the Names app can refuse a module from another
 /// release (the app's own metadata asks for at least this at install, but an
 /// older module can still be the one loaded).
-const MODULE_VERSION: &str = "0.26.9";
+const MODULE_VERSION: &str = "0.26.10";
 
 /// A payment whose job left no record (a restart, a folder cleaned): how it ended isn't known.
-/// How long "Check the wallet again" waits for the main account's read.
+/// How long "Check the wallet again" waits for the account's read.
 const MAIN_CHECK_PATIENCE: std::time::Duration = std::time::Duration::from_secs(40);
+/// An account read on the person's ask isn't read on another ask sooner than this (0.26.10): a press
+/// again and again isn't a request each. A block takes about 60 s.
+const CHECK_AGAIN_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// How long after the faucet was asked for an account its balance is read every 20 to 40 s. The
 /// network can pause for minutes between blocks.
 const FAUCET_AWAITED: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 
-/// The person's own look at the main account (`wallet_check`).
+/// The person's own look at one public account (`wallet_check`).
 struct MainCheck {
     scope: String,
     account: String,
@@ -2806,7 +2815,7 @@ const LOCAL_CLOCK_SLACK_MS: u64 = 24 * 60 * 60 * 1000;
 /// `photos` (0.26.7): `prepare_picture(path, "photo")` and `photo_picture`; Names app and Somewhere only.
 /// `covers` (0.26.7): `prepare_picture(path, "cover")`, a room's banner for Somewhere; `photo_picture` draws it.
 /// `names_remote`: a phone paired by QR code (`remote_*`, docs/remote/REMOTE-V1.md); Names app only.
-const MODULE_FEATURES: &[&str] = &["reveal_name", "register_ready", "request_access_with", "file_sha256", "grant_add_account", "app_note", "app_settings", "bundled_tool", "registry_v8", "test_lez_faucet", "bridge_token_send", "burn_opening", "account_import", "network_custom", "call_reads_clock", "call_reaches_tokens", "address_repair", "app_name_reads", "show_name", "names_messages", "pending_dismiss", "private_call_signer", "sent_state", "add_token", "call_prefer", "swap", "capabilities", "calls", "set_text", "names_remote", "mesh_share", "profile_pictures", "photos", "covers"];
+const MODULE_FEATURES: &[&str] = &["reveal_name", "register_ready", "request_access_with", "file_sha256", "grant_add_account", "app_note", "app_settings", "bundled_tool", "registry_v8", "test_lez_faucet", "bridge_token_send", "burn_opening", "account_import", "network_custom", "call_reads_clock", "call_reaches_tokens", "address_repair", "app_name_reads", "show_name", "names_messages", "pending_dismiss", "private_call_signer", "sent_state", "add_token", "call_prefer", "swap", "capabilities", "calls", "set_text", "names_remote", "mesh_share", "profile_pictures", "photos", "covers", "account_check"];
 
 /// What a call that says it is a burn answers when it isn't one to a bridge a burn may go to.
 const NOT_A_BURN_BRIDGE: &str = "the wallet signs a burn only to a bridge whose vault releases by proof (bridge v4 or v5), and this call isn't one to its token program";
@@ -7357,10 +7366,10 @@ impl Names {
         }
     }
 
-    /// `wallet_check`: one step of the person's own look at the main account. It goes through the
-    /// balance book like every other read of an account: alone, on its plan, dropped if a send
-    /// started meanwhile.
-    fn main_check_step(&mut self, start: bool) -> Result<Value, String> {
+    /// `wallet_check`: one step of the person's own look at one account (`ask`: "true" the main one,
+    /// `Public/<id>` that one, "" the look under way). It goes through the balance book like every
+    /// other read of an account: alone, due at once, dropped if a send started meanwhile.
+    fn main_check_step(&mut self, ask: &str) -> Result<Value, String> {
         let setup = self.cli_setup()?;
         let forget = self.served_key("wallet", "");
         // Not read one by one (an older names tool): `wallet` itself reads the chain.
@@ -7371,23 +7380,55 @@ impl Names {
         let main = cli::default_public(&setup)?;
         let main = format!("Public/{}", main.trim_start_matches("Public/"));
         let scope = balance_book::scope_of(&setup.wallet, &setup.sequencer);
-        if start || self.main_check.as_ref().is_none_or(|check| check.scope != scope || check.account != main) {
-            balance_book::first(&scope, &main);
-            self.read_soon(std::slice::from_ref(&main));
-            self.main_check = Some(MainCheck { scope: scope.clone(), account: main.clone(), since: std::time::Instant::now(), begun: false, ended: None });
+        let dir = config_dir().ok_or("no folder for the Wallet's files")?;
+        let wanted = match ask {
+            "" => self.main_check.as_ref().filter(|check| check.scope == scope).map_or_else(|| main.clone(), |check| check.account.clone()),
+            "true" => main.clone(),
+            named => {
+                let named = format!("Public/{}", registry::account_text(&bridge_net::public_account(named)?));
+                // Only the wallet's own: an app slip must not have the chain asked about anyone else.
+                if named != main && !balance_book::planned(&scope).contains(&named) && !balance_book::known(&dir, &scope).contains_key(&named) {
+                    return Err("that isn't a public account of this wallet".to_owned());
+                }
+                named
+            }
+        };
+        let answer = |reading: bool, fresh: bool| {
+            let known = balance_book::known(&dir, &scope).remove(&wanted);
+            json!({ "reading": reading, "fresh": fresh, "account": wanted,
+                    "balance": known.as_ref().map(|found| found.balance.clone()), "at": known.map(|found| found.at) })
+        };
+        let start = !ask.is_empty();
+        if start && self.checked_last.as_ref().is_some_and(|(of, account, ended, generation)| *of == scope && *account == wanted && ended.elapsed() < CHECK_AGAIN_AFTER && *generation == cli::balance_gen(&setup.wallet)) {
+            self.served.forget(&forget);
+            return Ok(answer(false, true));
         }
-        let mut rows: Vec<Value> = balance_book::planned(&scope).iter().filter(|account| **account != main).map(|account| json!({ "account": account, "kind": "public" })).collect();
-        rows.push(json!({ "account": main, "kind": "public", "default": true }));
+        if start || self.main_check.as_ref().is_none_or(|check| check.scope != scope || check.account != wanted) {
+            balance_book::ask_in_wallet(&setup.wallet, &wanted);
+            // Before the first plan of this scope: on it from now, due at once.
+            balance_book::first(&scope, &wanted);
+            self.main_check = Some(MainCheck { scope: scope.clone(), account: wanted.clone(), since: std::time::Instant::now(), begun: false, ended: None });
+        }
+        let mut planned = balance_book::planned(&scope);
+        for account in [&main, &wanted] {
+            if !planned.contains(account) {
+                planned.push(account.clone());
+            }
+        }
+        let rows: Vec<Value> = planned.iter().map(|account| json!({ "account": account, "kind": "public", "default": *account == main })).collect();
         self.lez_account_tick(&setup, &json!({ "accounts": rows }));
         let check = self.main_check.as_ref().ok_or("the check was lost")?;
         let fresh = match check.ended {
             Some(ok) => ok,
             None if check.since.elapsed() >= MAIN_CHECK_PATIENCE => false,
-            None => return Ok(json!({ "reading": true, "fresh": false })),
+            None => return Ok(answer(true, false)),
         };
         self.main_check = None;
+        if fresh {
+            self.checked_last = Some((scope.clone(), wanted.clone(), std::time::Instant::now(), cli::balance_gen(&setup.wallet)));
+        }
         self.served.forget(&forget);
-        Ok(json!({ "reading": false, "fresh": fresh }))
+        Ok(answer(false, fresh))
     }
 
     /// One public account's read ended (`snap`): its History work on this thread and its balance
@@ -7809,7 +7850,7 @@ fn wallet_read(setup: &cli::Setup, registry: &Registry, home: bool, book: Option
                 match known.get(&text) {
                     Some(found) => {
                         let funded = found.balance.bytes().any(|b| b != b'0');
-                        json!({ "account": registry::account_text(account), "balance": found.balance, "funded": funded, "name": if home { found.name.clone() } else { Value::Null } })
+                        json!({ "account": registry::account_text(account), "balance": found.balance, "at": found.at, "funded": funded, "name": if home { found.name.clone() } else { Value::Null } })
                     }
                     None => json!({ "account": registry::account_text(account), "balance": null, "funded": false, "name": null }),
                 }
@@ -9180,10 +9221,15 @@ impl NamesModule for Names {
         let url = self.lez04_faucet();
         let snap = self.served.read(&format!("faucet_info:{url}"), FAUCET_INFO_EVERY, served::Lane::Host(url.clone()), move || {
             let value = bridge_net::faucet_call(&url, "bridge_faucetInfo", json!([]), bridge_net::FAUCET_INFO_WAIT)?;
-            if value["code"] == "rate_limited" {
+            if value["code"] == "rate_limited" || value["code"] == "busy" {
                 return Err(value["reason"].as_str().unwrap_or("too many requests just now").to_owned());
             }
-            Ok(bridge_net::faucet_shown(&value))
+            let mut shown = bridge_net::faucet_shown(&value);
+            // A refusal instead of its info: nothing to offer now, and its words say why.
+            if shown["ok"] == false {
+                shown["available"] = json!(false);
+            }
+            Ok(shown)
         });
         served::reply_of(&snap, "The faucet", |_| Value::Null)
     }
@@ -9976,11 +10022,19 @@ impl NamesModule for Names {
                     bridge_net::note_with_native(&dir, &read["value"], !(self.net == Net::Lez04 && self.on_home()));
                 }
             }
+            // The wallet's own chain: an account's LEZ as last read on either plan (0.26.10), for what
+            // is shown; the History was told above, from the read itself.
+            let mut shown = read["value"].clone();
+            if url == self.sequencer && shown.is_object() {
+                if let Ok(setup) = self.cli_setup() {
+                    bridge_net::newer_native(&mut shown, &balance_book::known(&dir, &balance_book::scope_of(&setup.wallet, &setup.sequencer)));
+                }
+            }
             Ok(json!({
                 "network": bridge_net::NAME,
                 "version": bridge_net::VERSION,
                 "rpc": url,
-                "read": read["value"],
+                "read": shown,
                 "updating": read["updating"],
                 "error": read["error"],
                 "private_accounts": private,
@@ -11087,7 +11141,7 @@ impl NamesModule for Names {
         if let Err(refused) = only_the_names_app() {
             return reply(Err(refused));
         }
-        reply(self.main_check_step(start.trim() == "true"))
+        reply(self.main_check_step(start.trim()))
     }
 
     fn register_ready(&mut self, name: String) -> String {
@@ -19630,6 +19684,7 @@ mod tests {
             lez_split: false,
             acct_read: None,
             main_check: None,
+            checked_last: None,
             faucet_asked: HashMap::new(),
             send_begun: std::sync::atomic::AtomicBool::new(false),
         }
@@ -23088,11 +23143,47 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(25));
             step = parsed(&names.wallet_check("".into()));
         }
-        assert_eq!(step["value"], json!({ "reading": false, "fresh": true }), "{step}");
+        let at = balance_book::known(&config, &scope)[&accounts[0]].at;
+        assert_eq!(step["value"], json!({ "reading": false, "fresh": true, "account": accounts[0], "balance": "150000000", "at": at }), "{step}");
         assert_eq!(funded(&mut names), true);
         // One account, never the other with it; and the other is still on the plan.
         assert_eq!(balance_book::known(&config, &scope)[&accounts[1]].balance, "0");
         assert!(balance_book::planned(&scope).contains(&accounts[1]));
+        // 0.26.10: the account the person looks at, by its ID, when it isn't the main one.
+        hold(151_000_000, 9);
+        let mut run = |names: &mut Names, ask: &str| -> Value {
+            let mut step = parsed(&names.wallet_check(ask.into()));
+            for _ in 0..400 {
+                if step["value"]["reading"] != true {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+                step = parsed(&names.wallet_check("".into()));
+            }
+            step
+        };
+        let main_turn = balance_book::next_in(&scope, &accounts[0]).unwrap();
+        let step = run(&mut names, &accounts[1]);
+        assert_eq!((step["value"]["fresh"].as_bool(), step["value"]["account"].as_str(), step["value"]["balance"].as_str()), (Some(true), Some(accounts[1].as_str()), Some("9")), "{step}");
+        let known = balance_book::known(&config, &scope);
+        assert_eq!(known[&accounts[0]].balance, "150000000", "the main account wasn't read with it");
+        let turn_now = balance_book::next_in(&scope, &accounts[0]).unwrap();
+        assert!(turn_now <= main_turn && main_turn - turn_now < std::time::Duration::from_secs(15), "and its turn didn't move: {main_turn:?} {turn_now:?}");
+        assert!(balance_book::next_in(&scope, &accounts[1]).unwrap() > std::time::Duration::from_secs(120), "the one read is back at 5 to 10 minutes");
+        // `wallet` says since when it knows each account.
+        names.program = Some([7; 32]);
+        let listed = parsed(&names.wallet());
+        names.program = None;
+        assert!(listed["value"]["accounts"].as_array().unwrap().iter().all(|row| row["at"].as_u64().is_some_and(|at| at > 1)), "{listed}");
+        // Pressed again at once: the read of a moment ago, no new request. A send since: read anew.
+        hold(151_000_000, 11);
+        assert_eq!(run(&mut names, &accounts[1])["value"]["balance"], "9");
+        names.forget_balances();
+        assert_eq!(run(&mut names, &accounts[1])["value"]["balance"], "11");
+        // Nobody else's account, and nothing that isn't one.
+        let stranger = format!("Public/{}", registry::account_text(&[9; 32]));
+        assert_eq!(parsed(&names.wallet_check(stranger))["error"], "that isn't a public account of this wallet");
+        assert!(parsed(&names.wallet_check("Private/abc".into()))["error"].is_string());
         let _ = std::fs::remove_dir_all(dir);
         let _ = std::fs::remove_dir_all(config);
     }

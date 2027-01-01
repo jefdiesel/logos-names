@@ -2472,7 +2472,11 @@ export function assetAmountShown(row) {
 /// seconds into a time of day. `tone` is "plain", "warn" or "bad"; `reset` is "" or the
 /// sentence telling the network was reset. `name`: a custom network's name (Settings, Network),
 /// else the bridge test network. `reading`: optional `assetsReading(blocks)`.
-export function bridgeNetStatus(value, clock, name, reading) {
+///
+/// Names 0.26.10: the accounts are read one by one, minutes apart, so the time is that of the
+/// balances shown, each row's own (`balanceTimes`), never the last round's. `main`: the main
+/// account, said first when the others were read at another time.
+export function bridgeNetStatus(value, clock, name, reading, main) {
     var v = value || {}, read = v.read || null, error = String(v.error || "")
     var out = { line: "", tone: "plain", reset: "" }
     if (read && read.reset_at)
@@ -2483,7 +2487,7 @@ export function bridgeNetStatus(value, clock, name, reading) {
         return out
     }
     if (error) {
-        out.line = "Can't reach the LEZ testnet now. Showing what it said at " + clock(read.read_at) + "."
+        out.line = "Can't reach the LEZ testnet now. Showing what it said " + timesShown(balanceTimes(read, ""), clock, "at ") + "."
         out.tone = "warn"
         return out
     }
@@ -2494,8 +2498,115 @@ export function bridgeNetStatus(value, clock, name, reading) {
         out.line = "Reading your accounts: " + Math.max(0, prog.of - prog.unread) + " of " + prog.of + " so far · block " + grouped(read.height)
         return out
     }
-    out.line = "Updated " + clock(read.read_at) + " · block " + grouped(read.height)
+    var all = balanceTimes(read, ""), mine = balanceTimes(read, main)
+    if (mine.from + mine.unknown > 0 && timesShown(all, clock, "") !== timesShown(mine, clock, "")) {
+        var others = balanceTimes(read, main, true)
+        out.line = "Main account updated " + timesShown(mine, clock, "") + (mine.height ? " · block " + grouped(mine.height) : "")
+            + ". Other accounts: " + timesShown(others, clock, "") + "."
+    } else
+        out.line = "Updated " + timesShown(all, clock, "") + (all.height ? " · block " + grouped(all.height) : "")
     return out
+}
+
+/// When the balances of `read` (a `bridge_net_balances` read) were read themselves: `{from, to,
+/// unknown, height}`, seconds. `account`: that one alone, or with `others` all but it. Each row has
+/// its own `read_at`; its LEZ may be newer (`native_at`), which counts when it holds nothing else.
+/// A row an earlier version kept has no time: `unknown`. Without rows, the round's own time.
+/// `height` is the block of the newest row, "" when its LEZ is newer than that block.
+export function balanceTimes(read, account, others) {
+    var out = { from: 0, to: 0, unknown: 0, height: "" }
+    var want = String(account || "").replace(/^Public\//, "")
+    var rows = (read && Array.isArray(read.accounts) ? read.accounts : []).filter(function(row) {
+        if (!row || row.unread === true) return false
+        return want === "" || (String(row.account || "").replace(/^Public\//, "") === want) !== (others === true)
+    })
+    if (rows.length === 0 && want === "" && read && read.read_at)
+        return { from: Number(read.read_at), to: Number(read.read_at), unknown: 0, height: read.height || "" }
+    rows.forEach(function(row) {
+        var at = rowReadAt(row)
+        if (!(at > 0)) { out.unknown++; return }
+        if (out.from === 0 || at < out.from) out.from = at
+        if (at >= out.to) { out.to = at; out.height = at > Number(row.read_at || 0) ? "" : (row.height || "") }
+    })
+    return out
+}
+
+/// When what an account row shows was read (seconds, 0 unknown).
+export function rowReadAt(row) {
+    if (!row || row.unread === true) return 0
+    var at = Number(row.read_at) || 0, native = Number(row.native_at) || 0
+    var more = [].concat(Array.isArray(row.tokens) ? row.tokens : [], Array.isArray(row.canonical) ? row.canonical : []).length > 0 || Number(row.other_tokens) > 0
+    return more ? at : Math.max(at, native)
+}
+
+/// When `account`'s row was last read whole (seconds, 0 when it isn't there): its tokens with its LEZ.
+export function accountReadAt(read, account) {
+    var want = String(account || "").replace(/^Public\//, "")
+    var row = (read && Array.isArray(read.accounts) ? read.accounts : []).filter(function(r) { return r && String(r.account || "").replace(/^Public\//, "") === want })[0]
+    return row && row.unread !== true ? Number(row.read_at) || 0 : 0
+}
+
+function timesShown(times, clock, at) {
+    if (times.from === 0)
+        return "some time ago"
+    var a = clock(times.from), b = clock(times.to)
+    return (times.unknown > 0 ? b + " or earlier" : a === b ? at + a : "between " + a + " and " + b)
+}
+
+/// The balance known last of one account: `row` ({balance, at}, what the wallet lists) or `check`
+/// ({balance, at}, read because the person asked). `{balance, at}`, balance null when neither says.
+export function newestBalance(row, check) {
+    var of = function(x) {
+        return x && /^[0-9]+$/.test(String(x.balance === undefined || x.balance === null ? "" : x.balance)) ? { balance: String(x.balance), at: Number(x.at) || 0 } : null
+    }
+    var a = of(row), b = of(check)
+    if (a === null) return b === null ? { balance: null, at: 0 } : b
+    return b !== null && b.at >= a.at ? b : a
+}
+
+/// Why no account can pay, from the wallet's list: nothing held, or an account nobody has read yet.
+/// One not read is never said to be empty (0.26.10).
+export function walletProblemOf(accounts) {
+    var list = Array.isArray(accounts) ? accounts : []
+    if (list.some(function(a) { return a && a.funded }))
+        return ""
+    return list.some(function(a) { return a && (a.balance === null || a.balance === undefined) }) ? WALLET_NOT_READ : WALLET_NO_FUNDS
+}
+
+/// When a balance that refuses something was read: "Read at 14:05." or "" when not known.
+export function readAtLine(at, clock) {
+    return Number(at) > 0 ? "Read at " + clock(Number(at)) + "." : ""
+}
+
+/// When `account`'s LEZ in a `bridge_net_balances` read was read (seconds, 0 unknown).
+export function lezReadAt(read, account) {
+    var want = String(account || "").replace(/^Public\//, "")
+    var row = (read && Array.isArray(read.accounts) ? read.accounts : []).filter(function(r) { return r && String(r.account || "").replace(/^Public\//, "") === want })[0]
+    return row && row.unread !== true ? Math.max(Number(row.read_at) || 0, Number(row.native_at) || 0) : 0
+}
+
+/// What the page without a funded account says under its title. `problem`: why the wallet couldn't be
+/// read ("" none); `balance`: what the account is known to hold, null when nobody knows.
+export function registerEmptyText(state, problem, balance) {
+    if (!state) return ""
+    if (state.unfunded !== true) return state.text
+    if (problem !== "" && problem !== WALLET_NO_FUNDS && problem !== WALLET_NOT_READ) return problem
+    return balance === null && problem !== WALLET_NO_FUNDS ? "The network didn't answer, so what your account holds isn't known yet." : state.text
+}
+
+/// What the register page says of a balance that is too small: the account is read once more first
+/// (0.26.10). `look`: {reading, settled, ok}. "checking" (say nothing of the balance, Register off),
+/// "short" (read just now) or "kept" (the network didn't answer: what it held at `at`).
+export function registerBalanceState(enough, look) {
+    if (enough) return "enough"
+    if (!look || look.reading || look.settled !== true) return "checking"
+    return look.ok ? "short" : "kept"
+}
+/// The line under a "kept" verdict. `asked` false: nobody asked about this account just now.
+export function registerKeptLine(at, clock, asked) {
+    if (asked === false)
+        return readAtLine(at, clock)
+    return "The network didn't answer just now" + (Number(at) > 0 ? ": that is what the account held at " + clock(Number(at)) + "." : ", so this may be out of date.")
 }
 
 /// The blocks of `bridgeNetRows` the LEZ 0.4 card shows: every account that holds something
@@ -7778,7 +7889,8 @@ export function callFeeShortfall(request, chosen, feeQuote, walletNet, bridgeNet
         var rows = bridgeNet.read.accounts
         for (var bi = 0; bi < rows.length; bi++) {
             var row = rows[bi]
-            if (row && String(row.account || "") === acct) {
+            // One not read yet isn't known to hold nothing (0.26.10).
+            if (row && String(row.account || "") === acct && row.unread !== true) {
                 balance = row.found && /^\d+$/.test(String(row.native || "")) ? String(row.native) : "0"
                 break
             }
@@ -7806,7 +7918,7 @@ export function callFeeShortfall(request, chosen, feeQuote, walletNet, bridgeNet
     var message = /^0*$/.test(spent)
         ? "This account holds " + groupDigits(balance) + " LEZ; up to " + groupDigits(atMost) + " is held for the fee while it runs. Add LEZ first."
         : "This account holds " + groupDigits(balance) + " LEZ; this takes " + groupDigits(spent) + " and up to " + groupDigits(atMost) + " is held for the fee while it runs. Add LEZ first."
-    return { short: true, balance: balance, spent: spent, atMost: atMost, needed: needed, message: message }
+    return { short: true, account: acct, balance: balance, spent: spent, atMost: atMost, needed: needed, message: message }
 }
 
 /// The public account balance read from the same source as the Assets card.
@@ -9619,6 +9731,8 @@ export function poolProblemMessage(message) {
 
 /// What `loadWallet` says when the wallet answered and none of its accounts holds anything.
 export const WALLET_NO_FUNDS = "None of the wallet's accounts has funds."
+/// What it says while an account with nothing known of it is still to be read.
+export const WALLET_NOT_READ = "Your accounts haven't all been read yet."
 
 /// How long before the wallet is asked again while it has no funded account (Names 0.21.18).
 /// The ask reads every public account of the wallet from the sequencer, so once the wallet has
@@ -10249,10 +10363,12 @@ export function reservedLine(lockedUpTo) {
 /// Plain-English reason when the public Register button is disabled and no other notice explains why.
 export function registerDisabledReason(opts) {
     var o = opts || {}
-    if (o.sending || o.followed || o.pendingCommitBlocks || o.inGrace || o.shortfallEnough === false)
+    if (o.sending || o.followed || o.pendingCommitBlocks || o.inGrace || (o.shortfallEnough === false && !o.balanceChecking))
         return ""
     if (o.alreadyMine)
         return "You already hold this name."
+    if (o.balanceChecking)
+        return "Checking what the account holds…"
     if (o.quoteLoading)
         return "Checking the price…"
     if (!o.deposit)

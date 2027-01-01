@@ -171,6 +171,20 @@ impl Scope {
         }
     }
 
+    /// The person looks at `account` now (0.26.10: Refresh, the register page): `soon` with no wait,
+    /// so the next `plan` picks it unless a read is under way. No other account's turn moves.
+    pub fn ask(&mut self, account: &str, now: Instant) {
+        self.soon_due.insert(account.to_owned());
+        if self.in_flight.as_deref() == Some(account) {
+            self.again.insert(account.to_owned());
+        }
+        let due = now.checked_sub(Duration::from_millis(1)).unwrap_or(now);
+        let at = self.next.entry(account.to_owned()).or_insert(due);
+        if *at > due {
+            *at = due;
+        }
+    }
+
     /// `account` is read first after a start: its first read is due now, not spread like the others.
     /// No-op once `account` has been picked or read in this scope (`in_flight` or `firsted`).
     /// Note: `firsted` is only recorded when `account` is actually picked by `plan` (or `done`),
@@ -238,6 +252,21 @@ pub fn soon_in_wallet(wallet: &Path, accounts: &[String]) {
             plan.soon(account, Instant::now(), &mut random);
         }
     }
+}
+
+/// `Scope::ask` in every scope of `wallet`: the names' sequencer and the bridge network's reads are
+/// planned apart, and both show this account.
+pub fn ask_in_wallet(wallet: &Path, account: &str) {
+    let prefix = format!("{}|", wallet.display());
+    for (_, plan) in plans().iter_mut().filter(|(scope, _)| scope.starts_with(&prefix)) {
+        plan.ask(account, Instant::now());
+    }
+}
+
+/// Tests: `Scope::ask` in `scope`.
+#[cfg(test)]
+pub fn ask_in_scope(scope: &str, account: &str) {
+    plans().entry(scope.to_owned()).or_default().ask(account, Instant::now());
 }
 
 /// Tests: every account of `scope` due now, and no gap.
@@ -386,6 +415,35 @@ mod tests {
                 assert!(pair[1] - pair[0] >= SLOW_MIN, "{account}: {times:?}");
             }
         }
+    }
+
+    /// 0.26.10: an account the person looks at is the next one read, with no wait and no gap, and no
+    /// other account's turn moves; then it waits its 5 to 10 minutes again.
+    #[test]
+    fn an_account_asked_for_is_read_at_once_and_alone() {
+        let start = Instant::now();
+        let mut plan = Scope::default();
+        let list = accounts(3);
+        let mut draw = draws(&[4_000, 90_000]);
+        for account in &list {
+            plan.done(account, true, start, &mut draw);
+        }
+        let turns: Vec<_> = list.iter().map(|account| plan.next_of(account)).collect();
+        let now = start + Duration::from_secs(30);
+        plan.not_before = Some(now + Duration::from_secs(8));
+        plan.ask(&list[2], now);
+        assert_eq!(plan.plan(&list, &BTreeSet::new(), now, &mut draw), Some(list[2].clone()));
+        plan.done(&list[2], true, now, &mut draw);
+        assert_eq!(plan.plan(&list, &BTreeSet::new(), now + Duration::from_secs(60), &mut draw), None, "nothing else was brought forward");
+        assert_eq!((plan.next_of(&list[0]), plan.next_of(&list[1])), (turns[0], turns[1]));
+        assert!(plan.next_of(&list[2]).unwrap() >= now + SLOW_MIN);
+        // Asked for while it is being read: that read began before the ask, so once more after it.
+        let later = now + SLOW_MAX * 2;
+        plan.ask(&list[2], later);
+        assert_eq!(plan.plan(&list, &BTreeSet::new(), later, &mut draw), Some(list[2].clone()));
+        plan.ask(&list[2], later);
+        plan.done(&list[2], true, later, &mut draw);
+        assert_eq!(plan.plan(&list, &BTreeSet::new(), later, &mut draw), Some(list[2].clone()));
     }
 
     #[test]

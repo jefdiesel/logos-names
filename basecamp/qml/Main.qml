@@ -38,17 +38,26 @@ Item {
     readonly property var regQuoted: Logic.quotePrice(registerQuote, registerTerm)
     // Without a price nothing is said to be short (or enough): Register waits for the price.
     readonly property var regShortfall: Logic.registerShortfall(
-        regQuoted !== null && wallet.length > fromIndex ? wallet[fromIndex].balance : null, regQuoted !== null ? { deposit: regQuoted.total, mode: regQuoted.mode } : null, toolNow, feeQuote)
+        regQuoted !== null && wallet.length > fromIndex ? regHeld.balance : null, regQuoted !== null ? { deposit: regQuoted.total, mode: regQuoted.mode } : null, toolNow, feeQuote)
     // The account that pays for a free name is, at first, one that can afford it (0.21.6: the
     // first account was picked though it held 831,016 for a 1,000,000 price). Once per name; a
     // pick the person makes stays.
     property string payerPickedFor: ""
     property string payerManualFor: ""     // a name whose paying account the person chose: it stays
+    property string payerAccount: ""       // the account so chosen: the list may change under its place in it
     // A new name, a new paying account or a fresh wallet read starts the panel at the account
     // marked Pays (0.21.9: it started at the first funded account, 4J7b, while 4gqTip paid).
     function payFromPaying() {
-        if (payerManualFor === missing && missing !== "")
-            return
+        if (missing !== "" && (payerManualFor === missing || payerPickedFor === missing)) {
+            var kept = Logic.payingIndex(wallet, payerAccount)
+            if (kept >= 0) {
+                if (kept !== fromIndex)
+                    fromIndex = kept
+                return
+            }
+            if (payerManualFor === missing)
+                return
+        }
         var i = Logic.payingIndex(wallet, walletAddress)
         if (i >= 0 && i !== fromIndex)
             fromIndex = i
@@ -65,11 +74,58 @@ Item {
         var balances = wallet.map(function(w) { return w.balance })
         if (balances.length === 0 || balances.some(function(b) { return !/^[0-9]+$/.test(String(b)) }))
             return
-        payerPickedFor = missing
         var paying = Logic.payingIndex(wallet, walletAddress)
         var best = Logic.affordableIndex(balances, regShortfall.needed, paying >= 0 ? paying : fromIndex)
+        payerAccount = String(wallet[best].account)
         if (best !== fromIndex)
             fromIndex = best
+        payerPickedFor = missing
+    }
+    // ── What the paying account holds now (Names 0.26.10) ──
+    // The wallet's list is up to 10 minutes old, so "too little" was said to people whose money had
+    // arrived. The one account that will pay is read when this page opens, and again before the page
+    // says it holds too little; no other account with it, and nothing on a timer.
+    readonly property string regPayer: wallet.length > fromIndex ? "Public/" + String(wallet[fromIndex].account).replace(/^Public\//, "") : String(walletAddress || "")
+    readonly property var regHeld: Logic.newestBalance(wallet.length > fromIndex ? wallet[fromIndex] : null, checkOf(accountChecks, regPayer))
+    readonly property bool regPageOn: section === "search" && missing !== "" && missingState === "free" && hasCliWallet
+        && (cliPath === "" || publicRegisterOpen || namesNet === "0.4")
+    // Only once the payer is settled, so that the app's own pick doesn't have a second account read.
+    readonly property bool regPayerSet: wallet.length > 0 ? payerPickedFor === missing || payerManualFor === missing
+        : walletProblem === Logic.WALLET_NO_FUNDS || walletProblem === Logic.WALLET_NOT_READ
+    readonly property string regLookKey: regPageOn && regPayerSet && regPayer !== "" ? missing + "|" + regPayer : ""
+    readonly property string regShortKey: regLookKey !== "" && regQuoted !== null && (wallet.length === 0 || !regShortfall.enough) ? regLookKey + "|" + registerTerm : ""
+    property var regLook: ({})             // {key, reading, settled, ok, asked}
+    property string regLookedName: ""
+    property string regLookedPayer: ""
+    onRegLookKeyChanged: if (regLookKey !== "") regLookNow(false)
+    onRegShortKeyChanged: if (regShortKey !== "") regLookNow(false)
+    // "idle": this page isn't asking for a payment now (a registration under way, a price not read).
+    readonly property string regBalanceState: wallet.length > 0 && regShortfall.enough ? "enough" : regLookKey === "" ? "idle"
+        : wallet.length === 0 && regHeld.balance !== null && /[1-9]/.test(regHeld.balance) ? "checking"
+        : Logic.registerBalanceState(false, regLook.key === regLookKey ? regLook : null)
+    function regLookNow(byPerson) {
+        var key = regLookKey, payer = regPayer
+        if (key === "" || (regLook.key === key && regLook.reading === true))
+            return
+        var had = checkOf(accountChecks, payer)
+        if (!byPerson && had !== null && had.ok && Date.now() - had.when < 30000) {
+            regLook = { key: key, reading: false, settled: true, ok: true, asked: true }
+            return
+        }
+        // The app moved to another account by itself: not read for it, its last balance says its time.
+        if (!byPerson && regLookedName === missing && regLookedPayer !== payer && payerManualFor !== missing) {
+            regLook = { key: key, reading: false, settled: true, ok: false, asked: false }
+            return
+        }
+        regLookedName = missing
+        regLookedPayer = payer
+        regLook = { key: key, reading: true, settled: false, ok: false, asked: true }
+        checkAccount(payer, function(ok) {
+            if (regLook.key === key)
+                regLook = { key: key, reading: false, settled: true, ok: ok, asked: true }
+            if (ok)
+                loadWallet(false)
+        })
     }
     property var cliPending: []        // [{name, display, state, registering, failed}]: the CLI's registrations still finishing, or stopped
     property var cliNames: []          // [{name, display, signer: "cli", state, lapsed}]: names the names CLI's wallet holds
@@ -219,9 +275,9 @@ Item {
     property bool configKnown: false   // the names module has answered once
     // The names module this app needs: the same release (metadata.json asks for it
     // at install, but an older module can still be the one Basecamp loaded).
-    readonly property string neededModule: "0.26.9"
+    readonly property string neededModule: "0.26.10"
     // This app's own version, as in basecamp/metadata.json (a module test keeps them equal).
-    readonly property string appVersion: "0.26.9"
+    readonly property string appVersion: "0.26.10"
     property string buildCommit: ""   // the module's build commit (get_config build_commit), "" for a dev build
     property var moduleFeatures: []    // get_config features: what this build of the names module can do
     property real machineMemory: 0     // get_config memory_bytes: this computer's memory (0: unknown)
@@ -1057,24 +1113,125 @@ Item {
         if (walletChecking)
             return
         walletChecking = true
-        walletCheckStep("true")
-    }
-    function walletCheckStep(start) {
-        askLater("wallet_check", [start], function(value) {
-            if (value && value.reading === true) {
-                againAfter(1500, function() { walletCheckStep("") })
-                return
-            }
-            if (value && value.fresh === true) {
+        function checked(ok, message) {
+            if (ok) {
                 loadWallet(false)
                 return
             }
             walletChecking = false
-            say("The network didn't answer. Try again in a moment.", true)
+            say(message !== "" ? message : "The network didn't answer. Try again in a moment.", true)
+        }
+        checkAccount("", checked)
+    }
+
+    // ── One public account read now, because the person is looking at it (Names 0.26.10) ──
+    // The module reads each public account by itself, 5 to 10 minutes apart, so that the network
+    // can't tell they belong together. These reads are for the one account on show, and only on the
+    // person's own act. One at a time; a later ask takes the place of one still waiting.
+    property var accountChecks: ({})       // "Public/<id>" → {balance, at, ok, when, net}
+    property string accountChecking: ""    // the account being read: "Public/<id>", or "true" (the main one)
+    property var accountCheckDone: []
+    property var accountCheckNext: null    // {id, done}
+    function checkOf(checks, account) {
+        var found = checks["Public/" + String(account || "").replace(/^Public\//, "")]
+        return found !== undefined && found.net === namesNet + "|" + networkChoice ? found : null
+    }
+    /// Reads `account` ("" the main one), then `done(ok, message)`.
+    function checkAccount(account, done) {
+        var bare = String(account || "").replace(/^Public\//, "")
+        var id = bare === "" ? "true" : "Public/" + bare
+        if (accountChecking === id) {
+            accountCheckDone.push(done)
+            return
+        }
+        if (accountChecking !== "") {
+            var was = accountCheckNext
+            accountCheckNext = { id: id, done: was !== null && was.id === id ? was.done.concat([done]) : [done] }
+            if (was !== null && was.id !== id)
+                was.done.forEach(function(f) { f(false, "") })
+            return
+        }
+        accountChecking = id
+        accountCheckDone = [done]
+        accountCheckStep(id, namesNet + "|" + networkChoice)
+    }
+    function accountCheckStep(start, net) {
+        askLater("wallet_check", [start], function(value) {
+            if (value && value.reading === true) {
+                againAfter(start === "" ? 1000 : 400, function() { accountCheckStep("", net) })
+                return
+            }
+            var ok = !!value && value.fresh === true && net === namesNet + "|" + networkChoice
+            if (ok && value.account) {
+                var all = Object.assign({}, accountChecks)
+                all[String(value.account)] = { balance: value.balance === undefined ? null : value.balance, at: Number(value.at) || 0, ok: true, when: Date.now(), net: net }
+                accountChecks = all
+            }
+            accountChecked(ok, "")
         }, function(message) {
-            walletChecking = false
-            say(sentence(message), true)
+            if (message === moduleBusy) {
+                againAfter(1500, function() { accountCheckStep(start, net) })
+                return
+            }
+            accountChecked(false, sentence(message))
         })
+    }
+    function accountChecked(ok, message) {
+        var done = accountCheckDone, next = accountCheckNext
+        accountChecking = ""
+        accountCheckDone = []
+        accountCheckNext = null
+        done.forEach(function(f) { f(ok, message) })
+        if (next !== null)
+            next.done.forEach(function(f) { checkAccount(next.id === "true" ? "" : next.id, f) })
+    }
+
+    /// Refresh: the account on show is read now, that one alone; the others keep their own times.
+    property var refreshWant: null         // {account, since, giveUp, checked}
+    property string refreshProblem: ""
+    /// `only`: nothing but that account (the "Check again" under a refusal).
+    function refreshPressed(account, only) {
+        if (refreshWant !== null)
+            return
+        refreshProblem = ""
+        var id = String(account || walletAddress || "")
+        var want = { account: id, since: Math.floor(Date.now() / 1000), giveUp: Date.now() + 45000, checked: false }
+        refreshWant = want
+        checkAccount(id, function(ok, message) {
+            if (refreshWant !== want)
+                return
+            if (!ok) {
+                refreshWant = null
+                refreshProblem = message !== "" ? message : "The network didn't answer just now. Nothing new was read."
+                return
+            }
+            loadWallet(false)
+            loadCliBalance()
+            loadAccounts()
+            if (walletNet !== "0.4") {
+                refreshWant = null
+                return
+            }
+            refreshWant = { account: want.account, since: want.since, giveUp: want.giveUp, checked: true }
+            loadBridgeNet(true)
+        })
+        if (only !== true)
+            walletRefresh()
+    }
+    /// The Assets' answer after a Refresh: asked again until the account's tokens were read too.
+    function refreshSeen(read) {
+        if (refreshWant === null || !refreshWant.checked)
+            return
+        if (Logic.accountReadAt(read, refreshWant.account) >= refreshWant.since) {
+            refreshWant = null
+            return
+        }
+        if (Date.now() > refreshWant.giveUp) {
+            refreshWant = null
+            refreshProblem = "The LEZ shown was read just now. The tokens couldn't be: they show what was read before."
+            return
+        }
+        againAfter(2000, function() { if (refreshWant !== null) loadBridgeNet(true) })
     }
     /// The wallet's answer after a check is in: the button is itself again, and it is said.
     function walletChecked(text, isError) {
@@ -1178,7 +1335,7 @@ Item {
             cliBalance = value
             // Money arrived in a wallet that said "no funds": asked again now, not at its slow
             // re-check (Names 0.21.18).
-            if (wallet.length === 0 && walletProblem === Logic.WALLET_NO_FUNDS && Logic.balanceShowsFunds(value))
+            if (wallet.length === 0 && (walletProblem === Logic.WALLET_NO_FUNDS || walletProblem === Logic.WALLET_NOT_READ) && Logic.balanceShowsFunds(value))
                 loadWallet(false)
             if (Logic.balanceShowsFunds(value))
                 faucetError = ""
@@ -1257,7 +1414,7 @@ Item {
     readonly property double bridgeNetReadAt: bridgeNet && bridgeNet.read ? Number(bridgeNet.read.read_at || 0) : 0
     readonly property var bridgeNetBlocks: Logic.bridgeNetRows(bridgeNet ? bridgeNet.read : null, namesNet === "0.4" ? Logic.publicAccounts(cliBalance, cliAccounts) : null, bridgeTokenTable)
     readonly property var assetsReadingNow: Logic.assetsReading(bridgeNetBlocks)
-    readonly property var bridgeNetStatusNow: Logic.bridgeNetStatus(bridgeNet, clockShown, networkChoice === "custom" ? networkShownName : "", assetsReadingNow)
+    readonly property var bridgeNetStatusNow: Logic.bridgeNetStatus(bridgeNet, clockShown, networkChoice === "custom" ? networkShownName : "", assetsReadingNow, walletAddress)
     property bool bridgeNetShowEmpty: false   // the wallet's accounts with nothing there, shown one by one
     readonly property var bridgeNetView: Logic.bridgeNetShown(bridgeNetBlocks, bridgeNetShowEmpty, receiveKeepAccounts, myPublic)
     // The wallet's private accounts on the Assets card (0.21.1): what this wallet knows of them
@@ -1402,7 +1559,8 @@ Item {
 
     /// A time of day for a reading taken at `seconds`.
     function clockShown(seconds) {
-        return Qt.formatTime(new Date(Number(seconds) * 1000), "hh:mm")
+        var when = new Date(Number(seconds) * 1000)
+        return Qt.formatDate(when, "yyyyMMdd") === Qt.formatDate(new Date(), "yyyyMMdd") ? Qt.formatTime(when, "hh:mm") : Qt.formatDateTime(when, "d MMM hh:mm")
     }
 
     /// Asks the module what the public accounts hold on the bridge test network. It answers
@@ -1504,6 +1662,7 @@ Item {
         askLater("bridge_net_balances", [asked], onNet(function(value) {
             bridgeNet = value
             bridgeNetProblem = ""
+            refreshSeen(value ? value.read : null)
             reconcileFaucet(value, wallet)
             if (wallet.length === 0 && walletProblem !== "" && Logic.bridgeNetHasFunded(value, bridgeNetAccounts))
                 loadWallet(false)
@@ -1523,6 +1682,7 @@ Item {
             if ((value && value.updating) || Logic.bridgeReadBeforeClaims(readAt, receiveClaimedAt, Date.now(), 120000) || Logic.assetsReading(root.bridgeNetView.shown).unread > 0)
                 bridgeNetSoon.restart()
         }), function(message) {
+            refreshWant = refreshWant !== null && refreshWant.checked ? null : refreshWant
             bridgeNetProblem = sentence(readFailed(message))
         })
     }
@@ -5326,6 +5486,19 @@ Item {
 
     property var walletAccount: null      // the account whose page is open: a Wallet row
 
+    /// The open account's row as the Wallet has it now, so that a balance read since shows (0.26.10).
+    readonly property var walletAccountNow: {
+        if (walletAccount === null)
+            return null
+        for (var g = 0; g < walletGroups.length; g++)
+            for (var i = 0; i < walletGroups[g].rows.length; i++) {
+                var row = walletGroups[g].rows[i]
+                if (row.id !== undefined && row.id === walletAccount.id && row.address === walletAccount.address)
+                    return row
+            }
+        return walletAccount
+    }
+
     /// Opens an account's own page: its balance, what it can do, its history.
     function openAccount(row) {
         walletAccount = row
@@ -5598,7 +5771,8 @@ Item {
     property bool sendFromOpen: false      // Send's From list is open
 
     function sendRowIsCurrent(row) {
-        return row.kind === sendKind && row.definition === sendDefinition && (row.kind === "chain" ? row.key === chainFrom : row.fromPrivate === sendFromPrivate)
+        // On LEZ 0.4 only a public account pays (0.26.10: an empty wallet said "Private account").
+        return row.kind === sendKind && row.definition === sendDefinition && (row.kind === "chain" ? row.key === chainFrom : row.fromPrivate === (namesNet !== "0.4" && sendFromPrivate))
     }
     function sendFromRow() {
         var found = sendFromRows.filter(function(row) { return sendRowIsCurrent(row) })
@@ -7421,7 +7595,7 @@ Item {
             privateWallet = (value.private_accounts || []).filter(function(account) { return account.funded })
             if (senderIndex >= funded.length + privateWallet.length)
                 senderIndex = 0
-            walletProblem = funded.length > 0 ? "" : Logic.WALLET_NO_FUNDS
+            walletProblem = funded.length > 0 ? "" : Logic.walletProblemOf(value.accounts)
             if (funded.length > 0)
                 faucetError = ""
             reconcileFaucet(bridgeNet, funded, true)
@@ -13791,6 +13965,11 @@ Item {
                 kind: "problem"
                 text: shortfall !== null ? shortfall.message : ""
             }
+            CheckAgain {
+                readonly property var shortfall: sheetBody.kind === "call" ? root.appCallFeeShort(sheetBody.request) : null
+                visible: shortfall !== null && /^Public\//.test(shortfall.account)
+                account: shortfall !== null ? shortfall.account : ""
+            }
             Part { text: "What it can do" }
             Repeater {
                 model: sheetBody.kind === "call" ? (sheetBody.request.effects || []) : []
@@ -14855,6 +15034,27 @@ Item {
         }
     }
 
+    /// When an account's LEZ was read, and the press that reads that one account again (0.26.10): under
+    /// every line that refuses because of a balance.
+    component CheckAgain: ColumnLayout {
+        id: again
+        property string account: ""
+        property string word: "Check again"
+        readonly property string bare: account.replace(/^Public\//, "")
+        readonly property var asked: root.checkOf(root.accountChecks, account)
+        readonly property real readAt: Math.max(root.walletNet === "0.4" ? Logic.lezReadAt(root.bridgeNet ? root.bridgeNet.read : null, account) : 0, asked !== null ? asked.at : 0)
+        readonly property bool reading: root.accountChecking !== "" && (root.accountChecking === "Public/" + bare || (root.accountChecking === "true" && bare === root.walletAddress.replace(/^Public\//, "")))
+        Layout.fillWidth: true
+        spacing: 4
+        Flow {
+            Layout.fillWidth: true
+            spacing: 10
+            Text { visible: text !== ""; textFormat: Text.PlainText; text: Logic.readAtLine(again.readAt, root.clockShown); color: root.dim; font.family: root.sans; font.pixelSize: root.px(15) }
+            Link { text: again.reading ? "Checking…" : again.word; font.pixelSize: root.px(15); onPressed: root.refreshPressed(again.account, true) }
+        }
+        StatusLine { visible: root.refreshProblem !== ""; kind: "waiting"; text: root.refreshProblem }
+    }
+
     /// The line under a disabled button that says why it can't be pressed (STYLE.md: a disabled
     /// button always has its reason). Hidden when there is none.
     component WhyLine: Text {
@@ -15247,8 +15447,9 @@ Item {
                         if (accountsList.withPrivate)
                             root.senderIndex = accountRow.index
                         else {
-                            root.fromIndex = accountRow.index
                             root.payerManualFor = root.missing    // the person's pick stays (0.21.9, 0.21.13)
+                            root.payerAccount = String(accountRow.modelData.account)
+                            root.fromIndex = accountRow.index
                         }
                     }
                 }
@@ -17265,7 +17466,7 @@ Item {
                         spacing: 8
                         Text { textFormat: Text.PlainText; text: "Wallet"; color: root.ink; font.family: root.sans; font.pixelSize: root.px(28); font.weight: Font.DemiBold }
                         Item { Layout.fillWidth: true }
-                        Link { text: root.chainReading || root.cliBalance === undefined || (root.walletNet === "0.4" && root.bridgeNet !== null && root.bridgeNet.updating === true) ? "Reading…" : "Refresh"; color: root.faint; font.pixelSize: root.px(15); onPressed: root.walletRefresh() }
+                        Link { text: root.refreshWant !== null || root.chainReading || root.cliBalance === undefined || (root.walletNet === "0.4" && root.bridgeNet !== null && root.bridgeNet.updating === true) ? "Reading…" : "Refresh"; color: root.faint; font.pixelSize: root.px(15); onPressed: root.refreshPressed("") }
                         // Show or hide every amount, as wallets do for a screen others can see.
                         Rectangle {
                             id: eyeButton
@@ -17887,6 +18088,7 @@ Item {
                             font.pixelSize: root.px(15)
                             text: root.bridgeNetProblem !== "" ? root.bridgeNetProblem : root.bridgeNetStatusNow.line
                         }
+                        StatusLine { visible: root.walletTab === "assets" && root.refreshProblem !== ""; kind: "waiting"; text: root.refreshProblem }
                         Hint { visible: root.walletTab === "assets" && root.bridgeNetStatusNow.reset !== ""; font.pixelSize: root.px(15); color: root.ink; text: root.bridgeNetStatusNow.reset }
                         Hint {
                             visible: root.walletTab === "assets" && root.bridgeNet !== null && root.bridgeNet.read && root.bridgeNet.read.token_problem
@@ -19211,6 +19413,7 @@ Item {
                         kind: Logic.problemIsWait(problem) ? "waiting" : "problem"
                         text: problem
                     }
+                    CheckAgain { visible: root.sendKind !== "chain" && root.sendUsesPublic() && /^Your (main|public) account holds /.test(root.sendProblem()); account: root.walletAddress }
                     Action {
                         visible: !root.sendReviewing
                         label: root.sendingLine() !== "" ? "Sending…" : root.chainBusy ? "Checking…" : "Review"
@@ -21295,7 +21498,7 @@ Item {
                     Layout.fillWidth: true
                     Layout.maximumWidth: root.pageWidth
                     spacing: 12
-                    PageHeader { title: "Add a token"; net: "0.3"; onBack: root.walletView = "home" }
+                    PageHeader { title: "Add a token"; net: root.namesNet; onBack: root.walletView = "home" }
                     Hint { text: "Paste the token's address, its ID on LEZ. It stays in your wallet from now on, even before you hold any." }
                     Part { text: "Token address" }
                     Field { id: addTokenField; Layout.fillWidth: true; size: 17; code: true; hint: "32 to 44 letters and digits" }
@@ -21349,7 +21552,8 @@ Item {
                 ColumnLayout {
                     id: accountPage
                     visible: root.walletView === "account" && root.walletAccount !== null
-                    readonly property var row: root.walletAccount
+                    readonly property var row: root.walletAccountNow
+                    readonly property bool canRefresh: row !== null && row.kind === "lez" && !row.fromPrivate && !row.later
                     readonly property var send: root.sendState(row)
                     readonly property var mine: Logic.activityFor(root.activityRows, root.rowAccount(row), root.zoneId)
                     Layout.fillWidth: true
@@ -21411,6 +21615,7 @@ Item {
                         ownAt: accountPage.row !== null && accountPage.row.kind === "lez" ? "page:" + accountPage.row.address : ""
                     }
                     OwnCopyLine { at: accountPage.row ? "page:" + accountPage.row.address : "" }
+                    CheckAgain { visible: accountPage.canRefresh; account: accountPage.canRefresh ? root.rowAccount(accountPage.row) : ""; word: "Refresh" }
                     Fact {
                         id: accountInitialKey
                         readonly property string initKey: accountPage.row !== null && accountPage.row.kind === "lez" && !accountPage.row.fromPrivate && !accountPage.row.later
@@ -24063,7 +24268,9 @@ Item {
                     Panel {
                         id: registerPublicPanel
                         readonly property var chosenRow: root.wallet.length > root.fromIndex ? root.wallet[root.fromIndex] : null
-                        readonly property string chosenBalance: chosenRow !== null && chosenRow.balance !== undefined && chosenRow.balance !== null ? String(chosenRow.balance) : ""
+                        readonly property string chosenBalance: chosenRow !== null && root.regHeld.balance !== null ? root.regHeld.balance : ""
+                        // Too little is said, and help offered, only once the account was read again (0.26.10).
+                        readonly property bool tooLittle: root.regBalanceState === "short" || root.regBalanceState === "kept"
                         readonly property string chosenPublicAcct: chosenRow !== null && chosenRow.account ? "Public/" + String(chosenRow.account).replace(/^Public\//, "") : ""
                         readonly property var shorterTerm: !root.regShortfall.enough ? Logic.registerShorterTerm(root.registerQuote, root.registerTerm, chosenBalance, root.toolNow, root.feeQuote) : null
                         // Its first step sent or on the chain: its lines stay up whatever the check says.
@@ -24081,7 +24288,7 @@ Item {
                         TermPrice { visible: !registerPrivCard.visible }
                         Hint {
                             readonly property string balLine: Logic.registerBalanceLine(registerPublicPanel.chosenBalance, root.regShortfall)
-                            visible: !registerPrivCard.visible && root.regQuoted !== null && balLine !== ""
+                            visible: root.regBalanceState !== "checking" && !registerPrivCard.visible && root.regQuoted !== null && balLine !== ""
                             color: root.regShortfall.enough ? root.dim : root.ink
                             font.pixelSize: root.px(15)
                             text: balLine
@@ -24118,13 +24325,16 @@ Item {
                             text: Logic.registerMsgLabel(root.missing, root.registerCurrentMain !== "", root.feeQuote)
                             onToggled: root.turnOnMessagesOnRegister = !root.turnOnMessagesOnRegister
                         }
+                        StatusLine { visible: root.regQuoted !== null && root.regBalanceState === "checking"; kind: "working"; text: "Checking what this account holds now…" }
                         StatusLine {
-                            visible: !root.regShortfall.enough
+                            visible: registerPublicPanel.tooLittle
                             kind: "problem"
                             text: root.regShortfall.line
                         }
+                        Hint { visible: root.regBalanceState === "kept" && text !== ""; font.pixelSize: root.px(15); text: Logic.registerKeptLine(root.regHeld.at, root.clockShown, root.regLook.asked) }
+                        Link { visible: registerPublicPanel.tooLittle; text: "Check again"; font.pixelSize: root.px(15); onPressed: root.regLookNow(true) }
                         Flow {
-                            visible: !root.regShortfall.enough && ((root.faucetOffered && registerPublicPanel.chosenPublicAcct !== "") || registerPublicPanel.shorterTerm !== null)
+                            visible: registerPublicPanel.tooLittle && ((root.faucetOffered && registerPublicPanel.chosenPublicAcct !== "") || registerPublicPanel.shorterTerm !== null)
                             Layout.fillWidth: true
                             spacing: 10
                             Action {
@@ -24145,10 +24355,10 @@ Item {
                                 }
                             }
                         }
-                        GetLez { visible: !root.regShortfall.enough && !root.faucetOffered && root.namesNet === "0.4" }
+                        GetLez { visible: registerPublicPanel.tooLittle && !root.faucetOffered && root.namesNet === "0.4" }
                         StatusLine {
                             readonly property var st: registerPublicPanel.chosenPublicAcct !== "" ? (root.faucetState[registerPublicPanel.chosenPublicAcct] || null) : null
-                            visible: !root.regShortfall.enough && st !== null && st.line !== ""
+                            visible: registerPublicPanel.tooLittle && st !== null && st.line !== ""
                             kind: st !== null ? st.kind : ""
                             text: st !== null ? st.line : ""
                         }
@@ -24175,7 +24385,8 @@ Item {
                                 deposit: root.deposit,
                                 inGrace: root.registerQuote !== null && root.registerQuote.in_grace === true,
                                 priceUnread: root.regQuoted === null,
-                                shortfallEnough: root.regShortfall.enough
+                                shortfallEnough: root.regShortfall.enough,
+                                balanceChecking: root.regBalanceState === "checking"
                             })
                             visible: whyOff !== ""
                             font.pixelSize: root.px(14)
@@ -24208,17 +24419,21 @@ Item {
                         visible: root.missingState === "free" && root.wallet.length === 0 && (root.cliPath === "" || root.publicRegisterOpen || root.namesNet === "0.4") && emptyState !== null
                         title: emptyState !== null ? emptyState.title : ""
                         readonly property bool getLez: emptyState !== null && emptyState.getLez === true && root.namesNet === "0.4"
+                        // The main account is read again before this page says it has nothing (0.26.10).
+                        readonly property bool checking: emptyState !== null && emptyState.unfunded === true && (root.regBalanceState === "checking" || root.walletProblem === "")
+                        StatusLine { visible: registerEmptyPanel.checking; kind: "working"; text: "Checking what your account holds now…" }
                         // Only a wallet read as empty has 0 LEZ; one not read yet says nothing of its balance.
-                        readonly property string balanceLine: emptyState !== null && emptyState.unfunded === true && root.walletProblem === Logic.WALLET_NO_FUNDS && !root.quoteLoading
+                        readonly property string balanceLine: emptyState !== null && emptyState.unfunded === true && !checking && root.walletProblem === Logic.WALLET_NO_FUNDS && !root.quoteLoading
                             ? Logic.registerNoFundsLine(root.regQuoted, root.toolNow, root.feeQuote) : ""
                         Hint {
                             color: root.ink
-                            visible: !registerEmptyPanel.getLez || registerEmptyPanel.balanceLine === ""
-                            text: registerEmptyPanel.emptyState !== null ? registerEmptyPanel.emptyState.text : ""
+                            visible: !registerEmptyPanel.checking && (!registerEmptyPanel.getLez || registerEmptyPanel.balanceLine === "")
+                            text: Logic.registerEmptyText(registerEmptyPanel.emptyState, root.walletProblem, root.regHeld.balance)
                         }
                         TermPrice {}
                         Hint { visible: registerEmptyPanel.balanceLine !== ""; color: root.ink; text: registerEmptyPanel.balanceLine }
-                        GetLez { visible: registerEmptyPanel.getLez }
+                        Hint { visible: registerEmptyPanel.balanceLine !== "" && root.regBalanceState === "kept" && text !== ""; font.pixelSize: root.px(15); text: Logic.registerKeptLine(root.regHeld.at, root.clockShown, root.regLook.asked) }
+                        GetLez { visible: registerEmptyPanel.getLez && !registerEmptyPanel.checking }
                         Flow {
                             Layout.fillWidth: true
                             spacing: 10

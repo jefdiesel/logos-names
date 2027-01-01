@@ -596,9 +596,9 @@ import { inscribeTitle, inscribeChoice, inscribeFirstChoice, inscribeFee, inscri
   const clock = (s) => "t" + s;
   const read = { channel: "b4a9", height: 1572, read_at: 100, bridge: true, token_problem: null, reset_at: null,
     tokens: [{ definition: "9ANd", symbol: "dUSDC", decimals: 6, name: "Wrapped dUSDC (demo)" }, { definition: "DbPG", symbol: "wETH", decimals: 18, name: "Wrapped Sepolia ETH (demo)" }],
-    accounts: [{ account: "Public/" + OWNER, found: true, native: "23786858", other_tokens: 0,
+    accounts: [{ account: "Public/" + OWNER, read_at: 100, height: 1572, found: true, native: "23786858", other_tokens: 0,
                  tokens: [{ definition: "9ANd", symbol: "dUSDC", decimals: 6, name: "Wrapped dUSDC (demo)", amount: "0" }, { definition: "DbPG", symbol: "wETH", decimals: 18, name: "Wrapped Sepolia ETH (demo)", amount: "100000000000000000" }] },
-               { account: "Public/" + OTHER, found: false, native: "0", other_tokens: 0, tokens: [] }] };
+               { account: "Public/" + OTHER, read_at: 100, height: 1572, found: false, native: "0", other_tokens: 0, tokens: [] }] };
   check("bridgeNetStatus reading", bridgeNetStatus(null, clock), { line: "Reading the LEZ testnet…", tone: "plain", reset: "" });
   check("bridgeNetStatus never read, down", bridgeNetStatus({ read: null, error: "can't reach the bridge test network: it answered HTTP 502 instead of a reading" }, clock),
     { line: "Can't read the LEZ testnet: it answered HTTP 502 instead of a reading", tone: "bad", reset: "" });
@@ -2840,9 +2840,9 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   ], [true, true, true, true, false]);
 
   // Version 0.21.2 in Main.qml and metadata.json.
-  check("Main.qml version: app 0.26.9, module 0.26.9", [
-    qml.includes('readonly property string neededModule: "0.26.9"'),
-    qml.includes('readonly property string appVersion: "0.26.9"'),
+  check("Main.qml version: app 0.26.10, module 0.26.10", [
+    qml.includes('readonly property string neededModule: "0.26.10"'),
+    qml.includes('readonly property string appVersion: "0.26.10"'),
   ], [true, true]);
 }
 
@@ -2884,7 +2884,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   const logicSrc = readFileSync(new URL("./qml/logic.mjs", import.meta.url), "utf8");
   const meta = JSON.parse(readFileSync(new URL("./metadata.json", import.meta.url), "utf8"));
-  check("metadata.json version 0.26.9 (module 0.26.9)", [meta.version, meta.dependencies[0].version], ["0.26.9", ">=0.26.9"]);
+  check("metadata.json version 0.26.10 (module 0.26.10)", [meta.version, meta.dependencies[0].version], ["0.26.10", ">=0.26.10"]);
   check("Main.qml stops calling it payment address (lezpay:...)", [
     qml.includes("payment address (lezpay:"),
     qml.includes("Your payment address"),
@@ -2948,8 +2948,8 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes("chunkProgressTimer"),
     qml.includes('import "vesting.mjs"'),
     qml.includes('id: vestFlick'),
-    qml.includes('readonly property string neededModule: "0.26.9"'),
-    qml.includes('readonly property string appVersion: "0.26.9"'),
+    qml.includes('readonly property string neededModule: "0.26.10"'),
+    qml.includes('readonly property string appVersion: "0.26.10"'),
     !qml.includes("!value.cli && cliPath === \"\" && !toolAutoTried"),
   ], [true, true, true, true, false, false, false, false, false, false, true, true, true]);
 }
@@ -3049,7 +3049,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     modMeta.version,
     Array.isArray(modMeta.dependencies) && modMeta.dependencies.length === 0,
     (appMeta.dependencies || []).some(d => d.name === "delivery_module"),
-  ], ["0.26.9", true, true]);
+  ], ["0.26.10", true, true]);
 
   check("Main.qml removes chat_module completely", [
     qml.includes("chat_module"),
@@ -3818,12 +3818,12 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   // 0.23.8: multi-step token sends finish in one job, honest fees, not-sent copy, duplicate guard.
   // 0.23.9: headless round 1 fixes (faucet profile URL, live registration hold, followed sends, balances, narrow Assets, Send/Swap copy).
   // 0.23.10: a pool job re-reads the token accounts it moves tokens through (round 3 E-b).
-  check("0.26.9: app, module and Rust lib 0.26.9", [
+  check("0.26.10: app, module and Rust lib 0.26.10", [
     appMeta.version,
     appMeta.dependencies[0].version,
     modMeta.version,
-    libRs.includes('const MODULE_VERSION: &str = "0.26.9";'),
-  ], ["0.26.9", ">=0.26.9", "0.26.9", true]);
+    libRs.includes('const MODULE_VERSION: &str = "0.26.10";'),
+  ], ["0.26.10", ">=0.26.10", "0.26.10", true]);
 }
 
 // Names 0.21 (call_reaches_tokens): a public call that reaches token accounts shows what its trial
@@ -5162,15 +5162,15 @@ check("poolAgreedText: add and remove carry the plan; bad or missing values ask 
   check("Main.qml: the no-funds wallet re-check is slow and drawn again at each ask; funds seen ask at once", [
     qml.includes("interval: Logic.walletRecheckMs(root.walletProblem, root.walletRecheckDraw)"),
     qml.includes("onTriggered: { root.walletRecheckDraw = Logic.walletRecheckDraw(); root.loadWallet(false) }"),
-    qml.includes('walletProblem = funded.length > 0 ? "" : Logic.WALLET_NO_FUNDS'),
-    qml.includes("if (wallet.length === 0 && walletProblem === Logic.WALLET_NO_FUNDS && Logic.balanceShowsFunds(value))"),
+    qml.includes('walletProblem = funded.length > 0 ? "" : Logic.walletProblemOf(value.accounts)'),
+    qml.includes("if (wallet.length === 0 && (walletProblem === Logic.WALLET_NO_FUNDS || walletProblem === Logic.WALLET_NOT_READ) && Logic.balanceShowsFunds(value))"),
     qml.includes("interval: /not running/.test(root.walletProblem) ? 30000 : 6000"),
   ], [true, true, true, true, false]);
   // 0.24.5, found live: new money showed on the register page only after up to 10 minutes.
   check("Main.qml: Check the wallet again reads the main account, says Checking until the answer, then the result", [
     qml.includes('text: root.walletChecking ? "Checking…" : "Check the wallet again"') && qml.includes("onPressed: root.checkWallet()"),
     /askLater\("wallet_check", \[start\], function\(value\) \{\s+if \(value && value\.reading === true\)/.test(qml),
-    /if \(value && value\.fresh === true\) \{\s+loadWallet\(false\)\s+return/.test(qml),
+    /function checked\(ok, message\) \{\s+if \(ok\) \{\s+loadWallet\(false\)\s+return/.test(qml),
     /if \(!\(reply && reply\.updating === true\)\)\s+walletChecked\(/.test(qml),
   ], [true, true, true, true]);
   // The unread-count timer stays at 15 s: msg_status reads the main name only on the module's
@@ -7399,7 +7399,7 @@ console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
     [true, false, "Ask a friend to send you LEZ."]);
   check("register: Register is off without a price, and says why", [L.registerDisabledReason({ deposit: { mode: "fee" }, priceUnread: true }), (qml.match(/enabledNow: [^\n]*!root\.quoteLoading && root\.regQuoted !== null/g) || []).length], ["Registering waits for the price.", 2]);
 
-  check("register: no price, so nothing is said to be needed or short", [/regQuoted !== null && wallet\.length > fromIndex \? wallet\[fromIndex\]\.balance : null, regQuoted !== null \? \{ deposit: regQuoted\.total, mode: regQuoted\.mode \} : null/.test(qml), qml.includes('visible: !registerPrivCard.visible && root.regQuoted !== null && balLine !== ""')], [true, true]);
+  check("register: no price, so nothing is said to be needed or short", [/regQuoted !== null && wallet\.length > fromIndex \? regHeld\.balance : null, regQuoted !== null \? \{ deposit: regQuoted\.total, mode: regQuoted\.mode \} : null/.test(qml), qml.includes('visible: root.regBalanceState !== "checking" && !registerPrivCard.visible && root.regQuoted !== null && balLine !== ""')], [true, true]);
 
   const from = qml.indexOf("    function loadQuote("), text = qml.slice(from, qml.indexOf("\n    }\n", from) + 7).trim();
   const w = { missing: "satoshi", registerTerm: "1y", registerQuote: null, quoteLoading: false, quoteFailed: false, quoteAsk: 0, depositPatience: 60000, now: 0, asks: [], later: [], Logic: L, console: { log() {} },
@@ -7657,6 +7657,57 @@ console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
   const picked = qml.slice(qml.indexOf("picked:"), qml.indexOf("picked:") + 400);
   check("messages: what is picked doesn't read the bubble it changes", [picked.includes("Logic.msgBodyText(modelData.text).length"), picked.includes("bubbleText.length")], [true, false]);
   check("a reveal that is refused as busy says the module's reason in the log", qml.includes('console.log("names_ui: reveal:", message, why || "")'), true);
+}
+
+// Names 0.26.10: money that arrived shows when the person asks, and a balance says when it was read.
+{
+  const L = await import("./qml/logic.mjs");
+  const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
+  const clock = (t) => "t" + t;
+  const row = (account, read_at, more) => ({ account: "Public/" + account, found: true, native: "5", read_at, height: read_at * 10, ...more });
+  const status = (accounts, main, error) => L.bridgeNetStatus({ read: { read_at: 900, height: 9000, accounts }, error: error || null }, clock, "", { unread: 0, of: accounts.length }, main).line;
+  check("Updated: the rows' own times, never the round's", [
+    status([row("A", 500, { kept: true })], "Public/A"),
+    status([row("A", 500, { kept: true }), row("B", 900)], "Public/A"),
+    status([row("A", 500, { kept: true }), row("B", 900), row("C", 700)], "A"),
+    status([row("A", 500), row("B", 500)], "Public/A"),
+    status([row("A", undefined, { kept: true, height: undefined })], "Public/A"),
+    status([row("A", undefined, { kept: true }), row("B", 900)], "Public/A"),
+    status([row("A", 500), row("B", 900)], "Public/A", "down"),
+    status([row("A", 500), { account: "Public/B", unread: true }], "Public/A"),
+  ], ["Updated t500 · block 5,000", "Main account updated t500 · block 5,000. Other accounts: t900.", "Main account updated t500 · block 5,000. Other accounts: between t700 and t900.",
+    "Updated t500 · block 5,000", "Updated some time ago", "Main account updated some time ago. Other accounts: t900.", "Can't reach the LEZ testnet now. Showing what it said between t500 and t900.", "Updated t500 · block 5,000"]);
+  check("Updated: LEZ read later counts when the account holds nothing else", [
+    L.rowReadAt(row("A", 500, { native_at: 800 })), L.rowReadAt(row("A", 500, { native_at: 800, tokens: [{ amount: "1" }] })), L.rowReadAt(row("A", 500, { native_at: 800, canonical: [{ amount: "1" }] })), L.rowReadAt({ unread: true, read_at: 5 }),
+    status([row("A", 500, { native_at: 800 })], "Public/A")], [800, 500, 500, 0, "Updated t800"]);
+  check("newestBalance: the newer read counts", [
+    L.newestBalance({ balance: "5", at: 10 }, { balance: "9", at: 20 }), L.newestBalance({ balance: "5", at: 30 }, { balance: "9", at: 20 }), L.newestBalance({ balance: "5" }, { balance: "9", at: 20 }),
+    L.newestBalance(null, { balance: "0", at: 1 }), L.newestBalance({ balance: "5", at: 3 }, { balance: null, at: 9 }), L.newestBalance(null, null)],
+    [{ balance: "9", at: 20 }, { balance: "5", at: 30 }, { balance: "9", at: 20 }, { balance: "0", at: 1 }, { balance: "5", at: 3 }, { balance: null, at: 0 }]);
+  check("a wallet with an account not read yet isn't said to be empty", [
+    L.walletProblemOf([{ balance: "0", funded: false }, { balance: null, funded: false }]), L.walletProblemOf([{ balance: "0", funded: false }]), L.walletProblemOf([{ balance: null, funded: false }, { balance: "5", funded: true }]), L.walletProblemOf([]), L.walletRecheckMs(L.WALLET_NOT_READ, 0)],
+    [L.WALLET_NOT_READ, L.WALLET_NO_FUNDS, "", L.WALLET_NO_FUNDS, 6000]);
+  check("register: too little is said only after the payer was read again", [
+    L.registerBalanceState(true, null), L.registerBalanceState(false, null), L.registerBalanceState(false, { reading: true, settled: true, ok: true }), L.registerBalanceState(false, { settled: true, ok: true }), L.registerBalanceState(false, { settled: true, ok: false }),
+    L.registerKeptLine(7, clock), L.registerKeptLine(0, clock)],
+    ["enough", "checking", "checking", "short", "kept", "The network didn't answer just now: that is what the account held at t7.", "The network didn't answer just now, so this may be out of date."]);
+  check("register, an app-made change of payer: its balance says its time, nothing was asked", L.registerKeptLine(7, clock, false), "Read at t7.");
+  check("register: why Register is off while the account is read", [L.registerDisabledReason({ shortfallEnough: false, balanceChecking: true }), L.registerDisabledReason({ shortfallEnough: false })], ["Checking what the account holds…", ""]);
+  const empty = { unfunded: true, text: "Your public account has no LEZ yet." };
+  check("register without a funded account: nothing is said of a balance nobody read", [
+    L.registerEmptyText(empty, L.WALLET_NO_FUNDS, "0"), L.registerEmptyText(empty, L.WALLET_NOT_READ, "0"), L.registerEmptyText(empty, L.WALLET_NOT_READ, null), L.registerEmptyText(empty, "The wallet module is not running.", null), L.registerEmptyText({ text: "No wallet" }, "", null)],
+    [empty.text, empty.text, "The network didn't answer, so what your account holds isn't known yet.", "The wallet module is not running.", "No wallet"]);
+  const call = { kind: "call", fee: { at_most: "5", about: "1" } };
+  const net = (r) => ({ read: { accounts: [r] } });
+  check("an app's call: an account not read yet isn't said to hold 0", [
+    L.callFeeShortfall(call, ["Public/A"], null, "0.4", net({ account: "Public/A", unread: true, found: false, native: "0" }), null, null),
+    (L.callFeeShortfall(call, ["Public/A"], null, "0.4", net({ account: "Public/A", found: true, native: "2" }), null, null) || {}).account], [null, "Public/A"]);
+  check("lezReadAt and accountReadAt: the LEZ's time, and the whole row's", [L.lezReadAt(net(row("A", 5, { native_at: 9 })).read, "A"), L.accountReadAt(net(row("A", 5, { native_at: 9 })).read, "Public/A"), L.accountReadAt(net({ account: "Public/A", unread: true, read_at: 5 }).read, "A"), L.accountReadAt(null, "A")], [9, 5, 0, 0]);
+  check("Refresh reads the account on show alone; the register page reads its payer by account, never by its place in the list", [
+    qml.includes('onPressed: root.refreshPressed("") }'), (qml.match(/askLater\("wallet_check"/g) || []).length,
+    qml.includes("checkAccount(payer, function(ok) {"), qml.includes("Logic.payingIndex(wallet, payerAccount)"),
+    /kind: "problem"\n\s*text: root\.regShortfall\.line/.test(qml) && /visible: registerPublicPanel\.tooLittle\n/.test(qml),
+    /running:[^\n]*(checkAccount|regLook|refreshPressed)/.test(qml)], [true, 1, true, true, true, false]);
 }
 
 process.exit(failures ? 1 : 0);

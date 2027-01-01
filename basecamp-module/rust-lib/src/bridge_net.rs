@@ -921,7 +921,7 @@ pub const FAUCET_INFO_WAIT: Duration = Duration::from_secs(10);
 /// left alone (`registry::slowed_down`) isn't asked until then: said as `rate_limited` at once.
 pub fn faucet_call(url: &str, method: &str, params: Value, wait: Duration) -> Result<Value, String> {
     crate::served::blocking("bridge_net::faucet_call");
-    let limited = || json!({ "ok": false, "code": "rate_limited", "reason": "Too many requests to the bridge test network just now. Try again in a minute.", "retry": false });
+    let limited = || json!({ "ok": false, "code": "rate_limited", "reason": "Too many requests just now. Try again in a minute.", "retry": false });
     if registry::slowed_down(url).is_some() {
         return Ok(limited());
     }
@@ -932,12 +932,20 @@ pub fn faucet_call(url: &str, method: &str, params: Value, wait: Duration) -> Re
         Ok(response) => response.into_string().map_err(|error| format!("the bridge test network's reply broke off: {error}"))?,
         Err(ureq::Error::Status(429, response)) => {
             registry::slow_down(url, registry::retry_after(429, response.header("retry-after")).unwrap_or(registry::RETRY_AFTER_MAX));
-            return Ok(limited());
+            // The faucet's own words when it sent some: "had its share today" isn't "too many requests".
+            return Ok(faucet_refusal(response, "rate_limited").unwrap_or_else(limited));
         }
-        Err(ureq::Error::Status(502 | 503, _)) => {
-            return Ok(json!({ "ok": false, "code": "busy", "reason": "The faucet is busy. Try again in a few seconds.", "retry": true }))
+        Err(ureq::Error::Status(502 | 503, response)) => {
+            return Ok(faucet_refusal(response, "refused").unwrap_or_else(|| json!({ "ok": false, "code": "busy", "reason": "The faucet is busy. Try again in a few seconds.", "retry": true })))
         }
-        Err(ureq::Error::Status(status, _)) => return Err(format!("the bridge test network answered HTTP {status}")),
+        Err(ureq::Error::Status(status, response)) => {
+            return match faucet_refusal(response, "refused") {
+                Some(said) => Ok(said),
+                // A page, not the faucet: what stands before it refused. Nothing is known of the faucet.
+                None if status == 403 => Err("the faucet's address refused this connection (HTTP 403), so the faucet itself wasn't asked. Try again later, or from another connection.".to_owned()),
+                None => Err(format!("the faucet's address answered HTTP {status}, so the faucet itself wasn't asked")),
+            }
+        }
         Err(error) => return Err(problem(error.to_string())),
     };
     if body.len() > 64 * 1024 {
@@ -949,6 +957,27 @@ pub fn faucet_call(url: &str, method: &str, params: Value, wait: Duration) -> Re
         return Err(format!("the bridge test network refused {method}: {}", crate::text::clean_remote(message, 160)));
     }
     Ok(reply["result"].clone())
+}
+
+/// What a faucet said with an HTTP refusal, in its own words: `{ok: false, code, reason, retry}` from a
+/// JSON body of at most 64 KiB with a `reason`, or an `error` in words (or `{message}`). None for
+/// anything else (Cloudflare's page). Its `code`, when it sent one, is kept: only the faucet says it
+/// is empty.
+fn faucet_refusal(response: ureq::Response, code: &str) -> Option<Value> {
+    use std::io::Read;
+    let mut body = Vec::new();
+    response.into_reader().take(64 * 1024).read_to_end(&mut body).ok()?;
+    let said: Value = serde_json::from_slice(&body).ok()?;
+    let said = if said["result"].is_object() { &said["result"] } else { &said };
+    let words = [&said["reason"], &said["error"], &said["error"]["message"]].into_iter().find_map(|text| text.as_str())?;
+    let words = crate::text::clean_remote(words, 200);
+    if words.trim().is_empty() {
+        return None;
+    }
+    // `busy: true`: it is sending to someone else, and may be asked again shortly.
+    let busy = said["busy"] == true;
+    let code = said["code"].as_str().unwrap_or(if busy { "busy" } else { code });
+    Some(json!({ "ok": false, "code": code, "reason": words, "retry": said["retry"].as_bool().unwrap_or(busy) }))
 }
 
 /// The faucet's answer, kept to what the app shows: `{amount, per_account_hours, available,
@@ -1371,6 +1400,7 @@ pub fn read_with_atas(url: &str, programs: &[AccountId], accounts: &[AccountId],
         let written = format!("Public/{text}");
         if split.is_some() && picked.as_deref() != Some(written.as_str()) {
             rows.push(match kept_rows.get(&written) {
+                // Its own `read_at` and `height` stay (0.26.10); a row kept by an older version has none.
                 Some(row) => {
                     let mut row = row.clone();
                     row["kept"] = Value::Bool(true);
@@ -1394,7 +1424,7 @@ pub fn read_with_atas(url: &str, programs: &[AccountId], accounts: &[AccountId],
         };
         picked_ok = true;
         if read.is_null() {
-            let row = json!({ "account": format!("Public/{text}"), "found": false, "native": "0", "tokens": tokens.iter().map(|t| held_row(t, 0)).collect::<Vec<_>>(), "other_tokens": 0, "canonical": ata_rows(account, &canonical_names, kept_rows.get(&written)) });
+            let row = json!({ "account": format!("Public/{text}"), "read_at": now, "height": height, "found": false, "native": "0", "tokens": tokens.iter().map(|t| held_row(t, 0)).collect::<Vec<_>>(), "other_tokens": 0, "canonical": ata_rows(account, &canonical_names, kept_rows.get(&written)) });
             kept_rows.insert(written.clone(), row.clone());
             rows.push(row);
             continue;
@@ -1450,7 +1480,7 @@ pub fn read_with_atas(url: &str, programs: &[AccountId], accounts: &[AccountId],
         }
         // Tokens sent to this account: they wait in its ATA for each token (Names 0.22).
         canonical_rows.extend(ata_rows(account, &canonical_names, kept_rows.get(&written)));
-        let row = json!({ "account": format!("Public/{text}"), "found": true, "native": native.to_string(), "tokens": token_rows, "other_tokens": other, "canonical": canonical_rows });
+        let row = json!({ "account": format!("Public/{text}"), "read_at": now, "height": height, "found": true, "native": native.to_string(), "tokens": token_rows, "other_tokens": other, "canonical": canonical_rows });
         kept_rows.insert(written.clone(), row.clone());
         rows.push(row);
     }
@@ -1500,6 +1530,29 @@ pub fn read_with_atas(url: &str, programs: &[AccountId], accounts: &[AccountId],
         "reset_at": reset_at,
         "accounts": rows,
     }))
+}
+
+/// The LEZ of each row of `read` from the balance book when the book's read is the newer one
+/// (0.26.10): on the wallet's own chain the same account is read on two plans, and the page showed
+/// the older answer. Nothing is asked for this. For the answer shown only, after the History's
+/// marks: `native_at` is when that LEZ was read.
+pub fn newer_native(read: &mut Value, known: &BTreeMap<String, crate::balance_book::Known>) {
+    for row in read["accounts"].as_array_mut().into_iter().flatten() {
+        let Some(found) = row["account"].as_str().and_then(|account| known.get(account)) else { continue };
+        if row["watched"] == true || found.at <= row["read_at"].as_u64().unwrap_or(0) {
+            continue;
+        }
+        let holds = found.balance.bytes().any(|b| b != b'0');
+        if row["unread"] == true {
+            // Its tokens aren't known yet: it stays unread.
+            continue;
+        }
+        row["native"] = json!(found.balance);
+        row["native_at"] = json!(found.at);
+        if holds {
+            row["found"] = json!(true);
+        }
+    }
 }
 
 /// Reuses a previously read receive-address (ATA) row for `definition` under `program` when a
@@ -2011,7 +2064,36 @@ mod tests {
         assert!(marks(&third).unwrap()[0].1.is_empty(), "kept rows never go to the History again");
         let kept = third["accounts"].as_array().unwrap().iter().find(|row| row["account"] == format!("Public/{read_now}")).unwrap().clone();
         assert_eq!(kept["kept"], true);
+        // 0.26.10: a row carried over says when it was read itself, never this round's time.
+        assert_eq!((kept["read_at"].as_u64(), third["read_at"].as_u64()), (Some(1_010), Some(1_020)), "{kept}");
+        assert_eq!(kept["height"], second["height"]);
+        // The person asks for the other one: that one is read, alone, whatever the gap.
+        let other = if read_now == HOLDER { UNSEEN } else { HOLDER };
+        let asked_before = ASKED.lock().unwrap().len();
+        crate::balance_book::ask_in_scope(&scope, &format!("Public/{other}"));
+        let fourth = read_with(&url, &[], &accounts, &[], &dir, 1_030, split()).unwrap();
+        assert_eq!(ASKED.lock().unwrap()[asked_before..], [other.to_owned()]);
+        let at = |read: &Value, account: &str| read["accounts"].as_array().unwrap().iter().find(|row| row["account"] == format!("Public/{account}")).unwrap()["read_at"].as_u64();
+        assert_eq!((at(&fourth, other), at(&fourth, &read_now)), (Some(1_030), Some(1_010)));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 0.26.10: the same account is read on two plans; the newer LEZ is the one shown, with its time.
+    #[test]
+    fn the_newer_read_of_an_accounts_lez_is_shown() {
+        let known = |balance: &str, at: u64| crate::balance_book::Known { balance: balance.into(), name: Value::Null, at };
+        let book: BTreeMap<String, crate::balance_book::Known> =
+            [("Public/A", known("7", 50)), ("Public/B", known("8", 10)), ("Public/C", known("9", 50)), ("Public/D", known("5", 50)), ("Public/E", known("6", 50))].map(|(a, k)| (a.to_owned(), k)).into();
+        let mut read = json!({ "accounts": [
+            { "account": "Public/A", "read_at": 20, "found": false, "native": "0" },
+            { "account": "Public/B", "read_at": 20, "found": true, "native": "1" },
+            { "account": "Public/C", "unread": true, "found": false, "native": "0" },
+            { "account": "Public/D", "read_at": 20, "found": true, "native": "1", "watched": true },
+            { "account": "Public/E", "found": true, "native": "1", "kept": true },
+        ] });
+        newer_native(&mut read, &book);
+        let shown: Vec<_> = read["accounts"].as_array().unwrap().iter().map(|row| (row["native"].as_str().unwrap(), row["native_at"].as_u64(), row["found"].as_bool().unwrap())).collect();
+        assert_eq!(shown, [("7", Some(50), true), ("1", None, true), ("0", None, false), ("1", None, true), ("6", Some(50), true)]);
     }
 
     #[test]
@@ -2319,6 +2401,40 @@ mod tests {
         let started = std::time::Instant::now();
         assert_eq!(faucet_call(&url, "bridge_faucetInfo", json!([]), FAUCET_INFO_WAIT).unwrap()["code"], "rate_limited");
         assert!(started.elapsed() < Duration::from_millis(50));
+    }
+
+    /// 0.26.10: every refusal in the faucet's own words, and only the faucet says it is empty. A page
+    /// that isn't the faucet's (Cloudflare's 403) says so. Each answer from a stand-in of its own: a 429
+    /// has its host left alone for a while.
+    #[test]
+    fn each_of_the_faucets_refusals_is_said_as_it_is() {
+        let ask = |status: u16, body: String| {
+            let url = registry::stub_rpc(move |_| (status, body.clone()));
+            let answer = faucet_call(&url, "bridge_faucet", json!(["ab".repeat(32)]), FAUCET_WAIT);
+            answer.map(|value| (value["code"].as_str().unwrap().to_owned(), value["reason"].as_str().unwrap().to_owned(), value["retry"] == true))
+        };
+        let said = |code: &str, reason: &str, retry: bool| Ok((code.to_owned(), reason.to_owned(), retry));
+        let error = |words: &str| json!({ "error": words }).to_string();
+        for words in ["this account or connection already had test LEZ today; try again tomorrow", "today's Logos Pioneers funds are spent; try tomorrow", "the faucet's daily limit is spent; try tomorrow"] {
+            assert_eq!(ask(429, error(words)), said("rate_limited", words, false));
+        }
+        assert_eq!(ask(429, json!({ "ok": false, "code": "already_today", "reason": "Once a day.", "retry": false }).to_string()), said("already_today", "Once a day.", false));
+        assert_eq!(ask(429, "slow down".into()), said("rate_limited", "Too many requests just now. Try again in a minute.", false));
+        assert_eq!(ask(409, error("the faucet is busy sending; try again in a minute")), said("refused", "the faucet is busy sending; try again in a minute", false));
+        assert_eq!(ask(503, error("the faucet is empty until its next refill")), said("refused", "the faucet is empty until its next refill", false));
+        assert_eq!(ask(503, json!({ "error": "the faucet is busy sending; try again in a minute", "busy": true }).to_string()), said("busy", "the faucet is busy sending; try again in a minute", true));
+        assert_eq!(ask(503, "".into()), said("busy", "The faucet is busy. Try again in a few seconds.", true));
+        let empty = registry::rpc_ok(json!({ "ok": false, "code": "faucet_empty", "reason": "The faucet is empty; we refill it.", "retry": false }));
+        assert_eq!(ask(empty.0, empty.1), said("faucet_empty", "The faucet is empty; we refill it.", false));
+        let page = ask(403, "<!DOCTYPE html><html><head><title>Attention Required! | Cloudflare</title></head><body>Sorry, you have been blocked</body></html>".into()).unwrap_err();
+        assert!(page.contains("the faucet itself wasn't asked") && page.contains("403"), "{page}");
+        for status in [403, 404, 429, 500, 503] {
+            let words = match ask(status, "<html>empty</html>".into()) {
+                Ok((_, reason, _)) => reason,
+                Err(why) => why,
+            };
+            assert!(!words.to_lowercase().contains("empty"), "{status}: {words}");
+        }
     }
 
     #[test]
