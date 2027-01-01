@@ -149,6 +149,15 @@ BRIDGE = r"""
                     return ok(Object.assign({ changed: false, other_chain: true, channel: "0505050505050505050505050505050505050505050505050505050505050505", why: "that sequencer serves another chain" }, zonesView))
                 return ok(zonesView)
             }
+            // The one account read on the person's ask (Names 0.26.10): mock.check is {"balance", "at",
+            // "fresh"} or "reading" (no answer yet).
+            if (method === "wallet_check") {
+                var asks = root.mockCalls.__check || []
+                root.mockCalls.__check = asks.concat([args[0]])
+                if (mock.check === "reading") return ok({ reading: true, fresh: false })
+                var which = args[0] !== "" && args[0] !== "true" ? args[0] : asks.filter(function(a) { return a !== "" && a !== "true" })[0] || root.walletAddress
+                return ok(Object.assign({ reading: false, fresh: true, account: which, balance: "23786858", at: Math.floor(Date.now() / 1000) }, mock.check || {}))
+            }
             if (method === "cli_balance") {
                 if (mock.balance === null) return JSON.stringify({ success: false, value: null, error: "there is no wallet in /Users/you/.lee/wallet yet" })
                 return ok({ account: "yGrPEbP3Go89i1Cy5EDMqtXxUFjKbe6FuA5VNiRfe4Z", balance: mock["private"] !== undefined ? mock["private"] : root.missing === "pauper" ? "5000" : "250000000",
@@ -380,7 +389,39 @@ BRIDGE = r"""
         }
     }
     Timer { interval: 300; running: true; onTriggered: { root.appSettleMs = %(settle)d; %(scenario)s; shot.start() } }
-    Timer { id: shot; interval: 500; onTriggered: root.grabToImage(function(result) { result.saveToFile("%(out)s"); Qt.quit() }) }
+    // RENDER_AUDIT=1: what is seen past the app's right edge ("STICKS OUT"), for the narrow widths.
+    function stickingOut(item, right, out) {
+        if (!item || !item.visible || item.opacity === 0 || item.width <= 0 && item.children.length === 0)
+            return out
+        var at = item.mapToItem(root, 0, 0), end = at.x + item.width
+        if (item.clip === true) right = Math.min(right, end)
+        var said = item.text !== undefined ? String(item.text) : item.label !== undefined ? String(item.label) : ""
+        var seen = said !== "" || (item.border !== undefined && item.border.width > 0)
+        if (seen && item.height > 0 && end > root.width + 1 && at.x < right)
+            out.push(Math.round(at.x) + "-" + Math.round(end) + " at " + Math.round(at.y) + ": " + said.slice(0, 60))
+        if (item.parent && item.parent.toString().indexOf("Layout") >= 0) {
+            var least = Math.max(item.Layout.minimumWidth, item.Layout.fillWidth ? 0 : Math.max(item.implicitWidth, item.Layout.preferredWidth))
+            if (at.x + least > root.width - 12)
+                out.unshift("PART at " + Math.round(at.x) + "," + Math.round(at.y) + ": " + Math.round(least) + " " + String(item.label || item.text || item).slice(0, 50))
+        }
+        // A row whose fixed parts alone need more than there is pushes its whole page out.
+        if (String(item).indexOf("RowLayout") >= 0 || String(item).indexOf("GridLayout") >= 0 && item.columns > 1) {
+            var need = 0, names = []
+            for (var c = 0; c < item.children.length; c++) {
+                var part = item.children[c]
+                if (!part.visible) continue
+                var fixed = part.Layout.minimumWidth > 0 ? part.Layout.minimumWidth : part.Layout.fillWidth ? 0 : Math.max(part.implicitWidth, part.Layout.preferredWidth)
+                need += fixed
+                names.push(Math.round(fixed) + " " + String(part.label || part.text || part).slice(0, 30))
+            }
+            if (at.x + need + (names.length - 1) * (item.spacing || item.columnSpacing || 0) > root.width - 12)
+                out.unshift("ROW at " + Math.round(at.x) + "," + Math.round(at.y) + ": " + names.join(" | "))
+        }
+        for (var i = 0; i < item.children.length; i++)
+            stickingOut(item.children[i], right, out)
+        return out
+    }
+    Timer { id: shot; interval: 500; onTriggered: { if (%(audit)s) stickingOut(root, 1e9, []).slice(0, 12).forEach(function(l) { console.warn("STICKS OUT " + l) }); root.grabToImage(function(result) { result.saveToFile("%(out)s"); Qt.quit() }) } }
 """
 
 HOME_CHANNEL = "01" * 32
@@ -2666,6 +2707,17 @@ for _n, _name, _more, _mock in (("empty", "satoshinakamoto", "", {}), ("empty-sh
                                 ("empty-price-busy", "satoshinakamoto", "", {"quote": "busy"}), ("empty-custom", "satoshinakamoto", '; root.networkChoice = "custom"', {})):
     _search("search-" + _n, _NO_LEZ % (_name, _more), _mock)
     HEIGHTS["search-" + _n] = HEIGHTS["search-" + _n + "-390"] = 1100
+# What the paying account holds is read again before "too little" (0.26.10): the read under way, short, the
+# network silent, and money that arrived since the wallet's list was read.
+_OLD_MONEY = 'root.show("satoshinakamoto"); root.againAfter(350, function() { root.wallet = [Object.assign({}, root.wallet[0], { balance: "2000000", at: 1792000000 })]%s })'
+_search("register-look-reading", _OLD_MONEY % "", {"check": "reading"})
+_search("register-look-short", _OLD_MONEY % "", {"check": {"balance": "2000000"}})
+_search("register-look-silent", _OLD_MONEY % "", {"check": {"fresh": False}})
+_search("register-look-arrived", _OLD_MONEY % '; root.againAfter(900, function() { if (!root.regShortfall.enough || root.mockCalls.__check.length !== 1) console.warn("CHECK FAILED: " + root.regShortfall.line + JSON.stringify(root.mockCalls.__check)) })', {"check": {"balance": "223786858"}})
+_search("register-empty-reading", 'root.wallet = []; root.walletProblem = Logic.WALLET_NO_FUNDS; root.show("satoshinakamoto")', {"check": "reading"})
+for _n in ("reading", "short", "silent", "arrived"):
+    HEIGHTS["register-look-" + _n], HEIGHTS["register-look-" + _n + "-390"] = 1100, 1500
+SCENARIOS["posts"], SCENARIOS["search-home"] = 'root.go("posts")', 'root.go("search")'
 _search("search-price-failed", 'root.show("satoshi")', {"quote": "error"})
 _search("search-poor", 'root.show("satoshinakamoto"); root.againAfter(350, function() { root.wallet = [Object.assign({}, root.wallet[0], { balance: "2000000" })] })', {})
 HEIGHTS["search-price-failed"] = HEIGHTS["search-price-failed-390"] = HEIGHTS["search-poor"] = 1100
@@ -2729,6 +2781,9 @@ def main():
         out = os.path.join(out_dir, shown + ".png")
         # Any scenario in the light palette: "<scenario>-light" when it has no light one of its own.
         scenario = shown[:-6] if shown.endswith("-light") and shown not in SCENARIOS else shown
+        # Any scenario at another width: "<scenario>@288" (a 390 Basecamp window leaves the app 288).
+        at_width = scenario.split("@")[1] if "@" in scenario else ""
+        scenario = scenario.split("@")[0]
         bridge = BRIDGE % {
             "names": json.dumps([{"name": n, "owner": o} for n, o in NAMES]),
             "alice": ALICE, "bob": BOB, "carol": CAROL, "pages": json.dumps(PAGES), "avatar": json.dumps(JEF_PIXELS),
@@ -2741,9 +2796,10 @@ def main():
             "bridge_key": "" if scenario == "get-tokens" else "8e3b0f4a2c71d95e6a0b4c8d2f1e7a3954c6b0d8e2f4a6c8b0d2e4f6a8c0b2d4",
             "home_channel": HOME_CHANNEL, "shipped_build": SHIPPED_BUILD,
             "bridge_net": json.dumps(NET04),
-            "width": WIDTHS.get(scenario, 1180),
+            "width": at_width or WIDTHS.get(scenario, 1180),
             # Approve waits a second when the sheet's request changes, longer than the shot does.
             "settle": 1000 if scenario.endswith("-settling") else 0,
+            "audit": "true" if os.environ.get("RENDER_AUDIT") else "false",
             "scenario": (SCENARIOS[scenario] % dict(filled, zone_request=zone_request(scenario == "approve-zone"))) if "%(zone" in SCENARIOS[scenario] else SCENARIOS[scenario], "out": out, "height": HEIGHTS[scenario] if scenario in HEIGHTS else 2700 if scenario in ("settings", "release", "page-all", "cli-settings", "cli-saving", "cli-failed", "cli-nowallet", "profile-tab", "start", "settings-tab", "register", "register-net04", "wallet-names-net04", "send-net04", "send-name-unknown", "send-phone-pair", "name", "settings-accounts", "settings-oldcli", "settings-account-new", "settings-network") or scenario.startswith("settings-zones") or scenario.startswith("settings-bridge") or scenario.startswith("backup") else 2000 if scenario.startswith("approve-private") or scenario.startswith("approve-relayed") else 1500 if scenario.startswith("card-sendback") or scenario.startswith("sendback-") else 1100 if scenario.startswith("approve-") and "zone" in scenario else 1500 if scenario.startswith("get-tokens") or scenario.startswith("wallet") or scenario.startswith("claim") or scenario.startswith("card-arriving") else 1100 if scenario.startswith("receive-") else 1700 if scenario.startswith("welcome") else 1000 if scenario.startswith("pay-account") else 1100 if scenario.startswith("inscribe") else 1300 if scenario in ("name", "profile", "source", "page-link", "page-text", "page-long", "nowallet") else 760,
         }
         # Beside Main.qml, so its relative imports (logic.mjs) resolve.
@@ -2764,6 +2820,6 @@ def main():
             os.unlink(handle.name)  # never leave it beside Main.qml: the package build copies qml/ whole
         problems = [line for line in result.stderr.splitlines() if "qt.qpa.fonts" not in line and line.strip()]
         problems.sort(key=lambda line: "CHECK FAILED" not in line)  # a failed check is never cut off by the first six
-        print(shown, "ok" if os.path.exists(out) and "CHECK FAILED" not in result.stderr else "FAILED", *problems[:6], sep="\n  " if problems else " ")
+        print(shown, "ok" if os.path.exists(out) and "CHECK FAILED" not in result.stderr else "FAILED", *problems[:16 if os.environ.get("RENDER_AUDIT") else 6], sep="\n  " if problems else " ")
 
 main()

@@ -1366,6 +1366,10 @@ import { inscribeTitle, inscribeChoice, inscribeFirstChoice, inscribeFee, inscri
   // The module asks the faucet on its own thread: until its answer is in it says pending, a working
   // line (never red), and the app asks it again for the answer.
   check("faucet: an ask under way is working, asked again", faucetReply({ ok: false, code: "pending", retry: true, reason: "Asking the faucet…" }), { line: "Asking the faucet…", kind: "working", retry: true, pending: true, already: false });
+  check("faucet: each refusal in the faucet's own words; only the faucet says it is empty (0.26.10)", [
+    ["rate_limited", "this account or connection already had test LEZ today; try again tomorrow"], ["rate_limited", "Too many requests just now. Try again in a minute."], ["refused", "the faucet is empty until its next refill"], ["faucet_empty", "The faucet is empty; we refill it."], ["refused", ""]]
+    .map(([code, reason]) => { const r = faucetReply({ ok: false, code, reason }); return [r.line, r.kind] }),
+    [["this account or connection already had test LEZ today; try again tomorrow", "waiting"], ["Too many requests just now. Try again in a minute.", "waiting"], ["the faucet is empty until its next refill", "problem"], ["The faucet is empty; we refill it.", "problem"], ["The faucet said no.", "problem"]]);
   check("faucet: refusals plainly, waits not red", [faucetReply({ ok: false, code: "already_today", reason: "Once a day per account." }).kind, faucetReply({ ok: false, code: "busy", retry: true }).retry, faucetReply({ ok: false, code: "bad_key" }).kind, faucetReply({ ok: false, code: "faucet_empty" }).line],
     ["waiting", true, "problem", "The faucet is empty for now."]);
 }

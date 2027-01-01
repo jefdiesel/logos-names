@@ -4591,9 +4591,9 @@ export function bridgeSetupState(s) {
 
 // ── What's new: three lines at the top of Settings after an update (change them with each build) ──
 export const WHATS_NEW = [
+    "Refresh, and registering a name, now read what your account holds at that moment.",
+    "Each balance says when it was read. None is called too small before it's read again.",
     "Receive an NFT: paste the link the sender gives you, in Collectibles. Nothing else to fill in.",
-    "NFTs of Logos Pioneers, its games and Zombies are listed from the start, with their pictures.",
-    "Welcome, Search and Collectibles fit in a narrow window.",
 ]
 
 /// Receive from Ethereum, the deposit step: what to do, in order (owner, 2026-11-16: "this page

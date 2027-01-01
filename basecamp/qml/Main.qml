@@ -11534,7 +11534,7 @@ Item {
                 spacing: 8
                 Repeater {
                     model: nftSheetBody.model !== null ? nftSheetBody.model.payers : []
-                    Choice { required property var modelData; label: Nft.accountShown(modelData.account) + " · " + root.grouped(modelData.balance || "0") + (modelData.enough ? "" : " (not enough)"); chosen: root.nftSheetTicks.payer === modelData.account; onPressed: root.nftTick("payer", modelData.account) }
+                    Choice { required property var modelData; width: Math.min(implicitWidth, parent ? parent.width : implicitWidth); label: Nft.accountShown(modelData.account) + " · " + root.grouped(modelData.balance || "0") + (modelData.enough ? "" : " (not enough)"); chosen: root.nftSheetTicks.payer === modelData.account; onPressed: root.nftTick("payer", modelData.account) }
                 }
             }
             Repeater { model: nftSheetBody.model !== null ? nftSheetBody.model.warnings : []; Hint { required property var modelData; color: root.waitTone; text: modelData } }
@@ -12967,7 +12967,8 @@ Item {
         signal pressed()
         // Never wider than the space it is given (a long label wraps to two lines instead of
         // pushing the whole card wider at 390 px).
-        implicitWidth: parent && parent.width > 0 ? Math.min(actionText.implicitWidth + 28, parent.width) : actionText.implicitWidth + 28
+        // Nor than the page: a page this button had already pushed out kept its width (0.26.10, 288 px).
+        implicitWidth: Math.min(actionText.implicitWidth + 28, parent && parent.width > 0 ? parent.width : 1e6, Math.max(120, root.pageColumnWidth - 32))
         implicitHeight: Math.max(38, actionText.implicitHeight + 16)
         radius: 6
         color: !live ? "transparent" : strong ? (actionArea.containsMouse ? Qt.lighter(fill, 1.08) : fill) : (actionArea.containsMouse ? root.raised : "transparent")
@@ -15228,7 +15229,7 @@ Item {
         property bool chosen: false
         signal pressed()
         implicitWidth: choiceText.implicitWidth + root.px(30)
-        implicitHeight: root.px(38)
+        implicitHeight: Math.max(root.px(38), choiceText.implicitHeight + root.px(16))
         radius: 6
         color: chosen ? root.raised : choiceArea.containsMouse ? root.hover : "transparent"
         border.width: chosen ? 2 : 1
@@ -15242,6 +15243,9 @@ Item {
         Text {
             id: choiceText
             anchors.centerIn: parent
+            // In a narrow sheet a long choice wraps (0.26.10: it stuck out of the window).
+            width: Math.min(implicitWidth, Math.max(0, choice.width - root.px(28)))
+            wrapMode: Text.Wrap
             textFormat: Text.PlainText
             text: (choice.chosen ? "● " : "") + choice.label
             color: root.ink
@@ -16113,7 +16117,7 @@ Item {
                             spacing: 6
                             NameCard {
                                 name: modelData.name
-                                side: root.px(240)
+                                side: Math.min(root.px(240), Math.max(root.px(88), root.pageColumnWidth - 32))
                                 MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.openNftItem({ deed: parent.name }) }
                             }
                             Hint { font.pixelSize: root.px(13); text: Logic.keyShown(root.nameDeeds[modelData.name].deed.definition) }
@@ -16580,7 +16584,7 @@ Item {
                 NameCard { visible: nftItemPage.deed && nftItemPage.shown && root.nftItemDeed !== ""; name: root.nftItemDeed; side: Math.min(root.px(320), Math.max(120, nftItemPage.width)) }
                 NftArt {
                     visible: !nftItemPage.deed && nftItemPage.row !== null
-                    side: root.px(240)
+                    side: Math.min(root.px(240), Math.max(root.px(88), root.pageColumnWidth - 32))
                     compact: false
                     media: nftItemPage.media
                 }
@@ -19906,10 +19910,14 @@ Item {
                                     Layout.fillWidth: true
                                     spacing: 0
                                     Rectangle { visible: index > 0; Layout.fillWidth: true; implicitHeight: 1; color: root.line }
-                                    RowLayout {
+                                    GridLayout {
+                                        // In a very narrow window the amount goes under its label.
+                                        readonly property bool stacked: root.pageColumnWidth < 340
                                         Layout.fillWidth: true
                                         Layout.margins: root.px(18)
-                                        spacing: 12
+                                        columns: !stacked ? 3 : modelData.dot !== "" ? 2 : 1
+                                        columnSpacing: 12
+                                        rowSpacing: 4
                                         Rectangle {
                                             visible: modelData.dot !== ""
                                             implicitWidth: root.px(10)
@@ -19923,25 +19931,30 @@ Item {
                                             textFormat: Text.PlainText
                                             Layout.fillWidth: true
                                             text: modelData.label
+                                            wrapMode: Text.WordWrap
                                             color: modelData.dot === "full" ? root.orange : modelData.dot === "" ? root.dim : root.ink
                                             font.family: root.sans
                                             font.pixelSize: root.px(16)
                                             font.weight: modelData.dot === "full" ? Font.DemiBold : Font.Normal
                                         }
-                                        Text { textFormat: Text.PlainText; text: root.amountShown(modelData.value); color: root.ink; font.family: root.sans; font.pixelSize: root.px(20); font.weight: Font.DemiBold }
+                                        Text { Layout.columnSpan: parent.stacked && modelData.dot !== "" ? 2 : 1; textFormat: Text.PlainText; text: root.amountShown(modelData.value); color: root.ink; font.family: root.sans; font.pixelSize: root.px(20); font.weight: Font.DemiBold }
                                     }
                                 }
                             }
                             Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: root.line }
-                            RowLayout {
+                            GridLayout {
                                 Layout.fillWidth: true
                                 Layout.margins: root.px(18)
-                                spacing: 12
+                                columns: root.narrowContent ? 1 : 3
+                                columnSpacing: 12
+                                rowSpacing: 8
                                 Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: "Rewards to claim"; color: root.ink; font.family: root.sans; font.pixelSize: root.px(16) }
                                 Text {
                                     textFormat: Text.PlainText
                                     text: stakePage.table === null || stakePage.table.vouchers === 0 ? "None yet"
                                         : root.amountShown(stakePage.table.claimable) + " from " + stakePage.table.vouchers + (stakePage.table.vouchers === 1 ? " block" : " blocks")
+                                    Layout.fillWidth: root.narrowContent
+                                    wrapMode: Text.WordWrap
                                     color: stakePage.table !== null && stakePage.table.vouchers > 0 ? root.ink : root.dim
                                     font.family: root.sans
                                     font.pixelSize: root.px(17)
@@ -20003,7 +20016,7 @@ Item {
                                     y: root.px(16)
                                     width: parent.width - root.px(32)
                                     spacing: 10
-                                    Text { textFormat: Text.PlainText; text: "Send to a key outside this node"; color: root.ink; font.family: root.sans; font.pixelSize: root.px(16); font.weight: Font.DemiBold }
+                                    Text { textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.WordWrap; text: "Send to a key outside this node"; color: root.ink; font.family: root.sans; font.pixelSize: root.px(16); font.weight: Font.DemiBold }
                                     Hint { font.pixelSize: root.px(14); text: "Stays on the Logos Blockchain. Sending to one of this node's own keys keeps it staked." }
                                     Action {
                                         label: "Send…"
@@ -21507,11 +21520,12 @@ Item {
                         Layout.fillWidth: true
                         spacing: 8
                         Part { text: "Token program" }
-                        Hint { font.pixelSize: root.px(15); text: "No token program runs on the public testnet yet. On a chain of your own, enter its program ID." }
+                        Hint { font.pixelSize: root.px(15); text: "Names knows no token program for this network. On a chain of your own, enter its program ID." }
                         Field { id: addProgramField; Layout.fillWidth: true; size: 17; code: true; hint: "The token program's ID" }
                     }
-                    RowLayout {
+                    Flow {
                         visible: root.tokenProgram !== "" && !root.tokenProgramEditing
+                        Layout.fillWidth: true
                         spacing: 10
                         Text { textFormat: Text.PlainText; text: "Token program"; color: root.dim; font.family: root.sans; font.pixelSize: root.px(15) }
                         Text { textFormat: Text.PlainText; text: root.shorten(root.tokenProgram); color: root.ink; font.family: root.mono; font.pixelSize: root.px(15) }
@@ -21541,8 +21555,7 @@ Item {
                                 font.pixelSize: root.px(17)
                                 font.weight: Font.DemiBold
                             }
-                            Text { textFormat: Text.PlainText; text: root.shorten(watchedRow.modelData); color: root.dim; font.family: root.mono; font.pixelSize: root.px(14) }
-                            Item { Layout.fillWidth: true }
+                            Text { Layout.fillWidth: true; Layout.minimumWidth: 0; elide: Text.ElideMiddle; textFormat: Text.PlainText; text: root.shorten(watchedRow.modelData); color: root.dim; font.family: root.mono; font.pixelSize: root.px(14) }
                             Link { text: "Remove"; font.pixelSize: root.px(15); onPressed: root.removeToken(watchedRow.modelData) }
                         }
                     }
@@ -22029,9 +22042,11 @@ Item {
                 width: Math.max(0, Math.min(parent.width - sidePad * 2, 760))
                 spacing: 16
 
-                RowLayout {
+                GridLayout {
                     Layout.fillWidth: true
-                    spacing: 6
+                    columns: root.narrowContent ? 2 : 6
+                    columnSpacing: 6
+                    rowSpacing: 6
                     BackButton {
                         visible: root.boardView === "thread"
                         label: "Posts"
@@ -22040,7 +22055,7 @@ Item {
                     Tab { visible: root.boardView !== "thread"; label: "Recent"; current: root.boardView === "all"; onPressed: root.boardShow("all") }
                     Tab { visible: root.boardView !== "thread"; label: "Following" + (root.boardFollows.length > 0 ? "  " + root.boardFollows.length : ""); current: root.boardView === "following"; onPressed: root.boardShow("following") }
                     Text { textFormat: Text.PlainText; visible: root.boardView === "thread"; text: "Thread"; color: root.ink; font.family: root.sans; font.pixelSize: root.px(22); font.weight: Font.DemiBold }
-                    Item { Layout.fillWidth: true }
+                    Item { visible: !root.narrowContent; Layout.fillWidth: true }
                     Link { text: root.boardLoading ? "Loading…" : "Refresh"; color: root.faint; font.pixelSize: root.px(15); onPressed: root.boardLoad() }
                 }
 
@@ -22053,12 +22068,13 @@ Item {
                         Text {
                             textFormat: Text.PlainText
                             text: root.boardAs !== "" ? "Posting as " + root.boardAs : "No name to post as yet"
+                            Layout.fillWidth: true
+                            wrapMode: Text.WordWrap
                             color: root.anonOn && root.anonReady ? root.brass : root.dim
                             font.family: root.sans
                             font.pixelSize: root.px(15)
                             font.weight: Font.DemiBold
                         }
-                        Item { Layout.fillWidth: true }
                         Chip {
                             label: root.anonOn ? "Anon: on" : "Anon: off"
                             link: true
@@ -22172,9 +22188,11 @@ Item {
                             }
                         }
                     }
-                    RowLayout {
+                    GridLayout {
                         Layout.fillWidth: true
-                        spacing: 10
+                        columns: root.narrowContent ? 2 : 5
+                        columnSpacing: 10
+                        rowSpacing: 8
                         Link {
                             visible: !root.boardAttach && boardCid.text === ""
                             text: "Attach a file"
@@ -22190,7 +22208,7 @@ Item {
                             code: true
                             hint: "Its Logos Storage CID"
                         }
-                        Item { visible: !boardCid.visible; Layout.fillWidth: true }
+                        Item { visible: !boardCid.visible && !root.narrowContent; Layout.fillWidth: true }
                         Text {
                             textFormat: Text.PlainText
                             text: boardComposer.text.length + " / 1024"
@@ -23813,6 +23831,8 @@ Item {
                     Text {
                         textFormat: Text.PlainText
                         text: root.moduleOutdated !== "" ? "Update the names module" : !root.configKnown ? "Starting" : root.registry === "" ? "Choose a registry to begin" : "Find someone"
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
                         color: root.ink
                         font.family: root.sans
                         font.weight: Font.DemiBold

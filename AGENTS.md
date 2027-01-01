@@ -282,6 +282,15 @@ last two need `../lez-nft` on the same LEZ tag), rebuild the `lez-tx.js` bundle,
 - Tests: `cargo test --lib remote` in `basecamp-module/rust-lib`; `node basecamp/logic.test.mjs`; renders
   `phone-*` and `approve-phone*` in `basecamp/tools/render.py`.
 
+## 0.26.10 (branch names-02610, from 0.26.9)
+
+- **A balance is read on the person's act, one account at a time.** `wallet_check("Public/<id>" | "true" | "")` reads one of the wallet's own public accounts through the balance book (`balance_book::ask_in_wallet`: due at once in every scope of the wallet, no other account's turn moves). The 5 to 10 minutes between unasked reads (`SLOW_MIN`, `SLOW_MAX`) stay: never shorten them, and never call `wallet_check` from a timer.
+- There are two books for the same accounts: the names' sequencer (`scope_of(wallet, sequencer)`: `wallet`, `cli_balance`, the register page) and the bridge network (`"<wallet>|bridge:<url>"`: the Assets). `bridge_net::newer_native` shows the newer LEZ of the two; the History is told from the read itself.
+- App: `checkAccount(account, done)` is the only caller of `wallet_check`; `refreshPressed` (Refresh, and `CheckAgain` under every refusal because of a balance), `regLookNow` (the register page: the payer when the page opens, and before "too little"; a change of payer made by the app reads no second account). A new page that refuses on a balance uses `CheckAgain`.
+- "Updated" comes from each row's own time (`Logic.balanceTimes`), never from the round's `read_at`.
+- Faucet refusals: `bridge_net::faucet_refusal` keeps the faucet's own words; a page that isn't the faucet's never becomes "empty".
+- Renders: `register-look-*`, `register-empty-reading`; any scenario at another width as `<scenario>@288`; `RENDER_AUDIT=1` lists what sticks out. Linux's font is about 15 % wider than the Mac's, so check `@250` for a 288 px app (a 390 Basecamp window). Notes: CHANGES-0.26.10.md covers 0.26.9 too.
+
 ## 0.26.9 (branch names-nft-receive-0269, from 0.26.7)
 
 - Receive an NFT: `Main.qml` `nftReceiveFrom` takes an `nft:<program>/<collection>` link, has the module check and list the program (`nft_program_add`, busy until the chain answered: `nft::check_program`), then opens the usual sheet. A program that the network table doesn't list is named by its whole ID on the page and on the sheet (`unknown_warning`).
