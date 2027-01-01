@@ -2596,12 +2596,12 @@ export function registerEmptyText(state, problem, balance) {
 
 /// Whether the register page reads its payer's balance now (0.26.10): once when the page opens, once
 /// more for each term that looks too dear, and whenever the person presses Check again. Never because a
-/// fee, a price or the wallet's list was read again. `o`: {person, short (the payer looks short of `term`),
+/// fee, a price or the wallet's list was read again. `o`: {person, looksShort (the payer looks short of `term`),
 /// key ("name|payer"), term, looks (ids already looked at on this visit), checkedMs (how long ago the payer
 /// was read on an ask, -1 never), payer, firstPayer (read first on this visit, "" none), byHand (the
 /// person chose the payer)}. `{act, id}`: "read", "fresh" (read a moment ago) or "keep".
 export function registerLook(o) {
-    var id = o.key + (o.short ? "|" + o.term : "")
+    var id = o.key + (o.looksShort ? "|" + o.term : "")
     if (o.person) return { act: "read", id: id }
     if (o.looks && o.looks[id]) return { act: "keep", id: id }
     if (o.checkedMs >= 0 && o.checkedMs < 30000) return { act: "fresh", id: id }

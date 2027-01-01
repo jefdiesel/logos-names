@@ -102,11 +102,13 @@ Item {
     property string regVisitName: ""
     // A new opening of the page. Called where no read can have begun for it yet (the page is left, or
     // has no name), and by regLookNow for another name: the order the handlers run in doesn't matter.
+    // In a narrow window the Wallet page's amounts stand under their titles: beside them they were cut off.
+    readonly property bool amountsBelow: pageColumnWidth < px(420)
     function regVisit() { regLooks = ({}); regLook = ({}); regFirstPayer = ""; regVisitName = "" }
     readonly property string regBalanceState: wallet.length > 0 && regShortfall.enough ? "enough" : regLookKey === "" ? "idle"
         : wallet.length === 0 && regHeld.balance !== null && /[1-9]/.test(regHeld.balance) ? "checking"
         : Logic.registerBalanceState(false, regLook.key === regLookKey ? regLook : null)
-    function regLookNow(byPerson, short) {
+    function regLookNow(byPerson, looksShort) {
         var key = regLookKey, payer = regPayer
         if (key !== "" && regVisitName !== missing) {
             regVisit()
@@ -115,7 +117,7 @@ Item {
         if (key === "" || (regLook.key === key && regLook.reading === true))
             return
         var had = checkOf(accountChecks, payer)
-        var next = Logic.registerLook({ person: byPerson, short: short, key: key, term: registerTerm, looks: regLooks, checkedMs: had !== null ? Date.now() - had.when : -1,
+        var next = Logic.registerLook({ person: byPerson, looksShort: looksShort, key: key, term: registerTerm, looks: regLooks, checkedMs: had !== null ? Date.now() - had.when : -1,
             payer: payer, firstPayer: regFirstPayer, byHand: payerManualFor === missing })
         var looks = Object.assign({}, regLooks)
         looks[next.id] = true
@@ -13459,7 +13461,7 @@ Item {
                 }
                 ColumnLayout {
                     spacing: 1
-                    Layout.maximumWidth: root.px(240)
+                    Layout.maximumWidth: Math.min(root.px(240), root.pageColumnWidth * 0.45)
                     Text {
                         textFormat: Text.PlainText
                         Layout.alignment: Qt.AlignRight
@@ -13473,7 +13475,7 @@ Item {
                     Text {
                         textFormat: Text.PlainText
                         Layout.alignment: Qt.AlignRight
-                        Layout.maximumWidth: root.px(240)
+                        Layout.maximumWidth: Math.min(root.px(240), root.pageColumnWidth * 0.45)
                         visible: act.line.state !== ""
                         text: act.line.state
                         wrapMode: Text.WordWrap
@@ -19118,7 +19120,8 @@ Item {
                                         ColumnLayout {
                                             Layout.fillWidth: true
                                             spacing: 2
-                                            Text { textFormat: Text.PlainText; text: groupCard.modelData.title; color: root.ink; font.family: root.sans; font.pixelSize: root.px(18); font.weight: Font.DemiBold }
+                                            Text { Layout.fillWidth: true; elide: Text.ElideRight; textFormat: Text.PlainText; text: groupCard.modelData.title; color: root.ink; font.family: root.sans; font.pixelSize: root.px(18); font.weight: Font.DemiBold }
+                                            Text { visible: root.amountsBelow && groupCard.modelData.id !== "tokens"; Layout.fillWidth: true; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 12; textFormat: Text.PlainText; text: root.amountShown(groupCard.modelData.total); color: root.ink; font.family: root.sans; font.pixelSize: root.px(22); font.weight: Font.Bold }
                                             Text {
                                                 textFormat: Text.PlainText
                                                 Layout.fillWidth: true
@@ -19132,7 +19135,7 @@ Item {
                                         Text {
                                             textFormat: Text.PlainText
                                             // Different tokens don't add up to one total.
-                                            visible: groupCard.modelData.id !== "tokens"
+                                            visible: groupCard.modelData.id !== "tokens" && !root.amountsBelow
                                             text: root.amountShown(groupCard.modelData.total)
                                             color: root.ink
                                             font.family: root.sans
@@ -19234,7 +19237,8 @@ Item {
                                             ColumnLayout {
                                                 Layout.fillWidth: true
                                                 spacing: 1
-                                                Text { text: addressRow.modelData.title; textFormat: Text.PlainText; color: root.ink; font.family: root.sans; font.pixelSize: root.px(17); font.weight: Font.DemiBold }
+                                                Text { Layout.fillWidth: true; elide: Text.ElideRight; text: addressRow.modelData.title; textFormat: Text.PlainText; color: root.ink; font.family: root.sans; font.pixelSize: root.px(17); font.weight: Font.DemiBold }
+                                                Text { visible: root.amountsBelow; Layout.fillWidth: true; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 11; textFormat: Text.PlainText; text: root.amountShown(addressRow.modelData.balance); color: root.ink; font.family: root.sans; font.pixelSize: root.px(17); font.weight: Font.DemiBold }
                                                 Text {
                                                     Layout.fillWidth: true
                                                     elide: Text.ElideRight
@@ -19265,6 +19269,7 @@ Item {
                                                 }
                                             }
                                             Text {
+                                                visible: !root.amountsBelow
                                                 textFormat: Text.PlainText
                                                 text: root.amountShown(addressRow.modelData.balance)
                                                 color: root.ink
