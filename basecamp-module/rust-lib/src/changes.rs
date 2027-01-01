@@ -1428,16 +1428,16 @@ mod tests {
         let owner = [0x31; 32];
         // The length proof is built from the whole short-name list, slowly in a debug build.
         let deadline = crate::registry::Deadline::after(std::time::Duration::from_secs(600));
-        let mut registry = Registry::by(&crate::registry::stub_chain_at(1_800_000_000_000), [7; 32], deadline);
+        let mut registry = Registry::by(&crate::registry::stub_chain_at(crate::registry::local_now()), [7; 32], deadline);
         registry.chat = Some(CHAT.to_owned());
         let name = "addressnow";
-        let change = registry.reveal(name, &derive(name), &owner, &[0x5A; 32], crate::changes::REGISTER_TERM, None).expect("a reveal");
+        let change = registry.reveal(name, &derive(name), &owner, &[0x5A; 32], crate::changes::REGISTER_TERM, None, true).expect("a reveal");
         let profile = written(&change, name);
         assert_eq!(profile.account, Some(owner), "the holder's account, in the Register itself");
         assert_eq!(profile.texts, vec![(crate::registry::CHAT_KEY.to_owned(), CHAT.to_owned())]);
         // Without a chat address known, still the account.
         registry.chat = None;
-        let change = registry.reveal(name, &derive(name), &owner, &[0x5A; 32], crate::changes::REGISTER_TERM, Some(([3; 32], vec![4; VPK_LEN]))).expect("a reveal");
+        let change = registry.reveal(name, &derive(name), &owner, &[0x5A; 32], crate::changes::REGISTER_TERM, Some(([3; 32], vec![4; VPK_LEN])), true).expect("a reveal");
         let profile = written(&change, name);
         assert_eq!((profile.account, profile.npk, profile.texts.len()), (Some(owner), Some([3; 32]), 0));
     }
