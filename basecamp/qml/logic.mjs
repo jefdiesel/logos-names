@@ -2594,6 +2594,22 @@ export function registerEmptyText(state, problem, balance) {
     return balance === null && problem !== WALLET_NO_FUNDS ? "The network didn't answer, so what your account holds isn't known yet." : state.text
 }
 
+/// Whether the register page reads its payer's balance now (0.26.10): once when the page opens, once
+/// more for each term that looks too dear, and whenever the person presses Check again. Never because a
+/// fee, a price or the wallet's list was read again. `o`: {person, short (the payer looks short of `term`),
+/// key ("name|payer"), term, looks (ids already looked at on this visit), checkedMs (how long ago the payer
+/// was read on an ask, -1 never), payer, firstPayer (read first on this visit, "" none), byHand (the
+/// person chose the payer)}. `{act, id}`: "read", "fresh" (read a moment ago) or "keep".
+export function registerLook(o) {
+    var id = o.key + (o.short ? "|" + o.term : "")
+    if (o.person) return { act: "read", id: id }
+    if (o.looks && o.looks[id]) return { act: "keep", id: id }
+    if (o.checkedMs >= 0 && o.checkedMs < 30000) return { act: "fresh", id: id }
+    // The app moved to another account by itself: a second account isn't read for that.
+    if (o.firstPayer !== "" && o.firstPayer !== o.payer && !o.byHand) return { act: "keep", id: id }
+    return { act: "read", id: id }
+}
+
 /// What the register page says of a balance that is too small: the account is read once more first
 /// (0.26.10). `look`: {reading, settled, ok}. "checking" (say nothing of the balance, Register off),
 /// "short" (read just now) or "kept" (the network didn't answer: what it held at `at`).
@@ -9741,7 +9757,7 @@ export const WALLET_NOT_READ = "Your accounts haven't all been read yet."
 /// asks the wallet again when it sees funds). A wallet module that isn't running reads no
 /// account, and is asked every 30 s as before; anything else (the first answer) every 6 s.
 export function walletRecheckMs(problem, random) {
-    if (problem === WALLET_NO_FUNDS) {
+    if (problem === WALLET_NO_FUNDS || problem === WALLET_NOT_READ) {
         var r = Number(random)
         if (!(r >= 0 && r < 1)) r = 0
         return 180000 + Math.floor(r * 120000)

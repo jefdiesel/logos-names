@@ -7690,11 +7690,21 @@ console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
     [{ balance: "9", at: 20 }, { balance: "5", at: 30 }, { balance: "9", at: 20 }, { balance: "0", at: 1 }, { balance: "5", at: 3 }, { balance: null, at: 0 }]);
   check("a wallet with an account not read yet isn't said to be empty", [
     L.walletProblemOf([{ balance: "0", funded: false }, { balance: null, funded: false }]), L.walletProblemOf([{ balance: "0", funded: false }]), L.walletProblemOf([{ balance: null, funded: false }, { balance: "5", funded: true }]), L.walletProblemOf([]), L.walletRecheckMs(L.WALLET_NOT_READ, 0)],
-    [L.WALLET_NOT_READ, L.WALLET_NO_FUNDS, "", L.WALLET_NO_FUNDS, 6000]);
+    [L.WALLET_NOT_READ, L.WALLET_NO_FUNDS, "", L.WALLET_NO_FUNDS, 180000]);
   check("register: too little is said only after the payer was read again", [
     L.registerBalanceState(true, null), L.registerBalanceState(false, null), L.registerBalanceState(false, { reading: true, settled: true, ok: true }), L.registerBalanceState(false, { settled: true, ok: true }), L.registerBalanceState(false, { settled: true, ok: false }),
     L.registerKeptLine(7, clock), L.registerKeptLine(0, clock)],
     ["enough", "checking", "checking", "short", "kept", "The network didn't answer just now: that is what the account held at t7.", "The network didn't answer just now, so this may be out of date."]);
+  const at = (o) => L.registerLook({ person: false, short: false, key: "bob|Public/A", term: "1y", looks: {}, checkedMs: -1, payer: "Public/A", firstPayer: "", byHand: false, ...o });
+  const seen = { "bob|Public/A": true, "bob|Public/A|1y": true };
+  check("register: the payer is read when the page opens and once before each \"too little\", never again for a fee, a price or a reloaded list", [
+    at({}).act, at({ short: true }).act, at({ short: true, checkedMs: 2000 }).act,
+    // 10 minutes later: the fee changed and it looks short again, the price was read again, the list was empty and came back.
+    at({ looks: seen, short: true, checkedMs: 600000, firstPayer: "Public/A" }).act, at({ looks: seen, checkedMs: 600000, firstPayer: "Public/A" }).act,
+    // Another term that looks too dear; the person's own press; the app's own change of payer, and the person's.
+    at({ looks: seen, short: true, term: "5y", checkedMs: 600000, firstPayer: "Public/A" }).act, at({ person: true, looks: seen, short: true, checkedMs: 1 }).act,
+    at({ key: "bob|Public/B", payer: "Public/B", firstPayer: "Public/A", looks: seen }).act, at({ key: "bob|Public/B", payer: "Public/B", firstPayer: "Public/A", looks: seen, byHand: true }).act],
+    ["read", "read", "fresh", "keep", "keep", "read", "read", "keep", "read"]);
   check("register, an app-made change of payer: its balance says its time, nothing was asked", L.registerKeptLine(7, clock, false), "Read at t7.");
   check("register: why Register is off while the account is read", [L.registerDisabledReason({ shortfallEnough: false, balanceChecking: true }), L.registerDisabledReason({ shortfallEnough: false })], ["Checking what the account holds…", ""]);
   const empty = { unfunded: true, text: "Your public account has no LEZ yet." };

@@ -10037,8 +10037,8 @@ impl NamesModule for Names {
             // The wallet's own chain: an account's LEZ as last read on either plan (0.26.10), for what
             // is shown; the History was told above, from the read itself.
             let mut shown = read["value"].clone();
-            if url == self.sequencer && shown.is_object() {
-                if let Ok(setup) = self.cli_setup() {
+            if shown.is_object() {
+                if let Some(setup) = self.cli_setup().ok().filter(|setup| setup.sequencer == url) {
                     bridge_net::newer_native(&mut shown, &balance_book::known(&dir, &balance_book::scope_of(&setup.wallet, &setup.sequencer)));
                 }
             }

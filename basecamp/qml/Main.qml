@@ -62,7 +62,7 @@ Item {
         if (i >= 0 && i !== fromIndex)
             fromIndex = i
     }
-    onMissingChanged: payFromPaying()
+    onMissingChanged: { if (missing === "") regVisit(); payFromPaying() }
     onWalletAddressChanged: { payerManualFor = ""; payerPickedFor = ""; payFromPaying() }
     onWalletChanged: payFromPaying()
     // Only an account that can afford it is picked, from the paying one first, and only once the
@@ -95,30 +95,38 @@ Item {
     readonly property string regLookKey: regPageOn && regPayerSet && regPayer !== "" ? missing + "|" + regPayer : ""
     readonly property string regShortKey: regLookKey !== "" && regQuoted !== null && (wallet.length === 0 || !regShortfall.enough) ? regLookKey + "|" + registerTerm : ""
     property var regLook: ({})             // {key, reading, settled, ok, asked}
-    property string regLookedName: ""
-    property string regLookedPayer: ""
-    onRegLookKeyChanged: if (regLookKey !== "") regLookNow(false)
-    onRegShortKeyChanged: if (regShortKey !== "") regLookNow(false)
-    // "idle": this page isn't asking for a payment now (a registration under way, a price not read).
+    property var regLooks: ({})            // what this visit already looked at (Logic.registerLook)
+    property string regFirstPayer: ""      // the account read first on this visit
+    onRegLookKeyChanged: if (regLookKey !== "") regLookNow(false, false)
+    onRegShortKeyChanged: if (regShortKey !== "") regLookNow(false, true)
+    property string regVisitName: ""
+    // A new opening of the page. Called where no read can have begun for it yet (the page is left, or
+    // has no name), and by regLookNow for another name: the order the handlers run in doesn't matter.
+    function regVisit() { regLooks = ({}); regLook = ({}); regFirstPayer = ""; regVisitName = "" }
     readonly property string regBalanceState: wallet.length > 0 && regShortfall.enough ? "enough" : regLookKey === "" ? "idle"
         : wallet.length === 0 && regHeld.balance !== null && /[1-9]/.test(regHeld.balance) ? "checking"
         : Logic.registerBalanceState(false, regLook.key === regLookKey ? regLook : null)
-    function regLookNow(byPerson) {
+    function regLookNow(byPerson, short) {
         var key = regLookKey, payer = regPayer
+        if (key !== "" && regVisitName !== missing) {
+            regVisit()
+            regVisitName = missing
+        }
         if (key === "" || (regLook.key === key && regLook.reading === true))
             return
         var had = checkOf(accountChecks, payer)
-        if (!byPerson && had !== null && had.ok && Date.now() - had.when < 30000) {
-            regLook = { key: key, reading: false, settled: true, ok: true, asked: true }
+        var next = Logic.registerLook({ person: byPerson, short: short, key: key, term: registerTerm, looks: regLooks, checkedMs: had !== null ? Date.now() - had.when : -1,
+            payer: payer, firstPayer: regFirstPayer, byHand: payerManualFor === missing })
+        var looks = Object.assign({}, regLooks)
+        looks[next.id] = true
+        regLooks = looks
+        if (next.act !== "read") {
+            if (next.act === "fresh" || regLook.key !== key)
+                regLook = { key: key, reading: false, settled: true, ok: next.act === "fresh", asked: next.act === "fresh" }
             return
         }
-        // The app moved to another account by itself: not read for it, its last balance says its time.
-        if (!byPerson && regLookedName === missing && regLookedPayer !== payer && payerManualFor !== missing) {
-            regLook = { key: key, reading: false, settled: true, ok: false, asked: false }
-            return
-        }
-        regLookedName = missing
-        regLookedPayer = payer
+        if (regFirstPayer === "")
+            regFirstPayer = payer
         regLook = { key: key, reading: true, settled: false, ok: false, asked: true }
         checkAccount(payer, function(ok) {
             if (regLook.key === key)
@@ -700,6 +708,8 @@ Item {
     property string noticeAt: ""
     onSectionChanged: {
         noticeAt = ""
+        if (section !== "search")
+            regVisit()
         // Your phone's code is for the screen it is on: leaving Settings ends it.
         if (section !== "settings")
             remoteLeft()
@@ -1208,6 +1218,10 @@ Item {
             loadWallet(false)
             loadCliBalance()
             loadAccounts()
+            // A second press within a few seconds is answered from the first one's read.
+            var got = checkOf(accountChecks, id)
+            if (got !== null && got.at > 0)
+                want.since = Math.min(want.since, got.at)
             if (walletNet !== "0.4") {
                 refreshWant = null
                 return
@@ -24355,8 +24369,8 @@ Item {
                             kind: "problem"
                             text: root.regShortfall.line
                         }
-                        Hint { visible: root.regBalanceState === "kept" && text !== ""; font.pixelSize: root.px(15); text: Logic.registerKeptLine(root.regHeld.at, root.clockShown, root.regLook.asked) }
-                        Link { visible: registerPublicPanel.tooLittle; text: "Check again"; font.pixelSize: root.px(15); onPressed: root.regLookNow(true) }
+                        Hint { visible: registerPublicPanel.tooLittle && text !== ""; font.pixelSize: root.px(15); text: Logic.registerKeptLine(root.regHeld.at, root.clockShown, root.regBalanceState === "kept" && root.regLook.asked) }
+                        Link { visible: registerPublicPanel.tooLittle; text: "Check again"; font.pixelSize: root.px(15); onPressed: root.regLookNow(true, true) }
                         Flow {
                             visible: registerPublicPanel.tooLittle && ((root.faucetOffered && registerPublicPanel.chosenPublicAcct !== "") || registerPublicPanel.shorterTerm !== null)
                             Layout.fillWidth: true

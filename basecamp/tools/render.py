@@ -2714,7 +2714,7 @@ _search("register-look-reading", _OLD_MONEY % "", {"check": "reading"})
 _search("register-look-short", _OLD_MONEY % "", {"check": {"balance": "2000000"}})
 _search("register-look-silent", _OLD_MONEY % "", {"check": {"fresh": False}})
 _search("register-look-arrived", _OLD_MONEY % '; root.againAfter(900, function() { if (!root.regShortfall.enough || root.mockCalls.__check.length !== 1) console.warn("CHECK FAILED: " + root.regShortfall.line + JSON.stringify(root.mockCalls.__check)) })', {"check": {"balance": "223786858"}})
-_search("register-empty-reading", 'root.show("satoshinakamoto"); root.againAfter(350, function() { root.wallet = []; root.walletProblem = Logic.WALLET_NO_FUNDS; root.regLookedName = ""; root.regLook = ({}); root.regLookNow(false) })', {"check": "reading"})
+_search("register-empty-reading", 'root.show("satoshinakamoto"); root.againAfter(350, function() { root.wallet = []; root.walletProblem = Logic.WALLET_NO_FUNDS; root.regVisit(); root.regLookNow(false, true) })', {"check": "reading"})
 # A public account's own page, Refresh on it and a silent network; Send with too little; Send with an empty wallet.
 _search("account-public", 'root.openWallet("home"); root.againAfter(200, function() { var g = root.walletGroups[0].rows.filter(function(r) { return !r.fromPrivate })[0]; root.openAccount(g) })', {})
 _search("account-public-silent", 'root.openWallet("home"); root.againAfter(200, function() { var g = root.walletGroups[0].rows.filter(function(r) { return !r.fromPrivate })[0]; root.openAccount(g); root.refreshPressed(root.rowAccount(g), true) })', {"check": {"fresh": False}})
