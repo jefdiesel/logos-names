@@ -4480,9 +4480,9 @@ export function bridgeSetupState(s) {
 
 // ── What's new: three lines at the top of Settings after an update (change them with each build) ──
 export const WHATS_NEW = [
-    "Nearby phones, in Settings: phones on your Wi-Fi can use this computer as their Logos node.",
-    "A wallet with one name and no main name offers to make it the main one.",
-    "Send says what is wrong with an address, and restoring from a backup file works in more cases.",
+    "Receive an NFT: paste the link the sender gives you, in Collectibles. Nothing else to fill in.",
+    "NFTs of Logos Pioneers, its games and Zombies are listed from the start, with their pictures.",
+    "Welcome, Search and Collectibles fit in a narrow window.",
 ]
 
 /// Receive from Ethereum, the deposit step: what to do, in order (owner, 2026-11-16: "this page
