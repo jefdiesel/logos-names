@@ -7355,7 +7355,7 @@ export function ownNameLine(main, o) {
         return o.saved
     if (o.held > 0)
         return "No main name yet"
-    return o.known || !o.registry ? "No name yet" : "Looking for your names…"
+    return o.known || !o.registry ? "No name on this computer yet" : "Looking for your names…"
 }
 
 /// The names somebody asked to turn messages on for while registering, as kept in the module's settings

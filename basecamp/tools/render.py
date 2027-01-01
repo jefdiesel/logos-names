@@ -2775,14 +2775,15 @@ SCENARIOS["register-answer-back"] = _CHECK_AWAY % "messages" + _STAYS % ("messag
 _ONE_NAME = 'root.savedMain = ""; root.myNames = [root.myNames[0]]; root.cliNames = []; root.cliPending = []; root.pendingNames = []; root.openWallet("home")'
 # 0.26.13: what Messages and the side bar say to a wallet with a name that isn't main, with its names unread, and with none.
 _OWN = ('root.msgStatus = { state: "online", main_name: null, turned_on: false }; root.savedMain = ""; root.moduleClearedMain = ""; root.myNames = %s; root.cliNames = []; root.cliPending = []; root.pendingNames = []; root.cliKnown = %s; root.go("messages"); '
-        'root.againAfter(200, function() { var want = %s, no = %s; want.forEach(function(t) { if (texts(root, t, []).length < 1) console.warn("CHECK FAILED: not said: " + t) }); no.forEach(function(t) { if (texts(root, t, []).length > 0) console.warn("CHECK FAILED: said: " + t) }); console.warn("CHECKS DONE") })')
+        'root.againAfter(200, function() { var want = %s, no = %s; want.forEach(function(t) { if (texts(root, t, []).length < 1) console.warn("CHECK FAILED: not said: " + t) }); no.forEach(function(t) { if (texts(root, t, []).length > 0) console.warn("CHECK FAILED: said: " + t) }); want.forEach(function(t) { if (texts(root, t, []).some(function(i) { return i.truncated === true })) console.warn("CHECK FAILED: cut off: " + t) }); '
+        'if (want.indexOf("Go to Names") >= 0 && !root.narrowWindow && !texts(root, want[0], []).some(function(i) { return i.mapToItem(root, 0, 0).x < 260 })) console.warn("CHECK FAILED: not in the side bar"); console.warn("CHECKS DONE") })')
 for _n, _mine, _known, _want, _no in (
         ("held", "[root.myNames[0]]", "true", '["Choose your main name", "No main name yet"]', '["No name on this computer yet", "Get an LNS name first", "No name yet", "Go to Names"]'),
         ("reading", "[]", "false", '["Looking for your names…"]', '["No name on this computer yet", "Get an LNS name first", "No name yet", "Go to Names"]'),
-        ("none", "[]", "true", '["No name on this computer yet", "No name yet", "Go to Names"]', '["Get an LNS name first"]')):
+        ("none", "[]", "true", '["No name on this computer yet", "Go to Names"]', '["Get an LNS name first", "No name yet"]')):
     _search("own-name-" + _n, _TEXTS + 'root.againAfter(300, function() { ' + _OWN % (_mine, _known, _want, _no) + ' })', {})
     # At 390 the side bar is folded away: only the page's own words.
-    SCENARIOS["own-name-" + _n + "-390"] = SCENARIOS["own-name-" + _n].replace(', "No main name yet"]', ']').replace('"No name on this computer yet", "No name yet", "Go to Names"]', '"No name on this computer yet", "Go to Names"]')
+    SCENARIOS["own-name-" + _n + "-390"] = SCENARIOS["own-name-" + _n].replace(', "No main name yet"]', ']')
 # At 390 the Messages card stays away while the names are read: only that nothing wrong is said.
 SCENARIOS["own-name-reading-390"] = SCENARIOS["own-name-reading"].replace('["Looking for your names…"]', '[]')
 _search("own-name-add", _TEXTS + 'root.againAfter(300, function() { root.savedMain = ""; root.myNames = []; root.cliNames = []; root.cliPending = []; root.pendingNames = []; root.cliKnown = true; root.openWallet("home"); root.againAfter(200, function() { var b = texts(root, "I already have one", []); if (b.length < 1) console.warn("CHECK FAILED: no way to add a name"); root.openWallet("names"); root.addNameOpen = true; console.warn("CHECKS DONE") }) })', {})

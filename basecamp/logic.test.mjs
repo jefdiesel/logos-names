@@ -3215,7 +3215,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   check("Messages: no name here says what to do with one you have", [noMain([]).title, /Already have a name\? Add it under Names, don't register it again/.test(noMain([]).subtitle), noMain([]).buttonLabel], ["No name on this computer yet", true, "Go to Names"]);
   const line = (main, o) => L.ownNameLine(main, { welcome: false, saved: "", held: 0, known: true, registry: true, ...o });
   check("side bar: the name line", [line("satoshi", {}), line("", { welcome: true }), line("", { saved: "lily", known: false }), line("", { held: 1 }), line("", { held: 1, known: false }), line("", { known: false }), line("", {})],
-    ["satoshi", "Welcome", "lily", "No main name yet", "No main name yet", "Looking for your names…", "No name yet"]);
+    ["satoshi", "Welcome", "lily", "No main name yet", "No main name yet", "Looking for your names…", "No name on this computer yet"]);
 
   check("kept tick: read back, junk dropped", [L.msgWantedRead('["alice","alice","BAD name",3]'), L.msgWantedRead("{"), L.msgWantedRead("")], [["alice"], [], []]);
   const off = { main_name: null, turned_on: false };

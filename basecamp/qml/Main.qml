@@ -15836,6 +15836,9 @@ Item {
                             font.pixelSize: root.px(19)
                             font.weight: Font.DemiBold
                             elide: Text.ElideRight
+                            // A name stays on one line; the words shown instead may take two.
+                            wrapMode: root.shownMainName === "" ? Text.WordWrap : Text.NoWrap
+                            maximumLineCount: root.shownMainName === "" ? 2 : 1
                         }
                         Text {
                             textFormat: Text.PlainText
