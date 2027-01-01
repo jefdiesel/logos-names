@@ -1714,12 +1714,25 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_secs(30));
         }
         sent("reveal", &|registry| registry.reveal(&name, &derived, &holder, &secret, term, None, public).map(|change| (change, registry.now().unwrap())));
-        let fresh = fresh();
-        let record = fresh.record(&name, &derived).unwrap().expect("registered");
+        registered_well(&fresh(), &name, &holder);
+    }
+
+    /// `LIVE_NAME`, registered by `live_module_register`, read again: sends nothing.
+    #[test]
+    #[ignore = "reads a live chain"]
+    fn live_module_registered() {
+        let (registry, _, holder) = live();
+        registered_well(&registry, &std::env::var("LIVE_NAME").unwrap(), &holder);
+    }
+
+    fn registered_well(registry: &Registry, name: &str, holder: &AccountId) {
+        let derived = derive(name);
+        let record = registry.record(name, &derived).unwrap().expect("registered");
         println!("after: account {:?} texts {:?}", record.profile.account.map(|a| account_text(&a)), record.profile.texts);
-        assert!(record.is_held_by(&derived.id, &holder));
-        assert_eq!(record.profile.account, Some(holder), "an address from its first block");
+        assert!(record.is_held_by_name(name, &derived, holder), "held by its account");
+        assert!(!record.is_held_by_name(name, &derived, &[0x31; 32]), "and by no other");
+        assert_eq!(record.profile.account, Some(*holder), "an address from its first block");
         assert!(record.profile.texts.iter().any(|(k, v)| k == "chat" && v == CHAT));
-        assert_eq!(fresh.repair(&name, &derived, &[holder]), Ok(None), "nothing left to publish");
+        assert_eq!(registry.repair(name, &derived, &[*holder]), Ok(None), "nothing left to publish");
     }
 }
