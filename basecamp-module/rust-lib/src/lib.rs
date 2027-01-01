@@ -7244,6 +7244,13 @@ impl Names {
         Ok(self.lez_serve(key, Some(setup), self.sequencer.clone()))
     }
 
+    /// `cli::refill_from_book` for a kept read, in what is answered only.
+    fn refill_kept(&self, snap: &mut served::Snap) {
+        if let (Ok(setup), Some(dir), Some(kept)) = (self.public_setup(), config_dir(), snap.value.as_mut()) {
+            cli::refill_from_book(&mut kept["value"], &balance_book::known(&dir, &balance_book::scope_of(&setup.wallet, &setup.sequencer)));
+        }
+    }
+
     /// Without the names CLI (none set, or the wallet folder not there) the bridges followed are
     /// still asked after (no balances): as `lez_read`, on a thread of its own.
     fn receipts_read(&mut self) {
@@ -9684,7 +9691,12 @@ impl NamesModule for Names {
             return reply(Err(refused));
         }
         match self.lez_read() {
-            Ok(snap) => served::reply_marked_of(&snap, "Your balance"),
+            Ok(mut snap) => {
+                if snap.value.as_ref().is_some_and(|kept| kept["split"] == true) {
+                    self.refill_kept(&mut snap);
+                }
+                served::reply_marked_of(&snap, "Your balance")
+            }
             Err(why) => busy_or_reply(Err(why)),
         }
     }
@@ -11178,10 +11190,11 @@ impl NamesModule for Names {
         }
         // The CLI lists them (seconds when it catches the wallet up): on a thread of its own.
         let key = self.served_key("cli_accounts", &format!("{}|{}", setup.wallet.display(), setup.sequencer));
-        let snap = self.served.read(&key, ACCOUNTS_EVERY, served::Lane::Cli, move || {
+        let mut snap = self.served.read(&key, ACCOUNTS_EVERY, served::Lane::Cli, move || {
             let read = cli::run_accounts_any(&setup)?;
             Ok(json!({ "value": read.rows, "marks": read.marks() }))
         });
+        self.refill_kept(&mut snap);
         served::reply_marked_of(&snap, "Your accounts")
     }
 

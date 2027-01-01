@@ -456,8 +456,8 @@ def net04_held(dusdc, weth):
     return [dict(NET04_TOKENS[0], amount=dusdc), dict(NET04_TOKENS[1], amount=weth)]
 NET04_READ = {"channel": "b4a9c0de162a2a1b0b6ee9840a90ae90e64bdb49414236679a03e1d86bcc99be", "height": 572, "read_at": 1792000000, "bridge": True,
               "tokens": NET04_TOKENS, "token_problem": None, "reset_at": None,
-              "accounts": [{"account": "Public/CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk", "found": True, "native": "23786858", "tokens": net04_held("0", "100000000000000000"), "other_tokens": 0},
-                           {"account": "Public/7wx3U7qMRWopjKXH67t9WpuNiNyB12pXUhB6CNA1LznR", "found": False, "native": "0", "tokens": net04_held("0", "0"), "other_tokens": 0}]}
+              "accounts": [{"account": "Public/CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk", "read_at": 1792000000, "height": 572, "found": True, "native": "23786858", "tokens": net04_held("0", "100000000000000000"), "other_tokens": 0},
+                           {"account": "Public/7wx3U7qMRWopjKXH67t9WpuNiNyB12pXUhB6CNA1LznR", "read_at": 1791999640, "height": 566, "found": False, "native": "0", "tokens": net04_held("0", "0"), "other_tokens": 0}]}
 NET04 = {"network": "bridge test network", "version": "LEZ 0.4", "rpc": "https://lez.nameswallet.app/", "read": NET04_READ, "updating": False, "error": None, "private_accounts": 4}
 ZONE_B = "03" * 32
 # Two zones as zone_list answers them: Home (the testnet) and a second chain with a wallet of its own.
@@ -2714,7 +2714,12 @@ _search("register-look-reading", _OLD_MONEY % "", {"check": "reading"})
 _search("register-look-short", _OLD_MONEY % "", {"check": {"balance": "2000000"}})
 _search("register-look-silent", _OLD_MONEY % "", {"check": {"fresh": False}})
 _search("register-look-arrived", _OLD_MONEY % '; root.againAfter(900, function() { if (!root.regShortfall.enough || root.mockCalls.__check.length !== 1) console.warn("CHECK FAILED: " + root.regShortfall.line + JSON.stringify(root.mockCalls.__check)) })', {"check": {"balance": "223786858"}})
-_search("register-empty-reading", 'root.wallet = []; root.walletProblem = Logic.WALLET_NO_FUNDS; root.show("satoshinakamoto")', {"check": "reading"})
+_search("register-empty-reading", 'root.show("satoshinakamoto"); root.againAfter(350, function() { root.wallet = []; root.walletProblem = Logic.WALLET_NO_FUNDS; root.regLookedName = ""; root.regLook = ({}); root.regLookNow(false) })', {"check": "reading"})
+# A public account's own page, Refresh on it and a silent network; Send with too little; Send with an empty wallet.
+_search("account-public", 'root.openWallet("home"); root.againAfter(200, function() { var g = root.walletGroups[0].rows.filter(function(r) { return !r.fromPrivate })[0]; root.openAccount(g) })', {})
+_search("account-public-silent", 'root.openWallet("home"); root.againAfter(200, function() { var g = root.walletGroups[0].rows.filter(function(r) { return !r.fromPrivate })[0]; root.openAccount(g); root.refreshPressed(root.rowAccount(g), true) })', {"check": {"fresh": False}})
+_search("send-too-much", 'root.payTo("ada"); sendAmount.text = "99000000000"', {})
+_search("send-empty", 'root.openWallet("send"); root.cliBalance = null; root.cliAccounts = []', {})
 for _n in ("reading", "short", "silent", "arrived"):
     HEIGHTS["register-look-" + _n], HEIGHTS["register-look-" + _n + "-390"] = 1100, 1500
 SCENARIOS["posts"], SCENARIOS["search-home"] = 'root.go("posts")', 'root.go("search")'

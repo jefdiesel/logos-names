@@ -21574,9 +21574,12 @@ Item {
                     spacing: 12
                     BackButton { onPressed: root.walletView = "home" }
                     RunsOn { net: accountPage.row !== null && accountPage.row.kind === "chain" ? "chain" : root.namesNet }
-                    RowLayout {
+                    GridLayout {
+                        // In a narrow window the balance goes under the title (0.26.10: it stuck out).
                         Layout.fillWidth: true
-                        spacing: root.px(14)
+                        columns: root.narrowContent ? 2 : 3
+                        columnSpacing: root.px(14)
+                        rowSpacing: 8
                         Avatar {
                             visible: accountPage.row !== null && accountPage.row.name !== undefined && accountPage.row.name !== ""
                             Layout.preferredWidth: root.px(52)
@@ -21610,6 +21613,7 @@ Item {
                             }
                         }
                         Text {
+                            Layout.columnSpan: root.narrowContent ? 2 : 1
                             textFormat: Text.PlainText
                             text: accountPage.row ? root.amountShown(accountPage.row.balance) : ""
                             color: root.ink

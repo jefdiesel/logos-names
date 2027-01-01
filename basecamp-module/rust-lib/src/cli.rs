@@ -2970,6 +2970,29 @@ fn fill_from_book(rows: &mut [Value], setup: &Setup) {
     }
 }
 
+/// The public balances of a kept reply (`cli_accounts`' rows, or `cli_balance`'s value of a split
+/// read) as the balance book has them now (0.26.10): an account read since, because the person
+/// asked, shows at once and not when the whole list is next made. Only what came from the book.
+pub fn refill_from_book(value: &mut Value, known: &std::collections::BTreeMap<String, crate::balance_book::Known>) {
+    let fill = |row: &mut Value| {
+        let Some(account) = row["account"].as_str() else { return };
+        if let Some(found) = known.get(&format!("Public/{}", account.trim_start_matches("Public/"))) {
+            row["balance"] = Value::from(found.balance.clone());
+            if row["from_book"] == true {
+                row["known_at"] = Value::from(found.at);
+            }
+        }
+    };
+    if let Some(rows) = value.as_array_mut() {
+        rows.iter_mut().filter(|row| row["from_book"] == true).for_each(fill);
+    } else if value.is_object() {
+        value["accounts"].as_array_mut().into_iter().flatten().filter(|row| row["kind"] == "public").for_each(fill);
+        if value["public"].is_object() {
+            fill(&mut value["public"]);
+        }
+    }
+}
+
 /// One `names balance` read, checked: what the CLI printed, every account with its balance
 /// (null where the sequencer didn't give it), which accounts those are and why, and
 /// whether the sequencer answered its health check during the read.
@@ -4255,6 +4278,26 @@ impl Jobs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 0.26.10: a kept list shows a public account as read since; a private one, one the book didn't
+    /// give, and the History's own balances are left alone.
+    #[test]
+    fn a_kept_reply_shows_what_was_read_since() {
+        let known: std::collections::BTreeMap<String, crate::balance_book::Known> = [("Public/A".to_owned(), crate::balance_book::Known { balance: "9".into(), name: Value::Null, at: 50 })].into();
+        let mut rows = json!([
+            { "account": "Public/A", "kind": "public", "balance": "1", "known_at": 10, "from_book": true },
+            { "account": "Public/A", "kind": "public", "balance": "1" },
+            { "account": "Private/A", "kind": "private", "balance": "1" },
+            { "account": "Public/B", "kind": "public", "balance": "1", "from_book": true },
+        ]);
+        refill_from_book(&mut rows, &known);
+        assert_eq!(rows.as_array().unwrap().iter().map(|row| row["balance"].as_str().unwrap()).collect::<Vec<_>>(), ["9", "1", "1", "1"]);
+        assert_eq!(rows[0]["known_at"], 50);
+        let mut value = json!({ "account": "P", "balance": "3", "public": { "account": "A", "balance": "1" }, "accounts": [{ "account": "Public/A", "kind": "public", "balance": null }, { "account": "Private/A", "kind": "private", "balance": "3" }] });
+        refill_from_book(&mut value, &known);
+        assert_eq!((value["public"]["balance"].as_str(), value["accounts"][0]["balance"].as_str(), value["accounts"][1]["balance"].as_str(), value["balance"].as_str()), (Some("9"), Some("9"), Some("3"), Some("3")));
+        refill_from_book(&mut Value::Null, &known);
+    }
 
     #[test]
     fn a_claims_payer_and_credits_are_read_from_its_log() {
