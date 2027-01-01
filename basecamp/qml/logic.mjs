@@ -3992,6 +3992,13 @@ export function privateCallAccountLabel(request) {
     return request && request.signer ? "Receives into" : "From"
 }
 
+/// Label for the public signer's row: it pays only when the wallet's simulation found it does
+/// (0.26.13: with the private account paying, the row still said that the signer pays).
+export function privateCallSignerLabel(request) {
+    var sheet = request && request.sheet ? request.sheet : null
+    return sheet && sheet.fee_payer && sheet.fee_payer === request.signer ? "Signs and pays the fee" : "Signs"
+}
+
 /// Whether a private_call request is waiting for the one-time proving tool download.
 export function privateCallNeedsProver(request) {
     return !!(request && request.kind === "private_call"

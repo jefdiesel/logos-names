@@ -601,8 +601,9 @@ message and pays the fee while `account` receives privately (check `get_config()
   when you ask: the wallet's own dry run of the exact transaction, and a replay of it with LEE's
   executor that shows what each account ends with. `check` is `running` meanwhile (seconds to a
   minute), then `ready` or `failed`. The sheet shows what the simulation found: what `account`
-  receives and pays, per asset; who signs and pays the fee (for a `signer` call, `account` is
-  labelled "Receives into" and `signer` is labelled "Signs and pays the fee"); the fee (about, at
+  receives and pays, per asset; who signs and who pays the fee (for a `signer` call, `account` is
+  labelled "Receives into"; `signer` is labelled "Signs and pays the fee" when the simulation found
+  that it pays, else "Signs", and the privacy lines name the account that does pay); the fee (about, at
   most, and payer balance); every public account's change; the programs with their Program Registry
   status and whether your app used them before; what becomes public and that `account`'s ID doesn't;
   proving time and memory; then your summary, marked as your words.

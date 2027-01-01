@@ -8,5 +8,6 @@ Your main name is a setting of each computer. After restoring a wallet, or when 
 
 - If you ticked "Turn on messages" while registering and Names was closed before the name was yours, that was forgotten. It is now kept: Names asks again, with "Turn on" and "Not now". Nothing is sent by itself.
 - Adding a name this wallet doesn't hold now says so: free to register, or somebody else's. It used to offer "Register" for both.
+- When an app asks for a private call that one of your public accounts signs, the approval now says who really pays the fee. It said the signing account pays, also when your private account did. The fee line was right.
 
-The module stays names 0.26.10.
+This needs the module names 0.26.11, which the app installs with.

@@ -2454,6 +2454,14 @@ SCENARIOS["assets-prover-card"] = 'root.openWallet("home"); Qt.callLater(functio
 MOCKS["assets-prover-card"] = dict(_JEF_MOCK, status=dict(_JEF_MOCK.get("status") or {}, tool={"run": False, "prove": False, "bare": True, "token_report": True}))
 HEIGHTS["assets-prover-card"] = 1500
 SCENARIOS["approve-private-needs-prover"] = SCENARIOS["approve-private-call"].replace('"check": "ready"', '"check": "needs_prover", "prover_reason": "Private claims are proven on this computer; Names needs RISC Zero\u2019s prover for that, a one-time download that other Logos apps share."', 1)
+# A public account signs; who pays is what the wallet's simulation found (0.26.13): the signer, or the private account.
+_PAID = SCENARIOS["approve-private-call"].replace('"check": "ready"', '"signer": "Public/CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk", "check": "ready"')
+SCENARIOS["approve-private-signer-pays"] = _PAID.replace('"refusals": []', '"fee_payer": "Public/CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk", "refusals": []').replace('["Public: the programs', '["Public: Public/CCVd76…pKnk signs and pays the fee; the programs').replace("paid inside the proof from your account", "reserved from Public/CCVd76…pKnk")
+SCENARIOS["approve-private-account-pays"] = _PAID.replace('"refusals": []', '"fee_payer": "Private/2if1EJVcZwFT3oXxF4uewB2mk2XDXpmCWwTtBwUQ6HUC", "refusals": []').replace('["Public: the programs', '["Public: Public/CCVd76…pKnk signs; the programs').replace('"Private: Private/2if', '"The fee is paid by your private account, Private/2if1EJ…6HUC, inside the proof.", "Private: Private/2if')
+for _n in ("approve-private-signer-pays", "approve-private-account-pays"):
+    for _d in (MOCKS, HEIGHTS):
+        if "approve-private-call" in _d:
+            _d[_n] = _d["approve-private-call"]
 if "approve-private-call" in MOCKS:
     MOCKS["approve-private-needs-prover"] = MOCKS["approve-private-call"]
 if "approve-private-call" in HEIGHTS:

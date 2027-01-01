@@ -693,17 +693,24 @@ pub fn review(request: &Value, report: &Value, labels: &Map<String, Value>, toke
     }
     let aliases: Vec<String> = report["aliases"].as_array().map(Vec::as_slice).unwrap_or_default().iter().filter_map(|a| a.as_str().map(short)).collect();
     let mut privacy = Vec::new();
-    if let Some(signer_written) = signer {
-        privacy.push(format!(
-            "Public: {} signs and pays the fee; the programs it runs ({}), the public accounts it reaches and the changes above, the fee reserve, and the time.",
-            short_account(signer_written),
-            programs.len()
-        ));
-    } else {
-        privacy.push(format!(
-            "Public: the programs it runs ({}), the public accounts it reaches and the changes above, the fee reserve, and the time.",
-            programs.len()
-        ));
+    // Who signs and who pays, each as the simulation found it (0.26.11): the signer pays only when
+    // it is the payer, and a private payer is never listed as public.
+    let who = match (signer, payer) {
+        (Some(signer), payer) if payer == signer => format!("{} signs and pays the fee; ", short_account(signer)),
+        (Some(signer), payer) if payer.starts_with("Public/") => format!("{} signs; {} pays the fee; ", short_account(signer), short_account(payer)),
+        (Some(signer), _) => format!("{} signs; ", short_account(signer)),
+        (None, payer) if payer.starts_with("Public/") => format!("{} pays the fee; ", short_account(payer)),
+        (None, _) => String::new(),
+    };
+    privacy.push(format!(
+        "Public: {who}the programs it runs ({}), the public accounts it reaches and the changes above, the fee reserve, and the time.",
+        programs.len()
+    ));
+    if payer.starts_with("Private/") && (signer.is_some() || payer != account) {
+        let whose = if payer == account { "your private account" } else { "another private account of yours" };
+        privacy.push(format!("The fee is paid by {whose}, {}, inside the proof.", short_account(payer)));
+    } else if payer.is_empty() {
+        privacy.push("The simulation didn't say which account pays the fee.".to_owned());
     }
     if !aliases.is_empty() {
         privacy.push(format!(
@@ -739,6 +746,8 @@ pub fn review(request: &Value, report: &Value, labels: &Map<String, Value>, toke
         "warnings": warnings,
         "refusals": refusals,
         "refused": !refusals.is_empty(),
+        // Who pays, as the simulation found it: the sheet's "Signs and pays the fee" goes by it.
+        "fee_payer": report["fee"]["payer"],
         "digest": report["digest"],
         "public_cycles": report["public_cycles"],
     })
@@ -1771,6 +1780,65 @@ mod tests {
         // token holdings from token programs that aren't registered as token sources yet.
         let inp = cli_input(&req, None, &[]);
         assert_eq!(inp["declared_tokens"], json!([DUSDC]));
+    }
+
+    /// 0.26.11: the privacy lines say who signs and who pays, for every payer a call may ask for. With
+    /// "account" they said the public signer pays (found by Vest).
+    #[test]
+    fn privacy_names_the_real_payer_for_every_fee_payer() {
+        let signer = format!("Public/{CONFIG}");
+        let (account, other_private, other_public) = (format!("Private/{V}"), format!("Private/{ALIAS}"), format!("Public/{ALIAS}"));
+        let public_line = |who: &str| format!("Public: {who}the programs it runs (1), the public accounts it reaches and the changes above, the fee reserve, and the time.");
+        let sheet = |asked: Option<&str>, signs: bool, payer: Value| {
+            let mut call = json!({ "programs": [BRIDGE], "accounts": [], "message": "01" });
+            if signs {
+                call["signer"] = json!(signer);
+            }
+            if let Some(asked) = asked {
+                call["fee_payer"] = json!(asked);
+            }
+            let request = private_call_request("vesting_ui", &account, &call.to_string(), "Claim", 1).unwrap();
+            let report = json!({
+                "account": account, "digest": "ab".repeat(32), "public_cycles": 1,
+                "fee": { "about": "100", "at_most": "200", "reserve": "100", "payer": payer, "payer_balance": "5000", "covered": true },
+                "own": [], "public": [], "aliases": [], "events": 0, "account_public": false
+            });
+            review(&request, &report, &Map::new(), &names(), &[])
+        };
+        let (mine, others) = (
+            format!("The fee is paid by your private account, {}, inside the proof.", short_account(&account)),
+            format!("The fee is paid by another private account of yours, {}, inside the proof.", short_account(&other_private)),
+        );
+        let at = short_account(&signer);
+        for (asked, signs, payer, who, paid) in [
+            // None told: the signer pays when there is one, else the account.
+            (None, true, json!(signer), format!("{at} signs and pays the fee; "), None),
+            (None, false, json!(account), String::new(), None),
+            (Some("signer"), true, json!(signer), format!("{at} signs and pays the fee; "), None),
+            (Some("account"), true, json!(account), format!("{at} signs; "), Some(&mine)),
+            (Some("account"), false, json!(account), String::new(), None),
+            (Some("wallet"), true, json!(signer), format!("{at} signs and pays the fee; "), None),
+            (Some("wallet"), true, json!(account), format!("{at} signs; "), Some(&mine)),
+            (Some("wallet"), true, json!(other_private), format!("{at} signs; "), Some(&others)),
+            (Some("wallet"), true, json!(other_public), format!("{at} signs; {} pays the fee; ", short_account(&other_public)), None),
+            (Some("wallet"), false, json!(other_private), String::new(), Some(&others)),
+            (Some("wallet"), false, json!(other_public), format!("{} pays the fee; ", short_account(&other_public)), None),
+        ] {
+            let shown = sheet(asked, signs, payer.clone());
+            let case = format!("{asked:?}, signer {signs}, paid by {payer}: {shown:#}");
+            assert_eq!(shown["refused"], false, "{case}");
+            assert_eq!(shown["fee_payer"], payer, "{case}");
+            let lines: Vec<&str> = shown["privacy"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+            assert_eq!(lines[0], public_line(&who), "{case}");
+            let fee: Vec<&&str> = lines.iter().filter(|line| line.starts_with("The fee is paid by")).collect();
+            assert_eq!(fee, paid.iter().map(|line| line.as_str()).collect::<Vec<_>>().iter().collect::<Vec<_>>(), "{case}");
+            assert!(!lines.iter().any(|line| line.starts_with("Public:") && line.contains("Private/")), "{case}");
+        }
+        // A simulation that doesn't say who pays: nobody is named.
+        let shown = sheet(Some("account"), true, Value::Null);
+        assert_eq!(shown["privacy"][0], public_line(&format!("{at} signs; ")));
+        assert_eq!(shown["privacy"][1], "The simulation didn't say which account pays the fee.");
+        assert_eq!(shown["fee_payer"], Value::Null);
     }
 
     #[test]

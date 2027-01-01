@@ -288,7 +288,7 @@ Item {
     property bool configKnown: false   // the names module has answered once
     // The names module this app needs: the same release (metadata.json asks for it
     // at install, but an older module can still be the one Basecamp loaded).
-    readonly property string neededModule: "0.26.10"
+    readonly property string neededModule: "0.26.11"
     // This app's own version, as in basecamp/metadata.json (a module test keeps them equal).
     readonly property string appVersion: "0.26.13"
     property string buildCommit: ""   // the module's build commit (get_config build_commit), "" for a dev build
@@ -14235,7 +14235,7 @@ Item {
             Fact { visible: root.zoneFact(sheetBody.request) !== ""; label: "Zone"; labelWidth: root.sheetLabel; value: root.zoneFact(sheetBody.request) }
             Fact {
                 visible: sheetBody.kind === "private_call" && !!sheetBody.request.signer
-                label: "Signs and pays the fee"
+                label: Logic.privateCallSignerLabel(sheetBody.request)
                 labelWidth: root.sheetLabel
                 code: true
                 value: sheetBody.kind === "private_call" && sheetBody.request.signer ? root.accountShown(sheetBody.request.signer) : ""
