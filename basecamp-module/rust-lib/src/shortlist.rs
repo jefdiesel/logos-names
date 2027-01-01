@@ -257,7 +257,9 @@ impl ShortList {
     pub fn from_repo() -> Result<&'static Self, String> {
         static LIST: std::sync::OnceLock<Result<ShortList, String>> = std::sync::OnceLock::new();
         LIST.get_or_init(|| {
-            let bytes = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../shortlist/shortlist.bin"))
+            // `LIVE_SHORTLIST`: a live test run on another computer than the one that built it.
+            let file = std::env::var("LIVE_SHORTLIST").unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../../shortlist/shortlist.bin").to_owned());
+            let bytes = std::fs::read(file)
                 .map_err(|e| format!("the repository's shortlist.bin: {e}"))?;
             let leaves = bytes
                 .chunks_exact(33)
