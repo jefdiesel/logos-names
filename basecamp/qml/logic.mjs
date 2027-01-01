@@ -2553,6 +2553,15 @@ function timesShown(times, clock, at) {
     return (times.unknown > 0 ? b + " or earlier" : a === b ? at + a : "between " + a + " and " + b)
 }
 
+/// A copy of `object` without `key`. Basecamp's Qt 6.9.2 can crash on deleting an object's key, or lose
+/// another one, so the app never does (a test refuses it in every file): a table that loses keys
+/// is a Map, or is copied with this.
+export function withoutKey(object, key) {
+    var out = {}
+    Object.keys(object || {}).forEach(function(k) { if (k !== String(key)) out[k] = object[k] })
+    return out
+}
+
 /// The balance known last of one account: `row` ({balance, at}, what the wallet lists) or `check`
 /// ({balance, at}, read because the person asked). `{balance, at}`, balance null when neither says.
 export function newestBalance(row, check) {

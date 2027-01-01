@@ -282,6 +282,10 @@ last two need `../lez-nft` on the same LEZ tag), rebuild the `lez-tx.js` bundle,
 - Tests: `cargo test --lib remote` in `basecamp-module/rust-lib`; `node basecamp/logic.test.mjs`; renders
   `phone-*` and `approve-phone*` in `basecamp/tools/render.py`.
 
+## 0.26.12 (branch names-02610, the app only; the module stays 0.26.10)
+
+- **Never `delete` an object's key in the app** (`basecamp/qml`, every file; `logic.test.mjs` refuses it). Basecamp's Qt 6.9.2 can crash on it, or lose another entry. A table that loses keys all the time is a `Map` (`asksOut`); any other is copied with `Logic.withoutKey(table, key)`.
+
 ## 0.26.11 (branch names-02610, the app only; the module stays 0.26.10)
 
 - `root.payers` is the wallet's funded accounts with the balance known last of each. Every balance on the register page (rows, lines, "too little", the payer's pick) comes from it, never from `root.wallet`.

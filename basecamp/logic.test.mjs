@@ -1,7 +1,7 @@
 // Checks the view's own logic (qml/logic.mjs, which qml/Main.qml imports), since the QML
 // engine cannot run in CI. Run with: node basecamp/logic.test.mjs
 import { nameNftOf, atLeast, someAmount, entryShown, amountRead, amountProblem, amountDigits, AMOUNT_MAX, CHAIN_AMOUNT_MAX, jobProblem, tokenToProblem, tokenSendProves, tokenShown, feeEstimate, feePaid, accountTitle, accountsShown, publisherLine, durationWords, keyShown, chainToProblem, stakeLines, rewardsLine, grouped, addDigits, walletAssets, subDigits, walletGroups, stakeTable, activityLine, activityFor, agoShown, readNote, chainKeyTitle, chainKeySub, chainUsable, chainLaterNote, deedCheckLine } from "./qml/logic.mjs";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import * as Logic from "./qml/logic.mjs";
 import { SETTLE_CONSENT, settleNotOffered } from "./qml/logic.mjs";
 import { cliOutdatedLine, replyKind, revealNext, revealLine, mergeCliStatus, requestTickKey, requestWarnings, tickStep, connectShort, appLabel, othersWaiting, normalizedReply, noWalletSaid, onNet, preTicked, sameNetAnswer, askAgainAfter, REVEAL_REFUSED_RETRY_MS } from "./qml/logic.mjs";
@@ -2844,9 +2844,9 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   ], [true, true, true, true, false]);
 
   // Version 0.21.2 in Main.qml and metadata.json.
-  check("Main.qml version: app 0.26.11, module 0.26.10", [
+  check("Main.qml version: app 0.26.12, module 0.26.10", [
     qml.includes('readonly property string neededModule: "0.26.10"'),
-    qml.includes('readonly property string appVersion: "0.26.11"'),
+    qml.includes('readonly property string appVersion: "0.26.12"'),
   ], [true, true]);
 }
 
@@ -2888,7 +2888,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   const logicSrc = readFileSync(new URL("./qml/logic.mjs", import.meta.url), "utf8");
   const meta = JSON.parse(readFileSync(new URL("./metadata.json", import.meta.url), "utf8"));
-  check("metadata.json version 0.26.11 (module 0.26.10)", [meta.version, meta.dependencies[0].version], ["0.26.11", ">=0.26.10"]);
+  check("metadata.json version 0.26.12 (module 0.26.10)", [meta.version, meta.dependencies[0].version], ["0.26.12", ">=0.26.10"]);
   check("Main.qml stops calling it payment address (lezpay:...)", [
     qml.includes("payment address (lezpay:"),
     qml.includes("Your payment address"),
@@ -2953,7 +2953,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes('import "vesting.mjs"'),
     qml.includes('id: vestFlick'),
     qml.includes('readonly property string neededModule: "0.26.10"'),
-    qml.includes('readonly property string appVersion: "0.26.11"'),
+    qml.includes('readonly property string appVersion: "0.26.12"'),
     !qml.includes("!value.cli && cliPath === \"\" && !toolAutoTried"),
   ], [true, true, true, true, false, false, false, false, false, false, true, true, true]);
 }
@@ -3822,12 +3822,12 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   // 0.23.8: multi-step token sends finish in one job, honest fees, not-sent copy, duplicate guard.
   // 0.23.9: headless round 1 fixes (faucet profile URL, live registration hold, followed sends, balances, narrow Assets, Send/Swap copy).
   // 0.23.10: a pool job re-reads the token accounts it moves tokens through (round 3 E-b).
-  check("0.26.11: the app; module and Rust lib stay 0.26.10", [
+  check("0.26.12: the app; module and Rust lib stay 0.26.10", [
     appMeta.version,
     appMeta.dependencies[0].version,
     modMeta.version,
     libRs.includes('const MODULE_VERSION: &str = "0.26.10";'),
-  ], ["0.26.11", ">=0.26.10", "0.26.10", true]);
+  ], ["0.26.12", ">=0.26.10", "0.26.10", true]);
 }
 
 // Names 0.21 (call_reaches_tokens): a public call that reaches token accounts shows what its trial
@@ -7716,6 +7716,17 @@ console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
     L.registerEmptyHeldLine(false, { ok: false, asked: true }, { balance: null, at: 0 }, false, clock)],
   ["Your account holds 0 LEZ. Read at t7.", "Checking…", "Your account holds 0 LEZ. The network didn't answer just now: that is what the account held at t7.",
     "Your account holds 0 LEZ. The network didn't answer just now, so this may be out of date.", "The network didn't answer, so what your account holds isn't known yet."]);
+  // Basecamp's Qt 6.9.2 crashes, or loses an entry, when an object's keys are deleted (0.26.12): no app file may.
+  {
+    const dir = new URL("./qml/", import.meta.url), files = readdirSync(dir, { recursive: true }).map(String).filter((f) => /\.(qml|mjs|js)$/.test(f));
+    const DELETES = /(^|[^.\w$])delete(?=\s*[([]|\s+[\w$])|\bdeleteProperty\b/;
+    const found = files.flatMap((f) => readFileSync(new URL(f, dir), "utf8").split("\n").map((line, n) => [f + ":" + (n + 1), line.replace(/(^|\s)\/\/.*$/, "").replace(/"(\\.|[^"\\])*"/g, '""')])
+      .filter(([, line]) => DELETES.test(line) || /(^|[^.\w$])delete\s*$/.test(line)).map(([at, line]) => at + " " + line.trim()));
+    check("no app file deletes a key of an object", [files.includes("Main.qml") && files.includes("logic.mjs") && files.length > 8, found], [true, []]);
+    check("the test sees each way to write it, and lets a Map be", ["delete a[b]", "delete a.b", "if (x) delete(a[b])", "x = 1; delete a[b]", "Reflect.deleteProperty(a, b)", "asks.delete(id)", "deleted = a[b]"].map((l) => DELETES.test(l)), [true, true, true, true, true, false, false]);
+    const old = { a: 1, 2: "two", c: undefined };
+    check("withoutKey copies", [L.withoutKey(old, "a"), old, L.withoutKey(old, 2), L.withoutKey(null, "a"), L.withoutKey(old, "z") !== old], [{ 2: "two", c: undefined }, { a: 1, 2: "two", c: undefined }, { a: 1, c: undefined }, {}, true]);
+  }
   check("register, an app-made change of payer: its balance says its time, nothing was asked", L.registerKeptLine(7, clock, false), "Read at t7.");
   check("register: why Register is off while the account is read", [L.registerDisabledReason({ shortfallEnough: false, balanceChecking: true }), L.registerDisabledReason({ shortfallEnough: false })], ["Checking what the account holds…", ""]);
   const empty = { unfunded: true, text: "Your public account has no LEZ yet." };

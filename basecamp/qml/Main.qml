@@ -290,7 +290,7 @@ Item {
     // at install, but an older module can still be the one Basecamp loaded).
     readonly property string neededModule: "0.26.10"
     // This app's own version, as in basecamp/metadata.json (a module test keeps them equal).
-    readonly property string appVersion: "0.26.11"
+    readonly property string appVersion: "0.26.12"
     property string buildCommit: ""   // the module's build commit (get_config build_commit), "" for a dev build
     property var moduleFeatures: []    // get_config features: what this build of the names module can do
     property real machineMemory: 0     // get_config memory_bytes: this computer's memory (0: unknown)
@@ -596,7 +596,8 @@ Item {
     readonly property string moduleMissing: "The names module is missing or out of date. In Basecamp, open Applications, click Names and press Install."
     // Asks still out, by number: one the host never answers is settled as busy after its
     // patience, so nothing that waits on it (the reveal, a refresh) stops for good.
-    property var asksOut: ({})
+    // A Map, not an object: this Qt can crash on deleting an object's keys (0.26.12).
+    property var asksOut: new Map()
     property int askCount: 0
     Timer {
         interval: 1000
@@ -604,9 +605,10 @@ Item {
         running: true
         onTriggered: {
             var now = Date.now()
-            for (var id in root.asksOut)
-                if (root.asksOut[id].deadline < now)
-                    root.asksOut[id].expire()
+            // Gathered first: each one that expires leaves the Map, and may ask again at once.
+            var late = []
+            root.asksOut.forEach(function(ask) { if (ask.deadline < now) late.push(ask) })
+            late.forEach(function(ask) { ask.expire() })
         }
     }
 
@@ -620,10 +622,10 @@ Item {
             if (over)
                 return false
             over = true
-            delete asksOut[id]
+            asksOut.delete(id)
             return true
         }
-        asksOut[id] = { deadline: Date.now() + (patience || 30000) + 5000, expire: function() { if (finish()) failed(moduleNoAnswer) } }
+        asksOut.set(id, { deadline: Date.now() + (patience || 30000) + 5000, expire: function() { if (finish()) failed(moduleNoAnswer) } })
         function settle(reply) {
             if (!finish())
                 return
@@ -2576,9 +2578,7 @@ Item {
         return true
     }
     function busyDone(key) {
-        var tries = busyTries
-        delete tries[key]
-        busyTries = tries
+        busyTries = Logic.withoutKey(busyTries, key)
     }
     function againAfter(ms, fn) {
         var t = Qt.createQmlObject('import QtQuick; Timer { repeat: false }', root, "claimLater")
@@ -3156,16 +3156,10 @@ Item {
             if (r.removed) {
                 if (kind === "receive") {
                     receives = receives.filter(function(x) { return x.id !== id })
-                    var rs = receiveStatuses
-                    delete rs[id]
-                    receiveStatuses = rs
-                    receiveStatusesChanged()
+                    receiveStatuses = Logic.withoutKey(receiveStatuses, id)
                 } else {
                     sendBacks = sendBacks.filter(function(x) { return x.id !== id })
-                    var ss = sbStatuses
-                    delete ss[id]
-                    sbStatuses = ss
-                    sbStatusesChanged()
+                    sbStatuses = Logic.withoutKey(sbStatuses, id)
                 }
             }
             console.log("names_ui: remove", kind, id + ":", r.removed ? "removed" : "kept", value && value.code ? value.code : "")
@@ -6729,8 +6723,7 @@ Item {
         }, function(message) {
             var s2 = Object.assign({}, handoverSent)
             if (message === moduleBusy) {
-                delete s2[next.name]
-                handoverSent = s2
+                handoverSent = Logic.withoutKey(handoverSent, next.name)
                 handoverBusy = ""
                 handoverNote = "Still getting ready for " + next.name + "…"
                 againWhenFree("handover_send", handoverMove)
@@ -7237,9 +7230,7 @@ Item {
             })
             Object.keys(registerAwaitingMine).forEach(function(name) {
                 if (myNames.some(function(n) { return n.name === name })) {
-                    var rest = Object.assign({}, registerAwaitingMine)
-                    delete rest[name]
-                    registerAwaitingMine = rest
+                    registerAwaitingMine = Logic.withoutKey(registerAwaitingMine, name)
                     onRegistrationLanded(name)
                 }
             })
@@ -7375,10 +7366,8 @@ Item {
             againAfter(2000, function() { read(name) })
     }
     function setRegisterMsgError(name, text) {
-        var next = Object.assign({}, registerMsgErrors)
-        if (text === "")
-            delete next[name]
-        else
+        var next = Logic.withoutKey(registerMsgErrors, name)
+        if (text !== "")
             next[name] = text
         registerMsgErrors = next
     }
@@ -7388,9 +7377,7 @@ Item {
         next[name] = !!want
         registerTurnOnMessages = next
         if (registerMsgStarted[name]) {
-            var cleared = Object.assign({}, registerMsgStarted)
-            delete cleared[name]
-            registerMsgStarted = cleared
+            registerMsgStarted = Logic.withoutKey(registerMsgStarted, name)
         }
         setRegisterMsgError(name, "")
         if (moduleFeatures.indexOf("app_note") >= 0)
@@ -7511,9 +7498,7 @@ Item {
             repairing = false
             console.log("names_ui: repair of " + name + ":", message)
             // Asked again with the next list (busy, unreachable): the module never sends twice.
-            var asked = repairAsked
-            delete asked[name]
-            repairAsked = asked
+            repairAsked = Logic.withoutKey(repairAsked, name)
             repairNext()
         }, 180000)
     }
@@ -8360,14 +8345,10 @@ Item {
         // A new registration of the name starts clean: an earlier attempt's refused reveal held
         // the new step 2 for 30 minutes, and its old problem kept the row red (0.21.10).
         if (revealRefused[name] !== undefined) {
-            var refused = Object.assign({}, revealRefused)
-            delete refused[name]
-            revealRefused = refused
+            revealRefused = Logic.withoutKey(revealRefused, name)
         }
         if (registerResults[name] !== undefined && registerResults[name].kind === "problem") {
-            var results = Object.assign({}, registerResults)
-            delete results[name]
-            registerResults = results
+            registerResults = Logic.withoutKey(registerResults, name)
         }
         pending = { name: name, sent: false }
         say("Asking the wallet to sign…", "working")
@@ -9222,9 +9203,7 @@ Item {
         pendingNote = "Working…"
         pendingNoteKind = "working"
         if (!inPending) {
-            var cleanedLocal = Object.assign({}, registerResults)
-            delete cleanedLocal[target]
-            registerResults = cleanedLocal
+            registerResults = Logic.withoutKey(registerResults, target)
             pendingDismissing = ""
             pendingNote = "Dismissed " + target + "."
             pendingNoteKind = "done"
@@ -9234,12 +9213,8 @@ Item {
             pendingDismissing = ""
             pendingNames = pendingNames.filter(function(p) { return !p || p.name !== target })
             cliPending = cliPending.filter(function(p) { return !p || p.name !== target })
-            var nextRes = Object.assign({}, registerResults)
-            delete nextRes[target]
-            registerResults = nextRes
-            var nextRef = Object.assign({}, revealRefused)
-            delete nextRef[target]
-            revealRefused = nextRef
+            registerResults = Logic.withoutKey(registerResults, target)
+            revealRefused = Logic.withoutKey(revealRefused, target)
             pendingNote = "Dismissed " + target + "."
             pendingNoteKind = "done"
             loadMine()
@@ -9264,9 +9239,7 @@ Item {
         pendingNote = "Working…"
         pendingNoteKind = "working"
         if (entry.owner) {
-            var nextRef = Object.assign({}, revealRefused)
-            delete nextRef[target]
-            revealRefused = nextRef
+            revealRefused = Logic.withoutKey(revealRefused, target)
             askLater("reveal_name", [target, String(entry.owner), root.namesNet === "0.4" ? "" : "auto"], function(value) {
                 pendingRetrying = ""
                 if (value && value.stage === "registered") {
@@ -9592,9 +9565,7 @@ Item {
             // name is looked up again then (never left blank for good).
             if (!waitAgain(message))
                 return
-            var again = Object.assign({}, boardPeople)
-            delete again[name]
-            boardPeople = again
+            boardPeople = Logic.withoutKey(boardPeople, name)
             againWhenFree("person:" + name, function() { boardLookUp(name) })
         })
     }
@@ -11438,13 +11409,9 @@ Item {
             nftSetImageState(key, { state: "loading", pixels: null, error: "" })
         askLater("nft_image", [program, definition, uri], function(value) {
             if (value && value.allowed === false) {
-                var cleared = Object.assign({}, nftImageStates)
-                delete cleared[key]
-                nftImageStates = cleared
+                nftImageStates = Logic.withoutKey(nftImageStates, key)
                 if (nftImages[key]) {
-                    var imgs = Object.assign({}, nftImages)
-                    delete imgs[key]
-                    nftImages = imgs
+                    nftImages = Logic.withoutKey(nftImages, key)
                 }
                 return
             }
@@ -11495,9 +11462,7 @@ Item {
         nftResult = "Checking…"
         nftResultKind = "working"
         askLater("approve_nft_request", [id, ticked.join(","), "", ""], function() {
-            var all = Object.assign({}, nftListTicks)
-            delete all[id]
-            nftListTicks = all
+            nftListTicks = Logic.withoutKey(nftListTicks, id)
             nftResult = capabilityOnly ? "Allowed. The app may now propose NFT transfers from the accounts it can see; you approve each one." : "Given. The app can now see the NFTs of " + (ticked.length === 1 ? "that account" : "those " + ticked.length + " accounts") + ", and nothing else of your wallet."
             nftResultKind = "done"
             loadNfts()
@@ -11505,9 +11470,7 @@ Item {
     }
 
     function nftRejectRequest(id) {
-        var all = Object.assign({}, nftListTicks)
-        delete all[id]
-        nftListTicks = all
+        nftListTicks = Logic.withoutKey(nftListTicks, id)
         askLater("reject_nft_request", [id], function() { loadNfts() }, function(message) { nftResult = sentence(message); nftResultKind = "problem" })
     }
 
@@ -12709,9 +12672,9 @@ Item {
             // An answer from the network left (it was switched meanwhile) is dropped (onNet).
             askLater("reverse", [id], onNet(function(value) {
                 var known = Object.assign({}, accountNames); known[id] = Logic.reverseShown(value); accountNames = known
-                var left = Object.assign({}, accountNamesAsking); delete left[id]; accountNamesAsking = left
+                accountNamesAsking = Logic.withoutKey(accountNamesAsking, id)
             }), onNet(function(message) {
-                var left = Object.assign({}, accountNamesAsking); delete left[id]; accountNamesAsking = left
+                accountNamesAsking = Logic.withoutKey(accountNamesAsking, id)
                 // Still being read on the module's own thread: the next read of the requests asks
                 // again. Any other answer: shown without a name.
                 if (!Logic.askAgainAfter(message, moduleBusy, moduleNoAnswer)) {

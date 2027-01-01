@@ -2737,6 +2737,8 @@ _search("register-new-press", _NEW + 'root.againAfter(3200, function() { var l =
 _search("register-new-silent", _NEW + 'root.againAfter(3200, function() { if (texts(root, "Check again", []).length !== 1) bad("no link"); console.warn("CHECKS DONE") })', {"newWallet": ["0"], "newWalletFresh": False})
 for _n in ("register-new-in-view", "register-new-press", "register-new-silent"):
     HEIGHTS[_n], HEIGHTS[_n + "-390"] = 750, 790
+# Asks the host never answers (0.26.12: a Map, walked while each one that expires leaves it and asks again).
+_search("asks-expire", 'var said = []; function late(n) { root.asksOut.set(n, { deadline: 1, expire: function() { root.asksOut.delete(n); said.push(n); root.askLater("cli_fee", [], function() { said.push("again") }, function() { said.push("again") }) } }) } late("one"); late("two"); late("three"); root.againAfter(2500, function() { if (said.slice(0, 3).join() !== "one,two,three" || said.length !== 6 || root.asksOut.has("one") || root.asksOut.has("three")) console.warn("CHECK FAILED: " + said.join() + " " + root.asksOut.size); console.warn("CHECKS DONE") })', {})
 for _n in ("in-view", "press"):
     HEIGHTS["register-check-" + _n], HEIGHTS["register-check-" + _n + "-390"] = 750, 790
 _search("register-empty-reading", 'root.show("satoshinakamoto"); root.againAfter(350, function() { root.wallet = []; root.walletProblem = Logic.WALLET_NO_FUNDS; root.regVisit(); root.regLookNow(false, true) })', {"check": "reading"})
@@ -2804,6 +2806,7 @@ HEIGHTS.update({"profile-chosen": 1300, "profile-chosen-390": 1500, "profile-sty
 SHOT_MS = {_n + _t: 2800 for _n in ("register-look-arrived", "register-check-in-view", "register-check-press", "register-one-balance") for _t in ("", "-390")}
 SHOT_MS.update({_n + _t: 7000 for _n in ("register-new-in-view", "register-new-press", "register-new-silent") for _t in ("", "-390")})
 
+SHOT_MS.update({"asks-expire": 4200, "asks-expire-390": 4200})
 
 def main():
     qml, out_dir = sys.argv[1], sys.argv[2]

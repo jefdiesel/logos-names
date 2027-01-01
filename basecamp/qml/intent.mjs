@@ -295,8 +295,11 @@ function checkAccounts(list, program) {
             if (x.seed !== "")
                 out.seed = x.seed
         }
-        if (isObject(out) && out.account === undefined)
-            delete out.account
+        if (isObject(out) && out.account === undefined) {
+            var named = {}
+            Object.keys(out).forEach(function(k) { if (k !== "account") named[k] = out[k] })
+            out = named
+        }
         names.push(out)
     }
     return { ok: true, names: names }
