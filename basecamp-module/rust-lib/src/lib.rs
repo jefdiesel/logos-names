@@ -28875,6 +28875,7 @@ mod tests {
     fn the_network_s_nft_program_is_listed_from_the_start_on_its_own_chain_only() {
         let (mut names, dir) = nft_cli("nft-built-in", false);
         as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        names.net = Net::Lez04;
         assert_eq!(parsed(&names.nft_programs())["value"], json!([]), "another sequencer");
         names.sequencer = profile::sequencer().to_owned();
         let own = profile::nft_collections()[0].clone();
