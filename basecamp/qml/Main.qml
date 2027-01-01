@@ -7229,8 +7229,11 @@ Item {
             pendingNames = value.pending ? value.pending : []
             if (registerBegun !== null && registerBegun.registry === registry) {
                 var unsent = Logic.registerBegunLine(registerBegun, registry, myNames, pendingNames)
-                if (unsent !== "")
+                if (unsent !== "") {
                     say(unsent, true, "")
+                    // Under My names until dismissed: the line above goes with the next page.
+                    registerFailed = { name: registerBegun.name, text: unsent }
+                }
                 registerBegun = null
                 keepSetting(Logic.REGISTER_BEGUN_KEY, "")
             }
@@ -20386,7 +20389,8 @@ Item {
                                 readonly property var res: root.registerResults[pendingNameRow.modelData.name] || null
                                 readonly property var info: Logic.pendingRowSummary(pendingNameRow.modelData, {
                                     // the live step/countdown line, exactly as before 0.19.19, for a registration still in progress
-                                    pendingLineFn: function (e) { return Logic.registerProgressLine(e, root.clock, pendingNameRow.res, root.clockTick, root.revealBehind === e.name) },
+                                    pendingLineFn: function (e) { return Logic.registerProgressLine(e, root.clock, pendingNameRow.res, root.clockTick) },
+                                    behind: root.revealBehind === pendingNameRow.modelData.name,
                                     clock: root.clock,
                                     result: pendingNameRow.res,
                                     refused: !!root.revealRefused[pendingNameRow.modelData.name],

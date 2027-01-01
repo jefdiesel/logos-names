@@ -4388,8 +4388,9 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   const item = { name: "alice", ready_at: 1000000 };
   check("server behind: the row says why step 2 waits, and nothing else says it", [
     L.registerProgressLine(item, () => "14:21", null, 1120000, true), L.registerProgressLine(item, () => "14:21", { text: "alice is yours." }, 1120000, true),
+    L.pendingRowSummary({ name: "alice", stage: "committed", landed: true, ready_at: 1000000 }, { nowMs: 1120000, behind: true }).line.includes("The network's server is behind"), L.pendingRowSummary({ name: "alice", stage: "committed", landed: true, ready_at: 1000000 }, { nowMs: 1120000 }).line.includes("server is behind"),
     L.serverBehind("the network's server is behind, so nothing was sent yet"), L.serverBehind("waiting for the chain's next block (one a minute) before sending"), L.serverBehind(undefined)],
-    ["Step 1 of 2 sent. The network's server is behind. Step 2 goes out as soon as it catches up. Keep Names open.", "alice is yours.", true, false, false]);
+    ["Step 1 of 2 sent. The network's server is behind. Step 2 goes out as soon as it catches up. Keep Names open.", "alice is yours.", true, false, true, false, false]);
   check("step 1 sent: the wait the module chose", [/A public commit waits 5 minutes; step 2/.test(L.commitSentLine("alice", "1 year", 5)), /waits 5 minutes/.test(L.commitSentLine("alice", "1 year", undefined)), /server is behind, so the wait is 15 minutes instead of 5; step 2/.test(L.commitSentLine("alice", "1 year", 15))], [true, true, true]);
   const busy = "The wallet is busy; still working.";
   check("pressed before Names had read its tool: asked again", [L.stillStarting("Still reading the names CLI's version; this updates in a moment.", busy), L.stillStarting(busy, busy), L.stillStarting("there is a wallet in /x already", busy), L.stillStarting("the names module didn't answer", busy)], [true, true, false, false]);

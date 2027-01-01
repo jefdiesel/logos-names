@@ -7934,7 +7934,7 @@ export function pendingRowSummary(entry, opts) {
     } else {
         // With the time, so a step 2 past its time says it is due instead of a past "Finishing at"
         // (0.21.8: the overdue line never showed, the time was left out here).
-        progressLine = registerProgressLine(e, o.clock, result, nowMs > 0 ? nowMs : undefined)
+        progressLine = registerProgressLine(e, o.clock, result, nowMs > 0 ? nowMs : undefined, o.behind === true)
     }
     return {
         name: name,

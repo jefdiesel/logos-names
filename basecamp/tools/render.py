@@ -216,6 +216,7 @@ BRIDGE = r"""
                 wallet: true, "public": "CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk", "private": "yGrPEbP3Go89i1Cy5EDMqtXxUFjKbe6FuA5VNiRfe4Z", busy: null }, mock.status || {}))
             if (method === "cli_install") return ok({ installed: false, path: "/Users/you/.config/logos-names/bin/names", version: null, prover: false,
                 job: { id: "-install-1792000000000", name: "-install", kind: "install", state: "running", started: Date.now() - 20000 } })
+            if (method === "cli_create_wallet" && (root.mockCalls.__early = (root.mockCalls.__early || 0) + 1) <= (mock.createEarly || 0)) return JSON.stringify({ success: false, value: null, error: "Still reading the names CLI's version; this updates in a moment." })
             if (method === "cli_create_wallet" && mock.createError) return JSON.stringify({ success: false, value: null, error: mock.createError })
             if (method === "cli_create_wallet") return ok({ "public": "CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk", "private": "yGrPEbP3Go89i1Cy5EDMqtXxUFjKbe6FuA5VNiRfe4Z",
                 phrase: "abandon ability able about above absent absorb abstract absurd abuse access accident account accuse achieve acid acoustic acquire across act action actor actress actual" })
@@ -2796,6 +2797,16 @@ _OFFER = _LOOK + 'root.savedMain = ""; root.againAfter(5000, function() { var li
 _search("wanted-turn-on", _OFFER + 'var b = act(root, "Turn on"); is(b !== null && b.enabledNow, "no button"); if (b) b.pressed(); root.againAfter(600, function() { is(String(root.mockCalls.__paid) === "msg_turn_on jef,set_main_name jef", "sent " + root.mockCalls.__paid); is(line() === 0 && (root.mockCalls.__settings || {}).msg_wanted === "", "still offered"); ' + _DONE + ' }) })', _WANT)
 _search("wanted-not-now", _OFFER + 'var l = texts(root, "Not now", []); if (l.length) l[0].pressed(); root.againAfter(600, function() { is(!root.mockCalls.__paid, "sent " + root.mockCalls.__paid); is(line() === 0 && (root.mockCalls.__settings || {}).msg_wanted === "", "still offered"); ' + _DONE + ' }) })', _WANT)
 _search("wanted-messages", _OFFER + 'root.go("messages"); root.againAfter(300, function() { is(line() === 1, "not on Messages"); ' + _DONE + ' }) })', _WANT)
+# 0.26.14: why step 2 waits; "Create my wallet" pressed too early; a registration Names was closed on.
+_BEHIND = "Step 1 of 2 sent. The network's server is behind. Step 2 goes out as soon as it catches up. Keep Names open."
+_search("behind-row", _LOOK + 'root.openWallet("names"); root.againAfter(1500, function() { root.pendingNames = [{ name: "alice99", display: "alice99", owner: "CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk", stage: "committed", landed: true, may_land: false, term: "1y", ready_at: Date.now() - 300000, reveal_by: Date.now() + 3600000, wait_minutes: 15 }]; root.revealBehind = "alice99"; '
+        'root.againAfter(300, function() { var l = texts(root, %s, []); is(l.length === 1, l.length + " lines say why"); is(l.length !== 1 || !l[0].truncated, "cut off"); ' % json.dumps(_BEHIND) + _DONE + ' }) })', {})
+_BEGUN = lambda name: dict(names_network="lez-0.4", settings={"register_begun": json.dumps({"name": name, "registry": "DbYLkKwd2b13bQhceVj351mpPw7QmRzEjRT2EfU56CKH"})})
+_KEPT = '; is((root.mockCalls.__settings || {}).register_begun === "", "said again next time"); '
+_search("register-not-sent", _LOOK + 'root.againAfter(4000, function() { root.openWallet("names"); is(texts(root, "Your registration of alice99 wasn\'t sent. Press Register again.", []).length >= 1, "not under My names: " + root.notice)' + _KEPT + _DONE + ' })', _BEGUN("alice99"))
+_search("register-was-sent", _LOOK + 'root.againAfter(4000, function() { root.openWallet("names"); is(root.registerFailed === null, "said for a name that is held")' + _KEPT + _DONE + ' })', _BEGUN("jef"))
+_search("create-too-early", _LOOK + 'root.againAfter(600, function() { root.createWallet(); root.againAfter(1000, function() { is(root.walletBusy && root.walletError === "", "not waiting: " + root.walletError) }); '
+        'root.againAfter(5500, function() { is(root.mockCalls.__early === 3, "asked " + root.mockCalls.__early + " times"); is(root.recoveryPhrase !== "" && root.walletError === "" && !root.walletBusy, "no wallet: " + root.walletError); root.recoveryPhrase = ""; ' + _DONE + ' }) })', dict(NO_WALLET, createEarly=2))
 SCENARIOS["one-name-no-main"] = 'root.againAfter(300, function() { ' + _ONE_NAME + '; if (!root.onlyName) console.warn("CHECK FAILED: no name offered") })'
 SCENARIOS["one-name-no-main-390"] = SCENARIOS["one-name-no-main"]
 WIDTHS["one-name-no-main-390"] = 390
@@ -2841,6 +2852,7 @@ SHOT_MS.update({_n + _t: 7000 for _n in ("register-new-in-view", "register-new-p
 
 SHOT_MS.update({_n + _t: 8000 for _n in ("wanted-turn-on", "wanted-not-now", "wanted-messages") for _t in ("", "-390")})
 SHOT_MS.update({"own-name-" + _n + _t: 2000 for _n in ("held", "reading", "none", "add") for _t in ("", "-390")})
+SHOT_MS.update({_n + _t: _ms for _n, _ms in (("behind-row", 3500), ("create-too-early", 8500), ("register-not-sent", 6500), ("register-was-sent", 6500)) for _t in ("", "-390")})
 SHOT_MS.update({"asks-expire": 4200, "asks-expire-390": 4200})
 
 def main():
