@@ -4422,6 +4422,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     L.commitFailure("the wallet is busy; still working", B, N), L.commitFailure("Not enough to finish: needs 5 more", B, N)],
     ["retry", "follow", "follow", "retry", "fail"]);
   // 0.21.8: a sequencer that didn't answer may still have taken the commit: looked for.
+  check("commitFailure: the line was cut during the send", L.commitFailure("the sequencer gave no answer while this was sent, so it may have gone through (the names CLI failed: 1: connection closed before message completed)", B, N), "follow");
   check("commitFailure: sequencer didn't answer", L.commitFailure("Could not reach the sequencer: it didn't answer within 60 s", B, N), "follow");
   check("commitFailedLine", L.commitFailedLine("nt1", "Refused by the mempool."), "nt1 wasn't registered: Refused by the mempool. Look in Activity for any fee, then search the name to try again.");
 }

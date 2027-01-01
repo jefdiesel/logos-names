@@ -3363,6 +3363,13 @@ pub fn failure(err: &str, out: &str) -> String {
     format!("the names CLI failed: {}", crate::text::clean_remote(why, 300))
 }
 
+/// Whether the names CLI's error shows a request that went out and whose answer never came: what
+/// it sent may have reached the chain. A connection that was never made sent nothing.
+pub fn reply_lost(err: &str) -> bool {
+    !["client error (Connect)", "tcp connect error", "dns error"].iter().any(|mark| err.contains(mark))
+        && ["client error (SendRequest)", "connection closed before message completed", "onnection reset", "roken pipe", "operation timed out"].iter().any(|mark| err.contains(mark))
+}
+
 /// What a names CLI too old for the command asked of it means to the person.
 pub const OLDER_CLI: &str = "The names tool set for this network is older than this app and can't do this. The rest of the app still works.";
 

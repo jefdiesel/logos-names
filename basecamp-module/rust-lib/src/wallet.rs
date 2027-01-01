@@ -218,7 +218,9 @@ fn interpret_send_outcome(outcome: cli::RunOutcome) -> Result<Sent, String> {
                 return Ok(Sent { tx, confirmed: false, fee, block: None });
             }
         }
-        return Err(cli::failure(&outcome.err, &outcome.out));
+        let why = cli::failure(&outcome.err, &outcome.out);
+        // "no answer": a registration then keeps its commitment and looks for it on the chain.
+        return Err(if cli::reply_lost(&outcome.err) { format!("the sequencer gave no answer while this was sent, so it may have gone through ({why})") } else { why });
     }
     let tx = tx.ok_or_else(|| "the names CLI sent nothing".to_owned())?;
     Ok(Sent { tx, confirmed: true, fee, block })
@@ -301,6 +303,23 @@ const TOKEN_TRIAL: Duration = Duration::from_secs(90);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The names tool's own words (1 January, a line cut during the send; nothing listening).
+    #[test]
+    fn a_send_whose_answer_was_lost_says_it_may_have_gone_through() {
+        let end = |err: &str| -> String {
+            interpret_send_outcome(cli::RunOutcome { code: Some(1), out: String::new(), err: err.to_owned(), timed_out: false, timeout_message: None }).err().expect("an error")
+        };
+        let lost = end("Error: Failed to get data from sequencer\n\nCaused by:\n    0: client error (SendRequest)\n    1: connection closed before message completed\n");
+        assert!(lost.contains("gave no answer") && crate::commit_may_have_landed(&lost), "{lost}");
+        for unsent in [
+            "Error: Failed to get data from sequencer\n\nCaused by:\n    0: client error (Connect)\n    1: tcp connect error\n    2: Connection refused (os error 61)\n",
+            "Error: Public/A holds 5, less than 7. Nothing was sent.\n",
+        ] {
+            let why = end(unsent);
+            assert!(!why.contains("no answer") && !crate::commit_may_have_landed(&why), "{why}");
+        }
+    }
 
     #[test]
     fn auto_needs_a_cli_that_says_it_made_a_new_account() {
