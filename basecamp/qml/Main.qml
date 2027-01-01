@@ -290,7 +290,7 @@ Item {
     // at install, but an older module can still be the one Basecamp loaded).
     readonly property string neededModule: "0.26.10"
     // This app's own version, as in basecamp/metadata.json (a module test keeps them equal).
-    readonly property string appVersion: "0.26.12"
+    readonly property string appVersion: "0.26.13"
     property string buildCommit: ""   // the module's build commit (get_config build_commit), "" for a dev build
     property var moduleFeatures: []    // get_config features: what this build of the names module can do
     property real machineMemory: 0     // get_config memory_bytes: this computer's memory (0: unknown)
@@ -15777,7 +15777,7 @@ Item {
                         spacing: 0
                         Text {
                             Layout.fillWidth: true
-                            text: root.shownMainName !== "" ? root.shownMainName : root.needsWelcome ? "Welcome" : root.savedMain !== "" ? root.savedMain : root.cliKnown || root.registry === "" ? "No name yet" : "Reading your names…"
+                            text: Logic.ownNameLine(root.shownMainName, { welcome: root.needsWelcome, saved: root.savedMain, held: root.heldOwnNames.length, known: root.cliKnown, registry: root.registry !== "" })
                             textFormat: Text.PlainText
                             color: root.ink
                             font.family: root.sans
@@ -16839,7 +16839,7 @@ Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
             readonly property var netInfo: Logic.msgNetworkState(root.msgStatus)
-            readonly property var hdr: Logic.msgHeaderSummary(root.msgStatus, root.mainName !== "" ? root.mainName : root.savedMain, root.cliKnown ? root.heldOwnNames : null)
+            readonly property var hdr: Logic.msgHeaderSummary(root.msgStatus, root.mainName !== "" ? root.mainName : root.savedMain, root.cliKnown || root.heldOwnNames.length > 0 ? root.heldOwnNames : null, root.feeQuote)
             readonly property string clearedNotice: root.mainNameClearedNotice !== "" ? root.mainNameClearedNotice : messagesScreen.hdr.clearedNotice
             readonly property string shareAddr: root.msgStatus && root.msgStatus.share_address ? String(root.msgStatus.share_address) : ""
             readonly property string shortAddr: root.msgStatus && root.msgStatus.address ? Logic.msgShortAddress(root.msgStatus.address) : ""
@@ -17005,7 +17005,7 @@ Item {
                                 }
                             }
                             Action {
-                                visible: !messagesScreen.hdr.hasName && root.heldOwnNames.length === 0
+                                visible: !messagesScreen.hdr.hasName && messagesScreen.hdr.buttonLabel !== "" && root.heldOwnNames.length === 0
                                 label: "Go to Names"
                                 strong: true
                                 onPressed: { root.openWallet("names"); root.loadCliMine() }
@@ -17690,11 +17690,13 @@ Item {
                         ColumnLayout {
                             Layout.fillWidth: true
                             spacing: 10
-                            Hint { Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.preferredWidth: 0; wrapMode: Text.WordWrap; color: root.ink; text: "No name yet. A name lets people pay and message you by it; you don't need one to hold, send or bridge tokens." }
+                            Hint { Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.preferredWidth: 0; wrapMode: Text.WordWrap; color: root.ink; text: "No name on this computer yet. A name lets people pay and message you by it; you don't need one to hold, send or bridge tokens." }
                             Flow {
                                 Layout.fillWidth: true
                                 spacing: 14
                                 Action { label: "Pick a name"; onPressed: root.openWallet("names") }
+                                // The chain keeps no list of names: after a restore from the phrase, the person says which.
+                                Action { label: "I already have one"; onPressed: { root.openWallet("names"); root.addNameOpen = true } }
                                 Link { height: 38; verticalAlignment: Text.AlignVCenter; text: "Not now"; color: root.dim; font.pixelSize: root.px(15); onPressed: root.nameCardAway = true }
                             }
                         }

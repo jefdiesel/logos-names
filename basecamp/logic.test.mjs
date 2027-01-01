@@ -2844,9 +2844,9 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   ], [true, true, true, true, false]);
 
   // Version 0.21.2 in Main.qml and metadata.json.
-  check("Main.qml version: app 0.26.12, module 0.26.10", [
+  check("Main.qml version: app 0.26.13, module 0.26.10", [
     qml.includes('readonly property string neededModule: "0.26.10"'),
-    qml.includes('readonly property string appVersion: "0.26.12"'),
+    qml.includes('readonly property string appVersion: "0.26.13"'),
   ], [true, true]);
 }
 
@@ -2888,7 +2888,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   const logicSrc = readFileSync(new URL("./qml/logic.mjs", import.meta.url), "utf8");
   const meta = JSON.parse(readFileSync(new URL("./metadata.json", import.meta.url), "utf8"));
-  check("metadata.json version 0.26.12 (module 0.26.10)", [meta.version, meta.dependencies[0].version], ["0.26.12", ">=0.26.10"]);
+  check("metadata.json version 0.26.13 (module 0.26.10)", [meta.version, meta.dependencies[0].version], ["0.26.13", ">=0.26.10"]);
   check("Main.qml stops calling it payment address (lezpay:...)", [
     qml.includes("payment address (lezpay:"),
     qml.includes("Your payment address"),
@@ -2953,7 +2953,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes('import "vesting.mjs"'),
     qml.includes('id: vestFlick'),
     qml.includes('readonly property string neededModule: "0.26.10"'),
-    qml.includes('readonly property string appVersion: "0.26.12"'),
+    qml.includes('readonly property string appVersion: "0.26.13"'),
     !qml.includes("!value.cli && cliPath === \"\" && !toolAutoTried"),
   ], [true, true, true, true, false, false, false, false, false, false, true, true, true]);
 }
@@ -3001,7 +3001,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     L.msgHeaderSummary({ main_name: "alice", turned_on: true }, "alice").title,
     L.msgHeaderSummary({ main_name: "alice", turned_on: true }, "alice").turnedOn,
   ], [
-    "Get an LNS name first",
+    "No name on this computer yet",
     "Messages for alice: Off",
     "Messages for alice: Checking…",
     "Messages for alice: On",
@@ -3207,6 +3207,15 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     L.msgNetworkState({ state: "other_network" }).label,
     L.msgOfflineLine({ state: "other_network" }).startsWith("Another app started Basecamp's messaging on a different network"),
   ], ["Other network", true]);
+
+  // 0.26.13: a wallet that holds a name is never told it has none, nor is one whose names aren't read yet.
+  const noMain = (held) => L.msgHeaderSummary({ main_name: null, turned_on: false }, "", held, { base_fee_exec: "8" });
+  check("Messages: a held name that isn't main is offered, with its fee", [noMain([{ name: "satoshi" }]).title, /You hold satoshi.*may cost about 416,000/.test(noMain([{ name: "satoshi" }]).subtitle), /You hold 2 names/.test(noMain([{ name: "satoshi" }, { name: "lily" }]).subtitle), noMain([{ name: "satoshi" }]).buttonLabel], ["Choose your main name", true, true, ""]);
+  check("Messages: names not read yet are looked for, and nobody is sent to get one", [noMain(null).title, noMain(null).buttonLabel, noMain(null).whyDisabled], ["Looking for your names…", "", ""]);
+  check("Messages: no name here says what to do with one you have", [noMain([]).title, /Already have a name\? Add it under Names, don't register it again/.test(noMain([]).subtitle), noMain([]).buttonLabel], ["No name on this computer yet", true, "Go to Names"]);
+  const line = (main, o) => L.ownNameLine(main, { welcome: false, saved: "", held: 0, known: true, registry: true, ...o });
+  check("side bar: the name line", [line("satoshi", {}), line("", { welcome: true }), line("", { saved: "lily", known: false }), line("", { held: 1 }), line("", { held: 1, known: false }), line("", { known: false }), line("", {})],
+    ["satoshi", "Welcome", "lily", "No main name yet", "No main name yet", "Looking for your names…", "No name yet"]);
 
   const clearedHdr = L.msgHeaderSummary({ main_name: null, cleared_main_name: "jefmacbook", turned_on: false }, "", heldEntries);
   check("msgHeaderSummary shows cleared notice when module cleared main name", [
@@ -3822,12 +3831,12 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   // 0.23.8: multi-step token sends finish in one job, honest fees, not-sent copy, duplicate guard.
   // 0.23.9: headless round 1 fixes (faucet profile URL, live registration hold, followed sends, balances, narrow Assets, Send/Swap copy).
   // 0.23.10: a pool job re-reads the token accounts it moves tokens through (round 3 E-b).
-  check("0.26.12: the app; module and Rust lib stay 0.26.10", [
+  check("0.26.13: the app; module and Rust lib stay 0.26.10", [
     appMeta.version,
     appMeta.dependencies[0].version,
     modMeta.version,
     libRs.includes('const MODULE_VERSION: &str = "0.26.10";'),
-  ], ["0.26.12", ">=0.26.10", "0.26.10", true]);
+  ], ["0.26.13", ">=0.26.10", "0.26.10", true]);
 }
 
 // Names 0.21 (call_reaches_tokens): a public call that reaches token accounts shows what its trial
@@ -3949,7 +3958,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     homeCard.includes("columns: root.narrowWindow ? 1 : 2"),
     (homeCard.match(/wrapMode: TextEdit.WrapAnywhere/g) || []).length,
     !homeCard.includes("Layout.maximumWidth: Math.max(0, parent.width - homeDetailsLink.implicitWidth - 12)"),
-    qml.includes('Layout.preferredWidth: 0; wrapMode: Text.WordWrap; color: root.ink; text: "No name yet.'),
+    qml.includes('Layout.preferredWidth: 0; wrapMode: Text.WordWrap; color: root.ink; text: "No name on this computer yet.'),
     footer.includes("visible: false"),
   ], [true, true, true, 2, true, true, true]);
 }

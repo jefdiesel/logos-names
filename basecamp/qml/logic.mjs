@@ -7336,11 +7336,27 @@ export function msgShareAddress(addr) {
     return /^[0-9a-f]{64}$/.test(s) ? "msg:" + s : ""
 }
 
-/// Top switch card summary for Messages: No name yet, Off, Checking…, or On.
+/// The line at the top of the side bar: the main name, or what is known instead (0.26.13). The main
+/// name is a setting of this computer: a wallet can hold names and have none. `held`: the names the
+/// wallet is known to hold; `known`: its list has been read once.
+export function ownNameLine(main, o) {
+    if (main !== "")
+        return main
+    if (o.welcome)
+        return "Welcome"
+    if (o.saved !== "")
+        return o.saved
+    if (o.held > 0)
+        return "No main name yet"
+    return o.known || !o.registry ? "No name yet" : "Looking for your names…"
+}
+
+/// Top switch card summary for Messages: no name, no main name, still looking, Off, Checking…, or On.
+/// `heldNames` null means the list hasn't been read yet: nobody is told then to get a name.
 /// When `heldNames` (array of held name strings or `{name}` entries) is supplied,
 /// only a name held by this wallet can be turned on (never falls back to another name),
 /// and a cleared main name produces the exact plain notice line.
-export function msgHeaderSummary(status, mainName, heldNames) {
+export function msgHeaderSummary(status, mainName, heldNames, feeQuote) {
     var st = status && typeof status === "object" ? status : {}
     var hasHeldList = Array.isArray(heldNames)
     var heldSet = {}
@@ -7382,17 +7398,34 @@ export function msgHeaderSummary(status, mainName, heldNames) {
     }
     if (!name) {
         var clearedNotice = cleared !== "" ? cleared + " is no longer held by this wallet — choose a main name" : ""
+        var holds = Object.keys(heldSet)
+        if (cleared === "" && (heldNames === null || holds.length > 0))
+            return {
+                hasName: false,
+                name: "",
+                turnedOn: false,
+                checking: heldNames === null,
+                canTurnOn: false,
+                whyDisabled: "",
+                clearedMainName: "",
+                clearedNotice: "",
+                title: heldNames === null ? "Looking for your names…" : "Choose your main name",
+                subtitle: heldNames === null ? "This can take a minute."
+                    : (holds.length === 1 ? "You hold " + holds[0] + ", and it isn't your main name on this computer yet." : "You hold " + holds.length + " names, and none is your main name on this computer yet.")
+                        + " People write to you by your main name. Press a name to make it main: it " + makeMainCostWords(feeQuote) + ".",
+                buttonLabel: ""
+            }
         return {
             hasName: false,
             name: "",
             turnedOn: false,
             checking: false,
             canTurnOn: false,
-            whyDisabled: cleared !== "" ? cleared + " is not held by this wallet." : "Get an LNS name first.",
+            whyDisabled: cleared !== "" ? cleared + " is not held by this wallet." : "This wallet has no name on this computer yet.",
             clearedMainName: cleared,
             clearedNotice: clearedNotice,
-            title: cleared !== "" ? "Choose a main name" : "Get an LNS name first",
-            subtitle: cleared !== "" ? clearedNotice : "Once you hold a name, turn on messages so people can write to you by name.",
+            title: cleared !== "" ? "Choose a main name" : "No name on this computer yet",
+            subtitle: cleared !== "" ? clearedNotice : "Already have a name? Add it under Names, don't register it again. Or get one there. Then people can write to you by name.",
             buttonLabel: "Go to Names"
         }
     }

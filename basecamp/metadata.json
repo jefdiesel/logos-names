@@ -2,7 +2,7 @@
   "name": "names_ui",
   "display_name": "Names Wallet",
   "author": "lns:names",
-  "version": "0.26.12",
+  "version": "0.26.13",
   "type": "ui_qml",
   "category": "identity",
   "description": "Your LEZ wallet with your LNS name: send and receive, register names, message, edit your profile",

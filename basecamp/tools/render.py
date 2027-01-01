@@ -2763,6 +2763,17 @@ _STAYS = 'root.againAfter(400, function() { if (root.section !== "%s") console.w
 SCENARIOS["register-answer-elsewhere"] = _CHECK_AWAY % "messages" + _STAYS % ("messages", "")
 SCENARIOS["register-answer-back"] = _CHECK_AWAY % "messages" + _STAYS % ("messages", '; root.openRegister(); if (!root.registerShown || root.registerFree !== "satoshi") console.warn("CHECK FAILED: the answer is not there")')
 _ONE_NAME = 'root.savedMain = ""; root.myNames = [root.myNames[0]]; root.cliNames = []; root.cliPending = []; root.pendingNames = []; root.openWallet("home")'
+# 0.26.13: what Messages and the side bar say to a wallet with a name that isn't main, with its names unread, and with none.
+_OWN = ('root.msgStatus = { state: "online", main_name: null, turned_on: false }; root.savedMain = ""; root.moduleClearedMain = ""; root.myNames = %s; root.cliNames = []; root.cliPending = []; root.pendingNames = []; root.cliKnown = %s; root.go("messages"); '
+        'root.againAfter(200, function() { var want = %s, no = %s; want.forEach(function(t) { if (texts(root, t, []).length < 1) console.warn("CHECK FAILED: not said: " + t) }); no.forEach(function(t) { if (texts(root, t, []).length > 0) console.warn("CHECK FAILED: said: " + t) }); console.warn("CHECKS DONE") })')
+for _n, _mine, _known, _want, _no in (
+        ("held", "[root.myNames[0]]", "true", '["Choose your main name", "No main name yet"]', '["No name on this computer yet", "Get an LNS name first", "No name yet", "Go to Names"]'),
+        ("reading", "[]", "false", '["Looking for your names…"]', '["No name on this computer yet", "Get an LNS name first", "No name yet", "Go to Names"]'),
+        ("none", "[]", "true", '["No name on this computer yet", "No name yet", "Go to Names"]', '["Get an LNS name first"]')):
+    _search("own-name-" + _n, _TEXTS + 'root.againAfter(300, function() { ' + _OWN % (_mine, _known, _want, _no) + ' })', {})
+    # At 390 the side bar is folded away: only the page's own words.
+    SCENARIOS["own-name-" + _n + "-390"] = SCENARIOS["own-name-" + _n].replace(', "No main name yet"]', ']').replace('"No name on this computer yet", "No name yet", "Go to Names"]', '"No name on this computer yet", "Go to Names"]')
+_search("own-name-add", _TEXTS + 'root.againAfter(300, function() { root.savedMain = ""; root.myNames = []; root.cliNames = []; root.cliPending = []; root.pendingNames = []; root.cliKnown = true; root.openWallet("home"); root.againAfter(200, function() { var b = texts(root, "I already have one", []); if (b.length < 1) console.warn("CHECK FAILED: no way to add a name"); root.openWallet("names"); root.addNameOpen = true; console.warn("CHECKS DONE") }) })', {})
 SCENARIOS["one-name-no-main"] = 'root.againAfter(300, function() { ' + _ONE_NAME + '; if (!root.onlyName) console.warn("CHECK FAILED: no name offered") })'
 SCENARIOS["one-name-no-main-390"] = SCENARIOS["one-name-no-main"]
 WIDTHS["one-name-no-main-390"] = 390
@@ -2806,6 +2817,7 @@ HEIGHTS.update({"profile-chosen": 1300, "profile-chosen-390": 1500, "profile-sty
 SHOT_MS = {_n + _t: 2800 for _n in ("register-look-arrived", "register-check-in-view", "register-check-press", "register-one-balance") for _t in ("", "-390")}
 SHOT_MS.update({_n + _t: 7000 for _n in ("register-new-in-view", "register-new-press", "register-new-silent") for _t in ("", "-390")})
 
+SHOT_MS.update({"own-name-" + _n + _t: 2000 for _n in ("held", "reading", "none", "add") for _t in ("", "-390")})
 SHOT_MS.update({"asks-expire": 4200, "asks-expire-390": 4200})
 
 def main():

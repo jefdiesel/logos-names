@@ -282,6 +282,10 @@ last two need `../lez-nft` on the same LEZ tag), rebuild the `lez-tx.js` bundle,
 - Tests: `cargo test --lib remote` in `basecamp-module/rust-lib`; `node basecamp/logic.test.mjs`; renders
   `phone-*` and `approve-phone*` in `basecamp/tools/render.py`.
 
+## 0.26.13 (branch names-02610, the app only; the module stays 0.26.10)
+
+- No main name isn't no name. The main name is this computer's setting; a held name can lack it after a restore, or when Names closed between the two steps of a registration. Words for it come from `Logic.ownNameLine` and `Logic.msgHeaderSummary` (`heldNames` null = not read yet). Never tell someone to get a name unless the list was read and is empty, and then also say how to add one they have: after a restore from the phrase the module finds only ported names and names in this computer's history.
+
 ## 0.26.12 (branch names-02610, the app only; the module stays 0.26.10)
 
 - **Never `delete` an object's key in the app** (`basecamp/qml`, every file; `logic.test.mjs` refuses it). Basecamp's Qt 6.9.2 can crash on it, or lose another entry. A table that loses keys all the time is a `Map` (`asksOut`); any other is copied with `Logic.withoutKey(table, key)`. Measured on Qt 6.9.2: text keys that come back in the same object crash it (the old `busyTries`); rising numbers, and deleting once from a fresh copy, don't.
