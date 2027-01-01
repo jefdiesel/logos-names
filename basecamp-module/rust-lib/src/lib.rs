@@ -23054,12 +23054,13 @@ mod tests {
         assert_eq!(first["success"], true, "{first}");
         let row = |reply: &Value, id: &str| reply["value"]["accounts"].as_array().unwrap().iter().find(|row| row["account"] == format!("Public/{id}")).cloned().unwrap();
         assert_eq!(row(&first, OTHER)["balance"], "5", "{first}");
-        assert_eq!(row(&first, PUBLIC)["balance"], Value::Null, "never read: unknown, not 0");
+        // Here a read ends within the call that began it, and the answer has it at once (0.26.10: it
+        // showed on the next one). Never read stays unknown, not 0: `a_kept_reply_shows_what_was_read_since`.
+        assert_eq!(row(&first, PUBLIC)["balance"], "1500", "{first}");
         assert!(!dir.join("burst").exists(), "never the read of every public account");
         assert!(names.lez_split);
 
-        // The main account is read first after a start (0.23.9, E1): its read began with that ask,
-        // after the reply, which still showed it unknown.
+        // The main account is read first after a start (0.23.9, E1): its read began with that ask.
         let kept = balance_book::known(&config, &scope);
         assert_eq!(kept[&format!("Public/{PUBLIC}")].balance, "1500", "{kept:?}");
         assert_eq!(kept[&format!("Public/{OTHER}")].balance, "5", "{kept:?}");

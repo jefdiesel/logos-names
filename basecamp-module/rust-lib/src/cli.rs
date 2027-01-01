@@ -4296,6 +4296,10 @@ mod tests {
         let mut value = json!({ "account": "P", "balance": "3", "public": { "account": "A", "balance": "1" }, "accounts": [{ "account": "Public/A", "kind": "public", "balance": null }, { "account": "Private/A", "kind": "private", "balance": "3" }] });
         refill_from_book(&mut value, &known);
         assert_eq!((value["public"]["balance"].as_str(), value["accounts"][0]["balance"].as_str(), value["accounts"][1]["balance"].as_str(), value["balance"].as_str()), (Some("9"), Some("9"), Some("3"), Some("3")));
+        // Never read: unknown, not 0.
+        let mut value = json!({ "accounts": [{ "account": "Public/Z", "kind": "public", "balance": null }] });
+        refill_from_book(&mut value, &known);
+        assert_eq!(value["accounts"][0]["balance"], Value::Null);
         refill_from_book(&mut Value::Null, &known);
     }
 
