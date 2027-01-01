@@ -1799,7 +1799,7 @@ mod tests {
             }
             let request = private_call_request("vesting_ui", &account, &call.to_string(), "Claim", 1).unwrap();
             let report = json!({
-                "account": account, "digest": "ab".repeat(32), "public_cycles": 1,
+                "account": account, "signer": if signs { json!(signer) } else { Value::Null }, "digest": "ab".repeat(32), "public_cycles": 1,
                 "fee": { "about": "100", "at_most": "200", "reserve": "100", "payer": payer, "payer_balance": "5000", "covered": true },
                 "own": [], "public": [], "aliases": [], "events": 0, "account_public": false
             });
