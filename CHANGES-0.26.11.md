@@ -1,10 +1,14 @@
-# Names 0.26.10: what your account holds, now
+# Names 0.26.11: what your account holds, now
+
+This version changes the app. The module under it is names 0.26.10, which the app installs with. 0.26.9 and 0.26.10 of the app were never published, so these notes cover them too.
 
 Names reads each of your public accounts by itself, 5 to 10 minutes apart, so that the network can't tell they belong together. That stays. But money that had arrived showed late, and someone with enough LEZ could be told they had too little.
 
 - Refresh in the Wallet reads your main account at that moment. An account's own page has a Refresh too. Each reads that one account; your other accounts keep their own times.
 - "Updated" says when the balances shown were read. When your other accounts were read at another time, it says both.
 - Registering a name: the account that will pay is read when the page opens, and again before the page says it holds too little. Until then it says "Checking…". If the network doesn't answer, it says when the balance was last read.
+- When the account holds too little, the line right under it says so, with the time of the read and "Check again". A press reads that account at that moment and ends in the new time, or says that the network didn't answer.
+- The register page shows one balance for an account everywhere: in its row and in the lines under it.
 - Send, and the sheet for another app's request, say when a balance that is too small was read, with "Check again".
 - An account that hasn't been read yet is no longer said to have no funds.
 - Test LEZ: when the faucet refuses, Names shows the faucet's own reason. If the address refuses your connection before the faucet is asked, it says that.

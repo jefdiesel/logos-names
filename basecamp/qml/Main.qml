@@ -71,7 +71,7 @@ Item {
     onRegShortfallChanged: {
         if (missing === "" || payerManualFor === missing || payerPickedFor === missing || regQuoted === null || !regShortfall.needed)
             return
-        var balances = wallet.map(function(w) { return w.balance })
+        var balances = payers.map(function(w) { return w.balance })
         if (balances.length === 0 || balances.some(function(b) { return !/^[0-9]+$/.test(String(b)) }))
             return
         var paying = Logic.payingIndex(wallet, walletAddress)
@@ -86,7 +86,10 @@ Item {
     // arrived. The one account that will pay is read when this page opens, and again before the page
     // says it holds too little; no other account with it, and nothing on a timer.
     readonly property string regPayer: wallet.length > fromIndex ? "Public/" + String(wallet[fromIndex].account).replace(/^Public\//, "") : String(walletAddress || "")
-    readonly property var regHeld: Logic.newestBalance(wallet.length > fromIndex ? wallet[fromIndex] : null, checkOf(accountChecks, regPayer))
+    // The wallet's funded accounts, each with the balance known last. Every balance on the register page
+    // comes from here: the account rows, the lines under them and "too little" (0.26.11).
+    readonly property var payers: wallet.map(function(w) { return Object.assign({}, w, Logic.newestBalance(w, checkOf(accountChecks, w.account))) })
+    readonly property var regHeld: payers.length > fromIndex ? payers[fromIndex] : Logic.newestBalance(null, checkOf(accountChecks, regPayer))
     readonly property bool regPageOn: section === "search" && missing !== "" && missingState === "free" && hasCliWallet
         && (cliPath === "" || publicRegisterOpen || namesNet === "0.4")
     // Only once the payer is settled, so that the app's own pick doesn't have a second account read.
@@ -129,10 +132,10 @@ Item {
         }
         if (regFirstPayer === "")
             regFirstPayer = payer
-        regLook = { key: key, reading: true, settled: false, ok: false, asked: true }
+        regLook = { key: key, reading: true, settled: false, ok: false, asked: true, byPerson: byPerson }
         checkAccount(payer, function(ok) {
             if (regLook.key === key)
-                regLook = { key: key, reading: false, settled: true, ok: ok, asked: true }
+                regLook = { key: key, reading: false, settled: true, ok: ok, asked: true, byPerson: byPerson }
             if (ok)
                 loadWallet(false)
         })
@@ -287,7 +290,7 @@ Item {
     // at install, but an older module can still be the one Basecamp loaded).
     readonly property string neededModule: "0.26.10"
     // This app's own version, as in basecamp/metadata.json (a module test keeps them equal).
-    readonly property string appVersion: "0.26.10"
+    readonly property string appVersion: "0.26.11"
     property string buildCommit: ""   // the module's build commit (get_config build_commit), "" for a dev build
     property var moduleFeatures: []    // get_config features: what this build of the names module can do
     property real machineMemory: 0     // get_config memory_bytes: this computer's memory (0: unknown)
@@ -8738,8 +8741,8 @@ Item {
     /// Who can pay: the wallet's funded public accounts, then its private ones.
     function senders() {
         var all = []
-        for (var i = 0; i < wallet.length; i++)
-            all.push({ account: wallet[i].account, balance: wallet[i].balance, name: wallet[i].name, isPrivate: false })
+        for (var i = 0; i < payers.length; i++)
+            all.push({ account: payers[i].account, balance: payers[i].balance, name: payers[i].name, isPrivate: false })
         for (var j = 0; j < privateWallet.length; j++)
             all.push({ account: privateWallet[j].account, balance: privateWallet[j].balance, name: null, isPrivate: true })
         return all
@@ -15405,7 +15408,7 @@ Item {
         Layout.fillWidth: true
         spacing: 6
         Repeater {
-            model: accountsList.withPrivate ? root.senders() : root.wallet
+            model: accountsList.withPrivate ? root.senders() : root.payers
             Rectangle {
                 id: accountRow
                 required property var modelData
@@ -24322,6 +24325,25 @@ Item {
                         visible: (root.missingState === "free" || underway) && root.wallet.length > 0 && (root.cliPath === "" || root.publicRegisterOpen || root.namesNet === "0.4")
                         title: root.cliPath !== "" ? "From a public account (5-min commit wait)" : "Register it to"
                         Accounts {}
+                        // Right under the account that pays, so that it is in view when the page opens (0.26.11).
+                        Flow {
+                            id: registerHeldLine
+                            readonly property bool reading: root.regLook.key === root.regLookKey && root.regLook.reading === true
+                            visible: heldText.text !== ""
+                            Layout.fillWidth: true
+                            spacing: 10
+                            Text {
+                                id: heldText
+                                width: Math.min(implicitWidth, registerHeldLine.width)
+                                textFormat: Text.PlainText
+                                wrapMode: Text.Wrap
+                                color: registerPublicPanel.tooLittle && !registerHeldLine.reading ? root.ink : root.dim
+                                font.family: root.sans
+                                font.pixelSize: root.px(15)
+                                text: root.regQuoted === null ? "" : Logic.registerHeldLine(root.regBalanceState, registerHeldLine.reading, root.regLook, root.regHeld.at, root.clockShown)
+                            }
+                            Link { visible: registerPublicPanel.tooLittle && !registerHeldLine.reading; text: "Check again"; font.pixelSize: root.px(15); onPressed: root.regLookNow(true, true) }
+                        }
                         Hint {
                             color: root.cliPath !== "" ? root.dim : root.ink
                             text: "A public registration is two steps: step 2 goes out by itself about 5 minutes after step 1, while Names is open. Anyone who knows the name can find this account, and so its balance and history." + (root.namesNet === "0.4" ? "" : (root.cliPath !== "" ? "" : " To hide it, install the names CLI and register privately.") + " Payments to the name still go to your private account.")
@@ -24374,8 +24396,6 @@ Item {
                             kind: "problem"
                             text: root.regShortfall.line
                         }
-                        Hint { visible: registerPublicPanel.tooLittle && text !== ""; font.pixelSize: root.px(15); text: Logic.registerKeptLine(root.regHeld.at, root.clockShown, root.regBalanceState === "kept" && root.regLook.asked) }
-                        Link { visible: registerPublicPanel.tooLittle; text: "Check again"; font.pixelSize: root.px(15); onPressed: root.regLookNow(true, true) }
                         Flow {
                             visible: registerPublicPanel.tooLittle && ((root.faucetOffered && registerPublicPanel.chosenPublicAcct !== "") || registerPublicPanel.shorterTerm !== null)
                             Layout.fillWidth: true

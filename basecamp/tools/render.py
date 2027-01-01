@@ -421,7 +421,7 @@ BRIDGE = r"""
             stickingOut(item.children[i], right, out)
         return out
     }
-    Timer { id: shot; interval: 500; onTriggered: { if (%(audit)s) stickingOut(root, 1e9, []).slice(0, 12).forEach(function(l) { console.warn("STICKS OUT " + l) }); root.grabToImage(function(result) { result.saveToFile("%(out)s"); Qt.quit() }) } }
+    Timer { id: shot; interval: %(shot_ms)d; onTriggered: { if (%(audit)s) stickingOut(root, 1e9, []).slice(0, 12).forEach(function(l) { console.warn("STICKS OUT " + l) }); root.grabToImage(function(result) { result.saveToFile("%(out)s"); Qt.quit() }) } }
 """
 
 HOME_CHANNEL = "01" * 32
@@ -2713,7 +2713,15 @@ _OLD_MONEY = 'root.show("satoshinakamoto"); root.againAfter(350, function() { ro
 _search("register-look-reading", _OLD_MONEY % "", {"check": "reading"})
 _search("register-look-short", _OLD_MONEY % "", {"check": {"balance": "2000000"}})
 _search("register-look-silent", _OLD_MONEY % "", {"check": {"fresh": False}})
-_search("register-look-arrived", _OLD_MONEY % '; root.againAfter(900, function() { if (!root.regShortfall.enough || root.mockCalls.__check.length !== 1) console.warn("CHECK FAILED: " + root.regShortfall.line + JSON.stringify(root.mockCalls.__check)) })', {"check": {"balance": "223786858"}})
+_search("register-look-arrived", _OLD_MONEY % '; root.againAfter(900, function() { if (!root.regShortfall.enough || root.mockCalls.__check.length !== 1) console.warn("CHECK FAILED: " + root.regShortfall.line + JSON.stringify(root.mockCalls.__check)); console.warn("CHECKS DONE") })', {"check": {"balance": "223786858"}})
+# 0.26.11: "Check again" stands under the paying account, in view without scrolling (a Basecamp window 800
+# high, and 844 at 390 wide); a press says "Checking…" and ends in the answer; one balance on the whole page.
+_TEXTS = 'function texts(i, want, out) { if (!i || i.visible === false) return out; if (i.text === want && i.color !== undefined) out.push(i); for (var k = 0; k < (i.children || []).length; k++) texts(i.children[k], want, out); return out } function bad(m) { console.warn("CHECK FAILED: " + m) } '
+_search("register-check-in-view", _OLD_MONEY % ('; ' + _TEXTS + 'root.againAfter(900, function() { var l = texts(root, "Check again", []); if (l.length !== 1) return bad(l.length + " links"); var y = l[0].mapToItem(root, 0, l[0].height).y; console.warn("Check again ends at " + Math.round(y) + " of " + root.height); if (y > root.height) bad("below the visible part"); console.warn("CHECKS DONE") })'), {"check": {"balance": "2000000"}})
+_search("register-check-press", _OLD_MONEY % ('; ' + _TEXTS + 'root.againAfter(900, function() { var l = texts(root, "Check again", []), had = root.mockCalls.__check.length; if (l.length !== 1) return bad(l.length + " links"); l[0].pressed(); if (texts(root, "Checking…", []).length !== 1 || texts(root, "Check again", []).length !== 0) bad("nothing says Checking, or it can be pressed twice"); root.againAfter(900, function() { if (root.mockCalls.__check.length !== had + 1) bad("reads: " + (root.mockCalls.__check.length - had)); if (texts(root, "Check again", []).length !== 1) bad("the answer is not there"); console.warn("CHECKS DONE") }) })'), {"check": {"balance": "2000000"}})
+_search("register-one-balance", _OLD_MONEY % ('; ' + _TEXTS + 'root.againAfter(900, function() { root.wallet = [Object.assign({}, root.wallet[0], { balance: "1000000", at: 1792000000 })]; var all = {}; all["Public/" + String(root.wallet[0].account).replace(/^Public\\//, "")] = { balance: "3000000", at: 1792000600, ok: true, when: Date.now(), net: root.namesNet + "|" + root.networkChoice }; root.accountChecks = all; if (texts(root, "1,000,000", []).length !== 0 || texts(root, "3,000,000", []).length !== 1 || root.regHeld.balance !== "3000000") bad("the row and the line differ"); console.warn("CHECKS DONE") })'), {"check": {"balance": "2000000"}})
+for _n in ("in-view", "press"):
+    HEIGHTS["register-check-" + _n], HEIGHTS["register-check-" + _n + "-390"] = 750, 790
 _search("register-empty-reading", 'root.show("satoshinakamoto"); root.againAfter(350, function() { root.wallet = []; root.walletProblem = Logic.WALLET_NO_FUNDS; root.regVisit(); root.regLookNow(false, true) })', {"check": "reading"})
 # A public account's own page, Refresh on it and a silent network; Send with too little; Send with an empty wallet.
 _search("account-public", 'root.openWallet("home"); root.againAfter(200, function() { var g = root.walletGroups[0].rows.filter(function(r) { return !r.fromPrivate })[0]; root.openAccount(g) })', {})
@@ -2774,6 +2782,11 @@ SCENARIOS["sites-390"], MOCKS["sites-390"], WIDTHS["sites-390"], HEIGHTS["sites-
 HEIGHTS.update({"profile-chosen": 1300, "profile-chosen-390": 1500, "profile-style": 1700, "profile-problem": 1500, "profile-shown": 1100})
 
 
+# A scenario whose checks run later than the picture's usual half second: how long it waits. Each of these
+# says "CHECKS DONE" when its checks ran; without that it is FAILED (they once never ran and passed, 0.26.10).
+SHOT_MS = {_n + _t: 2800 for _n in ("register-look-arrived", "register-check-in-view", "register-check-press", "register-one-balance") for _t in ("", "-390")}
+
+
 def main():
     qml, out_dir = sys.argv[1], sys.argv[2]
     wanted = sys.argv[3:] or list(SCENARIOS)
@@ -2803,6 +2816,7 @@ def main():
             "bridge_net": json.dumps(NET04),
             "width": at_width or WIDTHS.get(scenario, 1180),
             # Approve waits a second when the sheet's request changes, longer than the shot does.
+            "shot_ms": SHOT_MS.get(scenario, 500),
             "settle": 1000 if scenario.endswith("-settling") else 0,
             "audit": "true" if os.environ.get("RENDER_AUDIT") else "false",
             "scenario": (SCENARIOS[scenario] % dict(filled, zone_request=zone_request(scenario == "approve-zone"))) if "%(zone" in SCENARIOS[scenario] else SCENARIOS[scenario], "out": out, "height": HEIGHTS[scenario] if scenario in HEIGHTS else 2700 if scenario in ("settings", "release", "page-all", "cli-settings", "cli-saving", "cli-failed", "cli-nowallet", "profile-tab", "start", "settings-tab", "register", "register-net04", "wallet-names-net04", "send-net04", "send-name-unknown", "send-phone-pair", "name", "settings-accounts", "settings-oldcli", "settings-account-new", "settings-network") or scenario.startswith("settings-zones") or scenario.startswith("settings-bridge") or scenario.startswith("backup") else 2000 if scenario.startswith("approve-private") or scenario.startswith("approve-relayed") else 1500 if scenario.startswith("card-sendback") or scenario.startswith("sendback-") else 1100 if scenario.startswith("approve-") and "zone" in scenario else 1500 if scenario.startswith("get-tokens") or scenario.startswith("wallet") or scenario.startswith("claim") or scenario.startswith("card-arriving") else 1100 if scenario.startswith("receive-") else 1700 if scenario.startswith("welcome") else 1000 if scenario.startswith("pay-account") else 1100 if scenario.startswith("inscribe") else 1300 if scenario in ("name", "profile", "source", "page-link", "page-text", "page-long", "nowallet") else 760,
@@ -2825,6 +2839,9 @@ def main():
             os.unlink(handle.name)  # never leave it beside Main.qml: the package build copies qml/ whole
         problems = [line for line in result.stderr.splitlines() if "qt.qpa.fonts" not in line and line.strip()]
         problems.sort(key=lambda line: "CHECK FAILED" not in line)  # a failed check is never cut off by the first six
-        print(shown, "ok" if os.path.exists(out) and "CHECK FAILED" not in result.stderr else "FAILED", *problems[:16 if os.environ.get("RENDER_AUDIT") else 6], sep="\n  " if problems else " ")
+        checked = scenario not in SHOT_MS or "CHECKS DONE" in result.stderr
+        if not checked:
+            problems.insert(0, "the checks didn't run")
+        print(shown, "ok" if checked and os.path.exists(out) and "CHECK FAILED" not in result.stderr else "FAILED", *problems[:16 if os.environ.get("RENDER_AUDIT") else 6], sep="\n  " if problems else " ")
 
 main()

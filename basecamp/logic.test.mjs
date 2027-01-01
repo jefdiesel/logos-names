@@ -2844,9 +2844,9 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   ], [true, true, true, true, false]);
 
   // Version 0.21.2 in Main.qml and metadata.json.
-  check("Main.qml version: app 0.26.10, module 0.26.10", [
+  check("Main.qml version: app 0.26.11, module 0.26.10", [
     qml.includes('readonly property string neededModule: "0.26.10"'),
-    qml.includes('readonly property string appVersion: "0.26.10"'),
+    qml.includes('readonly property string appVersion: "0.26.11"'),
   ], [true, true]);
 }
 
@@ -2888,7 +2888,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8");
   const logicSrc = readFileSync(new URL("./qml/logic.mjs", import.meta.url), "utf8");
   const meta = JSON.parse(readFileSync(new URL("./metadata.json", import.meta.url), "utf8"));
-  check("metadata.json version 0.26.10 (module 0.26.10)", [meta.version, meta.dependencies[0].version], ["0.26.10", ">=0.26.10"]);
+  check("metadata.json version 0.26.11 (module 0.26.10)", [meta.version, meta.dependencies[0].version], ["0.26.11", ">=0.26.10"]);
   check("Main.qml stops calling it payment address (lezpay:...)", [
     qml.includes("payment address (lezpay:"),
     qml.includes("Your payment address"),
@@ -2953,7 +2953,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
     qml.includes('import "vesting.mjs"'),
     qml.includes('id: vestFlick'),
     qml.includes('readonly property string neededModule: "0.26.10"'),
-    qml.includes('readonly property string appVersion: "0.26.10"'),
+    qml.includes('readonly property string appVersion: "0.26.11"'),
     !qml.includes("!value.cli && cliPath === \"\" && !toolAutoTried"),
   ], [true, true, true, true, false, false, false, false, false, false, true, true, true]);
 }
@@ -3822,12 +3822,12 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   // 0.23.8: multi-step token sends finish in one job, honest fees, not-sent copy, duplicate guard.
   // 0.23.9: headless round 1 fixes (faucet profile URL, live registration hold, followed sends, balances, narrow Assets, Send/Swap copy).
   // 0.23.10: a pool job re-reads the token accounts it moves tokens through (round 3 E-b).
-  check("0.26.10: app, module and Rust lib 0.26.10", [
+  check("0.26.11: the app; module and Rust lib stay 0.26.10", [
     appMeta.version,
     appMeta.dependencies[0].version,
     modMeta.version,
     libRs.includes('const MODULE_VERSION: &str = "0.26.10";'),
-  ], ["0.26.10", ">=0.26.10", "0.26.10", true]);
+  ], ["0.26.11", ">=0.26.10", "0.26.10", true]);
 }
 
 // Names 0.21 (call_reaches_tokens): a public call that reaches token accounts shows what its trial
@@ -7705,6 +7705,11 @@ console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
     at({ looks: seen, looksShort: true, term: "5y", checkedMs: 600000, firstPayer: "Public/A" }).act, at({ person: true, looks: seen, looksShort: true, checkedMs: 1 }).act,
     at({ key: "bob|Public/B", payer: "Public/B", firstPayer: "Public/A", looks: seen }).act, at({ key: "bob|Public/B", payer: "Public/B", firstPayer: "Public/A", looks: seen, byHand: true }).act],
     ["read", "read", "fresh", "keep", "keep", "read", "read", "keep", "read"]);
+  check("register, the line under the paying account (0.26.11)", [
+    L.registerHeldLine("short", false, { ok: true, asked: true }, 7, clock), L.registerHeldLine("kept", false, { ok: false, asked: true }, 7, clock),
+    L.registerHeldLine("kept", false, { ok: false, asked: false }, 7, clock), L.registerHeldLine("checking", false, {}, 7, clock), L.registerHeldLine("short", true, {}, 7, clock),
+    L.registerHeldLine("enough", false, { ok: true, asked: true, byPerson: true }, 7, clock), L.registerHeldLine("enough", false, { ok: true, asked: true }, 7, clock), L.registerHeldLine("idle", false, {}, 7, clock)],
+  ["Too little for this. Read at t7.", "Too little for this. The network didn't answer just now: that is what the account held at t7.", "Too little for this. Read at t7.", "Checking…", "Checking…", "Enough for this. Read at t7.", "", ""]);
   check("register, an app-made change of payer: its balance says its time, nothing was asked", L.registerKeptLine(7, clock, false), "Read at t7.");
   check("register: why Register is off while the account is read", [L.registerDisabledReason({ shortfallEnough: false, balanceChecking: true }), L.registerDisabledReason({ shortfallEnough: false })], ["Checking what the account holds…", ""]);
   const empty = { unfunded: true, text: "Your public account has no LEZ yet." };

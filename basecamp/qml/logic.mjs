@@ -2625,6 +2625,16 @@ export function registerKeptLine(at, clock, asked) {
     return "The network didn't answer just now" + (Number(at) > 0 ? ": that is what the account held at " + clock(Number(at)) + "." : ", so this may be out of date.")
 }
 
+/// The line right under the account that pays (0.26.11): "Checking…" while it is read, then whether it
+/// holds enough and when that was read. Enough is said only after a press of Check again.
+/// `state`: registerBalanceState; `look`: {ok, asked, byPerson}.
+export function registerHeldLine(state, reading, look, at, clock) {
+    if (reading || state === "checking") return "Checking…"
+    if (state === "short" || state === "kept")
+        return ("Too little for this. " + registerKeptLine(at, clock, state === "kept" && look.asked === true)).trim()
+    return state === "enough" && look.byPerson === true && look.ok === true ? ("Enough for this. " + readAtLine(at, clock)).trim() : ""
+}
+
 /// The blocks of `bridgeNetRows` the LEZ 0.4 card shows: every account that holds something
 /// there, and every watched one; the wallet's accounts the network has never seen are folded
 /// into one line (`empty`, how many) unless `showEmpty`.
