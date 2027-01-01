@@ -3222,7 +3222,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
   check("kept tick: offered only for a held name, not one this window registers, nor one that is on", [
     L.msgWantedOffer(["bob", "satoshi"], [{ name: "satoshi" }], {}, off), L.msgWantedOffer(["satoshi"], [{ name: "satoshi" }], { satoshi: true }, off),
     L.msgWantedOffer(["satoshi"], [{ name: "satoshi" }], {}, { main_name: "satoshi", turned_on: true }), L.msgWantedOffer(["satoshi"], [{ name: "satoshi" }], {}, null)], ["satoshi", "", "", ""]);
-  check("kept tick: says what it does and costs", [/also makes it your main name.*may cost about 416,000/.test(L.msgWantedLine("satoshi", false, { base_fee_exec: "8" })), /main name/.test(L.msgWantedLine("satoshi", true, null))], [true, false]);
+  check("kept tick: says what it does and costs", [/also makes it your main name\. Each of the two changes may cost about 416,000 LEZ, about 832,000 LEZ together\.$/.test(L.msgWantedLine("satoshi", false, { base_fee_exec: "8" })), /main name/.test(L.msgWantedLine("satoshi", true, null))], [true, false]);
   const added = (line) => L.addNameAnswer({ name: "jef04", notYours: true, line });
   check("Add: free, or somebody else's", [/isn't registered to anyone.*register it/.test(added("Error: jef04 is not registered")), /^No account in this wallet holds jef04/.test(added("this wallet doesn't hold jef04, so it isn't added.")), /register it/.test(added("this wallet doesn't hold jef04, so it isn't added."))], [true, true, false]);
 
@@ -4482,7 +4482,7 @@ import { divCeil40, saleSplit, termLabel, quotePrice, graceAndPremiumText, disco
 // 0.21.13: Make main says its fee before the press; a stopped commit call is looked for.
 {
   const L = await import("./qml/logic.mjs");
-  check("makeMainLabel", [L.makeMainLabel({ base_fee_exec: "8" }), L.makeMainLabel(null)], ["Make main (may cost about 416,000)", "Make main (may cost a network fee)"]);
+  check("makeMainLabel", [L.makeMainLabel({ base_fee_exec: "8" }), L.makeMainLabel(null)], ["Make main (may cost about 416,000 LEZ)", "Make main (may cost a network fee)"]);
   check("commitFailure: a read that ran out before the send sent nothing", [
     L.commitFailure("could not reach the sequencer: it didn't answer within 92 s. Try again shortly; nothing was sent", "", ""),
     L.commitFailure("could not reach the sequencer: it didn't answer within 92 s. Try again shortly", "", "")], ["fail", "follow"]);
@@ -7209,13 +7209,13 @@ console.log(failures === 0 ? "ALL PASS" : failures + " FAILED");
       L.registerMsgLabel("satoshi", "   ", { base_fee_exec: 8 }),
     ],
     [
-      "Turn on messages (gets this computer a messaging pass; also makes satoshi your main name, may cost about 416,000)",
+      "Turn on messages (gets this computer a messaging pass; also makes satoshi your main name, may cost about 416,000 LEZ)",
       "Turn on messages (gets this computer a messaging pass; also makes satoshi your main name, may cost a network fee)",
       "Turn on messages (gets this computer a messaging pass; also makes this name your main name, may cost a network fee)",
       "Turn on messages (gets this computer a messaging pass)",
       "Turn on messages (gets this computer a messaging pass)",
       "Turn on messages (gets this computer a messaging pass)",
-      "Turn on messages (gets this computer a messaging pass; also makes satoshi your main name, may cost about 416,000)",
+      "Turn on messages (gets this computer a messaging pass; also makes satoshi your main name, may cost about 416,000 LEZ)",
     ]);
 
   // registerPassLine: unticked hides pass in every state; ticked agrees with msgRlnLine and starts with asking.

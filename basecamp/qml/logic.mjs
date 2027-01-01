@@ -7369,8 +7369,12 @@ export function msgWantedOffer(wanted, heldNames, mine, status) {
 }
 
 export function msgWantedLine(name, hasMain, feeQuote) {
-    var cost = makeMainCostWords(feeQuote)
-    return "You asked to turn on messages for " + name + ", and that isn't done yet. " + (hasMain ? "It " + cost + "." : "That also makes it your main name. Each of the two changes " + cost + ".")
+    var said = "You asked to turn on messages for " + name + ", and that isn't done yet. ", cost = changeCost(feeQuote)
+    if (hasMain)
+        return said + "It " + makeMainCostWords(feeQuote) + "."
+    return said + "That also makes it your main name. " + (cost > 0
+        ? "Each of the two changes may cost about " + grouped(String(cost)) + " LEZ, about " + grouped(String(2 * cost)) + " LEZ together."
+        : "Each of the two changes may cost a network fee.")
 }
 
 /// The Add box's answer for a name that isn't added: free to register, or somebody else's.
@@ -8759,10 +8763,13 @@ export function payingIndex(wallet, address) {
 }
 
 function makeMainCostWords(feeQuote) {
+    var cost = changeCost(feeQuote)
+    return cost > 0 ? "may cost about " + grouped(String(cost)) + " LEZ" : "may cost a network fee"
+}
+/// About what one change of a name costs in LEZ, 0 when the fee isn't known.
+function changeCost(feeQuote) {
     var base = feeQuote ? Number(feeQuote.base_fee_exec) : NaN
-    if (base > 0 && isFinite(base))
-        return "may cost about " + grouped(String(Math.ceil(CALL_CYCLES.change * base / 1000) * 1000))
-    return "may cost a network fee"
+    return base > 0 && isFinite(base) ? Math.ceil(CALL_CYCLES.change * base / 1000) * 1000 : 0
 }
 
 /// Welcome, before there is a wallet: what restoring brings back. LEZ 0.4.1 makes the same account
