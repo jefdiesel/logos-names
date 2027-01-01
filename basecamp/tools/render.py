@@ -2803,8 +2803,11 @@ _search("behind-row", _LOOK + 'root.openWallet("names"); root.againAfter(1500, f
         'root.againAfter(300, function() { var l = texts(root, %s, []); is(l.length === 1, l.length + " lines say why"); is(l.length !== 1 || !l[0].truncated, "cut off"); ' % json.dumps(_BEHIND) + _DONE + ' }) })', {})
 _BEGUN = lambda name: dict(names_network="lez-0.4", settings={"register_begun": json.dumps({"name": name, "registry": "DbYLkKwd2b13bQhceVj351mpPw7QmRzEjRT2EfU56CKH"})})
 _KEPT = '; is((root.mockCalls.__settings || {}).register_begun === "", "said again next time"); '
-_search("register-not-sent", _LOOK + 'root.againAfter(4000, function() { root.openWallet("names"); is(texts(root, "Your registration of alice99 wasn\'t sent. Press Register again.", []).length >= 1, "not under My names: " + root.notice)' + _KEPT + _DONE + ' })', _BEGUN("alice99"))
+_search("register-not-sent", _LOOK + 'root.againAfter(4000, function() { root.openWallet("names"); root.go("messages"); root.openWallet("names"); is(root.registerFailed !== null && root.registerFailed.name === "alice99", "not kept"); is(root.notice === "", "still the passing line: " + root.notice); '
+        'var l = texts(root, "Your registration of alice99 wasn\'t sent. Press Register again.", []); is(l.length === 1, l.length + " lines under My names")' + _KEPT + _DONE + ' })', _BEGUN("alice99"))
 _search("register-was-sent", _LOOK + 'root.againAfter(4000, function() { root.openWallet("names"); is(root.registerFailed === null, "said for a name that is held")' + _KEPT + _DONE + ' })', _BEGUN("jef"))
+for _n in ("behind-row", "register-not-sent"):
+    HEIGHTS[_n], HEIGHTS[_n + "-390"] = 1500, 1900
 _search("create-too-early", _LOOK + 'root.againAfter(600, function() { root.createWallet(); root.againAfter(1000, function() { is(root.walletBusy && root.walletError === "", "not waiting: " + root.walletError) }); '
         'root.againAfter(5500, function() { is(root.mockCalls.__early === 3, "asked " + root.mockCalls.__early + " times"); is(root.recoveryPhrase !== "" && root.walletError === "" && !root.walletBusy, "no wallet: " + root.walletError); root.recoveryPhrase = ""; ' + _DONE + ' }) })', dict(NO_WALLET, createEarly=2))
 SCENARIOS["one-name-no-main"] = 'root.againAfter(300, function() { ' + _ONE_NAME + '; if (!root.onlyName) console.warn("CHECK FAILED: no name offered") })'
