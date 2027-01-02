@@ -1,59 +1,105 @@
 name: Basecamp packages (Linux test)
 
-# Installs Names on Linux x86_64 the way a person would, from the published package
-# repository, into logosctl (the Logos Core runtime Basecamp runs on), then loads
-# the names module and resolves a name through it. Lookups only read the chain, so
-# this works even when the testnet isn't making blocks.
+# The unsigned packages of one "Basecamp packages (Linux)" run on Linux x86_64, before a release:
+# the names tool by itself, the module in logosctl, and the Names page in a Basecamp of its own
+# (the 0.4.2 build with the inspector). No wallet, no keys: lookups and the page's first screen.
 on:
   workflow_dispatch:
+    inputs:
+      run:
+        description: The id of the "Basecamp packages (Linux)" run
+        required: true
+
+permissions:
+  contents: read
+  actions: read
 
 jobs:
-  install:
-    name: Install from the repository and resolve a name
-    runs-on: ubuntu-latest
+  check:
+    name: Tool, module and page of one build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
     env:
-      SITE: https://logos-names.wrapit.workers.dev
       LOGOSCTL_CONFIG_DIR: ${{ github.workspace }}/session
+      RUN: ${{ inputs.run }}
     steps:
-      - name: The names command line
+      - uses: actions/checkout@v4
+      - name: The packages of that run
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq libpcsclite1
-          curl -fsSL "$SITE/install.sh" | sh
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          "$HOME/.local/bin/names" --version
-      - name: logosctl
+          gh run view "$RUN" --json headSha,conclusion
+          gh run download "$RUN" -n basecamp-linux-x86_64 -D pk
+          (cd pk && sha256sum -c SHA256SUMS.txt && cat SHA256SUMS.txt)
+          mkdir -p x/names x/names_ui
+          tar xzf pk/names-0*.lgx -C x/names; tar xzf pk/names_ui-*.lgx -C x/names_ui
+          sudo apt-get update -qq && sudo apt-get install -y -qq libpcsclite1 libegl1 libgl1 libopengl0 libxkbcommon0 libfontconfig1 libdbus-1-3
+      - name: The names tool
+        run: |
+          Q=x/names_ui/variants/linux-amd64/qml; T=$PWD/$Q/bundled/names-lez04
+          grep 'BUNDLED_TOOL = ' $Q/logic.mjs | grep -q "$(sha256sum $T | cut -d' ' -f1)" && echo "ok   the page expects this tool"
+          $T --version
+          # Nobody reads its output any more: it must still end as it would have.
+          cat > closed.py <<'P'
+          import os, subprocess, sys
+          r, w = os.pipe(); os.close(r)
+          e = dict(os.environ, LOGOS_NAMES_PARENT=str(os.getpid()), HOME=os.getcwd() + "/h", LEE_WALLET_HOME_DIR=os.getcwd() + "/h/w")
+          os.makedirs("h", exist_ok=True)
+          codes = {subprocess.run([sys.argv[1], "zone", "list"], stdout=w, stderr=w, env=e).returncode for _ in range(50)}
+          print("exit codes with a closed pipe:", codes); sys.exit(codes != {0})
+          P
+          python3 closed.py "$T"
+      - name: The module in logosctl
         run: |
           curl -fsSL https://github.com/logos-co/logos-logoscore-cli/releases/download/0.3.2/logosctl-x86_64-linux.tar.gz | tar xz
-          # The runner has no FUSE: unpack the AppImage once and run what's inside.
           chmod +x logosctl-x86_64.AppImage && ./logosctl-x86_64.AppImage --appimage-extract >/dev/null
-          echo "LOGOSCTL=$PWD/squashfs-root/usr/bin/logosctl" >> "$GITHUB_ENV"
-          squashfs-root/usr/bin/logosctl --version
-      - name: Install Names from the repository
-        run: |
-          "$LOGOSCTL" daemon start > daemon.log 2>&1 &
-          for i in $(seq 1 60); do
-            "$LOGOSCTL" daemon status --json 2>/dev/null | grep -q '"status":"running"' && break
-            sleep 1
-          done
-          "$LOGOSCTL" daemon status
-          "$LOGOSCTL" catalog add "$SITE/basecamp/logos-repo.json"
-          "$LOGOSCTL" package install names_ui -y
-          "$LOGOSCTL" package install names -y || true
-          "$LOGOSCTL" module ls
-      - name: Load the names module and resolve jef
-        run: |
-          "$LOGOSCTL" module load names
-          # The first answers say that the name is still being read.
-          for i in $(seq 1 45); do
-            "$LOGOSCTL" call names resolve jef > resolve.out
-            grep -q '"busy\\\?":true' resolve.out || break
-            sleep 2
-          done
+          L=$PWD/squashfs-root/usr/bin/logosctl; echo "LOGOSCTL=$L" >> "$GITHUB_ENV"
+          "$L" daemon start > daemon.log 2>&1 &
+          for i in $(seq 1 60); do "$L" daemon status --json 2>/dev/null | grep -q '"status":"running"' && break; sleep 1; done
+          "$L" package install delivery_module -y
+          "$L" package install "$PWD"/pk/names-0*.lgx -y
+          "$L" module ls
+          "$L" module load names
+          for i in $(seq 1 45); do "$L" call names resolve jef > resolve.out; grep -q '"busy\\\?":true' resolve.out || break; sleep 2; done
           cat resolve.out
           python3 -c 'import json; r = json.loads(json.load(open("resolve.out"))["result"]); assert r["success"] and r["value"]["name"] == "jef" and r["value"]["claimed"], r'
-      - name: The daemon's log
-        if: always()
+          "$L" daemon stop; ls session/modules session/plugins
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            extra-substituters = https://cache.nix.logos.co/public
+            extra-trusted-public-keys = public:l4HrXgL4nw246+LBh2SOJyhz64BoGegOYLheT/iIAPU=
+      - name: Basecamp 0.4.2 with the inspector
         run: |
-          "$LOGOSCTL" status || true
-          tail -80 daemon.log || true
-          find "$LOGOSCTL_CONFIG_DIR" -name '*.log' -exec tail -50 {} + || true
+          nix build -L "github:logos-co/logos-basecamp/0.4.2#bin-bundle-dir-inspector" -o bc 2>&1 | tail -5
+          nix build "github:logos-co/logos-basecamp/0.4.2#logos-qt-mcp" -o mcp
+          ls bc/bin mcp/test-framework
+      - name: Install the packages in Basecamp, open Names, compare
+        env:
+          QML_INSPECTOR_PORT: 3975
+          QT_QPA_PLATFORM: offscreen
+          QT_FORCE_STDERR_LOGGING: 1
+        run: |
+          export LOGOS_INSPECTOR_FRAMEWORK=$PWD/mcp/test-framework/framework.mjs B=$PWD/b
+          mkdir -p $B/user/modules $B/home $B/config $B/cache $B/data shots
+          # What Names needs from Logos's own list; Names itself goes in through Basecamp, below.
+          for m in session/modules/*; do [ "${m##*/}" = names ] || cp -a "$m" $B/user/modules/; done
+          start() { HOME=$B/home XDG_CONFIG_HOME=$B/config XDG_CACHE_HOME=$B/cache XDG_DATA_HOME=$B/data LOGOS_NO_SCHEME_REGISTER=1 bc/bin/LogosBasecamp --user-dir $B/user --new-instance > basecamp-$1.log 2>&1 & PID=$!; for i in $(seq 1 120); do ss -ltn | grep -q ':3975 ' && break; kill -0 $PID || { tail -30 basecamp-$1.log; exit 1; }; sleep 1; done; }
+          start install
+          timeout 1500 node scripts/linux-check/pm-install.mjs --local "$(ls $PWD/pk/names-0*.lgx),$(ls $PWD/pk/names_ui-*.lgx)"
+          sleep 5; kill $PID; wait $PID || true
+          start open
+          timeout 600 node scripts/linux-check/open-names.mjs shots/names.png
+          for p in names:modules names_ui:plugins; do n=${p%:*}; (cd x/$n/variants/linux-amd64 && find . -type f) | while read -r f; do cmp "x/$n/variants/linux-amd64/$f" "$B/user/${p#*:}/$n/$f" || exit 1; done && echo "ok   $n: every installed file as in the package"; done
+          T=$(find $B/home $B/config -path '*logos-names/bin/names-lez04' | head -1); [ -n "$T" ] || { echo "BAD  Names put no tool in place"; exit 1; }
+          cmp "$T" x/names_ui/variants/linux-amd64/qml/bundled/names-lez04 && echo "ok   the tool in use is the package's: $($T --version)"
+          kill $PID; wait $PID || true; sleep 5
+          left=$(pgrep -f "$B/" | wc -l); echo "left running after closing: $left"; [ "$left" = 0 ]
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-check
+          path: |
+            shots/
+            basecamp-*.log
+            daemon.log
