@@ -248,13 +248,19 @@ impl Rpc {
         })
     }
 
+    /// Blocks `start..=end`, in as many requests as the sequencer's limit for one reply takes.
+    async fn blocks(&self, start: u64, end: u64) -> Result<Vec<Block>, ClientError> {
+        blocks_in_pieces(start, end, &self.block_cap, |from, to| RpcClient::get_block_range(self, from, to), too_big).await
+    }
+
     /// Asks for the blocks `start..=end` now, `size` a request, as the wallet will ask for them
     /// one request after the other: a wallet days behind waits mostly for the line (0.26.15).
-    /// Paced like every call; what was asked for before `start` is dropped. Nothing is asked for
-    /// ahead any more once the sequencer said 429 or too big, or failed.
+    /// Paced like every call; what was asked for before `start` is dropped. A reply too big is asked
+    /// for again in halves, and the smaller size kept; nothing is asked for ahead any more once the
+    /// sequencer said 429 or failed.
     pub fn read_ahead(&self, start: u64, end: u64, size: u64) {
         let size = size.max(1);
-        if self.ahead_over.load(Ordering::Relaxed) || self.block_cap.load(Ordering::Relaxed) < size {
+        if self.ahead_over.load(Ordering::Relaxed) {
             return;
         }
         let mut ahead = self.ahead.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -263,7 +269,7 @@ impl Rpc {
         while from <= end {
             let to = end.min(from.saturating_add(size - 1));
             let rpc = self.clone();
-            ahead.entry((from, to)).or_insert_with(|| tokio::spawn(async move { RpcClient::get_block_range(&rpc, from, to).await.ok() }));
+            ahead.entry((from, to)).or_insert_with(|| tokio::spawn(async move { rpc.blocks(from, to).await.ok() }));
             from = to + 1;
         }
     }
@@ -465,7 +471,7 @@ impl wallet::WalletSequencerClient for Rpc {
             }
             self.ahead_over.store(true, Ordering::Relaxed);
         }
-        blocks_in_pieces(start_block_id, end_block_id, &self.block_cap, move |from, to| RpcClient::get_block_range(self, from, to), too_big).await
+        self.blocks(start_block_id, end_block_id).await
     }
 
     async fn get_last_block_id(&self) -> Result<BlockId, Self::Error> {
@@ -742,17 +748,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn nothing_is_asked_for_ahead_after_a_refusal() {
+    async fn reading_ahead_goes_on_smaller_after_too_big_and_ends_after_a_429() {
         const NO_BLOCKS: (u16, &str, &str) = (200, "", r#"{"jsonrpc":"2.0","id":0,"result":[]}"#);
-        for refusal in [TOO_BIG, LIMITED] {
+        for (refusal, cap, more) in [(TOO_BIG, 10, 4), (LIMITED, u64::MAX, 0)] {
             let server = fake_rpc(vec![refusal, NO_BLOCKS]);
             let rpc = Rpc::new(&server.url, None).unwrap().with_backoff(QUICK);
             rpc.read_ahead(1, 20, 20);
             wallet::WalletSequencerClient::get_block_range(&rpc, 1, 20).await.unwrap();
+            assert_eq!(rpc.block_cap.load(Ordering::Relaxed), cap);
             let before = server.count();
             rpc.read_ahead(21, 60, 20);
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            assert_eq!(server.count(), before);
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            assert_eq!(server.count() - before, more);
         }
     }
 

@@ -1638,13 +1638,13 @@ impl Client {
         let to = wallet::WalletSequencerClient::get_last_block_id(self.wallet.client()).await?;
         if to.saturating_sub(from) > CATCH_UP_SHOWN {
             let shown = CatchUp { file: self.wallet.storage_path().with_file_name("names-catchup.json"), from, to };
-            let piece = self.wallet.config().seq_block_poll_max_amount.max(1);
+            let piece = self.wallet.config().seq_block_poll_max_amount.clamp(1, CATCH_UP_PIECE);
             let mut at = from;
             while at < to {
                 shown.say(at);
-                let next = to.min(at.saturating_add(2 * piece));
-                // Two requests for these blocks and two for the next ones, side by side.
-                self.wallet.client().read_ahead(at + 1, to.min(next.saturating_add(2 * piece)), piece);
+                let next = to.min(at.saturating_add(piece));
+                // These blocks and the next three pieces, side by side.
+                self.wallet.client().read_ahead(at + 1, to.min(next.saturating_add(3 * piece)), piece);
                 self.wallet.sync_to_block(next).await?;
                 at = next;
             }
@@ -4140,6 +4140,9 @@ fn take_in_saved_accounts<C: wallet::WalletSequencerClient>(wallet: &mut WalletC
 
 /// How many blocks behind the wallet has to be for the app to be told how far its catch-up is.
 const CATCH_UP_SHOWN: u64 = 100;
+/// The most blocks a request asks for then. On the testnet 20 blocks were up to 8.4 MB of the 10 MiB
+/// a reply may have, and 50 were refused in 5 of 20 places (2 January 2027).
+const CATCH_UP_PIECE: u64 = 20;
 
 /// Tells the Basecamp module how far a long catch-up is (`names-catchup.json` beside the wallet:
 /// `{from, at, to}`, read there while it is fresh), until it is dropped.
