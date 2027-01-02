@@ -2370,6 +2370,12 @@ export function net04Html(choice, custom) {
     return "<b>LEZ 0.4</b> · " + words
 }
 
+/// How far the wallet's catch-up with the chain is (`cli_status.catching_up`), in a sentence ("" with none).
+export function catchingUpLine(c) {
+    if (!c || !(c.to > c.from) || !(c.at >= c.from)) return ""
+    return "Your wallet is catching up with the chain: " + grouped(String(c.at - c.from)) + " of " + grouped(String(c.to - c.from)) + " blocks. Private balances and private claims wait for it. You can keep using Names."
+}
+
 /// A reset of LEZ 0.4 seen at `resetAt` (seconds), in a sentence ("" with none).
 export function networkResetLine(resetAt, name, clock) {
     if (!resetAt) return ""

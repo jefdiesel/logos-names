@@ -3700,6 +3700,20 @@ fn is_registering(pid: u64, name: &str) -> bool {
         })
 }
 
+/// How far the names tool is catching the wallet in `wallet` up with the chain, `{from, at, to}` in
+/// blocks (cli/src/main.rs, `CatchUp`), or None. Only while it is fresh: a tool that was ended
+/// leaves the last word behind.
+pub fn catching_up(wallet: &Path) -> Option<Value> {
+    let file = wallet.join("names-catchup.json");
+    let age = std::fs::metadata(&file).ok()?.modified().ok()?.elapsed().unwrap_or_default();
+    if age > Duration::from_secs(45) {
+        return None;
+    }
+    let said: Value = serde_json::from_slice(&std::fs::read(&file).ok()?).ok()?;
+    let (from, at, to) = (said["from"].as_u64()?, said["at"].as_u64()?, said["to"].as_u64()?);
+    (from <= at && at <= to).then(|| json!({ "from": from, "at": at, "to": to }))
+}
+
 /// What to say when the wallet is busy with `job` (a running job, or a registration finishing
 /// in the background), so nothing else that saves the wallet starts meanwhile.
 pub fn busy_with(job: &Value) -> String {
@@ -6063,6 +6077,20 @@ mod tests {
         assert_eq!(landed_block("Transaction hash is ab\nTransaction is included in block 7."), Some(7));
         assert_eq!(landed_block("paid in block 1\napplied in block 9"), Some(9));
         assert_eq!(landed_block("submitted ab\nError: not seen yet"), None);
+    }
+
+    #[test]
+    fn a_catch_up_is_told_only_while_it_goes_on() {
+        let dir = scratch_dir("catching-up");
+        assert_eq!(catching_up(&dir), None);
+        let file = dir.join("names-catchup.json");
+        std::fs::write(&file, r#"{"from":100,"at":350,"to":8700,"more":1}"#).unwrap();
+        assert_eq!(catching_up(&dir), Some(json!({ "from": 100, "at": 350, "to": 8700 })));
+        std::fs::File::options().write(true).open(&file).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(60)).unwrap();
+        assert_eq!(catching_up(&dir), None, "left by a tool that was ended");
+        std::fs::write(&file, r#"{"from":100"#).unwrap();
+        assert_eq!(catching_up(&dir), None, "half written");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A run the host waits for knows whose it is, and ends with it (cli/src/parent.rs); a job is

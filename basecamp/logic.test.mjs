@@ -1710,7 +1710,8 @@ import { inscribeTitle, inscribeChoice, inscribeFirstChoice, inscribeFee, inscri
   // Names Remote review adds one: appSettleTimer (one-shot, 1 s, when the request sheet shows another request).
   // 0.26.1 adds one: the conversation scrolls along while a selection is dragged past its edge (30 ms, only then).
   // 0.26.4 adds one: profileWait (one-shot, 30 s, while a Profile asked for is being read).
-  check("wallet-next: no new timer", (qml.match(/^\s*Timer \{/gm) || []).length, 66);
+  // 0.26.15 adds one: how far the wallet's catch-up is (every 4 s while it goes on or nothing is read yet, else 30 s).
+  check("wallet-next: no new timer", (qml.match(/^\s*Timer \{/gm) || []).length, 67);
   check("address step: the box is always shown, nothing pre-filled", [/Field \{ id: sbCodeField; Layout\.fillWidth: true; size: 15; code: true;/.test(qml), /Send to " \+ root\.sbSaved/.test(qml), /\(used before\)/.test(qml)], [true, false, false]);
   check("address step: the button is the tick's", /Action \{ label: root\.sbAsking \? "Getting it ready…" : Logic\.ADDRESS_CONTINUE; strong: true; enabledNow: sbAddressStep\.a\.canContinue; onPressed: root\.sbContinue\(\) \}/.test(qml), true);
   check("address step: the plan refuses an unticked or other value, and says so", /if \(!sbTicked \|\| sbCheck\.key !== Logic\.addressBoxKey\(sbCodeInput\)\) \{\s*\n\s*sbError = /.test(qml), true);
@@ -2229,6 +2230,7 @@ import { inscribeTitle, inscribeChoice, inscribeFirstChoice, inscribeFee, inscri
     check("a name Names pointed at its holder, in the history", [line.title, line.state, line.sign], ["jefdiesel now points at your account", "Done", ""]);
   }
   check("runs on, LEZ 0.4", [L.net04Html("lez-0.4", null), L.net04Html("custom", { name: "<b>x</b> & y" })], ["<b>LEZ 0.4</b> · LEZ testnet", "<b>LEZ 0.4</b> · &lt;b&gt;x&lt;/b&gt; &amp; y"]);
+  check("catching up: how far", [L.catchingUpLine({ from: 30027, at: 33227, to: 38627 }), L.catchingUpLine(null), L.catchingUpLine({ from: 5, at: 5, to: 5 })], ["Your wallet is catching up with the chain: 3,200 of 8,600 blocks. Private balances and private claims wait for it. You can keep using Names.", "", ""]);
   check("reset line", [L.networkResetLine(0, "x", (t) => "t" + t), L.networkResetLine(90, "", (t) => "t" + t)], ["", "The LEZ testnet was reset at t90. What was held there before is gone; everything shown was read again."]);
   const found = { chain_id: CHAIN, rpc: "https://lez.nameswallet.app/", height: 33727, file_url: "https://nameswallet.app/networks/" + CHAIN + ".json", file_missing: false,
     registry: "6Yxj5k8AiuBSuMAYVQFGrYKjJGUSSaWWgoB9D9XXN3gA", bridge_programs: ["a", "b"], file: { nft_programs: [{ program: "p", label: "x" }], faucet: "https://lez.nameswallet.app/" }, in_use: false, differs: false, reset: null };

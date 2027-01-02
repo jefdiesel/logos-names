@@ -1634,6 +1634,21 @@ impl Client {
             None => wallet_lock(self.wallet.storage_path())?,
         };
         take_in_saved_accounts(&mut self.wallet)?;
+        let from = self.wallet.storage().last_synced_block();
+        let to = wallet::WalletSequencerClient::get_last_block_id(self.wallet.client()).await?;
+        if to.saturating_sub(from) > CATCH_UP_SHOWN {
+            let shown = CatchUp { file: self.wallet.storage_path().with_file_name("names-catchup.json"), from, to };
+            let piece = self.wallet.config().seq_block_poll_max_amount.max(1);
+            let mut at = from;
+            while at < to {
+                shown.say(at);
+                let next = to.min(at.saturating_add(2 * piece));
+                // Two requests for these blocks and two for the next ones, side by side.
+                self.wallet.client().read_ahead(at + 1, to.min(next.saturating_add(2 * piece)), piece);
+                self.wallet.sync_to_block(next).await?;
+                at = next;
+            }
+        }
         self.wallet.sync_to_latest_block().await
     }
 
@@ -4121,6 +4136,29 @@ fn take_in_saved_accounts<C: wallet::WalletSequencerClient>(wallet: &mut WalletC
         }
     }
     Ok(())
+}
+
+/// How many blocks behind the wallet has to be for the app to be told how far its catch-up is.
+const CATCH_UP_SHOWN: u64 = 100;
+
+/// Tells the Basecamp module how far a long catch-up is (`names-catchup.json` beside the wallet:
+/// `{from, at, to}`, read there while it is fresh), until it is dropped.
+struct CatchUp {
+    file: PathBuf,
+    from: u64,
+    to: u64,
+}
+
+impl CatchUp {
+    fn say(&self, at: u64) {
+        let _ = std::fs::write(&self.file, serde_json::json!({ "from": self.from, "at": at, "to": self.to }).to_string());
+    }
+}
+
+impl Drop for CatchUp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.file);
+    }
 }
 
 /// The wallet's lock, taken before the wallet is opened by a command that will catch it up with the

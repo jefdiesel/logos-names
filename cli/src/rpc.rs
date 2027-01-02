@@ -10,6 +10,7 @@
 //! - on a 429 or a -32005, waits (the `Retry-After` seconds, else 2 s doubling, at most 10 s)
 //!   and tries again, up to 4 times, then fails with [`BUSY`].
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -210,7 +211,12 @@ pub struct Rpc {
     /// The most blocks one `getBlockRange` asks for: unbounded (the wallet's own batch) until
     /// the sequencer refuses a reply as too big, then halved each time (0.21.20).
     block_cap: Arc<AtomicU64>,
+    /// Blocks asked for before they are needed (`read_ahead`), by their first and last.
+    ahead: Arc<Mutex<BTreeMap<(u64, u64), BlocksAhead>>>,
 }
+
+/// A `getBlockRange` under way; any error means it is simply asked again when needed.
+type BlocksAhead = tokio::task::JoinHandle<Option<Vec<Block>>>;
 
 impl Rpc {
     /// A client for the sequencer at `url`, sending `Authorization: Basic <basic_auth>` when
@@ -234,7 +240,24 @@ impl Rpc {
             backoff: Backoff::DEFAULT,
             nonce_override: Arc::new(Mutex::new(None)),
             block_cap: Arc::new(AtomicU64::new(u64::MAX)),
+            ahead: Arc::default(),
         })
+    }
+
+    /// Asks for the blocks `start..=end` now, `size` a request, as the wallet will ask for them
+    /// one request after the other: a wallet days behind waits mostly for the line (0.26.15).
+    /// Paced like every call; what was asked for before `start` is dropped.
+    pub fn read_ahead(&self, start: u64, end: u64, size: u64) {
+        let size = size.max(1);
+        let mut ahead = self.ahead.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        ahead.retain(|(from, _), _| *from >= start);
+        let mut from = start;
+        while from <= end {
+            let to = end.min(from.saturating_add(size - 1));
+            let rpc = self.clone();
+            ahead.entry((from, to)).or_insert_with(|| tokio::spawn(async move { RpcClient::get_block_range(&rpc, from, to).await.ok() }));
+            from = to + 1;
+        }
     }
 
     /// Sets or clears a local nonce override returned by `WalletSequencerClient::get_accounts_nonces`
@@ -426,6 +449,12 @@ impl wallet::WalletSequencerClient for Rpc {
     /// default 100 blocks) is asked again in halves, down to one block, and later reads keep the
     /// smaller size (0.21.20).
     async fn get_block_range(&self, start_block_id: BlockId, end_block_id: BlockId) -> Result<Vec<Block>, Self::Error> {
+        let asked = self.ahead.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&(start_block_id, end_block_id));
+        if let Some(asked) = asked {
+            if let Ok(Some(blocks)) = asked.await {
+                return Ok(blocks);
+            }
+        }
         blocks_in_pieces(start_block_id, end_block_id, &self.block_cap, move |from, to| RpcClient::get_block_range(self, from, to), too_big).await
     }
 
@@ -685,6 +714,21 @@ mod tests {
         assert!(blocks.is_empty());
         assert_eq!(server.count(), 3, "refused once, then two halves");
         assert_eq!(rpc.block_cap.load(Ordering::Relaxed), 50);
+    }
+
+    #[tokio::test]
+    async fn blocks_asked_for_ahead_are_not_asked_for_again() {
+        const NO_BLOCKS: (u16, &str, &str) = (200, "", r#"{"jsonrpc":"2.0","id":0,"result":[]}"#);
+        let server = fake_rpc(vec![NO_BLOCKS]);
+        let rpc = Rpc::new(&server.url, None).unwrap().with_backoff(QUICK);
+        rpc.read_ahead(1, 40, 20);
+        rpc.read_ahead(1, 40, 20);
+        for (from, to) in [(1, 20), (21, 40)] {
+            wallet::WalletSequencerClient::get_block_range(&rpc, from, to).await.unwrap();
+        }
+        assert_eq!(server.count(), 2, "each piece once");
+        wallet::WalletSequencerClient::get_block_range(&rpc, 1, 20).await.unwrap();
+        assert_eq!(server.count(), 3, "what was given out is read anew");
     }
 
     #[tokio::test]

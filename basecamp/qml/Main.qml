@@ -6392,6 +6392,24 @@ Item {
 
     // ── Getting started: install, wallet, move to private ───────────────
 
+    // How far the wallet's catch-up with the chain is: {from, at, to} in blocks, null without one.
+    property var catchingUp: null
+    readonly property string catchingUpLine: Logic.catchingUpLine(catchingUp)
+    function loadCatchingUp() {
+        askLater("cli_status", [], function(value) {
+            var was = catchingUp !== null
+            catchingUp = value && value.catching_up ? value.catching_up : null
+            if (was && catchingUp === null)
+                loadCliBalance()
+        }, function(message) { })
+    }
+    // Often while it goes on or nothing is read yet; else now and then, for a computer that slept.
+    Timer {
+        interval: root.catchingUp !== null || !root.cliBalance ? 4000 : 30000
+        repeat: true
+        running: root.bridgeReady && root.configKnown && !root.needsWelcome && root.cliPath !== ""
+        onTriggered: root.loadCatchingUp()
+    }
     property var cliStatus: null        // cli_status: {cli, prover, installing, wallet_dir, wallet, public, private, busy}; null until known
     // The LEZ 0.4 tool can't try a public call here first (the shipped one, no r0vm): each
     // public change says once, where it is confirmed, what a refused one still costs.
@@ -14325,6 +14343,7 @@ Item {
                 kind: sheetBody.kind === "private_call" && sheetBody.request.check === "failed" ? "problem" : "working"
                 text: sheetBody.kind !== "private_call" ? ""
                     : sheetBody.request.check === "failed" ? "The wallet couldn't simulate it, so it can't be approved: " + (sheetBody.request.check_problem || "")
+                    : root.catchingUpLine !== "" ? root.catchingUpLine
                     : "Simulating it against the chain to see what it really does…"
             }
             Part { visible: parent.sheet !== null; text: "What it does (simulated by your wallet)" }
@@ -17776,6 +17795,7 @@ Item {
                         color: root.dim
                         text: "Reading your wallet…"
                     }
+                    StatusLine { visible: root.catchingUpLine !== ""; kind: "working"; text: root.catchingUpLine }
                     // A configured wallet folder or CLI that isn't reachable (a drive not
                     // connected): said plainly; no other wallet is used meanwhile (SF-B).
                     StatusLine {

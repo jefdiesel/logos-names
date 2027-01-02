@@ -991,13 +991,14 @@ pub trait NamesModule: Send + 'static {
 
 
     /// Where the names CLI stands, read without running it: `{cli, prover,
-    /// installing, wallet_dir, wallet, public, private, busy}`. `cli` is the
+    /// installing, wallet_dir, wallet, public, private, busy, catching_up}`. `cli` is the
     /// program the module would run (null if none is found), `prover` whether
     /// RISC Zero's prover is beside it, `installing` the running `cli_install`
     /// job or null, `wallet` whether its wallet folder holds a wallet,
     /// `public` and `private` the accounts `names setup` made (null until
     /// then), and `busy` the running wallet job (`cli_shield` or
-    /// `cli_pay_account`) or null. Answers at once.
+    /// `cli_pay_account`) or null. `catching_up` is `{from, at, to}` in blocks while the
+    /// wallet is being caught up with the chain, or null. Answers at once.
     fn cli_status(&mut self) -> String;
 
     /// Installs the names CLI and RISC Zero's prover into the module's own
@@ -9842,6 +9843,8 @@ impl NamesModule for Names {
                 // Whatever holds the wallet: a wallet job, a change to a name, or a registration
                 // finishing in the background (wallet-job-allowed-while-detached-registration-pending).
                 "busy": self.wallet_busy().unwrap_or(Value::Null),
+                // How far a long catch-up with the chain is, in blocks (0.26.13).
+                "catching_up": wallet.as_ref().filter(|_| has_wallet).and_then(|dir| cli::catching_up(dir)).unwrap_or(Value::Null),
             }))
         })())
     }
@@ -17286,6 +17289,8 @@ impl Names {
 /// How long a private call's plan (the CLI's simulation) may take: it reads the programs'
 /// bytecode and catches the wallet up with the chain.
 const PRIVATE_PLAN_PATIENCE: std::time::Duration = std::time::Duration::from_secs(240);
+/// How many runs of that length a check gets while the wallet is still being caught up.
+const PRIVATE_PLAN_RUNS: u32 = 6;
 /// How long the account-scheme question waits for the CLI.
 const SCHEME_PATIENCE: std::time::Duration = std::time::Duration::from_secs(20);
 /// How long `app_secret` waits for the CLI.
@@ -17540,7 +17545,17 @@ impl Names {
                 }
             }
             let command = vec!["module".to_owned(), "private-call".to_owned(), "plan".to_owned()];
-            let result = cli::run_with_input(&setup, command, &input.to_string(), PRIVATE_PLAN_PATIENCE)
+            // A wallet days behind is caught up first, for minutes: a check stopped in the middle of
+            // that goes on from where it came, and doesn't fail (0.26.13).
+            let mut runs = 1;
+            let output = loop {
+                let output = cli::run_with_input(&setup, command.clone(), &input.to_string(), PRIVATE_PLAN_PATIENCE);
+                if output.is_ok() || runs >= PRIVATE_PLAN_RUNS || cli::catching_up(&setup.wallet).is_none() {
+                    break output;
+                }
+                runs += 1;
+            };
+            let result = output
                 .and_then(|output| provider_private::report_of(&output).ok_or_else(|| cli::failure_cause(&output)));
             checks.lock().expect("the private checks lock").insert(id, result);
         });
