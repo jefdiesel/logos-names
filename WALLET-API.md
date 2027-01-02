@@ -70,14 +70,18 @@ For non-Names apps, returns the public network configuration (never private wall
 
 - Pending requests: at most **4 per app**, **32 across all apps**; at most **30 requests per app per hour**.
 - Pending requests expire after **10 minutes** (`expires` in epoch ms). Decided requests remain
-  readable for **24 hours** (at most **64** kept in all).
+  readable for **24 hours** from their end (at most **64** kept in all).
+- After a restart with a module before 0.26.13, `pending`, `expired`, `rejected` and `cancelled` don't
+  prove that nothing was sent: a call cut off while it was sent was offered again. Look on the chain.
 - States:
   - `pending`: waiting for the person to approve or reject in Names Wallet.
   - `approved`: access or declaration granted (`connect`, `programs`, `secret`, `token_source`).
   - `running`: transaction(s) or proving in progress.
   - `sent`: transaction submitted on chain (`tx` is set); Names Wallet polls until `done` or `failed`.
   - `done`: confirmed on chain (or half-signed for `relayed_call`).
-  - `failed`: failed with plain `error` (and optional `error_code`).
+  - `failed`: failed with plain `error` (and optional `error_code`). Since module 0.26.13 with
+    `outcome` when it matters: `unknown` (it may have gone through: look on the chain, by `tx` when
+    there is one, before you offer it again) or `not_sent` (it was cut off and surely wasn't sent).
   - `rejected`: declined by the person (or ended when app access was revoked).
   - `expired`: unanswered past `expires`.
   - `cancelled`: withdrawn by the app via `cancel_request`.
@@ -86,7 +90,7 @@ For non-Names apps, returns the public network configuration (never private wall
 
 | Method | Signature | Returns |
 |---|---|---|
-| `request_status` | `(request_id: String)` | `{request, kind, state, created, expires, decided, account, tx, error, error_code?, ...kind-specific fields}` (only the app that created the request may read it) |
+| `request_status` | `(request_id: String)` | `{request, kind, state, created, expires, decided, account, tx, error, error_code?, outcome?, ...kind-specific fields}` (only the app that created the request may read it) |
 | `cancel_request` | `(request_id: String)` | Updated status view; withdraws a `pending` request |
 | `granted_accounts` | `()` | `{connected: bool, accounts: [{account, account_kind}]}` |
 | `account_balances` | `()` | `[{account, account_kind, balance, updating, error}]` (background-refreshed) |

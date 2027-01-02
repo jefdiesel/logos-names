@@ -862,6 +862,9 @@ pub const SENT_FILE_WAIT: std::time::Duration = std::time::Duration::from_secs(2
 /// What a call says whose sending was cut off without a trace of its hash.
 pub const CUT_OFF: &str = "Basecamp was closed while this was being sent, so it may have gone through. It isn't sent again; check before asking for it again";
 
+/// The same for one whose answer was lost on the way, and that wasn't found on the chain since.
+pub const NO_ANSWER: &str = "The network gave no answer while this was being sent, so it may have gone through. It isn't sent again; check before asking for it again";
+
 /// What a call says that the names tool didn't send, or that was refused, after Basecamp closed.
 pub const NOT_SENT: &str = "Basecamp was closed before this went out, so it wasn't sent. You can ask for it again";
 

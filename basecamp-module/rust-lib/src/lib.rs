@@ -15563,7 +15563,24 @@ impl Names {
                 }
                 store.save();
                 let sent = self.provider_call(&request, &chosen[0], limits.as_ref(), sent_file.as_deref());
-                if let Some(file) = &sent_file {
+                // The hash was noted before it left, and then no answer came: it may be on the chain,
+                // so it is followed by that hash instead of being called not sent (0.26.13).
+                let mut lost = false;
+                let sent = match (sent, sent_file.as_deref().and_then(provider_batch::sent_note)) {
+                    (Err(failed), Some(provider_batch::SentNote::Trying(tx))) if commit_may_have_landed(&failed.problem) => {
+                        lost = true;
+                        Ok(wallet::Sent { tx, confirmed: false, fee: Value::Null, block: None })
+                    }
+                    (Err(failed), Some(provider_batch::SentNote::Sent(tx))) if !failed.problem.contains("reverted") => {
+                        Ok(wallet::Sent { tx, confirmed: false, fee: Value::Null, block: None })
+                    }
+                    (sent, _) => sent,
+                };
+                if lost {
+                    outcome["trying"] = json!(true);
+                    outcome["answer_lost"] = json!(true);
+                    outcome["looked_for_since"] = json!(provider::now_ms());
+                } else if let Some(file) = &sent_file {
                     let _ = std::fs::remove_file(file);
                 }
                 let mut confirmed_call = false;
@@ -16763,6 +16780,7 @@ impl Names {
                     }
                     Some(SentNote::NotSent) => Some(("failed", provider_batch::NOT_SENT)),
                     None if request["trying"] != true && age <= provider_batch::SENT_FILE_WAIT.as_millis() as u64 => continue,
+                    _ if request["answer_lost"] == true => Some(("unknown", provider_batch::NO_ANSWER)),
                     _ => Some(("unknown", provider_batch::CUT_OFF)),
                 };
                 if let Some((line, why)) = ended {
@@ -24197,6 +24215,7 @@ mod tests {
                 as_caller(app("tips_ui"));
                 let told = parsed(&names.request_status(id.clone()))["value"].clone();
                 assert_eq!((told["state"].as_str(), told["error"].as_str()), (Some("failed"), now["problem"].as_str()), "{told}");
+                assert_eq!((told["outcome"].as_str(), told["tx"].as_str()), (Some(if row == "unknown" { "unknown" } else { "not_sent" }), tx), "{told}");
             }
             // Whatever became of the request, an old line doesn't stay on "sending".
             names.settle_entries(&history);
@@ -24214,6 +24233,35 @@ mod tests {
         assert!(refused["error"].as_str().unwrap().contains("nothing was sent"), "{refused}");
         assert!(!dir.join("sent.json").exists());
         assert_eq!(names.store().get(&id).unwrap()["state"], "pending");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The network gives no answer while a call is sent: it is followed by the hash noted before,
+    /// and the app is never told that it wasn't sent.
+    #[test]
+    fn a_call_whose_answer_was_lost_is_followed_by_its_hash() {
+        let hash = "cd".repeat(32);
+        let tail = format!(
+            "case \"$*\" in\n\
+             *\"module accounts\"*) echo '{{\"public\":[\"{PUBLIC}\"],\"private\":[]}}' ;;\n\
+             *\"module send\"*) f=$(sed 's/.*\"sent_file\":\"\\([^\"]*\\)\".*/\\1/'); echo 'trying {hash}' > \"$f\"; echo 'Error: the sequencer did not accept the transaction' >&2; echo '    0: connection closed before message completed' >&2; exit 1 ;;\n\
+             esac"
+        );
+        let (mut names, dir) = with_wallet("provider-call-lost", &tail);
+        connect(&mut names, "tips_ui", &format!("Public/{PUBLIC}"));
+        as_caller(app("tips_ui"));
+        let id = parsed(&names.propose_call(registry::account_text(&[5; 32]), "[]".into(), "01".into(), String::new()))["value"]["request"].as_str().unwrap().to_owned();
+        let sent = approve(&mut names, &id, &format!("Public/{PUBLIC}"));
+        assert_eq!((sent["value"]["state"].as_str(), sent["value"]["tx"].as_str()), (Some("sent"), Some(hash.as_str())), "{sent}");
+        as_caller(app("tips_ui"));
+        let status = parsed(&names.request_status(id.clone()))["value"].clone();
+        assert_eq!((status["state"].as_str(), status["tx"].as_str()), (Some("sent"), Some(hash.as_str())), "{status}");
+        assert!(status.get("outcome").is_none(), "{status}");
+        names.store().get_mut(&id).unwrap()["looked_for_since"] = json!(provider::now_ms() - provider_batch::TRYING_WAIT_MS - 1000);
+        let status = parsed(&names.request_status(id.clone()))["value"].clone();
+        assert_eq!((status["state"].as_str(), status["outcome"].as_str(), status["tx"].as_str()), (Some("failed"), Some("unknown"), Some(hash.as_str())), "{status}");
+        assert_eq!(status["error"], provider_batch::NO_ANSWER);
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
         let _ = std::fs::remove_dir_all(dir);
     }
 

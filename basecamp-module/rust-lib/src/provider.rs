@@ -1906,6 +1906,23 @@ impl Store {
     }
 }
 
+/// What an app can rely on about a `failed` request without reading its words (`outcome`, 0.26.13):
+/// `unknown` when it may have gone through, `not_sent` when it was cut off and surely wasn't sent.
+/// None for any other failure. Says nothing of the person's accounts.
+fn failed_outcome(request: &Value) -> Option<&'static str> {
+    if request["state"] != "failed" {
+        return None;
+    }
+    let says = |words: &str| [&request["problem"], &request["error"]].iter().any(|text| text.as_str().is_some_and(|text| text.contains(words)));
+    if ["may have gone through", "not confirmed in a block yet", "the job's record is gone", "was interrupted by a restart"].into_iter().any(says) {
+        Some("unknown")
+    } else if says(crate::provider_batch::NOT_SENT) {
+        Some("not_sent")
+    } else {
+        None
+    }
+}
+
 /// A request as the app that made it sees it: what it asked, and how it
 /// went. Never the job's log, which may show the person's accounts.
 pub fn app_view(request: &Value) -> Value {
@@ -1929,6 +1946,9 @@ pub fn app_view(request: &Value) -> Value {
     });
     if let Some(code) = request["error_code"].as_str() {
         view["error_code"] = json!(code);
+    }
+    if let Some(outcome) = failed_outcome(request) {
+        view["outcome"] = json!(outcome);
     }
     match request["kind"].as_str() {
         Some(CONNECT) => view["accounts"] = request["granted"].clone(),
