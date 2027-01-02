@@ -64,27 +64,44 @@ jobs:
           cat resolve.out
           python3 -c 'import json; r = json.loads(json.load(open("resolve.out"))["result"]); assert r["success"] and r["value"]["name"] == "jef" and r["value"]["claimed"], r'
           "$L" daemon stop; ls session/modules session/plugins
-      - uses: cachix/install-nix-action@v31
+      # Built once (half an hour) and kept: the same Basecamp serves every later check.
+      - uses: actions/cache/restore@v4
+        id: kept
+        with:
+          path: kept-basecamp
+          key: basecamp-0.4.2-inspector-linux-x86_64
+      - if: steps.kept.outputs.cache-hit != 'true'
+        uses: cachix/install-nix-action@v31
         with:
           extra_nix_config: |
             extra-substituters = https://cache.nix.logos.co/public
             extra-trusted-public-keys = public:l4HrXgL4nw246+LBh2SOJyhz64BoGegOYLheT/iIAPU=
       - name: Basecamp 0.4.2 with the inspector
+        if: steps.kept.outputs.cache-hit != 'true'
         run: |
-          nix build -L "github:logos-co/logos-basecamp/0.4.2#bin-bundle-dir-inspector" -o bc 2>&1 | tail -5
-          nix build "github:logos-co/logos-basecamp/0.4.2#logos-qt-mcp" -o mcp
-          ls bc/bin mcp/test-framework
+          mkdir kept-basecamp
+          nix build "github:logos-co/logos-basecamp/0.4.2#logos-qt-mcp" -o "$RUNNER_TEMP/qt-mcp"
+          nix build -L "github:logos-co/logos-basecamp/0.4.2#bin-bundle-dir-inspector" -o "$RUNNER_TEMP/bundle" 2>&1 | tail -5
+          cp -RL "$RUNNER_TEMP/qt-mcp/test-framework" kept-basecamp/test-framework
+          mkdir kept-basecamp/bundle && tar -C "$RUNNER_TEMP/bundle/" -cf - . | tar -C kept-basecamp/bundle -xf -
+          chmod -R u+w kept-basecamp; ls kept-basecamp/bundle/bin kept-basecamp/test-framework
+      - if: steps.kept.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: kept-basecamp
+          key: basecamp-0.4.2-inspector-linux-x86_64
       - name: Install the packages in Basecamp, open Names, compare
         env:
           QML_INSPECTOR_PORT: 3975
           QT_QPA_PLATFORM: offscreen
           QT_FORCE_STDERR_LOGGING: 1
         run: |
-          export LOGOS_INSPECTOR_FRAMEWORK=$PWD/mcp/test-framework/framework.mjs B=$PWD/b
+          export LOGOS_INSPECTOR_FRAMEWORK=$PWD/kept-basecamp/test-framework/framework.mjs B=$PWD/b
           mkdir -p $B/user/modules $B/home $B/config $B/cache $B/data shots
+          printf '[onboarding]\ncompleted=true\n' > $B/user/onboarding.ini   # past the first-run screens
           # What Names needs from Logos's own list; Names itself goes in through Basecamp, below.
           for m in session/modules/*; do [ "${m##*/}" = names ] || cp -a "$m" $B/user/modules/; done
-          start() { HOME=$B/home XDG_CONFIG_HOME=$B/config XDG_CACHE_HOME=$B/cache XDG_DATA_HOME=$B/data LOGOS_NO_SCHEME_REGISTER=1 bc/bin/LogosBasecamp --user-dir $B/user --new-instance > basecamp-$1.log 2>&1 & PID=$!; for i in $(seq 1 120); do ss -ltn | grep -q ':3975 ' && break; kill -0 $PID || { tail -30 basecamp-$1.log; exit 1; }; sleep 1; done; }
+          start() { HOME=$B/home XDG_CONFIG_HOME=$B/config XDG_CACHE_HOME=$B/cache XDG_DATA_HOME=$B/data LOGOS_NO_SCHEME_REGISTER=1 kept-basecamp/bundle/bin/LogosBasecamp --user-dir $B/user --new-instance > basecamp-$1.log 2>&1 & PID=$!; for i in $(seq 1 120); do ss -ltn | grep -q ':3975 ' && break; kill -0 $PID || { tail -30 basecamp-$1.log; exit 1; }; sleep 1; done; }
           start install
           timeout 1500 node scripts/linux-check/pm-install.mjs --local "$(ls $PWD/pk/names-0*.lgx),$(ls $PWD/pk/names_ui-*.lgx)"
           sleep 5; kill $PID; wait $PID || true

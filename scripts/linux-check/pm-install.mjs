@@ -56,6 +56,8 @@ async function step(label, ask, name, version) {
 }
 let failed = 0;
 try {
+  // The package manager is there once its page has been opened.
+  for (let i = 0; i < 30; i++) { const id = await visibleIn("sidebar.section.2").catch(() => null); if (id) { await insp.send("click", { objectId: id }); break; } await sleep(1000); }
   for (let i = 0; i < 60 && !(await storeId()); i++) await sleep(2000);
   if (!(await storeId())) throw new Error("Package Manager not loaded");
   for (let i = 0; i < 90 && (await S("store.isLoading")) !== false; i++) await sleep(2000);
