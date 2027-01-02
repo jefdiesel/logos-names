@@ -12,7 +12,7 @@
 
 use std::collections::BTreeMap;
 use std::future::Future;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -213,6 +213,9 @@ pub struct Rpc {
     block_cap: Arc<AtomicU64>,
     /// Blocks asked for before they are needed (`read_ahead`), by their first and last.
     ahead: Arc<Mutex<BTreeMap<(u64, u64), BlocksAhead>>>,
+    /// Set once the sequencer failed or refused a request made ahead: from then on this process
+    /// asks for one piece after the other.
+    ahead_over: Arc<AtomicBool>,
 }
 
 /// A `getBlockRange` under way; any error means it is simply asked again when needed.
@@ -241,14 +244,19 @@ impl Rpc {
             nonce_override: Arc::new(Mutex::new(None)),
             block_cap: Arc::new(AtomicU64::new(u64::MAX)),
             ahead: Arc::default(),
+            ahead_over: Arc::default(),
         })
     }
 
     /// Asks for the blocks `start..=end` now, `size` a request, as the wallet will ask for them
     /// one request after the other: a wallet days behind waits mostly for the line (0.26.15).
-    /// Paced like every call; what was asked for before `start` is dropped.
+    /// Paced like every call; what was asked for before `start` is dropped. Nothing is asked for
+    /// ahead any more once the sequencer said 429 or too big, or failed.
     pub fn read_ahead(&self, start: u64, end: u64, size: u64) {
         let size = size.max(1);
+        if self.ahead_over.load(Ordering::Relaxed) || self.block_cap.load(Ordering::Relaxed) < size {
+            return;
+        }
         let mut ahead = self.ahead.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         ahead.retain(|(from, _), _| *from >= start);
         let mut from = start;
@@ -315,6 +323,7 @@ impl Rpc {
                 done => return done,
             };
             drop(error);
+            self.ahead_over.store(true, Ordering::Relaxed);
             if retry == RETRIES {
                 return Err(ClientError::Transport(Box::new(Busy)));
             }
@@ -454,6 +463,7 @@ impl wallet::WalletSequencerClient for Rpc {
             if let Ok(Some(blocks)) = asked.await {
                 return Ok(blocks);
             }
+            self.ahead_over.store(true, Ordering::Relaxed);
         }
         blocks_in_pieces(start_block_id, end_block_id, &self.block_cap, move |from, to| RpcClient::get_block_range(self, from, to), too_big).await
     }
@@ -669,6 +679,7 @@ mod tests {
     }
 
     const LIMITED: (u16, &str, &str) = (429, "Retry-After: 10\r\n", r#"{"jsonrpc":"2.0","id":0,"error":{"code":-32005,"message":"rate limited; slow down"}}"#);
+    const TOO_BIG: (u16, &str, &str) = (200, "", r#"{"jsonrpc":"2.0","id":0,"error":{"code":-32008,"message":"Response is too big","data":"Exceeded max limit of 10485760"}}"#);
     const BLOCK_7: (u16, &str, &str) = (200, "", r#"{"jsonrpc":"2.0","id":0,"result":7}"#);
 
     /// 0.21.20: the v0.4.1 testnet refuses 100 blocks near 13165 ("Response is too big"): the
@@ -706,7 +717,6 @@ mod tests {
     /// The sequencer's own answer, as the v0.4.1 testnet gave it for blocks 13160-13259.
     #[tokio::test]
     async fn the_sequencers_too_big_answer_is_split_through_the_client() {
-        const TOO_BIG: (u16, &str, &str) = (200, "", r#"{"jsonrpc":"2.0","id":0,"error":{"code":-32008,"message":"Response is too big","data":"Exceeded max limit of 10485760"}}"#);
         const NO_BLOCKS: (u16, &str, &str) = (200, "", r#"{"jsonrpc":"2.0","id":0,"result":[]}"#);
         let server = fake_rpc(vec![TOO_BIG, NO_BLOCKS]);
         let rpc = Rpc::new(&server.url, None).unwrap().with_backoff(QUICK);
@@ -729,6 +739,21 @@ mod tests {
         assert_eq!(server.count(), 2, "each piece once");
         wallet::WalletSequencerClient::get_block_range(&rpc, 1, 20).await.unwrap();
         assert_eq!(server.count(), 3, "what was given out is read anew");
+    }
+
+    #[tokio::test]
+    async fn nothing_is_asked_for_ahead_after_a_refusal() {
+        const NO_BLOCKS: (u16, &str, &str) = (200, "", r#"{"jsonrpc":"2.0","id":0,"result":[]}"#);
+        for refusal in [TOO_BIG, LIMITED] {
+            let server = fake_rpc(vec![refusal, NO_BLOCKS]);
+            let rpc = Rpc::new(&server.url, None).unwrap().with_backoff(QUICK);
+            rpc.read_ahead(1, 20, 20);
+            wallet::WalletSequencerClient::get_block_range(&rpc, 1, 20).await.unwrap();
+            let before = server.count();
+            rpc.read_ahead(21, 60, 20);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert_eq!(server.count(), before);
+        }
     }
 
     #[tokio::test]
