@@ -282,6 +282,14 @@ last two need `../lez-nft` on the same LEZ tag), rebuild the `lez-tx.js` bundle,
 - Tests: `cargo test --lib remote` in `basecamp-module/rust-lib`; `node basecamp/logic.test.mjs`; renders
   `phone-*` and `approve-phone*` in `basecamp/tools/render.py`.
 
+## 0.26.15 (branch names-helpers, with module 0.26.13 and a new names tool)
+
+- **Runs end with their Basecamp.** `Setup::command` puts the module's process id in `LOGOS_NAMES_PARENT`; jobs have it removed. The tool takes it out of its environment at start and looks every 250 ms (`cli/src/parent.rs`): with the module's process gone, a run that only reads ends at once and any other carries on to its end, its output going nowhere. `only_reads` names every command without a wildcard: put a new one on a side, `false` when unsure. Before this, a `balance` left by a killed Basecamp kept `names-wallet.lock` for its whole catch-up.
+- `module send` holds `names-turns/<account>.sending` until its change is submitted (`turn::submitting`), so a restarted Names never sends from an account while a left run still does. Not the account's turn: an approved batch holds that around each send.
+- A read that catches up goes through `catch_up` (the wallet's lock, and the accounts others saved taken in). A bare `sync_to_latest_block` writes back the copy it loaded, over an account imported meanwhile.
+- `cli_probes` isn't asked again at every save of the wallet (`probes_kept`): a catch-up saves at each block, so no answer ever came and Names said "still reading what the names CLI can do".
+- Logos's own `logos_host` ends about a second after its Basecamp is gone (it watches its parent), without any clean-up in the module.
+
 ## 0.26.14 (branch names-02614, with module 0.26.12)
 
 - **Two kinds of step 1.** The program takes a `CommitPublic` and its reveal only in a block dated within 1 minute of the time claimed, a `Commit` and its reveal within 10 (and the reveal 15 minutes later instead of 5). A call outside its window reverts and is charged. So `registry::claim_from` lets the quick kind go only while the last block is under 40 s old. Never raise that: the next block must be the one that fits, and the testnet pauses 2 to 6 minutes often (41 of 320 gaps on 1 January 2027). When the last block is 90 s old or more (`server_is_late`), step 1 is a `Commit`, and both steps go while it is under 3 minutes old. `Commitment.public` is the kind, not who holds the name: the holder is a public account either way.

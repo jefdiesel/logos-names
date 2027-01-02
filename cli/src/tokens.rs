@@ -1711,8 +1711,7 @@ impl Client {
         tokens: &Tokens,
         only: Option<AccountId>,
     ) -> Result<Vec<HoldingRow>> {
-        self.wallet
-            .sync_to_latest_block()
+        crate::catch_up(&mut self.wallet)
             .await
             .context("cannot sync the private accounts")?;
         let key_chain = self.wallet.storage().key_chain();
@@ -2584,6 +2583,7 @@ impl Client {
             .send_pub_tx_paid_by(mentions, 0, message, Some(fee_payer))
             .await;
         self.wallet.set_fee_params(wallet::FeeParams::default());
+        self.sending = None;
         let hash = sent.context("the sequencer did not accept the transaction")?;
         println!("submitted {hash}");
         let (block, block_fee) = self

@@ -236,6 +236,33 @@ pub fn take_now(account: &str) -> Result<Turn> {
     Ok(turn)
 }
 
+/// How long a change waits for another of the same account to be submitted: it is tried and signed
+/// in seconds.
+const SUBMIT_MAX_WAIT: Duration = Duration::from_secs(60);
+
+/// Held by `names module send` from before it reads the account's number until its change is with
+/// the sequencer, so that a restarted Names never sends from an account while a run left by the
+/// one before still does. A lock of its own: an approved batch holds the account's turn itself
+/// around each `module send` it runs.
+pub fn submitting(account: &str) -> Result<File> {
+    submitting_in(&wallet_dir()?, account, SUBMIT_MAX_WAIT)
+}
+
+fn submitting_in(dir: &Path, account: &str, max_wait: Duration) -> Result<File> {
+    std::fs::create_dir_all(dir).with_context(|| format!("cannot make {}", dir.display()))?;
+    let lock = dir.join(format!("{account}.sending"));
+    let started = Instant::now();
+    loop {
+        if let Some(file) = try_lock(&lock)? {
+            return Ok(file);
+        }
+        if started.elapsed() >= max_wait {
+            bail!("Public/{account} is still sending another change, so nothing was sent; try again in a minute");
+        }
+        std::thread::sleep(POLL);
+    }
+}
+
 /// What a run waiting for its account's turn prints (the module shows it as the job's note).
 pub const WAITING_LINE: &str = "waiting for the upload from";
 /// What it prints once it has the turn after waiting.
@@ -252,6 +279,19 @@ mod tests {
     }
 
     const ACCOUNT: &str = "CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk";
+
+    #[test]
+    fn one_change_of_an_account_is_submitted_at_a_time() {
+        let dir = scratch("sending");
+        let first = submitting_in(&dir, ACCOUNT, Duration::ZERO).unwrap();
+        let refused = submitting_in(&dir, ACCOUNT, Duration::from_millis(300)).unwrap_err().to_string();
+        assert!(refused.contains("nothing was sent"), "{refused}");
+        // An approved batch holds the account's turn around each of its sends.
+        drop(take(&dir, ACCOUNT, How::Now { max_wait: Duration::ZERO }, |_| ()).unwrap());
+        drop(first);
+        submitting_in(&dir, ACCOUNT, Duration::ZERO).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn a_free_account_is_taken_at_once_and_given_back_on_drop() {

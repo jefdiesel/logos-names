@@ -175,6 +175,10 @@ pub struct Setup {
     pub sequencer: String,
 }
 
+/// Names this process to a run it waits for (cli/src/parent.rs): when the host is gone, a run that
+/// only reads ends instead of holding the wallet, and one that sends carries on to its end.
+pub const PARENT_ENV: &str = "LOGOS_NAMES_PARENT";
+
 impl Setup {
     /// The whole argv after the program: the registry and sequencer, then `command`.
     pub fn argv(&self, command: Vec<String>) -> Vec<String> {
@@ -192,6 +196,7 @@ impl Setup {
         process
             .args(self.argv(command))
             .env("LEE_WALLET_HOME_DIR", &self.wallet)
+            .env(PARENT_ENV, std::process::id().to_string())
             .stdin(Stdio::null());
         process
     }
@@ -4063,6 +4068,8 @@ impl Jobs {
         let log = create_private(&self.path(id, "log"))
             .map_err(|error| format!("cannot write the job's log: {error}"))?;
         let log_err = log.try_clone().map_err(|error| format!("cannot write the job's log: {error}"))?;
+        // A job outlives this host (a send under way is never cut off), so it isn't told whose it is.
+        process.env_remove(PARENT_ENV);
         // Its own process group: a signal meant for the host leaves it be.
         process.stdout(log).stderr(log_err).process_group(0);
         // "Text file busy" (a program file just written, held for a moment by another thread's
@@ -6056,6 +6063,30 @@ mod tests {
         assert_eq!(landed_block("Transaction hash is ab\nTransaction is included in block 7."), Some(7));
         assert_eq!(landed_block("paid in block 1\napplied in block 9"), Some(9));
         assert_eq!(landed_block("submitted ab\nError: not seen yet"), None);
+    }
+
+    /// A run the host waits for knows whose it is, and ends with it (cli/src/parent.rs); a job is
+    /// never told, as it outlives the host.
+    #[test]
+    fn a_run_waited_for_names_this_process_and_a_job_does_not() {
+        let dir = scratch_dir("parent-env");
+        let setup = setup(&dir, "echo \"parent=[$LOGOS_NAMES_PARENT]\"");
+        let (_, out, _) = run_capture(&setup, vec!["balance".to_owned()], VERSION_PATIENCE).unwrap();
+        assert!(out.contains(&format!("parent=[{}]", std::process::id())), "{out}");
+        let jobs = Jobs { dir: dir.join("jobs") };
+        std::fs::create_dir_all(&jobs.dir).unwrap();
+        jobs.start_with_env(&setup, "-wallet-77", WALLET_JOB, "shield", vec!["setup".to_owned()], &[]).unwrap();
+        let log = jobs.path("-wallet-77", "log");
+        let started = Instant::now();
+        let text = loop {
+            let text = std::fs::read_to_string(&log).unwrap_or_default();
+            if text.contains("parent=") || started.elapsed() > Duration::from_secs(10) {
+                break text;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        assert!(text.contains("parent=[]"), "{text}");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

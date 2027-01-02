@@ -2190,6 +2190,8 @@ struct Names {
     dropped_grants: HashMap<String, (Vec<String>, u64)>,
     /// What each CLI said its version is, by path and modification time.
     cli_lines: std::sync::Mutex<HashMap<std::path::PathBuf, (std::time::SystemTime, String)>>,
+    /// `cli_probes` of a wallet that opened, and what it was asked about (not the wallet's saves).
+    probes_kept: std::sync::Arc<std::sync::Mutex<Option<(String, Value)>>>,
     /// What each LEZ 0.4 tool said it can do (`cli::prover_status`), by path and modification
     /// time; null for one too old to say.
     tool_status: std::sync::Arc<std::sync::Mutex<HashMap<std::path::PathBuf, (std::time::SystemTime, Value)>>>,
@@ -2584,6 +2586,7 @@ impl Default for Names {
             reset_handled: None,
             dropped_grants: HashMap::new(),
             cli_lines: Default::default(),
+            probes_kept: Default::default(),
             tool_status: Default::default(),
             sheet_reads: SheetReads::default(),
             served: served::Served::default(),
@@ -2633,7 +2636,7 @@ const WALLET_SDK_VERSION: &str = "1.1";
 /// `get_config` reports it so the Names app can refuse a module from another
 /// release (the app's own metadata asks for at least this at install, but an
 /// older module can still be the one loaded).
-const MODULE_VERSION: &str = "0.26.12";
+const MODULE_VERSION: &str = "0.26.13";
 
 /// A payment whose job left no record (a restart, a folder cleaned): how it ended isn't known.
 /// How long "Check the wallet again" waits for the account's read.
@@ -5469,18 +5472,22 @@ impl Names {
             _ => None,
         };
         // What the tool can prove also changes when RISC Zero's prover arrives in the shared folder.
-        let key = format!(
-            "cli-probes:{:?}|{:?}|{:?}|{:?}|{:?}|{}|{}",
+        let asked = format!(
+            "{:?}|{:?}|{:?}|{:?}|{}|{}",
             program,
             program.as_deref().and_then(stamp),
             wallet,
-            wallet.and_then(|dir| stamp(&dir.join(cli::STORAGE_FILE))),
             wallet.and_then(|dir| cli::saved_account(dir, "public")),
             self.net.id(),
             if lez04 { shared_prover_stamp() } else { String::new() }
         );
-        let probed = program.clone();
-        let snap = self.served.read(&key, std::time::Duration::from_secs(24 * 3600), served::Lane::Free, move || {
+        // A wallet that opened, with its account's key read, answers the same after every save. A
+        // catch-up saves the wallet at each block, many a second: asked anew at each save, the
+        // answer never came and Names said "still reading" until the catch-up ended (0.26.13).
+        let known = self.probes_kept.lock().ok().and_then(|kept| kept.as_ref().filter(|(of, _)| *of == asked).map(|(_, value)| value.clone()));
+        let key = format!("cli-probes:{asked}|{:?}", wallet.and_then(|dir| stamp(&dir.join(cli::STORAGE_FILE))));
+        let (probed, kept) = (program.clone(), std::sync::Arc::clone(&self.probes_kept));
+        let probe = move || {
             let line = probed.as_deref().and_then(|path| cli::version(path).ok());
             let speaks_04 = line.as_deref().is_some_and(|line| line.contains(&lez04_cli_mark()));
             let old_wallet = setup.as_ref().filter(|_| !lez04 || speaks_04).is_some_and(cli::wallet_is_old);
@@ -5492,15 +5499,26 @@ impl Names {
                     let id = registry::parse_account(&id_text).ok()?;
                     wallet::public_key(setup, &id).ok().flatten()
                 });
-            Ok(json!({
+            let opened = line.is_some() && public_key.is_some();
+            let value = json!({
                 "outdated": probed.as_deref().is_some_and(cli::refuses_module),
                 "cli_line": line,
                 "tool": if lez04 { probed.as_deref().map_or(Value::Null, |path| cli::prover_status(path).unwrap_or(Value::Null)) } else { Value::Null },
                 "old_wallet": old_wallet,
                 "public_key": public_key.as_ref().map(|key| registry::hex(key)),
                 "payment_address": public_key.as_ref().and_then(|key| pay_address::encode_from_key(key).ok()),
-            }))
-        });
+            });
+            if opened {
+                if let Ok(mut kept) = kept.lock() {
+                    *kept = Some((asked, value.clone()));
+                }
+            }
+            Ok(value)
+        };
+        let snap = match known {
+            Some(value) => served::Snap { value: Some(value), ..served::Snap::default() },
+            None => self.served.read(&key, std::time::Duration::from_secs(24 * 3600), served::Lane::Free, probe),
+        };
         if let (Some(value), Some(path)) = (&snap.value, &program) {
             if let Some(modified) = stamp(path) {
                 if let (Some(line), Ok(mut lines)) = (value["cli_line"].as_str(), self.cli_lines.lock()) {
@@ -19689,6 +19707,7 @@ mod tests {
             reset_handled: None,
             dropped_grants: HashMap::new(),
             cli_lines: Default::default(),
+            probes_kept: Default::default(),
             tool_status: Default::default(),
             sheet_reads: SheetReads::default(),
             served: served::Served::default(),
@@ -28105,6 +28124,40 @@ mod tests {
         assert!(answers["faucet_info"]["error"].as_str().unwrap_or_default().contains("Too many requests"), "{}", answers["faucet_info"]);
         assert_eq!(asked.lock().unwrap().len(), count, "nothing asked while it says to wait");
         BRIDGE_HTTP.with(|on| on.set(false));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 1 January 2027: while a catch-up saved the wallet at every block, each save asked what the
+    /// names tool can do anew, no answer was ever used, and Names said "still reading what the
+    /// names CLI can do" for minutes.
+    #[test]
+    fn what_the_cli_can_do_is_known_while_the_wallet_is_saved_over_and_over() {
+        const KEY: &str = "00f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9";
+        let mine = registry::account_text(&deposit::key_account(&deposit::public_key_text(KEY).unwrap()));
+        let accounts = json!({ "public": [mine], "private": [], "keys": { mine.clone(): KEY } });
+        let tail = format!("case \"$*\" in\n *--version*) sleep 1; echo 'names 0.26.4 (LEZ v0.4.1)' ;;\n *--help*) exit 0 ;;\n *prover-status*) echo '{{\"bare\": true}}' ;;\n *) echo '{accounts}' ;;\n esac");
+        let (mut names, dir) = with_wallet("probes-saves", &tail);
+        let wallet = std::path::PathBuf::from(names.cli_wallet.clone().unwrap());
+        std::fs::write(wallet.join("names.json"), format!("{{\"public\":\"{mine}\",\"private\":\"{PRIVATE}\"}}")).unwrap();
+        names.served = served::Served::threaded();
+        names.net = Net::Lez04;
+        as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let storage = wallet.join(cli::STORAGE_FILE);
+        let started = std::time::Instant::now();
+        let status = loop {
+            // Saved again before every poll, as a catch-up does.
+            std::fs::write(&storage, format!("{{\"block\":{}}}", started.elapsed().as_millis())).unwrap();
+            let status = parsed(&names.cli_status());
+            if status["value"]["cli_line"].is_string() || started.elapsed() > std::time::Duration::from_secs(20) {
+                break status;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(150));
+        };
+        assert_eq!(status["value"]["public_key"], KEY, "{status}");
+        assert_eq!(status["value"]["old_wallet"], false, "{status}");
+        // Another account is asked about anew, never answered with this one's key.
+        std::fs::write(wallet.join("names.json"), format!("{{\"public\":\"{PUBLIC}\",\"private\":\"{PRIVATE}\"}}")).unwrap();
+        assert_ne!(parsed(&names.cli_status())["value"]["public_key"], KEY);
         let _ = std::fs::remove_dir_all(dir);
     }
 

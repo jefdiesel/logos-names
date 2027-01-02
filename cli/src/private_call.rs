@@ -667,7 +667,7 @@ impl Client {
         crate::prover::to_run()?;
         let call = self.checked_call(input)?;
         let catalog = self.call_catalog(&call.programs).await?;
-        self.wallet.sync_to_latest_block().await.context("could not catch the wallet up with the chain")?;
+        crate::catch_up(&mut self.wallet).await.context("could not catch the wallet up with the chain")?;
 
         // 1. The wallet's own dry run of the transaction it would prove.
         println!("phase: simulate");

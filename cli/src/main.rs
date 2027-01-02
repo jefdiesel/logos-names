@@ -1109,6 +1109,8 @@ mod plan;
 mod module;
 mod private_call;
 mod network;
+// What a run does when the Basecamp module that waits for it is gone.
+mod parent;
 mod prover;
 mod public_call;
 /// What a public call does to the network's token program's accounts (Names 0.21).
@@ -1482,6 +1484,8 @@ struct Client {
     program: AccountId,
     /// How long the last private transaction took to prove and submit, in milliseconds.
     proved_ms: Option<u64>,
+    /// `names module send` holds its signer until its change is submitted (`turn::submitting`).
+    sending: Option<std::fs::File>,
 }
 
 /// What registering a name costs. `amount` (`base + premium`) leaves the payer, to the
@@ -2906,6 +2910,7 @@ impl Client {
             });
             let sent = self.wallet.send_pub_tx(mentions, 0, message).await;
             self.wallet.set_fee_params(FeeParams::default());
+            self.sending = None;
             sent.context("the sequencer did not accept the transaction")?
         };
         println!("submitted {hash}");
@@ -4101,6 +4106,15 @@ fn take_in_saved_accounts<C: wallet::WalletSequencerClient>(wallet: &mut WalletC
         }
     }
     Ok(())
+}
+
+/// Catches `wallet` up with the chain for a read. That saves the whole storage after every block:
+/// under the wallet's lock, with what other processes saved since this one loaded taken in first,
+/// so a read never writes back a copy older than an import (imported keys can't be made again).
+async fn catch_up<C: wallet::WalletSequencerClient>(wallet: &mut WalletCore<C>) -> Result<()> {
+    let _lock = wallet_lock(wallet.storage_path())?;
+    take_in_saved_accounts(wallet)?;
+    wallet.sync_to_latest_block().await.map(|_| ())
 }
 
 /// Saves `wallet`, keeping the accounts other processes saved meanwhile.
@@ -5454,8 +5468,12 @@ fn old_wallet_hint(error: anyhow::Error) -> anyhow::Error {
 async fn run() -> Result<()> {
     // Where programs run and proofs are made: the r0vm the installer puts next to `names`
     // unless RISC0_SERVER_PATH names another, or in-process in a local-prove build (`prover`).
+    let waited_for_by = parent::named();
     prover::start();
     let mut cli = Cli::parse();
+    if let Some(parent) = waited_for_by {
+        parent::watch(parent, &cli.command);
+    }
     if let Command::Man { dir } = &cli.command {
         return write_man_pages(dir);
     }
@@ -5699,6 +5717,7 @@ async fn run() -> Result<()> {
         .await?,
         program,
         proved_ms: None,
+        sending: None,
     };
 
     // The network's official token program (the profile's `programs.token`) and its companion

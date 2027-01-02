@@ -551,6 +551,11 @@ impl Client {
         std::io::Read::read_to_end(&mut std::io::stdin(), &mut input).context("cannot read the change")?;
         let change: Change = serde_json::from_slice(&input).context("not a change")?;
         let mentions = change.mentions.iter().map(|mention| self.mention(mention)).collect::<Result<Vec<_>>>()?;
+        // A send of this account that outlived its Basecamp is let finish first: both would
+        // otherwise sign with the same number, and one would be refused.
+        if let Some(signer) = mentions.first().filter(|mention| !mention.identity.is_private()) {
+            self.sending = Some(crate::turn::submitting(&signer.identity.account_id().to_string())?);
+        }
         let message = hex::decode(&change.message).context("the message is not hex")?;
         let spent = change.spent.parse().context("the amount spent is not a number")?;
         let programs = self.programs_for(&mentions).await?;
