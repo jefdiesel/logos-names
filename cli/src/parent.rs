@@ -97,7 +97,9 @@ fn only_reads(command: &Command) -> bool {
         | Command::Receipt { .. }
         | Command::ProverStatus
         | Command::Stats { .. }
-        | Command::Feed { .. } => true,
+        | Command::Feed { .. }
+        | Command::PostsOf { .. }
+        | Command::Thread { .. } => true,
         Command::Receive { list, .. } => *list,
         // Adding or finding a name writes names.json.
         Command::Mine { add, discover } => add.is_none() && !*discover,
@@ -105,8 +107,8 @@ fn only_reads(command: &Command) -> bool {
         Command::Wrap(wrap::WrapArgs { dry_run, .. }) => *dry_run,
         Command::Unwrap(wrap::UnwrapArgs { dry_run, .. }) => *dry_run,
         Command::Swap(args) => match &args.action {
-            Some(swap::SwapAction::Quote { .. } | swap::SwapAction::Pool { .. }) => true,
-            Some(swap::SwapAction::Add { .. }) | None => false,
+            Some(swap::SwapAction::Quote { .. } | swap::SwapAction::Pool { .. } | swap::SwapAction::Pools { .. }) => true,
+            Some(swap::SwapAction::Add { .. } | swap::SwapAction::Remove { .. }) | None => false,
         },
         Command::Token(command) => match command {
             tokens::TokenCommand::List { .. } | tokens::TokenCommand::Info { .. } => true,
@@ -193,6 +195,9 @@ fn only_reads(command: &Command) -> bool {
         | Command::Wallet { .. }
         | Command::Man { .. }
         | Command::Post { .. }
+        | Command::Anon { .. }
+        | Command::MakePublic { .. }
+        | Command::Hide { .. }
         | Command::Like { .. } => false,
     }
 }

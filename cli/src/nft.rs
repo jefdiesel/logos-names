@@ -442,7 +442,7 @@ impl Client {
     }
 
     async fn nft_list(&mut self, program: AccountId) -> Result<serde_json::Value> {
-        crate::catch_up(&mut self.wallet).await.context("cannot sync the private accounts")?;
+        self.catch_up().await.context("cannot sync the private accounts")?;
         let key_chain = self.wallet.storage().key_chain();
         let accounts: Vec<(bool, AccountId)> = key_chain
             .public_account_ids()

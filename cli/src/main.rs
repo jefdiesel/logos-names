@@ -1486,6 +1486,8 @@ struct Client {
     proved_ms: Option<u64>,
     /// `names module send` holds its signer until its change is submitted (`turn::submitting`).
     sending: Option<std::fs::File>,
+    /// The wallet's lock, taken before it was opened (`catch_up_turn`), until it is caught up.
+    catching_up: Option<std::fs::File>,
 }
 
 /// What registering a name costs. `amount` (`base + premium`) leaves the payer, to the
@@ -1620,6 +1622,19 @@ impl Client {
             .chain(key_chain.private_account_ids().map(|(account, _)| account))
             .find(|account| owner_tag(id, account) == record.owner)
             .ok_or_else(|| anyhow!("this wallet does not hold {name}{NAME_SUFFIX}"))
+    }
+
+    /// Catches the wallet up with the chain for a read. That saves the whole storage after every
+    /// block: under the wallet's lock, with what other processes saved since this one loaded taken
+    /// in first, so a read never writes back a copy older than an import (imported keys can't be
+    /// made again). The lock is given back once the wallet is caught up.
+    async fn catch_up(&mut self) -> Result<u64> {
+        let _lock = match self.catching_up.take() {
+            Some(lock) => lock,
+            None => wallet_lock(self.wallet.storage_path())?,
+        };
+        take_in_saved_accounts(&mut self.wallet)?;
+        self.wallet.sync_to_latest_block().await
     }
 
     /// What `account` can spend: a private account's balance as this wallet
@@ -4108,13 +4123,47 @@ fn take_in_saved_accounts<C: wallet::WalletSequencerClient>(wallet: &mut WalletC
     Ok(())
 }
 
-/// Catches `wallet` up with the chain for a read. That saves the whole storage after every block:
-/// under the wallet's lock, with what other processes saved since this one loaded taken in first,
-/// so a read never writes back a copy older than an import (imported keys can't be made again).
-async fn catch_up<C: wallet::WalletSequencerClient>(wallet: &mut WalletCore<C>) -> Result<()> {
-    let _lock = wallet_lock(wallet.storage_path())?;
-    take_in_saved_accounts(wallet)?;
-    wallet.sync_to_latest_block().await.map(|_| ())
+/// The wallet's lock, taken before the wallet is opened by a command that will catch it up with the
+/// chain (`Client::catch_up`). Several of them side by side on a wallet days behind each read all of
+/// the chain themselves; this way one does, and the next opens the wallet it saved.
+fn catch_up_turn(command: &Command) -> Result<Option<std::fs::File>> {
+    let catches_up = matches!(
+        command,
+        Command::Balance { .. }
+            | Command::Token(tokens::TokenCommand::List { .. })
+            | Command::Nft(nft::NftCommand::List { .. })
+            | Command::Module(
+                module::Request::Token(tokens::TokenRequest::Holdings { .. })
+                    | module::Request::Nft(nft::NftRequest::Holdings)
+                    | module::Request::PrivateCall(_)
+            )
+    );
+    let storage = fetch_persistent_storage_path()?;
+    if !catches_up || !storage.exists() {
+        return Ok(None);
+    }
+    let lock = wallet_lock(&storage)?;
+    remove_cut_off_saves(&storage);
+    Ok(Some(lock))
+}
+
+/// Removes what a save that was ended half way left beside the wallet: `storage.json.<random>.tmp`,
+/// a copy of the wallet nobody reads. Only old ones: a save takes well under a second.
+fn remove_cut_off_saves(storage: &std::path::Path) {
+    let (Some(dir), Some(name)) = (storage.parent(), storage.file_name().and_then(|name| name.to_str())) else { return };
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let file = entry.file_name();
+        let middle = file.to_str().and_then(|file| file.strip_prefix(name)?.strip_prefix('.')?.strip_suffix(".tmp"));
+        let ours = middle.is_some_and(|middle| !middle.is_empty() && middle.chars().all(|c| c.is_ascii_alphanumeric()));
+        let old = || {
+            let age = entry.metadata().ok()?.modified().ok()?.elapsed().ok()?;
+            Some(age > std::time::Duration::from_secs(10 * 60))
+        };
+        if ours && old() == Some(true) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// Saves `wallet`, keeping the accounts other processes saved meanwhile.
@@ -5672,6 +5721,7 @@ async fn run() -> Result<()> {
         return Ok(());
     }
 
+    let catching_up = catch_up_turn(&cli.command)?;
     let mut client = Client {
         wallet: open_wallet(
             overrides,
@@ -5718,6 +5768,7 @@ async fn run() -> Result<()> {
         program,
         proved_ms: None,
         sending: None,
+        catching_up,
     };
 
     // The network's official token program (the profile's `programs.token`) and its companion
@@ -5801,14 +5852,9 @@ async fn run() -> Result<()> {
         Command::Module(module::Request::Nft(request)) => client.module_nft(nft::program(cli.nft_program)?, request).await,
         Command::Module(request) => client.module(request).await,
         Command::Balance { no_public } => {
-            // The sync saves the whole storage after every block: under the wallet's lock, with what
-            // other processes saved since this one loaded taken in first, so it never writes back a
-            // copy older than an import (imported keys can't be made again).
-            let _lock = wallet_lock(client.wallet.storage_path())?;
-            take_in_saved_accounts(&mut client.wallet)?;
             // A sequencer that doesn't answer is said so, never read as balances of 0: the
             // Basecamp module takes every rise between two reads for money that arrived.
-            let synced = client.wallet.sync_to_latest_block().await;
+            let synced = client.catch_up().await;
             let defaults = load_defaults();
             let key_chain = client.wallet.storage().key_chain();
             let publics: Vec<AccountId> = key_chain.public_account_ids().map(|(id, _)| id).collect();
@@ -7379,6 +7425,27 @@ mod input_tests {
         assert!(makes_account(&parsed(&["account", "new", "private"])));
         assert!(makes_account(&parsed(&["account", "new", "public"])));
         assert!(!makes_account(&parsed(&["account", "list"])));
+    }
+
+    #[test]
+    fn only_old_saves_cut_off_half_way_are_removed() {
+        let dir = std::env::temp_dir().join(format!("names-cut-saves-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let put = |name: &str, minutes: u64| {
+            let file = std::fs::File::create(dir.join(name)).unwrap();
+            file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(minutes * 60)).unwrap();
+        };
+        put("storage.json", 60);
+        put("storage.json.aB3xYz.tmp", 60);
+        put("storage.json.fresh1.tmp", 1);
+        put("storage.json.lez-0.3", 60);
+        put("storage.json.my copy.tmp", 60);
+        put("names.json.aB3xYz.tmp", 60);
+        remove_cut_off_saves(&dir.join("storage.json"));
+        let mut left: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+        left.sort();
+        assert_eq!(left, ["names.json.aB3xYz.tmp", "storage.json", "storage.json.fresh1.tmp", "storage.json.lez-0.3", "storage.json.my copy.tmp"]);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
 

@@ -667,7 +667,7 @@ impl Client {
         crate::prover::to_run()?;
         let call = self.checked_call(input)?;
         let catalog = self.call_catalog(&call.programs).await?;
-        crate::catch_up(&mut self.wallet).await.context("could not catch the wallet up with the chain")?;
+        self.catch_up().await.context("could not catch the wallet up with the chain")?;
 
         // 1. The wallet's own dry run of the transaction it would prove.
         println!("phase: simulate");
@@ -1808,7 +1808,7 @@ mod tests {
         let vest_prog = AccountId::new([0x11; 32]);
         let tok_prog = AccountId::new([0x22; 32]);
         let escrow_acct = AccountId::new([0x33; 32]);
-        let client = Client { wallet: w, program: vest_prog, proved_ms: None };
+        let client = Client { wallet: w, program: vest_prog, proved_ms: None, sending: None, catching_up: None };
 
         let input = CallInput {
             account: format!("Private/{priv_id}"),

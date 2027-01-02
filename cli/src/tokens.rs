@@ -1711,7 +1711,7 @@ impl Client {
         tokens: &Tokens,
         only: Option<AccountId>,
     ) -> Result<Vec<HoldingRow>> {
-        crate::catch_up(&mut self.wallet)
+        self.catch_up()
             .await
             .context("cannot sync the private accounts")?;
         let key_chain = self.wallet.storage().key_chain();
