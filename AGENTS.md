@@ -533,6 +533,7 @@ file per package per version, test the signed files, one GitHub release, the pac
   names-0.26.13.lgx sha256 d9492c511796f3b7c50060d4943810db96497d5cbc5d7af0e3401dc646de5ea5, names_ui-0.26.15.lgx sha256 56fc3d5206bfc3f40526026006dbd8f9b2815016efde0b776369763542a7fe9a. Notes: CHANGES-0.26.15.md.
 - Module and app carry different numbers, so `scripts/publish-basecamp.sh` and `publish-cli.sh` don't fit as they are: merged, signed and published by hand, in the same steps.
 - Tested with the signed files in test copies: fresh, from 0.26.7 and from 0.26.14; quit, kill and crash; a registration cut off in both steps; 8,601 blocks behind. Linux: the unsigned packages of the same build in Basecamp 0.4.2 on GitHub (53283326100). 0.26.8 to 0.26.14 were never published; their numbers aren't used again.
+- Public: package list, Registry entry GNqnZ5D2HtshQE2g33ZPpbQhQsnhkhX7YKtMcki33LSE (revision 7) with the records app.names and app.names_ui, nameswallet.app. Installed from the public list into an empty Basecamp 0.4.2 on a Mac: `delivery_module` and its modules came along.
 
 ## Release 0.26.7 (release candidate, published 2026-12-30)
 
