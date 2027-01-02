@@ -8,8 +8,10 @@
 //! (a send, a registration), which are meant to outlive it. When that process is gone:
 //! - a run that only reads ends at once. Ending it between any two steps is safe: a wallet save is
 //!   a whole new file renamed into place, and the system gives the wallet's lock back.
-//! - any other run carries on to its own end. Only its output goes nowhere from then on: printing
-//!   to the pipe nobody reads any more would end it in the middle of its work.
+//! - any other run carries on to its own end. Its output goes through a pipe of its own that
+//!   always has a reader ([`relay`]): printing to the module's pipe once nobody reads it would end
+//!   the run in the middle of its work. The watch alone isn't enough: it sees the parent gone up to
+//!   [`EVERY`] late, and a line printed in between cut off a registration (2 January 2027).
 //!
 //! Without the variable (`names` in a terminal) nothing is watched.
 
@@ -51,6 +53,9 @@ pub fn watch(parent: libc::pid_t, command: &Command) {
     let reads = only_reads(command);
     // SAFETY: getppid never fails.
     let direct = unsafe { libc::getppid() } == parent;
+    if !reads {
+        relay::start();
+    }
     std::thread::spawn(move || {
         while !gone(parent, direct) {
             std::thread::sleep(EVERY);
@@ -73,6 +78,119 @@ fn gone(parent: libc::pid_t, direct: bool) -> bool {
             libc::getppid() != parent
         } else {
             libc::kill(parent, 0) != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+        }
+    }
+}
+
+/// Standard output and error by way of a pipe of this run's own, passed on by a thread to where they
+/// went before. Once nobody reads there, what is printed is dropped and the run never notices: not
+/// its own lines, not the wallet library's, not a panic's message.
+mod relay {
+    use std::sync::{Mutex, OnceLock};
+
+    struct Stream {
+        /// The end of the run's own pipe that is read here; reading it never waits.
+        from: libc::c_int,
+        /// Where the output went before.
+        to: libc::c_int,
+        /// One reader at a time, so that the lines keep their order as the run ends.
+        turn: Mutex<()>,
+    }
+
+    static STREAMS: OnceLock<Vec<Stream>> = OnceLock::new();
+
+    /// Puts the pipes in place. Where the system gives none, the output stays as it was.
+    pub fn start() {
+        if STREAMS.get().is_some() {
+            return;
+        }
+        let streams = [libc::STDOUT_FILENO, libc::STDERR_FILENO].into_iter().filter_map(stream).collect();
+        if STREAMS.set(streams).is_err() {
+            return;
+        }
+        // However the run ends (the end of `main`, `exit`, a panic), its last lines still go out.
+        // SAFETY: `last_lines` is a plain function that stays valid as long as the process.
+        unsafe { libc::atexit(last_lines) };
+        for stream in STREAMS.get().into_iter().flatten() {
+            std::thread::spawn(move || {
+                loop {
+                    let mut ready = libc::pollfd { fd: stream.from, events: libc::POLLIN, revents: 0 };
+                    // SAFETY: one pollfd, on a descriptor this module keeps open.
+                    let found = unsafe { libc::poll(&raw mut ready, 1, -1) };
+                    if found > 0 && !pass_on(stream) {
+                        return;
+                    }
+                }
+            });
+        }
+    }
+
+    /// Replaces the descriptor `shown` by a pipe of this run's own.
+    fn stream(shown: libc::c_int) -> Option<Stream> {
+        // SAFETY: plain descriptor calls; each descriptor made here is used only by this module, and
+        // kept from the programs this run starts (they get `shown` itself, as before).
+        unsafe {
+            let to = libc::fcntl(shown, libc::F_DUPFD_CLOEXEC, 3);
+            if to < 0 {
+                return None;
+            }
+            let mut ends = [-1; 2];
+            if libc::pipe(ends.as_mut_ptr()) != 0 {
+                libc::close(to);
+                return None;
+            }
+            let [from, into] = ends;
+            libc::fcntl(from, libc::F_SETFD, libc::FD_CLOEXEC);
+            libc::fcntl(from, libc::F_SETFL, libc::O_NONBLOCK);
+            let placed = libc::dup2(into, shown) >= 0;
+            libc::close(into);
+            if !placed {
+                libc::close(from);
+                libc::close(to);
+                return None;
+            }
+            Some(Stream { from, to, turn: Mutex::new(()) })
+        }
+    }
+
+    /// Passes on what is there now. `false` once nothing more can come.
+    fn pass_on(stream: &Stream) -> bool {
+        let _turn = stream.turn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut buffer = [0_u8; 16 * 1024];
+        loop {
+            // SAFETY: reads into a buffer of that length.
+            let read = unsafe { libc::read(stream.from, buffer.as_mut_ptr().cast(), buffer.len()) };
+            match usize::try_from(read) {
+                Ok(0) => return false,
+                Ok(length) => write(stream.to, &buffer[..length]),
+                Err(_) if interrupted() => {}
+                // Empty for now.
+                Err(_) => return true,
+            }
+        }
+    }
+
+    /// Writes all of `bytes`, or drops the rest when nobody reads there any more.
+    fn write(to: libc::c_int, mut bytes: &[u8]) {
+        while !bytes.is_empty() {
+            // SAFETY: writes from a buffer of that length. Rust ignores SIGPIPE, so a closed pipe
+            // is an error here, not the end of the process.
+            let written = unsafe { libc::write(to, bytes.as_ptr().cast(), bytes.len()) };
+            match usize::try_from(written) {
+                Ok(length) => bytes = &bytes[length..],
+                Err(_) if interrupted() => {}
+                Err(_) => return,
+            }
+        }
+    }
+
+    fn interrupted() -> bool {
+        std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
+    }
+
+    extern "C" fn last_lines() {
+        for stream in STREAMS.get().into_iter().flatten() {
+            pass_on(stream);
         }
     }
 }

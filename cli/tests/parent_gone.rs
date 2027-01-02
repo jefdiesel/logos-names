@@ -80,3 +80,49 @@ fn a_run_that_changes_something_is_not_cut_off() {
 fn without_a_named_parent_nothing_is_watched() {
     assert!(outlives("unnamed", &["receipt", HASH], false, Duration::from_secs(3)));
 }
+
+/// `names zone`, which prints without a wallet or a network, tied to this test's own process.
+fn zones(label: &str, out: Stdio, err: Stdio, args: &[&str]) -> Child {
+    let home = std::env::temp_dir().join(format!("names-parent-{label}-{}", std::process::id()));
+    std::fs::create_dir_all(&home).unwrap();
+    Command::new(env!("CARGO_BIN_EXE_names"))
+        .args(args)
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .env("LEE_WALLET_HOME_DIR", home.join("wallet"))
+        .env("LOGOS_NAMES_PARENT", std::process::id().to_string())
+        .stdin(Stdio::null())
+        .stdout(out)
+        .stderr(err)
+        .spawn()
+        .unwrap()
+}
+
+/// A pipe nobody reads any more.
+fn closed() -> Stdio {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    writer.into()
+}
+
+/// The gap between the module's end and the moment the watch sees it (2 January 2027): a line
+/// printed then goes nowhere, and the run carries on.
+#[test]
+fn a_line_nobody_reads_does_not_end_a_run() {
+    for _ in 0..20 {
+        assert_eq!(zones("unread", closed(), closed(), &["zone", "list"]).wait().unwrap().code(), Some(0));
+        // An error's text goes to standard error: the exit status is the error's own, not a panic's.
+        assert_eq!(zones("unread", closed(), closed(), &["zone", "use", "no-such-zone"]).wait().unwrap().code(), Some(1));
+    }
+}
+
+/// What a run prints arrives whole, to its last line, however it ends.
+#[test]
+fn all_of_the_output_arrives() {
+    for _ in 0..20 {
+        let out = zones("whole", Stdio::piped(), Stdio::piped(), &["zone", "list"]).wait_with_output().unwrap();
+        assert!(out.status.success() && out.stdout.ends_with(b"\n") && !out.stdout.is_empty(), "{out:?}");
+        let out = zones("whole", Stdio::piped(), Stdio::piped(), &["zone", "use", "no-such-zone"]).wait_with_output().unwrap();
+        assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("no-such-zone"), "{out:?}");
+    }
+}

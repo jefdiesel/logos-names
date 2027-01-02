@@ -6110,7 +6110,7 @@ dependencies = [
 
 [[package]]
 name = "names_cli"
-version = "0.26.15"
+version = "0.26.16"
 dependencies = [
  "amm_core",
  "anyhow",
