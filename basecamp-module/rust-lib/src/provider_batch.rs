@@ -865,7 +865,8 @@ pub const CUT_OFF: &str = "Basecamp was closed while this was being sent, so it 
 /// What a call says that the names tool didn't send, or that was refused, after Basecamp closed.
 pub const NOT_SENT: &str = "Basecamp was closed before this went out, so it wasn't sent. You can ask for it again";
 
-/// How long a call only known as `Trying` is looked for on the chain.
+/// How long a call only known as `Trying` is looked for on the chain, from the first look: Basecamp
+/// may be opened again only the next day.
 pub const TRYING_WAIT_MS: u64 = 30 * 60 * 1000;
 
 /// What a batch stopped by its time budget ends with (Names 0.24, a Basecamp intent).

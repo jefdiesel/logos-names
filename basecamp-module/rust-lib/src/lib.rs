@@ -16383,6 +16383,7 @@ impl Names {
                         if batch.all_done() {
                             request["state"] = json!("done");
                             request["finished"] = json!(batch.finished.unwrap_or(now));
+                            request["settled"] = json!(now);
                             provider_batch::BatchState::scrub_instructions(dir, &req_id);
                             tokens_moved |= request["reaches_tokens"] == true;
                             let mut line = json!({
@@ -16409,6 +16410,7 @@ impl Names {
                                 .to_owned();
                             request["state"] = json!("failed");
                             request["finished"] = json!(batch.finished.unwrap_or(now));
+                            request["settled"] = json!(now);
                             request["error"] = json!(format!("Call {} of {} failed: {why}", failed_at + 1, batch.items.len()));
                             request["problem"] = json!(why);
                             provider_batch::BatchState::scrub_instructions(dir, &req_id);
@@ -16749,12 +16751,13 @@ impl Names {
                         let _ = std::fs::remove_file(&file);
                         None
                     }
-                    Some(SentNote::Trying(tx)) if age <= provider_batch::TRYING_WAIT_MS => {
-                        if request["trying"] == true {
+                    Some(SentNote::Trying(tx)) if request["looked_for_since"].as_u64().is_none_or(|since| now.saturating_sub(since) <= provider_batch::TRYING_WAIT_MS) => {
+                        if request["trying"] == true && request["looked_for_since"].is_u64() {
                             continue;
                         }
                         request["tx"] = json!(tx);
                         request["trying"] = json!(true);
+                        request["looked_for_since"] = json!(now);
                         told.push((act_id.clone(), json!({ "state": "sending", "tx": tx })));
                         None
                     }
@@ -24137,13 +24140,21 @@ mod tests {
         let (mut names, dir) = with_wallet("provider-call-cut-off", &tail);
         connect(&mut names, "tips_ui", &format!("Public/{PUBLIC}"));
         let hash = "ab".repeat(32);
-        for (note, old, tx, state, row) in [
-            (Some(format!("{hash}\n")), false, Some(hash.as_str()), "sent", "sending"),
-            (Some(format!("trying {hash}\n")), false, Some(hash.as_str()), "sent", "sending"),
-            (Some(format!("trying {hash}\n")), true, None, "failed", "unknown"),
-            (Some("none\n".to_owned()), false, None, "failed", "failed"),
-            (None, false, None, "sent", "sending"),
-            (None, true, None, "failed", "unknown"),
+        const DAY: u64 = 25 * 60 * 60 * 1000;
+        let limit = provider_batch::SENT_FILE_WAIT.as_millis() as u64;
+        // (the tool's note, how long ago it was approved, looked for since, then: tx, state, History)
+        for (note, age, looked, tx, state, row) in [
+            (Some(format!("{hash}\n")), 0, None, Some(hash.as_str()), "sent", "sending"),
+            (Some(format!("{hash}\n")), DAY, None, Some(hash.as_str()), "sent", "sending"),
+            (Some(format!("trying {hash}\n")), 0, None, Some(hash.as_str()), "sent", "sending"),
+            // Opened again only the next day: looked for first, given up after that.
+            (Some(format!("trying {hash}\n")), DAY, None, Some(hash.as_str()), "sent", "sending"),
+            (Some(format!("trying {hash}\n")), DAY, Some(provider_batch::TRYING_WAIT_MS + 1000), Some(hash.as_str()), "failed", "unknown"),
+            (Some("none\n".to_owned()), 0, None, None, "failed", "failed"),
+            (Some("none\n".to_owned()), DAY, None, None, "failed", "failed"),
+            (None, 0, None, None, "sent", "sending"),
+            (None, limit + 1000, None, None, "failed", "unknown"),
+            (None, DAY, None, None, "failed", "unknown"),
         ] {
             as_caller(app("tips_ui"));
             let id = parsed(&names.propose_call(registry::account_text(&[5; 32]), "[]".into(), "01".into(), String::new()))["value"]["request"].as_str().unwrap().to_owned();
@@ -24161,17 +24172,36 @@ mod tests {
                 Some(note) => std::fs::write(&sent_file, note).unwrap(),
                 None => _ = std::fs::remove_file(&sent_file),
             }
-            if old {
-                back["decided"] = json!(1);
+            back["decided"] = json!(provider::now_ms() - age);
+            if let Some(looked) = looked {
+                back["tx"] = json!(hash);
+                back["trying"] = json!(true);
+                back["looked_for_since"] = json!(provider::now_ms() - looked);
             }
             *names.store().get_mut(&id).unwrap() = back;
+            let history = config_dir().unwrap();
+            activity::update(&history, &act_id, &json!({ "state": "sending", "problem": Value::Null, "at": now() - age / 1000 }));
             as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
             assert!(approve(&mut names, &id, &format!("Public/{PUBLIC}"))["error"].as_str().unwrap().contains("already"));
+            // History may be read before the requests are, as when Basecamp is opened.
+            names.settle_entries(&history);
             names.provider_refresh();
-            let now = names.store().get(&id).cloned().unwrap();
-            let line = activity::all(&config_dir().unwrap()).into_iter().find(|e| e["id"] == act_id.as_str()).unwrap();
+            let now = names.store().get(&id).cloned().unwrap_or_else(|| panic!("{note:?} after {age} ms: cleared before anyone could read how it ended"));
+            let line = activity::all(&history).into_iter().find(|e| e["id"] == act_id.as_str()).unwrap();
             assert_eq!((now["state"].as_str(), now["tx"].as_str()), (Some(state), tx), "{note:?} {now}");
             assert_eq!(line["state"], row, "{note:?} {line}");
+            if state == "failed" {
+                // Both the app that asked and the person can read how it ended, and it isn't swept away
+                // with its end.
+                assert_eq!(line["problem"], now["problem"], "{line}");
+                as_caller(app("tips_ui"));
+                let told = parsed(&names.request_status(id.clone()))["value"].clone();
+                assert_eq!((told["state"].as_str(), told["error"].as_str()), (Some("failed"), now["problem"].as_str()), "{told}");
+            }
+            // Whatever became of the request, an old line doesn't stay on "sending".
+            names.settle_entries(&history);
+            let line = activity::all(&history).into_iter().find(|e| e["id"] == act_id.as_str()).unwrap();
+            assert!(age < DAY || line["state"] != "sending", "{line}");
             let _ = std::fs::remove_file(&sent_file);
         }
         // What can't be written down isn't sent, and stays open to be approved again.

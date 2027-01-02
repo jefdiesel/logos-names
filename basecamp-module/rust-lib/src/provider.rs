@@ -37,7 +37,7 @@ pub const MAX_PER_HOUR: usize = 30;
 pub const MAX_KEPT: usize = 64;
 /// How long a request waits for the person before it expires.
 pub const PENDING_FOR_MS: u64 = 10 * 60 * 1000;
-/// How long a decided request stays readable by the app that made it.
+/// How long a request stays readable by the app that made it once it has ended.
 pub const KEEP_DECIDED_MS: u64 = 24 * 60 * 60 * 1000;
 /// Apps with access, and accounts one app may be given.
 pub const MAX_APPS: usize = 64;
@@ -1629,6 +1629,14 @@ pub fn decided(request: &Value) -> bool {
     !matches!(request["state"].as_str(), Some("pending" | "running" | "sent"))
 }
 
+/// Drops the oldest ended requests over `MAX_KEPT`.
+fn drop_over_cap(requests: &mut Vec<Value>) {
+    while requests.len() > MAX_KEPT {
+        let Some(oldest) = requests.iter().position(decided) else { break };
+        requests.remove(oldest);
+    }
+}
+
 /// The requests and the access each app has been given.
 pub struct Store {
     path: Option<PathBuf>,
@@ -1668,7 +1676,8 @@ impl Store {
             })
             .cloned()
             .collect();
-        requests.truncate(MAX_KEPT);
+        // The oldest ended ones go first; one still under way is never dropped (0.26.13).
+        drop_over_cap(&mut requests);
         let mut grants = Map::new();
         for (app, grant) in saved["grants"].as_object().into_iter().flatten() {
             if app_name(app).is_err() || grants.len() >= MAX_APPS {
@@ -1789,16 +1798,13 @@ impl Store {
         changed |= self.scrub(now);
         let before = self.requests.len();
         self.requests.retain(|request| {
-            !decided(request) || request["decided"].as_u64().unwrap_or(0).saturating_add(KEEP_DECIDED_MS) > now
+            // From its end, not from the approval: one settled only when Basecamp is opened again the
+            // next day must still tell how it ended (0.26.13).
+            // `settled`: when Names saw that a batch had ended, which may be a later run.
+            let ended = ["decided", "finished", "settled"].iter().filter_map(|key| request[*key].as_u64()).max().unwrap_or(0);
+            !decided(request) || ended.saturating_add(KEEP_DECIDED_MS) > now
         });
-        while self.requests.len() > MAX_KEPT {
-            match self.requests.iter().position(decided) {
-                Some(oldest) => {
-                    self.requests.remove(oldest);
-                }
-                None => break,
-            }
-        }
+        drop_over_cap(&mut self.requests);
         changed || self.requests.len() != before
     }
 
@@ -2422,6 +2428,26 @@ mod tests {
         assert!(!decided(&req), "sent requests stay open until the chain confirms them");
         store.requests.push(req);
         store.sweep(now + KEEP_DECIDED_MS + 1000);
+        let mut settled_late = store.get("sent-1").expect("sent request is not swept as decided").clone();
+        settled_late["id"] = json!("late-1");
+        settled_late["state"] = json!("done");
+        settled_late["finished"] = json!(now + KEEP_DECIDED_MS);
+        store.requests.push(settled_late);
+        store.sweep(now + KEEP_DECIDED_MS + 1000);
+        assert!(store.get("late-1").is_some(), "kept a day from its end");
+        store.sweep(now + 2 * KEEP_DECIDED_MS + 1000);
+        assert!(store.get("late-1").is_none());
+        // Over the cap only ended ones go, when it is read again too.
+        let dir = std::env::temp_dir().join(format!("names-provider-cap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let of = |id: String, state: &str| json!({ "id": id, "app": "vesting_ui", "kind": CALL, "state": state, "created": now, "expires": now, "decided": now });
+        let mut many: Vec<Value> = (0..MAX_KEPT + 5).map(|i| of(format!("done-{i}"), "done")).collect();
+        many.push(of("newest".into(), "sent"));
+        std::fs::write(dir.join("provider.json"), json!({ "requests": many }).to_string()).unwrap();
+        let read = Store::load(Some(dir.join("provider.json")));
+        assert_eq!(read.requests.len(), MAX_KEPT);
+        assert!(read.get("newest").is_some() && read.get("done-0").is_none());
+        let _ = std::fs::remove_dir_all(dir);
         let kept = store.get("sent-1").expect("sent request is not swept as decided");
         let view = app_view(kept);
         assert_eq!(view["state"], "sent");
