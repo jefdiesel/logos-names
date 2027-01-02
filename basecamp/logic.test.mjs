@@ -2230,7 +2230,7 @@ import { inscribeTitle, inscribeChoice, inscribeFirstChoice, inscribeFee, inscri
     check("a name Names pointed at its holder, in the history", [line.title, line.state, line.sign], ["jefdiesel now points at your account", "Done", ""]);
   }
   check("runs on, LEZ 0.4", [L.net04Html("lez-0.4", null), L.net04Html("custom", { name: "<b>x</b> & y" })], ["<b>LEZ 0.4</b> · LEZ testnet", "<b>LEZ 0.4</b> · &lt;b&gt;x&lt;/b&gt; &amp; y"]);
-  check("catching up: how far", [L.catchingUpLine({ from: 30027, at: 33227, to: 38627 }), L.catchingUpLine(null), L.catchingUpLine({ from: 5, at: 5, to: 5 })], ["Your wallet is catching up with the chain: 3,200 of 8,600 blocks. Private balances and private claims wait for it. You can keep using Names.", "", ""]);
+  check("catching up: how far", [L.catchingUpLine({ from: 30027, at: 33227, to: 38627 }), L.catchingUpLine(null), L.catchingUpLine({ from: 5, at: 5, to: 5 })], ["Your wallet is catching up with the chain: 3,200 of 8,600 blocks. Private balances, private claims and changing accounts wait for it. You can keep using the rest of Names.", "", ""]);
   check("reset line", [L.networkResetLine(0, "x", (t) => "t" + t), L.networkResetLine(90, "", (t) => "t" + t)], ["", "The LEZ testnet was reset at t90. What was held there before is gone; everything shown was read again."]);
   const found = { chain_id: CHAIN, rpc: "https://lez.nameswallet.app/", height: 33727, file_url: "https://nameswallet.app/networks/" + CHAIN + ".json", file_missing: false,
     registry: "6Yxj5k8AiuBSuMAYVQFGrYKjJGUSSaWWgoB9D9XXN3gA", bridge_programs: ["a", "b"], file: { nft_programs: [{ program: "p", label: "x" }], faucet: "https://lez.nameswallet.app/" }, in_use: false, differs: false, reset: null };

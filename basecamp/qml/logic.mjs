@@ -362,7 +362,7 @@ export const NOT_SEEN_YET_LINE = "Sent, but not seen in a block yet; still check
 /// Whether a Send problem line is a wait (amber), not an error (red).
 export function problemIsWait(text) {
     var s = String(text || "")
-    return s === NOT_SEEN_YET_LINE || s.indexOf("Not sent. Step ") === 0
+    return s === NOT_SEEN_YET_LINE || s.indexOf("so it may have gone through") >= 0 || s.indexOf("Not sent. Step ") === 0
 }
 
 /// The History row of job `jobId` (rows carry `job`), or null.
@@ -2373,7 +2373,7 @@ export function net04Html(choice, custom) {
 /// How far the wallet's catch-up with the chain is (`cli_status.catching_up`), in a sentence ("" with none).
 export function catchingUpLine(c) {
     if (!c || !(c.to > c.from) || !(c.at >= c.from)) return ""
-    return "Your wallet is catching up with the chain: " + grouped(String(c.at - c.from)) + " of " + grouped(String(c.to - c.from)) + " blocks. Private balances and private claims wait for it. You can keep using Names."
+    return "Your wallet is catching up with the chain: " + grouped(String(c.at - c.from)) + " of " + grouped(String(c.to - c.from)) + " blocks. Private balances, private claims and changing accounts wait for it. You can keep using the rest of Names."
 }
 
 /// A reset of LEZ 0.4 seen at `resetAt` (seconds), in a sentence ("" with none).

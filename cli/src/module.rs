@@ -198,6 +198,24 @@ struct Change {
     /// and the main public account pays the transaction fee).
     #[serde(default)]
     fee_payer: Option<String>,
+    /// Names 0.26.15: where `send` writes the transaction's hash once the sequencer took it
+    /// (`note_sent`), for a module that was closed meanwhile.
+    #[serde(default)]
+    sent_file: Option<std::path::PathBuf>,
+    /// Names 0.26.15: how long a registration's step is valid from the time it claims (the slower
+    /// way has 10 minutes). Without it, the 1 minute of a public step.
+    #[serde(default)]
+    window_ms: Option<u64>,
+}
+
+static SENT_FILE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Leaves `hash` in the change's `sent_file`, if it named one: the module looks there after a
+/// restart, so a call that went out is followed and never sent again.
+pub(crate) fn note_sent(hash: &str) {
+    if let Some(file) = SENT_FILE.get() {
+        let _ = std::fs::write(file, format!("{hash}\n"));
+    }
 }
 
 /// One holding a call may take tokens from, and how many at most (base units, decimal text).
@@ -550,6 +568,9 @@ impl Client {
         let mut input = Vec::new();
         std::io::Read::read_to_end(&mut std::io::stdin(), &mut input).context("cannot read the change")?;
         let change: Change = serde_json::from_slice(&input).context("not a change")?;
+        if let Some(file) = change.sent_file.clone() {
+            let _ = SENT_FILE.set(file);
+        }
         let mentions = change.mentions.iter().map(|mention| self.mention(mention)).collect::<Result<Vec<_>>>()?;
         // A send of this account that outlived its Basecamp is let finish first: both would
         // otherwise sign with the same number, and one would be refused.
@@ -571,8 +592,9 @@ impl Client {
                 // Known limit (money-path review #5.2): on a 60 s chain one block landing between
                 // the claim and here already makes this late; a sharper check needs the block
                 // interval, which differs on local chains, so only a passed window is refused.
-                if chain_now >= now.saturating_add(names_core::PUBLIC_TIME_WINDOW_MS) {
-                    bail!("the change's 1-minute public validity window already passed before submission; nothing was sent");
+                let window = change.window_ms.unwrap_or(names_core::PUBLIC_TIME_WINDOW_MS);
+                if chain_now >= now.saturating_add(window) {
+                    bail!("the change's public validity window already passed before submission; nothing was sent");
                 }
             }
         }

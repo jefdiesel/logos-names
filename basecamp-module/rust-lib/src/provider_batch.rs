@@ -769,12 +769,15 @@ where
         if state.items[idx].state == "done" {
             continue;
         }
-        if past_stop(state) {
+        // Cut off while it was being sent (Basecamp closed): `send_item` gets it as `sending`, and
+        // only finds out what became of it.
+        let cut_off = state.items[idx].state == "sending";
+        if !cut_off && past_stop(state) {
             return Err(stop_for_time(state, idx, batches_dir, log_path));
         }
         // Take the account's turn politely before sending this item; drops automatically at end of loop body.
         let _turn_lock = wait_turn(state)?;
-        if past_stop(state) {
+        if !cut_off && past_stop(state) {
             return Err(stop_for_time(state, idx, batches_dir, log_path));
         }
 
@@ -786,10 +789,10 @@ where
             }
         };
 
+        let item_snapshot = state.items[idx].clone();
         state.items[idx].state = "sending".to_owned();
         state.save(batches_dir)?;
 
-        let item_snapshot = state.items[idx].clone();
         match send_item(&item_snapshot, &resolved) {
             Ok(sent) => {
                 prior_txs[idx] = parse_tx_hash_bytes(&sent.tx);
@@ -822,6 +825,26 @@ where
     }
     Ok(())
 }
+
+/// Where the names tool leaves the hash of an app's call it sent: a whole request's (`index`
+/// None), or one call's of a batch.
+pub fn sent_file(batches_dir: &Path, request_id: &str, index: Option<usize>) -> PathBuf {
+    batches_dir.join(index.map_or_else(|| format!("{request_id}.sent"), |index| format!("{request_id}.{index}.sent")))
+}
+
+/// The hash in a [`sent_file`], once it is there whole.
+pub fn sent_hash(file: &Path) -> Option<String> {
+    let text = fs::read_to_string(file).ok()?;
+    let hash = text.strip_suffix('\n')?;
+    parse_tx_hash_bytes(hash).map(|_| hash.to_owned())
+}
+
+/// How long after a restart a call cut off while it was being sent is given to leave its hash: the
+/// names tool goes on without Basecamp, and may still be checking the call or waiting for its turn.
+pub const SENT_FILE_WAIT: std::time::Duration = std::time::Duration::from_secs(240);
+
+/// What a call says whose sending was cut off without a trace of its hash.
+pub const CUT_OFF: &str = "Basecamp was closed while this was being sent, so it may have gone through. It isn't sent again; check before asking for it again";
 
 /// What a batch stopped by its time budget ends with (Names 0.24, a Basecamp intent).
 pub const TIME_STOP: &str = "stopped before the rest: the time the asking app allows ran out. Nothing else was sent; the app can ask again for the rest";
@@ -1187,6 +1210,35 @@ mod tests {
         assert_eq!(resumed_indices, vec![1, 2]);
         assert!(resumed.all_done());
         assert_eq!(resumed.items[0].tx.as_deref(), Some(&format!("{:064x}", 1)[..]));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_call_cut_off_while_it_was_sent_is_looked_up_even_past_the_time_limit() {
+        let p = prog(14);
+        let calls = json!([
+            { "program_id": p, "accounts": [], "instruction_hex": "01" },
+            { "program_id": p, "accounts": [], "instruction_hex": "02" },
+        ])
+        .to_string();
+        let mut state = batch_request("demo", &calls, "Two calls", None, None, None, None, 100, |_| None).unwrap().state;
+        let dir = temp_dir("cut-off");
+        state.items[0].state = "sending".to_owned();
+        state.stop_at = Some(1);
+        let mut seen = Vec::new();
+        let err = run_batch(&mut state, &dir, None, |_| Ok(None), |item, _| {
+            seen.push((item.index, item.state.clone()));
+            Ok(SentItem { tx: format!("{:064x}", 7), fee: Value::Null, fee_paid: 0 })
+        })
+        .unwrap_err();
+        assert_eq!((seen, err.as_str()), (vec![(0, "sending".to_owned())], TIME_STOP), "looked up, and nothing new sent");
+        assert_eq!((state.items[0].state.as_str(), state.items[1].state.as_str()), ("done", "skipped"));
+        // A hash counts only once it is written whole.
+        let file = sent_file(&dir, "r1", Some(0));
+        fs::write(&file, "ab".repeat(32)).unwrap();
+        assert_eq!(sent_hash(&file), None);
+        fs::write(&file, format!("{}\n", "ab".repeat(32))).unwrap();
+        assert_eq!(sent_hash(&file), Some("ab".repeat(32)));
         let _ = fs::remove_dir_all(&dir);
     }
 

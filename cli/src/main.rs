@@ -2943,6 +2943,7 @@ impl Client {
             self.sending = None;
             sent.context("the sequencer did not accept the transaction")?
         };
+        module::note_sent(&hash.to_string());
         println!("submitted {hash}");
         let (block, block_fee) = self.finish_landed(hash).await.unapplied("the transaction")?;
         println!("applied in block {block}");

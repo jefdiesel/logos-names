@@ -2484,6 +2484,9 @@ pub fn failure_cause(log: &str) -> String {
 /// What a CLI job of `kind` that failed says: what didn't happen, then why
 /// ([`failure_cause`]). Every job kind fails the same way.
 pub fn job_problem(kind: &str, log: &str) -> String {
+    if send_reply_lost(log) {
+        return REPLY_LOST_LINE.to_owned();
+    }
     let what = match kind {
         "pay" | "pay_account" => "The payment didn't go through",
         "token_send" => "The token transfer didn't go through",
@@ -3371,9 +3374,32 @@ pub fn failure(err: &str, out: &str) -> String {
 /// Whether the names CLI's error shows a request that went out and whose answer never came: what
 /// it sent may have reached the chain. A connection that was never made sent nothing.
 pub fn reply_lost(err: &str) -> bool {
-    !["client error (Connect)", "tcp connect error", "dns error"].iter().any(|mark| err.contains(mark))
-        && ["client error (SendRequest)", "connection closed before message completed", "onnection reset", "roken pipe", "operation timed out"].iter().any(|mark| err.contains(mark))
+    let err = err.to_ascii_lowercase();
+    !["client error (connect)", "tcp connect error", "dns error"].iter().any(|mark| err.contains(mark))
+        && [
+            "client error (sendrequest)",
+            "connection closed before message completed",
+            "connection reset",
+            "broken pipe",
+            "operation timed out",
+            // The client's own limit for an answer, and a proxy in front that gave up on one.
+            "request timeout",
+            "request rejected `5",
+        ]
+        .iter()
+        .any(|mark| err.contains(mark))
 }
+
+/// Whether a job's log ends with a send whose answer never came: it may have gone through, and
+/// nobody knows its hash. Never "didn't go through": the person would pay twice.
+pub fn send_reply_lost(log: &str) -> bool {
+    log.lines().any(|line| line.trim_start().starts_with("Error:") && line.contains("the sequencer did not accept"))
+        && !log.lines().any(|line| line.trim_start().starts_with("submitted "))
+        && reply_lost(log)
+}
+
+/// What is said of a send whose answer was lost ([`send_reply_lost`]).
+pub const REPLY_LOST_LINE: &str = "The network gave no answer while this was being sent, so it may have gone through. Look at the balance in a few minutes before you send it again.";
 
 /// What a names CLI too old for the command asked of it means to the person.
 pub const OLDER_CLI: &str = "The names tool set for this network is older than this app and can't do this. The rest of the app still works.";

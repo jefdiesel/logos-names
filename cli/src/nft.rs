@@ -786,7 +786,7 @@ impl Client {
     /// The sheet for `action`: what it does, what becomes public, whether it can go ahead, and
     /// which private accounts can pay a proven one. Sends nothing.
     pub async fn nft_plan(&mut self, program: AccountId, action: &Action) -> Result<serde_json::Value> {
-        self.wallet.sync_to_latest_block().await.context("cannot sync the private accounts")?;
+        self.catch_up().await.context("cannot sync the private accounts")?;
         let from = action.from.as_deref().map(|text| parse_account(text.trim_start_matches("Public/").trim_start_matches("Private/"))).transpose().map_err(|error| anyhow!(error))?;
         let mut refusal: Option<String> = None;
         let proven;

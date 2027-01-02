@@ -6788,7 +6788,7 @@ impl Names {
                 // The list first: it can take long, and the reads and the time claimed come after it.
                 shortlist::length_proof(&derived.id)?;
                 registry.renew();
-                let change = match registry.reveal(&name, &derived, &owner, &saved.secret, saved.term, keys, saved.public) {
+                let mut change = match registry.reveal(&name, &derived, &owner, &saved.secret, saved.term, keys, saved.public) {
                     Ok(change) => change,
                     // Waiting for the next block is not a failure: nothing was sent (0.19.5, #4).
                     Err(why) if is_busy(&why) => return Err(why),
@@ -6810,6 +6810,7 @@ impl Names {
                 // Calls run one at a time (the scaffold's lock; one arriving meanwhile is answered
                 // busy), so two asks never overlap here; the
                 // mark covers a send that failed after its transaction left.
+                change.extra["window_ms"] = json!(saved.window_ms());
                 saved.revealed_at = Some(chain_now);
                 commitments.put(&registry.program, &name, &saved);
                 commitments.save_checked()?;
@@ -6847,7 +6848,7 @@ impl Names {
                             commitments.save();
                             return Err(problem);
                         }
-                        if !self.send_was_begun() {
+                        if !self.send_was_begun() || why.contains("nothing was sent") {
                             // Nothing left this computer: the next attempt needn't wait it out.
                             saved.revealed_at = None;
                             commitments.put(&registry.program, &name, &saved);
@@ -7581,7 +7582,7 @@ impl Names {
                                 }
                             }
                             settled = json!({
-                                "state": match state["state"].as_str() { Some("done") => "done", Some("unknown") => "unknown", _ => "failed" },
+                                "state": match state["state"].as_str() { Some("done") => "done", Some("unknown") => "unknown", _ if cli::send_reply_lost(&log) => "unknown", _ => "failed" },
                                 "fee": cli::parse_fee(&log),
                             });
                             if half_done && settled["state"] == "failed" {
@@ -15524,7 +15525,6 @@ impl Names {
                 let checked = if request["reaches_tokens"] == true { Some(self.token_call_checked(&request, &chosen[0])?) } else { None };
                 let moves = checked.as_ref().map(|(_, _, moves)| moves.clone()).filter(|moves| moves.as_array().is_some_and(|list| !list.is_empty()));
                 let limits = checked.map(|(token, limits, _)| (token, limits));
-                let sent = self.provider_call(&request, &chosen[0], limits.as_ref());
                 // The History shows each call sent for an app, and why one failed (Names only),
                 // with the tokens its trial run moved for the signer (round 8 C9).
                 let mut line = json!({ "kind": "app_call", "chain": "lez", "app": app, "from": chosen[0], "program": request["program"] });
@@ -15534,6 +15534,28 @@ impl Names {
                 if let Some(token) = request["token_setup"].as_str() {
                     line["token_setup"] = json!(token);
                     line["token_name"] = request["token_name"].clone();
+                }
+                // Written down before it is sent: closed meanwhile, the request isn't offered again and
+                // `provider_refresh` finds out what became of it (0.26.13).
+                let sent_file = self.batches_dir().map(|dir| provider_batch::sent_file(&dir, id, None));
+                if let Some(dir) = sent_file.as_deref().and_then(std::path::Path::parent) {
+                    cli::private_dir(dir).map_err(|e| format!("cannot keep a note of this call, so nothing was sent: {e}"))?;
+                }
+                let zone = self.zones.current_id().to_owned();
+                let act_id = config_dir().map(|dir| activity::add(&dir, now / 1000, activity::in_zone(line.clone(), &zone)));
+                let sequencer = self.sequencer.clone();
+                let store = self.store();
+                if let Some(stored) = store.get_mut(id) {
+                    stored["state"] = json!("sent");
+                    stored["decided"] = json!(now);
+                    stored["account"] = json!(chosen[0]);
+                    stored["sequencer"] = json!(sequencer);
+                    stored["activity_id"] = json!(act_id);
+                }
+                store.save();
+                let sent = self.provider_call(&request, &chosen[0], limits.as_ref(), sent_file.as_deref());
+                if let Some(file) = &sent_file {
+                    let _ = std::fs::remove_file(file);
                 }
                 let mut confirmed_call = false;
                 let mut keep_activity_id = false;
@@ -15581,11 +15603,9 @@ impl Names {
                         Some(failed.problem)
                     }
                 };
-                if let Some(dir) = config_dir() {
-                    let act_id = activity::add(&dir, now / 1000, activity::in_zone(line, &self.zones.current_id()));
-                    if keep_activity_id {
-                        outcome["activity_id"] = json!(act_id);
-                    }
+                if let (Some(dir), Some(act_id)) = (config_dir(), act_id) {
+                    activity::update(&dir, &act_id, &line);
+                    outcome["activity_id"] = if keep_activity_id { json!(act_id) } else { Value::Null };
                 }
                 if confirmed_call {
                     self.forget_balances();
@@ -16028,9 +16048,12 @@ impl Names {
     /// `token_limits` (Names 0.21, a call that reaches token accounts): `(token program, [{account,
     /// most}])` from [`Self::token_call_checked`]; the CLI runs the call again right before it signs
     /// and sends nothing if a holding would lose more than the sheet showed.
-    fn provider_call(&self, request: &Value, account: &str, token_limits: Option<&(AccountId, Value)>) -> Result<wallet::Sent, CallFailure> {
+    fn provider_call(&self, request: &Value, account: &str, token_limits: Option<&(AccountId, Value)>, sent_file: Option<&std::path::Path>) -> Result<wallet::Sent, CallFailure> {
         let call = CallFailure::call;
-        let (program, change, reads_clock) = Self::build_public_call_change(request, account).map_err(call)?;
+        let (program, mut change, reads_clock) = Self::build_public_call_change(request, account).map_err(call)?;
+        if let Some(file) = sent_file {
+            change.extra["sent_file"] = json!(file);
+        }
         // The wallet's own setup: the app may be told so (CallFailure::app_reason).
         let mut setup = self.cli_setup().map_err(CallFailure::setup)?;
         setup.wallet_ready().map_err(CallFailure::setup)?;
@@ -16188,6 +16211,7 @@ impl Names {
         let jobs = self.jobs()?;
         let job_id = jobs.prepare_paid_by(cli::BATCH_JOB, &bare_account)?;
         let signer_owned = signer.to_owned();
+        let (sent_dir, sent_request) = (batches_dir.clone(), state.request_id.clone());
         jobs.start_thread_job_paid(&job_id, cli::BATCH_JOB, "calls", Some(signer), move |log_path, _| {
             provider_batch::run_batch(
                 &mut state,
@@ -16214,7 +16238,26 @@ impl Names {
                     let mut item_setup = setup.clone();
                     item_setup.registry = Some(registry::account_text(&program));
                     let limits = token_limits.get(&item.index).map(|(tok, lim)| (tok, lim));
-                    let mut sent = wallet::send_batch_call(&item_setup, &change, limits)?;
+                    let sent_file = provider_batch::sent_file(&sent_dir, &sent_request, Some(item.index));
+                    let mut sent = if item.state == "sending" {
+                        // Cut off by a restart: followed by the hash the names tool left, never
+                        // sent a second time (0.26.13).
+                        let until = std::time::Instant::now() + provider_batch::SENT_FILE_WAIT;
+                        let tx = loop {
+                            if let Some(tx) = provider_batch::sent_hash(&sent_file) {
+                                break tx;
+                            }
+                            if std::time::Instant::now() >= until {
+                                return Err(provider_batch::CUT_OFF.to_owned());
+                            }
+                            std::thread::sleep(std::time::Duration::from_secs(1));
+                        };
+                        wallet::Sent { tx, confirmed: false, fee: Value::Null, block: None }
+                    } else {
+                        let mut change = change;
+                        change.extra["sent_file"] = json!(sent_file);
+                        wallet::send_batch_call(&item_setup, &change, limits)?
+                    };
                     // A slow testnet (about a block a minute on 2026-12-15, a store's first piece
                     // landed 13 minutes after it was sent) outlasts one 10 s look: the batch looks
                     // again every 10 s for up to BATCH_LAND_WAIT before it says "not confirmed".
@@ -16244,6 +16287,7 @@ impl Names {
                             }
                         }
                     }
+                    let _ = std::fs::remove_file(&sent_file);
                     let fee_paid = sent.fee["paid"]
                         .as_str()
                         .and_then(|s| s.parse::<u128>().ok())
@@ -16496,6 +16540,13 @@ impl Names {
                         "the payment didn't go through"
                     });
                     request["problem"] = json!(problem);
+                    if kind == provider::TRANSFER {
+                        let whole = job_id.as_deref().and_then(|job| jobs.as_ref().map(|j| j.whole_log(job))).unwrap_or_default();
+                        if cli::send_reply_lost(&whole) {
+                            request["error"] = json!("the network gave no answer, so the payment may have gone through; don't ask for it again before checking");
+                            request["problem"] = json!(cli::REPLY_LOST_LINE);
+                        }
+                    }
                 }
                 if kind == provider::PRIVATE_CALL {
                     let whole = job_id
@@ -16648,12 +16699,8 @@ impl Names {
                 }
                 continue;
             }
-            // Any item left in `"sending"` without a confirmed tx resets to `"pending"` so it runs.
-            for item in &mut batch.items {
-                if item.state == "sending" {
-                    item.state = "pending".to_owned();
-                }
-            }
+            // A call left in `"sending"` stays so: the names tool went on without Basecamp, so the
+            // worker looks what became of it and never sends it again (0.26.13).
             batch.paused = false;
             if batch.save(&dir).is_err() {
                 continue;
@@ -16663,6 +16710,37 @@ impl Names {
                 if let Some(request) = store.get_mut(&req_id) {
                     request["job"] = started["id"].clone();
                     changed = true;
+                }
+            }
+        }
+        // A call approved just before Basecamp closed: `sent`, and no hash yet. The names tool went
+        // on and leaves it; without one after a while nobody knows, and that is what is said.
+        if let Some(dir) = &batches_dir {
+            let mut told: Vec<(String, Value)> = Vec::new();
+            for request in self.store().requests.iter_mut().filter(|r| r["state"] == "sent" && r["kind"] == provider::CALL && r["tx"].as_str().is_none_or(str::is_empty)) {
+                let file = provider_batch::sent_file(dir, request["id"].as_str().unwrap_or_default(), None);
+                let act_id = request["activity_id"].as_str().unwrap_or_default().to_owned();
+                if let Some(tx) = provider_batch::sent_hash(&file) {
+                    request["tx"] = json!(tx);
+                    told.push((act_id, json!({ "state": "sending", "tx": tx })));
+                    let _ = std::fs::remove_file(&file);
+                } else if now.saturating_sub(request["decided"].as_u64().unwrap_or(0)) > provider_batch::SENT_FILE_WAIT.as_millis() as u64 {
+                    request["state"] = json!("failed");
+                    request["finished"] = json!(now);
+                    request["error"] = json!(provider_batch::CUT_OFF);
+                    request["problem"] = json!(provider_batch::CUT_OFF);
+                    told.push((act_id, json!({ "state": "unknown", "problem": provider_batch::CUT_OFF })));
+                } else {
+                    continue;
+                }
+                if let Some(fields) = request.as_object_mut() {
+                    fields.remove("instruction");
+                }
+                changed = true;
+            }
+            if let Some(dir) = config_dir() {
+                for (act_id, fields) in told {
+                    activity::update(&dir, &act_id, &fields);
                 }
             }
         }
@@ -23968,7 +24046,8 @@ mod tests {
         // The CLI got the call's program in place of the registry, and the change.
         let argv = std::fs::read_to_string(dir.join("argv")).unwrap();
         assert!(argv.contains(&format!("--program={program}\n")) && argv.ends_with("module\nsend\n"), "{argv}");
-        let change: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("sent.json")).unwrap()).unwrap();
+        let mut change: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("sent.json")).unwrap()).unwrap();
+        assert!(change.as_object_mut().unwrap().remove("sent_file").unwrap().as_str().unwrap().ends_with(&format!("/{id}.sent")));
         let native = registry::account_text(&registry::NATIVE_TOKEN);
         assert_eq!(change, json!({
             "message": "000a0b",
@@ -24005,6 +24084,54 @@ mod tests {
         as_caller(app("tips_ui"));
         assert!(parsed(&names.propose_call(registry::account_text(&[5; 32]), "[]".into(), "01".into(), String::new()))["error"].as_str().unwrap().contains("request_access"));
         as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 2 January 2027: the names tool goes on when Basecamp closes, so a call approved just before is
+    /// written down first, isn't offered again, and is followed by the hash the tool leaves.
+    #[test]
+    fn a_call_cut_off_by_a_restart_is_followed_and_never_offered_again() {
+        let tail = format!(
+            "case \"$*\" in\n\
+             *\"module accounts\"*) echo '{{\"public\":[\"{PUBLIC}\"],\"private\":[]}}' ;;\n\
+             *\"module send\"*) d=$(dirname \"$0\"); cat > \"$d/sent.json\"; f=$(sed 's/.*\"sent_file\":\"\\([^\"]*\\)\".*/\\1/' \"$d/sent.json\"); cp \"$(dirname \"$f\")/../provider.json\" \"$d/during.json\"; echo 'Error: cut off' >&2; exit 1 ;;\n\
+             esac"
+        );
+        let (mut names, dir) = with_wallet("provider-call-cut-off", &tail);
+        connect(&mut names, "tips_ui", &format!("Public/{PUBLIC}"));
+        let hash = "ab".repeat(32);
+        for landed in [true, false] {
+            as_caller(app("tips_ui"));
+            let id = parsed(&names.propose_call(registry::account_text(&[5; 32]), "[]".into(), "01".into(), String::new()))["value"]["request"].as_str().unwrap().to_owned();
+            let _ = approve(&mut names, &id, &format!("Public/{PUBLIC}"));
+            // What was on disk while the tool ran: Basecamp closing then leaves this.
+            let during = std::fs::read_to_string(dir.join("during.json")).unwrap();
+            let kept: Value = serde_json::from_str(&during).unwrap();
+            let of_id = |v: &Value| v["requests"].as_array().into_iter().flatten().find(|r| r["id"] == id.as_str()).cloned();
+            let kept = of_id(&kept).unwrap_or_else(|| panic!("{during}"));
+            assert_eq!((kept["state"].as_str(), kept["tx"].as_str()), (Some("sent"), None), "{kept}");
+            let act_id = kept["activity_id"].as_str().unwrap().to_owned();
+            let sent_file = provider_batch::sent_file(&names.batches_dir().unwrap(), &id, None);
+            let mut back = kept.clone();
+            if landed {
+                std::fs::write(&sent_file, format!("{hash}\n")).unwrap();
+            } else {
+                back["decided"] = json!(1);
+            }
+            *names.store().get_mut(&id).unwrap() = back;
+            as_caller(logos_rust_sdk::LogosCaller::HostAnchor);
+            assert!(approve(&mut names, &id, &format!("Public/{PUBLIC}"))["error"].as_str().unwrap().contains("already"));
+            names.provider_refresh();
+            let now = names.store().get(&id).cloned().unwrap();
+            let line = activity::all(&config_dir().unwrap()).into_iter().find(|e| e["id"] == act_id.as_str()).unwrap();
+            if landed {
+                assert_eq!(now["tx"], hash.as_str(), "{now}");
+                assert_eq!(line["tx"], hash.as_str(), "{line}");
+            } else {
+                assert_eq!((now["state"].as_str(), now["problem"].as_str()), (Some("failed"), Some(provider_batch::CUT_OFF)), "{now}");
+                assert_eq!(line["state"], "unknown", "{line}");
+            }
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 

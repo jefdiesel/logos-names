@@ -171,6 +171,11 @@ fn change_json(change: &Change) -> Value {
     if let Some(payer) = change.extra["fee_payer"].as_str().filter(|p| !p.trim().is_empty()) {
         out["fee_payer"] = json!(payer);
     }
+    for key in ["sent_file", "window_ms"] {
+        if !change.extra[key].is_null() {
+            out[key] = change.extra[key].clone();
+        }
+    }
     out
 }
 
@@ -312,6 +317,13 @@ mod tests {
         };
         let lost = end("Error: Failed to get data from sequencer\n\nCaused by:\n    0: client error (SendRequest)\n    1: connection closed before message completed\n");
         assert!(lost.contains("gave no answer") && crate::commit_may_have_landed(&lost), "{lost}");
+        for cause in ["Request timeout", "Request rejected `502`", "Request rejected `504`", "Operation timed out (os error 60)"] {
+            let why = end(&format!("Error: the sequencer did not accept the transaction\n\nCaused by:\n    0: {cause}\n"));
+            assert!(crate::commit_may_have_landed(&why), "{why}");
+            let job = format!("Error: the sequencer did not accept the transfer\n\nCaused by:\n    0: {cause}\n");
+            assert_eq!(cli::job_problem("pay_account", &job), cli::REPLY_LOST_LINE);
+        }
+        assert!(cli::job_problem("pay", "Error: the sequencer did not accept the transfer\n\nCaused by:\n    0: nonce 5 is already pending\n").starts_with("The payment didn't go through"));
         for unsent in [
             "Error: Failed to get data from sequencer\n\nCaused by:\n    0: client error (Connect)\n    1: tcp connect error\n    2: Connection refused (os error 61)\n",
             "Error: Public/A holds 5, less than 7. Nothing was sent.\n",
