@@ -527,6 +527,13 @@ file per package per version, test the signed files, one GitHub release, the pac
 - `sendSeen()` says "the name's public account" only when `parseRecipient(...).kind === "name"`.
 - Renders: `send-logos-address`, `send-name-unknown`, `send-phone-pair` in `basecamp/tools/render.py`.
 
+## Release 0.26.15 (release candidate, published 2027-01-02)
+
+- Build commit 8a62c029 (CI 53276900203, Linux packages 53276905306, Mac packages from the Mini). Module 0.26.13, app 0.26.15, names tool 0.26.16, all on the GitHub pre-release `names-0.26.15`; the command line alone is `cli-0.26.16`.
+  names-0.26.13.lgx sha256 d9492c511796f3b7c50060d4943810db96497d5cbc5d7af0e3401dc646de5ea5, names_ui-0.26.15.lgx sha256 56fc3d5206bfc3f40526026006dbd8f9b2815016efde0b776369763542a7fe9a. Notes: CHANGES-0.26.15.md.
+- Module and app carry different numbers, so `scripts/publish-basecamp.sh` and `publish-cli.sh` don't fit as they are: merged, signed and published by hand, in the same steps.
+- Tested with the signed files in test copies: fresh, from 0.26.7 and from 0.26.14; quit, kill and crash; a registration cut off in both steps; 8,601 blocks behind. Linux: the unsigned packages of the same build in Basecamp 0.4.2 on GitHub (53283326100). 0.26.8 to 0.26.14 were never published; their numbers aren't used again.
+
 ## Release 0.26.7 (release candidate, published 2026-12-30)
 
 - Build commit a29e6676, GitHub pre-release `names-0.26.7`, together with `somewhere-0.7.0`; package repository, site and Registry updated. names-0.26.7.lgx sha256
