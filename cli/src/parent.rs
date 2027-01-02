@@ -23,6 +23,14 @@ pub const PARENT_ENV: &str = "LOGOS_NAMES_PARENT";
 /// How often the watch looks.
 const EVERY: Duration = Duration::from_millis(250);
 
+/// Set once the watch has seen the parent gone.
+static GONE_NOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the module that named itself is gone.
+pub fn is_gone() -> bool {
+    GONE_NOW.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 /// The exit status of a read ended because nobody waits for it any more.
 pub const GONE: i32 = 75;
 
@@ -51,6 +59,7 @@ pub fn watch(parent: libc::pid_t, command: &Command) {
             // SAFETY: ends the process at once; see the module docs for why that is safe here.
             unsafe { libc::_exit(GONE) }
         }
+        GONE_NOW.store(true, std::sync::atomic::Ordering::SeqCst);
         silence();
     });
 }

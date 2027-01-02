@@ -1739,6 +1739,15 @@ impl Store {
     /// Writes the store, 0600, in one step. Failing to save is not an error
     /// for the caller: the store still serves this run.
     pub fn save(&self) {
+        let _ = self.write();
+    }
+
+    /// The same for what has to be on disk before anything is sent.
+    pub fn save_checked(&self) -> Result<(), String> {
+        self.write().map_err(|e| format!("cannot keep a note of this call, so nothing was sent: {e}"))
+    }
+
+    fn write(&self) -> std::io::Result<()> {
         if let Some(path) = &self.path {
             // A private call's message (which may carry an app's secret) and its simulation are
             // kept only while the person may still approve it; the job has its own copy.
@@ -1761,8 +1770,9 @@ impl Store {
                 .collect();
             let mut saved = json!({ "requests": requests, "grants": self.grants });
             self.private.save_into(&mut saved);
-            let _ = crate::cli::write_private(path, saved.to_string().as_bytes());
+            crate::cli::write_private(path, saved.to_string().as_bytes())?;
         }
+        Ok(())
     }
 
     /// Expires requests nobody decided in time and forgets old decided ones.

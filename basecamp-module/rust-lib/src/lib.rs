@@ -15541,15 +15541,24 @@ impl Names {
                 if let Some(dir) = sent_file.as_deref().and_then(std::path::Path::parent) {
                     cli::private_dir(dir).map_err(|e| format!("cannot keep a note of this call, so nothing was sent: {e}"))?;
                 }
-                let zone = self.zones.current_id().to_owned();
-                let act_id = config_dir().map(|dir| activity::add(&dir, now / 1000, activity::in_zone(line.clone(), &zone)));
                 let sequencer = self.sequencer.clone();
                 let store = self.store();
                 if let Some(stored) = store.get_mut(id) {
                     stored["state"] = json!("sent");
-                    stored["decided"] = json!(now);
+                    stored["decided"] = json!(provider::now_ms());
                     stored["account"] = json!(chosen[0]);
                     stored["sequencer"] = json!(sequencer);
+                }
+                if let Err(why) = store.save_checked() {
+                    if let Some(stored) = store.get_mut(id) {
+                        *stored = request.clone();
+                    }
+                    return Err(why);
+                }
+                let zone = self.zones.current_id();
+                let act_id = config_dir().map(|dir| activity::add(&dir, now / 1000, activity::in_zone(line.clone(), &zone)));
+                let store = self.store();
+                if let Some(stored) = store.get_mut(id) {
                     stored["activity_id"] = json!(act_id);
                 }
                 store.save();
@@ -16244,8 +16253,10 @@ impl Names {
                         // sent a second time (0.26.13).
                         let until = std::time::Instant::now() + provider_batch::SENT_FILE_WAIT;
                         let tx = loop {
-                            if let Some(tx) = provider_batch::sent_hash(&sent_file) {
-                                break tx;
+                            match provider_batch::sent_note(&sent_file) {
+                                Some(provider_batch::SentNote::Sent(tx) | provider_batch::SentNote::Trying(tx)) => break tx,
+                                Some(provider_batch::SentNote::NotSent) => return Err(provider_batch::NOT_SENT.to_owned()),
+                                None => {}
                             }
                             if std::time::Instant::now() >= until {
                                 return Err(provider_batch::CUT_OFF.to_owned());
@@ -16280,7 +16291,14 @@ impl Names {
                                 ));
                             }
                             Ok(registry::TxStatus::Pending) | Err(_) => {
+                                let note = if item.state == "sending" { provider_batch::sent_note(&sent_file) } else { None };
+                                if note == Some(provider_batch::SentNote::NotSent) {
+                                    return Err(provider_batch::NOT_SENT.to_owned());
+                                }
                                 if std::time::Instant::now() >= landing_until {
+                                    if matches!(note, Some(provider_batch::SentNote::Trying(_))) {
+                                        return Err(provider_batch::CUT_OFF.to_owned());
+                                    }
                                     return Err(format!("{} was sent but not confirmed in a block yet; check Activity before retrying", sent.tx));
                                 }
                                 std::thread::sleep(std::time::Duration::from_secs(10));
@@ -16717,21 +16735,40 @@ impl Names {
         // on and leaves it; without one after a while nobody knows, and that is what is said.
         if let Some(dir) = &batches_dir {
             let mut told: Vec<(String, Value)> = Vec::new();
-            for request in self.store().requests.iter_mut().filter(|r| r["state"] == "sent" && r["kind"] == provider::CALL && r["tx"].as_str().is_none_or(str::is_empty)) {
+            let open = |r: &&mut Value| r["state"] == "sent" && r["kind"] == provider::CALL && (r["trying"] == true || r["tx"].as_str().is_none_or(str::is_empty));
+            for request in self.store().requests.iter_mut().filter(open) {
+                use provider_batch::SentNote;
                 let file = provider_batch::sent_file(dir, request["id"].as_str().unwrap_or_default(), None);
                 let act_id = request["activity_id"].as_str().unwrap_or_default().to_owned();
-                if let Some(tx) = provider_batch::sent_hash(&file) {
-                    request["tx"] = json!(tx);
-                    told.push((act_id, json!({ "state": "sending", "tx": tx })));
-                    let _ = std::fs::remove_file(&file);
-                } else if now.saturating_sub(request["decided"].as_u64().unwrap_or(0)) > provider_batch::SENT_FILE_WAIT.as_millis() as u64 {
+                let age = now.saturating_sub(request["decided"].as_u64().unwrap_or(0));
+                let ended = match provider_batch::sent_note(&file) {
+                    Some(SentNote::Sent(tx)) => {
+                        request["tx"] = json!(tx);
+                        request["trying"] = Value::Null;
+                        told.push((act_id.clone(), json!({ "state": "sending", "tx": tx })));
+                        let _ = std::fs::remove_file(&file);
+                        None
+                    }
+                    Some(SentNote::Trying(tx)) if age <= provider_batch::TRYING_WAIT_MS => {
+                        if request["trying"] == true {
+                            continue;
+                        }
+                        request["tx"] = json!(tx);
+                        request["trying"] = json!(true);
+                        told.push((act_id.clone(), json!({ "state": "sending", "tx": tx })));
+                        None
+                    }
+                    Some(SentNote::NotSent) => Some(("failed", provider_batch::NOT_SENT)),
+                    None if request["trying"] != true && age <= provider_batch::SENT_FILE_WAIT.as_millis() as u64 => continue,
+                    _ => Some(("unknown", provider_batch::CUT_OFF)),
+                };
+                if let Some((line, why)) = ended {
                     request["state"] = json!("failed");
                     request["finished"] = json!(now);
-                    request["error"] = json!(provider_batch::CUT_OFF);
-                    request["problem"] = json!(provider_batch::CUT_OFF);
-                    told.push((act_id, json!({ "state": "unknown", "problem": provider_batch::CUT_OFF })));
-                } else {
-                    continue;
+                    request["error"] = json!(why);
+                    request["problem"] = json!(why);
+                    told.push((act_id, json!({ "state": line, "problem": why })));
+                    let _ = std::fs::remove_file(&file);
                 }
                 if let Some(fields) = request.as_object_mut() {
                     fields.remove("instruction");
@@ -24100,7 +24137,14 @@ mod tests {
         let (mut names, dir) = with_wallet("provider-call-cut-off", &tail);
         connect(&mut names, "tips_ui", &format!("Public/{PUBLIC}"));
         let hash = "ab".repeat(32);
-        for landed in [true, false] {
+        for (note, old, tx, state, row) in [
+            (Some(format!("{hash}\n")), false, Some(hash.as_str()), "sent", "sending"),
+            (Some(format!("trying {hash}\n")), false, Some(hash.as_str()), "sent", "sending"),
+            (Some(format!("trying {hash}\n")), true, None, "failed", "unknown"),
+            (Some("none\n".to_owned()), false, None, "failed", "failed"),
+            (None, false, None, "sent", "sending"),
+            (None, true, None, "failed", "unknown"),
+        ] {
             as_caller(app("tips_ui"));
             let id = parsed(&names.propose_call(registry::account_text(&[5; 32]), "[]".into(), "01".into(), String::new()))["value"]["request"].as_str().unwrap().to_owned();
             let _ = approve(&mut names, &id, &format!("Public/{PUBLIC}"));
@@ -24113,9 +24157,11 @@ mod tests {
             let act_id = kept["activity_id"].as_str().unwrap().to_owned();
             let sent_file = provider_batch::sent_file(&names.batches_dir().unwrap(), &id, None);
             let mut back = kept.clone();
-            if landed {
-                std::fs::write(&sent_file, format!("{hash}\n")).unwrap();
-            } else {
+            match &note {
+                Some(note) => std::fs::write(&sent_file, note).unwrap(),
+                None => _ = std::fs::remove_file(&sent_file),
+            }
+            if old {
                 back["decided"] = json!(1);
             }
             *names.store().get_mut(&id).unwrap() = back;
@@ -24124,14 +24170,20 @@ mod tests {
             names.provider_refresh();
             let now = names.store().get(&id).cloned().unwrap();
             let line = activity::all(&config_dir().unwrap()).into_iter().find(|e| e["id"] == act_id.as_str()).unwrap();
-            if landed {
-                assert_eq!(now["tx"], hash.as_str(), "{now}");
-                assert_eq!(line["tx"], hash.as_str(), "{line}");
-            } else {
-                assert_eq!((now["state"].as_str(), now["problem"].as_str()), (Some("failed"), Some(provider_batch::CUT_OFF)), "{now}");
-                assert_eq!(line["state"], "unknown", "{line}");
-            }
+            assert_eq!((now["state"].as_str(), now["tx"].as_str()), (Some(state), tx), "{note:?} {now}");
+            assert_eq!(line["state"], row, "{note:?} {line}");
+            let _ = std::fs::remove_file(&sent_file);
         }
+        // What can't be written down isn't sent, and stays open to be approved again.
+        as_caller(app("tips_ui"));
+        let id = parsed(&names.propose_call(registry::account_text(&[5; 32]), "[]".into(), "01".into(), String::new()))["value"]["request"].as_str().unwrap().to_owned();
+        std::fs::remove_file(dir.join("sent.json")).unwrap();
+        std::fs::remove_file(dir.join("provider.json")).unwrap();
+        std::fs::create_dir_all(dir.join("provider.json").join("in-the-way")).unwrap();
+        let refused = approve(&mut names, &id, &format!("Public/{PUBLIC}"));
+        assert!(refused["error"].as_str().unwrap().contains("nothing was sent"), "{refused}");
+        assert!(!dir.join("sent.json").exists());
+        assert_eq!(names.store().get(&id).unwrap()["state"], "pending");
         let _ = std::fs::remove_dir_all(dir);
     }
 

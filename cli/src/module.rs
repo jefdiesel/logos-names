@@ -198,8 +198,8 @@ struct Change {
     /// and the main public account pays the transaction fee).
     #[serde(default)]
     fee_payer: Option<String>,
-    /// Names 0.26.15: where `send` writes the transaction's hash once the sequencer took it
-    /// (`note_sent`), for a module that was closed meanwhile.
+    /// Names 0.26.15: where `send` writes what became of its transaction ([`Note`]), for a module
+    /// that was closed meanwhile.
     #[serde(default)]
     sent_file: Option<std::path::PathBuf>,
     /// Names 0.26.15: how long a registration's step is valid from the time it claims (the slower
@@ -208,14 +208,45 @@ struct Change {
     window_ms: Option<u64>,
 }
 
-static SENT_FILE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+/// The change's `sent_file`, and when its run began.
+static SENT_FILE: std::sync::OnceLock<(std::path::PathBuf, std::time::SystemTime)> = std::sync::OnceLock::new();
 
-/// Leaves `hash` in the change's `sent_file`, if it named one: the module looks there after a
-/// restart, so a call that went out is followed and never sent again.
-pub(crate) fn note_sent(hash: &str) {
-    if let Some(file) = SENT_FILE.get() {
-        let _ = std::fs::write(file, format!("{hash}\n"));
-    }
+/// How long a run whose Basecamp is gone may still send. The module says "may have gone through"
+/// after 4 minutes without a note (`provider_batch::SENT_FILE_WAIT`): the person may then ask
+/// again, so nothing may leave after that.
+const SEND_WITHOUT_PARENT: std::time::Duration = std::time::Duration::from_secs(180);
+
+/// What became of the change's transaction, as the module reads it after a restart.
+pub(crate) enum Note<'a> {
+    /// Signed, about to be handed to the sequencer.
+    Trying(&'a str),
+    /// The sequencer took it.
+    Sent(&'a str),
+    /// It was not sent, or the sequencer refused it.
+    NotSent,
+}
+
+/// Writes `note` to the change's `sent_file`, if it named one, in one step.
+pub(crate) fn note(note: &Note) -> std::io::Result<()> {
+    let Some((file, _)) = SENT_FILE.get() else { return Ok(()) };
+    let text = match note {
+        Note::Trying(hash) => format!("trying {hash}\n"),
+        Note::Sent(hash) => format!("{hash}\n"),
+        Note::NotSent => "none\n".to_owned(),
+    };
+    let new = file.with_extension("sent-new");
+    std::fs::write(&new, text)?;
+    std::fs::rename(&new, file)
+}
+
+/// Whether this run's Basecamp is gone for so long that it must not send any more.
+pub(crate) fn too_late_to_send() -> bool {
+    SENT_FILE.get().is_some_and(|(_, began)| late(crate::parent::is_gone(), began.elapsed().ok()))
+}
+
+/// The same, by what it depends on. A clock set back counts as late.
+fn late(gone: bool, age: Option<std::time::Duration>) -> bool {
+    gone && age.is_none_or(|age| age > SEND_WITHOUT_PARENT)
 }
 
 /// One holding a call may take tokens from, and how many at most (base units, decimal text).
@@ -259,7 +290,14 @@ impl Client {
         match request {
             Request::Accounts => self.module_accounts(),
             Request::Keys { account } => self.module_keys(&account),
-            Request::Send => self.module_send().await,
+            Request::Send => {
+                let done = self.module_send().await;
+                // Ended before anything was handed over: the module may say so for certain.
+                if done.is_err() && SENT_FILE.get().is_some_and(|(file, _)| !file.exists()) {
+                    let _ = note(&Note::NotSent);
+                }
+                done
+            }
             Request::Estimate => self.module_estimate().await,
             Request::Restore { .. } | Request::LengthProof { .. } => unreachable!("handled before the wallet is opened"),
             Request::Token(_) => unreachable!("handled with the token program chosen, in main"),
@@ -569,7 +607,7 @@ impl Client {
         std::io::Read::read_to_end(&mut std::io::stdin(), &mut input).context("cannot read the change")?;
         let change: Change = serde_json::from_slice(&input).context("not a change")?;
         if let Some(file) = change.sent_file.clone() {
-            let _ = SENT_FILE.set(file);
+            let _ = SENT_FILE.set((file, std::time::SystemTime::now()));
         }
         let mentions = change.mentions.iter().map(|mention| self.mention(mention)).collect::<Result<Vec<_>>>()?;
         // A send of this account that outlived its Basecamp is let finish first: both would
@@ -801,6 +839,15 @@ pub async fn restore(accounts: u32, overrides: Option<WalletConfigOverrides>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Names says "may have gone through" after 4 minutes, and the person may then ask again.
+    #[test]
+    fn nothing_is_sent_long_after_basecamp_is_gone() {
+        let age = |seconds| Some(std::time::Duration::from_secs(seconds));
+        assert!(!late(false, age(3600)), "Basecamp is there and keeps the time itself");
+        assert!(!late(true, age(170)));
+        assert!(late(true, age(181)) && late(true, None));
+    }
 
     fn mention(account: AccountId, program: AccountId, seed: Option<&str>, signs: bool) -> Mention {
         Mention { account: account.to_string(), program: program.to_string(), seed: seed.map(str::to_owned), pda_program: None, signs }

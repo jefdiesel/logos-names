@@ -832,19 +832,41 @@ pub fn sent_file(batches_dir: &Path, request_id: &str, index: Option<usize>) -> 
     batches_dir.join(index.map_or_else(|| format!("{request_id}.sent"), |index| format!("{request_id}.{index}.sent")))
 }
 
-/// The hash in a [`sent_file`], once it is there whole.
-pub fn sent_hash(file: &Path) -> Option<String> {
-    let text = fs::read_to_string(file).ok()?;
-    let hash = text.strip_suffix('\n')?;
-    parse_tx_hash_bytes(hash).map(|_| hash.to_owned())
+/// What the names tool left in a [`sent_file`] (cli/src/module.rs, `Note`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SentNote {
+    /// Signed and about to be handed to the sequencer: it may or may not have got there.
+    Trying(String),
+    /// The sequencer took it.
+    Sent(String),
+    /// It was not sent, or was refused.
+    NotSent,
 }
 
-/// How long after a restart a call cut off while it was being sent is given to leave its hash: the
+pub fn sent_note(file: &Path) -> Option<SentNote> {
+    let text = fs::read_to_string(file).ok()?;
+    let line = text.strip_suffix('\n')?;
+    if line == "none" {
+        return Some(SentNote::NotSent);
+    }
+    let (trying, hash) = line.strip_prefix("trying ").map_or((false, line), |hash| (true, hash));
+    parse_tx_hash_bytes(hash)?;
+    Some(if trying { SentNote::Trying(hash.to_owned()) } else { SentNote::Sent(hash.to_owned()) })
+}
+
+/// How long after a restart a call cut off while it was being sent is given to leave a note: the
 /// names tool goes on without Basecamp, and may still be checking the call or waiting for its turn.
+/// After 3 minutes without Basecamp it sends nothing any more (`SEND_WITHOUT_PARENT`).
 pub const SENT_FILE_WAIT: std::time::Duration = std::time::Duration::from_secs(240);
 
 /// What a call says whose sending was cut off without a trace of its hash.
 pub const CUT_OFF: &str = "Basecamp was closed while this was being sent, so it may have gone through. It isn't sent again; check before asking for it again";
+
+/// What a call says that the names tool didn't send, or that was refused, after Basecamp closed.
+pub const NOT_SENT: &str = "Basecamp was closed before this went out, so it wasn't sent. You can ask for it again";
+
+/// How long a call only known as `Trying` is looked for on the chain.
+pub const TRYING_WAIT_MS: u64 = 30 * 60 * 1000;
 
 /// What a batch stopped by its time budget ends with (Names 0.24, a Basecamp intent).
 pub const TIME_STOP: &str = "stopped before the rest: the time the asking app allows ran out. Nothing else was sent; the app can ask again for the rest";
@@ -1233,12 +1255,17 @@ mod tests {
         .unwrap_err();
         assert_eq!((seen, err.as_str()), (vec![(0, "sending".to_owned())], TIME_STOP), "looked up, and nothing new sent");
         assert_eq!((state.items[0].state.as_str(), state.items[1].state.as_str()), ("done", "skipped"));
-        // A hash counts only once it is written whole.
-        let file = sent_file(&dir, "r1", Some(0));
-        fs::write(&file, "ab".repeat(32)).unwrap();
-        assert_eq!(sent_hash(&file), None);
-        fs::write(&file, format!("{}\n", "ab".repeat(32))).unwrap();
-        assert_eq!(sent_hash(&file), Some("ab".repeat(32)));
+        let (file, hash) = (sent_file(&dir, "r1", Some(0)), "ab".repeat(32));
+        for (text, note) in [
+            (hash.clone(), None),
+            (format!("{hash}\n"), Some(SentNote::Sent(hash.clone()))),
+            (format!("trying {hash}\n"), Some(SentNote::Trying(hash.clone()))),
+            ("none\n".to_owned(), Some(SentNote::NotSent)),
+            ("trying \n".to_owned(), None),
+        ] {
+            fs::write(&file, &text).unwrap();
+            assert_eq!(sent_note(&file), note, "{text:?}");
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 

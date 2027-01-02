@@ -2585,7 +2585,6 @@ impl Client {
         self.wallet.set_fee_params(wallet::FeeParams::default());
         self.sending = None;
         let hash = sent.context("the sequencer did not accept the transaction")?;
-        crate::module::note_sent(&hash.to_string());
         println!("submitted {hash}");
         let (block, block_fee) = self
             .finish_landed(hash)

@@ -452,7 +452,20 @@ impl wallet::WalletSequencerClient for Rpc {
     type Error = ClientError;
 
     async fn send_transaction(&self, tx: LeeTransaction) -> Result<HashType, Self::Error> {
-        RpcClient::send_transaction(self, tx).await
+        use crate::module::{Note, note, too_late_to_send};
+        if too_late_to_send() {
+            return Err(ClientError::Custom("Basecamp was closed before this could be sent; nothing was sent".to_owned()));
+        }
+        let hash = tx.hash().to_string();
+        note(&Note::Trying(&hash)).map_err(|error| ClientError::Custom(format!("cannot keep a note of this transaction ({error}); nothing was sent")))?;
+        let sent = RpcClient::send_transaction(self, tx).await;
+        match &sent {
+            Ok(hash) => _ = note(&Note::Sent(&hash.to_string())),
+            // The sequencer's own refusal. Any other error may be a lost answer: still `Trying`.
+            Err(ClientError::Call(_)) => _ = note(&Note::NotSent),
+            Err(_) => {}
+        }
+        sent
     }
 
     async fn get_block(&self, block_id: BlockId) -> Result<Option<Block>, Self::Error> {
